@@ -788,20 +788,63 @@ def provider_refusal(bundle):
     return None
 
 
+# RL Gym change (owner, 25 Nov 2026: "Yes, count refusal as failed"): a provider-refused case episode is a failed
+# episode of the model, not an excluded one.
+REFUSED_REASON = "provider refused (safety classifier); counted as failed per owner, 25 Nov"
+
+
+def refusal_rate(refused, started):
+    return {
+        "refused": refused,
+        "started": started,
+        "rate": round(refused / started, 4) if started else None,
+    }
+
+
 def _score_refused(c, ws, episode, pass_row, manifest, sealed, refusal):
-    """D-054: grade a provider-refused episode as usual, keep what the graders said in scoring.refused_episodes, and
-    write nothing to episode_scores or criterion_receipts, so every score, pass rate and leaderboard leaves it out."""
-    c.execute("SAVEPOINT d054_refused")
-    try:
-        result = score_case(c, ws, episode, pass_row, manifest, sealed)
-        receipts = c.execute(
-            """SELECT criterion_id, verdict, points, weight, detail, receipt_sha256 FROM scoring.criterion_receipts
-               WHERE episode_id=%s AND pass_id=%s ORDER BY criterion_id""",
-            (episode["id"], pass_row["id"]),
-        ).fetchall()
-    finally:
-        c.execute("ROLLBACK TO SAVEPOINT d054_refused")
-    c.execute("RELEASE SAVEPOINT d054_refused")
+    """A provider-refused episode (D-054) counts as FAILED: score 0, every criterion fail with REFUSED_REASON. Its
+    partial evidence is not graded (the episode never completed). scoring.refused_episodes keeps the refusal, so the
+    refusal rate can be reported beside the scores."""
+    failed = []
+    for ev in pass_row["evaluator_versions"]:
+        receipt = {
+            "episode_id": episode["id"],
+            "pass_id": str(pass_row["id"]),
+            "criterion_id": ev["criterion_id"],
+            "configuration_id": ev["configuration_id"],
+            "configuration_version": ev["version"],
+            "verdict": "fail",
+            "points": 0,
+            "reason": REFUSED_REASON,
+            "sealed_sha256": sealed.get("sealed_sha256"),
+        }
+        c.execute(
+            """INSERT INTO scoring.criterion_receipts(episode_id,pass_id,workspace_id,criterion_id,configuration_id,configuration_version,
+                 verdict,points,weight,evidence_refs,detail,receipt_sha256,block_lines)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (
+                episode["id"],
+                pass_row["id"],
+                ws,
+                ev["criterion_id"],
+                ev["configuration_id"],
+                ev["version"],
+                "fail",
+                0,
+                float(ev.get("weight") or 0),
+                Jsonb([]),
+                Jsonb([REFUSED_REASON]),
+                sha(receipt),
+                None,
+            ),
+        )
+        failed.append(ev["criterion_id"])
+    failed = sorted(failed)
+    c.execute(
+        """INSERT INTO scoring.episode_scores(episode_id,pass_id,workspace_id,score,passed,blocked_reasons,failed_criteria)
+           VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+        (episode["id"], pass_row["id"], ws, 0, False, Jsonb([]), failed),
+    )
     c.execute(
         """INSERT INTO scoring.refused_episodes(episode_id,pass_id,workspace_id,refusal,would_score,would_pass,
              failed_criteria,receipts) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
@@ -809,23 +852,14 @@ def _score_refused(c, ws, episode, pass_row, manifest, sealed, refusal):
             episode["id"],
             pass_row["id"],
             ws,
-            Jsonb(refusal),
-            result["score"],
-            result["passed"],
-            result["failed"],
-            Jsonb(
-                [
-                    {
-                        **r,
-                        "points": None if r["points"] is None else float(r["points"]),
-                        "weight": float(r["weight"]),
-                    }
-                    for r in receipts
-                ]
-            ),
+            Jsonb({**refusal, "counted": REFUSED_REASON}),
+            None,
+            None,
+            failed,
+            Jsonb([]),
         ),
     )
-    return {**result, "provider_refused": refusal}
+    return {"score": 0, "passed": False, "failed": failed, "blocked": [], "provider_refused": refusal}
 
 
 def score_episode(c, ws, episode, pass_row, manifest):
@@ -926,9 +960,9 @@ def run_statistics(c, run_id, pass_id):
         if e["state"] == "timed_out":
             s["timed_out"] += 1
         if e["id"] in refused:
-            # D-054: flagged, not a model result; it has no score in this pass
+            # Owner, 25 Nov: a provider refusal is the model's failed episode (score 0, scored below), and counted
+            # for the refusal rate.
             s["provider_refused"] += 1
-            continue
         if e["kind"] == "case" and e["score"] is not None:
             s["scored"] += 1
             s["_scores"].append(float(e["score"]))
@@ -943,6 +977,8 @@ def run_statistics(c, run_id, pass_id):
         s["pass_rate"] = round(passed / len(scores), 4) if scores else None
         s["error_rate"] = round(s["errored"] / s["episodes"], 4) if s["episodes"] else 0
         s["timeout_rate"] = round(s["timed_out"] / s["episodes"], 4) if s["episodes"] else 0
+        # Refused episodes out of the case episodes started (owner, 25 Nov).
+        s["refusal_rate"] = refusal_rate(s["provider_refused"], s["case_episodes"])["rate"]
         s["cost_usd"] = round(s["cost_usd"], 4)
         crit = {}
         for r in receipts:

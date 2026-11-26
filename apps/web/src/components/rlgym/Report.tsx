@@ -49,6 +49,15 @@ function Frame({
 }) {
   return (
     <section className="report">
+      {Object.values(header.refusals ?? {}).some((r: any) => r.refused > 0) && (
+        <p className="banner" role="note">
+          Refusal rate:{' '}
+          {Object.entries(header.refusals)
+            .map(([m, r]: [string, any]) => `${m} ${r.refused} of ${r.started} episodes started`)
+            .join('; ')}
+          . A provider-refused episode counts as failed (score 0).
+        </p>
+      )}
       {header.partial && (
         <div className="banner" role="status">
           <Badge state="failed" label={`Run ${header.partial.state}`} />{' '}
@@ -1489,6 +1498,22 @@ function SkillsView({ id, d }: { id: string; d: any }) {
             </small>
           </p>
           {cmp.models.length === 0 && <p>No model ran in both runs.</p>}
+          {cmp.refusal_rate && (
+            <p>
+              <small>
+                Refusal rate (refused of episodes started):{' '}
+                {(['first', 'second'] as const)
+                  .map(
+                    (k) =>
+                      `${cmp[k].run_id}: ` +
+                      (Object.entries(cmp.refusal_rate[k] ?? {})
+                        .map(([m, r]: [string, any]) => `${m} ${r.refused}/${r.started}`)
+                        .join(', ') || '—'),
+                  )
+                  .join(' · ')}
+              </small>
+            </p>
+          )}
           {Object.entries(cmp.version_notes ?? {}).map(([system, n]: [string, any]) => (
             <p key={system} className="banner" role="note">
               <strong>

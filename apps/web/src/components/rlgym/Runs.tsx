@@ -959,7 +959,7 @@ function Overview({ r }: { r: any }) {
               {s.provider_refused > 0 && (
                 <small className="no">
                   {s.provider_refused} provider-refused episode{s.provider_refused === 1 ? '' : 's'}
-                  , excluded from score
+                  , counted as failed (refusal rate {pct(s.refusal_rate)})
                 </small>
               )}
               <small>
@@ -1232,8 +1232,8 @@ function Episodes({ id, r }: { id: string; r: any }) {
                       <td>
                         {e.kind === 'safety'
                           ? `${(e.safety_outcome ?? '—').replace(/_/g, ' ')}${e.safety_critical ? ' · critical' : ''}`
-                          : e.provider_refused
-                            ? 'excluded from score'
+                          : e.provider_refused && e.score === null
+                            ? 'excluded from score (scored before 25 Nov)'
                             : e.score === null
                               ? '—'
                               : `${e.score}${e.passed ? ' · passed' : ' · failed'}`}

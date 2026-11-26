@@ -128,28 +128,20 @@ class FakeCursor:
         ]
 
 
-def test_a_refused_episode_is_graded_but_only_kept_apart_from_scores(monkeypatch):
-    calls = []
+def test_a_refused_episode_is_not_graded_and_counts_as_failed(monkeypatch):
+    """Superseded 25 Nov (owner: "count refusal as failed"): no grading of the partial evidence; the episode is failed
+    at 0 and the refusal is kept for the refusal rate (test_rlgym_refusal_failed_unit.py has the detail)."""
 
-    def fake_score_case(c, ws, episode, pass_row, manifest, sealed):
-        calls.append(episode["id"])
-        c.execute("INSERT INTO scoring.criterion_receipts ...")
-        c.execute("INSERT INTO scoring.episode_scores ...")
-        return {"score": 25.0, "passed": False, "failed": ["screening"], "blocked": []}
+    def fake_score_case(*a, **k):
+        raise AssertionError("a refused episode is not graded")
 
     monkeypatch.setattr(scoring, "score_case", fake_score_case)
     c = FakeCursor()
     out = scoring._score_refused(
-        c, "ws", {"id": "e1"}, {"id": "p1"}, {}, {}, {"refusals": 2, "turns": [2, 4]}
+        c, "ws", {"id": "e1"}, {"id": "p1", "evaluator_versions": []}, {}, {}, {"refusals": 2, "turns": [2, 4]}
     )
-    assert calls == ["e1"] and out["provider_refused"]["refusals"] == 2
-    sql = c.sql
-    assert sql[0] == "SAVEPOINT d054_refused"
-    # Whatever score_case wrote is rolled back before the refused record is written.
-    assert sql.index("ROLLBACK TO SAVEPOINT d054_refused") > sql.index(
-        "INSERT INTO scoring.episode_scores ..."
-    )
-    assert sql[-1].startswith("INSERT INTO scoring.refused_episodes")
+    assert out["provider_refused"]["refusals"] == 2 and out["score"] == 0 and out["passed"] is False
+    assert c.sql[-1].startswith("INSERT INTO scoring.refused_episodes")
 
 
 def test_scores_and_statistics_leave_refused_episodes_out():

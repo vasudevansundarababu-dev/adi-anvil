@@ -298,7 +298,7 @@ def view(c, ws, actor, episode_id):
             "would_pass": refused["would_pass"],
             "failed_criteria": refused["failed_criteria"],
             "receipts": refused["receipts"],
-            "note": "Provider refused: excluded from the model's score, pass rate and leaderboard.",
+            "note": "Provider refused (safety classifier): counted as a failed episode (score 0, every criterion fail) per owner, 25 Nov.",
         },
         "safety": safety
         and {

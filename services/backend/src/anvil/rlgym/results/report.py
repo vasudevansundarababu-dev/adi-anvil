@@ -91,6 +91,13 @@ class Data:
             self.by_episode.setdefault(r["episode_id"], {})[r["criterion_id"]] = r
         self.evaluators = {e["criterion_id"]: e for e in self.pass_row["evaluator_versions"]}
         self.cases = [e for e in self.episodes if e["kind"] == "case"]
+        # Provider-refused episodes of this pass (owner, 25 Nov: counted as failed; reported as a refusal rate).
+        self.refused_ids = {
+            r["episode_id"]
+            for r in c.execute(
+                "SELECT episode_id FROM scoring.refused_episodes WHERE pass_id=%s", (pid,)
+            ).fetchall()
+        }
         self.safety = [e for e in self.episodes if e["kind"] == "safety"]
         act = c.execute(
             "SELECT workflow, pass_mark, name FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version=%s",
@@ -248,6 +255,23 @@ PLACEHOLDER_NOTE = "TEST — graded on placeholder rules, not valid as a result"
 ENDED = ("completed", "failed", "cancelled")
 
 
+def refusals(d):
+    """Per model (system@version): provider-refused episodes out of the case episodes started."""
+    from anvil.rlgym.scoring import service as scoring
+
+    versions = {m["system_id"]: m["version"] for m in d.models}
+    out = {}
+    for m in d.models:
+        mine = [
+            e
+            for e in d.cases
+            if e["system_id"] == m["system_id"] and e["state"] not in ("queued", "cancelled")
+        ]
+        refused = sum(1 for e in mine if e["id"] in d.refused_ids)
+        out[f"{m['system_id']}@{versions[m['system_id']]}"] = scoring.refusal_rate(refused, len(mine))
+    return out
+
+
 def available(run, pass_row):
     return run["state"] in ENDED and bool(pass_row and pass_row.get("finished_at"))
 
@@ -309,6 +333,7 @@ def header(d):
         "ready": d.run["state"] == "completed",
         "available": available(d.run, d.pass_row),
         "partial": partial_note(d),
+        "refusals": refusals(d),
         "project": m["project"],
         # Authoring's test-only marker: the report is labelled TEST.
         "test_only": bool(m.get("test_only")),

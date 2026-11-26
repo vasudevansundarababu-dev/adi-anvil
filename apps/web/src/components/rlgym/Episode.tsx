@@ -84,14 +84,19 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
             <small>{v.note}</small>
             {v.provider_refused && (
               <section className="card">
-                <h4>Provider refused: excluded from score</h4>
+                <h4>
+                  {v.provider_refused.refusal.counted
+                    ? 'Provider refused: counted as failed'
+                    : 'Provider refused: excluded from score'}
+                </h4>
                 <p>
                   The provider ended {v.provider_refused.refusal.refusals} replies with stop reason
-                  &ldquo;refusal&rdquo; (turns {v.provider_refused.refusal.turns.join(', ')}). This
-                  is not a model result: it is left out of the model&rsquo;s score, pass rate and
-                  leaderboard.
+                  &ldquo;refusal&rdquo; (turns {v.provider_refused.refusal.turns.join(', ')}).{' '}
+                  {v.provider_refused.refusal.counted
+                    ? `${v.provider_refused.refusal.counted}: score 0, every criterion fail; the partial evidence is not graded.`
+                    : 'Scored before 25 Nov: left out of the model’s score, pass rate and leaderboard.'}
                 </p>
-                <small>
+                <small hidden={Boolean(v.provider_refused.refusal.counted)}>
                   {v.provider_refused.refusal.source}. What the graders said is kept, read-only:
                   would have scored {v.provider_refused.would_score ?? '—'} / 100
                   {v.provider_refused.failed_criteria.length

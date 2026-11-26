@@ -140,6 +140,7 @@ def compare(first, second):
 
 def run_profile(d):
     """The skill profile of one run (report Data), keyed by "system_id@version"."""
+    from anvil.rlgym.results import report
     from anvil.rlgym.scoring import service as scoring
     from anvil.rlgym.verification import lookup
 
@@ -188,6 +189,7 @@ def run_profile(d):
         "test_only": bool(d.manifest.get("test_only")),
         "template": d.manifest.get("template", {}).get("name"),
         "models": {f"{m['system_id']}@{m['version']}": m.get("name") for m in d.models},
+        "refusals": report.refusals(d),
         "criteria": sources,
         "lookup_run": lk and lk["id"],
         "discriminating_cases": None if discriminating is None else len(discriminating),
@@ -297,5 +299,7 @@ def compare_runs(c, ws, run_a, run_b, across_versions=False):
         "second": b,
         **compare(pa, pb),
         "by_account_type": compare_by_type(ta, tb),
+        # Owner, 25 Nov: refused episodes out of episodes started, per model, beside the skills.
+        "refusal_rate": {"first": a["refusals"], "second": b["refusals"]},
         **extra,
     }
