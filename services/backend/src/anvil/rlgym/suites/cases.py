@@ -186,7 +186,7 @@ def case_set(c, ws, sv_id):
     }
 
 
-def browse(c, ws, sv_id, filters, offset=0, limit=50):
+def browse(c, ws, sv_id, filters, offset=0, limit=50, include=None, headers=None):
     _, env = _sv_env(c, ws, sv_id)
     params = {
         k: v
@@ -194,10 +194,86 @@ def browse(c, ws, sv_id, filters, offset=0, limit=50):
         if k in ("application_type", "completeness", "edge_case", "family") and v
     }
     params.update(offset=max(int(offset or 0), 0), limit=min(max(int(limit or 50), 1), 200))
+    if include:
+        params["include"] = include
     got = integrations.registry_get(
-        f"/versions/{env['id']}/cases", params=params, base=env.get("registry")
+        f"/versions/{env['id']}/cases", params=params, base=env.get("registry"), headers=headers
     )
     return {"environment": env["id"], **got}
+
+
+def browse_for(ctx, sv_id, filters, offset=0, limit=50):
+    """`browse` for a person. E-005 §3.1 (Studio contract A, 26 Nov): an RL Engineer or Admin also gets each row's
+    expected outcome (SME-owned, read-only), audited once per page; anyone else gets the rows without it. If Studio
+    refuses or doesn't serve it, the rows come without it and the page says so (never as empty)."""
+    if getattr(ctx.actor, "profile", None) not in VIEWERS:
+        return {**browse(ctx.c, ctx.ws, sv_id, filters, offset, limit), "expected_outcome": {
+            "shown": False, "note": "expected outcomes are shown to RL Engineers and Admins only"}}
+    ctx.actor.require_person()
+    _, env = _sv_env(ctx.c, ctx.ws, sv_id)
+    headers = {
+        "X-ADI-Audience": "engineer",
+        "X-ADI-Viewer-Id": str(ctx.actor.id),
+        "X-ADI-Viewer-Role": ctx.actor.profile,
+    }
+    try:
+        got = browse(
+            ctx.c, ctx.ws, sv_id, filters, offset, limit, include="expected_outcome", headers=headers
+        )
+    except GymError as exc:
+        got = browse(ctx.c, ctx.ws, sv_id, filters, offset, limit)
+        return {**got, "expected_outcome": {"shown": False, "note": f"not available from Studio ({exc.message})"}}
+    audit(
+        ctx.c,
+        ctx.ws,
+        ctx.actor,
+        "case.expected_outcomes_viewed",
+        f"{env['id']}:page:{offset}",
+        details={"suite_version_id": str(sv_id), "rows": len(got.get("items") or [])},
+    )
+    return {**got, "expected_outcome": {"shown": True, "note": "SME-owned; read-only here"}}
+
+
+# E-005 §3: what a sample can be split by. Studio's contract B serves the environment's own properties with counts;
+# without it, this fixed list. A split never groups on a reference field (sampling must not see the answer).
+DEFAULT_SPLITS = (
+    {"id": "application_type", "label": "Application type", "source": "field"},
+    {"id": "completeness", "label": "Complete or incomplete", "source": "field"},
+    {"id": "edge_family", "label": "Edge-case family", "source": "field"},
+)
+REFERENCE_WORDS = ("recommendation", "expected", "reference", "outcome", "answer", "verdict")
+
+
+def case_properties(c, ws, sv_id, by):
+    by = [b for b in (by or []) if b]
+    require(len(by) <= 2, "VALIDATION_FAILED", "Split by one or two properties", field="by")
+    for b in by:
+        require(
+            not any(w in b.lower() for w in REFERENCE_WORDS),
+            "VALIDATION_FAILED",
+            f"{b} reads the reference answer; a sample is never split on it",
+            field="by",
+        )
+    _, env = _sv_env(c, ws, sv_id)
+    try:
+        got = integrations.registry_get(
+            f"/versions/{env['id']}/case-properties",
+            params={"by": ",".join(by)} if by else None,
+            base=env.get("registry"),
+        )
+    except GymError as exc:
+        return {
+            "environment": env["id"],
+            "available": False,
+            "reason": f"not available from Studio ({exc.message})",
+            "properties": [dict(p) for p in DEFAULT_SPLITS],
+        }
+    props = [
+        p
+        for p in got.get("properties") or []
+        if isinstance(p, dict) and not any(w in str(p.get("id", "")).lower() for w in REFERENCE_WORDS)
+    ]
+    return {"environment": env["id"], "available": True, "properties": props, "split": got.get("split")}
 
 
 def case_detail(ctx, sv_id, case_id):

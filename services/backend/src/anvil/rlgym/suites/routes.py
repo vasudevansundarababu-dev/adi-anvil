@@ -84,7 +84,15 @@ def routes():
             "family": family,
         }
         with scope(request, ws) as ctx:
-            return ok(cases.browse(ctx.c, ctx.ws, sv, filters, offset, limit), request)
+            return ok(cases.browse_for(ctx, sv, filters, offset, limit), request)
+
+    # E-005 §3: what a sample can be split by (Studio's properties with counts; fixed list as fallback).
+    @r.get(W + "/suite-versions/{sv}/case-properties")
+    def case_properties(ws: str, sv: str, request: Request, by: str = ""):
+        from anvil.rlgym.suites import cases
+
+        with scope(request, ws) as ctx:
+            return ok(cases.case_properties(ctx.c, ctx.ws, sv, by.split(",") if by else []), request)
 
     @r.get(W + "/suite-versions/{sv}/cases/{case_id}")
     def case_detail(ws: str, sv: str, case_id: str, request: Request):

@@ -38,7 +38,17 @@ function CaseDrawer({ path, caseId, onClose }: { path: string; caseId: string; o
   );
 }
 
+function outcomeText(o: any) {
+  if (!o) return '—';
+  const parties = (o.parties ?? [])
+    .map((p: any) => `${p.party_id}: ${p.outcome}${(p.requests ?? []).length ? ` (${p.requests.join(', ')})` : ''}${p.referral ? ` → ${p.referral}` : ''}`)
+    .join('; ');
+  return `${o.recommendation ?? '—'}${parties ? ` · ${parties}` : ''}${o.outcome_status && o.outcome_status !== 'complete' ? ` · ${o.outcome_status}` : ''}`;
+}
+
 function CaseTable({ rows, onView }: { rows: any[]; onView: (id: string) => void }) {
+  // E-005 §3.1: the expected outcome is shown to RL Engineers and Admins (SME-owned, read-only), when served.
+  const outcomes = rows.some((r: any) => r.expected_outcome);
   return (
     <div className="table-wrap scroll" style={{ maxHeight: 360 }}>
       <table>
@@ -49,6 +59,7 @@ function CaseTable({ rows, onView }: { rows: any[]; onView: (id: string) => void
             <th>Complete</th>
             <th>Edge case (family)</th>
             <th>Task</th>
+            {outcomes && <th>Expected outcome (SME-owned)</th>}
             <th>View</th>
           </tr>
         </thead>
@@ -65,6 +76,7 @@ function CaseTable({ rows, onView }: { rows: any[]; onView: (id: string) => void
                 {(r.edge_families ?? []).length > 0 && <small>{r.edge_families.join(', ')}</small>}
               </td>
               <td>{r.task ? `${r.task.task_id.slice(0, 8)} r${r.task.revision}` : '—'}</td>
+              {outcomes && <td style={{ textAlign: 'left' }}>{outcomeText(r.expected_outcome)}</td>}
               <td>
                 <button aria-label={`View ${r.case_id}`} title="View the case" onClick={() => onView(r.case_id)}>
                   👁
@@ -150,6 +162,7 @@ export function CasesPanel({ path, plan, prompts }: { path: string; plan: any; p
               <small>
                 {all.total} cases on {all.environment} · page {page + 1} of{' '}
                 {Math.max(1, Math.ceil(all.total / 50))}
+                {all.expected_outcome && ` · ${all.expected_outcome.note}`}
               </small>
               <CaseTable rows={all.cases} onView={setOpen} />
               <div className="row">

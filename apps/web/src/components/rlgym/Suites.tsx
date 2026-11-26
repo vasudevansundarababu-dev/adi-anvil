@@ -698,6 +698,15 @@ function DataPlan({
   // E-005 §3: split by one or two properties; the seed is a named case set.
   const [split1, setSplit1] = useState<string>((plan.stratify_by ?? ['application_type'])[0]);
   const [split2, setSplit2] = useState<string>((plan.stratify_by ?? [])[1] ?? '');
+  // E-005 §3: the environment's own properties and counts (Studio), or the fixed list when Studio doesn't serve them.
+  const props = useData<any>(
+    `${path}/case-properties?by=${encodeURIComponent([split1, split2].filter(Boolean).join(','))}`,
+  );
+  const choices: Record<string, string> =
+    props.data?.available && props.data.properties?.length
+      ? Object.fromEntries(props.data.properties.map((p: any) => [p.id, String(p.label ?? p.id).toLowerCase()]))
+      : SPLITS;
+  const cellsShown = props.data?.split?.cells?.length;
   // D-047: an unnamed set is "Set A", "Set B"... (per seed, in the order this suite first used it).
   const autoName: string = data.header?.case_set?.name ?? '';
   const [setName, setSetName] = useState<string>(plan.case_set_name ?? autoName);
@@ -775,7 +784,7 @@ function DataPlan({
         <label>
           Split the sample by
           <select value={split1} onChange={(e) => setSplit1(e.target.value)} disabled={!draft}>
-            {Object.entries(SPLITS).map(([k, label]) => (
+            {Object.entries(choices).map(([k, label]) => (
               <option key={k} value={k}>
                 {label}
               </option>
@@ -783,7 +792,7 @@ function DataPlan({
           </select>
           <select value={split2} onChange={(e) => setSplit2(e.target.value)} disabled={!draft}>
             <option value="">and nothing else</option>
-            {Object.entries(SPLITS)
+            {Object.entries(choices)
               .filter(([k]) => k !== split1)
               .map(([k, label]) => (
                 <option key={k} value={k}>
@@ -791,6 +800,12 @@ function DataPlan({
                 </option>
               ))}
           </select>
+          {cellsShown ? (
+            <small>
+              {sample} cases over {cellsShown} combination{cellsShown === 1 ? '' : 's'} ≈{' '}
+              {Math.max(1, Math.floor(Number(sample || 0) / cellsShown))} each (counts from the environment).
+            </small>
+          ) : null}
           <small>
             Equal shares over each combination the cases have
             {split1 !== 'completeness' && split2 !== 'completeness'
