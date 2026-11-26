@@ -253,7 +253,7 @@ def _public_case(case_id, start):
     return out
 
 
-def judgment_results(manifest, episode, bundle, reference, vctx, configs):
+def judgment_results(manifest, episode, bundle, reference, vctx, configs, judge_call=None):
     """{block_id: line} for every KYC Judgment check of this episode's criteria (template blocks and RL Gym extra
     blocks of kind "judgment"), or {} when there are none (every other template: no change)."""
     blocks = [
@@ -273,7 +273,7 @@ def judgment_results(manifest, episode, bundle, reference, vctx, configs):
         crit = judgment_configs.grader_of(row["config"])
         if crit:
             blocks += [
-                {"id": f"{crit}.{c}", "kind": "judgment", "check": c}
+                {"id": f"{crit}.{c}", "kind": "judgment", "check": c, "config": row["config"]}
                 for c in judgment_configs.checks_for(crit, row["config"])
             ]
     if not blocks:
@@ -305,9 +305,17 @@ def judgment_results(manifest, episode, bundle, reference, vctx, configs):
         # Test-only projects only: placeholder references graded as if approved (frozen in the manifest).
         "placeholder_ok": bool(manifest.get("placeholder_graded")),
     }
+    from anvil.rlgym.scoring import rationale_judge
+
     out = {}
     for b in blocks:
         try:
+            if b["check"] == "rationale_judged":
+                # Rationale v3: the live judge (only where the caller gives a judge call: a scoring pass).
+                cfg = b["config"]
+                call = (lambda *a, cfg=cfg: judge_call(cfg["live_judge"], *a)) if judge_call else None
+                out[b["id"]] = rationale_judge.line(cfg, x["final"], call)
+                continue
             out[b["id"]] = judgment.evaluate(b["check"], x)
         except (
             Exception
@@ -465,8 +473,22 @@ def score_case(c, ws, episode, pass_row, manifest, sealed):
     configs = _configs(c, ws, pass_row["evaluator_versions"])
     # KYC Judgment v1 (G2): judgment lines are computed here, outside the sandbox (they need the pinned policy library
     # frozen in the manifest), and handed to the runner like plug-in results.
+    from anvil.rlgym.scoring import rationale_judge
+
     judgment_lines = judgment_results(
-        manifest, episode, bundle, ref_row["reference"], vctx, configs
+        manifest,
+        episode,
+        bundle,
+        ref_row["reference"],
+        vctx,
+        configs,
+        judge_call=rationale_judge.scorer_call(
+            c,
+            ws,
+            run_id=episode.get("run_id"),
+            episode_id=episode["id"],
+            gateway_factory=JUDGE_GATEWAY,
+        ),
     )
     by_framework = {}
     for ev, row in configs:

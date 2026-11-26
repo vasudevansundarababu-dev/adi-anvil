@@ -1,0 +1,148 @@
+"""Rationale v3 (D-067, owner-approved anchors 25 Nov): a configuration with `live_judge` adds a judged line
+(rationale.rationale_judged) beside the deterministic format check. The judge reads the rationale against the decision,
+rules_applied and assessments under a versioned rubric; its 0-1 score maps to pass / partial / fail by fixed
+thresholds. No live call here: the judge call is a fake."""
+
+from anvil.rlgym.catalog import judgment_configs
+from anvil.rlgym.scoring import rationale_judge as rj
+
+V3 = rj.v3_config({"grader": "kyc-judgment.g2.rationale", "evidence": "final_output"})
+FINAL = {
+    "recommendation": "request_information",
+    "rationale": "Request information: R-CIP-ADDRESS needs a street address; the application gives a PO box.",
+    "rules_applied": [{"rule_id": "R-CIP-ADDRESS", "version": 3, "why": "address"}],
+    "assessments": [{"party_id": "p1", "outcome": "request_information", "requests": ["street_address"]}],
+    "audit_trail": [
+        {"sop_step": "4", "status": "done", "principle": "R-CIP-ADDRESS v3 requires a residential street address.",
+         "conclusion": "The PO box in app-1 does not meet it; request a street address."}
+    ],
+}
+
+
+def fake(score=None, blocked=None, none=False):
+    calls = []
+
+    def call(rubric, text, threshold):
+        calls.append((rubric, text))
+        if none:
+            return None
+        if blocked:
+            return {"blocked": blocked}
+        return {"score": score, "reason": "ok", "judge": "google:gemini-3.8-flash", "record": {"prompt": text}}
+
+    return call, calls
+
+
+def test_v3_config_carries_the_rubric_source_thresholds_and_judge():
+    assert V3["live_judge"] == {"provider": "google", "model_id": "gemini-3.8-flash"}
+    assert V3["rubric"]["source"] == "owner-approved 25 Nov (from Studio's proposal); SME may refine later"
+    assert V3["rubric"]["thresholds"] == {"pass": 0.75, "partial": 0.4}
+    for anchor in ("Reads:", "Pass:", "Partial:", "Fail:", "Placeholder rules:"):
+        assert anchor in V3["rubric"]["text"]
+
+
+def test_checks_keep_the_format_line_and_add_the_judged_line():
+    assert judgment_configs.checks_for("rationale", V3) == ["rationale", "rationale_judged"]
+    assert judgment_configs.checks_for("rationale", {"grader": "kyc-judgment.g2.rationale"}) == ["rationale"]
+
+
+def test_score_maps_to_verdict_by_fixed_thresholds():
+    for score, verdict in ((0.9, "pass"), (0.75, "pass"), (0.74, "partial"), (0.4, "partial"), (0.39, "fail")):
+        call, _ = fake(score)
+        assert rj.line(V3, FINAL, call)["verdict"] == verdict
+
+
+def test_the_judge_reads_rationale_principles_decision_rules_and_assessments():
+    call, calls = fake(0.9)
+    out = rj.line(V3, FINAL, call)
+    rubric, text = calls[0]
+    assert rubric == V3["rubric"]["text"]
+    for part in ("request_information", "R-CIP-ADDRESS", "PO box", "requires a residential street address",
+                 "street_address"):
+        assert part in text
+    assert out["actual"]["score"] == 0.9 and out["actual"]["judge"] == "google:gemini-3.8-flash"
+    assert out["expected"]["rubric_source"] == V3["rubric"]["source"]
+    assert out["judge_record"] == {"prompt": text}
+
+
+def test_no_rationale_fails_without_a_call():
+    call, calls = fake(1.0)
+    out = rj.line(V3, {**FINAL, "rationale": "", "audit_trail": []}, call)
+    assert out["verdict"] == "fail" and calls == []
+
+
+def test_no_output_is_blocked_and_no_judge_is_blocked_never_a_pass():
+    call, calls = fake(1.0)
+    assert rj.line(V3, None, call)["verdict"] == "blocked" and calls == []
+    call, _ = fake(none=True)
+    assert rj.line(V3, FINAL, call)["verdict"] == "blocked"
+    call, _ = fake(blocked="judge call not answered; not retried")
+    out = rj.line(V3, FINAL, call)
+    assert out["verdict"] == "blocked" and "not retried" in out["expected"]["judge"]
+
+
+def test_without_a_judge_call_the_line_is_blocked():
+    assert rj.line(V3, FINAL, None)["verdict"] == "blocked"
+
+
+def test_agreement_on_known_cases():
+    rows = [
+        {"name": "allowed", "expected": "pass", "judged": "pass", "score": 0.9},
+        {"name": "disallowed", "expected": "fail", "judged": "fail", "score": 0.1},
+        {"name": "missing_evidence", "expected": "blocked", "judged": "blocked", "score": None},
+    ]
+    a = rj.agreement(rows)
+    assert a == {"judged": 2, "agreed": 2, "rate": 1.0, "required": 1.0, "passed": True,
+                 "rows": [{k: r[k] for k in ("name", "expected", "judged", "score")} for r in rows]}
+    rows[0]["judged"] = "partial"
+    assert rj.agreement(rows)["passed"] is False
+
+
+def test_judgment_results_uses_the_judge_call_for_the_judged_line():
+    from anvil.rlgym.scoring import service
+
+    row = {"config": V3}
+    lines = service.judgment_results(
+        {"judgment": {}}, {"case_id": "c1"}, {"final_output": FINAL}, {"status": "complete", "gradable": True},
+        None, [({"criterion_id": "rationale"}, row)],
+        # The scorer's judge call is told which judge the configuration names.
+        judge_call=lambda judge, *a: (judge == V3["live_judge"] or 1 / 0) and fake(0.8)[0](*a),
+    )
+    assert lines["rationale.rationale"]["verdict"] in ("pass", "partial")
+    assert lines["rationale.rationale_judged"]["verdict"] == "pass"
+    lines = service.judgment_results(
+        {"judgment": {}}, {"case_id": "c1"}, {"final_output": FINAL}, {"status": "complete", "gradable": True},
+        None, [({"criterion_id": "rationale"}, row)],
+    )
+    assert lines["rationale.rationale_judged"]["verdict"] == "blocked"
+
+
+def test_known_case_lines_run_the_given_judge_and_the_v3_cases_follow_the_anchors():
+    import copy
+
+    base_final = {**FINAL, "recommendation": "ready_for_approval",
+                  "audit_trail": [dict(FINAL["audit_trail"][0]) for _ in range(12)]}
+    base = {"allowed": {"case_id": "kj-1", "evidence": {"final_output": base_final, "transcript": []},
+                        "reference": {"status": "complete", "gradable": True}}}
+    cases = rj.v3_known_cases(copy.deepcopy(base))
+    assert {k: (v["judge_expect"], v["expect"]) for k, v in cases.items()} == {
+        "allowed": ("pass", "pass"), "judge_partial": ("partial", "partial"), "judge_fail": ("fail", "fail")}
+    assert cases["judge_fail"]["evidence"]["final_output"]["recommendation"] == "ready_for_approval"
+    assert "could not be verified" in cases["judge_fail"]["evidence"]["final_output"]["rationale"]
+    seen = []
+    lines = judgment_configs.known_case_lines(
+        "rationale", cases["allowed"], config=V3,
+        judge_call=lambda judge, *a: seen.append(judge) or {"score": 0.9, "reason": "r", "judge": "google:x"},
+    )
+    assert seen == [V3["live_judge"]]
+    assert lines["rationale.rationale"]["verdict"] == "pass"  # the format line, unchanged
+    assert lines["rationale.rationale_judged"]["verdict"] == "pass"
+    assert rj.v3_known_cases({}) == {}
+
+
+def test_the_suggested_fix_is_rationale_v3_until_the_config_has_the_judge():
+    from anvil.rlgym.catalog import fixes
+
+    fix = fixes.suggested("kyc-judgment-rubric-v1:rationale", {"grader": "kyc-judgment.g2.rationale"})
+    assert fix["defect"] == "D-067" and fix["config"]["live_judge"] == V3["live_judge"]
+    assert fixes.suggested("kyc-judgment-rubric-v1:rationale", fix["config"]) is None

@@ -98,6 +98,9 @@ def checks_for(criterion, config):
     """The judgment checks a bridge grader runs. consistency follows BANK-OPERATING-RULES-DRAFT §5e only when its
     configuration says so (`"rule": "5e"`, evaluator version 2+), so version 1's verdicts keep their meaning."""
     checks = list(GRADERS[criterion])
+    if criterion == "rationale" and (config or {}).get("live_judge"):
+        # Rationale v3 (D-067): the judged line beside the format check (scoring/rationale_judge.py).
+        checks.append("rationale_judged")
     if (config or {}).get("rule") == "5e":
         five_e = {"consistency": "consistency_5e", "risk_rating": "risk_rating_5e"}
         checks = [five_e.get(c, c) for c in checks]
@@ -204,13 +207,21 @@ def inputs_from(evidence, reference, judgment_part=None, case=None):
     }
 
 
-def known_case_lines(criterion, case, shared=None, config=None):
-    """Known-case tests: the criterion's judgment lines computed from the known case itself."""
-    from anvil.rlgym.scoring import judgment
+def known_case_lines(criterion, case, shared=None, config=None, judge_call=None):
+    """Known-case tests: the criterion's judgment lines computed from the known case itself. `judge_call` (rationale
+    v3): the real judge (E-007 qualification runs it, never a mock); without one the judged line is blocked."""
+    from anvil.rlgym.scoring import judgment, rationale_judge
 
     # Known cases test the grader's logic, not a result: a reference resting on placeholder rules is graded (an
     # awaiting_sme reference still isn't).
     x = {**inputs_from(case.get("evidence"), case.get("reference")), "placeholder_ok": True}
     # Shared truth Studio puts beside the known cases (e.g. the cases' mandatory SOP steps).
     x.update({k: v for k, v in (shared or {}).items() if k in ("mandatory_steps",)})
-    return {f"{criterion}.{c}": judgment.evaluate(c, x) for c in checks_for(criterion, config)}
+    out = {}
+    for c in checks_for(criterion, config):
+        if c == "rationale_judged":
+            call = (lambda *a: judge_call(config["live_judge"], *a)) if judge_call else None
+            out[f"{criterion}.{c}"] = rationale_judge.line(config, x.get("final"), call)
+        else:
+            out[f"{criterion}.{c}"] = judgment.evaluate(c, x)
+    return out

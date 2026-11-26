@@ -15,6 +15,7 @@ from anvil.rlgym.common import GymError, audit, emit, require, sha
 from anvil.rlgym.scoring import sandbox
 
 KNOWN_CASE_EXPECT = {"allowed": "pass", "disallowed": "fail", "missing_evidence": "blocked"}
+JUDGE_GATEWAY = None  # tests: a fake gateway factory for the rationale v3 judge (never the real network)
 
 
 def _framework(c, runtime_id, version):
@@ -403,23 +404,39 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
 
     graded = judgment_configs.grader_of(row["config"])
     shared = {k: v for k, v in (row["known_cases"] or {}).items() if not isinstance(v, dict)}
+    from anvil.rlgym.scoring import rationale_judge
+
+    # Rationale v3: qualification runs the real judge (E-007), under the judge approval's caps; never a mock.
+    judged = graded == "rationale" and rationale_judge.is_judged(row["config"])
+    judge_call = rationale_judge.scorer_call(c, ws, gateway_factory=JUDGE_GATEWAY) if judged else None
+    agreement_rows = []
     for name, case in ({} if blocks_sha else row["known_cases"]).items():
         if not isinstance(case, dict):
             continue
         expect = case.get("expect", KNOWN_CASE_EXPECT.get(name))
+        lines = (
+            judgment_configs.known_case_lines(
+                graded, case, shared, config=row["config"], judge_call=judge_call
+            )
+            if graded
+            else None
+        )
+        if judged and case.get("judge_expect"):
+            jl = lines.get(f"{graded}.rationale_judged") or {}
+            agreement_rows.append(
+                {
+                    "name": name,
+                    "expected": case["judge_expect"],
+                    "judged": jl.get("verdict"),
+                    "score": (jl.get("actual") or {}).get("score"),
+                }
+            )
         out = sandbox.run(
             fw,
             row["config"],
             case["evidence"],
             case["reference"],
-            extra={
-                "judgment_results": judgment_configs.known_case_lines(
-                    graded, case, shared, config=row["config"]
-                ),
-                "criterion": graded,
-            }
-            if graded
-            else None,
+            extra={"judgment_results": lines, "criterion": graded} if graded else None,
         )
         checks.append(
             {
@@ -429,6 +446,21 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
                 "verdict": out["verdict"],
                 "result": "pass" if out["verdict"] == expect else "fail",
                 "detail": out.get("detail", []),
+            }
+        )
+    if judged:
+        a = rationale_judge.agreement(agreement_rows)
+        checks.append(
+            {
+                "name": "judge_agreement",
+                "case_id": None,
+                "expected": f"judge agrees on {a['required']:.0%} of judged known cases",
+                "verdict": f"{a['agreed']} of {a['judged']} ({a['rate']:.0%})",
+                "result": "pass" if a["passed"] else "fail",
+                "detail": [
+                    f"{r['name']}: expected {r['expected']}, judged {r['judged']} (score {r['score']})"
+                    for r in a["rows"]
+                ],
             }
         )
     known = [ch for ch in checks if ch["name"] in KNOWN_CASE_EXPECT]
@@ -525,6 +557,11 @@ def fix_known_cases(config, base, sent):
     from anvil.rlgym.catalog import judgment_configs
 
     rule = {}
+    if judgment_configs.grader_of(config) == "rationale" and (config or {}).get("live_judge"):
+        # Rationale v3 (D-067): the judge's known cases for E-007 (scoring/rationale_judge.py).
+        from anvil.rlgym.scoring import rationale_judge
+
+        rule = rationale_judge.v3_known_cases(base)
     if (config or {}).get("rule") == "5e":
         rule = {
             "consistency": judgment_configs.CONSISTENCY_5E_KNOWN_CASES,

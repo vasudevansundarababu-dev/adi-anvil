@@ -239,8 +239,31 @@ SUGGESTED["golden-kyc-blocks:identification_verification"] = {
 }
 
 
+def _rationale_v3():
+    from anvil.rlgym.scoring import rationale_judge
+
+    return {
+        "defect": "D-067",
+        "reason": (
+            "D-067: rationale was a format check only; v3 adds the rationale's reasoning judged by "
+            "google gemini-3.8-flash under the owner-approved rubric (25 Nov), the format check kept as its own line"
+        ),
+        "source": "rlgym:D-067",
+        "config": rationale_judge.v3_config(
+            {
+                "grader": "kyc-judgment.g2.rationale",
+                "evidence": "final_output",
+                "reference": "adi.utility.reference.v2",
+            }
+        ),
+    }
+
+
 def suggested(cid, config):
     """The suggested fix for this configuration, unless its configuration already is that fix."""
+    if cid == "kyc-judgment-rubric-v1:rationale":
+        fix = _rationale_v3()
+        return None if (config or {}).get("live_judge") else fix
     fix = SUGGESTED.get(cid)
     if not fix or (config or {}).get("extra_blocks") == fix["config"]["extra_blocks"]:
         return None

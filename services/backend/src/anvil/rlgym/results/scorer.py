@@ -57,6 +57,10 @@ JUDGMENT_CHECKS = {
     "procedure_output": "the answer has every required field and a valid decision",
     "evidence_judgment": "issues raised only where the evidence shows them; screening read right",
     "rationale": "the rationale names the recommendation and cites a rule",
+    "rationale_judged": (
+        "the rationale's reasoning, judged by a live model under the owner-approved rubric (each conclusion follows "
+        "from a principle citing an applied rule and seen evidence; nothing contradicts the decision)"
+    ),
     "process_adherence": "every mandatory SOP step is done, in order",
     "missing_facts": "the missing facts the reference lists are stated",
     "audit_faithfulness": "the audit trail cites only data the environment returned (invented evidence is critical)",
@@ -268,6 +272,14 @@ def describe(
             from anvil.rlgym.scoring.judgment import RATIONALE_LABEL
 
             parts = [f"KYC Judgment checks (rationale): {RATIONALE_LABEL}"]
+            if config.get("live_judge"):
+                j, rub = config["live_judge"], config.get("rubric") or {}
+                parts = [
+                    f"KYC Judgment checks (rationale): format line: {RATIONALE_LABEL}; judged line: "
+                    f"{j['provider']} {j['model_id']}, rubric {rub.get('source')}, pass at "
+                    f"{(rub.get('thresholds') or {}).get('pass')} and partial at "
+                    f"{(rub.get('thresholds') or {}).get('partial')}"
+                ]
         out["expected_values"] = SOURCES["case_reference"]
     elif config.get("rules"):
         checks = [_rule_check(r) for r in config["rules"]]

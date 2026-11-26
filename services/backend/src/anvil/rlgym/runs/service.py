@@ -164,6 +164,19 @@ def _live_line(ctx, v):
     }, None
 
 
+# A rationale judge prompt: the rubric and the agent's reasoning (at most 12,000 characters) in tokens, generously.
+JUDGE_PROMPT_TOKENS = 5000
+
+
+def _live_judge_of(ctx, e):
+    row = ctx.c.execute(
+        "SELECT config FROM catalog.evaluator_configurations WHERE workspace_id=%s AND id=%s AND version=%s",
+        (ctx.ws, e["configuration_id"], e["version"]),
+    ).fetchone()
+    judge = ((row or {}).get("config") or {}).get("live_judge")
+    return judge if isinstance(judge, dict) and judge.get("model_id") else None
+
+
 def admission_check(ctx, body):
     """Every item of the checklist (SCREENS 3.18), plus everything Start run freezes into the manifest."""
     items = []
@@ -456,6 +469,13 @@ def admission_check(ctx, body):
             "; ".join(bad) or None,
         )
         resolved["evaluator_versions"] = evaluator_versions
+        # Rationale v3 (D-067): a configuration judged by a live model needs that judge's approval (listed below).
+        resolved["live_judges"] = [
+            {"configuration": f"{e['configuration_id']} v{e['version']}", **judge}
+            for e in evaluator_versions
+            for judge in [_live_judge_of(ctx, e)]
+            if judge
+        ]
         # Verifier plug-ins (D22): each plug-in block binds a qualified version now; the manifest freezes it.
         from anvil.rlgym.plugins import service as plugins
 
@@ -688,6 +708,35 @@ def admission_check(ctx, body):
             )
         except GymError as exc:
             item("live_approval", False, f"{m['name']}: live approval", exc.message)
+    # Rationale v3: every live judge the run's evaluators name, with its approval (use judge) and what it may cost.
+    from anvil.rlgym.live import judge as live_judge
+
+    judged_episodes = (cases_n + prompts_n) * (attempts or 1)
+    for j in resolved.get("live_judges") or []:
+        a = live_approvals.find(ctx.c, ctx.ws, j["provider"], j["model_id"], "judge")
+        worst = (
+            live_approvals.max_cost(a, JUDGE_PROMPT_TOKENS, live_judge.MAX_OUT) * judged_episodes
+            if a
+            else 0
+        )
+        try:
+            live_approvals.require_for(
+                ctx.c,
+                ctx.ws,
+                j["provider"],
+                j["model_id"],
+                "judge",
+                requested_by=ctx.actor.id,
+                estimate_usd=worst,
+            )
+            item(
+                "judge_approval",
+                True,
+                f"{j['configuration']}: judge {j['provider']} {j['model_id']}, approval {a['id']} covers "
+                f"${float(worst):.4f} ({judged_episodes} episodes, at most one judge call each)",
+            )
+        except GymError as exc:
+            item("judge_approval", False, f"{j['configuration']}: judge approval", exc.message)
     item(
         "budget",
         budget > 0 and projected <= budget,
