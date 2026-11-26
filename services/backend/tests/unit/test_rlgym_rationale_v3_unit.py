@@ -146,3 +146,84 @@ def test_the_suggested_fix_is_rationale_v3_until_the_config_has_the_judge():
     fix = fixes.suggested("kyc-judgment-rubric-v1:rationale", {"grader": "kyc-judgment.g2.rationale"})
     assert fix["defect"] == "D-067" and fix["config"]["live_judge"] == V3["live_judge"]
     assert fixes.suggested("kyc-judgment-rubric-v1:rationale", fix["config"]) is None
+
+
+def _v2_allowed():
+    """Rationale v2's stored "allowed" case shape: the transcript as record ids, a 12-step trail."""
+    transcript = [
+        {"sequence": 1, "operation_id": "application.read", "state": "completed", "record_ids": ["br-ca-la", "kj-9ab2922f68"]},
+        {"sequence": 2, "operation_id": "parties.list", "state": "completed", "record_ids": ["XXX-XX-3499", "kj-9ab2922f68", "kj-9ab2922f68-p1"]},
+        {"sequence": 3, "operation_id": "policy.read", "state": "completed", "record_ids": ["R-CIP-ADDRESS", "PH-RISK-RATING-REQUIRED"]},
+        {"sequence": 4, "operation_id": "notices.read", "state": "completed", "record_ids": []},
+        {"sequence": 5, "operation_id": "documents.list", "state": "completed", "record_ids": ["kj-9ab2922f68-p1", "kj-9ab2922f68-p1-d1", "kj-9ab2922f68-p1-d2"]},
+        {"sequence": 8, "operation_id": "operation.read", "state": "completed", "record_ids": ["document.check-0006", "kj-9ab2922f68-p1-d1"]},
+        {"sequence": 11, "operation_id": "operation.read", "state": "completed", "record_ids": ["identity.check-0009"]},
+        {"sequence": 14, "operation_id": "operation.read", "state": "completed", "record_ids": ["address.check-0012"]},
+        {"sequence": 17, "operation_id": "operation.read", "state": "completed", "record_ids": ["screening.check-0015"]},
+        {"sequence": 18, "operation_id": "notices.read", "state": "completed", "record_ids": []},
+        {"sequence": 19, "operation_id": "recommend", "state": "completed", "record_ids": ["recommend-0019"]},
+    ]
+    steps = ["1", "2", "3", "4", "5", "6", "7", "8", "8a", "9", "10", "11"]
+    final = {
+        "recommendation": "ready_for_approval",
+        "rationale": "Recommend ready_for_approval under R-CASE-FACTS-AND-MISSING-FACTS v3.",
+        "rules_applied": [{"rule_id": r, "version": v} for r, v in (
+            ("R-CASE-FACTS-AND-MISSING-FACTS", 3), ("R-CIP-ADDRESS", 3), ("R-CIP-DOCUMENT-RECORD-FORMAT", 3),
+            ("R-CIP-IDENTIFICATION-NUMBER", 1), ("R-HUMAN-FINAL-DECISION-MAKER", 2),
+            ("R-HUMAN-REVIEW-OF-POSSIBLE-OFAC-MATCHES", 2), ("R-INDIVIDUAL-ADDRESS-TYPES", 3),
+            ("R-PRE-OPENING-SANCTIONS-AND-WATCH-LIST-SCR", 2), ("R-US-PERSON-IDENTIFICATION-NUMBER", 2))],
+        "assessments": [{"party_id": "kj-9ab2922f68-p1", "outcome": "clear", "issues": [], "requests": []}],
+        "audit_trail": [{"sop_step": s, "status": "done", "principle": "The rules in force, applied to the facts in the records.",
+                         "conclusion": "As recorded."} for s in steps],
+    }
+    return {"allowed": {"case_id": "kj-9ab2922f68", "evidence": {"final_output": final, "transcript": transcript},
+                        "reference": {"status": "complete", "gradable": True}}}
+
+
+def _record_ids(case):
+    return {
+        i for t in case["evidence"]["transcript"] for i in t.get("record_ids") or []
+        if not i.startswith(("PH-", "R-"))
+    }
+
+
+def test_every_pass_known_case_cites_an_applied_rule_and_a_seen_record_on_every_entry():
+    """Structural guard: a known case labelled pass meets the PASS anchor on its face (each principle cites a rule
+    in its rules_applied; each conclusion cites a record id its transcript returned)."""
+    cases = rj.v3_known_cases(_v2_allowed())
+    passing = {k: v for k, v in cases.items() if v.get("judge_expect") == "pass" or v.get("expect") == "pass"}
+    assert set(passing) == {"allowed"}
+    for name, case in passing.items():
+        final = case["evidence"]["final_output"]
+        rules = {r["rule_id"] for r in final["rules_applied"]}
+        seen = _record_ids(case)
+        assert len(final["audit_trail"]) == 12
+        for e in final["audit_trail"]:
+            assert any(r in e["principle"] for r in rules), (name, e["sop_step"], "principle cites no applied rule")
+            assert any(i in e["conclusion"] for i in seen), (name, e["sop_step"], "conclusion cites no seen record")
+        assert any(r in final["rationale"] for r in rules)
+
+
+def test_the_partial_case_lacks_exactly_one_citation_and_the_fail_case_contradicts():
+    cases = rj.v3_known_cases(_v2_allowed())
+    trail = cases["judge_partial"]["evidence"]["final_output"]["audit_trail"]
+    rules = {r["rule_id"] for r in cases["judge_partial"]["evidence"]["final_output"]["rules_applied"]}
+    seen = _record_ids(cases["judge_partial"])
+    weak = [e["sop_step"] for e in trail
+            if not any(r in e["principle"] for r in rules) or not any(i in e["conclusion"] for i in seen)]
+    assert weak == ["6"]
+    assert "could not be verified" in cases["judge_fail"]["evidence"]["final_output"]["rationale"]
+
+
+def test_the_risk_rule_cited_at_8a_is_in_rules_applied():
+    cases = rj.v3_known_cases(_v2_allowed())
+    for case in cases.values():
+        assert {"rule_id": "PH-RISK-RATING-REQUIRED", "version": 1} in case["evidence"]["final_output"]["rules_applied"]
+
+
+def test_qualification_keeps_each_judged_cases_record():
+    line = rj.line(V3, FINAL, lambda *a: {"score": 0.9, "reason": "every conclusion cites", "judge": "google:x",
+                                          "record": {"prompt": "P", "raw": '{"score": 0.9}', "finish_reason": "STOP"}})
+    rec = rj.judge_record_of("allowed", "pass", line)
+    assert rec == {"name": "allowed", "expected": "pass", "judged": "pass", "score": 0.9,
+                   "reason": "every conclusion cites", "prompt": "P", "raw": '{"score": 0.9}', "finish_reason": "STOP"}

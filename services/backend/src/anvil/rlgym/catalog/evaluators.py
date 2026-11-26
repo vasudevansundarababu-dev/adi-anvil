@@ -423,14 +423,7 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
         )
         if judged and case.get("judge_expect"):
             jl = lines.get(f"{graded}.rationale_judged") or {}
-            agreement_rows.append(
-                {
-                    "name": name,
-                    "expected": case["judge_expect"],
-                    "judged": jl.get("verdict"),
-                    "score": (jl.get("actual") or {}).get("score"),
-                }
-            )
+            agreement_rows.append(rationale_judge.judge_record_of(name, case["judge_expect"], jl))
         out = sandbox.run(
             fw,
             row["config"],
@@ -461,6 +454,8 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
                     f"{r['name']}: expected {r['expected']}, judged {r['judged']} (score {r['score']})"
                     for r in a["rows"]
                 ],
+                # Each judged case's prompt, raw answer, score and reason (D-008, as run receipts keep them).
+                "judge_records": agreement_rows,
             }
         )
     known = [ch for ch in checks if ch["name"] in KNOWN_CASE_EXPECT]

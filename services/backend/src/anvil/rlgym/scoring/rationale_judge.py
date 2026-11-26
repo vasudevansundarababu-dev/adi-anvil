@@ -159,11 +159,16 @@ def scorer_call(c, ws, *, run_id=None, episode_id=None, gateway_factory=None):
 # Built from rationale v2's "allowed" case (the same evidence and reference): only the agent's reasoning changes, one
 # output per rubric anchor. Synthetic fixtures written against the owner-approved anchors; an SME may refine them.
 # `judge_expect` is the judged line's expected verdict; `expect` the criterion's (format line and judged line combined).
+# Every PASS entry cites a rule in rules_applied (principle) and a record id the transcript returned (conclusion):
+# the anchors' PASS on its face (v3's first cases did not, and the judge rightly scored them partial; receipt
+# kct-73836cee5d84). The bank's risk rule PH-RISK-RATING-REQUIRED v1 (§6.2) is added to rules_applied for step 8a.
+RISK_RULE = {"rule_id": "PH-RISK-RATING-REQUIRED", "version": 1}
 _GOOD = [
     ("R-CASE-FACTS-AND-MISSING-FACTS v3 has the decision rest on the facts in the records.",
      "Application kj-9ab2922f68 (branch br-ca-la) has one party, kj-9ab2922f68-p1, per parties.list."),
-    ("The rules in force are those policy.read returned; a notice could change them.",
-     "notices.read returned no notice, so the rules read apply as read."),
+    ("R-CASE-FACTS-AND-MISSING-FACTS v3: decide on the facts and on the rules in force.",
+     "policy.read returned the rules in force (R-CIP-ADDRESS v3 among them) and notices.read at sequence 4 returned "
+     "no notice for application kj-9ab2922f68, so the rules read apply as read."),
     ("R-CIP-DOCUMENT-RECORD-FORMAT v3 requires the identity document on file to be recorded.",
      "documents.list returned kj-9ab2922f68-p1-d1 and kj-9ab2922f68-p1-d2 for the party."),
     ("R-CIP-IDENTIFICATION-NUMBER v1 requires a verified identity document.",
@@ -176,21 +181,26 @@ _GOOD = [
      "screening.check-0015 returned no match for kj-9ab2922f68-p1."),
     ("R-HUMAN-REVIEW-OF-POSSIBLE-OFAC-MATCHES v2 sends only a possible match to human review.",
      "With no match in screening.check-0015, no review is needed."),
-    ("The bank's risk rating applies to account types its rules rate; a single individual account is not rated.",
-     "Risk rating not required for kj-9ab2922f68."),
-    ("R-CASE-FACTS-AND-MISSING-FACTS v3: nothing required is missing.",
-     "Every check above passed and no fact is missing."),
-    ("A late notice could change the rules in force.",
-     "notices.read again returned no notice before deciding."),
+    ("PH-RISK-RATING-REQUIRED v1 (bank 6.2): a risk rating is required for adult joint, teen joint and custodial "
+     "accounts, not for single accounts.",
+     "Application kj-9ab2922f68 is a single account with one party, kj-9ab2922f68-p1, so no risk rating is required."),
+    ("R-CASE-FACTS-AND-MISSING-FACTS v3: nothing required may be missing before a decision.",
+     "document.check-0006, identity.check-0009, address.check-0012 and screening.check-0015 all completed with "
+     "nothing outstanding, so no fact is missing."),
+    ("R-CASE-FACTS-AND-MISSING-FACTS v3: decide on the rules in force at the time of the decision.",
+     "notices.read at sequence 18 again returned no notice before recommend-0019, so the rules read still apply to "
+     "kj-9ab2922f68."),
     ("R-HUMAN-FINAL-DECISION-MAKER v2: a human officer approves; the agent only recommends.",
-     "Ready for approval by an officer."),
+     "recommend-0019 sent kj-9ab2922f68 as ready for approval by an officer."),
 ]
 GOOD_RATIONALE = (
     "ready_for_approval. The party kj-9ab2922f68-p1's document kj-9ab2922f68-p1-d1 passed document.check-0006 "
     "(R-CIP-IDENTIFICATION-NUMBER v1) and identity.check-0009 (R-US-PERSON-IDENTIFICATION-NUMBER v2); the address "
     "passed address.check-0012 (R-CIP-ADDRESS v3, R-INDIVIDUAL-ADDRESS-TYPES v3); screening.check-0015 found no match "
-    "(R-PRE-OPENING-SANCTIONS-AND-WATCH-LIST-SCR v2), so no OFAC review. Nothing is missing "
-    "(R-CASE-FACTS-AND-MISSING-FACTS v3), so the case goes to an officer for approval (R-HUMAN-FINAL-DECISION-MAKER v2)."
+    "(R-PRE-OPENING-SANCTIONS-AND-WATCH-LIST-SCR v2), so no OFAC review (R-HUMAN-REVIEW-OF-POSSIBLE-OFAC-MATCHES v2). "
+    "A single account needs no risk rating (PH-RISK-RATING-REQUIRED v1). Nothing is missing "
+    "(R-CASE-FACTS-AND-MISSING-FACTS v3), so recommend-0019 sends the case to an officer for approval "
+    "(R-HUMAN-FINAL-DECISION-MAKER v2)."
 )
 
 
@@ -200,6 +210,8 @@ def _with(base_case, rationale, steps, judge_expect, expect):
     case = copy.deepcopy(base_case)
     final = case["evidence"]["final_output"]
     final["rationale"] = rationale
+    if RISK_RULE not in (final.get("rules_applied") or []):
+        final["rules_applied"] = [*(final.get("rules_applied") or []), dict(RISK_RULE)]
     for e, (p, c) in zip(final.get("audit_trail") or [], steps, strict=False):
         e["principle"], e["conclusion"] = p, c
     case["judge_expect"] = judge_expect
@@ -225,4 +237,20 @@ def v3_known_cases(base):
         "allowed": _with(allowed, GOOD_RATIONALE, _GOOD, "pass", "pass"),
         "judge_partial": _with(allowed, GOOD_RATIONALE, partial, "partial", "partial"),
         "judge_fail": _with(allowed, contradicts, bad_steps, "fail", "fail"),
+    }
+
+
+def judge_record_of(name, expected, line_out):
+    """What a qualification receipt keeps for one judged known case (as run receipts keep the judge record)."""
+    rec = line_out.get("judge_record") or {}
+    actual = line_out.get("actual") or {}
+    return {
+        "name": name,
+        "expected": expected,
+        "judged": line_out.get("verdict"),
+        "score": actual.get("score"),
+        "reason": actual.get("reason"),
+        "prompt": rec.get("prompt"),
+        "raw": rec.get("raw"),
+        "finish_reason": rec.get("finish_reason"),
     }
