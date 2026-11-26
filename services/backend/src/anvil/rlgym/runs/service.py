@@ -715,7 +715,10 @@ def admission_check(ctx, body):
     for j in resolved.get("live_judges") or []:
         a = live_approvals.find(ctx.c, ctx.ws, j["provider"], j["model_id"], "judge")
         worst = (
-            live_approvals.max_cost(a, JUDGE_PROMPT_TOKENS, live_judge.MAX_OUT) * judged_episodes
+            live_approvals.max_cost(
+                a, JUDGE_PROMPT_TOKENS, int(j.get("max_output_tokens") or live_judge.MAX_OUT)
+            )
+            * judged_episodes
             if a
             else 0
         )

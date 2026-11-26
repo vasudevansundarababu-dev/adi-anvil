@@ -180,6 +180,7 @@ def answer_rubric(
     episode_id=None,
     gateway_factory=None,
     threshold=DEFAULT_THRESHOLD,
+    max_output_tokens=MAX_OUT,
 ):
     """One judge answer {pass, score, reason, judge} from the model named `model_id`, through the gateway, under an
     active approval for that model with use `judge`. None when live calls are off or no approval names the model (the
@@ -196,7 +197,7 @@ def answer_rubric(
     if not a:
         return None
     prompt = f"Rubric: {rubric}\n\nText to grade:\n{str(text)[:8000]}"
-    worst = approvals.max_cost(a, len(prompt) // 3 + 100, MAX_OUT)
+    worst = approvals.max_cost(a, len(prompt) // 3 + 100, max_output_tokens)
     if not approvals.room(c, ws, a, run_id, worst):
         return {"blocked": "the judge approval's cap would be crossed; not judged"}
     if gateway_factory is None:
@@ -208,7 +209,7 @@ def answer_rubric(
             a["provider"],
             a["model_id"],
             [{"role": "system", "content": JUDGE}, {"role": "user", "content": prompt}],
-            max_output_tokens=MAX_OUT,
+            max_output_tokens=max_output_tokens,
             temperature=0,
         )
     except Ambiguous as exc:

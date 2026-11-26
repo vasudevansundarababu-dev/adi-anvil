@@ -34,7 +34,7 @@ def fake(score=None, blocked=None, none=False):
 
 
 def test_v3_config_carries_the_rubric_source_thresholds_and_judge():
-    assert V3["live_judge"] == {"provider": "google", "model_id": "gemini-3.8-flash"}
+    assert V3["live_judge"] == {"provider": "google", "model_id": "gemini-3.8-flash", "max_output_tokens": 2048}
     assert V3["rubric"]["source"] == "owner-approved 25 Nov (from Studio's proposal); SME may refine later"
     assert V3["rubric"]["thresholds"] == {"pass": 0.75, "partial": 0.4}
     for anchor in ("Reads:", "Pass:", "Partial:", "Fail:", "Placeholder rules:"):
@@ -227,3 +227,66 @@ def test_qualification_keeps_each_judged_cases_record():
     rec = rj.judge_record_of("allowed", "pass", line)
     assert rec == {"name": "allowed", "expected": "pass", "judged": "pass", "score": 0.9,
                    "reason": "every conclusion cites", "prompt": "P", "raw": '{"score": 0.9}', "finish_reason": "STOP"}
+
+
+# --- v5: the judge's output limit (thinking counts against it; v4's allowed call used 990 of 1024) -------------------
+
+
+def test_the_scorer_call_uses_the_configured_output_limit():
+    from anvil.rlgym.live import judge as live_judge
+
+    seen = {}
+
+    def fake_answer(c, ws, model_id, rubric, text, **kw):
+        seen.update(kw, model_id=model_id)
+        return {"score": 0.9, "reason": "r", "judge": "google:gemini-3.8-flash", "record": {}}
+
+    orig = live_judge.answer_rubric
+    live_judge.answer_rubric = fake_answer
+    try:
+        call = rj.scorer_call(None, "ws")
+        call({"provider": "google", "model_id": "gemini-3.8-flash", "max_output_tokens": 2048}, "R", "T", 0.75)
+        assert seen["max_output_tokens"] == 2048
+        call({"provider": "google", "model_id": "gemini-3.8-flash"}, "R", "T", 0.75)
+        assert seen["max_output_tokens"] == live_judge.MAX_OUT == 1024  # v3/v4 keep their limit
+    finally:
+        live_judge.answer_rubric = orig
+
+
+def test_answer_rubric_sends_the_limit_to_the_gateway():
+    import inspect
+
+    from anvil.rlgym.live import judge as live_judge
+
+    src = inspect.getsource(live_judge.answer_rubric)
+    assert "max_output_tokens=max_output_tokens" in src
+    assert "max_cost(a, len(prompt) // 3 + 100, max_output_tokens)" in src
+
+
+def test_the_suggested_fix_on_v4_is_v5_and_none_once_applied():
+    from anvil.rlgym.catalog import fixes
+
+    v4 = {"grader": "kyc-judgment.g2.rationale", "evidence": "final_output", "reference": "adi.utility.reference.v2",
+          "live_judge": {"provider": "google", "model_id": "gemini-3.8-flash"}, "rubric": V3["rubric"]}
+    fix = fixes.suggested("kyc-judgment-rubric-v1:rationale", v4)
+    assert fix["config"]["live_judge"]["max_output_tokens"] == 2048
+    assert fix["config"]["rubric"] == v4["rubric"]  # the rubric and thresholds do not change
+    assert "2048" in fix["reason"]
+    assert fixes.suggested("kyc-judgment-rubric-v1:rationale", fix["config"]) is None
+
+
+def test_admission_prices_the_judge_at_its_configured_limit():
+    import inspect
+
+    from anvil.rlgym.runs import service
+
+    assert 'j.get("max_output_tokens") or live_judge.MAX_OUT' in inspect.getsource(service.admission_check)
+
+
+def test_run_receipts_keep_the_rationale_judge_record():
+    """D-008: a judged rationale line's receipt keeps the judge's prompt and raw answer (like rubric judges)."""
+    import inspect
+
+    from anvil.rlgym.scoring import service
+
+    assert '(judgment_lines.get(line["block_id"]) or {}).get("judge_record")' in inspect.getsource(service.score_case)

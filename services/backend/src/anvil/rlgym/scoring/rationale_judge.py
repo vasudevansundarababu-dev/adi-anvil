@@ -14,7 +14,8 @@ pass and never judged by a mock. No output → blocked; no rationale at all → 
 
 import json
 
-JUDGE = {"provider": "google", "model_id": "gemini-3.8-flash"}
+# v5: room for the judge's thinking before its JSON (v4's "allowed" call used 990 of 1024; a cut answer is blocked).
+JUDGE = {"provider": "google", "model_id": "gemini-3.8-flash", "max_output_tokens": 2048}
 THRESHOLDS = {"pass": 0.75, "partial": 0.4}  # score >= 0.75 pass; >= 0.4 partial; below fail
 RUBRIC_SOURCE = "owner-approved 25 Nov (from Studio's proposal); SME may refine later"
 # The rubric as approved (coordinator's text from Studio's proposal; owner: "Approve the rationale anchors").
@@ -147,6 +148,8 @@ def scorer_call(c, ws, *, run_id=None, episode_id=None, gateway_factory=None):
             episode_id=episode_id,
             gateway_factory=gateway_factory,
             threshold=threshold,
+            # The configuration's own limit (v5: 2048); v3/v4 name none and keep the judge default (1024).
+            max_output_tokens=int(judge.get("max_output_tokens") or live_judge.MAX_OUT),
         )
         if got and got.get("judge") and not got["judge"].startswith(f"{judge['provider']}:"):
             return {"blocked": f"the approval found is for {got['judge']}, not {judge['provider']}"}
