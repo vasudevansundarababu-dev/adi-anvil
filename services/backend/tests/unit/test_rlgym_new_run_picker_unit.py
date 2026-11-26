@@ -18,3 +18,18 @@ def test_the_models_are_grouped_and_the_judgment_mocks_labelled():
     assert "KYC Judgment mocks (synthetic)" in SRC
     assert "Golden KYC mocks (synthetic)" in SRC
     assert "mock-judgment-" in SRC
+
+
+# --- run 3 Haiku pilot (26 Nov 2026): twice started on "Haiku 5.5 live · $0.30/episode" (v4), the dropdown's default --
+
+
+def test_the_model_set_has_no_default():
+    src = (ROOT / "apps/web/src/components/rlgym/Runs.tsx").read_text()
+    assert "setModelSet(sets.data.items[0].id)" not in src
+    assert "— choose a model set —" in src
+
+
+def test_start_waits_for_a_chosen_line_up_and_names_it():
+    src = (ROOT / "apps/web/src/components/rlgym/Runs.tsx").read_text()
+    assert "const chosen =" in src and "chosen &&" in src.split("const canStart =")[1].split("\n")[0]
+    assert "Runs on:" in src  # the models and versions, shown next to Start

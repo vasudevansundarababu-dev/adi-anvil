@@ -258,9 +258,7 @@ function NewRun() {
   // The first saved version is the default until the person picks one (derived, so a pick is never overwritten).
   const suite = suitePick || saved[0]?.id || '';
   const projectName = (projects.data?.items ?? []).find((p: any) => p.project_id === project)?.name;
-  useEffect(() => {
-    if (!modelSet && sets.data?.items?.length) setModelSet(sets.data.items[0].id);
-  }, [sets.data, modelSet]);
+  // No default line-up: the person chooses a saved model set or Custom (run 3's pilot twice started on the first set).
   useEffect(() => {
     if (!name && projectName && sets.data) {
       const set = (sets.data?.items ?? []).find((s: any) => s.id === modelSet);
@@ -303,7 +301,12 @@ function NewRun() {
     const now = members.filter((m: any) => m.system_id !== system_id);
     setCustom(on ? [...now, { system_id, system_version: version }] : now);
   };
-  const canStart = check?.passed && me.profile !== 'viewer' && !starting;
+  // A line-up is chosen: a saved model set, or Custom with at least one model ticked.
+  const chosen = custom ? custom.length > 0 : Boolean(modelSet);
+  const lineUp = members
+    .map((m: any) => `${m.system_id} v${m.system_version}`)
+    .join(', ');
+  const canStart = chosen && check?.passed && me.profile !== 'viewer' && !starting;
   async function start() {
     setStarting(true);
     try {
@@ -343,6 +346,9 @@ function NewRun() {
         ) : (
           <p className="wait">Choose a project and a suite.</p>
         )}
+        <p className="banner" role="status">
+          <strong>Runs on: {chosen && lineUp ? lineUp : 'no model chosen yet'}</strong>
+        </p>
         <div className="row">
           <button className="primary" disabled={!canStart} onClick={start}>
             {starting ? 'Starting…' : 'Start run'}
@@ -394,7 +400,7 @@ function NewRun() {
           <label>
             Model set
             <select
-              value={custom ? 'custom' : modelSet}
+              value={custom ? 'custom' : modelSet || ''}
               onChange={(e) => {
                 if (e.target.value === 'custom') setCustom([]);
                 else {
@@ -403,6 +409,9 @@ function NewRun() {
                 }
               }}
             >
+              <option value="" disabled>
+                — choose a model set —
+              </option>
               {(sets.data?.items ?? []).map((s: any) => (
                 <option key={s.id} value={s.id}>
                   {s.name} (v{s.version})
