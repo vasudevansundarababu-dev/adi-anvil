@@ -155,7 +155,7 @@ def _live_line(ctx, v):
         # exactly as before.
         **{
             k: (int(a[k]) if k == "tier_threshold_tokens" else float(a[k]))
-            for k in approvals.PRICE_FIELDS[2:] + ("tier_threshold_tokens",)
+            for k in approvals.PRICE_FIELDS[2:] + ("tier_threshold_tokens", approvals.HOURLY_FIELD)
             if a.get(k) is not None
         },
         "params": v["params"] or {},

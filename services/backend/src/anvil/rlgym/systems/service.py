@@ -289,6 +289,14 @@ def _num(params, name, minimum, required=False, exclusive=False):
 CACHING_PROVIDERS = ("anthropic", "vertex")
 
 
+def hf_serving(serving):
+    """A Hugging Face model's serving: an Inference Endpoint on the allowlisted host (the token goes nowhere else)."""
+    from anvil.rlgym.live.gateway import hf_endpoint
+
+    url = (serving or {}).get("endpoint_url") if isinstance(serving, dict) else None
+    return {"mode": "inference_endpoint", "endpoint_url": hf_endpoint(url)}
+
+
 def check_prompt_caching(params, provider, model_id):
     """params.prompt_caching: a boolean, for Claude (Anthropic, or Claude on Vertex) only. Off is the same as left
     out (D-052), so turning it off gives back the same config hash."""
@@ -396,7 +404,9 @@ def _validate(ctx, body):
         "provider": provider,
         "model_id": model_id,
         "hf_revision": body.get("hf_revision"),
-        "serving": body.get("serving")
+        "serving": hf_serving(body.get("serving"))
+        if provider == "huggingface"
+        else body.get("serving")
         or ({"mode": "controlled_mock"} if provider == "mock" else {"mode": "provider_api"}),
         "params": params,
         "limits": limits,
@@ -638,9 +648,9 @@ def _live_probe(ctx, v):
     except GymError as exc:
         approvals.record(ctx.c, ctx.ws, a, "probe", "error", note=exc.message)
         return "unreachable", "live", None, {"error": exc.message, "approval": a["id"]}, 0
-    cost = approvals.call_cost(a, out)
-    approvals.record(ctx.c, ctx.ws, a, "probe", "ok", completion=out, cost=cost)
     latency = int((time.perf_counter() - started) * 1000)
+    cost = approvals.call_cost(a, out, elapsed_s=latency / 1000)
+    approvals.record(ctx.c, ctx.ws, a, "probe", "ok", completion=out, cost=cost)
     return (
         "ok",
         "live",
@@ -649,6 +659,8 @@ def _live_probe(ctx, v):
             "approval": a["id"],
             "model_returned": out.model_returned,
             "tokens": [out.tokens_in, out.tokens_out],
+            # Hugging Face: the revision and context limits the endpoint reported (/info).
+            **({"endpoint": out.endpoint} if getattr(out, "endpoint", None) else {}),
         },
         float(cost),
     )

@@ -29,6 +29,8 @@ export default function LiveApprovals() {
     price_out_above_per_mtok_usd: '',
     price_cache_write_above_per_mtok_usd: '',
     price_cache_read_above_per_mtok_usd: '',
+    // A dedicated endpoint billed per hour (Hugging Face Inference Endpoint): metered by wall time.
+    price_per_hour_usd: '',
     prices_note: '',
     expires_at: '',
   });
@@ -92,6 +94,9 @@ export default function LiveApprovals() {
                           cache write ${Number(a.price_cache_write_per_mtok_usd ?? 0)} · read $
                           {Number(a.price_cache_read_per_mtok_usd)}
                         </small>
+                      )}
+                      {a.price_per_hour_usd != null && (
+                        <small> · ${Number(a.price_per_hour_usd)} / hour (metered by wall time)</small>
                       )}
                       {a.tier_threshold_tokens != null && (
                         <small>
@@ -215,6 +220,16 @@ export default function LiveApprovals() {
                     100,000 tokens) has a threshold and the prices above it.
                   </small>
                 </p>
+                <div className="row">
+                  <label>
+                    Hourly price (USD per hour)
+                    <input value={form.price_per_hour_usd} onChange={set('price_per_hour_usd')} />
+                    <small>
+                      For an endpoint billed by uptime (Hugging Face Inference Endpoint). A call is metered as
+                      the time since the episode&rsquo;s previous call; set the token prices to 0.
+                    </small>
+                  </label>
+                </div>
                 <div className="row">
                   <label>
                     Cache write price per million tokens (USD)

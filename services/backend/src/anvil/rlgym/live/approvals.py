@@ -40,6 +40,11 @@ PRICE_FIELDS = (
     "price_cache_read_above_per_mtok_usd",
 )
 REQUIRED_PRICES = ("price_in_per_mtok_usd", "price_out_per_mtok_usd")
+# A dedicated endpoint (Hugging Face Inference Endpoint) is billed per hour of uptime, not per token (migration 075).
+# With price_per_hour_usd a call costs the wall time since the episode's previous call x the hourly price (an episode
+# costs its wall time), plus any per-token prices. Uptime outside runs (idle, warm-up) is the provider's bill, not
+# metered here.
+HOURLY_FIELD = "price_per_hour_usd"
 
 
 def price_fields(body):
@@ -57,6 +62,22 @@ def price_fields(body):
         except Exception:
             raise GymError("VALIDATION_FAILED", f"{name} must be a number", {"field": name}) from None
         require(out[name] >= 0, "VALIDATION_FAILED", f"{name} must not be negative", field=name)
+    raw = body.get(HOURLY_FIELD)
+    if raw is None or raw == "":
+        out[HOURLY_FIELD] = None
+    else:
+        try:
+            out[HOURLY_FIELD] = Decimal(str(raw))
+        except Exception:
+            raise GymError(
+                "VALIDATION_FAILED", f"{HOURLY_FIELD} must be a number", {"field": HOURLY_FIELD}
+            ) from None
+        require(
+            out[HOURLY_FIELD] >= 0,
+            "VALIDATION_FAILED",
+            f"{HOURLY_FIELD} must not be negative",
+            field=HOURLY_FIELD,
+        )
     t = body.get("tier_threshold_tokens")
     if t is None or t == "":
         out["tier_threshold_tokens"] = None
@@ -108,9 +129,16 @@ def _tiers(a):
     return [_tier(a, False)] + ([_tier(a, True)] if a.get("tier_threshold_tokens") else [])
 
 
-def call_cost(a, completion):
+def _hourly(a, seconds):
+    hourly = a.get(HOURLY_FIELD)
+    if hourly is None or not seconds:
+        return Decimal(0)
+    return Decimal(str(hourly)) * Decimal(str(round(float(seconds), 3))) / Decimal(3600)
+
+
+def call_cost(a, completion, elapsed_s=None):
     """USD for one answered call at the approval's prices: uncached input, cache writes, cache reads and output, in
-    the tier its prompt falls in."""
+    the tier its prompt falls in; plus, for an hourly-priced endpoint, `elapsed_s` of its uptime."""
     write = int(getattr(completion, "cache_write_tokens", 0) or 0)
     read = int(getattr(completion, "cache_read_tokens", 0) or 0)
     prompt = completion.tokens_in + write + read
@@ -121,7 +149,7 @@ def call_cost(a, completion):
         + Decimal(write) * pw
         + Decimal(read) * pr
         + Decimal(completion.tokens_out) * pout
-    ) / Decimal(1_000_000)
+    ) / Decimal(1_000_000) + _hourly(a, elapsed_s)
 
 
 def _now():
@@ -199,8 +227,8 @@ def create(ctx, body):
              price_in_per_mtok_usd,price_out_per_mtok_usd,prices_note,approved_by,expires_at,
              price_cache_write_per_mtok_usd,price_cache_read_per_mtok_usd,tier_threshold_tokens,
              price_in_above_per_mtok_usd,price_out_above_per_mtok_usd,price_cache_write_above_per_mtok_usd,
-             price_cache_read_above_per_mtok_usd)
-           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+             price_cache_read_above_per_mtok_usd,price_per_hour_usd)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
         (
             aid,
             ctx.ws,
@@ -222,6 +250,7 @@ def create(ctx, body):
             prices["price_out_above_per_mtok_usd"],
             prices["price_cache_write_above_per_mtok_usd"],
             prices["price_cache_read_above_per_mtok_usd"],
+            prices[HOURLY_FIELD],
         ),
     ).fetchone()
     audit(
@@ -333,14 +362,17 @@ def require_for(
     return a
 
 
-def max_cost(a, tokens_in, max_out, caching=False):
+def max_cost(a, tokens_in, max_out, caching=False, timeout_s=None):
     """The most one call can cost (the cap check and an ambiguous call): every input token at the dearest input price
     of any tier (with `caching`, the cache-write price too), and the output at the dearest output price. Without tiers
     or caching this is the approval's single prices, as before."""
     tiers = _tiers(a)
     pin = max(max(t[0], t[2]) if caching else t[0] for t in tiers)
     pout = max(t[1] for t in tiers)
-    return (Decimal(tokens_in) * pin + Decimal(max_out) * pout) / Decimal(1_000_000)
+    # An hourly endpoint: at most the call's timeout of uptime (the time since the last call is metered as it passes).
+    return (Decimal(tokens_in) * pin + Decimal(max_out) * pout) / Decimal(1_000_000) + _hourly(
+        a, timeout_s
+    )
 
 
 def room(c, ws, a, run_id, next_max):

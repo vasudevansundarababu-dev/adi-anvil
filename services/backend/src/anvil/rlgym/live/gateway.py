@@ -21,6 +21,7 @@ Rules:
 import json
 import os
 import stat
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
@@ -40,6 +41,33 @@ KEY_NAMES = {
 PROVIDERS = tuple(KEY_NAMES)
 ANTHROPIC_VERSION = "2023-06-01"
 VERTEX_ANTHROPIC_VERSION = "vertex-2023-10-16"
+
+
+HF_ENDPOINT_SUFFIX = ".endpoints.huggingface.cloud"
+
+
+def hf_endpoint(url):
+    """The Inference Endpoint base URL, or VALIDATION_FAILED: https, a host under *.endpoints.huggingface.cloud, no
+    credentials, port or query in the URL. The HF token is only ever sent to such a host."""
+    raw = (url or "").strip().rstrip("/")
+    parts = urlsplit(raw)
+    host = parts.hostname or ""
+    ok = (
+        parts.scheme == "https"
+        and "@" not in parts.netloc
+        and parts.port is None
+        and not parts.query
+        and not parts.fragment
+        and host.endswith(HF_ENDPOINT_SUFFIX)
+        and host != HF_ENDPOINT_SUFFIX.lstrip(".")
+    )
+    if not ok:
+        raise GymError(
+            "VALIDATION_FAILED",
+            "A Hugging Face Inference Endpoint URL is https://<name>.<region>.endpoints.huggingface.cloud",
+            {"field": "serving.endpoint_url"},
+        )
+    return raw
 
 
 def live_enabled():
@@ -67,6 +95,8 @@ class Completion:
     # uncached remainder only; the prompt was tokens_in + cache_write_tokens + cache_read_tokens.
     cache_write_tokens: int = 0
     cache_read_tokens: int = 0
+    # Hugging Face: what the endpoint's /info reported (model, revision, context limits), checked before sending.
+    endpoint: dict | None = None
 
     @property
     def prompt_tokens(self):
@@ -334,11 +364,7 @@ class Gateway:
                     )
                 )
             # huggingface: a hosted Inference Endpoint serving the pinned revision
-            endpoint = ((serving or {}).get("endpoint_url") or "").rstrip("/")
-            if not endpoint.startswith("https://"):
-                raise GymError(
-                    "VALIDATION_FAILED", "A Hugging Face Inference Endpoint URL (https) is required"
-                )
+            endpoint = hf_endpoint((serving or {}).get("endpoint_url"))
             auth = {"Authorization": f"Bearer {key.get_secret_value()}"}
             try:
                 info = client.get(f"{endpoint}/info", headers=auth)
@@ -346,7 +372,8 @@ class Gateway:
                 raise GymError(
                     "LIVE_UNAVAILABLE", f"Endpoint not reachable: {type(exc).__name__}"
                 ) from None
-            served = (info.json() if info.status_code == 200 else {}).get("model_sha")
+            info_body = info.json() if info.status_code == 200 else {}
+            served = info_body.get("model_sha")
             if not hf_revision or served != hf_revision:
                 raise GymError(
                     "HASH_MISMATCH",
@@ -360,8 +387,15 @@ class Gateway:
             }
             if temperature is not None:
                 body["temperature"] = temperature
-            return _openai(
+            out = _openai(
                 self._postr(retries, client, f"{endpoint}/v1/chat/completions", auth, body)
+            )
+            return replace(
+                out,
+                endpoint={
+                    k: info_body.get(k)
+                    for k in ("model_id", "model_sha", "max_input_tokens", "max_total_tokens")
+                },
             )
 
 

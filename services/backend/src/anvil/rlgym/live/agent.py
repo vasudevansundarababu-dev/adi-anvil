@@ -91,6 +91,8 @@ class LiveCaller:
         self.tokens_in = self.tokens_out = 0
         self.cache_write_tokens = self.cache_read_tokens = 0
         self.cost = Decimal(0)
+        # An hourly-priced endpoint is metered by wall time: each call costs the time since the previous one ended.
+        self._last = time.monotonic()
 
     def _approval(self, c):
         a = c.execute(
@@ -125,7 +127,12 @@ class LiveCaller:
         with system_scope(self.ws) as c:
             a = self._approval(c)
             worst = approvals.max_cost(
-                a, est_in, self.max_out, caching=bool(self.params.get("prompt_caching"))
+                a,
+                est_in,
+                self.max_out,
+                caching=bool(self.params.get("prompt_caching")),
+                timeout_s=int(self.params.get("timeout_s") or 60)
+                + (time.monotonic() - self._last),
             )
             if self.episode_cap and self.cost + worst > self.episode_cap:
                 raise EpisodeCapReached(f"episode spend limit ${self.episode_cap} would be crossed")
@@ -174,7 +181,9 @@ class LiveCaller:
                     note=exc.message,
                 )
             raise
-        cost = approvals.call_cost(a, out)
+        now = time.monotonic()
+        cost = approvals.call_cost(a, out, elapsed_s=now - self._last)
+        self._last = now
         with system_scope(self.ws) as c:
             self._record_retries(c, a, getattr(out, "retries", ()))
             approvals.record(

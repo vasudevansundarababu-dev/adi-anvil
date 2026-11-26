@@ -199,6 +199,8 @@ function ModelForm({
   const [name, setName] = useState(initial.name ?? '');
   const [modelId, setModelId] = useState(initial.model_id ?? '');
   const [revision, setRevision] = useState(initial.hf_revision ?? '');
+  // Hugging Face: the Inference Endpoint (https://<name>.<region>.endpoints.huggingface.cloud); the token goes nowhere else.
+  const [endpoint, setEndpoint] = useState(initial.serving?.endpoint_url ?? '');
   const [temperature, setTemperature] = useState(
     initial.params?.temperature == null ? '' : String(initial.params.temperature),
   );
@@ -226,6 +228,10 @@ function ModelForm({
       name,
       model_id: modelId,
       hf_revision: kind === 'open_weight' && provider === 'huggingface' ? revision : undefined,
+      serving:
+        kind === 'open_weight' && provider === 'huggingface'
+          ? { mode: 'inference_endpoint', endpoint_url: endpoint.trim() }
+          : undefined,
       params: {
         // Empty: no temperature is sent (some models, e.g. Haiku 5.5, reject sampling parameters).
         temperature: temperature.trim() === '' ? undefined : Number(temperature),
@@ -331,6 +337,21 @@ function ModelForm({
             />
             <small>
               “Use latest” needs Hugging Face access, which is off locally; paste the commit hash.
+            </small>
+          </label>
+        )}
+        {kind === 'open_weight' && provider === 'huggingface' && (
+          <label>
+            Inference Endpoint URL
+            <input
+              value={endpoint}
+              onChange={(e) => setEndpoint(e.target.value)}
+              placeholder="https://<name>.<region>.aws.endpoints.huggingface.cloud"
+            />
+            <small>
+              A TGI endpoint serving the pinned revision. Only *.endpoints.huggingface.cloud is accepted,
+              so the Hugging Face token is never sent elsewhere. Test now checks the revision and shows the
+              context window.
             </small>
           </label>
         )}
