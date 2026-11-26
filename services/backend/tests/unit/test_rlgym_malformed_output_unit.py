@@ -156,3 +156,21 @@ def test_data_seen_as_one_string_is_unverifiable_not_one_invented_id_per_letter(
     ]
     final = {**BASE, "audit_trail": trail}
     assert judgment.evaluate("procedure_output", x(final))["verdict"] == "fail"
+
+
+def test_a_failed_run_can_be_rescored():
+    """run-0247 ended 'failed' (every episode errored, six at scoring with their evidence sealed). A failed run is
+    finished: its sealed episodes are re-scored like a completed or cancelled run's."""
+    import inspect
+
+    from anvil.rlgym.runs import service as runs
+
+    src = inspect.getsource(runs.rescore)
+    assert 'run["state"] in ("completed", "cancelled", "failed")' in src
+
+
+def test_the_run_page_offers_rescore_for_a_failed_run():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[4] / "apps/web/src/components/rlgym/Runs.tsx").read_text()
+    assert "['completed', 'cancelled', 'failed'].includes(r.state) && canAct" in src

@@ -770,7 +770,7 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
                   {r.leaderboard && (
                     <Link href={`/gym?project=${r.project_id}`}>View on leaderboard</Link>
                   )}
-                  {r.state === 'completed' && canAct && (
+                  {['completed', 'cancelled', 'failed'].includes(r.state) && canAct && (
                     <button
                       title="Grades the recorded episodes again with the current qualified evaluator versions; no model is called"
                       onClick={() => {

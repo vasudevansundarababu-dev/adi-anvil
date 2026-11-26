@@ -1353,8 +1353,9 @@ def rescore(ctx, run_id, body):
     called; earlier passes are kept and the run is marked re-scored."""
     _can_run(ctx.actor)
     run = _run(ctx, run_id)
+    # A failed run is finished too (e.g. every episode errored at scoring with its evidence sealed).
     require(
-        run["state"] in ("completed", "cancelled"),
+        run["state"] in ("completed", "cancelled", "failed"),
         "CONFLICT",
         "Only a finished run can be re-scored",
     )
