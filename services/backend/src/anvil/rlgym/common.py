@@ -274,3 +274,28 @@ def verify_signature(request_headers, body: bytes, secret_env="RLGYM_REGISTRY_WE
 def require(condition, code, message, **details):
     if not condition:
         raise GymError(code, message, details)
+
+
+PER_PAGE = 25
+
+
+def paginate(items, page=None, q=None, fields=(), per_page=PER_PAGE):
+    """B (owner, 26 Nov 2026): a list as one page of `per_page`, after a case-insensitive search over the named fields
+    only (never a secret or a reference). Without `page` every item comes back as before (pickers and other callers).
+    A page past the end is the last page; an empty list is one empty page."""
+    if page is None:
+        return {"items": items}
+    require(isinstance(page, int) and page >= 1, "VALIDATION_FAILED", "page starts at 1", field="page")
+    needle = (q or "").strip().lower()
+    if needle:
+        items = [
+            r for r in items if any(needle in str(r.get(f) if r.get(f) is not None else "").lower() for f in fields)
+        ]
+    total = len(items)
+    pages = max(1, -(-total // per_page))
+    number = min(page, pages)
+    start = (number - 1) * per_page
+    return {
+        "items": items[start : start + per_page],
+        "page": {"number": number, "per_page": per_page, "total": total, "pages": pages, "q": q or None},
+    }

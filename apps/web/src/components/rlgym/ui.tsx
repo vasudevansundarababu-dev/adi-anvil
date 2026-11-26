@@ -146,3 +146,73 @@ export function Search({
     </form>
   );
 }
+
+// B (owner, 26 Nov 2026): list search and pages kept in the URL (?q=…&page=…&state=…), so a reload or a shared link
+// shows the same page. Read after mount (no hydration mismatch); written back with history.replaceState. Changing the
+// search or a filter goes back to page 1.
+export function useListQuery(filters: string[] = []) {
+  const keys = ['q', 'page', ...filters];
+  const [state, setState] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const s: Record<string, string> = {};
+    for (const k of keys) {
+      const v = p.get(k);
+      if (v) s[k] = v;
+    }
+    setState(s);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const set = (k: string, v: string) =>
+    setState((prev) => {
+      const next: Record<string, string> = { ...prev, [k]: v };
+      if (!v) delete next[k];
+      if (k !== 'page') delete next.page;
+      const p = new URLSearchParams(window.location.search);
+      for (const key of keys) {
+        if (next[key]) p.set(key, next[key]);
+        else p.delete(key);
+      }
+      const qs = p.toString();
+      window.history.replaceState(window.history.state, '', window.location.pathname + (qs ? `?${qs}` : ''));
+      return next;
+    });
+  const page = Math.max(1, Number(state.page || 1) || 1);
+  const params = new URLSearchParams({
+    page: String(page),
+    ...(state.q ? { q: state.q } : {}),
+    ...Object.fromEntries(filters.filter((k) => state[k]).map((k) => [k, state[k]])),
+  }).toString();
+  return {
+    q: state.q ?? '',
+    page,
+    get: (k: string) => state[k] ?? '',
+    set,
+    setPage: (n: number) => set('page', n > 1 ? String(n) : ''),
+    params,
+  };
+}
+
+export function Pager({
+  page,
+  onPage,
+}: {
+  page?: { number: number; pages: number; total: number; per_page: number } | null;
+  onPage: (n: number) => void;
+}) {
+  if (!page) return null;
+  return (
+    <div className="row pager" role="navigation" aria-label="Pages">
+      <button disabled={page.number <= 1} onClick={() => onPage(page.number - 1)}>
+        ← Prev
+      </button>
+      <small>
+        Page {page.number} of {page.pages} · {page.total} {page.total === 1 ? 'item' : 'items'} ({page.per_page} per
+        page)
+      </small>
+      <button disabled={page.number >= page.pages} onClick={() => onPage(page.number + 1)}>
+        Next →
+      </button>
+    </div>
+  );
+}

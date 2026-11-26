@@ -16,6 +16,7 @@ from anvil.rlgym.catalog import evaluators, inbox, registry, selection, template
 from anvil.rlgym.common import (
     GymError,
     idempotent,
+    paginate,
     require,
     scope,
     service_client,
@@ -254,7 +255,9 @@ def routes():
             )
 
     @r.get(W + "/catalog/environments")
-    def environments(ws: str, request: Request, q: str | None = None, state: str | None = None):
+    def environments(
+        ws: str, request: Request, q: str | None = None, state: str | None = None, page: int | None = None
+    ):
         with scope(request, ws, services=STUDIO) as ctx:
             sql, params = "SELECT * FROM catalog.environment_versions WHERE true", []
             if q:
@@ -264,9 +267,13 @@ def routes():
                 sql += " AND state=%s"
                 params.append(state)
             rows = ctx.c.execute(sql + " ORDER BY contract_id, version DESC", params).fetchall()
-            for row in rows:
+            # B: one page (searched in SQL above), the receipts read for that page only.
+            out = paginate(rows, page)
+            for row in out["items"]:
                 _environment_extras(ctx, row)
-            return ok({"items": rows}, request)
+            if "page" in out:
+                out["page"]["q"] = q or None
+            return ok(out, request)
 
     def _environment_extras(ctx, row):
         receipts = registry.latest_receipts(ctx.c, row["id"])
@@ -513,16 +520,21 @@ def routes():
             )
 
     @r.get(W + "/catalog/evaluators")
-    def evaluator_list(ws: str, request: Request, q: str | None = None, state: str | None = None):
+    def evaluator_list(
+        ws: str, request: Request, q: str | None = None, state: str | None = None, page: int | None = None
+    ):
         with scope(request, ws, services=STUDIO) as ctx:
-            rows = evaluators.list_configurations(ctx.c, ctx.ws, q, state)
-            for row in rows:
+            # B: one page (searched by list_configurations), "used by" read for that page only.
+            out = paginate(evaluators.list_configurations(ctx.c, ctx.ws, q, state), page)
+            if "page" in out:
+                out["page"]["q"] = q or None
+            for row in out["items"]:
                 row["used_by"] = ctx.c.execute(
                     """SELECT p.project_id, p.name FROM projects.evaluator_selection_rules r JOIN projects.projects p USING (workspace_id, project_id)
                        WHERE r.workspace_id=%s AND r.configuration_id=%s AND r.valid_to IS NULL AND r.resolved_version=%s""",
                     (ctx.ws, row["id"], row["version"]),
                 ).fetchall()
-            return ok({"items": rows}, request)
+            return ok(out, request)
 
     @r.get(W + "/catalog/evaluators/{cid}/versions/{version}")
     def evaluator_get(ws: str, cid: str, version: int, request: Request):
@@ -742,9 +754,14 @@ def routes():
             return ok(idempotent(ctx, request, body, run), request, 201)
 
     @r.get(W + "/templates")
-    def template_list(ws: str, request: Request, q: str | None = None, state: str | None = None):
+    def template_list(
+        ws: str, request: Request, q: str | None = None, state: str | None = None, page: int | None = None
+    ):
         with scope(request, ws, services=STUDIO) as ctx:
-            return ok({"items": templates.list_templates(ctx.c, ctx.ws, q, state)}, request)
+            out = paginate(templates.list_templates(ctx.c, ctx.ws, q, state), page)  # B
+            if "page" in out:
+                out["page"]["q"] = q or None
+            return ok(out, request)
 
     @r.get(W + "/templates/{tid}/versions/{version}")
     def template_get(ws: str, tid: str, version: int, request: Request):

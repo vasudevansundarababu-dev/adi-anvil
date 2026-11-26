@@ -4,7 +4,7 @@
 // Nothing here calls a model; live calls also need ANVIL_LIVE_PROVIDERS_ENABLED=true and a key in the allowlist.
 import { useState } from 'react';
 import { GymApiError, get, send, when, wsBase } from './api';
-import { Badge, Failure, Loading, useData, useGym } from './ui';
+import { Badge, Failure, Loading, Pager, Search, useData, useGym, useListQuery } from './ui';
 
 const PROVIDERS = [
   'anthropic',
@@ -21,7 +21,9 @@ const USES = ['agent', 'judge', 'generator', 'probe', 'key_test'];
 
 export default function LiveApprovals() {
   const { ws, me, say } = useGym();
-  const { data, error, reload } = useData<any>(`${wsBase(ws)}/live/approvals`);
+  // B: search (id, provider, model, state), a state filter and the page kept in the URL; 25 per page.
+  const lq = useListQuery(['state']);
+  const { data, error, reload } = useData<any>(`${wsBase(ws)}/live/approvals?${lq.params}`);
   const [form, setForm] = useState<any>({
     provider: 'anthropic',
     model_id: '',
@@ -97,6 +99,23 @@ export default function LiveApprovals() {
                 }
               />
             </p>
+            <div className="toolbar">
+              <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search approvals" />
+              <label>
+                <small>State</small>
+                <select
+                  value={lq.get('state')}
+                  onChange={(e) => lq.set('state', e.target.value)}
+                  aria-label="Approval state"
+                >
+                  <option value="">All</option>
+                  <option value="active">Active</option>
+                  <option value="revoked">Revoked</option>
+                  <option value="expired">Expired</option>
+                </select>
+              </label>
+            </div>
+            <Pager page={data.page} onPage={lq.setPage} />
             <table className="blocks">
               <thead>
                 <tr>

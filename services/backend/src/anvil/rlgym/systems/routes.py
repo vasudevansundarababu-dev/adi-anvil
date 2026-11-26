@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Body, Request
 
-from anvil.rlgym.common import idempotent, scope
+from anvil.rlgym.common import idempotent, paginate, scope
 from anvil.rlgym.routes import W, ok
 from anvil.rlgym.systems import service
 
@@ -17,15 +17,13 @@ def routes():
         q: str | None = None,
         kind: str | None = None,
         status: str | None = None,
+        page: int | None = None,
     ):
         with scope(request, ws) as ctx:
-            return ok(
-                {
-                    "items": service.list_systems(ctx, q, kind, status),
-                    "live_enabled": service.live_enabled(),
-                },
-                request,
-            )
+            out = paginate(service.list_systems(ctx, q, kind, status), page)  # B (searched by list_systems)
+            if "page" in out:
+                out["page"]["q"] = q or None
+            return ok({**out, "live_enabled": service.live_enabled()}, request)
 
     # Owner, 26 Nov: pre-filled forms (suggestions only; nothing is saved). Before /systems/{sid} so it isn't a model id.
     @r.get(W + "/systems/form-defaults")
@@ -63,18 +61,19 @@ def routes():
             )
 
     @r.get(W + "/live/approvals")
-    def live_approvals(ws: str, request: Request):
-        """Live approvals with spend so far (people only). No key or secret is ever part of this."""
+    def live_approvals(
+        ws: str, request: Request, q: str | None = None, state: str | None = None, page: int | None = None
+    ):
+        """Live approvals with spend so far (people only). No key or secret is ever part of this. B: search by id,
+        provider, model or state; filter by state (active, revoked, expired); pages of 25 when `page` is given."""
         from anvil.rlgym.live import approvals
 
         with scope(request, ws, services=(), people=True) as ctx:
-            return ok(
-                {
-                    "items": approvals.list_all(ctx.c, ctx.ws),
-                    "live_enabled": service.live_enabled(),
-                },
-                request,
-            )
+            rows = approvals.list_all(ctx.c, ctx.ws)
+            if state:
+                rows = [r for r in rows if r["state"] == state]
+            out = paginate(rows, page, q, ("id", "provider", "model_id", "state", "approved_by"))
+            return ok({**out, "live_enabled": service.live_enabled()}, request)
 
     @r.post(W + "/live/approvals", status_code=201)
     def live_approve(ws: str, request: Request, body: dict = Body(default_factory=dict)):
@@ -155,12 +154,13 @@ def routes():
             )
 
     @r.get(W + "/keys")
-    def keys(ws: str, request: Request, provider: str | None = None):
+    def keys(
+        ws: str, request: Request, provider: str | None = None, q: str | None = None, page: int | None = None
+    ):
         with scope(request, ws) as ctx:
-            return ok(
-                {"items": service.list_keys(ctx, provider), "live_enabled": service.live_enabled()},
-                request,
-            )
+            # B: search over the public (masked) fields only.
+            out = paginate(service.list_keys(ctx, provider), page, q, ("id", "name", "provider", "status", "last4"))
+            return ok({**out, "live_enabled": service.live_enabled()}, request)
 
     @r.post(W + "/keys", status_code=201)
     def add_key(ws: str, request: Request, body: dict = Body(default_factory=dict)):

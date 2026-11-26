@@ -8,7 +8,7 @@ import PluginsPanel from './Plugins';
 import { GymApiError, get, send, short, startAction, when, wsBase } from './api';
 import { Keys, Models } from './Models';
 import { labelOf } from './RLGym';
-import { Badge, Env, Failure, Hash, Loading, Search, Tabs, useData, useGym } from './ui';
+import { Badge, Env, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery } from './ui';
 
 export default function Admin({ parts }: { parts: string[] }) {
   const section = parts[0] ?? 'models';
@@ -45,17 +45,17 @@ export default function Admin({ parts }: { parts: string[] }) {
 
 function Environments() {
   const { ws } = useGym();
-  const [q, setQ] = useState('');
-  const [state, setState] = useState('');
-  const params = new URLSearchParams({ ...(q ? { q } : {}), ...(state ? { state } : {}) });
-  const { data, error } = useData<any>(`${wsBase(ws)}/catalog/environments?${params}`);
+  // B: search, state filter and page kept in the URL; 25 per page.
+  const lq = useListQuery(['state']);
+  const state = lq.get('state');
+  const { data, error } = useData<any>(`${wsBase(ws)}/catalog/environments?${lq.params}`);
   return (
     <>
       <div className="toolbar">
-        <Search value={q} onChange={setQ} placeholder="Search environments" />
+        <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search environments" />
         <label>
           <small>State</small>
-          <select value={state} onChange={(e) => setState(e.target.value)} aria-label="State">
+          <select value={state} onChange={(e) => lq.set('state', e.target.value)} aria-label="State">
             <option value="">All</option>
             <option value="qualified">Qualified</option>
             <option value="failed">Failed</option>
@@ -66,6 +66,7 @@ function Environments() {
           Read-only view of Studio&apos;s registry (local stub). No register, revoke or delete here.
         </small>
       </div>
+      <Pager page={data?.page} onPage={lq.setPage} />
       <Loading data={data} error={error}>
         {() => (
           <div className="table-wrap">
@@ -455,10 +456,10 @@ function knownCases(row: any) {
 
 function Evaluators() {
   const { ws, say } = useGym();
-  const [q, setQ] = useState('');
-  const [state, setState] = useState('');
-  const params = new URLSearchParams({ ...(q ? { q } : {}), ...(state ? { state } : {}) });
-  const configs = useData<any>(`${wsBase(ws)}/catalog/evaluators?${params}`);
+  // B: search, state filter and page kept in the URL; 25 per page.
+  const lq = useListQuery(['state']);
+  const state = lq.get('state');
+  const configs = useData<any>(`${wsBase(ws)}/catalog/evaluators?${lq.params}`);
   const frameworks = useData<any>(`${wsBase(ws)}/catalog/frameworks`);
   const [dialog, setDialog] = useState<{ fid: string; action: 'deprecate' | 'revoke' } | null>(
     null,
@@ -525,12 +526,12 @@ function Evaluators() {
       </Loading>
       <div className="toolbar">
         <h3>Evaluator configurations</h3>
-        <Search value={q} onChange={setQ} placeholder="Search configurations" />
+        <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search configurations" />
         <label>
           <small>State</small>
           <select
             value={state}
-            onChange={(e) => setState(e.target.value)}
+            onChange={(e) => lq.set('state', e.target.value)}
             aria-label="Configuration state"
           >
             <option value="">All</option>
@@ -542,6 +543,7 @@ function Evaluators() {
           </select>
         </label>
       </div>
+      <Pager page={configs.data?.page} onPage={lq.setPage} />
       <Loading data={configs.data} error={configs.error}>
         {() => (
           <div className="table-wrap scroll">
@@ -975,19 +977,19 @@ function EvaluatorPage({ cid, version }: { cid: string; version: string }) {
 
 function Templates() {
   const { ws } = useGym();
-  const [q, setQ] = useState('');
-  const [state, setState] = useState('');
-  const params = new URLSearchParams({ ...(q ? { q } : {}), ...(state ? { state } : {}) });
-  const { data, error } = useData<any>(`${wsBase(ws)}/templates?${params}`);
+  // B: search, state filter and page kept in the URL; 25 per page.
+  const lq = useListQuery(['state']);
+  const state = lq.get('state');
+  const { data, error } = useData<any>(`${wsBase(ws)}/templates?${lq.params}`);
   return (
     <>
       <div className="toolbar">
-        <Search value={q} onChange={setQ} placeholder="Search templates" />
+        <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search templates" />
         <label>
           <small>State</small>
           <select
             value={state}
-            onChange={(e) => setState(e.target.value)}
+            onChange={(e) => lq.set('state', e.target.value)}
             aria-label="Template state"
           >
             <option value="">All</option>
@@ -998,6 +1000,7 @@ function Templates() {
         </label>
         <small>Read-only: templates change only in Studio.</small>
       </div>
+      <Pager page={data?.page} onPage={lq.setPage} />
       <Loading data={data} error={error}>
         {() => (
           <div className="table-wrap">

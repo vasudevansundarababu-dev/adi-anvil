@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { GymApiError, send, startAction, when, wsBase } from './api';
-import { Badge, Failure, Hash, Loading, Search, Tabs, useData, useGym } from './ui';
+import { Badge, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery } from './ui';
 
 const STATUS_TONE: Record<string, string> = {
   Ready: 'ready',
@@ -59,20 +59,20 @@ export function Models({ parts }: { parts: string[] }) {
 
 function ModelList({ kind }: { kind: 'open_weight' | 'frontier' }) {
   const { ws, say } = useGym();
-  const [q, setQ] = useState('');
-  const [status, setStatus] = useState('');
+  // B: search, status filter and page kept in the URL; 25 per page.
+  const lq = useListQuery(['status']);
+  const status = lq.get('status');
   const [form, setForm] = useState<any>(null);
-  const params = new URLSearchParams({ kind, ...(q ? { q } : {}), ...(status ? { status } : {}) });
-  const list = useData<any>(`${wsBase(ws)}/systems?${params}`);
+  const list = useData<any>(`${wsBase(ws)}/systems?kind=${kind}&${lq.params}`);
   return (
     <>
       <div className="toolbar">
-        <Search value={q} onChange={setQ} placeholder="Search models" />
+        <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search models" />
         <label>
           <small>Status</small>
           <select
             value={status}
-            onChange={(e) => setStatus(e.target.value)}
+            onChange={(e) => lq.set('status', e.target.value)}
             aria-label="Model status"
           >
             <option value="">All</option>
@@ -85,6 +85,7 @@ function ModelList({ kind }: { kind: 'open_weight' | 'frontier' }) {
           New model
         </button>
       </div>
+      <Pager page={list.data?.page} onPage={lq.setPage} />
       {list.data && !list.data.live_enabled && (
         <small>
           Live provider calls are off locally. Models on a real provider are recorded and show “Live
@@ -779,7 +780,9 @@ function ModelSets() {
 
 export function Keys() {
   const { ws, me, say } = useGym();
-  const { data, error, reload } = useData<any>(`${wsBase(ws)}/keys`);
+  // B: search (masked fields only) and page kept in the URL; 25 per page.
+  const lq = useListQuery();
+  const { data, error, reload } = useData<any>(`${wsBase(ws)}/keys?${lq.params}`);
   const [form, setForm] = useState<{ rotate?: any } | null>(null);
   const [provider, setProvider] = useState('anthropic');
   const [name, setName] = useState('');
@@ -821,6 +824,10 @@ export function Keys() {
           Add key
         </button>
       </div>
+      <div className="toolbar">
+        <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search keys" />
+      </div>
+      <Pager page={data?.page} onPage={lq.setPage} />
       <Loading data={data} error={error}>
         {() => (
           <div className="table-wrap">
