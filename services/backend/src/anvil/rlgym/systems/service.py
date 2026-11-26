@@ -305,21 +305,16 @@ def hf_serving(serving):
 
 
 def check_prompt_caching(params, provider, model_id):
-    """params.prompt_caching: a boolean, for Claude (Anthropic, or Claude on Vertex) only. Off is the same as left
-    out (D-052), so turning it off gives back the same config hash."""
+    """params.prompt_caching: a boolean. Off is the same as left out (D-052), so turning it off gives back the same
+    config hash. Owner, 26 Nov ("enable cache" for every model): on is accepted for every provider. Claude (Anthropic,
+    or Claude on Vertex) gets cache_control markers; for the others it records that the conversation is kept
+    append-only for the provider's own prefix caching (nothing extra is sent; prefill.caching_note says what)."""
     if "prompt_caching" not in params:
         return
     v = params["prompt_caching"]
     require(isinstance(v, bool), "VALIDATION_FAILED", "prompt_caching is true or false", field="prompt_caching")
     if not v:
         params.pop("prompt_caching")
-        return
-    require(
-        provider in CACHING_PROVIDERS and str(model_id).startswith("claude"),
-        "VALIDATION_FAILED",
-        "Prompt caching is for Claude models (Anthropic or Vertex)",
-        field="prompt_caching",
-    )
 
 
 def _validate(ctx, body):

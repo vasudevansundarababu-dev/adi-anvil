@@ -226,8 +226,10 @@ def test_the_flag_is_a_boolean_and_false_is_the_same_as_absent():
     assert p == {}  # one config hash with the flag off or left out (D-052)
     with pytest.raises(GymError):
         service.check_prompt_caching({"prompt_caching": "yes"}, "anthropic", "claude-haiku-5-5")
-    with pytest.raises(GymError):
-        service.check_prompt_caching({"prompt_caching": True}, "google", "gemini-3.8-flash")
+    # Owner, 26 Nov ("enable cache" for every model): on is accepted for every provider; only Claude gets markers.
+    p = {"prompt_caching": True}
+    service.check_prompt_caching(p, "google", "gemini-3.8-flash")
+    assert p == {"prompt_caching": True}
 
 
 def test_migration_keeps_approvals_final_and_is_additive():

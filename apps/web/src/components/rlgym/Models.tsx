@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { GymApiError, send, startAction, when, wsBase } from './api';
 import { Badge, Failure, Hash, Loading, Search, Tabs, useData, useGym } from './ui';
 
@@ -228,6 +228,33 @@ function ModelForm({
   const [saving, setSaving] = useState(false);
   const keys = useData<any>(`${wsBase(ws)}/keys?provider=${provider}`);
   const key = keys.data?.items?.find((k: any) => k.is_default && k.status !== 'revoked');
+  // Owner, 26 Nov: a new model's form is pre-filled with Haiku's working setup (caching on). Suggestions only: the
+  // values stay editable and nothing is saved until Save. An open-weight endpoint's max output is clamped to fit
+  // its MAX_TOTAL_TOKENS (from the endpoint's settings or Test now's /info).
+  const [maxIn, setMaxIn] = useState('');
+  const [maxTotal, setMaxTotal] = useState('');
+  const hf = kind === 'open_weight' && provider === 'huggingface';
+  const defaults = useData<any>(
+    initial.edit
+      ? null
+      : `${wsBase(ws)}/systems/form-defaults?provider=${encodeURIComponent(provider)}${
+          hf && maxIn.trim() ? `&max_input=${Number(maxIn)}` : ''
+        }${hf && maxTotal.trim() ? `&max_total=${Number(maxTotal)}` : ''}`,
+  );
+  const filledFor = useRef<string | null>(null);
+  useEffect(() => {
+    const d = defaults.data;
+    if (!d) return;
+    if (filledFor.current !== provider) {
+      filledFor.current = provider;
+      setTimeoutS(String(d.params.timeout_s));
+      setMaxObs(String(d.params.max_observation_chars));
+      setCaching(Boolean(d.params.prompt_caching));
+      setRpm(String(d.limits.rpm));
+      setSpend(String(d.limits.spend_per_episode_usd));
+    }
+    setMaxTokens(String(d.params.max_output_tokens));
+  }, [defaults.data, provider]);
   async function save() {
     setFailure(null);
     setSaving(true);
@@ -353,6 +380,20 @@ function ModelForm({
             </small>
           </label>
         )}
+        {hf && !initial.edit && (
+          <div className="row">
+            <label>
+              Endpoint MAX_INPUT_TOKENS
+              <input type="number" min={1} value={maxIn} onChange={(e) => setMaxIn(e.target.value)} />
+            </label>
+            <label>
+              Endpoint MAX_TOTAL_TOKENS
+              <input type="number" min={1} value={maxTotal} onChange={(e) => setMaxTotal(e.target.value)} />
+            </label>
+          </div>
+        )}
+        {hf && defaults.data?.clamp?.note && <small role="note">{defaults.data.clamp.note}</small>}
+        {defaults.error && <Failure error={defaults.error} />}
         {kind === 'open_weight' && provider === 'huggingface' && (
           <label>
             Inference Endpoint URL
@@ -367,6 +408,12 @@ function ModelForm({
               context window.
             </small>
           </label>
+        )}
+        {defaults.data && (
+          <p className="banner" role="note">
+            Pre-filled from {defaults.data.from}: caching on, timeout, observation length, max output, rate and
+            spend. Check them before saving; nothing is saved until you save.
+          </p>
         )}
         {key ? (
           <small>
@@ -426,21 +473,16 @@ function ModelForm({
               is about 40000.
             </small>
           </label>
-          {(provider === 'anthropic' || provider === 'vertex') && (
-            <label>
-              <input
-                type="checkbox"
-                checked={caching}
-                onChange={(e) => setCaching(e.target.checked)}
-              />{' '}
-              Prompt caching
-              <small>
-                Marks the system prompt and the latest turn for the provider&rsquo;s prompt cache, so each
-                call reads the conversation so far instead of paying for it again. The requests are
-                otherwise the same. Claude models only.
-              </small>
-            </label>
-          )}
+          <label>
+            <input type="checkbox" checked={caching} onChange={(e) => setCaching(e.target.checked)} />{' '}
+            Prompt caching
+            <small>
+              {defaults.data?.caching?.what ??
+                (provider === 'anthropic' || provider === 'vertex'
+                  ? 'Marks the system prompt and the latest turn for the provider’s prompt cache.'
+                  : 'The provider’s own prefix caching, if it offers it; the conversation stays append-only. Nothing extra is sent.')}
+            </small>
+          </label>
           <label>
             Rate limit (rpm)
             <input type="number" min={1} value={rpm} onChange={(e) => setRpm(e.target.value)} />

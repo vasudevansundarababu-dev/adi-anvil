@@ -3,7 +3,7 @@
 // Admin → Live approvals: the owner's written permission for one provider and model, with caps and verified prices.
 // Nothing here calls a model; live calls also need ANVIL_LIVE_PROVIDERS_ENABLED=true and a key in the allowlist.
 import { useState } from 'react';
-import { GymApiError, send, when, wsBase } from './api';
+import { GymApiError, get, send, when, wsBase } from './api';
 import { Badge, Failure, Loading, useData, useGym } from './ui';
 
 const PROVIDERS = [
@@ -46,6 +46,38 @@ export default function LiveApprovals() {
   });
   const [failure, setFailure] = useState<GymApiError | null>(null);
   const admin = me.profile === 'admin';
+  // Owner, 26 Nov: choosing a model fills provider, exact id, revision, uses and prices from the RL Gym's dated,
+  // sourced price table (empty with "verify price" when it has no verified source). Suggestions only: the owner
+  // checks them, fills "Where and when you verified the prices", and records the approval.
+  const models = useData<any>(admin ? `${wsBase(ws)}/systems` : null);
+  const [suggested, setSuggested] = useState<any>(null);
+  async function fillFrom(systemId: string) {
+    const m = (models.data?.items ?? []).find((x: any) => x.system_id === systemId);
+    if (!m?.latest) return;
+    setFailure(null);
+    try {
+      const d = await get<any>(
+        `${wsBase(ws)}/live/approval-defaults?provider=${encodeURIComponent(m.latest.provider)}&model_id=${encodeURIComponent(m.latest.model_id)}`,
+      );
+      const blank = Object.fromEntries(
+        Object.keys(form)
+          .filter((k) => k.startsWith('price_') || k === 'tier_threshold_tokens')
+          .map((k) => [k, '']),
+      );
+      setForm({
+        ...form,
+        ...blank,
+        provider: d.provider,
+        model_id: d.model_id,
+        hf_revision: m.latest.hf_revision ?? '',
+        uses: d.uses,
+        ...Object.fromEntries(Object.entries(d.prices).map(([k, v]) => [k, String(v)])),
+      });
+      setSuggested({ ...d, model: `${m.name} v${m.latest.version}` });
+    } catch (e) {
+      setFailure(e as GymApiError);
+    }
+  }
   const set = (k: string) => (e: { target: { value: string } }) =>
     setForm({ ...form, [k]: e.target.value });
   return (
@@ -159,6 +191,27 @@ export default function LiveApprovals() {
             {admin && (
               <section className="card">
                 <h4>Record a live approval</h4>
+                <label>
+                  Fill from a model (suggestions; check before recording)
+                  <select value="" onChange={(e) => e.target.value && fillFrom(e.target.value)}>
+                    <option value="">Choose a model…</option>
+                    {(models.data?.items ?? [])
+                      .filter((m: any) => m.latest && m.latest.provider !== 'mock')
+                      .map((m: any) => (
+                        <option key={m.system_id} value={m.system_id}>
+                          {m.name} (v{m.latest.version}, {m.latest.provider})
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                {suggested && (
+                  <p className="banner" role="note">
+                    Filled from {suggested.model}.{' '}
+                    {suggested.source
+                      ? `Prices from ${suggested.source.where}, read ${suggested.source.read_on}; verify them on ${suggested.source.url} and say where and when below.`
+                      : `${suggested.note ?? 'Verify price.'}`}
+                  </p>
+                )}
                 <div className="row">
                   <label>
                     Provider

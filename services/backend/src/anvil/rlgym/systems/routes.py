@@ -27,6 +27,32 @@ def routes():
                 request,
             )
 
+    # Owner, 26 Nov: pre-filled forms (suggestions only; nothing is saved). Before /systems/{sid} so it isn't a model id.
+    @r.get(W + "/systems/form-defaults")
+    def form_defaults(
+        ws: str,
+        request: Request,
+        provider: str,
+        model_id: str | None = None,
+        max_input: int | None = None,
+        max_total: int | None = None,
+    ):
+        from anvil.rlgym.systems import prefill
+
+        with scope(request, ws) as ctx:
+            d = prefill.model_defaults(ctx.c, ctx.ws, provider, model_id)
+            if provider == "huggingface":
+                d["clamp"] = prefill.clamp_output(d["params"]["max_output_tokens"], max_input, max_total)
+                d["params"]["max_output_tokens"] = d["clamp"]["max_output_tokens"]
+            return ok(d, request)
+
+    @r.get(W + "/live/approval-defaults")
+    def approval_defaults(ws: str, request: Request, provider: str, model_id: str):
+        from anvil.rlgym.systems import prefill
+
+        with scope(request, ws):
+            return ok(prefill.approval_defaults(provider, model_id), request)
+
     @r.post(W + "/systems", status_code=201)
     def create(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws) as ctx:
