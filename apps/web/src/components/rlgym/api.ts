@@ -89,12 +89,16 @@ export async function get<T = any>(path: string): Promise<T> {
 // D-079: every write reports busy → done (with its data) or error, so the shell can show progress, confirm with a
 // link, or show the server's message. A check that isn't an action (admission check, suggestions) passes quiet.
 export type Activity = {
-  id: number;
+  id: number | string;
   phase: 'busy' | 'done' | 'error';
   method: string;
   path: string;
   data?: any;
   error?: ApiError;
+  // D-082 background actions: the job's own label, state (queued/running) and the link to its result.
+  label?: string;
+  state?: string;
+  href?: string | null;
 };
 const listeners = new Set<(a: Activity) => void>();
 export function onActivity(fn: (a: Activity) => void) {
@@ -162,6 +166,81 @@ export async function send<T = any>(
     if (!opts.quiet) report({ id, phase: 'error', method, path, error: err.error });
     throw err;
   }
+}
+
+// D-082: actions that make live calls (re-score, draft re-score, evaluator fix version and known-case tests, Test now,
+// key test) run as background jobs. POST /actions answers at once with the job (or the job already open for the same
+// action and subject); GET /actions/{id} is followed until done (its result, with a link) or failed (the server's
+// message and code). A job is followed once however many buttons or reloads ask for it.
+export type ActionKind =
+  | 'rescore'
+  | 'draft_rescore'
+  | 'evaluator_fix'
+  | 'evaluator_test'
+  | 'system_probe'
+  | 'key_test';
+
+const following = new Map<string, Promise<any>>();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export function followAction(ws: string, job: any, opts: { pollMs?: number } = {}): Promise<any> {
+  const known = following.get(job.id);
+  if (known) return known;
+  const pollMs = opts.pollMs ?? 1500;
+  const name = `${job.label ?? job.kind} ${job.subject}`;
+  const path = `${wsBase(ws)}/actions/${encodeURIComponent(job.id)}`;
+  const p = (async () => {
+    let state = job.state;
+    report({
+      id: job.id,
+      phase: 'busy',
+      method: 'POST',
+      path,
+      state,
+      label: job.already_open ? `${name} (already running; following it)` : name,
+    });
+    let cur = job;
+    while (cur.state === 'queued' || cur.state === 'running') {
+      await sleep(pollMs);
+      try {
+        cur = await get(path);
+      } catch (e) {
+        // No answer this time (a restart, a proxy hiccup): keep following; anything else ends the follow.
+        if (e instanceof GymApiError && e.error.code === NO_ANSWER) continue;
+        throw e;
+      }
+      if (cur.state !== state && (cur.state === 'queued' || cur.state === 'running')) {
+        state = cur.state;
+        report({ id: job.id, phase: 'busy', method: 'POST', path, state, label: name });
+      }
+    }
+    if (cur.state === 'done') {
+      report({ id: job.id, phase: 'done', method: 'POST', path, data: cur.result, href: cur.href, label: name });
+      return cur.result;
+    }
+    const error: ApiError = {
+      code: cur.error_code ?? 'ACTION_FAILED',
+      message: cur.error ?? `${name} failed`,
+      status: 0,
+    };
+    report({ id: job.id, phase: 'error', method: 'POST', path, error, label: name });
+    throw new GymApiError(error);
+  })();
+  following.set(job.id, p);
+  p.catch(() => undefined).finally(() => following.delete(job.id));
+  return p;
+}
+
+export async function startAction(
+  ws: string,
+  kind: ActionKind,
+  subject: string,
+  params: Record<string, unknown> = {},
+  opts: { pollMs?: number } = {},
+): Promise<any> {
+  // quiet: the job itself is reported (queued, running, done or failed), not the POST that queues it.
+  const job = await send('POST', `${wsBase(ws)}/actions`, { kind, subject, params }, undefined, { quiet: true });
+  return followAction(ws, job, opts);
 }
 
 export function short(versionId?: string | null) {

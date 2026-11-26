@@ -21,7 +21,7 @@ RLGYM = WEB / "src/components/rlgym"
 @pytest.mark.skipif(not shutil.which("node"), reason="node is not installed: api.ts client tests not run")
 def test_the_client_tests_pass():
     out = subprocess.run(
-        ["node", "--test", "tests/api.test.mts"], cwd=WEB, capture_output=True, text=True, timeout=120
+        ["node", "--test", "tests/api.test.mts", "tests/actions.test.mts"], cwd=WEB, capture_output=True, text=True, timeout=120
     )
     assert out.returncode == 0, out.stdout[-3000:] + out.stderr[-2000:]
     assert re.search(r"ℹ fail 0", out.stdout)

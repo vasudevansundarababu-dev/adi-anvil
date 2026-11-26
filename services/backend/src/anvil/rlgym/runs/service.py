@@ -1415,6 +1415,17 @@ def rescore(ctx, run_id, body):
     called; earlier passes are kept and the run is marked re-scored."""
     _can_run(ctx.actor)
     run = _run(ctx, run_id)
+    # D-082: one re-score of a run at a time. While a re-score job of this run is open, only that job may re-score it
+    # (a second click, a reload or an old client calling this route directly gets the running job's id instead).
+    from anvil.rlgym import actions
+
+    open_ = actions.open_job(ctx.c, ctx.ws, "rescore", run_id)
+    require(
+        not open_ or open_["id"] == getattr(ctx, "job_id", None),
+        "CONFLICT",
+        f"A re-score of {run_id} is already running (action {open_ and open_['id']}); it will appear when it finishes",
+        action_id=open_ and open_["id"],
+    )
     # A failed run is finished too (e.g. every episode errored at scoring with its evidence sealed).
     require(
         run["state"] in ("completed", "cancelled", "failed"),
@@ -1448,8 +1459,9 @@ def rescore(ctx, run_id, body):
     ).fetchall()
     for e in episodes:
         scoring.score_episode(ctx.c, ctx.ws, e, pass_row, manifest)
+    # D-080: the wall-clock end, not the transaction's start (now() made finished_at equal created_at).
     ctx.c.execute(
-        "UPDATE scoring.scoring_passes SET finished_at=now() WHERE id=%s", (pass_row["id"],)
+        "UPDATE scoring.scoring_passes SET finished_at=clock_timestamp() WHERE id=%s", (pass_row["id"],)
     )
     ctx.c.execute("UPDATE runs.runs SET rescored=true WHERE id=%s", (run_id,))
     # E-007 (shadow): a fresh verification report for the new pass, in a savepoint so it can never undo the re-score.

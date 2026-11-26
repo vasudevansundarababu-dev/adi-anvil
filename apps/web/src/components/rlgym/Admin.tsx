@@ -5,7 +5,7 @@ import { EdgeCaseForm, edgeBody, edgeReady, emptyEdge, type EdgeParts } from './
 import { useState } from 'react';
 import LiveApprovals from './Live';
 import PluginsPanel from './Plugins';
-import { GymApiError, get, send, short, when, wsBase } from './api';
+import { GymApiError, get, send, short, startAction, when, wsBase } from './api';
 import { Keys, Models } from './Models';
 import { labelOf } from './RLGym';
 import { Badge, Env, Failure, Hash, Loading, Search, Tabs, useData, useGym } from './ui';
@@ -751,9 +751,8 @@ function EvaluatorPage({ cid, version }: { cid: string; version: string }) {
   async function test() {
     setFailure(null);
     try {
-      const r = await send('POST', `${wsBase(ws)}/evaluators/${encodeURIComponent(cid)}/test`, {
-        version: Number(version),
-      });
+      // D-082: a background job (a live judge is called per known case).
+      const r = await startAction(ws, 'evaluator_test', cid, { version: Number(version) });
       say(`Known-case tests: ${r.result} (receipt ${r.receipt_id}).`);
       after();
     } catch (e) {
@@ -763,7 +762,8 @@ function EvaluatorPage({ cid, version }: { cid: string; version: string }) {
   async function fix() {
     setFailure(null);
     try {
-      const r = await send('POST', `${wsBase(ws)}/evaluators/${encodeURIComponent(cid)}/versions`, {
+      // D-082: a background job (qualification calls the live judge).
+      const r = await startAction(ws, 'evaluator_fix', cid, {
         fix_of: Number(version),
         config: config.trim() ? JSON.parse(config) : undefined,
         reason: fixReason,

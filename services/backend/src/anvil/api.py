@@ -216,6 +216,7 @@ app.include_router(rlgym_suite_routes())
 from anvil.rlgym.runs.routes import routes as rlgym_run_routes  # noqa: E402
 from anvil.rlgym.runs.worker import start_runner  # noqa: E402
 from anvil.rlgym.verification.jobs import start_verification_runner  # noqa: E402
+from anvil.rlgym.actions import start_action_runner  # noqa: E402
 
 app.include_router(rlgym_run_routes())
 
@@ -248,6 +249,7 @@ def rlgym_startup():
     start_dispatcher()
     start_runner()
     start_verification_runner()
+    start_action_runner()
 
 
 KINDS = {

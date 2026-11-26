@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
-import { GymApiError, send, when, wsBase } from './api';
+import { GymApiError, send, startAction, when, wsBase } from './api';
 import { Badge, Failure, Hash, Loading, Search, Tabs, useData, useGym } from './ui';
 
 const STATUS_TONE: Record<string, string> = {
@@ -159,14 +159,19 @@ function ModelList({ kind }: { kind: 'open_weight' | 'frontier' }) {
                         </button>
                         <button
                           onClick={async () => {
-                            const p = await send(
-                              'POST',
-                              `${wsBase(ws)}/systems/${m.system_id}/versions/${m.latest.version}/probe`,
-                              {},
-                            );
-                            say(
-                              `${m.name} v${m.latest.version}: ${p.result}${p.latency_ms != null ? ` · ${p.latency_ms} ms` : ''}`,
-                            );
+                            // D-082: a background job; a failure shows in the activity bar.
+                            try {
+                              const p = await startAction(
+                                ws,
+                                'system_probe',
+                                `${m.system_id}@${m.latest.version}`,
+                              );
+                              say(
+                                `${m.name} v${m.latest.version}: ${p.result}${p.latency_ms != null ? ` · ${p.latency_ms} ms` : ''}`,
+                              );
+                            } catch {
+                              // shown in the activity bar
+                            }
                             list.reload();
                           }}
                         >
@@ -246,6 +251,8 @@ function ModelForm({
       },
       limits: { rpm: Number(rpm), spend_per_episode_usd: Number(spend) },
       change_note: note || undefined,
+      // D-082: saving never calls the model; the connection test runs after it as a background job.
+      test: false,
     };
     try {
       const r = initial.edit
@@ -263,11 +270,13 @@ function ModelForm({
         done();
         return;
       }
-      say(
-        initial.edit
-          ? `Saved as version ${r.version}${r.probe?.result ? ` · test: ${r.probe.result}` : ''}.`
-          : `Model ${r.system.name} saved and tested.`,
-      );
+      const sid = initial.edit ? initial.system_id : r.system?.system_id;
+      const v = initial.edit ? r.version : r.system?.latest?.version;
+      say(initial.edit ? `Saved as version ${r.version}; testing it…` : `Model ${r.system?.name} saved; testing it…`);
+      if (sid && v != null)
+        startAction(ws, 'system_probe', `${sid}@${v}`)
+          .then((p) => say(`${initial.edit ? `Version ${v}` : r.system?.name} test: ${p.result}.`))
+          .catch(() => undefined); // shown in the activity bar
       done();
       close();
     } catch (e) {
@@ -492,12 +501,13 @@ function ModelPage({ id }: { id: string }) {
             </dl>
             <button
               onClick={async () => {
-                const p = await send(
-                  'POST',
-                  `${wsBase(ws)}/systems/${id}/versions/${data.latest.version}/probe`,
-                  {},
-                );
-                say(`Test: ${p.result}`);
+                // D-082: a background job; a failure shows in the activity bar.
+                try {
+                  const p = await startAction(ws, 'system_probe', `${id}@${data.latest.version}`);
+                  say(`Test: ${p.result}`);
+                } catch {
+                  // shown in the activity bar
+                }
                 reload();
               }}
             >
@@ -820,7 +830,7 @@ export function Keys() {
                           <button
                             onClick={async () => {
                               try {
-                                await send('POST', `${wsBase(ws)}/keys/${k.id}/test`, {});
+                                await startAction(ws, 'key_test', k.id); // D-082: a background job
                                 reload();
                               } catch (e) {
                                 setFailure(e as GymApiError);

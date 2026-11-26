@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
-import { GymApiError, send, short, when, wsBase } from './api';
+import { GymApiError, send, short, startAction, when, wsBase } from './api';
 import Episode from './Episode';
 import Report from './Report';
 import Sme from './Sme';
@@ -776,14 +776,18 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
                       onClick={() => {
                         if (
                           window.confirm(
-                            'Re-score this run? The recorded episodes are graded again with the current qualified evaluator versions. The agent model is not called. An evaluator with a live judge (rationale v3) calls that judge once per episode, metered against its approval. Earlier scores are kept.',
+                            'Re-score this run? The recorded episodes are graded again with the current qualified evaluator versions. The agent model is not called. An evaluator with a live judge calls that judge once per episode, metered against its approval. Earlier scores are kept. It runs in the background: the bar at the top follows it, and you can leave this page.',
                           )
                         )
-                          act(
-                            'rescore',
-                            'Re-scored. Earlier scores are kept beside the new ones.',
-                            { reason: 'explicit re-score' },
-                          );
+                          // D-082: a background job; a second click follows the one already running.
+                          startAction(ws, 'rescore', id, { reason: 'explicit re-score' })
+                            .then((r) => {
+                              say(
+                                `Re-scored: pass ${r?.pass ?? '?'}. Earlier scores are kept beside the new ones.`,
+                              );
+                              reload();
+                            })
+                            .catch((e) => setFailure(e as GymApiError));
                       }}
                     >
                       Re-score…

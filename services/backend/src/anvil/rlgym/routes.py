@@ -400,6 +400,39 @@ def routes():
 
             return ok(idempotent(ctx, request, body, run), request, 201)
 
+    # --- D-082: actions that make live calls run as background jobs -----------------------------------------------
+    @r.post(W + "/actions", status_code=202)
+    def action_start(ws: str, request: Request, body: dict = Body(default_factory=dict)):
+        from anvil.rlgym import actions
+
+        with scope(request, ws) as ctx:
+            return ok(
+                idempotent(
+                    ctx,
+                    request,
+                    body,
+                    lambda: actions.enqueue(
+                        ctx.c, ctx.ws, ctx.actor, body.get("kind"), body.get("subject"), body.get("params") or {}
+                    ),
+                ),
+                request,
+                202,
+            )
+
+    @r.get(W + "/actions")
+    def action_list(ws: str, request: Request, subject: str | None = None):
+        from anvil.rlgym import actions
+
+        with scope(request, ws) as ctx:
+            return ok({"items": actions.list_jobs(ctx.c, ctx.ws, subject)}, request)
+
+    @r.get(W + "/actions/{job_id}")
+    def action_get(ws: str, job_id: str, request: Request):
+        from anvil.rlgym import actions
+
+        with scope(request, ws) as ctx:
+            return ok(actions.get_job(ctx.c, ctx.ws, job_id), request)
+
     @r.post(W + "/evaluators/{cid}/test")
     def evaluator_test(
         ws: str, cid: str, request: Request, body: dict = Body(default_factory=dict)

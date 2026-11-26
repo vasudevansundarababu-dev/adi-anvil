@@ -5,7 +5,8 @@
 // started it is disabled while it runs, so a slow action (a re-score with a live judge) can't be clicked twice.
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { type Activity, onActivity } from './api';
+import { type Activity, followAction, get, onActivity, wsBase } from './api';
+import { useGym } from './ui';
 
 const VERBS: [RegExp, string][] = [
   [/\/runs\/([^/]+)\/rescore$/, 'Re-score $1'],
@@ -58,10 +59,11 @@ export function linkFor(path: string, data: any): { href: string; label: string 
 type Shown = Activity & { label: string; started: number; ended?: number };
 
 export function ActivityBar() {
+  const { ws } = useGym();
   const [items, setItems] = useState<Shown[]>([]);
   const [, tick] = useState(0);
   const lastClick = useRef<{ el: HTMLButtonElement; at: number } | null>(null);
-  const held = useRef(new Map<number, { el: HTMLButtonElement; was: boolean }>());
+  const held = useRef(new Map<number | string, { el: HTMLButtonElement; was: boolean }>());
 
   useEffect(() => {
     // The button that started an action is the last one clicked (a window.confirm in between is fine).
@@ -79,7 +81,12 @@ export function ActivityBar() {
           c.el.setAttribute('aria-busy', 'true');
           lastClick.current = null;
         }
-        setItems((xs) => [...xs, { ...a, label: labelFor(a.path), started: Date.now() }]);
+        // A background action reports busy again when it moves from queued to running: update it in place.
+        setItems((xs) =>
+          xs.some((x) => x.id === a.id)
+            ? xs.map((x) => (x.id === a.id ? { ...x, ...a, label: a.label ?? x.label } : x))
+            : [...xs, { ...a, label: a.label ?? labelFor(a.path), started: Date.now() }],
+        );
         return;
       }
       const h = held.current.get(a.id);
@@ -88,28 +95,45 @@ export function ActivityBar() {
         h.el.removeAttribute('aria-busy');
         held.current.delete(a.id);
       }
-      setItems((xs) => xs.map((x) => (x.id === a.id ? { ...x, ...a, ended: Date.now() } : x)));
+      setItems((xs) =>
+        xs.map((x) => (x.id === a.id ? { ...x, ...a, label: a.label ?? x.label, ended: Date.now() } : x)),
+      );
       if (a.phase === 'done') setTimeout(() => setItems((xs) => xs.filter((x) => x.id !== a.id)), 15_000);
     });
     const t = setInterval(() => tick((n) => n + 1), 1000);
+    // D-082: after a reload, actions still queued or running in this workspace are shown and followed again.
+    if (ws)
+      get<{ items: any[] }>(`${wsBase(ws)}/actions`)
+        .then((d) =>
+          (d?.items ?? [])
+            .filter((j) => j.state === 'queued' || j.state === 'running')
+            .forEach((j) => followAction(ws, j).catch(() => undefined)),
+        )
+        .catch(() => undefined);
     return () => {
       document.removeEventListener('click', onClick, true);
       off();
       clearInterval(t);
     };
-  }, []);
+  }, [ws]);
 
   if (!items.length) return null;
   return (
     <div className="activity" aria-live="polite">
       {items.map((x) => {
         const secs = Math.round(((x.ended ?? Date.now()) - x.started) / 1000);
-        const link = x.phase === 'done' ? linkFor(x.path, x.data) : null;
+        const link =
+          x.phase !== 'done'
+            ? null
+            : x.href
+              ? { href: x.href, label: 'Open the result' }
+              : linkFor(x.path, x.data);
         return (
           <p key={x.id} data-phase={x.phase} role={x.phase === 'error' ? 'alert' : 'status'}>
             {x.phase === 'busy' && (
               <>
-                <span className="spinner" aria-hidden="true" /> {x.label}: working… {secs}s
+                <span className="spinner" aria-hidden="true" /> {x.label}:{' '}
+                {x.state === 'queued' ? 'queued' : 'working'}… {secs}s
                 {secs >= 10 && <small> · a live judge or model can take a few minutes; keep this page open</small>}
               </>
             )}

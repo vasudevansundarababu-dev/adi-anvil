@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { GymApiError, get, send, when, wsBase } from './api';
+import { GymApiError, get, send, startAction, when, wsBase } from './api';
 import { Badge, Failure, useData, useGym } from './ui';
 
 // E-004 §3.2-3.3: the grader workbench. Drafts are one person's experiment (recorded, no approval); a draft re-score
@@ -220,7 +220,8 @@ export function RunDrafts({ run }: { run: any }) {
     setBusy(true);
     setFailure(null);
     try {
-      setCmp(await send('POST', `${wsBase(ws)}/runs/${run.id}/draft-rescore`, { draft_ids: picked }));
+      // D-082: a background job (judge blocks may call a live judge).
+      setCmp(await startAction(ws, 'draft_rescore', run.id, { draft_ids: picked }));
       say('Draft re-score done.');
     } catch (e) {
       setFailure(e as GymApiError);
