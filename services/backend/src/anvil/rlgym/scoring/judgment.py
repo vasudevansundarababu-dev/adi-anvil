@@ -373,6 +373,11 @@ def awaiting(ref, placeholder_ok=False):
     return None
 
 
+# D-067: rationale is a deterministic format check; no model judges its quality (spec §7 asks for another family).
+RATIONALE_LABEL = (
+    "format check only (names the decision + cites a rule); quality not judged by a model"
+)
+
 # The decision values (spec §13: not_eligible added 25 Nov 2026).
 NOT_ELIGIBLE = "not_eligible"
 DECISIONS = ("ready_for_approval", "request_information", "specialist_review", NOT_ELIGIBLE)
@@ -726,7 +731,7 @@ def evaluate(check, x):
             {
                 "names_the_recommendation": names,
                 "cites_a_rule": cites,
-                "judge": "deterministic local judge (no model)",
+                "judge": RATIONALE_LABEL,
             },
         )
     if check == "process_adherence":

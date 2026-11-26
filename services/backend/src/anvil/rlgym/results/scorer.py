@@ -264,6 +264,10 @@ def describe(
             for name in judgment_configs.checks_for(crit, config)
         ]
         parts = [f"KYC Judgment checks ({crit})"]
+        if crit == "rationale":
+            from anvil.rlgym.scoring.judgment import RATIONALE_LABEL
+
+            parts = [f"KYC Judgment checks (rationale): {RATIONALE_LABEL}"]
         out["expected_values"] = SOURCES["case_reference"]
     elif config.get("rules"):
         checks = [_rule_check(r) for r in config["rules"]]
