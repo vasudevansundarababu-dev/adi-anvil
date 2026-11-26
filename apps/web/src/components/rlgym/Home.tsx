@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { wsBase } from './api';
 import { Badge, Loading, useData, useGym } from './ui';
+import { PageHelp } from './help';
 
 // Home · Leaderboard (SCREENS 3.3): the latest completed benchmark run of one project, in one frozen cohort.
 export default function Home() {
@@ -80,6 +81,7 @@ export default function Home() {
           )}
         </Loading>
       </div>
+      <PageHelp page="home" />
       {b?.run && (
         <p>
           Latest leaderboard run{' '}

@@ -307,8 +307,9 @@ export default function LiveApprovals() {
                     Hourly price (USD per hour)
                     <input value={form.price_per_hour_usd} onChange={set('price_per_hour_usd')} />
                     <small>
-                      For an endpoint billed by uptime (Hugging Face Inference Endpoint). A call is metered as
-                      the time since the episode&rsquo;s previous call; set the token prices to 0.
+                      For a model billed by the hour (Hugging Face Inference Endpoint). We count the time from
+                      start-up to the run&rsquo;s last call, with no gaps, plus 15 minutes of idle time at the end.
+                      Set the token prices to 0.
                     </small>
                   </label>
                 </div>

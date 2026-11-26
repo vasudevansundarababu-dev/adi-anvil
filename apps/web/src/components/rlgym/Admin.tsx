@@ -7,6 +7,7 @@ import LiveApprovals from './Live';
 import PluginsPanel from './Plugins';
 import { GymApiError, get, send, short, startAction, when, wsBase } from './api';
 import { Keys, Models } from './Models';
+import { PageHelp } from './help';
 import { labelOf } from './RLGym';
 import { Badge, Env, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery } from './ui';
 
@@ -38,6 +39,7 @@ export default function Admin({ parts }: { parts: string[] }) {
     <main className="page">
       <h2>Admin</h2>
       <Tabs items={tabs} current={section} />
+      {section !== 'models' && <PageHelp page={`admin-${section}`} />}
       {body}
     </main>
   );
@@ -63,7 +65,7 @@ function Environments() {
           </select>
         </label>
         <small>
-          Read-only view of Studio&apos;s registry (local stub). No register, revoke or delete here.
+          Read-only copy of Studio&apos;s environment list. You cannot add, withdraw or delete here.
         </small>
       </div>
       <Pager page={data?.page} onPage={lq.setPage} />
@@ -444,6 +446,24 @@ function EnvironmentPage({ vid }: { vid: string }) {
       }}
     </Loading>
   );
+}
+
+// D-095: a Studio-authored template's edge-case recipe is a list of conditions ({collection, field, op, value or
+// value_ref}), an older one a sentence. Rendering the list as a React child crashed the template page.
+export function recipeText(recipe: unknown): string {
+  if (recipe == null) return '—';
+  if (typeof recipe === 'string') return recipe;
+  if (Array.isArray(recipe))
+    return recipe
+      .map((c: any) =>
+        c && typeof c === 'object'
+          ? `${c.collection ? `${c.collection}.` : ''}${c.field ?? '?'} ${String(c.op ?? '').replace(/_/g, ' ')} ${
+              c.value_ref ? `(${c.value_ref})` : JSON.stringify(c.value ?? null)
+            }`
+          : String(c),
+      )
+      .join('; ');
+  return JSON.stringify(recipe);
 }
 
 function knownCases(row: any) {
@@ -869,7 +889,7 @@ function EvaluatorPage({ cid, version }: { cid: string; version: string }) {
                         `${u.name} (${u.kind.replace('_', ' ')}, binds v${u.resolved_version ?? '—'})`,
                     )
                     .join(', ') || '—'}
-                  <small>Runs arrive with work package 2.7.</small>
+                  <small>A run that used it lists it on the run page, under What this run used.</small>
                 </dd>
               </dl>
               <section className="card">
@@ -1212,7 +1232,7 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
                             0,
                           )
                         : e.minimum}{' '}
-                      · {e.recipe}
+                      · {recipeText(e.recipe)}
                     </small>
                   ))}
                 </>
