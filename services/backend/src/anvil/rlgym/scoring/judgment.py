@@ -30,7 +30,11 @@ def _entries(transcript):
             seq = obs.get("sequence") if obs.get("sequence") is not None else t.get("sequence")
             recs = ((obs.get("output") or {}).get("records") or []) if obs.get("ok") else []
             ids = []
-            _ids_into(recs, ids)
+            if obs.get("ok"):
+                # D-074: every id the call returned counts as seen: output.records, but also operation.read's
+                # output.record, a write's output.id and a pending check's pending_id (not only records).
+                _ids_into(obs.get("output"), ids)
+                _ids_into(obs.get("pending"), ids)
             out.append((t.get("tool"), seq, bool(obs.get("ok")), ids, recs))
         else:
             ok = t.get("state") in ("completed", "pending")
