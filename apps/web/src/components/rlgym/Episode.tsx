@@ -121,7 +121,8 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                       {n.label}
                       {n.calls > 1 && <small> ×{n.calls}</small>}
                     </span>
-                    {i < v.path.nodes.length - 1 && (
+                    {/* No edges declared: no arrows (the order isn't invented). */}
+                    {v.path.edges.length > 0 && i < v.path.nodes.length - 1 && (
                       <span className="gedge" data-s={v.path.edges[i]?.taken ? 'taken' : 'skipped'}>
                         →
                       </span>
@@ -130,6 +131,12 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                 ))}
               </div>
               <small>{v.path.summary}</small>
+              {v.path.note && (
+                <small role="note">
+                  <br />
+                  {v.path.note}
+                </small>
+              )}
             </section>
             <div className="grid2">
               <section className="card">

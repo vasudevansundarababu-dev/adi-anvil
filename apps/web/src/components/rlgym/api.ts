@@ -200,14 +200,30 @@ export function followAction(ws: string, job: any, opts: { pollMs?: number } = {
       label: job.already_open ? `${name} (already running; following it)` : name,
     });
     let cur = job;
+    let misses = 0;
     while (cur.state === 'queued' || cur.state === 'running') {
       await sleep(pollMs);
       try {
         cur = await get(path);
+        misses = 0;
       } catch (e) {
-        // No answer this time (a restart, a proxy hiccup): keep following; anything else ends the follow.
-        if (e instanceof GymApiError && e.error.code === NO_ANSWER) continue;
-        throw e;
+        // No answer or a server error this time (a restart, a dropped database connection, a proxy hiccup): the job
+        // itself decides the outcome, so keep following. After many misses in a row, say we lost track (not that
+        // the action failed). Anything else (e.g. NOT_FOUND) ends the follow.
+        const retry =
+          e instanceof GymApiError && (e.error.code === NO_ANSWER || e.error.status >= 500);
+        if (!retry) throw e;
+        misses += 1;
+        if (misses >= 40) {
+          const error: ApiError = {
+            code: 'LOST_TRACK',
+            message: `Lost track of ${name} (the server isn't answering). It may still finish: reload the page to see it.`,
+            status: 0,
+          };
+          report({ id: job.id, phase: 'error', method: 'POST', path, error, label: name });
+          throw new GymApiError(error);
+        }
+        continue;
       }
       if (cur.state !== state && (cur.state === 'queued' || cur.state === 'running')) {
         state = cur.state;

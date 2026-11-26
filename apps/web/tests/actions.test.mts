@@ -93,3 +93,31 @@ test('a poll that gets no answer keeps following instead of failing the action',
   };
   assert.deepEqual(await startAction('ws', 'rescore', 'run-1', {}, { pollMs: 1 }), { ok: true });
 });
+
+test('a server error while following (a 500 with JSON) keeps following; the job decides the outcome', async () => {
+  started = job({ id: 'aj-3' });
+  let n = 0;
+  (globalThis as any).fetch = async (url: string, init: any = {}) => {
+    if ((init.method ?? 'GET') === 'POST') return new Response(JSON.stringify({ data: started }), { status: 202 });
+    n += 1;
+    if (n <= 2)
+      return new Response(JSON.stringify({ error: { code: 'internal_error', message: 'Unexpected server error' } }), {
+        status: 500,
+      });
+    return new Response(JSON.stringify({ data: job({ id: 'aj-3', state: 'done', result: { pass: 3 } }) }));
+  };
+  assert.deepEqual(await startAction('ws', 'rescore', 'run-3', {}, { pollMs: 1 }), { pass: 3 });
+});
+
+test('following gives up after many failed polls and says to reload, not that the action failed', async () => {
+  started = job({ id: 'aj-4' });
+  (globalThis as any).fetch = async (url: string, init: any = {}) => {
+    if ((init.method ?? 'GET') === 'POST') return new Response(JSON.stringify({ data: started }), { status: 202 });
+    return new Response('Bad Gateway', { status: 502 });
+  };
+  await assert.rejects(startAction('ws', 'rescore', 'run-4', {}, { pollMs: 1 }), (e: any) => {
+    assert.equal(e.error.code, 'LOST_TRACK');
+    assert.match(e.message, /reload/);
+    return true;
+  });
+});

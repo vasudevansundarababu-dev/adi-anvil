@@ -51,13 +51,24 @@ def _workflow(c, ws, manifest):
         "SELECT workflow FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version=%s",
         (ws, manifest["template"]["id"], manifest["template"]["version"]),
     ).fetchone()
-    return act["workflow"] if act else {"nodes": [], "edges": []}
+    # 26 Nov 2026 (Episodes tab 500): a template may declare its steps without edges (the KYC Judgment template's SOP
+    # steps). The episode renders from the RL Gym's sealed data either way: no edges means no arrows and a note; no
+    # step order is invented.
+    raw = (act or {}).get("workflow") or {}
+    nodes = [n for n in raw.get("nodes") or [] if isinstance(n, dict) and n.get("id")]
+    edges = [e for e in raw.get("edges") or [] if isinstance(e, (list, tuple)) and len(e) == 2]
+    note = None
+    if not act:
+        note = "The template version's workflow isn't recorded here; the path shows the tools called only."
+    elif nodes and not raw.get("edges"):
+        note = "The template declares its steps but no step order, so the path shows the steps reached without arrows."
+    return {"nodes": nodes, "edges": edges, "note": note}
 
 
 def _node_of(workflow):
     out = {}
     for n in workflow["nodes"]:
-        for t in n["tools"]:
+        for t in n.get("tools") or []:
             out[t] = n["id"]
     return out
 
@@ -323,6 +334,7 @@ def view(c, ws, actor, episode_id):
             "reached": path_info["reached"],
             "missing_for": path_info["missing_for"],
             "summary": path_info["summary"],
+            "note": wf.get("note"),
         },
         "timeline": timeline,
         "criteria": criteria,
