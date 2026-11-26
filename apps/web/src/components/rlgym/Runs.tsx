@@ -291,7 +291,7 @@ function NewRun() {
   useEffect(() => {
     if (!project) return;
     const t = setTimeout(() => {
-      send('POST', `${base}/runs/admission-check`, JSON.parse(key))
+      send('POST', `${base}/runs/admission-check`, JSON.parse(key), undefined, { quiet: true })
         .then((c) => (setCheck(c), setFailure(null)))
         .catch((e) => setFailure(e));
     }, 300);

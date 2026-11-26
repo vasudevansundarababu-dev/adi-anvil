@@ -350,12 +350,13 @@ function SuiteHeader({
           {draft && (
             <button
               onClick={async () => {
-                await fetch(path, {
-                  method: 'DELETE',
-                  credentials: 'same-origin',
-                  headers: { 'X-CSRF-Token': csrfCookie() },
-                });
-                router.push(`/gym/projects/${project}/suites`);
+                // D-079: through the client (busy, then done or the server's error); leave only once it's gone.
+                try {
+                  await send('DELETE', path, {});
+                  router.push(`/gym/projects/${project}/suites`);
+                } catch {
+                  // the activity bar shows the server's message
+                }
               }}
             >
               Discard draft
@@ -510,15 +511,6 @@ function SuiteHeader({
       ))}
       <Failure error={failure} />
     </section>
-  );
-}
-
-function csrfCookie() {
-  return (
-    document.cookie
-      .split('; ')
-      .find((x) => x.startsWith('anvil_csrf='))
-      ?.slice('anvil_csrf='.length) ?? ''
   );
 }
 

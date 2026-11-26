@@ -31,9 +31,32 @@ function csrf() {
   );
 }
 
-async function parse(res: Response) {
+// D-079 / "JSON not valid" (26 Nov 2026): an answer that isn't the API's JSON (a proxy's plain-text 500, an empty
+// 504, a dropped connection) is a readable NO_ANSWER error, never a raw parse error. For a write it may still have
+// finished on the server, so the message says to check before trying again.
+const NO_ANSWER = 'NO_ANSWER';
+
+function noAnswer(status: number, write: boolean) {
+  return new GymApiError({
+    code: NO_ANSWER,
+    message: write
+      ? `No answer from the server${status ? ` (HTTP ${status})` : ''}. The action may still have finished: reload the page and check before trying again.`
+      : `No answer from the server${status ? ` (HTTP ${status})` : ''}; try again.`,
+    status,
+  });
+}
+
+async function parse(res: Response, write = false) {
   const text = await res.text();
-  const json = text ? JSON.parse(text) : {};
+  let json: any = {};
+  try {
+    json = text ? JSON.parse(text) : {};
+  } catch {
+    throw noAnswer(res.status, write);
+  }
+  if (!res.ok && !json?.error && !(typeof json?.detail === 'string') && res.status >= 500) {
+    throw noAnswer(res.status, write);
+  }
   if (!res.ok) {
     const e = json.error ?? {};
     throw new GymApiError({
@@ -54,27 +77,91 @@ export function wsBase(ws: string) {
 }
 
 export async function get<T = any>(path: string): Promise<T> {
-  return parse(await fetch(path, { credentials: 'same-origin', cache: 'no-store' }));
+  let res: Response;
+  try {
+    res = await fetch(path, { credentials: 'same-origin', cache: 'no-store' });
+  } catch {
+    throw noAnswer(0, false);
+  }
+  return parse(res);
 }
 
+// D-079: every write reports busy → done (with its data) or error, so the shell can show progress, confirm with a
+// link, or show the server's message. A check that isn't an action (admission check, suggestions) passes quiet.
+export type Activity = {
+  id: number;
+  phase: 'busy' | 'done' | 'error';
+  method: string;
+  path: string;
+  data?: any;
+  error?: ApiError;
+};
+const listeners = new Set<(a: Activity) => void>();
+export function onActivity(fn: (a: Activity) => void) {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+function report(a: Activity) {
+  for (const fn of listeners) {
+    try {
+      fn(a);
+    } catch {
+      // a listener never breaks the write
+    }
+  }
+}
+let seq = 0;
+
+// After an ambiguous failure (no readable answer) the same request keeps its Idempotency-Key for 15 minutes: a retry
+// then gets the stored result if the first attempt finished, instead of doing the work twice (e.g. a second pass).
+const pinned = new Map<string, { key: string; until: number }>();
+const PIN_MS = 15 * 60 * 1000;
+
 export async function send<T = any>(
-  method: 'POST' | 'PUT' | 'PATCH',
+  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body: unknown,
   key?: string,
+  opts: { quiet?: boolean } = {},
 ): Promise<T> {
-  return parse(
-    await fetch(path, {
-      method,
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-CSRF-Token': csrf(),
-        'Idempotency-Key': key ?? crypto.randomUUID(),
-      },
-      body: JSON.stringify(body ?? {}),
-    }),
-  );
+  const payload = JSON.stringify(body ?? {});
+  const sig = `${method} ${path} ${payload}`;
+  const pin = pinned.get(sig);
+  const idem = key ?? (pin && pin.until > Date.now() ? pin.key : crypto.randomUUID());
+  const id = ++seq;
+  if (!opts.quiet) report({ id, phase: 'busy', method, path });
+  try {
+    let res: Response;
+    try {
+      res = await fetch(path, {
+        method,
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf(),
+          'Idempotency-Key': idem,
+        },
+        body: payload,
+      });
+    } catch {
+      throw noAnswer(0, true);
+    }
+    const data = await parse(res, true);
+    pinned.delete(sig);
+    if (!opts.quiet) report({ id, phase: 'done', method, path, data });
+    return data;
+  } catch (e) {
+    const err =
+      e instanceof GymApiError
+        ? e
+        : new GymApiError({ code: 'CLIENT_ERROR', message: String((e as Error)?.message ?? e), status: 0 });
+    if (err.error.code === NO_ANSWER) pinned.set(sig, { key: idem, until: Date.now() + PIN_MS });
+    else pinned.delete(sig);
+    if (!opts.quiet) report({ id, phase: 'error', method, path, error: err.error });
+    throw err;
+  }
 }
 
 export function short(versionId?: string | null) {

@@ -5,7 +5,7 @@ import { EdgeCaseForm, edgeBody, edgeReady, emptyEdge, type EdgeParts } from './
 import { useState } from 'react';
 import LiveApprovals from './Live';
 import PluginsPanel from './Plugins';
-import { GymApiError, send, short, when, wsBase } from './api';
+import { GymApiError, get, send, short, when, wsBase } from './api';
 import { Keys, Models } from './Models';
 import { labelOf } from './RLGym';
 import { Badge, Env, Failure, Hash, Loading, Search, Tabs, useData, useGym } from './ui';
@@ -1466,10 +1466,13 @@ function Users() {
                           <button
                             className="link"
                             onClick={async () => {
-                              const out = await fetch(`${wsBase(ws)}/users/${u.id}/history`, {
-                                credentials: 'same-origin',
-                              }).then((r) => r.json());
-                              setHistory({ id: u.id, items: out.data?.items ?? [] });
+                              // D-079: through the client, so a failure shows a message, not a parse error.
+                              try {
+                                const out = await get(`${wsBase(ws)}/users/${u.id}/history`);
+                                setHistory({ id: u.id, items: out?.items ?? [] });
+                              } catch (e) {
+                                setFailure(e as GymApiError);
+                              }
                             }}
                           >
                             Access history

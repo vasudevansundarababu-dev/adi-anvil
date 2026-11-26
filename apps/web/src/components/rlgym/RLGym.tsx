@@ -10,6 +10,7 @@ import { ProjectsList, ProjectPage } from './Projects';
 import Admin from './Admin';
 import Runs from './Runs';
 import { BrandLockup, PRODUCT, pageTitle } from './Brand';
+import { ActivityBar } from './Activity';
 
 type Me = {
   id: string;
@@ -181,7 +182,7 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
             </a>
             <button
               onClick={() =>
-                send('POST', '/api/v1/auth/logout', {}).finally(() => {
+                send('POST', '/api/v1/auth/logout', {}, undefined, { quiet: true }).finally(() => {
                   window.location.href = '/gym';
                 })
               }
@@ -191,6 +192,7 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
           </div>
           {todoOpen && <TodoPanel todo={todo} close={() => setTodoOpen(false)} />}
         </header>
+        <ActivityBar />
         {body}
         <p className="feedback" aria-live="polite">
           {feedback}

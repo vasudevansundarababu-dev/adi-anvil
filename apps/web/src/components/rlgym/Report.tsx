@@ -1324,7 +1324,7 @@ function PdfPreview({ id }: { id: string }) {
   const base = wsBase(ws);
   useEffect(() => {
     let live = true;
-    send('POST', `${base}/runs/${id}/report/pdf`, {})
+    send('POST', `${base}/runs/${id}/report/pdf`, {}, undefined, { quiet: true })
       .then((r) => {
         if (!live) return;
         setRender(r);
