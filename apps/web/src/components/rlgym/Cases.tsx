@@ -43,7 +43,8 @@ function outcomeText(o: any) {
   const parties = (o.parties ?? [])
     .map((p: any) => `${p.party_id}: ${p.outcome}${(p.requests ?? []).length ? ` (${p.requests.join(', ')})` : ''}${p.referral ? ` → ${p.referral}` : ''}`)
     .join('; ');
-  return `${o.recommendation ?? '—'}${parties ? ` · ${parties}` : ''}${o.outcome_status && o.outcome_status !== 'complete' ? ` · ${o.outcome_status}` : ''}`;
+  const status = o.status ?? o.outcome_status;
+  return `${o.recommendation ?? '—'}${parties ? ` · ${parties}` : ''}${status && status !== 'complete' ? ` · ${String(status).replace(/_/g, ' ')}` : ''}`;
 }
 
 function CaseTable({ rows, onView }: { rows: any[]; onView: (id: string) => void }) {

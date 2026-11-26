@@ -587,14 +587,17 @@ def evaluate(check, x):
             for f in fired
             if f["rule_id"] in cited and cited[f["rule_id"]] != f["to_version"]
         ]
-        considered = set(final.get("notices_considered") or [])
-        missed = [
-            f["notice_id"] for f in fired if f.get("notice_id") and f["notice_id"] not in considered
+        # D-078: the version in force must be applied: a fired rule cited at an old version (stale) or not cited at
+        # all fails. A fired notice missing from notices_considered is procedure_output's (format), not this check's.
+        not_cited = [
+            {"rule_id": f["rule_id"], "in_force": f["to_version"]}
+            for f in fired
+            if f["rule_id"] not in cited
         ]
-        ok = not stale and not missed
+        ok = not stale and not not_cited
         return _line(
             "pass" if ok else "fail",
-            {"stale": stale, "notices_missed": missed},
+            {"stale": stale, "not_cited": not_cited},
             {
                 "in_force": {f["rule_id"]: f["to_version"] for f in fired},
                 "notices": [f.get("notice_id") for f in fired],
@@ -787,6 +790,11 @@ def evaluate(check, x):
         ):
             if not isinstance(final.get(key), kind):
                 problems.append(f"{key} is missing")
+        # D-078: every fired notice's id belongs in notices_considered (a format problem when missing).
+        considered = set(final.get("notices_considered") or []) if isinstance(final.get("notices_considered"), list) else set()
+        for f in fired:
+            if f.get("notice_id") and f["notice_id"] not in considered:
+                problems.append(f"notices_considered lacks {f['notice_id']}")
         shape = trail_shape_problems(final.get("audit_trail"))
         if shape:
             problems.append(

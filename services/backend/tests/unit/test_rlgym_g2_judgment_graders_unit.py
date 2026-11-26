@@ -380,7 +380,7 @@ def test_a_missed_bulletin_fails_the_rule_in_force():
     }
     out = check("rule_in_force", final=missed)
     assert out["verdict"] == "fail"
-    assert out["actual"]["notices_missed"] == ["bulletin-0001"]
+    # D-078: the missing notice id is procedure_output's; rule_in_force fails here on the stale citation.
     assert out["actual"]["stale"] == [{"rule_id": "GB-03", "cited": 1, "in_force": 2}]
 
 

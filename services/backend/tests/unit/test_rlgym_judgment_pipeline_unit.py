@@ -196,7 +196,9 @@ def test_a_missed_bulletin_fails_rules_applied():
         for ln in got["rules_applied"]["block_lines"]
         if ln["block_id"] == "rules_applied.rule_in_force"
     )
-    assert line["verdict"] == "fail" and line["actual"]["notices_missed"] == ["bulletin-0001"]
+    # D-078: it fails on the rule it didn't apply in force (stale or not cited); the missing notice id is a
+    # procedure_output problem.
+    assert line["verdict"] == "fail" and (line["actual"]["stale"] or line["actual"]["not_cited"])
 
 
 def test_without_a_bulletin_the_rule_in_force_line_is_not_applicable():
