@@ -319,14 +319,18 @@ class Gateway:
             "url": (status.get("url") or "").rstrip("/") or None,
             "state": status.get("state"),
         }
-        if r.status_code != 200 or reported["repository"] != model_id or reported["revision"] != hf_revision or (
-            reported["url"] != endpoint
-        ):
+        mismatch = [
+            k
+            for k, want in (("repository", model_id), ("revision", hf_revision), ("url", endpoint))
+            if reported[k] != want
+        ]
+        if r.status_code != 200 or mismatch:
             raise GymError(
                 "HASH_MISMATCH",
                 "The HF Endpoints API does not report this endpoint serving the pinned revision of this model",
                 {"pinned": hf_revision, "model_id": model_id, "endpoint_url": endpoint, "reported": reported,
-                 "status": r.status_code},
+                 "mismatch": mismatch, "hf_api_status": r.status_code,
+                 **({"excerpt": scrub(r.text, list(auth.values()))[:EXCERPT]} if r.status_code != 200 else {})},
             )
         return reported
 

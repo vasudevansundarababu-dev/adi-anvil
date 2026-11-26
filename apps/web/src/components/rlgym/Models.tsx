@@ -192,6 +192,20 @@ function ModelList({ kind }: { kind: 'open_weight' | 'frontier' }) {
   );
 }
 
+// A vLLM endpoint's context (max_model_len) minus the tokens kept for the prompt is the room for output.
+function clampLocal(maxOut: string, maxIn: string, maxTotal: string): { value: string; note: string | null } {
+  const total = Number(maxTotal);
+  const input = Number(maxIn || 0);
+  const out = Number(maxOut);
+  if (!total) return { value: maxOut, note: null };
+  const room = total - input;
+  if (room <= 0)
+    return { value: maxOut, note: 'The tokens kept for the prompt leave no room for output within the context.' };
+  return out > room
+    ? { value: String(room), note: `Max output clamped from ${out} to ${room} (context ${total} − prompt ${input}).` }
+    : { value: maxOut, note: null };
+}
+
 function ModelForm({
   initial,
   close,
@@ -424,7 +438,7 @@ function ModelForm({
             first (up to 10 min), before an episode&rsquo;s clock starts.
           </small>
         )}
-        {hf && !initial.edit && engine === 'vllm' && (
+        {hf && engine === 'vllm' && (
           <div className="row">
             <button
               disabled={!endpoint.trim()}
@@ -435,7 +449,14 @@ function ModelForm({
                     `${wsBase(ws)}/systems/endpoint-limits?endpoint_url=${encodeURIComponent(endpoint.trim())}`,
                   );
                   setMaxTotal(String(l.max_total));
-                  if (!maxIn.trim()) setMaxIn('65536');
+                  const reserve = maxIn.trim() || '65536';
+                  if (!maxIn.trim()) setMaxIn(reserve);
+                  if (initial.edit) {
+                    // A new version: the clamp is applied here (form-defaults pre-fills new models only).
+                    const c = clampLocal(maxTokens, reserve, String(l.max_total));
+                    setMaxTokens(c.value);
+                    if (c.note) setLimitsNote(c.note);
+                  }
                   setLimitsNote(
                     `The endpoint serves ${l.served_model} with a context of ${l.max_total} tokens; 65536 kept for the prompt (editable).`,
                   );
@@ -449,7 +470,7 @@ function ModelForm({
             {limitsNote && <small role="note">{limitsNote}</small>}
           </div>
         )}
-        {hf && !initial.edit && (
+        {hf && (
           <div className="row">
             <label>
               {engine === 'vllm' ? 'Tokens kept for the prompt' : 'Endpoint MAX_INPUT_TOKENS'}

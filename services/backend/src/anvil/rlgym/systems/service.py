@@ -695,7 +695,14 @@ def _live_probe(ctx, v):
             }.items()
             if v is not None
         }
-        note = exc.message + (f": {answer['provider_excerpt']}" if answer.get("provider_excerpt") else "")
+        # vLLM revision check: what HF's Endpoints API reported and which field differs (no secret in these).
+        d = exc.details or {}
+        answer.update({k: d[k] for k in ("pinned", "reported", "mismatch", "hf_api_status") if k in d})
+        if "hf_api_status" in d and "excerpt" in d:
+            answer["provider_excerpt"] = d["excerpt"]
+        note = exc.message + (
+            f" (differs: {', '.join(d['mismatch'])})" if d.get("mismatch") else ""
+        ) + (f": {answer['provider_excerpt']}" if answer.get("provider_excerpt") else "")
         approvals.record(ctx.c, ctx.ws, a, "probe", "error", note=note[:500])
         return "unreachable", "live", None, {"error": exc.message, "approval": a["id"], **answer}, 0
     latency = int((time.perf_counter() - started) * 1000)

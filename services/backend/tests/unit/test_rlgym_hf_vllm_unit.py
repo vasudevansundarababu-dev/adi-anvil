@@ -215,3 +215,29 @@ def test_the_form_records_the_engine_and_the_endpoint_names():
 
     route_src = inspect.getsource(routes)
     assert route_src.index('"/systems/endpoint-limits"') < route_src.index('"/systems/{sid}"')
+
+
+def test_read_limits_is_offered_on_edit_as_new_version_too():
+    """26 Nov: the owner moved gpt-oss to vLLM with Edit as new version and found no "Read limits" button: it was shown
+    for new models only. On a new version the limits are read too and the clamp applies in the form."""
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[4] / "apps/web/src/components/rlgym/Models.tsx").read_text()
+    i = src.index("Read limits from the endpoint")
+    block = src[src.rindex("{hf &&", 0, i):i]
+    assert "!initial.edit" not in block and "engine === 'vllm'" in block
+    assert "clampLocal(" in src  # on a new version the clamp is applied in the form (no form-defaults call)
+
+
+def test_a_failed_revision_check_keeps_what_hf_reported(monkeypatch):
+    """The probe keeps the HF Endpoints API's account (repository, revision, url, state; no secret), so a mismatch says
+    which field differs."""
+    from anvil.rlgym.systems import service
+
+    src = inspect.getsource(service._live_probe)
+    assert '"reported"' in src and '"pinned"' in src
+    g, _ = fake(api={**HF_API, "status": {**HF_API["status"], "url": URL.replace("abc", "xyz")}})
+    with pytest.raises(GymError) as e:
+        complete(g)
+    assert e.value.details["reported"]["url"].endswith("xyz.us-east-1.aws.endpoints.huggingface.cloud")
+    assert e.value.details["mismatch"] == ["url"]
