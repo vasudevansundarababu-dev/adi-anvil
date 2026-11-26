@@ -209,14 +209,93 @@ def run_profile(d):
     }
 
 
-def compare_runs(c, ws, run_a, run_b):
+def rekey_by_system(profile):
+    """{"system@version": p} → {"system": p} for each system with exactly one version in the run; a system with two
+    versions keeps its versioned keys (never merged)."""
+    systems = {}
+    for key in profile:
+        systems.setdefault(key.rsplit("@", 1)[0], []).append(key)
+    return {
+        (keys[0].rsplit("@", 1)[0] if len(keys) == 1 else key): profile[key]
+        for keys in systems.values()
+        for key in keys
+    }
+
+
+def _flat(d, prefix=""):
+    out = {}
+    for k, v in (d or {}).items():
+        key = f"{prefix}{k}"
+        if isinstance(v, dict):
+            out.update(_flat(v, key + "."))
+        else:
+            out[key] = v
+    return out
+
+
+SETTING_KEYS = ("provider", "model_id", "hf_revision", "serving", "params", "limits")
+
+
+def settings_diff(first, second):
+    """Every setting that differs between two versions of a system (dotted names), sorted."""
+    a = _flat({k: (first or {}).get(k) for k in SETTING_KEYS})
+    b = _flat({k: (second or {}).get(k) for k in SETTING_KEYS})
+    return [
+        {"setting": k, "first": a.get(k), "second": b.get(k)}
+        for k in sorted(set(a) | set(b))
+        if a.get(k) != b.get(k)
+    ]
+
+
+def _version_notes(c, ws, a_models, b_models):
+    """Per system in both runs (across versions): the two versions and the settings that differ."""
+
+    def split(keys):
+        return {k.rsplit("@", 1)[0]: int(k.rsplit("@", 1)[1]) for k in keys}
+
+    a, b = split(a_models), split(b_models)
+    notes = {}
+    for system in sorted(set(a) & set(b)):
+        if a[system] == b[system]:
+            continue
+        rows = {
+            r["version"]: r
+            for r in c.execute(
+                "SELECT * FROM systems.system_versions WHERE workspace_id=%s AND system_id=%s AND version = ANY(%s)",
+                (ws, system, [a[system], b[system]]),
+            ).fetchall()
+        }
+        notes[system] = {
+            "first_version": a[system],
+            "second_version": b[system],
+            "differs": settings_diff(rows.get(a[system]), rows.get(b[system])),
+            "note": "Compared across versions of the same system: the settings below differ.",
+        }
+    return notes
+
+
+def compare_runs(c, ws, run_a, run_b, across_versions=False):
+    """Two runs skill by skill. Default: joined by system@version. across_versions: joined by system (one version of it
+    per run), with the settings that differ between the two versions listed (version_notes)."""
     from anvil.rlgym.results import report
 
     a = run_profile(report.Data(c, ws, run_a))
     b = run_profile(report.Data(c, ws, run_b))
+    pa, pb = a["profile"], b["profile"]
+    ta, tb = a["by_account_type"], b["by_account_type"]
+    extra = {}
+    if across_versions:
+        pa, pb = rekey_by_system(pa), rekey_by_system(pb)
+        ta = {t: rekey_by_system(p) for t, p in ta.items()}
+        tb = {t: rekey_by_system(p) for t, p in tb.items()}
+        extra = {
+            "across_versions": True,
+            "version_notes": _version_notes(c, ws, list(a["models"]), list(b["models"])),
+        }
     return {
         "first": a,
         "second": b,
-        **compare(a["profile"], b["profile"]),
-        "by_account_type": compare_by_type(a["by_account_type"], b["by_account_type"]),
+        **compare(pa, pb),
+        "by_account_type": compare_by_type(ta, tb),
+        **extra,
     }
