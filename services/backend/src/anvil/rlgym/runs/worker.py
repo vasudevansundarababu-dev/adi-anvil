@@ -554,6 +554,15 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
         "tokens": {
             "in": live_caller.tokens_in if live_caller else steps * mock_provider.STEP_TOKENS[0],
             "out": live_caller.tokens_out if live_caller else steps * mock_provider.STEP_TOKENS[1],
+            # Prompt caching: tokens written to and read from the cache ("in" is the uncached remainder).
+            **(
+                {
+                    "cache_write": live_caller.cache_write_tokens,
+                    "cache_read": live_caller.cache_read_tokens,
+                }
+                if live_caller and (live_caller.cache_write_tokens or live_caller.cache_read_tokens)
+                else {}
+            ),
         },
         "cost_usd": float(live_caller.cost) if live_caller else 0.0,
     }

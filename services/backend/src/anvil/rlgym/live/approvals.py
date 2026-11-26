@@ -20,6 +20,109 @@ from anvil.rlgym.live.gateway import PROVIDERS
 USES = ("agent", "judge", "generator", "probe", "key_test")
 MAX_DAYS = 31
 
+# Prompt caching and prompt tiers (migration 074). All optional: an approval without them prices as before.
+#   price_cache_write / price_cache_read: what one cached token costs to write and to read, per MTok.
+#   tier_threshold_tokens + the *_above prices: a provider that prices a whole call higher once its prompt (uncached +
+#   cache writes + cache reads) is over the threshold (Claude Haiku 5.5: $0.10 / $0.50 per MTok at 100K tokens or
+#   fewer, $0.50 / $2.50 above; claude-api skill shared/models.md; the approver verifies against the live pricing page).
+# When a cache price isn't recorded the meter never under-counts: a write at 1.25x the input price (the 5-minute TTL
+# write multiplier) and a read at the full input price (the docs give about 0.1x). Source: claude-api skill
+# shared/prompt-caching.md, "Economics".
+CACHE_WRITE_FALLBACK = Decimal("1.25")
+PRICE_FIELDS = (
+    "price_in_per_mtok_usd",
+    "price_out_per_mtok_usd",
+    "price_cache_write_per_mtok_usd",
+    "price_cache_read_per_mtok_usd",
+    "price_in_above_per_mtok_usd",
+    "price_out_above_per_mtok_usd",
+    "price_cache_write_above_per_mtok_usd",
+    "price_cache_read_above_per_mtok_usd",
+)
+REQUIRED_PRICES = ("price_in_per_mtok_usd", "price_out_per_mtok_usd")
+
+
+def price_fields(body):
+    """The approval's prices, validated: in and out required; cache and tier prices optional; a tier threshold needs
+    the input and output prices above it."""
+    out = {}
+    for name in PRICE_FIELDS:
+        raw = body.get(name)
+        if raw is None or raw == "":
+            require(name not in REQUIRED_PRICES, "VALIDATION_FAILED", f"{name} is required", field=name)
+            out[name] = None
+            continue
+        try:
+            out[name] = Decimal(str(raw))
+        except Exception:
+            raise GymError("VALIDATION_FAILED", f"{name} must be a number", {"field": name}) from None
+        require(out[name] >= 0, "VALIDATION_FAILED", f"{name} must not be negative", field=name)
+    t = body.get("tier_threshold_tokens")
+    if t is None or t == "":
+        out["tier_threshold_tokens"] = None
+        above = [n for n in PRICE_FIELDS if "_above_" in n and out[n] is not None]
+        require(
+            not above,
+            "VALIDATION_FAILED",
+            "Prices above a tier need the tier threshold (prompt tokens)",
+            field="tier_threshold_tokens",
+        )
+    else:
+        require(
+            isinstance(t, int) and not isinstance(t, bool) and t > 0,
+            "VALIDATION_FAILED",
+            "tier_threshold_tokens is a whole number of prompt tokens above 0",
+            field="tier_threshold_tokens",
+        )
+        for n in ("price_in_above_per_mtok_usd", "price_out_above_per_mtok_usd"):
+            require(
+                out[n] is not None,
+                "VALIDATION_FAILED",
+                f"{n} is required with a tier threshold",
+                field=n,
+            )
+        out["tier_threshold_tokens"] = t
+    return out
+
+
+def _d(v):
+    return None if v is None else Decimal(str(v))
+
+
+def _tier(a, above):
+    """(in, out, cache write, cache read) per MTok for one tier."""
+    sfx = "_above" if above else ""
+    pin = _d(a.get(f"price_in{sfx}_per_mtok_usd"))
+    pout = _d(a.get(f"price_out{sfx}_per_mtok_usd"))
+    write = _d(a.get(f"price_cache_write{sfx}_per_mtok_usd"))
+    read = _d(a.get(f"price_cache_read{sfx}_per_mtok_usd"))
+    return (
+        pin,
+        pout,
+        write if write is not None else pin * CACHE_WRITE_FALLBACK,
+        read if read is not None else pin,
+    )
+
+
+def _tiers(a):
+    return [_tier(a, False)] + ([_tier(a, True)] if a.get("tier_threshold_tokens") else [])
+
+
+def call_cost(a, completion):
+    """USD for one answered call at the approval's prices: uncached input, cache writes, cache reads and output, in
+    the tier its prompt falls in."""
+    write = int(getattr(completion, "cache_write_tokens", 0) or 0)
+    read = int(getattr(completion, "cache_read_tokens", 0) or 0)
+    prompt = completion.tokens_in + write + read
+    threshold = a.get("tier_threshold_tokens")
+    pin, pout, pw, pr = _tier(a, bool(threshold) and prompt > int(threshold))
+    return (
+        Decimal(completion.tokens_in) * pin
+        + Decimal(write) * pw
+        + Decimal(read) * pr
+        + Decimal(completion.tokens_out) * pout
+    ) / Decimal(1_000_000)
+
 
 def _now():
     return dt.datetime.now(dt.UTC)
@@ -39,13 +142,9 @@ def create(ctx, body):
         f"uses must be some of {list(USES)}",
         field="uses",
     )
+    prices = price_fields(body)
     nums = {}
-    for name in (
-        "per_run_cap_usd",
-        "total_cap_usd",
-        "price_in_per_mtok_usd",
-        "price_out_per_mtok_usd",
-    ):
+    for name in ("per_run_cap_usd", "total_cap_usd"):
         try:
             nums[name] = Decimal(str(body.get(name)))
         except Exception:
@@ -97,8 +196,11 @@ def create(ctx, body):
     aid = new_id("la-")
     row = ctx.c.execute(
         """INSERT INTO systems.live_approvals(id,workspace_id,provider,model_id,hf_revision,uses,per_run_cap_usd,total_cap_usd,
-             price_in_per_mtok_usd,price_out_per_mtok_usd,prices_note,approved_by,expires_at)
-           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+             price_in_per_mtok_usd,price_out_per_mtok_usd,prices_note,approved_by,expires_at,
+             price_cache_write_per_mtok_usd,price_cache_read_per_mtok_usd,tier_threshold_tokens,
+             price_in_above_per_mtok_usd,price_out_above_per_mtok_usd,price_cache_write_above_per_mtok_usd,
+             price_cache_read_above_per_mtok_usd)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
         (
             aid,
             ctx.ws,
@@ -108,11 +210,18 @@ def create(ctx, body):
             uses,
             nums["per_run_cap_usd"],
             nums["total_cap_usd"],
-            nums["price_in_per_mtok_usd"],
-            nums["price_out_per_mtok_usd"],
+            prices["price_in_per_mtok_usd"],
+            prices["price_out_per_mtok_usd"],
             note,
             ctx.actor.id,
             expires,
+            prices["price_cache_write_per_mtok_usd"],
+            prices["price_cache_read_per_mtok_usd"],
+            prices["tier_threshold_tokens"],
+            prices["price_in_above_per_mtok_usd"],
+            prices["price_out_above_per_mtok_usd"],
+            prices["price_cache_write_above_per_mtok_usd"],
+            prices["price_cache_read_above_per_mtok_usd"],
         ),
     ).fetchone()
     audit(
@@ -224,11 +333,14 @@ def require_for(
     return a
 
 
-def max_cost(a, tokens_in, max_out):
-    return (
-        Decimal(tokens_in) * Decimal(str(a["price_in_per_mtok_usd"]))
-        + Decimal(max_out) * Decimal(str(a["price_out_per_mtok_usd"]))
-    ) / Decimal(1_000_000)
+def max_cost(a, tokens_in, max_out, caching=False):
+    """The most one call can cost (the cap check and an ambiguous call): every input token at the dearest input price
+    of any tier (with `caching`, the cache-write price too), and the output at the dearest output price. Without tiers
+    or caching this is the approval's single prices, as before."""
+    tiers = _tiers(a)
+    pin = max(max(t[0], t[2]) if caching else t[0] for t in tiers)
+    pout = max(t[1] for t in tiers)
+    return (Decimal(tokens_in) * pin + Decimal(max_out) * pout) / Decimal(1_000_000)
 
 
 def room(c, ws, a, run_id, next_max):
@@ -245,7 +357,8 @@ def record(
 ):
     c.execute(
         """INSERT INTO systems.live_calls(workspace_id,approval_id,use,run_id,episode_id,provider,model_id,request_id,status,
-             tokens_in,tokens_out,cost_usd,note) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+             tokens_in,tokens_out,cost_usd,note,cache_write_tokens,cache_read_tokens)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (
             ws,
             a["id"],
@@ -260,5 +373,7 @@ def record(
             completion.tokens_out if completion else 0,
             cost or 0,
             (note or "")[:300] or None,
+            int(getattr(completion, "cache_write_tokens", 0) or 0) if completion else 0,
+            int(getattr(completion, "cache_read_tokens", 0) or 0) if completion else 0,
         ),
     )

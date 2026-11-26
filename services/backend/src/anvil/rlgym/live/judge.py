@@ -142,7 +142,7 @@ def rubric_verdicts(
                 "record": record(prompt, note=exc.message),
             }
             continue
-        cost = done.cost(a["price_in_per_mtok_usd"], a["price_out_per_mtok_usd"])
+        cost = approvals.call_cost(a, done)
         approvals.record(
             c,
             ws,
@@ -242,7 +242,7 @@ def answer_rubric(
         "judge",
         "ok",
         completion=done,
-        cost=done.cost(a["price_in_per_mtok_usd"], a["price_out_per_mtok_usd"]),
+        cost=approvals.call_cost(a, done),
         run_id=run_id,
         episode_id=episode_id,
     )

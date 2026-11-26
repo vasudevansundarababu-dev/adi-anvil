@@ -151,6 +151,13 @@ def _live_line(ctx, v):
         "per_run_cap_usd": float(a["per_run_cap_usd"]),
         "price_in_per_mtok_usd": float(a["price_in_per_mtok_usd"]),
         "price_out_per_mtok_usd": float(a["price_out_per_mtok_usd"]),
+        # Cache and tier prices (migration 074), only when the approval has them: an older approval's manifest is
+        # exactly as before.
+        **{
+            k: (int(a[k]) if k == "tier_threshold_tokens" else float(a[k]))
+            for k in approvals.PRICE_FIELDS[2:] + ("tier_threshold_tokens",)
+            if a.get(k) is not None
+        },
         "params": v["params"] or {},
         "serving": v["serving"] or {},
         "hf_revision": v.get("hf_revision"),
@@ -1628,6 +1635,7 @@ def _live_spend(ctx, run_id, m):
             continue
         row = ctx.c.execute(
             """SELECT count(*) calls, coalesce(sum(tokens_in),0) tin, coalesce(sum(tokens_out),0) tout,
+                      coalesce(sum(cache_write_tokens),0) cwrite, coalesce(sum(cache_read_tokens),0) cread,
                       coalesce(sum(cost_usd),0) cost, count(*) FILTER (WHERE status='ambiguous') ambiguous,
                       count(*) FILTER (WHERE status='error') errors
                FROM systems.live_calls WHERE workspace_id=%s AND approval_id=%s AND run_id=%s""",
@@ -1644,6 +1652,8 @@ def _live_spend(ctx, run_id, m):
                 "calls": row["calls"],
                 "tokens_in": row["tin"],
                 "tokens_out": row["tout"],
+                "cache_write_tokens": row["cwrite"],
+                "cache_read_tokens": row["cread"],
                 "cost_usd": round(float(row["cost"]), 6),
                 "ambiguous": row["ambiguous"],
                 "errors": row["errors"],

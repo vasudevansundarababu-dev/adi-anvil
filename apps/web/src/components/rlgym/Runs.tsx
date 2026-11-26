@@ -900,6 +900,13 @@ function Overview({ r }: { r: any }) {
                     <td>{l.calls}</td>
                     <td>
                       {l.tokens_in} · {l.tokens_out}
+                      {(l.cache_read_tokens > 0 || l.cache_write_tokens > 0) && (
+                        <small>
+                          {' '}
+                          cached: {l.cache_read_tokens} read · {l.cache_write_tokens} written (in is the
+                          uncached rest)
+                        </small>
+                      )}
                     </td>
                     <td>
                       {usd(l.cost_usd)} · {usd(l.per_run_cap_usd)}

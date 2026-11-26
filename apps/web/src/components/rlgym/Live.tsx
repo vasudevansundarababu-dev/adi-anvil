@@ -21,6 +21,14 @@ export default function LiveApprovals() {
     total_cap_usd: '',
     price_in_per_mtok_usd: '',
     price_out_per_mtok_usd: '',
+    // Optional (prompt caching and prompt tiers): empty is not recorded.
+    price_cache_write_per_mtok_usd: '',
+    price_cache_read_per_mtok_usd: '',
+    tier_threshold_tokens: '',
+    price_in_above_per_mtok_usd: '',
+    price_out_above_per_mtok_usd: '',
+    price_cache_write_above_per_mtok_usd: '',
+    price_cache_read_above_per_mtok_usd: '',
     prices_note: '',
     expires_at: '',
   });
@@ -78,6 +86,22 @@ export default function LiveApprovals() {
                     </td>
                     <td>
                       ${Number(a.price_in_per_mtok_usd)} · ${Number(a.price_out_per_mtok_usd)}
+                      {a.price_cache_read_per_mtok_usd != null && (
+                        <small>
+                          {' '}
+                          cache write ${Number(a.price_cache_write_per_mtok_usd ?? 0)} · read $
+                          {Number(a.price_cache_read_per_mtok_usd)}
+                        </small>
+                      )}
+                      {a.tier_threshold_tokens != null && (
+                        <small>
+                          {' '}
+                          above {Number(a.tier_threshold_tokens).toLocaleString()} prompt tokens: $
+                          {Number(a.price_in_above_per_mtok_usd)} · ${Number(a.price_out_above_per_mtok_usd)}
+                          {a.price_cache_read_above_per_mtok_usd != null &&
+                            ` · cache write $${Number(a.price_cache_write_above_per_mtok_usd ?? 0)} · read $${Number(a.price_cache_read_above_per_mtok_usd)}`}
+                        </small>
+                      )}
                       <small>{a.prices_note}</small>
                     </td>
                     <td>
@@ -183,6 +207,69 @@ export default function LiveApprovals() {
                     />
                   </label>
                 </div>
+                <p>
+                  <small>
+                    Optional. Prompt caching: what a cached token costs to write and to read. Without
+                    them a cached token is counted at the input price (a write at 1.25&times;). Prompt
+                    tiers: a model priced higher once a call&rsquo;s prompt is over a size (Haiku 5.5:
+                    100,000 tokens) has a threshold and the prices above it.
+                  </small>
+                </p>
+                <div className="row">
+                  <label>
+                    Cache write price per million tokens (USD)
+                    <input
+                      value={form.price_cache_write_per_mtok_usd}
+                      onChange={set('price_cache_write_per_mtok_usd')}
+                    />
+                  </label>
+                  <label>
+                    Cache read price per million tokens (USD)
+                    <input
+                      value={form.price_cache_read_per_mtok_usd}
+                      onChange={set('price_cache_read_per_mtok_usd')}
+                    />
+                  </label>
+                  <label>
+                    Tier threshold (prompt tokens)
+                    <input
+                      type="number"
+                      min={1}
+                      value={form.tier_threshold_tokens}
+                      onChange={set('tier_threshold_tokens')}
+                    />
+                  </label>
+                </div>
+                <div className="row">
+                  <label>
+                    Input price above the threshold
+                    <input
+                      value={form.price_in_above_per_mtok_usd}
+                      onChange={set('price_in_above_per_mtok_usd')}
+                    />
+                  </label>
+                  <label>
+                    Output price above the threshold
+                    <input
+                      value={form.price_out_above_per_mtok_usd}
+                      onChange={set('price_out_above_per_mtok_usd')}
+                    />
+                  </label>
+                  <label>
+                    Cache write price above the threshold
+                    <input
+                      value={form.price_cache_write_above_per_mtok_usd}
+                      onChange={set('price_cache_write_above_per_mtok_usd')}
+                    />
+                  </label>
+                  <label>
+                    Cache read price above the threshold
+                    <input
+                      value={form.price_cache_read_above_per_mtok_usd}
+                      onChange={set('price_cache_read_above_per_mtok_usd')}
+                    />
+                  </label>
+                </div>
                 <label>
                   Where and when you verified the prices
                   <input value={form.prices_note} onChange={set('prices_note')} />
@@ -204,6 +291,10 @@ export default function LiveApprovals() {
                       const out = await send('POST', `${wsBase(ws)}/live/approvals`, {
                         ...form,
                         hf_revision: form.provider === 'huggingface' ? form.hf_revision : undefined,
+                        tier_threshold_tokens:
+                          String(form.tier_threshold_tokens).trim() === ''
+                            ? undefined
+                            : Number(form.tier_threshold_tokens),
                         expires_at: new Date(form.expires_at).toISOString(),
                       });
                       say(`Live approval ${out.id} recorded.`);

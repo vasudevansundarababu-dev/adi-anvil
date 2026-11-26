@@ -66,7 +66,7 @@ def generate(c, ws, gen, categories, strategies, per_category, placement, gatewa
                 "generator",
                 "ok",
                 completion=out,
-                cost=out.cost(a["price_in_per_mtok_usd"], a["price_out_per_mtok_usd"]),
+                cost=approvals.call_cost(a, out),
             )
             text = str((parse_json(out.text) or {}).get("text") or "").strip()
             if not text:

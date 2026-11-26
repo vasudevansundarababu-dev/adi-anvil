@@ -286,6 +286,27 @@ def _num(params, name, minimum, required=False, exclusive=False):
     )
 
 
+CACHING_PROVIDERS = ("anthropic", "vertex")
+
+
+def check_prompt_caching(params, provider, model_id):
+    """params.prompt_caching: a boolean, for Claude (Anthropic, or Claude on Vertex) only. Off is the same as left
+    out (D-052), so turning it off gives back the same config hash."""
+    if "prompt_caching" not in params:
+        return
+    v = params["prompt_caching"]
+    require(isinstance(v, bool), "VALIDATION_FAILED", "prompt_caching is true or false", field="prompt_caching")
+    if not v:
+        params.pop("prompt_caching")
+        return
+    require(
+        provider in CACHING_PROVIDERS and str(model_id).startswith("claude"),
+        "VALIDATION_FAILED",
+        "Prompt caching is for Claude models (Anthropic or Vertex)",
+        field="prompt_caching",
+    )
+
+
 def _validate(ctx, body):
     kind = body.get("kind")
     require(
@@ -346,6 +367,7 @@ def _validate(ctx, body):
     _num(params, "timeout_s", 1)
     # D-008: how much of one observation the model is shown (default 12,000 characters); part of the config hash.
     _num(params, "max_observation_chars", 1000)
+    check_prompt_caching(params, provider, model_id)
     _num(limits, "rpm", 0, required=True, exclusive=True)
     _num(limits, "spend_per_episode_usd", 0, required=True, exclusive=True)
     key_id = body.get("key_id")
@@ -616,7 +638,7 @@ def _live_probe(ctx, v):
     except GymError as exc:
         approvals.record(ctx.c, ctx.ws, a, "probe", "error", note=exc.message)
         return "unreachable", "live", None, {"error": exc.message, "approval": a["id"]}, 0
-    cost = out.cost(a["price_in_per_mtok_usd"], a["price_out_per_mtok_usd"])
+    cost = approvals.call_cost(a, out)
     approvals.record(ctx.c, ctx.ws, a, "probe", "ok", completion=out, cost=cost)
     latency = int((time.perf_counter() - started) * 1000)
     return (

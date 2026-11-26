@@ -208,6 +208,8 @@ function ModelForm({
   const [maxObs, setMaxObs] = useState(
     initial.params?.max_observation_chars == null ? '' : String(initial.params.max_observation_chars),
   );
+  // Prompt caching (Claude only): part of the version's config hash; off is the same as left out.
+  const [caching, setCaching] = useState(Boolean(initial.params?.prompt_caching));
   const [rpm, setRpm] = useState(String(initial.limits?.rpm ?? 60));
   const [spend, setSpend] = useState(String(initial.limits?.spend_per_episode_usd ?? 0.4));
   const [note, setNote] = useState('');
@@ -230,6 +232,7 @@ function ModelForm({
         max_output_tokens: Number(maxTokens),
         timeout_s: Number(timeout),
         max_observation_chars: maxObs.trim() === '' ? undefined : Number(maxObs),
+        prompt_caching: caching ? true : undefined,
       },
       limits: { rpm: Number(rpm), spend_per_episode_usd: Number(spend) },
       change_note: note || undefined,
@@ -389,6 +392,21 @@ function ModelForm({
               is about 40000.
             </small>
           </label>
+          {(provider === 'anthropic' || provider === 'vertex') && (
+            <label>
+              <input
+                type="checkbox"
+                checked={caching}
+                onChange={(e) => setCaching(e.target.checked)}
+              />{' '}
+              Prompt caching
+              <small>
+                Marks the system prompt and the latest turn for the provider&rsquo;s prompt cache, so each
+                call reads the conversation so far instead of paying for it again. The requests are
+                otherwise the same. Claude models only.
+              </small>
+            </label>
+          )}
           <label>
             Rate limit (rpm)
             <input type="number" min={1} value={rpm} onChange={(e) => setRpm(e.target.value)} />
@@ -511,6 +529,7 @@ function ModelPage({ id }: { id: string }) {
                 temperature {data.latest.params.temperature ?? 'not sent'} · max output{' '}
                 {data.latest.params.max_output_tokens} · timeout {data.latest.params.timeout_s} s · observation cut at{' '}
                 {data.latest.params.max_observation_chars ?? 12000} chars
+                {data.latest.params.prompt_caching ? ' · prompt caching on' : ''}
               </dd>
               <dt>Limits</dt>
               <dd>

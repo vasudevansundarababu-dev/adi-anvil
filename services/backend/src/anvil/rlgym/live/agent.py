@@ -89,6 +89,7 @@ class LiveCaller:
         self.max_out = int(self.params.get("max_output_tokens") or 1024)
         self.episode_cap = Decimal(str(model.get("spend_per_episode_usd") or 0))
         self.tokens_in = self.tokens_out = 0
+        self.cache_write_tokens = self.cache_read_tokens = 0
         self.cost = Decimal(0)
 
     def _approval(self, c):
@@ -123,7 +124,9 @@ class LiveCaller:
         est_in = sum(len(m["content"]) for m in messages) // 3 + 50  # conservative token estimate
         with system_scope(self.ws) as c:
             a = self._approval(c)
-            worst = approvals.max_cost(a, est_in, self.max_out)
+            worst = approvals.max_cost(
+                a, est_in, self.max_out, caching=bool(self.params.get("prompt_caching"))
+            )
             if self.episode_cap and self.cost + worst > self.episode_cap:
                 raise EpisodeCapReached(f"episode spend limit ${self.episode_cap} would be crossed")
             if not approvals.room(c, self.ws, a, self.run_id, worst):
@@ -138,6 +141,9 @@ class LiveCaller:
                 timeout_s=int(self.params.get("timeout_s") or 60),
                 serving=self.live.get("serving"),
                 hf_revision=self.live.get("hf_revision"),
+                # The model version's flag (part of its config hash): cache markers on the system prompt and the
+                # latest turn (Anthropic and Claude on Vertex).
+                prompt_caching=bool(self.params.get("prompt_caching")),
             )
         except Ambiguous as exc:
             with system_scope(self.ws) as c:
@@ -168,7 +174,7 @@ class LiveCaller:
                     note=exc.message,
                 )
             raise
-        cost = out.cost(a["price_in_per_mtok_usd"], a["price_out_per_mtok_usd"])
+        cost = approvals.call_cost(a, out)
         with system_scope(self.ws) as c:
             self._record_retries(c, a, getattr(out, "retries", ()))
             approvals.record(
@@ -184,6 +190,8 @@ class LiveCaller:
             )
         self.tokens_in += out.tokens_in
         self.tokens_out += out.tokens_out
+        self.cache_write_tokens += int(getattr(out, "cache_write_tokens", 0) or 0)
+        self.cache_read_tokens += int(getattr(out, "cache_read_tokens", 0) or 0)
         self.cost += cost
         return out
 
@@ -242,6 +250,14 @@ def live_agent(
                 "finish_reason": getattr(out, "finish_reason", None),
                 "tokens_in": getattr(out, "tokens_in", None),
                 "tokens_out": getattr(out, "tokens_out", None),
+                **(
+                    {
+                        "cache_write_tokens": out.cache_write_tokens,
+                        "cache_read_tokens": out.cache_read_tokens,
+                    }
+                    if getattr(out, "cache_write_tokens", 0) or getattr(out, "cache_read_tokens", 0)
+                    else {}
+                ),
                 "request_id": getattr(out, "request_id", None),
                 "latency_ms": int((time.monotonic() - started) * 1000),
             }

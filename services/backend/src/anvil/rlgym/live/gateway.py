@@ -63,6 +63,14 @@ class Completion:
     finish_reason: str | None = None
     raw_usage: dict = field(default_factory=dict)
     retries: tuple = ()  # D-058: connect-timeout retries before this answer (nothing was sent on those)
+    # Prompt caching (Anthropic usage): tokens written to and read from the cache this call. tokens_in is then the
+    # uncached remainder only; the prompt was tokens_in + cache_write_tokens + cache_read_tokens.
+    cache_write_tokens: int = 0
+    cache_read_tokens: int = 0
+
+    @property
+    def prompt_tokens(self):
+        return self.tokens_in + self.cache_write_tokens + self.cache_read_tokens
 
     def cost(self, price_in, price_out):
         """USD from the approval's verified prices (per million tokens)."""
@@ -214,8 +222,11 @@ class Gateway:
         timeout_s=60,
         serving=None,
         hf_revision=None,
+        prompt_caching=False,
     ):
-        """messages: [{"role": "system"|"user"|"assistant", "content": str}]."""
+        """messages: [{"role": "system"|"user"|"assistant", "content": str}]. `prompt_caching` (the model version's
+        params.prompt_caching; Anthropic and Claude on Vertex only): cache markers on the system prompt and the latest
+        turn."""
         retries = []
         out = self._complete(
             provider,
@@ -227,6 +238,7 @@ class Gateway:
             timeout_s=timeout_s,
             serving=serving,
             hf_revision=hf_revision,
+            prompt_caching=prompt_caching,
         )
         return replace(out, retries=tuple(retries)) if retries else out
 
@@ -242,6 +254,7 @@ class Gateway:
         timeout_s,
         serving,
         hf_revision,
+        prompt_caching=False,
     ):
         if provider not in PROVIDERS:
             raise GymError("VALIDATION_FAILED", f"Unknown live provider {provider}")
@@ -259,7 +272,9 @@ class Gateway:
                             "x-api-key": key.get_secret_value(),
                             "anthropic-version": ANTHROPIC_VERSION,
                         },
-                        _anthropic_body(model_id, system, turns, max_output_tokens, temperature),
+                        _anthropic_body(
+                            model_id, system, turns, max_output_tokens, temperature, prompt_caching
+                        ),
                     )
                 )
             if provider == "openai":
@@ -295,7 +310,9 @@ class Gateway:
                 base = f"https://{region}-aiplatform.googleapis.com/v1/projects/{project}/locations/{region}/publishers"
                 auth = {"Authorization": f"Bearer {key.get_secret_value()}"}
                 if model_id.startswith("claude"):
-                    body = _anthropic_body(model_id, system, turns, max_output_tokens, temperature)
+                    body = _anthropic_body(
+                        model_id, system, turns, max_output_tokens, temperature, prompt_caching
+                    )
                     body.pop("model")
                     body["anthropic_version"] = VERTEX_ANTHROPIC_VERSION
                     return _anthropic(
@@ -385,10 +402,56 @@ def check_key(gw, provider):
     raise GymError("LIVE_UNAVAILABLE", f"Provider answered {r.status_code}")
 
 
-def _anthropic_body(model_id, system, turns, max_output_tokens, temperature):
+# Minimum cacheable prompt per model, from the Claude API reference (claude-api skill, shared/prompt-caching.md,
+# "Minimum cacheable prefix is model-dependent"; it says to check the prompt caching docs before relying on the 5.x
+# values): 512 tokens on Opus 5.5 / 5, Fable 5.x, Mythos 5.x, Sonnet 5.5 and Haiku 5.5; 1024 on Opus 4.8, Sonnet 5,
+# Sonnet 4.x, Opus 4/4.1; 2048 on Opus 4.7 and Haiku 3.5; 4096 on Opus 4.6 / 4.5 and Haiku 4.5. A shorter prompt is
+# silently not cached, so below it no marker is sent.
+CACHE_MINIMUM = (
+    ("claude-opus-4-8", 1024),
+    ("claude-opus-4-7", 2048),
+    ("claude-opus-4-6", 4096),
+    ("claude-opus-4-5", 4096),
+    ("claude-opus-4", 1024),
+    ("claude-haiku-4-5", 4096),
+    ("claude-3-5-haiku", 2048),
+    ("claude-sonnet-5-5", 512),
+    ("claude-sonnet-5", 1024),
+    ("claude-sonnet-4", 1024),
+    ("claude-opus-5", 512),
+    ("claude-fable-5", 512),
+    ("claude-mythos-5", 512),
+    ("claude-haiku-5-5", 512),
+)
+CACHE_MARK = {"type": "ephemeral"}  # 5-minute TTL: an agent's turns are seconds apart, each read refreshes it
+
+
+def cache_minimum(model_id):
+    for prefix, n in CACHE_MINIMUM:
+        if str(model_id).startswith(prefix):
+            return n
+    return 4096  # unknown model: the largest documented minimum
+
+
+def _blocks(text, mark=False):
+    block = {"type": "text", "text": text}
+    return [{**block, "cache_control": CACHE_MARK} if mark else block]
+
+
+def _anthropic_body(model_id, system, turns, max_output_tokens, temperature, prompt_caching=False):
+    """With `prompt_caching`, every turn is a text block (the same text, append-only: an earlier turn is never edited or
+    reordered); the system prompt and the latest turn carry the marker, so each call reads the prefix the last one
+    wrote. Two breakpoints of the API's four. Below the model's minimum nothing is marked."""
+    est = (len(system) + sum(len(str(m["content"])) for m in turns)) // 4  # a low estimate, so never over-marked
+    mark = bool(prompt_caching) and est >= cache_minimum(model_id)
+    if mark:
+        turns = [
+            {"role": m["role"], "content": _blocks(m["content"], i == len(turns) - 1)}
+            for i, m in enumerate(turns)
+        ]
     body = {"model": model_id, "max_tokens": max_output_tokens, "messages": turns}
     if system:
-        body["system"] = system
+        body["system"] = _blocks(system, True) if mark else system
     if temperature is not None:
         body["temperature"] = temperature
     return body
@@ -406,6 +469,8 @@ def _anthropic(data):
         request_id=data.get("id"),
         finish_reason=data.get("stop_reason"),
         raw_usage=usage,
+        cache_write_tokens=int(usage.get("cache_creation_input_tokens") or 0),
+        cache_read_tokens=int(usage.get("cache_read_input_tokens") or 0),
     )
 
 
