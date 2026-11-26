@@ -79,7 +79,7 @@ def verdict_of(score, thresholds):
     return "partial" if score >= float(thresholds["partial"]) else "fail"
 
 
-def line(config, final, judge_call):
+def line(config, final, judge_call, ran=False):
     """The judged line for one output. `judge_call(rubric, text, threshold)` → the live judge's answer
     ({score, reason, judge, record} | {"blocked": reason} | None when no judge is available)."""
     rubric = (config or {}).get("rubric") or {}
@@ -90,6 +90,11 @@ def line(config, final, judge_call):
         "judge": "{provider}:{model_id}".format(**(config.get("live_judge") or JUDGE)),
     }
     if not isinstance(final, dict):
+        if ran:
+            from anvil.rlgym.scoring.judgment import NO_FINAL_OUTPUT
+
+            # 26 Nov: the agent ran but delivered nothing (step limit): the judged line fails, without a call.
+            return _line("fail", {"score": 0, "reason": NO_FINAL_OUTPUT}, expected)
         return _line("blocked", expected={**expected, "judge": "the agent's final output"})
     has_reasoning = str(final.get("rationale") or "").strip() or any(
         isinstance(e, dict) and (e.get("principle") or e.get("conclusion"))

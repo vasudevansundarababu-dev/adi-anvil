@@ -221,7 +221,9 @@ def known_case_lines(criterion, case, shared=None, config=None, judge_call=None)
     for c in checks_for(criterion, config):
         if c == "rationale_judged":
             call = (lambda *a: judge_call(config["live_judge"], *a)) if judge_call else None
-            out[f"{criterion}.{c}"] = rationale_judge.line(config, x.get("final"), call)
+            out[f"{criterion}.{c}"] = rationale_judge.line(
+                config, x.get("final"), call, ran=bool(x.get("transcript"))
+            )
         else:
             out[f"{criterion}.{c}"] = judgment.evaluate(c, x)
     return out

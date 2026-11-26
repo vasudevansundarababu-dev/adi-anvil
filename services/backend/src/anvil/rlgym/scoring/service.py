@@ -314,7 +314,7 @@ def judgment_results(manifest, episode, bundle, reference, vctx, configs, judge_
                 # Rationale v3: the live judge (only where the caller gives a judge call: a scoring pass).
                 cfg = b["config"]
                 call = (lambda *a, cfg=cfg: judge_call(cfg["live_judge"], *a)) if judge_call else None
-                out[b["id"]] = rationale_judge.line(cfg, x["final"], call)
+                out[b["id"]] = rationale_judge.line(cfg, x["final"], call, ran=bool(x["transcript"]))
                 continue
             out[b["id"]] = judgment.evaluate(b["check"], x)
         except (

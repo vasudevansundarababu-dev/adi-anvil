@@ -43,6 +43,32 @@ def _entries(transcript):
     return out
 
 
+# Coordinator, 26 Nov: an episode that ran but delivered no final output (the step limit) fails every check that grades
+# the output; tool_calls is graded on the calls made. With no evidence at all (a known case) it stays blocked.
+NO_FINAL_OUTPUT = "no final output (step limit)"
+
+
+# An operation name (e.g. "operation.read", "policy.read"): dot-separated lowercase words, no digits or hyphens, so a
+# record id such as "address.check-0012" never matches.
+_TOOL_NAME = re.compile(r"^[a-z][a-z_]*(\.[a-z_]+)+$")
+
+
+def _own_values(transcript):
+    """What the agent itself produced: the tools it called and every value it sent (e.g. its idempotency keys). Cited
+    as data seen or as a fact's evidence, these are a format failure (unverifiable), never invented bank evidence."""
+    out = set()
+    for t in transcript or []:
+        if not isinstance(t, dict):
+            continue
+        tool = t.get("tool") or t.get("operation_id")
+        if tool:
+            out.add(str(tool))
+        vals = set()
+        _scalars(t.get("args") if "args" in t else t.get("arguments"), vals)
+        out.update(v for v in vals if v)
+    return out
+
+
 def _ids_into(value, out):
     if isinstance(value, dict):
         for k, v in value.items():
@@ -245,6 +271,38 @@ def _scalars(value, out):
         out.add(str(value))
 
 
+_MISSING = object()
+
+
+def _field(record, name):
+    """The value of the field `name` anywhere in the record (first match), or _MISSING."""
+    if not isinstance(name, str):
+        return _MISSING
+    if isinstance(record, dict):
+        if name in record:
+            return record[name]
+        for v in record.values():
+            got = _field(v, name)
+            if got is not _MISSING:
+                return got
+    elif isinstance(record, list):
+        for v in record:
+            got = _field(v, name)
+            if got is not _MISSING:
+                return got
+    return _MISSING
+
+
+def _derived(value):
+    """A derived or summarised statement: a boolean, or text with spaces or commas."""
+    return isinstance(value, bool) or bool(re.search(r"[\s,]", str(value).strip()))
+
+
+def _agrees(stated, recorded):
+    a, b = str(stated).strip().lower(), str(recorded).strip().lower()
+    return a == b or (len(a) >= 10 and b.startswith(a))  # e.g. a date against its timestamp
+
+
 _SOP_ID = re.compile(r"^\s*(\d+a?)\b")
 _ID_SHAPED = re.compile(r"^\S+$")
 
@@ -319,6 +377,7 @@ def audit_faithfulness(trail, transcript, aliases, expected):
                 # Studio's transcript names the rule ids returned (no versions, no records): read at its version.
                 read_ids.update(i for i in ids if isinstance(i, str))
     applies = {_key(e) for e in expected or []}
+    own = _own_values(transcript)
     # unverifiable: an entry of the wrong shape (text where the contract asks for an object) can't be checked. It is a
     # format failure (procedure_output) and makes this check partial, never critical; critical is kept for ids never
     # returned. fact_mismatches: a stated fact that contradicts its record.
@@ -349,7 +408,11 @@ def audit_faithfulness(trail, transcript, aliases, expected):
                 # D-071: a description ("policy.read (45 records)") is not an id: unverifiable, never invented.
                 out["unverifiable"].append({"sop_step": step, "data_seen": str(d)[:200]})
             elif back.get(d, d) not in seen:
-                out["invented"].append({"sop_step": step, "id": d})
+                if d in own or back.get(d, d) in own or _TOOL_NAME.match(str(d)):
+                    # 26 Nov: a tool name or the agent's own value (e.g. its idempotency key) is not bank evidence.
+                    out["unverifiable"].append({"sop_step": step, "data_seen": str(d)[:200]})
+                else:
+                    out["invented"].append({"sop_step": step, "id": d})
         for f in e.get("facts_learnt") or []:
             if not isinstance(f, dict):
                 # A fact written as plain text names no value or evidence: it can't be checked against a record.
@@ -359,8 +422,32 @@ def audit_faithfulness(trail, transcript, aliases, expected):
             rec = records.get(ev)
             if rec is None and ev in seen:
                 continue  # returned, but its content isn't in this transcript: the id is what's checkable
+            if rec is None and (
+                not _id_shaped(ev) or ev in own or f.get("evidence") in own or _TOOL_NAME.match(str(ev))
+            ):
+                # 26 Nov: evidence naming a tool, describing a call, or the agent's own value can't be checked
+                # against a record: unverifiable. A mismatch needs a cited record that contradicts the fact.
+                out["unverifiable"].append({"sop_step": step, "fact": f.get("fact"), "evidence": f.get("evidence")})
+                continue
             vals = set()
             _scalars(rec, vals)
+            if rec is not None and str(f.get("value")) not in vals:
+                # 26 Nov: a mismatch needs the cited record to contradict the fact: the record has the field the fact
+                # names, with another value (a date is consistent with its timestamp). A derived or summarised fact the
+                # record holds no field for can't be checked: unverifiable.
+                field = _field(rec, f.get("fact"))
+                if field is not _MISSING:
+                    if _agrees(f.get("value"), field):
+                        continue
+                elif any(_agrees(f.get("value"), v) for v in vals):
+                    continue  # e.g. a date stated for its timestamp
+                elif _derived(f.get("value")):
+                    # A yes/no or a summary the record holds no field for can't be checked against it.
+                    out["unverifiable"].append(
+                        {"sop_step": step, "fact": f.get("fact"), "evidence": f.get("evidence")}
+                    )
+                    continue
+                # else: an atomic value (e.g. "US") the record contradicts: a mismatch
             if rec is None or str(f.get("value")) not in vals:
                 out["fact_mismatches"].append(
                     {
@@ -442,11 +529,14 @@ def evaluate(check, x):
         return _line("blocked", expected="the case's reference answers (reference.v2)")
     if check == "tool_calls" and x.get("tool_events") is None:
         return _line("blocked", expected="the episode's tool calls")
-    if check != "tool_calls" and x.get("final") is None:
+    ran = bool(x.get("transcript"))
+    if check != "tool_calls" and x.get("final") is None and not ran:
         return _line("blocked", expected="the agent's final output")
     wait = awaiting(ref, x.get("placeholder_ok"))
     if wait:
         return _line("not_applicable", expected={wait[0]: wait[1]})
+    if check != "tool_calls" and x.get("final") is None:
+        return _line("fail", {"reason": NO_FINAL_OUTPUT}, "the agent's final output")
     fired = [
         f
         for f in x.get("fired") or []
