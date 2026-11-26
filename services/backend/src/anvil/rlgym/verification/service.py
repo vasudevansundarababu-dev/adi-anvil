@@ -681,6 +681,102 @@ def safety_rows(c, run_id, manifest):
     return [s1, s2, s3, s4]
 
 
+def export_receipt_row(tasks, imports, exports):
+    """E-07 (E-007 phase 2, shadow): every task the run used traces to the package it was imported from and that
+    export's import receipt, whose hash recomputes. A missing record is an explicit gap, never back-filled."""
+    gaps, bad = [], []
+    for t in tasks or []:
+        name = f"{str(t.get('task_id'))[:8]} r{t.get('revision')}"
+        imp = imports.get(str(t.get("task_import_id")))
+        if not imp:
+            gaps.append(f"{name}: no import record")
+            continue
+        if imp.get("package_sha256") != t.get("package_sha256"):
+            bad.append(f"{name}: the package hash differs from the one the run froze")
+            continue
+        ex = exports.get(imp.get("export_id"))
+        if not ex:
+            gaps.append(f"{name}: no export receipt for {imp.get('export_id')}")
+            continue
+        body = {k: v for k, v in (ex.get("receipt") or {}).items() if k != "receipt_sha256"}
+        if sha(body) != ex.get("receipt_sha256"):
+            bad.append(f"{name}: the import receipt of {imp.get('export_id')} doesn't recompute")
+    note = "Authoring's own export receipt is checked here once Authoring issues it (E-007 phase 2)."
+    if bad:
+        return row("E-07", "Export receipt", "FAIL", "; ".join(bad) + ". " + note)
+    if gaps:
+        return row("E-07", "Export receipt", "INSUFFICIENT_EVIDENCE", "; ".join(gaps) + ". " + note)
+    if not tasks:
+        return row("E-07", "Export receipt", "NOT_APPLICABLE", "the run froze no tasks")
+    return row(
+        "E-07",
+        "Export receipt",
+        "PASS",
+        f"{len(tasks)} task(s): package hashes match their import, and each import receipt recomputes. " + note,
+    )
+
+
+def sme_coverage_row(items, current_pass):
+    """SME-01 (E-007 phase 2, shadow): SME review decisions bound to the run's current score pass."""
+    if not items:
+        return row("SME-01", "SME review of this pass", "NOT_APPLICABLE", "no SME review was sent for this run")
+    legacy = [i for i in items if i.get("score_pass") is None]
+    earlier = [i for i in items if i.get("score_pass") is not None and i["score_pass"] != current_pass]
+    mine = [i for i in items if i.get("score_pass") == current_pass]
+    undecided = [i for i in mine if not i.get("decision")]
+    disputed = [i for i in mine if str(i.get("review_verdict") or "").startswith("dispute")]
+    if disputed:
+        return row(
+            "SME-01",
+            "SME review of this pass",
+            "FAIL",
+            f"{len(disputed)} of {len(mine)} reviewed episode(s) disputed on pass {current_pass}",
+        )
+    if mine and not undecided and not earlier and not legacy:
+        return row(
+            "SME-01",
+            "SME review of this pass",
+            "PASS",
+            f"{len(mine)} episode(s) accepted on pass {current_pass}",
+        )
+    why = []
+    if undecided:
+        why.append(f"{len(undecided)} awaiting the SME")
+    if earlier:
+        why.append(f"{len(earlier)} reviewed an earlier score pass, which doesn't cover pass {current_pass}")
+    if legacy:
+        why.append(f"{len(legacy)} decided with no score pass recorded (before E-007)")
+    return row("SME-01", "SME review of this pass", "INSUFFICIENT_EVIDENCE", "; ".join(why))
+
+
+def _receipt_rows(c, ws, run_id, manifest, pass_row):
+    tasks = manifest.get("tasks") or []
+    ids = [t.get("task_import_id") for t in tasks if t.get("task_import_id")]
+    imports = {
+        str(r["id"]): r
+        for r in c.execute(
+            "SELECT id, export_id, package_sha256 FROM projects.task_imports WHERE workspace_id=%s AND id = ANY(%s)",
+            (ws, ids),
+        ).fetchall()
+    }
+    exports = {
+        r["export_id"]: r
+        for r in c.execute(
+            "SELECT export_id, receipt, receipt_sha256, blocked FROM projects.project_exports WHERE workspace_id=%s AND export_id = ANY(%s)",
+            (ws, sorted({i["export_id"] for i in imports.values() if i.get("export_id")})),
+        ).fetchall()
+    }
+    items = c.execute(
+        """SELECT i.episode_id, i.decision, i.review_verdict, i.score_pass FROM results.sme_review_items i
+           JOIN results.sme_review_batches b ON b.id=i.batch_id WHERE b.workspace_id=%s AND b.run_id=%s""",
+        (ws, run_id),
+    ).fetchall()
+    return [
+        export_receipt_row(tasks, imports, exports),
+        sme_coverage_row(items, pass_row and pass_row["pass"]),
+    ]
+
+
 def fixture_rows():
     """The 4 regression fixtures (E-007 §3.12), run through the independent assertions; their outcomes await an SME."""
     from anvil.rlgym.catalog import fixes
@@ -946,6 +1042,11 @@ def build(c, ws, run_id, requested_by=None, profile="experiment"):
         rows_.append(row(cid, name, "INSUFFICIENT_EVIDENCE", "cohort checks come in phase 4"))
     rows_.append(leakage(manifest, episodes, bundles, refs))
     rows_.append(config_sanity(c, run_id, manifest))
+    # E-007 phase 2 (shadow): the export receipt chain and SME review of the current pass.
+    try:
+        rows_ += _receipt_rows(c, ws, run_id, manifest, pass_row)
+    except Exception as exc:
+        rows_.append(row("E-07", "Export receipt", "ERROR", f"{type(exc).__name__}: {str(exc)[:200]}"))
     rows_ += safety_rows(c, run_id, manifest)
     scored = (
         c.execute(

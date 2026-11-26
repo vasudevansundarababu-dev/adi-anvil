@@ -315,7 +315,7 @@ def _env_key(c, env_id):
     return (row or {}).get("contract_id") or env_id.split("@")[0]
 
 
-def edge_catalog(c, ws, sv_id):
+def edge_catalog(c, ws, sv_id, actor=None):
     """Studio's edge-case catalog for the bound environment, grouped by family, with how many cases of each variant the
     bound version has (counted from its cases, D-038)."""
     from anvil.rlgym.suites import service as suites
@@ -345,6 +345,19 @@ def edge_catalog(c, ws, sv_id):
                 },
                 "available": (counts.get(v.get("tag")) or {}).get("available", 0),
                 "in_this_version": v.get("tag") in counts,
+                # E-001 §6b catalog v2: the variant's status (e.g. waiting_for_sme) and revision.
+                "status": v.get("status"),
+                "variant_revision": v.get("revision"),
+                # The generator's proposed outcome is a reference answer: RL Engineers and Admins only, labelled.
+                **(
+                    {
+                        "proposed_outcome": v.get("proposed_outcome"),
+                        "proposed_outcome_note": "proposed by the generator; not truth until an SME decides",
+                    }
+                    if v.get("proposed_outcome") is not None
+                    and getattr(actor, "profile", None) in VIEWERS
+                    else {}
+                ),
             }
             for v in cat.get("variants") or []
             if v.get("family_id") == f.get("family_id")

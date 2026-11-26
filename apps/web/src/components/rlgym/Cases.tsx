@@ -311,7 +311,14 @@ export function EdgeFamilies({
                       <small>
                         {v.state === 'needs_recipe' ? 'waiting for recipe' : v.state}
                         {v.outcome_status && v.outcome_status !== 'confirmed' ? ' · waiting for SME outcome' : ''}
+                        {v.status && v.status !== v.state ? ` · ${String(v.status).replace(/_/g, ' ')}` : ''}
+                        {v.variant_revision != null ? ` · rev ${v.variant_revision}` : ''}
                       </small>
+                      {v.proposed_outcome && (
+                        <small title={v.proposed_outcome_note}>
+                          Proposed (not truth): {v.proposed_outcome.recommendation ?? JSON.stringify(v.proposed_outcome)}
+                        </small>
+                      )}
                       {v.state === 'needs_recipe' && (
                         <button
                           onClick={() =>

@@ -107,7 +107,7 @@ def routes():
         from anvil.rlgym.suites import cases
 
         with scope(request, ws) as ctx:
-            return ok(cases.edge_catalog(ctx.c, ctx.ws, sv), request)
+            return ok(cases.edge_catalog(ctx.c, ctx.ws, sv, actor=ctx.actor), request)
 
     @r.post(W + "/suite-versions/{sv}/edge-variants", status_code=201)
     def edge_variant(ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)):
