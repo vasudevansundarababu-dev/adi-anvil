@@ -10,6 +10,7 @@ Only the controlled mock provider can run here (live provider calls are not appr
 so, and its scores are synthetic, never model performance.
 """
 
+import logging
 import datetime as dt
 import statistics
 
@@ -33,6 +34,8 @@ MOCK_NOTE = (
     "Controlled mock agents (predetermined behaviour profiles, no model called): synthetic results, not model "
     "performance."
 )
+
+log = logging.getLogger(__name__)
 
 
 def _can_run(actor):
@@ -1449,6 +1452,16 @@ def rescore(ctx, run_id, body):
         "UPDATE scoring.scoring_passes SET finished_at=now() WHERE id=%s", (pass_row["id"],)
     )
     ctx.c.execute("UPDATE runs.runs SET rescored=true WHERE id=%s", (run_id,))
+    # E-007 (shadow): a fresh verification report for the new pass, in a savepoint so it can never undo the re-score.
+    from anvil.rlgym.verification import service as verification
+
+    ctx.c.execute("SAVEPOINT rescore_verification")
+    try:
+        verification.build(ctx.c, ctx.ws, run_id, requested_by="rlgym:after-rescore")
+        ctx.c.execute("RELEASE SAVEPOINT rescore_verification")
+    except Exception:
+        ctx.c.execute("ROLLBACK TO SAVEPOINT rescore_verification")
+        log.exception("verification report after the re-score of %s failed (shadow mode)", run_id)
     changed = [
         f"{v['criterion_id']} v{o['version']}→v{v['version']}"
         for v, o in zip(versions, manifest["evaluators"], strict=True)

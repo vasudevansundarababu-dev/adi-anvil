@@ -968,6 +968,9 @@ def build(c, ws, run_id, requested_by=None, profile="experiment"):
         "score": round(statistics.mean(float(s["score"]) for s in scored), 2) if scored else None,
         "checks": rows_,
         "fixtures": fixture_rows(),
+        # E-007 §0.1 (shadow): the release candidate this report verified, and its fingerprint (STALE is computed
+        # against it on read).
+        "candidate": _candidate(c, ws, manifest),
         "header_note": "V-01 to V-14 plus S-01 to S-04, V-L1, C-01 and the KYC assertions (this specification and E-007 are the standard for now)",
     }
     rid = "vr-" + uuid.uuid4().hex[:12]
@@ -989,9 +992,46 @@ def build(c, ws, run_id, requested_by=None, profile="experiment"):
     return {"id": rid, **report}
 
 
-def latest(c, ws, run_id):
+def _candidate(c, ws, manifest):
+    from anvil.rlgym.verification import candidate
+
+    try:
+        return candidate.describe(c, ws, manifest)
+    except Exception as exc:  # shadow: a candidate that can't be described is said so, never assumed
+        return {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+
+
+def latest(c, ws, run_id, studio_fetch=None):
+    """The newest report, with STALE computed now (never recorded): out of date when the run has a newer real pass,
+    a verified member was retired, the verifier pack changed, or Studio's fingerprint changed."""
+    from anvil.rlgym.scoring import service as scoring
+    from anvil.rlgym.verification import candidate
+
     r = c.execute(
         "SELECT * FROM verification.reports WHERE workspace_id=%s AND run_id=%s ORDER BY created_at DESC LIMIT 1",
         (ws, run_id),
     ).fetchone()
-    return r and {"id": r["id"], "created_at": r["created_at"], **r["report"]}
+    if not r:
+        return None
+    report = {"id": r["id"], "created_at": r["created_at"], **r["report"]}
+    try:
+        latest_pass = scoring.latest_pass(c, run_id)
+        cand = report.get("candidate") or {}
+        studio_now = {"available": False}
+        if (cand.get("studio") or {}).get("available"):
+            m = c.execute(
+                "SELECT manifest FROM runs.run_manifests WHERE run_id=%s", (run_id,)
+            ).fetchone()
+            studio_now = candidate.studio_members((m or {}).get("manifest") or {}, fetch=studio_fetch)
+        reasons = candidate.stale_reasons(
+            report,
+            latest_pass and latest_pass["id"],
+            candidate.verifier_pack()["sha256"],
+            candidate.retired_members(c, ws, report),
+            studio_now,
+        )
+    except Exception as exc:  # shadow: if staleness can't be computed, say so
+        reasons = [f"couldn't check whether this report is current ({type(exc).__name__})"]
+    report["stale"] = reasons
+    report["current"] = not reasons
+    return report

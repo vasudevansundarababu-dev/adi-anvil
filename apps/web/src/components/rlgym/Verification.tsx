@@ -71,7 +71,56 @@ export function Verification({ runId }: { runId: string }) {
                     {r.mode} · profile {r.profile} · pass {r.pass?.number ?? '—'} · checked{' '}
                     {when(r.created_at)} · {r.header_note}
                   </small>
+                  {r.stale?.length > 0 ? (
+                    <p className="banner" role="status">
+                      <Badge state="draft" label="Out of date" /> {r.stale.join('; ')}. Build a new
+                      report to verify the current state.
+                    </p>
+                  ) : (
+                    r.current && <small>Current: nothing it verified has changed since.</small>
+                  )}
                 </div>
+                {r.candidate && !r.candidate.error && (
+                  <details className="card">
+                    <summary>
+                      Release candidate · fingerprint <code>{r.candidate.fingerprint?.slice(0, 12)}</code>
+                    </summary>
+                    <ul>
+                      <li>
+                        Template {r.candidate.members.template.id} v{r.candidate.members.template.version}
+                      </li>
+                      <li>
+                        Environment {r.candidate.members.environment.version_id} (
+                        {r.candidate.members.environment.seed_family})
+                      </li>
+                      <li>
+                        Graders:{' '}
+                        {r.candidate.members.evaluators
+                          .map((e: any) => `${e.criterion_id} v${e.version}`)
+                          .join(', ')}
+                      </li>
+                      {r.candidate.members.judges.map((j: any) => (
+                        <li key={j.configuration_id}>
+                          Judge for {j.configuration_id} v{j.version}: {j.provider} {j.model_id}
+                          {j.rubric_source ? ` · rubric ${j.rubric_source}` : ''}
+                        </li>
+                      ))}
+                      <li>
+                        Trust &amp; Safety set <code>{r.candidate.members.trust_and_safety_sha256.slice(0, 12)}</code>
+                      </li>
+                      <li>
+                        Verifier pack <code>{r.candidate.verifier_pack.sha256.slice(0, 12)}</code>
+                      </li>
+                      <li>
+                        Studio&rsquo;s members:{' '}
+                        {r.candidate.studio.available
+                          ? `fingerprint ${String(r.candidate.studio.studio_fingerprint).slice(0, 12)}`
+                          : r.candidate.studio.reason}
+                      </li>
+                    </ul>
+                    <small>Shadow mode: the candidate is shown for information; it gates nothing.</small>
+                  </details>
+                )}
                 <div className="table-wrap">
                   <table>
                     <thead>
