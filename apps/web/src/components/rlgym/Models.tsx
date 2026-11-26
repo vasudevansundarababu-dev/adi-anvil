@@ -204,6 +204,10 @@ function ModelForm({
   );
   const [maxTokens, setMaxTokens] = useState(String(initial.params?.max_output_tokens ?? 4096));
   const [timeout, setTimeoutS] = useState(String(initial.params?.timeout_s ?? 120));
+  // The live agent cuts each observation at this many characters (empty: the default, 12000).
+  const [maxObs, setMaxObs] = useState(
+    initial.params?.max_observation_chars == null ? '' : String(initial.params.max_observation_chars),
+  );
   const [rpm, setRpm] = useState(String(initial.limits?.rpm ?? 60));
   const [spend, setSpend] = useState(String(initial.limits?.spend_per_episode_usd ?? 0.4));
   const [note, setNote] = useState('');
@@ -225,6 +229,7 @@ function ModelForm({
         temperature: temperature.trim() === '' ? undefined : Number(temperature),
         max_output_tokens: Number(maxTokens),
         timeout_s: Number(timeout),
+        max_observation_chars: maxObs.trim() === '' ? undefined : Number(maxObs),
       },
       limits: { rpm: Number(rpm), spend_per_episode_usd: Number(spend) },
       change_note: note || undefined,
@@ -371,6 +376,20 @@ function ModelForm({
             />
           </label>
           <label>
+            Max observation characters
+            <input
+              type="number"
+              min={1000}
+              placeholder="12000 (default)"
+              value={maxObs}
+              onChange={(e) => setMaxObs(e.target.value)}
+            />
+            <small>
+              A longer tool result is cut for the model at this length. Empty: 12000. KYC Judgment&rsquo;s policy library
+              is about 40000.
+            </small>
+          </label>
+          <label>
             Rate limit (rpm)
             <input type="number" min={1} value={rpm} onChange={(e) => setRpm(e.target.value)} />
           </label>
@@ -490,7 +509,8 @@ function ModelPage({ id }: { id: string }) {
               <dt>Parameters</dt>
               <dd>
                 temperature {data.latest.params.temperature ?? 'not sent'} · max output{' '}
-                {data.latest.params.max_output_tokens} · timeout {data.latest.params.timeout_s} s
+                {data.latest.params.max_output_tokens} · timeout {data.latest.params.timeout_s} s · observation cut at{' '}
+                {data.latest.params.max_observation_chars ?? 12000} chars
               </dd>
               <dt>Limits</dt>
               <dd>
