@@ -249,11 +249,20 @@ def audit_faithfulness(trail, transcript, aliases, expected):
             for k, v in r.items():
                 if (k == "id" or k.endswith("_id")) and isinstance(v, str):
                     records.setdefault(v, r)
-            if tool == "policy.read" and r.get("rule_id"):
+            # Only a full record (its text) is reading the rule; an index row (Studio e7f04fc: rule_id, title, version,
+            # no text) only names it.
+            if tool == "policy.read" and r.get("rule_id") and "text" in r:
                 read.add(_key(r))
         if tool == "policy.read":
-            # Studio's transcript names the rule ids returned (no versions): a rule read is read at its version.
-            read_ids.update(i for i in ids if isinstance(i, str))
+            if recs:
+                read_ids.update(
+                    r["rule_id"]
+                    for r in recs
+                    if isinstance(r, dict) and isinstance(r.get("rule_id"), str) and "text" in r
+                )
+            else:
+                # Studio's transcript names the rule ids returned (no versions, no records): read at its version.
+                read_ids.update(i for i in ids if isinstance(i, str))
     applies = {_key(e) for e in expected or []}
     out = {"invented": [], "fact_mismatches": [], "rules_not_read": [], "rules_not_applicable": []}
     for e in trail or []:
