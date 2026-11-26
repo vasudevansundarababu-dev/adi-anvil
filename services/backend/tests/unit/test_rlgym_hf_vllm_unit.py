@@ -241,3 +241,17 @@ def test_a_failed_revision_check_keeps_what_hf_reported(monkeypatch):
         complete(g)
     assert e.value.details["reported"]["url"].endswith("xyz.us-east-1.aws.endpoints.huggingface.cloud")
     assert e.value.details["mismatch"] == ["url"]
+
+
+def test_a_failed_check_records_the_responses_key_names_only():
+    """If HF's response differs from the documented shape, the probe shows its key names (never values): top level and
+    under model and status, so the right field can be read."""
+    other = {"name": "x", "modelInfo": {"repo": "openai/gpt-oss-120b", "sha": PIN, "token": "hf_SECRETVALUE123"},
+             "status": {"state": "running", "urls": [URL]}}
+    g, _ = fake(api=other)
+    with pytest.raises(GymError) as e:
+        complete(g)
+    shape = e.value.details["shape"]
+    assert shape == {"top": ["modelInfo", "name", "status"], "model": [], "status": ["state", "urls"],
+                     "nested": {"modelInfo": ["repo", "sha", "token"]}}
+    assert "hf_SECRETVALUE123" not in json.dumps(e.value.details)

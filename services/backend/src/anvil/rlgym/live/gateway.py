@@ -329,7 +329,7 @@ class Gateway:
                 "HASH_MISMATCH",
                 "The HF Endpoints API does not report this endpoint serving the pinned revision of this model",
                 {"pinned": hf_revision, "model_id": model_id, "endpoint_url": endpoint, "reported": reported,
-                 "mismatch": mismatch, "hf_api_status": r.status_code,
+                 "mismatch": mismatch, "hf_api_status": r.status_code, "shape": _key_names(info),
                  **({"excerpt": scrub(r.text, list(auth.values()))[:EXCERPT]} if r.status_code != 200 else {})},
             )
         return reported
@@ -585,6 +585,22 @@ def _vllm_names(serving):
     if not (isinstance(ns, str) and HF_NAME.match(ns) and isinstance(name, str) and HF_NAME.match(name)):
         raise GymError("HASH_MISMATCH", "The endpoint's namespace and name are needed to check its revision")
     return ns, name
+
+
+def _key_names(info):
+    """The HF Endpoints API answer's key names only (never values): top level, under model and status, and under any
+    other object at the top level, so a response that differs from the documented shape can be read right."""
+    info = info if isinstance(info, dict) else {}
+
+    def keys(v):
+        return sorted(v) if isinstance(v, dict) else []
+
+    return {
+        "top": keys(info),
+        "model": keys(info.get("model")),
+        "status": keys(info.get("status")),
+        "nested": {k: keys(v) for k, v in sorted(info.items()) if isinstance(v, dict) and k not in ("model", "status")},
+    }
 
 
 def _vllm_models(client, endpoint, auth):

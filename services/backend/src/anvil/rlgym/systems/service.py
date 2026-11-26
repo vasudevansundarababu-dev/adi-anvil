@@ -697,7 +697,7 @@ def _live_probe(ctx, v):
         }
         # vLLM revision check: what HF's Endpoints API reported and which field differs (no secret in these).
         d = exc.details or {}
-        answer.update({k: d[k] for k in ("pinned", "reported", "mismatch", "hf_api_status") if k in d})
+        answer.update({k: d[k] for k in ("pinned", "reported", "mismatch", "hf_api_status", "shape") if k in d})
         if "hf_api_status" in d and "excerpt" in d:
             answer["provider_excerpt"] = d["excerpt"]
         note = exc.message + (
