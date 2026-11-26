@@ -607,9 +607,12 @@ def score_case(c, ws, episode, pass_row, manifest, sealed):
         lines = v.get("block_lines")
         # D-008: the judge's exact prompt and raw answer, beside the line it decided.
         for line in lines or []:
-            rec = (plugin_lines.get(line["block_id"]) or {}).get(
-                "judge_record"
-            ) or rubric_records.get(line["block_id"])
+            rec = (
+                (plugin_lines.get(line["block_id"]) or {}).get("judge_record")
+                or rubric_records.get(line["block_id"])
+                # Rationale v3+: the live judge's record for its judged line.
+                or (judgment_lines.get(line["block_id"]) or {}).get("judge_record")
+            )
             if rec:
                 line["judge"] = rec
         receipt = {
