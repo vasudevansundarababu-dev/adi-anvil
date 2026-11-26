@@ -31,12 +31,24 @@ from pydantic import SecretStr
 from anvil.config import ROOT, private_file_owner
 from anvil.rlgym.common import GymError
 
+# Hosted APIs for open models (OpenAI-compatible chat completions). The base URL is FIXED per provider: no free-form
+# URL, so a provider's key can only be sent to that provider.
+HOSTED = {
+    "together": "https://api.together.xyz/v1",
+    "fireworks": "https://api.fireworks.ai/inference/v1",
+    "groq": "https://api.groq.com/openai/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+}
 KEY_NAMES = {
     "anthropic": "ANTHROPIC_API_KEY",
     "openai": "OPENAI_API_KEY",
     "google": "GEMINI_API_KEY",
     "huggingface": "HF_TOKEN",
     "vertex": None,  # Application Default Credentials (gcloud or GOOGLE_APPLICATION_CREDENTIALS)
+    "together": "TOGETHER_API_KEY",
+    "fireworks": "FIREWORKS_API_KEY",
+    "groq": "GROQ_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
 }
 PROVIDERS = tuple(KEY_NAMES)
 ANTHROPIC_VERSION = "2023-06-01"
@@ -307,6 +319,23 @@ class Gateway:
                         ),
                     )
                 )
+            if provider in HOSTED:
+                body = {
+                    "model": model_id,
+                    "messages": ([{"role": "system", "content": system}] if system else []) + turns,
+                    "max_tokens": max_output_tokens,
+                }
+                if temperature is not None:
+                    body["temperature"] = temperature
+                return _openai(
+                    self._postr(
+                        retries,
+                        client,
+                        f"{HOSTED[provider]}/chat/completions",
+                        {"Authorization": f"Bearer {key.get_secret_value()}"},
+                        body,
+                    )
+                )
             if provider == "openai":
                 body = {
                     "model": model_id,
@@ -413,6 +442,7 @@ CHECK_URLS = {
         "https://huggingface.co/api/whoami-v2",
         lambda k: {"Authorization": f"Bearer {k}"},
     ),
+    **{p: (f"{base}/models", lambda k: {"Authorization": f"Bearer {k}"}) for p, base in HOSTED.items()},
 }
 
 

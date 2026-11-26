@@ -17,7 +17,9 @@ from anvil import workspace_secrets
 from anvil.rlgym.common import GymError, audit, emit, new_id, require, sha
 from anvil.rlgym.systems import mock_provider
 
-PROVIDERS = {"huggingface", "openai", "google", "anthropic", "mistral", "vertex", "mock"}
+# Hosted APIs for open models: OpenAI-compatible, fixed base URL per provider (live/gateway.py HOSTED).
+HOSTED = {"together", "fireworks", "groq", "openrouter"}
+PROVIDERS = {"huggingface", "openai", "google", "anthropic", "mistral", "vertex", "mock"} | HOSTED
 FRONTIER = {"openai", "google", "anthropic", "mistral", "vertex"}
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 SLUG = re.compile(r"[^a-z0-9.-]+")
@@ -289,6 +291,11 @@ def _num(params, name, minimum, required=False, exclusive=False):
 CACHING_PROVIDERS = ("anthropic", "vertex")
 
 
+def hosted_serving(provider):
+    """A hosted API model's serving: the provider's fixed base URL (never one from the request)."""
+    return {"mode": "hosted_api", "provider": provider}
+
+
 def hf_serving(serving):
     """A Hugging Face model's serving: an Inference Endpoint on the allowlisted host (the token goes nowhere else)."""
     from anvil.rlgym.live.gateway import hf_endpoint
@@ -332,9 +339,9 @@ def _validate(ctx, body):
     provider = body.get("provider") or ("huggingface" if kind == "open_weight" else None)
     if kind == "open_weight":
         require(
-            provider in ("huggingface", "mock"),
+            provider in {"huggingface", "mock"} | HOSTED,
             "VALIDATION_FAILED",
-            "Open-weight models come from Hugging Face",
+            "Open-weight models come from a Hugging Face endpoint or a hosted API",
             field="provider",
         )
         if provider == "huggingface":
@@ -406,6 +413,8 @@ def _validate(ctx, body):
         "hf_revision": body.get("hf_revision"),
         "serving": hf_serving(body.get("serving"))
         if provider == "huggingface"
+        else hosted_serving(provider)
+        if provider in HOSTED
         else body.get("serving")
         or ({"mode": "controlled_mock"} if provider == "mock" else {"mode": "provider_api"}),
         "params": params,

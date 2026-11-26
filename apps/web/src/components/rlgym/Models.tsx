@@ -22,6 +22,10 @@ const PROVIDER_LABEL: Record<string, string> = {
   mistral: 'Mistral',
   vertex: 'Gemini on Vertex AI',
   mock: 'Controlled mock (local)',
+  together: 'Together (hosted API)',
+  fireworks: 'Fireworks (hosted API)',
+  groq: 'Groq (hosted API)',
+  openrouter: 'OpenRouter (hosted API)',
 };
 
 export function Models({ parts }: { parts: string[] }) {
@@ -308,7 +312,7 @@ function ModelForm({
             disabled={initial.edit}
           >
             {(kind === 'open_weight'
-              ? ['huggingface', 'mock']
+              ? ['huggingface', 'together', 'fireworks', 'groq', 'openrouter', 'mock']
               : ['anthropic', 'google', 'openai', 'mistral', 'mock']
             ).map((p) => (
               <option key={p} value={p}>
@@ -846,7 +850,7 @@ export function Keys() {
               <label>
                 Provider
                 <select value={provider} onChange={(e) => setProvider(e.target.value)}>
-                  {['huggingface', 'anthropic', 'openai', 'google', 'mistral'].map((p) => (
+                  {['huggingface', 'anthropic', 'openai', 'google', 'mistral', 'together', 'fireworks', 'groq', 'openrouter'].map((p) => (
                     <option key={p} value={p}>
                       {PROVIDER_LABEL[p]}
                     </option>

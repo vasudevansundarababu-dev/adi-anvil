@@ -6,7 +6,17 @@ import { useState } from 'react';
 import { GymApiError, send, when, wsBase } from './api';
 import { Badge, Failure, Loading, useData, useGym } from './ui';
 
-const PROVIDERS = ['anthropic', 'openai', 'google', 'vertex', 'huggingface'];
+const PROVIDERS = [
+  'anthropic',
+  'openai',
+  'google',
+  'vertex',
+  'huggingface',
+  'together',
+  'fireworks',
+  'groq',
+  'openrouter',
+];
 const USES = ['agent', 'judge', 'generator', 'probe', 'key_test'];
 
 export default function LiveApprovals() {
