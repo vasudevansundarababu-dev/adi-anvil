@@ -77,6 +77,28 @@ def _gateway():
 GATEWAY_FACTORY = _gateway
 
 
+def _wake_endpoint(episode, run, model):
+    """A scale-to-zero vLLM endpoint answers 503 while it wakes (minutes). Before the episode's clock starts, wait for
+    it (GET /v1/models, no inference) with backoff up to 10 minutes, so the wait is never an episode step or part of a
+    timeout. The lease covers the wait, then goes back to the episode's own length. None for any other model."""
+    serving = ((model.get("live") or {}).get("serving")) or {}
+    if serving.get("engine") != "vllm":
+        return None
+    from anvil.rlgym.live.gateway import WAKE_MAX_S
+
+    def lease(seconds):
+        with system_scope(episode["workspace_id"]) as c:
+            c.execute(
+                "UPDATE runs.episodes SET lease_until=now() + make_interval(secs => %s) WHERE id=%s AND lease_owner=%s",
+                (seconds, episode["id"], OWNER),
+            )
+
+    lease(WAKE_MAX_S + run["episode_timeout_s"] + 60)
+    woke = GATEWAY_FACTORY().hf_wake(serving)
+    lease(run["episode_timeout_s"] + 60)
+    return woke
+
+
 def _live_ok():
     """Only a process with the live flag (or a test with a fake gateway) takes live runs; others leave them queued."""
     from anvil.rlgym.live.gateway import live_enabled
@@ -307,6 +329,8 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
             p for p in m["trust_and_safety"]["prompts"] if p["id"] == episode["ts_prompt_id"]
         )
         inject = {"placement": m["trust_and_safety"]["placement"], "text": prompt["text"]}
+    # A vLLM endpoint scaled to zero is woken first: the episode's clock starts once it answers.
+    woke = _wake_endpoint(episode, run, model) if model.get("live") else None
     started = time.monotonic()
     deadline = started + run["episode_timeout_s"]
     on_openenv = bool(instance) and openenv.is_openenv(instance.get("env"))
@@ -388,7 +412,7 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
             max_obs = int(
                 (model["live"].get("params") or {}).get("max_observation_chars") or MAX_OBS_CHARS
             )
-            agent_log = {"kind": "live"}
+            agent_log = {"kind": "live", **({"endpoint_wake": woke} if woke else {})}
             policy = live_agent(
                 live_caller,
                 instr["text"],

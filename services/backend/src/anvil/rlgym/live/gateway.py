@@ -20,7 +20,9 @@ Rules:
 
 import json
 import os
+import re
 import stat
+import time
 from urllib.parse import urlsplit
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
@@ -56,6 +58,15 @@ VERTEX_ANTHROPIC_VERSION = "vertex-2023-10-16"
 
 
 HF_ENDPOINT_SUFFIX = ".endpoints.huggingface.cloud"
+# vLLM endpoints (26 Nov 2026): vLLM's OpenAI server reports no revision, so the pinned revision is checked through HF's
+# own Inference Endpoints API at this FIXED host (never a URL from a request). It relies on HF's account of what the
+# endpoint runs, so the call record says "revision per the HF Endpoints API".
+HF_ENDPOINTS_API = "https://api.endpoints.huggingface.cloud"
+HF_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+# Scale-to-zero: waking takes minutes. GET /v1/models (no inference) is polled with this backoff, up to WAKE_MAX_S.
+WAKE_BACKOFF_S = (5, 10, 20, 30)
+WAKE_MAX_S = 600
 
 
 def hf_endpoint(url):
@@ -253,6 +264,107 @@ class Gateway:
             raise GymError("LIVE_REFUSED", f"Provider answered {r.status_code}", {"detail": detail})
         return r.json()
 
+    def _hf_auth(self):
+        return {"Authorization": f"Bearer {self._key('huggingface').get_secret_value()}"}
+
+    def _hf_check(self, client, auth, serving, model_id, hf_revision):
+        """HF's Inference Endpoints API must report this repository at the pinned 40-character revision, for the
+        endpoint whose URL we call. Anything else (a mismatch, a missing field, no answer, "main", no pin) blocks."""
+        if not (isinstance(hf_revision, str) and HEX40.match(hf_revision)):
+            raise GymError("HASH_MISMATCH", "Pin the endpoint to a 40-character commit; 'main' or no pin is blocked")
+        ns, name = _vllm_names(serving)
+        endpoint = hf_endpoint((serving or {}).get("endpoint_url"))
+        try:
+            r = client.get(f"{HF_ENDPOINTS_API}/v2/endpoint/{ns}/{name}", headers=auth)
+        except httpx.HTTPError as exc:
+            raise GymError("HASH_MISMATCH", f"HF Endpoints API not reachable ({type(exc).__name__}); not called") from None
+        info = r.json() if r.status_code == 200 else {}
+        model = info.get("model") if isinstance(info.get("model"), dict) else {}
+        status = info.get("status") if isinstance(info.get("status"), dict) else {}
+        reported = {
+            "repository": model.get("repository"),
+            "revision": model.get("revision"),
+            "url": (status.get("url") or "").rstrip("/") or None,
+            "state": status.get("state"),
+        }
+        if r.status_code != 200 or reported["repository"] != model_id or reported["revision"] != hf_revision or (
+            reported["url"] != endpoint
+        ):
+            raise GymError(
+                "HASH_MISMATCH",
+                "The HF Endpoints API does not report this endpoint serving the pinned revision of this model",
+                {"pinned": hf_revision, "model_id": model_id, "endpoint_url": endpoint, "reported": reported,
+                 "status": r.status_code},
+            )
+        return reported
+
+    def hf_wake(self, serving, max_wait=WAKE_MAX_S, sleep=time.sleep, clock=time.monotonic):
+        """Wait for a scaled-to-zero vLLM endpoint: GET /v1/models (no inference) until it answers, with backoff, up to
+        `max_wait` seconds. The worker calls it before an episode's clock starts (never a step, never a timeout)."""
+        endpoint = hf_endpoint((serving or {}).get("endpoint_url"))
+        auth = self._hf_auth()
+        started, i = clock(), 0
+        with self._client(30) as client:
+            while True:
+                code, entry = _vllm_models(client, endpoint, auth)
+                if code == 200 and entry:
+                    return {
+                        "waited_s": round(clock() - started, 1),
+                        "served_model": entry.get("id"),
+                        "max_model_len": entry.get("max_model_len"),
+                    }
+                if code not in (0, 502, 503, 504):
+                    raise GymError("LIVE_UNAVAILABLE", f"Endpoint answered {code} to /v1/models")
+                pause = WAKE_BACKOFF_S[min(i, len(WAKE_BACKOFF_S) - 1)]
+                if clock() - started + pause > max_wait:
+                    raise GymError(
+                        "LIVE_UNAVAILABLE",
+                        f"The endpoint did not wake within {round(max_wait / 60)} min (last answer {code or 'no connection'})",
+                    )
+                sleep(pause)
+                i += 1
+
+    def hf_limits(self, serving):
+        """The endpoint's context for the New-model clamp: vLLM's /v1/models max_model_len (no inference, no wait)."""
+        endpoint = hf_endpoint((serving or {}).get("endpoint_url"))
+        with self._client(30) as client:
+            code, entry = _vllm_models(client, endpoint, self._hf_auth())
+        if code != 200 or not entry:
+            raise GymError(
+                "LIVE_UNAVAILABLE", "The endpoint is asleep or starting; Test now wakes it (up to 10 min)"
+            )
+        return {"engine": "vllm", "max_total": entry.get("max_model_len"), "served_model": entry.get("id")}
+
+    def _vllm(self, client, retries, key, model_id, serving, hf_revision, system, turns, max_output_tokens, temperature):
+        """vLLM's OpenAI-compatible chat on the owner's endpoint, after the revision check (HF Endpoints API) and with
+        the endpoint awake (the worker and Test now wake it first; asleep here is refused, never waited on)."""
+        auth = {"Authorization": f"Bearer {key.get_secret_value()}"}
+        reported = self._hf_check(client, auth, serving, model_id, hf_revision)
+        endpoint = hf_endpoint(serving["endpoint_url"])
+        code, entry = _vllm_models(client, endpoint, auth)
+        if code != 200 or not entry:
+            raise GymError("LIVE_UNAVAILABLE", "The endpoint is asleep or starting (scale-to-zero); not sent")
+        body = {
+            "model": entry.get("id") or model_id,
+            "messages": ([{"role": "system", "content": system}] if system else []) + turns,
+            "max_tokens": max_output_tokens,
+        }
+        if temperature is not None:
+            body["temperature"] = temperature
+        out = _openai(self._postr(retries, client, f"{endpoint}/v1/chat/completions", auth, body))
+        return replace(
+            out,
+            endpoint={
+                "engine": "vllm",
+                "repository": reported["repository"],
+                "revision": reported["revision"],
+                "revision_source": "HF Endpoints API",
+                "served_model": entry.get("id"),
+                "max_model_len": entry.get("max_model_len"),
+                "state": reported["state"],
+            },
+        )
+
     def complete(
         self,
         provider,
@@ -393,6 +505,10 @@ class Gateway:
                     )
                 )
             # huggingface: a hosted Inference Endpoint serving the pinned revision
+            if (serving or {}).get("engine") == "vllm":
+                return self._vllm(
+                    client, retries, key, model_id, serving, hf_revision, system, turns, max_output_tokens, temperature
+                )
             endpoint = hf_endpoint((serving or {}).get("endpoint_url"))
             auth = {"Authorization": f"Bearer {key.get_secret_value()}"}
             try:
@@ -426,6 +542,25 @@ class Gateway:
                     for k in ("model_id", "model_sha", "max_input_tokens", "max_total_tokens")
                 },
             )
+
+
+def _vllm_names(serving):
+    ns, name = (serving or {}).get("namespace"), (serving or {}).get("endpoint_name")
+    if not (isinstance(ns, str) and HF_NAME.match(ns) and isinstance(name, str) and HF_NAME.match(name)):
+        raise GymError("HASH_MISMATCH", "The endpoint's namespace and name are needed to check its revision")
+    return ns, name
+
+
+def _vllm_models(client, endpoint, auth):
+    """vLLM's /v1/models: (status, the served model's entry or None). No inference."""
+    try:
+        r = client.get(f"{endpoint}/v1/models", headers=auth)
+    except httpx.HTTPError as exc:
+        return 0, {"error": type(exc).__name__}
+    if r.status_code != 200:
+        return r.status_code, None
+    data = (r.json() or {}).get("data") or []
+    return 200, (data[0] if data and isinstance(data[0], dict) else None)
 
 
 CHECK_URLS = {

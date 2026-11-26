@@ -297,11 +297,27 @@ def hosted_serving(provider):
 
 
 def hf_serving(serving):
-    """A Hugging Face model's serving: an Inference Endpoint on the allowlisted host (the token goes nowhere else)."""
-    from anvil.rlgym.live.gateway import hf_endpoint
+    """A Hugging Face model's serving: an Inference Endpoint on the allowlisted host (the token goes nowhere else).
+    engine "tgi" (the default; TGI's /info reports the revision) or "vllm" (26 Nov: HF's catalog offers vLLM; its
+    revision is checked through HF's Endpoints API, so the endpoint's namespace and name are recorded too)."""
+    from anvil.rlgym.live.gateway import HF_NAME, hf_endpoint
 
-    url = (serving or {}).get("endpoint_url") if isinstance(serving, dict) else None
-    return {"mode": "inference_endpoint", "endpoint_url": hf_endpoint(url)}
+    s = serving if isinstance(serving, dict) else {}
+    out = {"mode": "inference_endpoint", "endpoint_url": hf_endpoint(s.get("endpoint_url"))}
+    engine = s.get("engine") or "tgi"
+    require(engine in ("tgi", "vllm"), "VALIDATION_FAILED", "Engine is tgi or vllm", field="serving.engine")
+    # Recorded only for vLLM: an unchanged TGI model keeps the same config hash (D-052); absent means TGI.
+    if engine == "vllm":
+        out["engine"] = engine
+        for k in ("namespace", "endpoint_name"):
+            require(
+                isinstance(s.get(k), str) and HF_NAME.match(s[k]),
+                "VALIDATION_FAILED",
+                f"A vLLM endpoint needs its HF {k.replace('_', ' ')} (letters, digits, . _ -)",
+                field=f"serving.{k}",
+            )
+            out[k] = s[k]
+    return out
 
 
 def check_prompt_caching(params, provider, model_id):
@@ -630,8 +646,15 @@ def _live_probe(ctx, v):
             None,
         )
     started = time.perf_counter()
+    woke = None
     try:
-        out = GATEWAY_FACTORY().complete(
+        g = GATEWAY_FACTORY()
+        if (v.get("serving") or {}).get("engine") == "vllm":
+            # Scale-to-zero (26 Nov): wake the endpoint first (GET /v1/models, no inference, up to 10 min); the
+            # probe's latency and hourly metering start once it answers.
+            woke = g.hf_wake(v["serving"])
+            started = time.perf_counter()
+        out = g.complete(
             v["provider"],
             v["model_id"],
             [{"role": "user", "content": "Connection test. Reply with OK."}],
@@ -663,8 +686,10 @@ def _live_probe(ctx, v):
             "approval": a["id"],
             "model_returned": out.model_returned,
             "tokens": [out.tokens_in, out.tokens_out],
-            # Hugging Face: the revision and context limits the endpoint reported (/info).
+            # Hugging Face: the revision and context limits the endpoint reported (TGI /info; vLLM: HF Endpoints API
+            # and /v1/models), and how long a scaled-to-zero endpoint took to wake.
             **({"endpoint": out.endpoint} if getattr(out, "endpoint", None) else {}),
+            **({"woke": woke} if woke else {}),
         },
         float(cost),
     )

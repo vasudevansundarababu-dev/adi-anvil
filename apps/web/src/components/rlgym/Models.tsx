@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { GymApiError, send, startAction, when, wsBase } from './api';
+import { GymApiError, get, send, startAction, when, wsBase } from './api';
 import { Badge, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery } from './ui';
 
 const STATUS_TONE: Record<string, string> = {
@@ -211,6 +211,12 @@ function ModelForm({
   const [revision, setRevision] = useState(initial.hf_revision ?? '');
   // Hugging Face: the Inference Endpoint (https://<name>.<region>.endpoints.huggingface.cloud); the token goes nowhere else.
   const [endpoint, setEndpoint] = useState(initial.serving?.endpoint_url ?? '');
+  // 26 Nov: HF's catalog serves on vLLM (no TGI). vLLM reports no revision, so its revision is checked through HF's
+  // Endpoints API: the endpoint's namespace (user or org) and name are needed.
+  const [engine, setEngine] = useState<string>(initial.serving?.engine ?? 'tgi');
+  const [namespace, setNamespace] = useState(initial.serving?.namespace ?? '');
+  const [endpointName, setEndpointName] = useState(initial.serving?.endpoint_name ?? '');
+  const [limitsNote, setLimitsNote] = useState<string | null>(null);
   const [temperature, setTemperature] = useState(
     initial.params?.temperature == null ? '' : String(initial.params.temperature),
   );
@@ -267,7 +273,13 @@ function ModelForm({
       hf_revision: kind === 'open_weight' && provider === 'huggingface' ? revision : undefined,
       serving:
         kind === 'open_weight' && provider === 'huggingface'
-          ? { mode: 'inference_endpoint', endpoint_url: endpoint.trim() }
+          ? {
+              mode: 'inference_endpoint',
+              endpoint_url: endpoint.trim(),
+              ...(engine === 'vllm'
+                ? { engine, namespace: namespace.trim(), endpoint_name: endpointName.trim() }
+                : {}),
+            }
           : undefined,
       params: {
         // Empty: no temperature is sent (some models, e.g. Haiku 5.5, reject sampling parameters).
@@ -381,14 +393,69 @@ function ModelForm({
             </small>
           </label>
         )}
+        {hf && (
+          <div className="row">
+            <label>
+              Serving engine
+              <select value={engine} onChange={(e) => setEngine(e.target.value)} disabled={initial.edit}>
+                <option value="tgi">TGI (revision from /info)</option>
+                <option value="vllm">vLLM (revision from HF&rsquo;s Endpoints API)</option>
+              </select>
+            </label>
+            {engine === 'vllm' && (
+              <>
+                <label>
+                  Endpoint namespace (user or org)
+                  <input value={namespace} onChange={(e) => setNamespace(e.target.value)} />
+                </label>
+                <label>
+                  Endpoint name
+                  <input value={endpointName} onChange={(e) => setEndpointName(e.target.value)} />
+                </label>
+              </>
+            )}
+          </div>
+        )}
+        {hf && engine === 'vllm' && (
+          <small>
+            Before each call the RL Gym asks HF&rsquo;s Endpoints API which repository and revision this endpoint runs,
+            and that its URL is the one above; anything else blocks the run. A scaled-to-zero endpoint is woken
+            first (up to 10 min), before an episode&rsquo;s clock starts.
+          </small>
+        )}
+        {hf && !initial.edit && engine === 'vllm' && (
+          <div className="row">
+            <button
+              disabled={!endpoint.trim()}
+              onClick={async () => {
+                setLimitsNote(null);
+                try {
+                  const l = await get<any>(
+                    `${wsBase(ws)}/systems/endpoint-limits?endpoint_url=${encodeURIComponent(endpoint.trim())}`,
+                  );
+                  setMaxTotal(String(l.max_total));
+                  if (!maxIn.trim()) setMaxIn('65536');
+                  setLimitsNote(
+                    `The endpoint serves ${l.served_model} with a context of ${l.max_total} tokens; 65536 kept for the prompt (editable).`,
+                  );
+                } catch (e) {
+                  setLimitsNote((e as GymApiError).message);
+                }
+              }}
+            >
+              Read limits from the endpoint
+            </button>
+            {limitsNote && <small role="note">{limitsNote}</small>}
+          </div>
+        )}
         {hf && !initial.edit && (
           <div className="row">
             <label>
-              Endpoint MAX_INPUT_TOKENS
+              {engine === 'vllm' ? 'Tokens kept for the prompt' : 'Endpoint MAX_INPUT_TOKENS'}
               <input type="number" min={1} value={maxIn} onChange={(e) => setMaxIn(e.target.value)} />
             </label>
             <label>
-              Endpoint MAX_TOTAL_TOKENS
+              {engine === 'vllm' ? 'Endpoint context (vLLM max_model_len)' : 'Endpoint MAX_TOTAL_TOKENS'}
               <input type="number" min={1} value={maxTotal} onChange={(e) => setMaxTotal(e.target.value)} />
             </label>
           </div>

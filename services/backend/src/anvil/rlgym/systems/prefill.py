@@ -86,6 +86,10 @@ PRICE_TABLE = {
     },
 }
 DEFAULT_USES = ["agent", "probe", "key_test"]
+# A vLLM endpoint reports only its whole context (max_model_len). The prompt is kept within this many tokens (KYC
+# Judgment's conversation with the ~40000-character policy library; the owner's 65,536-token minimum context), and
+# the output gets the rest. Editable in the form.
+VLLM_INPUT_RESERVE = 65536
 
 
 def caching_note(provider):

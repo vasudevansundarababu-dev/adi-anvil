@@ -44,6 +44,18 @@ def routes():
                 d["params"]["max_output_tokens"] = d["clamp"]["max_output_tokens"]
             return ok(d, request)
 
+    # vLLM endpoint (26 Nov): its whole context from /v1/models max_model_len, for the New-model clamp. A GET to the
+    # owner's allowlisted endpoint, no inference; asleep → a clear error (Test now wakes it). Admins and RL Engineers.
+    @r.get(W + "/systems/endpoint-limits")
+    def endpoint_limits(ws: str, request: Request, endpoint_url: str):
+        from anvil.rlgym.common import GymError
+
+        with scope(request, ws) as ctx:
+            if ctx.actor.profile not in ("admin", "rl_engineer"):
+                raise GymError("FORBIDDEN", "Admins and RL Engineers read endpoint limits")
+            g = service.GATEWAY_FACTORY()
+            return ok(g.hf_limits({"endpoint_url": endpoint_url, "engine": "vllm"}), request)
+
     @r.get(W + "/live/approval-defaults")
     def approval_defaults(ws: str, request: Request, provider: str, model_id: str):
         from anvil.rlgym.systems import prefill
