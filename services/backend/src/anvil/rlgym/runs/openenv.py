@@ -340,6 +340,9 @@ class OpenEnvSession:
                     "pending": obs.get("pending"),
                     "sequence": obs.get("sequence"),
                     "done": bool((out.get("body") or {}).get("done")),
+                    # D-069: Studio 2.7.0's one-line notice on the call after a bulletin is published (absent
+                    # otherwise, so an observation without one is exactly as before).
+                    **({"notices": obs["notices"]} if obs.get("notices") else {}),
                 }
             if 400 <= (status or 0) < 500:
                 err = out.get("body") or {}

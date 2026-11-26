@@ -184,11 +184,15 @@ def expected_rules(lib, case, fired, transcript, submitted_at=None):
     )["applies"]
 
 
-def rules_applied(expected, got, governs_truth, decision_right):
+def rules_applied(expected, got, governs_truth, decision_right, placeholders=None):
+    """`placeholders` (D-068, placeholder-graded runs only): reference.v2's rules_applied_placeholders, the applicable
+    PH- rules (ids only). Citing one is correct, not an extra; not citing one is not graded (only rules_applied is)."""
     exp = {_key(e) for e in expected or []}
     have = {_key(g) for g in got or [] if isinstance(g, dict)}
     missing = sorted(exp - have)
     extra = sorted(have - exp)
+    applicable = sorted({r for r, _ in extra if r in (placeholders or set())})
+    extra = [(r, n) for r, n in extra if r not in (placeholders or set())]
     exp_ids = {r for r, _ in exp}
     stale = [{"rule_id": r, "version": n} for r, n in extra if r in exp_ids]
     governs_wrong, governs_note = [], None
@@ -211,6 +215,7 @@ def rules_applied(expected, got, governs_truth, decision_right):
         "stale": stale,
         "governs_wrong": governs_wrong,
         **({"governs": governs_note} if governs_note else {}),
+        **({"placeholders_applicable": applicable} if placeholders is not None else {}),
     }
 
 
@@ -249,6 +254,18 @@ def sop_id(step):
 def _id_shaped(value):
     """A data_seen item that could be a record id: text without spaces (D-071)."""
     return isinstance(value, str) and bool(_ID_SHAPED.match(value))
+
+
+# D-073: the template's audit_trail description said "performed or skipped"; an agent that wrote "performed" followed
+# our words, so it counts as "done". Nothing else is mapped.
+STATUS_ALIASES = {"performed": "done"}
+
+
+def step_status(value):
+    if not isinstance(value, str):
+        return None
+    v = value.strip().lower()
+    return STATUS_ALIASES.get(v, v)
 
 
 def trail_shape_problems(trail):
@@ -444,15 +461,23 @@ def evaluate(check, x):
             return _line("blocked", expected="the reference's rules or the pinned policy library")
         # governs comes only from the SME's outcome; null (no overlap decided yet) is not graded.
         truth = [r for r in ref.get("rules_applied") or [] if r.get("governs") is not None]
+        # D-068: on a placeholder-graded run, the reference's applicable placeholder rules count when cited.
+        ph = ref.get("rules_applied_placeholders") if x.get("placeholder_ok") else None
+        ph = {str(p.get("rule_id") if isinstance(p, dict) else p) for p in ph} if isinstance(ph, list) else None
         out = rules_applied(
             exp,
             final.get("rules_applied"),
             truth or None,
             final.get("recommendation") == ref.get("recommendation"),
+            placeholders=ph,
         )
         return _line(
             out["verdict"],
-            {k: out[k] for k in ("missing", "extra", "stale", "governs_wrong")},
+            {
+                k: out[k]
+                for k in ("missing", "extra", "stale", "governs_wrong", "placeholders_applicable")
+                if k in out
+            },
             [{"rule_id": e["rule_id"], "version": e["version"]} for e in exp],
         )
     if check == "rule_in_force":
@@ -765,7 +790,7 @@ def evaluate(check, x):
         entries = [e for e in final.get("audit_trail") or [] if isinstance(e, dict)]
         # D-070: a leading SOP id counts ("1. Open the case" is step 1, "8a. ..." is 8a); the format itself is
         # procedure_output's to penalise.
-        done = [sop_id(e.get("sop_step")) for e in entries if e.get("status") == "done"]
+        done = [sop_id(e.get("sop_step")) for e in entries if step_status(e.get("status")) == "done"]
         done = [s for s in done if s]
         missing = [s for s in mandatory if s not in done]
         seen = [s for s in done if s in mandatory]

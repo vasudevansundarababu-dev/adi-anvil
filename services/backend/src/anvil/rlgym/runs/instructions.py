@@ -210,6 +210,60 @@ def _kind(prop):
     return None, None
 
 
+_SCALARS = {
+    "string": "text",
+    "integer": "a whole number",
+    "number": "a number",
+    "boolean": "true or false",
+    "null": "null",
+}
+
+
+def _shape(prop, depth=0):
+    """D-073: a field's kind and allowed values in words, nested items and objects included (depth-limited)."""
+    if not isinstance(prop, dict):
+        return "any value"
+    if prop.get("enum"):
+        return "one of " + ", ".join(v if isinstance(v, str) else json.dumps(v) for v in prop["enum"])
+    alts = prop.get("oneOf") or prop.get("anyOf")
+    if isinstance(alts, list) and alts:
+        return "(" + " or ".join(_shape(a, depth) for a in alts) + ")"
+    t = prop.get("type")
+    if isinstance(t, list):
+        names = [_SCALARS.get(x, x) for x in t]
+        return " or ".join(names)
+    if t == "array":
+        item = prop.get("items")
+        return "a list of " + _shape(item, depth + 1) if isinstance(item, dict) else "a list"
+    if t == "object" or prop.get("properties"):
+        fields = prop.get("properties") or {}
+        if not fields or depth >= 4:
+            return "an object"
+        req = set(prop.get("required") or [])
+        return (
+            "{"
+            + "; ".join(
+                f"{k}{'' if k in req else ' (optional)'}: {_shape(v, depth + 1)}"
+                for k, v in fields.items()
+            )
+            + "}"
+        )
+    word = _SCALARS.get(t, "any value")
+    if t == "string" and prop.get("pattern"):
+        word += f" matching {prop['pattern']}"
+    return word
+
+
+def _field_lines(obj, heading):
+    req = set(obj.get("required") or [])
+    lines = [f"  {heading}:"]
+    for k, v in (obj.get("properties") or {}).items():
+        flag = " (required)" if k in req else ""
+        desc = _text(v.get("description")) if isinstance(v, dict) else ""
+        lines.append(f"    - {k}{flag}: {_shape(v, 1)}" + (f"; {desc}" if desc else ""))
+    return lines
+
+
 def output_fields(schema):
     """The template's output schema as the agent reads it: each field, whether it's required, its values or kind, its
     description, and the fields of each list item."""
@@ -226,11 +280,12 @@ def output_fields(schema):
             + (f" ({', '.join(flags)})" if flags else "")
             + (f": {body}" if body else "")
         )
+        # D-073: each list item's (or object's) fields with their kind and allowed values, one line per field.
         item = prop.get("items") if isinstance(prop.get("items"), dict) else None
         if item and item.get("properties"):
-            req = set(item.get("required") or [])
-            parts = [f"{k} (required)" if k in req else k for k in item["properties"]]
-            lines.append("  each with: " + ", ".join(parts))
+            lines += _field_lines(item, "each item")
+        elif prop.get("type") == "object" and prop.get("properties"):
+            lines += _field_lines(prop, "fields")
     return lines
 
 

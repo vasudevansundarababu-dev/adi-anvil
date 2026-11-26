@@ -436,7 +436,9 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
                 entry["injected"] = at
             if live_caller:
                 # D-008: how much of this observation the model was shown.
-                full = len(json.dumps(obs, default=str))
+                from anvil.rlgym.live.agent import without_notices
+
+                full = len(json.dumps(without_notices(obs), default=str))
                 entry["observation_chars"] = full
                 entry["shown_chars"] = min(full, max_obs)
             transcript.append(entry)

@@ -29,6 +29,29 @@ MAX_OBS_CHARS = (
 )
 
 
+def notice_texts(obs):
+    """D-069: the notices on an observation as text (Studio sends strings; a {summary} object is read too)."""
+    out = []
+    for n in (obs or {}).get("notices") or [] if isinstance(obs, dict) else []:
+        text = n if isinstance(n, str) else (n.get("summary") or n.get("text")) if isinstance(n, dict) else None
+        if text:
+            out.append(str(text).strip())
+    return out
+
+
+def without_notices(obs):
+    return {k: v for k, v in obs.items() if k != "notices"} if isinstance(obs, dict) else obs
+
+
+def observation_message(obs, limit=MAX_OBS_CHARS):
+    """(the user message the model is shown, the observation's full length, the notices shown). D-069: notices are
+    one line ("Notice: ...") before the observation, never repeated inside its JSON and never cut by the limit."""
+    shown = notice_texts(obs)
+    text, total = render_observation(without_notices(obs), limit)
+    head = ("Notice: " + " ".join(shown) + "\n") if shown else ""
+    return head + "Observation: " + text, total, shown
+
+
 def render_observation(obs, limit=MAX_OBS_CHARS):
     """The observation text the model is shown and the full length (D-008). A longer observation is cut with an explicit
     line, never silently mid-JSON."""
@@ -268,10 +291,12 @@ def live_agent(
         if turn is not None:
             turn["parsed"] = "tool"
         obs = yield {"tool": str(action["tool"]), "args": action.get("args") or {}}
-        shown, total = render_observation(obs, max_observation_chars)
-        messages.append({"role": "user", "content": "Observation: " + shown})
+        content, total, notices = observation_message(obs, max_observation_chars)
+        messages.append({"role": "user", "content": content})
         if turn is not None:
-            turn["observation_shown"] = "Observation: " + shown
+            turn["observation_shown"] = content
             turn["observation_chars"] = total
             turn["observation_cut"] = total > max_observation_chars
+            if notices:
+                turn["notices_shown"] = notices
     yield {"final": None}

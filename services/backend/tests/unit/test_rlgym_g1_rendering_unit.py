@@ -156,7 +156,9 @@ def test_the_output_fields_come_from_the_template_schema():
         in part
     )
     assert "- rules_applied (required, a list): Every rule you relied on" in part
-    assert "each with: rule_id (required), version (required), governs" in part
+    # D-073: each list item's fields with their kind and allowed values.
+    assert "  each item:\n    - rule_id (required): text\n    - version (required): a whole number\n    - governs: true or false" in part
+    assert "    - outcome (required): one of clear, request_information, specialist_review" in part
     assert "- audit_trail (required, a list)" in part
     assert (
         "- officer_verification (required, true or false): Flag the account for officer verification."
@@ -187,3 +189,89 @@ def test_activation_keeps_the_output_schema_and_each_criterion_skill():
     assert "ADD COLUMN output_schema jsonb" in sql and "ADD COLUMN skill text" in sql
     for s in ("tool_calling", "instruction_following", "reasoning", "decisioning", "safety"):
         assert s in sql
+
+
+AUDIT_ITEM = {
+    "type": "object",
+    "required": ["sop_step", "status", "data_seen", "facts_learnt"],
+    "properties": {
+        "sop_step": {"type": "string", "pattern": "^[0-9]{1,2}[a-z]?$"},
+        "status": {"type": "string", "enum": ["done", "skipped", "blocked"]},
+        "data_seen": {
+            "type": "array",
+            "description": "Record ids exactly as returned, or the rules you read as {rule_id, version}.",
+            "items": {
+                "oneOf": [
+                    {"type": "string", "minLength": 1},
+                    {
+                        "type": "object",
+                        "required": ["rule_id", "version"],
+                        "properties": {"rule_id": {"type": "string"}, "version": {"type": "integer"}},
+                    },
+                ]
+            },
+        },
+        "facts_learnt": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["fact", "value", "evidence"],
+                "properties": {
+                    "fact": {"type": "string"},
+                    "value": {"type": ["string", "number", "boolean"]},
+                    "evidence": {"type": "string"},
+                    "party_id": {"type": "string"},
+                },
+            },
+        },
+        "risk": {
+            "type": "object",
+            "required": ["rating"],
+            "properties": {"rating": {"type": "string", "enum": ["low", "high", None]}},
+        },
+    },
+}
+
+
+def test_d073_audit_trail_items_show_kinds_and_allowed_values():
+    schema = {
+        "type": "object",
+        "required": ["audit_trail"],
+        "properties": {"audit_trail": {"type": "array", "items": AUDIT_ITEM}},
+    }
+    lines = instructions.output_fields(schema)
+    text = "\n".join(lines)
+    assert "    - sop_step (required): text matching ^[0-9]{1,2}[a-z]?$" in lines
+    assert "    - status (required): one of done, skipped, blocked" in lines
+    assert (
+        "    - data_seen (required): a list of (text or {rule_id: text; version: a whole number}); "
+        "Record ids exactly as returned, or the rules you read as {rule_id, version}." in lines
+    )
+    assert (
+        "    - facts_learnt (required): a list of {fact: text; value: text or a number or true or false; "
+        "evidence: text; party_id (optional): text}" in lines
+    )
+    assert "    - risk: {rating: one of low, high, null}" in lines
+    assert text.startswith("- audit_trail (required, a list)\n  each item:")
+
+
+def test_d073_a_top_level_object_shows_its_fields():
+    schema = {
+        "type": "object",
+        "properties": {
+            "risk_rating": {
+                "type": "object",
+                "required": ["rating"],
+                "properties": {
+                    "rating": {"type": "string", "enum": ["low", "medium", "high"]},
+                    "factors": {"type": "array", "items": {"type": "string"}},
+                },
+            }
+        },
+    }
+    assert instructions.output_fields(schema) == [
+        "- risk_rating (an object)",
+        "  fields:",
+        "    - rating (required): one of low, medium, high",
+        "    - factors: a list of text",
+    ]
