@@ -255,22 +255,3 @@ def test_a_failed_check_records_the_responses_key_names_only():
     assert shape == {"top": ["modelInfo", "name", "status"], "model": [], "status": ["state", "urls"],
                      "nested": {"modelInfo": ["repo", "sha", "token"]}}
     assert "hf_SECRETVALUE123" not in json.dumps(e.value.details)
-
-
-def test_a_refused_hf_api_lookup_says_so_not_mismatch():
-    """26 Nov, the owner's gpt-oss: HF's Endpoints API answered 403 "missing permissions: inference.endpoints.read"
-    (the token can call the endpoint but not read its details). That is a refused lookup, not a mismatch."""
-    forbidden = {"error": "Forbidden: You don't have the required permissions to complete this action, missing "
-                          "permissions: inference.endpoints.read", "code": "FORBIDDEN"}
-
-    def handler(r):
-        if r.url.host == "api.endpoints.huggingface.cloud":
-            return httpx.Response(403, json=forbidden)
-        return httpx.Response(200, json=MODELS)
-
-    g = gw.Gateway(transport=httpx.MockTransport(handler), credentials={"huggingface": SecretStr("hf_test")})
-    with pytest.raises(GymError) as e:
-        complete(g)
-    assert e.value.code == "HASH_MISMATCH"  # still blocked, never sent
-    assert "refused the lookup (403)" in e.value.message and "inference.endpoints.read" in e.value.message
-    assert e.value.details["mismatch"] == []

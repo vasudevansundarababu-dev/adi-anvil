@@ -319,22 +319,12 @@ class Gateway:
             "url": (status.get("url") or "").rstrip("/") or None,
             "state": status.get("state"),
         }
-        if r.status_code != 200:
-            # A refused or failed lookup is not a mismatch: say what HF answered (still blocked, nothing sent).
-            excerpt = scrub(r.text, list(auth.values()))[:EXCERPT]
-            raise GymError(
-                "HASH_MISMATCH",
-                f"The HF Endpoints API refused the lookup ({r.status_code}); the revision can't be checked, so nothing "
-                f"was sent. HF said: {excerpt}",
-                {"pinned": hf_revision, "model_id": model_id, "endpoint_url": endpoint, "reported": reported,
-                 "mismatch": [], "hf_api_status": r.status_code, "shape": _key_names(info), "excerpt": excerpt},
-            )
         mismatch = [
             k
             for k, want in (("repository", model_id), ("revision", hf_revision), ("url", endpoint))
             if reported[k] != want
         ]
-        if mismatch:
+        if r.status_code != 200 or mismatch:
             raise GymError(
                 "HASH_MISMATCH",
                 "The HF Endpoints API does not report this endpoint serving the pinned revision of this model",
