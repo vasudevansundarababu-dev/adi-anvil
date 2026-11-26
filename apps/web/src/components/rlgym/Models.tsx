@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { GymApiError, get, send, startAction, when, wsBase } from './api';
 import { Badge, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery } from './ui';
+import { PageHelp } from './help';
 
 const STATUS_TONE: Record<string, string> = {
   Ready: 'ready',
@@ -30,9 +31,16 @@ const PROVIDER_LABEL: Record<string, string> = {
 
 export function Models({ parts }: { parts: string[] }) {
   const sub = parts[0] ?? 'frontier';
-  if (parts[0] === 'model' && parts[1]) return <ModelPage id={parts[1]} />;
+  if (parts[0] === 'model' && parts[1])
+    return (
+      <>
+        <PageHelp page="admin-models" />
+        <ModelPage id={parts[1]} />
+      </>
+    );
   return (
     <>
+      <PageHelp page={sub === 'sets' ? 'admin-model-sets' : 'admin-models'} />
       <Tabs
         current={sub}
         items={[
@@ -493,9 +501,9 @@ function ModelForm({
               placeholder="https://<name>.<region>.aws.endpoints.huggingface.cloud"
             />
             <small>
-              A TGI endpoint serving the pinned revision. Only *.endpoints.huggingface.cloud is accepted,
-              so the Hugging Face token is never sent elsewhere. Test now checks the revision and shows the
-              context window.
+              The endpoint serving the pinned revision, on TGI or vLLM (Serving engine above). Only
+              *.endpoints.huggingface.cloud is accepted, so the Hugging Face token is never sent elsewhere.
+              Test now checks the revision and shows the context window.
             </small>
           </label>
         )}

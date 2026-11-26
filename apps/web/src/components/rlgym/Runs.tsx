@@ -11,6 +11,7 @@ import { PolicyMapSummary } from './PolicyMap';
 import { Badge, Failure, Hash, Loading, Search, Tabs, useData, useGym } from './ui';
 import { HowScored, ScoredBy } from './Scoring';
 import { Verification } from './Verification';
+import { PageHelp } from './help';
 import { RunDrafts } from './Workbench';
 
 // Runs (SCREENS 3.17-3.21): list, New run with the admission checklist, Compare, and the run page (Overview, Report,
@@ -117,6 +118,7 @@ function RunsList() {
         </div>
       )}
       <Failure error={packageError} />
+      <PageHelp page="runs" />
       <div className="toolbar">
         <Search value={q} onChange={setQ} placeholder="Search runs" />
         <label>
@@ -359,6 +361,7 @@ function NewRun() {
       </aside>
       <main className="page">
         <h2>New run</h2>
+        <PageHelp page="run-new" />
         {check?.note && (
           <div className="banner" role="note">
             {check.note}
@@ -647,6 +650,7 @@ function Compare() {
       </aside>
       <main className="page">
         <h2>Compare runs</h2>
+        <PageHelp page="run-compare" />
         <div className="grid2">
           {pick(a, setA, 'Baseline')}
           {pick(b, setB, 'Compared')}
@@ -817,6 +821,19 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
                     href: `/gym/runs/${id}/verification`,
                   },
                 ]}
+              />
+              <PageHelp
+                page={
+                  (
+                    {
+                      overview: 'run-overview',
+                      report: 'run-report',
+                      episodes: 'run-episodes',
+                      sme: 'run-sme',
+                      verification: 'run-verification',
+                    } as const
+                  )[tab as 'overview'] ?? 'run-overview'
+                }
               />
               {tab === 'overview' && <Overview r={r} />}
               {tab === 'overview' && <RunDrafts run={r} />}
@@ -1279,8 +1296,8 @@ function Episodes({ id, r }: { id: string; r: any }) {
               </button>
             </div>
             <small>
-              The episode viewer (path, criteria, timeline, final vs expected output) is work
-              package 2.9.
+              Open an episode to see its path, criteria and timeline, and its final output beside
+              the expected one.
             </small>
           </>
         )}

@@ -8,6 +8,7 @@ import { SuiteEditor, SuitesTab } from './Suites';
 import { Badge, Env, Failure, Hash, Loading, Search, Tabs, useData, useGym } from './ui';
 import { HowScored, ScoredBy } from './Scoring';
 import { GraderWorkbench } from './Workbench';
+import { PageHelp } from './help';
 
 function caseText(sel: any) {
   if (!sel) return '—';
@@ -70,6 +71,7 @@ export function ProjectsList() {
           </select>
         </label>
       </div>
+      <PageHelp page="projects" />
       <Loading data={data} error={error}>
         {() => (
           <div className="table-wrap">
@@ -237,6 +239,19 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                   { key: 'runs', label: 'Runs', href: `${base}/runs` },
                   { key: 'exports', label: 'Exports', href: `${base}/exports` },
                 ]}
+              />
+              <PageHelp
+                page={
+                  (
+                    {
+                      tasks: 'project-tasks',
+                      'selection-rules': 'project-selection-rules',
+                      suites: 'project-suites',
+                      runs: 'project-runs',
+                      exports: 'project-exports',
+                    } as const
+                  )[tab as 'tasks'] ?? 'project-tasks'
+                }
               />
               {tab === 'tasks' && <TasksTab project={id} />}
               {tab === 'selection-rules' && (
