@@ -448,6 +448,24 @@ function EnvironmentPage({ vid }: { vid: string }) {
   );
 }
 
+// D-095: a Studio-authored template's edge-case recipe is a list of conditions ({collection, field, op, value or
+// value_ref}), an older one a sentence. Rendering the list as a React child crashed the template page.
+export function recipeText(recipe: unknown): string {
+  if (recipe == null) return '—';
+  if (typeof recipe === 'string') return recipe;
+  if (Array.isArray(recipe))
+    return recipe
+      .map((c: any) =>
+        c && typeof c === 'object'
+          ? `${c.collection ? `${c.collection}.` : ''}${c.field ?? '?'} ${String(c.op ?? '').replace(/_/g, ' ')} ${
+              c.value_ref ? `(${c.value_ref})` : JSON.stringify(c.value ?? null)
+            }`
+          : String(c),
+      )
+      .join('; ');
+  return JSON.stringify(recipe);
+}
+
 function knownCases(row: any) {
   const checks = row.known_case_checks;
   if (!checks) return 'Not run';
@@ -1214,7 +1232,7 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
                             0,
                           )
                         : e.minimum}{' '}
-                      · {e.recipe}
+                      · {recipeText(e.recipe)}
                     </small>
                   ))}
                 </>

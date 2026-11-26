@@ -7,6 +7,12 @@ import { test } from 'node:test';
 const dir = new URL('../src/components/rlgym/', import.meta.url);
 const src = (f: string) => readFileSync(new URL(f, dir), 'utf8');
 
+test('D-095: a template edge-case recipe is shown as text, never rendered as an object', () => {
+  const admin = src('Admin.tsx');
+  assert.ok(admin.includes('· {recipeText(e.recipe)}'));
+  assert.ok(!admin.includes('· {e.recipe}'));
+});
+
 test('stale lines found in the audit stay fixed', () => {
   assert.ok(!src('Runs.tsx').includes('package 2.9'));
   assert.ok(!src('Admin.tsx').includes('Runs arrive with work package 2.7'));
