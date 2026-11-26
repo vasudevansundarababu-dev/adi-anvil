@@ -305,7 +305,17 @@ def judgment_results(manifest, episode, bundle, reference, vctx, configs):
         # Test-only projects only: placeholder references graded as if approved (frozen in the manifest).
         "placeholder_ok": bool(manifest.get("placeholder_graded")),
     }
-    return {b["id"]: judgment.evaluate(b["check"], x) for b in blocks}
+    out = {}
+    for b in blocks:
+        try:
+            out[b["id"]] = judgment.evaluate(b["check"], x)
+        except (
+            Exception
+        ) as exc:  # a grader bug on an unexpected output shape: this line is blocked, the rest run
+            out[b["id"]] = judgment._line(
+                "blocked", expected=f"grader error ({type(exc).__name__}: {str(exc)[:200]})"
+            )
+    return out
 
 
 def judgment_extra(config, criterion, extra, judgment_lines):

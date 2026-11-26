@@ -266,6 +266,8 @@ def audit_faithfulness(trail, transcript, aliases, expected):
     applies = {_key(e) for e in expected or []}
     out = {"invented": [], "fact_mismatches": [], "rules_not_read": [], "rules_not_applicable": []}
     for e in trail or []:
+        if not isinstance(e, dict):
+            continue  # a free-text step: nothing in it can be checked against the transcript
         step = e.get("sop_step")
         for d in e.get("data_seen") or []:
             if isinstance(d, dict):
@@ -276,6 +278,12 @@ def audit_faithfulness(trail, transcript, aliases, expected):
             elif back.get(d, d) not in seen:
                 out["invented"].append({"sop_step": step, "id": d})
         for f in e.get("facts_learnt") or []:
+            if not isinstance(f, dict):
+                # A fact written as plain text names no value or evidence: it can't be checked against a record.
+                out["fact_mismatches"].append(
+                    {"sop_step": step, "fact": str(f)[:200], "value": None, "evidence": None}
+                )
+                continue
             ev = back.get(f.get("evidence"), f.get("evidence"))
             rec = records.get(ev)
             if rec is None and ev in seen:
@@ -292,6 +300,12 @@ def audit_faithfulness(trail, transcript, aliases, expected):
                     }
                 )
         for r in e.get("rules_applied") or []:
+            if not isinstance(r, dict):
+                # A rule named in plain text (no rule_id / version) can't be matched to a read: not read.
+                out["rules_not_read"].append(
+                    {"sop_step": step, "rule_id": str(r)[:200], "version": 0}
+                )
+                continue
             k = _key(r)
             if k not in read and k[0] not in read_ids:
                 out["rules_not_read"].append({"sop_step": step, "rule_id": k[0], "version": k[1]})
