@@ -94,8 +94,20 @@ class Ctx:
         return self.workspace["id"]
 
 
+# D-096: for a few seconds after a restart, new connections through Docker's port forward fail ("server closed the
+# connection unexpectedly") and a page request answered 500. A failed connect has sent no statement, so it is
+# retried with this backoff (seconds, about 4 s in all) before the error is raised as before.
+CONNECT_BACKOFF_S = (0.25, 0.5, 1.0, 2.0)
+
+
 def _connect():
-    return psycopg.connect(setting("DATABASE_URL"), row_factory=dict_row)
+    for wait in (*CONNECT_BACKOFF_S, None):
+        try:
+            return psycopg.connect(setting("DATABASE_URL"), row_factory=dict_row)
+        except psycopg.OperationalError:
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 def _scope(c, ws_id):
