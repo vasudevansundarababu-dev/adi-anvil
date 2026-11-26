@@ -772,11 +772,11 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
                   )}
                   {['completed', 'cancelled', 'failed'].includes(r.state) && canAct && (
                     <button
-                      title="Grades the recorded episodes again with the current qualified evaluator versions; no model is called"
+                      title="Grades the recorded episodes again with the current qualified evaluator versions; the agent model is not called (a live judge, if an evaluator names one, is)"
                       onClick={() => {
                         if (
                           window.confirm(
-                            'Re-score this run? The recorded episodes are graded again with the current qualified evaluator versions. No model is called; earlier scores are kept.',
+                            'Re-score this run? The recorded episodes are graded again with the current qualified evaluator versions. The agent model is not called. An evaluator with a live judge (rationale v3) calls that judge once per episode, metered against its approval. Earlier scores are kept.',
                           )
                         )
                           act(
