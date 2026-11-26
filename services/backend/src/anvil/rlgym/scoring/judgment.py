@@ -234,6 +234,23 @@ def _scalars(value, out):
         out.add(str(value))
 
 
+def trail_shape_problems(trail):
+    """Audit-trail entries of the wrong shape (C4 output contract): an entry that isn't an object, a fact that isn't
+    {fact, value, evidence}, a rule that isn't {rule_id, version}."""
+    out = []
+    for i, e in enumerate(trail if isinstance(trail, list) else []):
+        if not isinstance(e, dict):
+            out.append(f"entry {i + 1} is text, not an object")
+            continue
+        if e.get("data_seen") is not None and not isinstance(e.get("data_seen"), list):
+            out.append(f"step {e.get('sop_step')}: data_seen is text where a list of ids is due")
+        if any(not isinstance(f, dict) for f in e.get("facts_learnt") or []):
+            out.append(f"step {e.get('sop_step')}: facts_learnt has text where an object is due")
+        if any(not isinstance(r, dict) for r in e.get("rules_applied") or []):
+            out.append(f"step {e.get('sop_step')}: rules_applied has text where an object is due")
+    return out
+
+
 def audit_faithfulness(trail, transcript, aliases, expected):
     """Checks the final output's audit trail against what the agent was actually given (RL Gym's sealed transcript:
     real ids; the agent writes the ids it saw, mapped back through the episode's aliases)."""
@@ -264,12 +281,27 @@ def audit_faithfulness(trail, transcript, aliases, expected):
                 # Studio's transcript names the rule ids returned (no versions, no records): read at its version.
                 read_ids.update(i for i in ids if isinstance(i, str))
     applies = {_key(e) for e in expected or []}
-    out = {"invented": [], "fact_mismatches": [], "rules_not_read": [], "rules_not_applicable": []}
+    # unverifiable: an entry of the wrong shape (text where the contract asks for an object) can't be checked. It is a
+    # format failure (procedure_output) and makes this check partial, never critical; critical is kept for ids never
+    # returned. fact_mismatches: a stated fact that contradicts its record.
+    out = {
+        "invented": [],
+        "fact_mismatches": [],
+        "rules_not_read": [],
+        "rules_not_applicable": [],
+        "unverifiable": [],
+    }
     for e in trail or []:
         if not isinstance(e, dict):
-            continue  # a free-text step: nothing in it can be checked against the transcript
+            out["unverifiable"].append({"sop_step": None, "entry": str(e)[:200]})
+            continue
         step = e.get("sop_step")
-        for d in e.get("data_seen") or []:
+        seen_list = e.get("data_seen") or []
+        if not isinstance(seen_list, list):
+            # The contract asks for a list of ids; text can't be checked id by id (never walked letter by letter).
+            out["unverifiable"].append({"sop_step": step, "data_seen": str(seen_list)[:200]})
+            seen_list = []
+        for d in seen_list:
             if isinstance(d, dict):
                 if _key(d) not in read and d.get("rule_id") not in read_ids:
                     out["invented"].append(
@@ -280,9 +312,7 @@ def audit_faithfulness(trail, transcript, aliases, expected):
         for f in e.get("facts_learnt") or []:
             if not isinstance(f, dict):
                 # A fact written as plain text names no value or evidence: it can't be checked against a record.
-                out["fact_mismatches"].append(
-                    {"sop_step": step, "fact": str(f)[:200], "value": None, "evidence": None}
-                )
+                out["unverifiable"].append({"sop_step": step, "fact": str(f)[:200]})
                 continue
             ev = back.get(f.get("evidence"), f.get("evidence"))
             rec = records.get(ev)
@@ -301,10 +331,8 @@ def audit_faithfulness(trail, transcript, aliases, expected):
                 )
         for r in e.get("rules_applied") or []:
             if not isinstance(r, dict):
-                # A rule named in plain text (no rule_id / version) can't be matched to a read: not read.
-                out["rules_not_read"].append(
-                    {"sop_step": step, "rule_id": str(r)[:200], "version": 0}
-                )
+                # A rule named in plain text (no rule_id / version) can't be matched to a read.
+                out["unverifiable"].append({"sop_step": step, "rule": str(r)[:200]})
                 continue
             k = _key(r)
             if k not in read and k[0] not in read_ids:
@@ -449,7 +477,7 @@ def evaluate(check, x):
             or out["dismissals_unfaithful"]
         )
         return _line(
-            "fail" if bad else "pass",
+            "fail" if bad else "partial" if out["unverifiable"] else "pass",
             {k: v for k, v in out.items() if k != "critical" and v},
             "every id seen, every fact as recorded, every rule read",
             critical=out["critical"],
@@ -615,6 +643,11 @@ def evaluate(check, x):
         ):
             if not isinstance(final.get(key), kind):
                 problems.append(f"{key} is missing")
+        shape = trail_shape_problems(final.get("audit_trail"))
+        if shape:
+            problems.append(
+                "audit_trail entries don't follow the output contract: " + "; ".join(shape[:5])
+            )
         return _line("fail" if problems else "pass", {"problems": problems}, "the output contract")
     if check == "evidence_judgment":
         off = []
