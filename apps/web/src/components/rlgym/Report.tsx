@@ -1380,6 +1380,9 @@ function SkillsView({ id, d }: { id: string; d: any }) {
   const { ws } = useGym();
   const [other, setOther] = useState('');
   const [cmp, setCmp] = useState<any>(null);
+  // Join the same model across its versions (e.g. Haiku v7 on golden KYC and v8 on KYC Judgment), with the settings
+  // that differ shown beside the comparison.
+  const [across, setAcross] = useState(false);
   const [failure, setFailure] = useState<GymApiError | null>(null);
   const models = Object.keys(d.profile ?? {});
   const skills = Object.keys(SKILL_NAMES).filter((k) => models.some((m) => d.profile[m][k]));
@@ -1388,7 +1391,8 @@ function SkillsView({ id, d }: { id: string; d: any }) {
     try {
       setCmp(
         await get(
-          `${wsBase(ws)}/runs/${id}/skill-compare?other=${encodeURIComponent(other.trim())}`,
+          `${wsBase(ws)}/runs/${id}/skill-compare?other=${encodeURIComponent(other.trim())}` +
+            (across ? '&across_versions=true' : ''),
         ),
       );
     } catch (e) {
@@ -1446,6 +1450,10 @@ function SkillsView({ id, d }: { id: string; d: any }) {
           value={other}
           onChange={(e) => setOther(e.target.value)}
         />
+        <label>
+          <input type="checkbox" checked={across} onChange={(e) => setAcross(e.target.checked)} />{' '}
+          Across versions of the same model
+        </label>
         <button onClick={compare} disabled={!other.trim()}>
           Compare by skill
         </button>
@@ -1466,6 +1474,18 @@ function SkillsView({ id, d }: { id: string; d: any }) {
             </small>
           </p>
           {cmp.models.length === 0 && <p>No model ran in both runs.</p>}
+          {Object.entries(cmp.version_notes ?? {}).map(([system, n]: [string, any]) => (
+            <p key={system} className="banner" role="note">
+              <strong>
+                {system}: v{n.first_version} ({cmp.first.run_id}) vs v{n.second_version} ({cmp.second.run_id})
+              </strong>
+              {' · '}
+              {n.differs.length
+                ? 'settings that differ: ' +
+                  n.differs.map((x: any) => `${x.setting} ${x.first ?? '—'} → ${x.second ?? '—'}`).join('; ')
+                : 'no setting differs'}
+            </p>
+          ))}
           {Object.entries(cmp.by_account_type ?? {}).map(([t, c]: [string, any]) =>
             c.models.map((m: string) => (
               <ModelTable

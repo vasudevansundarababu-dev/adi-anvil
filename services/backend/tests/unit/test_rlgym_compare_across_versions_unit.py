@@ -52,3 +52,11 @@ def test_wired_as_an_option():
     from anvil.rlgym.results import routes
 
     assert "across_versions" in inspect.getsource(routes)
+
+
+def test_the_report_has_the_across_versions_toggle():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[4] / "apps/web/src/components/rlgym/Report.tsx").read_text()
+    assert "across_versions=" in src and "Across versions of the same model" in src
+    assert "version_notes" in src  # the differing settings are shown
