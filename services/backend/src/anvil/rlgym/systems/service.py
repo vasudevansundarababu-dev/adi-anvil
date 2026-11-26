@@ -665,19 +665,7 @@ def _live_probe(ctx, v):
         if (v.get("serving") or {}).get("engine") == "vllm":
             # Scale-to-zero (26 Nov): wake the endpoint first (GET /v1/models, no inference, up to 10 min); the
             # probe's latency and hourly metering start once it answers.
-            # HF bills the wake: the approval must hold a full one, and the wait is charged as its own line (26 Nov:
-            # a 215 s Test now wake went unmetered), also when the endpoint never wakes.
-            from anvil.rlgym.live.gateway import WAKE_MAX_S
-
-            if not approvals.room(ctx.c, ctx.ws, a, None, approvals.uptime_cost(a, WAKE_MAX_S)):
-                raise GymError(
-                    "LIVE_CAP", "The approval's total cap has no room for a full endpoint wake (10 min at its hourly price)"
-                )
-            t0 = time.monotonic()
-            try:
-                woke = g.hf_wake(v["serving"])
-            finally:
-                approvals.record_uptime(ctx.c, ctx.ws, a, time.monotonic() - t0, note="endpoint wake (Test now)")
+            woke = g.hf_wake(v["serving"])
             started = time.perf_counter()
         out = g.complete(
             v["provider"],

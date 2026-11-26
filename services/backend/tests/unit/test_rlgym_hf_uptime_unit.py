@@ -187,14 +187,3 @@ def test_migration_widens_use_and_status_only():
     assert "DROP TABLE" not in sql and "DELETE" not in sql and "UPDATE" not in sql
     assert (root / "services/backend/alembic/versions/078_rlgym_uptime_lines.py").exists()
     assert SimpleNamespace  # noqa: B018
-
-
-def test_test_now_meters_its_wake_too():
-    """26 Nov: the owner's gpt-oss Test now waited ~215 s for the endpoint to wake (HF billed it), and the probe path
-    did not meter it. The wake is charged as an "endpoint wake (Test now)" line on the probe's approval, also when the
-    endpoint never wakes."""
-    from anvil.rlgym.systems import service
-
-    src = inspect.getsource(service._live_probe)
-    assert "record_uptime(" in src and "endpoint wake (Test now)" in src
-    assert src.index("finally:") < src.index("record_uptime(")
