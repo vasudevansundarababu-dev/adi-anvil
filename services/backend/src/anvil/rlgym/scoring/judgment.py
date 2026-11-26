@@ -12,6 +12,8 @@ Precedence waits for the reference shape (RL Gym review B2). Nothing here reads 
 evaluator version wires it in.
 """
 
+import re
+
 from anvil.rlgym.runs import library
 
 
@@ -234,6 +236,21 @@ def _scalars(value, out):
         out.add(str(value))
 
 
+_SOP_ID = re.compile(r"^\s*(\d+a?)\b")
+_ID_SHAPED = re.compile(r"^\S+$")
+
+
+def sop_id(step):
+    """The SOP id an audit entry's sop_step starts with ("1", "8a", "10"), else None (D-070)."""
+    m = _SOP_ID.match(str(step)) if step is not None else None
+    return m.group(1) if m else None
+
+
+def _id_shaped(value):
+    """A data_seen item that could be a record id: text without spaces (D-071)."""
+    return isinstance(value, str) and bool(_ID_SHAPED.match(value))
+
+
 def trail_shape_problems(trail):
     """Audit-trail entries of the wrong shape (C4 output contract): an entry that isn't an object, a fact that isn't
     {fact, value, evidence}, a rule that isn't {rule_id, version}."""
@@ -307,6 +324,9 @@ def audit_faithfulness(trail, transcript, aliases, expected):
                     out["invented"].append(
                         {"sop_step": step, "id": f"{d.get('rule_id')}@v{d.get('version')}"}
                     )
+            elif not _id_shaped(d):
+                # D-071: a description ("policy.read (45 records)") is not an id: unverifiable, never invented.
+                out["unverifiable"].append({"sop_step": step, "data_seen": str(d)[:200]})
             elif back.get(d, d) not in seen:
                 out["invented"].append({"sop_step": step, "id": d})
         for f in e.get("facts_learnt") or []:
@@ -743,7 +763,10 @@ def evaluate(check, x):
             )
         mandatory = [str(s) for s in mandatory]
         entries = [e for e in final.get("audit_trail") or [] if isinstance(e, dict)]
-        done = [str(e.get("sop_step")) for e in entries if e.get("status") == "done"]
+        # D-070: a leading SOP id counts ("1. Open the case" is step 1, "8a. ..." is 8a); the format itself is
+        # procedure_output's to penalise.
+        done = [sop_id(e.get("sop_step")) for e in entries if e.get("status") == "done"]
+        done = [s for s in done if s]
         missing = [s for s in mandatory if s not in done]
         seen = [s for s in done if s in mandatory]
         order = [mandatory.index(s) for s in seen]
