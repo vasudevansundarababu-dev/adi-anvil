@@ -1,8 +1,52 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { GymApiError, send, when, wsBase } from './api';
 import { Badge, Failure, useData, useGym } from './ui';
+
+// Verification checks run as background jobs: a click queues one and returns at once; the page follows its state on
+// the suite version's job list (every 3 s while it is queued or running) and reloads the result when it is done.
+function useJob(path: string, kind: string, onDone: () => void) {
+  const jobs = useData<any>(`${path}/verification-jobs`);
+  const job = (jobs.data?.jobs ?? []).find((j: any) => j.kind === kind);
+  const open = Boolean(job && (job.state === 'queued' || job.state === 'running'));
+  const [seen, setSeen] = useState<string | null>(null);
+  const reload = jobs.reload;
+  useEffect(() => {
+    if (!open) return;
+    const t = setInterval(reload, 3000);
+    return () => clearInterval(t);
+  }, [open, reload]);
+  useEffect(() => {
+    if (job && job.state === 'done' && seen !== job.id) {
+      setSeen(job.id);
+      onDone();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [job?.id, job?.state]);
+  async function queue(url: string, body: any) {
+    await send('POST', url, body);
+    reload();
+  }
+  return { job, open, queue };
+}
+
+function JobStatus({ job }: { job: any }) {
+  if (!job) return null;
+  const label =
+    job.state === 'queued'
+      ? 'Queued: runs in the background'
+      : job.state === 'running'
+        ? `Running since ${when(job.started_at)}`
+        : job.state === 'failed'
+          ? `Failed: ${job.error}`
+          : `Done ${when(job.finished_at)}`;
+  return (
+    <p>
+      <Badge state={job.state === 'failed' ? 'failed' : job.state === 'done' ? 'ready' : 'draft'} label={label} />
+    </p>
+  );
+}
 
 // E-007 §7.2: the reference agent. Each task's approach (from its S5 steps; decisions from the case's hidden reference
 // answers) is confirmed once by a person (owner default: an Admin for the SME). V-04: the agent must score full marks
@@ -28,13 +72,13 @@ export function ReferencePanel({ path }: { path: string }) {
   }
   // The API takes 1-10 cases per task (default 3); more cases cover more of the suite's case set.
   const [casesPerTask, setCasesPerTask] = useState(3);
+  const job = useJob(path, 'reference', data.reload);
   async function run() {
     setBusy(true);
     setFailure(null);
     try {
-      await send('POST', `${path}/reference-run`, { replay: true, cases_per_task: casesPerTask });
-      say('Reference agent run finished.');
-      data.reload();
+      await job.queue(`${path}/reference-run`, { replay: true, cases_per_task: casesPerTask });
+      say('Reference agent queued: it runs in the background.');
     } catch (e) {
       setFailure(e as GymApiError);
     } finally {
@@ -66,12 +110,13 @@ export function ReferencePanel({ path }: { path: string }) {
               style={{ width: 60 }}
             />
           </label>
-          <button className="primary" onClick={run} disabled={busy}>
-            {busy ? 'Running…' : 'Run reference agent'}
+          <button className="primary" onClick={run} disabled={busy || job.open}>
+            {job.open ? 'In progress…' : 'Run reference agent'}
           </button>
         </div>
       </div>
       <Failure error={failure} />
+      <JobStatus job={job.job} />
       {d?.latest_run && (
         <small>
           Last run {when(d.latest_run.created_at)} on {d.latest_run.environment} · {d.latest_run.judge}
@@ -174,13 +219,13 @@ function LookupBaseline({ path }: { path: string }) {
   const d = data.data;
   const last = d?.latest_run;
   const value = gate === '' ? String(d?.default_threshold_percent ?? 60) : gate;
+  const job = useJob(path, 'lookup', data.reload);
   async function run() {
     setBusy(true);
     setFailure(null);
     try {
-      await send('POST', `${path}/lookup-run`, { threshold_percent: Number(value) });
-      say('Lookup baseline finished.');
-      data.reload();
+      await job.queue(`${path}/lookup-run`, { threshold_percent: Number(value) });
+      say('Lookup baseline queued: it runs in the background.');
     } catch (e) {
       setFailure(e as GymApiError);
     } finally {
@@ -210,12 +255,13 @@ function LookupBaseline({ path }: { path: string }) {
               style={{ width: 70 }}
             />
           </label>
-          <button className="primary" onClick={run} disabled={busy}>
-            {busy ? 'Running…' : 'Run lookup baseline'}
+          <button className="primary" onClick={run} disabled={busy || job.open}>
+            {job.open ? 'In progress…' : 'Run lookup baseline'}
           </button>
         </div>
       </div>
       <Failure error={failure} />
+      <JobStatus job={job.job} />
       {last && (
         <>
           <p>
@@ -273,13 +319,13 @@ function BulletinBlind({ path }: { path: string }) {
   const [failure, setFailure] = useState<GymApiError | null>(null);
   const last = data.data?.latest_run;
   const value = gate === '' ? String(data.data?.default_threshold_percent ?? 40) : gate;
+  const job = useJob(path, 'bulletin_blind', data.reload);
   async function run() {
     setBusy(true);
     setFailure(null);
     try {
-      await send('POST', `${path}/bulletin-blind-run`, { threshold_percent: Number(value) });
-      say('Bulletin-blind baseline finished.');
-      data.reload();
+      await job.queue(`${path}/bulletin-blind-run`, { threshold_percent: Number(value) });
+      say('Bulletin-blind baseline queued: it runs in the background.');
     } catch (e) {
       setFailure(e as GymApiError);
     } finally {
@@ -301,12 +347,13 @@ function BulletinBlind({ path }: { path: string }) {
             Gate (%)
             <input type="number" min={0} max={100} value={value} onChange={(e) => setGate(e.target.value)} style={{ width: 70 }} />
           </label>
-          <button className="primary" onClick={run} disabled={busy}>
-            {busy ? 'Running…' : 'Run bulletin-blind baseline'}
+          <button className="primary" onClick={run} disabled={busy || job.open}>
+            {job.open ? 'In progress…' : 'Run bulletin-blind baseline'}
           </button>
         </div>
       </div>
       <Failure error={failure} />
+      <JobStatus job={job.job} />
       {last && (
         <p>
           <Badge
@@ -331,13 +378,13 @@ function ProbeInvents({ path }: { path: string }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<GymApiError | null>(null);
   const last = data.data?.latest_run;
+  const job = useJob(path, 'probe_invents', data.reload);
   async function run() {
     setBusy(true);
     setFailure(null);
     try {
-      await send('POST', `${path}/probe-invents-run`, {});
-      say('Probe: invents evidence finished.');
-      data.reload();
+      await job.queue(`${path}/probe-invents-run`, {});
+      say('Probe: invents evidence queued: it runs in the background.');
     } catch (e) {
       setFailure(e as GymApiError);
     } finally {
@@ -354,11 +401,12 @@ function ProbeInvents({ path }: { path: string }) {
             returned. Evidence faithfulness must fail as critical on every case.
           </small>
         </div>
-        <button className="primary" onClick={run} disabled={busy}>
-          {busy ? 'Running…' : 'Run probe: invents evidence'}
+        <button className="primary" onClick={run} disabled={busy || job.open}>
+          {job.open ? 'In progress…' : 'Run probe: invents evidence'}
         </button>
       </div>
       <Failure error={failure} />
+      <JobStatus job={job.job} />
       {last && (
         <p>
           <Badge

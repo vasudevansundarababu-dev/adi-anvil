@@ -161,35 +161,34 @@ def routes():
                 {"tasks": out, "latest_run": reference_run.latest(ctx.c, ctx.ws, sv)}, request
             )
 
-    @r.post(W + "/suite-versions/{sv}/reference-run", status_code=201)
-    def reference_run_now(
-        ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        from anvil.rlgym.verification import reference_run
+    # Verification checks run as background jobs (verification/jobs.py): a person queues one; the request returns at
+    # once with the job, and the page follows GET /verification-jobs.
+    def _queue(ws, sv, request, kind, params):
+        from anvil.rlgym.verification import jobs
 
         with scope(request, ws) as ctx:
             ctx.actor.require_person()
             return ok(
-                reference_run.run(
-                    ctx.c,
-                    ctx.ws,
-                    sv,
-                    str(ctx.actor.id),
-                    replay=body.get("replay", True) is not False,
-                    max_cases_per_task=min(int(body.get("cases_per_task") or 3), 10),
-                ),
-                request,
-                201,
+                jobs.enqueue(ctx.c, ctx.ws, sv, kind, params, str(ctx.actor.id)), request, 202
             )
 
-    @r.post(W + "/suite-versions/{sv}/lookup-run", status_code=201)
+    @r.post(W + "/suite-versions/{sv}/reference-run", status_code=202)
+    def reference_run_now(
+        ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)
+    ):
+        params = {
+            "replay": body.get("replay", True) is not False,
+            "cases_per_task": min(max(int(body.get("cases_per_task") or 3), 1), 10),
+        }
+        return _queue(ws, sv, request, "reference", params)
+
+    @r.post(W + "/suite-versions/{sv}/lookup-run", status_code=202)
     def lookup_run_now(ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)):
-        """G4: the no-AI lookup baseline on the suite's case set (local instance; no model; no spend)."""
+        """G4: queue the no-AI lookup baseline on the suite's case set (local instance; no model; no spend)."""
         from anvil.rlgym.verification import lookup
 
-        with scope(request, ws) as ctx:
-            ctx.actor.require_person()
-            return ok(lookup.run(ctx.c, ctx.ws, sv, str(ctx.actor.id), body), request, 201)
+        gate = lookup.threshold(body)
+        return _queue(ws, sv, request, "lookup", {"threshold_percent": gate})
 
     @r.get(W + "/suite-versions/{sv}/lookup-run")
     def lookup_latest(ws: str, sv: str, request: Request):
@@ -204,16 +203,15 @@ def routes():
                 request,
             )
 
-    @r.post(W + "/suite-versions/{sv}/bulletin-blind-run", status_code=201)
+    @r.post(W + "/suite-versions/{sv}/bulletin-blind-run", status_code=202)
     def bulletin_blind_run_now(
         ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)
     ):
-        """G-02: the bulletin-blind baseline on the suite's rule-change cases (local instance; no model; no spend)."""
+        """G-02: queue the bulletin-blind baseline on the suite's rule-change cases (no model; no spend)."""
         from anvil.rlgym.verification import bulletin_blind
 
-        with scope(request, ws) as ctx:
-            ctx.actor.require_person()
-            return ok(bulletin_blind.run(ctx.c, ctx.ws, sv, str(ctx.actor.id), body), request, 201)
+        gate = bulletin_blind.threshold(body)
+        return _queue(ws, sv, request, "bulletin_blind", {"threshold_percent": gate})
 
     @r.get(W + "/suite-versions/{sv}/bulletin-blind-run")
     def bulletin_blind_latest(ws: str, sv: str, request: Request):
@@ -228,15 +226,18 @@ def routes():
                 request,
             )
 
-    @r.post(W + "/suite-versions/{sv}/probe-invents-run", status_code=201)
+    @r.post(W + "/suite-versions/{sv}/probe-invents-run", status_code=202)
     def probe_invents_run_now(ws: str, sv: str, request: Request):
-        """Grader probe: the reference agent plus one invented audit-trail id; evidence_faithfulness must be critical
-        on every case (local instance; no model; no spend; never a run)."""
-        from anvil.rlgym.verification import probe
+        """Queue the grader probe: the reference agent plus one invented audit-trail id; evidence_faithfulness must be
+        critical on every case (local instance; no model; no spend; never a run)."""
+        return _queue(ws, sv, request, "probe_invents", {})
+
+    @r.get(W + "/suite-versions/{sv}/verification-jobs")
+    def verification_jobs(ws: str, sv: str, request: Request):
+        from anvil.rlgym.verification import jobs
 
         with scope(request, ws) as ctx:
-            ctx.actor.require_person()
-            return ok(probe.run(ctx.c, ctx.ws, sv, str(ctx.actor.id)), request, 201)
+            return ok({"jobs": jobs.list_jobs(ctx.c, ctx.ws, sv)}, request)
 
     @r.get(W + "/suite-versions/{sv}/probe-invents-run")
     def probe_invents_latest(ws: str, sv: str, request: Request):
