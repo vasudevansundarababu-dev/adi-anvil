@@ -7,7 +7,6 @@ import LiveApprovals from './Live';
 import PluginsPanel from './Plugins';
 import { GymApiError, get, send, short, startAction, when, wsBase } from './api';
 import { Keys, Models } from './Models';
-import { PageHelp } from './help';
 import { labelOf } from './RLGym';
 import { Badge, Env, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery } from './ui';
 
@@ -39,22 +38,6 @@ export default function Admin({ parts }: { parts: string[] }) {
     <main className="page">
       <h2>Admin</h2>
       <Tabs items={tabs} current={section} />
-      {section !== 'models' && (
-        <PageHelp
-          page={
-            (
-              {
-                keys: 'admin-keys',
-                live: 'admin-live',
-                environments: 'admin-environments',
-                evaluators: 'admin-evaluators',
-                templates: 'admin-templates',
-                users: 'admin-users',
-              } as const
-            )[section as 'keys'] ?? 'admin-keys'
-          }
-        />
-      )}
       {body}
     </main>
   );
@@ -80,7 +63,7 @@ function Environments() {
           </select>
         </label>
         <small>
-          Read-only mirror of Studio&apos;s environment registry. No register, revoke or delete here.
+          Read-only copy of Studio&apos;s environment list. You cannot add, withdraw or delete here.
         </small>
       </div>
       <Pager page={data?.page} onPage={lq.setPage} />
@@ -886,7 +869,7 @@ function EvaluatorPage({ cid, version }: { cid: string; version: string }) {
                         `${u.name} (${u.kind.replace('_', ' ')}, binds v${u.resolved_version ?? '—'})`,
                     )
                     .join(', ') || '—'}
-                  <small>Runs that used it list it on the run page, under What this run used.</small>
+                  <small>A run that used it lists it on the run page, under What this run used.</small>
                 </dd>
               </dl>
               <section className="card">

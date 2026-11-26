@@ -1207,27 +1207,3 @@ body:has(#gym) {
     animation: none;
   }
 }
-
-/* Page help (help.tsx): one collapsed panel per screen, plain text. */
-#gym details.help {
-  margin: 8px 0 12px;
-  max-width: 72ch;
-}
-#gym details.help summary {
-  cursor: pointer;
-  color: var(--muted);
-}
-#gym details.help dl {
-  margin: 8px 0 0;
-}
-#gym details.help dt {
-  font-weight: 600;
-  margin-top: 10px;
-}
-#gym details.help dd {
-  margin: 2px 0 0;
-}
-#gym details.help dd p,
-#gym details.help > p {
-  margin: 2px 0;
-}
