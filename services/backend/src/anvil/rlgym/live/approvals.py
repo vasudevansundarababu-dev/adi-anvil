@@ -136,6 +136,33 @@ def _hourly(a, seconds):
     return Decimal(str(hourly)) * Decimal(str(round(float(seconds), 3))) / Decimal(3600)
 
 
+# The idle tail: after a run's last call an endpoint keeps billing until it scales to zero (HF's default: 15 minutes).
+IDLE_TAIL_S = 900
+
+
+def uptime_cost(a, seconds):
+    """USD for `seconds` of an hourly-priced endpoint's uptime (0 for a token-priced approval)."""
+    return _hourly(a, seconds)
+
+
+def uptime_reserve(a, wakes):
+    """Admission's reserve for an hourly endpoint on top of the episodes' projection: the idle tail, and with
+    scale-to-zero (`wakes`) one full wake."""
+    from anvil.rlgym.live.gateway import WAKE_MAX_S
+
+    return uptime_cost(a, (WAKE_MAX_S if wakes else 0) + IDLE_TAIL_S) if a else Decimal(0)
+
+
+def record_uptime(c, ws, a, seconds, *, note, run_id=None, episode_id=None, estimate=False):
+    """An uptime line (use 'uptime'): a wake, or the idle tail (status 'estimate'). Charged to the run and the caps."""
+    cost = uptime_cost(a, seconds)
+    record(
+        c, ws, a, "uptime", "estimate" if estimate else "ok", cost=cost, run_id=run_id, episode_id=episode_id,
+        note=note,
+    )
+    return cost
+
+
 def call_cost(a, completion, elapsed_s=None):
     """USD for one answered call at the approval's prices: uncached input, cache writes, cache reads and output, in
     the tier its prompt falls in; plus, for an hourly-priced endpoint, `elapsed_s` of its uptime."""

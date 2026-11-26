@@ -694,6 +694,16 @@ def admission_check(ctx, body):
         if not m.get("live"):
             continue
         try:
+            # An hourly endpoint: also the idle tail after the run and, with scale-to-zero (vLLM), one full wake.
+            a_row = live_approvals.find(
+                ctx.c, ctx.ws, m["provider"], m["model_id"], "agent", m["live"].get("hf_revision")
+            )
+            uptime = float(
+                live_approvals.uptime_reserve(
+                    a_row, ((m["live"].get("serving") or {}).get("engine") == "vllm")
+                )
+            )
+            estimate = round(p["projected_usd"] + uptime, 4)
             live_approvals.require_for(
                 ctx.c,
                 ctx.ws,
@@ -702,12 +712,13 @@ def admission_check(ctx, body):
                 "agent",
                 hf_revision=m["live"].get("hf_revision"),
                 requested_by=ctx.actor.id,
-                estimate_usd=p["projected_usd"],
+                estimate_usd=estimate,
             )
             item(
                 "live_approval",
                 True,
-                f"{m['name']}: approval {m['live']['approval_id']} covers ${p['projected_usd']:g}",
+                f"{m['name']}: approval {m['live']['approval_id']} covers ${estimate:g}"
+                + (f" (incl. ${uptime:g} endpoint wake and idle until scale-to-zero)" if uptime else ""),
             )
         except GymError as exc:
             item("live_approval", False, f"{m['name']}: live approval", exc.message)
@@ -1715,10 +1726,14 @@ def _live_spend(ctx, run_id, m):
         if not live:
             continue
         row = ctx.c.execute(
-            """SELECT count(*) calls, coalesce(sum(tokens_in),0) tin, coalesce(sum(tokens_out),0) tout,
+            """SELECT count(*) FILTER (WHERE use<>'uptime') calls, coalesce(sum(tokens_in),0) tin,
+                      coalesce(sum(tokens_out),0) tout,
                       coalesce(sum(cache_write_tokens),0) cwrite, coalesce(sum(cache_read_tokens),0) cread,
                       coalesce(sum(cost_usd),0) cost, count(*) FILTER (WHERE status='ambiguous') ambiguous,
-                      count(*) FILTER (WHERE status='error') errors
+                      count(*) FILTER (WHERE status='error') errors,
+                      coalesce(sum(cost_usd) FILTER (WHERE use<>'uptime'),0) calls_cost,
+                      coalesce(sum(cost_usd) FILTER (WHERE use='uptime' AND status='ok'),0) wake_cost,
+                      coalesce(sum(cost_usd) FILTER (WHERE use='uptime' AND status='estimate'),0) idle_cost
                FROM systems.live_calls WHERE workspace_id=%s AND approval_id=%s AND run_id=%s""",
             (ctx.ws, live["approval_id"], run_id),
         ).fetchone()
@@ -1736,6 +1751,26 @@ def _live_spend(ctx, run_id, m):
                 "cache_write_tokens": row["cwrite"],
                 "cache_read_tokens": row["cread"],
                 "cost_usd": round(float(row["cost"]), 6),
+                # Hourly endpoints: uptime apart from the calls (the meter is never below HF's bill).
+                "lines": [
+                    {"label": "model calls", "cost_usd": round(float(row["calls_cost"]), 6)},
+                    *(
+                        [{"label": "endpoint wake", "cost_usd": round(float(row["wake_cost"]), 6)}]
+                        if row["wake_cost"]
+                        else []
+                    ),
+                    *(
+                        [
+                            {
+                                "label": "idle until scale-to-zero",
+                                "cost_usd": round(float(row["idle_cost"]), 6),
+                                "estimate": True,
+                            }
+                        ]
+                        if row["idle_cost"]
+                        else []
+                    ),
+                ],
                 "ambiguous": row["ambiguous"],
                 "errors": row["errors"],
             }

@@ -914,6 +914,16 @@ function Overview({ r }: { r: any }) {
                     </td>
                     <td>
                       {usd(l.cost_usd)} · {usd(l.per_run_cap_usd)}
+                      {(l.lines ?? []).length > 1 && (
+                        <small>
+                          {' '}
+                          (
+                          {l.lines
+                            .map((x: any) => `${x.label}${x.estimate ? ' (estimate)' : ''} ${usd(x.cost_usd)}`)
+                            .join(' · ')}
+                          )
+                        </small>
+                      )}
                     </td>
                     <td>
                       {l.ambiguous} · {l.errors}

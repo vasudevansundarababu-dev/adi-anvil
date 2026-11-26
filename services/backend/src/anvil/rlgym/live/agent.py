@@ -82,7 +82,7 @@ class EpisodeCapReached(GymError):
 class LiveCaller:
     """One episode's model calls against one approval: caps checked first, every call recorded."""
 
-    def __init__(self, gateway, ws, run_id, episode_id, model, use="agent"):
+    def __init__(self, gateway, ws, run_id, episode_id, model, use="agent", metered_for_s=0.0):
         self.gateway, self.ws, self.run_id, self.episode_id = gateway, ws, run_id, episode_id
         self.model, self.live, self.use = model, model["live"], use
         self.params = self.live.get("params") or {}
@@ -91,8 +91,9 @@ class LiveCaller:
         self.tokens_in = self.tokens_out = 0
         self.cache_write_tokens = self.cache_read_tokens = 0
         self.cost = Decimal(0)
-        # An hourly-priced endpoint is metered by wall time: each call costs the time since the previous one ended.
-        self._last = time.monotonic()
+        # An hourly-priced endpoint is metered by wall time: each call costs the time since the previous one ended; the
+        # first call also the run's unmetered time before this episode (`metered_for_s`, never below HF's bill).
+        self._last = time.monotonic() - float(metered_for_s or 0.0)
 
     def _approval(self, c):
         a = c.execute(

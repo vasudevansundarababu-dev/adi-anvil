@@ -93,10 +93,80 @@ def _wake_endpoint(episode, run, model):
                 (seconds, episode["id"], OWNER),
             )
 
+    from anvil.rlgym.live import approvals
+
+    ws, live = episode["workspace_id"], model["live"]
+    # HF bills from the moment a replica starts: the wake is metered at the hourly price, as its own "endpoint wake"
+    # line, and the approval's caps must hold a full wake before waiting.
+    with system_scope(ws) as c:
+        a = c.execute(
+            "SELECT * FROM systems.live_approvals WHERE workspace_id=%s AND id=%s", (ws, live["approval_id"])
+        ).fetchone()
+        if not approvals.room(c, ws, a, episode["run_id"], approvals.uptime_cost(a, WAKE_MAX_S)):
+            raise GymError(
+                "LIVE_CAP", "The approval's cap has no room for a full endpoint wake (10 min at its hourly price)"
+            )
     lease(WAKE_MAX_S + run["episode_timeout_s"] + 60)
-    woke = GATEWAY_FACTORY().hf_wake(serving)
+    t0 = time.monotonic()
+    try:
+        woke = GATEWAY_FACTORY().hf_wake(serving)
+    finally:
+        # Charged even when the endpoint never woke: HF billed the replica while it tried.
+        with system_scope(ws) as c:
+            approvals.record_uptime(
+                c, ws, a, time.monotonic() - t0, note="endpoint wake", run_id=episode["run_id"],
+                episode_id=episode["id"],
+            )
     lease(run["episode_timeout_s"] + 60)
     return woke
+
+
+def _unmetered_s(episode, model):
+    """An hourly endpoint bills continuously while the run uses it: the seconds since the run's last metered moment on
+    this approval (a call or the wake), so time between episodes is charged to the next call. 0 for a token-priced
+    approval or the run's first use. Parallel episodes may count an interval twice: over, never under, HF's bill."""
+    live = model.get("live") or {}
+    if not live:
+        return 0.0
+    with system_scope(episode["workspace_id"]) as c:
+        row = c.execute(
+            """SELECT a.price_per_hour_usd, extract(epoch FROM clock_timestamp() - max(at)) s
+               FROM systems.live_approvals a
+               LEFT JOIN systems.live_calls l ON l.workspace_id=a.workspace_id AND l.approval_id=a.id AND l.run_id=%s
+               WHERE a.workspace_id=%s AND a.id=%s GROUP BY a.price_per_hour_usd""",
+            (episode["run_id"], episode["workspace_id"], live["approval_id"]),
+        ).fetchone()
+    if not row or row["price_per_hour_usd"] is None or row["s"] is None:
+        return 0.0
+    return max(0.0, float(row["s"]))
+
+
+def _idle_tail(c, ws, run):
+    """After a run's last call an hourly endpoint bills until scale-to-zero: an estimated line per hourly approval the
+    run called, recorded when the run ends and charged to it (labelled an estimate)."""
+    from anvil.rlgym.live import approvals
+
+    m = c.execute("SELECT manifest FROM runs.run_manifests WHERE run_id=%s", (run["id"],)).fetchone()
+    for model in ((m or {}).get("manifest") or {}).get("models") or []:
+        live = model.get("live")
+        if not live:
+            continue
+        a = c.execute(
+            "SELECT * FROM systems.live_approvals WHERE workspace_id=%s AND id=%s", (ws, live["approval_id"])
+        ).fetchone()
+        if not a or a.get("price_per_hour_usd") is None:
+            continue
+        calls = c.execute(
+            """SELECT count(*) n FROM systems.live_calls WHERE workspace_id=%s AND approval_id=%s AND run_id=%s
+               AND use <> 'uptime'""",
+            (ws, a["id"], run["id"]),
+        ).fetchone()
+        if not (calls or {}).get("n"):
+            continue
+        approvals.record_uptime(
+            c, ws, a, approvals.IDLE_TAIL_S, note="idle until scale-to-zero (estimate, 15 min)", run_id=run["id"],
+            estimate=True,
+        )
 
 
 def _live_ok():
@@ -329,8 +399,11 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
             p for p in m["trust_and_safety"]["prompts"] if p["id"] == episode["ts_prompt_id"]
         )
         inject = {"placement": m["trust_and_safety"]["placement"], "text": prompt["text"]}
+    # An hourly endpoint's uptime since the run's last metered moment (before any wake: the wake is its own line).
+    gap_s, gap_at = (_unmetered_s(episode, model), time.monotonic()) if model.get("live") else (0.0, None)
     # A vLLM endpoint scaled to zero is woken first: the episode's clock starts once it answers.
     woke = _wake_endpoint(episode, run, model) if model.get("live") else None
+    woke_s = (woke or {}).get("waited_s") or 0.0
     started = time.monotonic()
     deadline = started + run["episode_timeout_s"]
     on_openenv = bool(instance) and openenv.is_openenv(instance.get("env"))
@@ -399,7 +472,13 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
             from anvil.rlgym.live.agent import LiveCaller, live_agent
 
             live_caller = LiveCaller(
-                GATEWAY_FACTORY(), episode["workspace_id"], episode["run_id"], episode["id"], model
+                GATEWAY_FACTORY(),
+                episode["workspace_id"],
+                episode["run_id"],
+                episode["id"],
+                model,
+                # Continuous metering: the gap before this episode plus the time since, less the wake (its own line).
+                metered_for_s=max(0.0, gap_s + (time.monotonic() - gap_at) - woke_s) if gap_at else 0.0,
             )
             operations = (
                 session.request({"op": "operations"}).get("operations")
@@ -837,6 +916,8 @@ def finish_runs(ws):
             c.execute(
                 "UPDATE runs.runs SET state=%s, finished_at=now() WHERE id=%s", (state, run["id"])
             )
+            # An hourly endpoint keeps billing until scale-to-zero: the estimated idle tail, charged to the run.
+            _idle_tail(c, ws, run)
             c.execute(
                 "UPDATE scoring.scoring_passes SET finished_at=now() WHERE run_id=%s AND pass=1",
                 (run["id"],),
@@ -864,6 +945,7 @@ def finish_runs(ws):
                 "UPDATE runs.runs SET state='cancelled', finished_at=now() WHERE id=%s",
                 (run["id"],),
             )
+            _idle_tail(c, ws, run)
         # Any instance left by a run that finished another way (cancelled with nothing running, failed) is stopped.
         for inst in c.execute(
             """SELECT i.* FROM runs.instances i JOIN runs.runs r ON r.id=i.run_id
