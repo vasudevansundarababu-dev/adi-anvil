@@ -940,6 +940,17 @@ export function Keys() {
                         label={k.status}
                       />
                       {k.status_note && <small>{k.status_note}</small>}
+                      {(k.served_models ?? []).length > 0 && (
+                        <details>
+                          <summary>
+                            <small>
+                              Serves {k.served_models.length} model{k.served_models.length === 1 ? '' : 's'} (key test{' '}
+                              {when(k.served_models_at)})
+                            </small>
+                          </summary>
+                          <small>{k.served_models.join(' · ')}</small>
+                        </details>
+                      )}
                     </td>
                     <td>
                       {me.profile === 'admin' && k.status !== 'revoked' && (

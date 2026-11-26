@@ -93,6 +93,34 @@ def hf_endpoint(url):
     return raw
 
 
+# A provider's answer is kept for diagnosis (26 Nov): status and up to EXCERPT characters, secrets scrubbed.
+EXCERPT = 300
+_SECRET_SHAPES = re.compile(
+    r"(?i)(bearer\s+[A-Za-z0-9._~+/=-]+"
+    r"|sk-[A-Za-z0-9_-]{8,}"
+    r"|hf_[A-Za-z0-9]{8,}"
+    r"|AIza[0-9A-Za-z_-]{20,}"
+    r"|tgp_[A-Za-z0-9_]{8,}"
+    r"|(?<=[\"'\s:=])(?:api[_-]?key|token|secret|password)[\"']?\s*[:=]\s*[\"']?[^\s\"',;}]+"
+    r"|(?<=^)(?:api[_-]?key|token|secret|password)\s*[:=]\s*[^\s\"',;}]+)"
+)
+
+
+def scrub(text, secrets=()):
+    """The text with any of `secrets` (the values sent: keys, header values) and common key shapes replaced."""
+    out = str(text or "")
+    for s in secrets:
+        if s and len(str(s)) >= 6:
+            out = out.replace(str(s), "[redacted]")
+    out = _SECRET_SHAPES.sub("[redacted]", out)
+    return re.sub(r"(?i)(api[_-]?key|token|secret|password)(\s*[:=]\s*)[^\s\"',;}]+", r"\1\2[redacted]", out)
+
+
+def provider_answer(r, secrets=()):
+    """{status, excerpt}: what a provider answered, for the record (scrubbed, at most EXCERPT characters)."""
+    return {"status": r.status_code, "excerpt": scrub(r.text, secrets)[:EXCERPT]}
+
+
 def live_enabled():
     return os.environ.get("ANVIL_LIVE_PROVIDERS_ENABLED", "false") == "true"
 
@@ -260,8 +288,12 @@ class Gateway:
                     {"retries": list(retries)} if retries else None,
                 ) from None
         if r.status_code >= 400:
-            detail = r.text[:300]
-            raise GymError("LIVE_REFUSED", f"Provider answered {r.status_code}", {"detail": detail})
+            # The provider's answer, scrubbed of every header value sent (the key) and of key shapes.
+            raise GymError(
+                "LIVE_REFUSED",
+                f"Provider answered {r.status_code}",
+                provider_answer(r, [v for v in headers.values() if isinstance(v, str)]),
+            )
         return r.json()
 
     def _hf_auth(self):
@@ -581,24 +613,52 @@ CHECK_URLS = {
 }
 
 
-def check_key(gw, provider):
-    """A key test that costs nothing: list models (or who-am-I). Vertex: the ADC token is obtained. → (valid, note)."""
+MAX_SERVED = 500
+
+
+def served_models(provider, body):
+    """The model ids a provider's model list names (names only, at most MAX_SERVED, sorted): OpenAI-compatible and
+    Anthropic {"data": [{"id"}]}, Together [{"id"}], Google {"models": [{"name": "models/…"}]}."""
+    if provider == "google":
+        items = [m.get("name") for m in (body or {}).get("models") or [] if isinstance(m, dict)]
+        items = [i.split("/", 1)[1] if isinstance(i, str) and i.startswith("models/") else i for i in items]
+    else:
+        rows = body if isinstance(body, list) else (body or {}).get("data") if isinstance(body, dict) else []
+        items = [m.get("id") for m in rows or [] if isinstance(m, dict)]
+    ids = sorted({i for i in items if isinstance(i, str) and 0 < len(i) <= 200})
+    return ids[:MAX_SERVED]
+
+
+def check_key(gw, provider, with_models=False):
+    """A key test that costs nothing: list models (or who-am-I). Vertex: the ADC token is obtained. → (valid, note),
+    or with `with_models` (valid, note, the served model ids or None)."""
     key = gw._key(provider)
     if provider == "vertex":
-        return True, "Application Default Credentials returned a token"
+        out = (True, "Application Default Credentials returned a token")
+        return (*out, None) if with_models else out
     url, headers = CHECK_URLS[provider]
+    sent = headers(key.get_secret_value())
     with gw._client(20) as client:
         try:
-            r = client.get(url, headers=headers(key.get_secret_value()))
+            r = client.get(url, headers=sent)
         except httpx.HTTPError as exc:
             raise GymError(
                 "LIVE_UNAVAILABLE", f"Provider not reachable: {type(exc).__name__}"
             ) from None
     if r.status_code == 200:
-        return True, "The provider accepted the key"
+        models = None
+        if with_models and provider != "huggingface":
+            try:
+                models = served_models(provider, r.json())
+            except ValueError:
+                models = None
+        out = (True, "The provider accepted the key")
+        return (*out, models) if with_models else out
+    answer = provider_answer(r, [key.get_secret_value(), *sent.values()])
     if r.status_code in (401, 403):
-        return False, f"The provider refused the key ({r.status_code})"
-    raise GymError("LIVE_UNAVAILABLE", f"Provider answered {r.status_code}")
+        out = (False, f"The provider refused the key ({r.status_code}): {answer['excerpt']}")
+        return (*out, None) if with_models else out
+    raise GymError("LIVE_UNAVAILABLE", f"Provider answered {r.status_code}", answer)
 
 
 # Minimum cacheable prompt per model, from the Claude API reference (claude-api skill, shared/prompt-caching.md,

@@ -55,7 +55,12 @@ def _public_key(row, used_by=0):
             "rotated_by",
             "created_at",
         )
-    } | {"used_by": used_by}
+    } | {
+        "used_by": used_by,
+        # The model ids the provider served at the last key test (names only; 26 Nov).
+        "served_models": row.get("served_models"),
+        "served_models_at": row.get("served_models_at"),
+    }
 
 
 def list_keys(ctx, provider=None):
@@ -199,7 +204,13 @@ def test_key(ctx, key_id):
             "Not tested: live provider calls are disabled locally; the key was not sent anywhere",
         )
     else:
-        status, note = _live_key_test(ctx, row["provider"])
+        status, note, served = _live_key_test(ctx, row["provider"])
+        if served is not None:
+            # The provider's model list at this test (names only): what a model id can be checked against.
+            ctx.c.execute(
+                "UPDATE systems.provider_keys SET served_models=%s, served_models_at=now() WHERE workspace_id=%s AND id=%s",
+                (Jsonb(served), ctx.ws, key_id),
+            )
     ctx.c.execute(
         "UPDATE systems.provider_keys SET status=%s, status_note=%s, last_tested_at=now() WHERE workspace_id=%s AND id=%s",
         (status, note, ctx.ws, key_id),
@@ -219,14 +230,16 @@ def _live_key_test(ctx, provider):
         (ctx.ws, provider),
     ).fetchone()
     if not row:
-        return "untested", f"Not tested: no active live approval for {provider} allows a key test"
+        return "untested", f"Not tested: no active live approval for {provider} allows a key test", None
     try:
-        valid, note = gateway.check_key(GATEWAY_FACTORY(), provider)
+        valid, note, served = gateway.check_key(GATEWAY_FACTORY(), provider, with_models=True)
     except GymError as exc:
-        approvals.record(ctx.c, ctx.ws, row, "key_test", "error", note=exc.message)
-        return "untested", f"Not tested: {exc.message}"
-    approvals.record(ctx.c, ctx.ws, row, "key_test", "ok" if valid else "error", note=note)
-    return ("valid" if valid else "invalid"), note
+        excerpt = (exc.details or {}).get("excerpt")
+        msg = exc.message + (f": {excerpt}" if excerpt else "")
+        approvals.record(ctx.c, ctx.ws, row, "key_test", "error", note=msg[:500])
+        return "untested", f"Not tested: {msg}", None
+    approvals.record(ctx.c, ctx.ws, row, "key_test", "ok" if valid else "error", note=note[:500])
+    return ("valid" if valid else "invalid"), note, served
 
 
 def _gateway():
@@ -673,8 +686,18 @@ def _live_probe(ctx, v):
             float(worst),
         )
     except GymError as exc:
-        approvals.record(ctx.c, ctx.ws, a, "probe", "error", note=exc.message)
-        return "unreachable", "live", None, {"error": exc.message, "approval": a["id"]}, 0
+        # The provider's answer (status and a scrubbed excerpt, 26 Nov), so a refusal can be diagnosed.
+        answer = {
+            k: v
+            for k, v in {
+                "provider_status": (exc.details or {}).get("status"),
+                "provider_excerpt": (exc.details or {}).get("excerpt"),
+            }.items()
+            if v is not None
+        }
+        note = exc.message + (f": {answer['provider_excerpt']}" if answer.get("provider_excerpt") else "")
+        approvals.record(ctx.c, ctx.ws, a, "probe", "error", note=note[:500])
+        return "unreachable", "live", None, {"error": exc.message, "approval": a["id"], **answer}, 0
     latency = int((time.perf_counter() - started) * 1000)
     cost = approvals.call_cost(a, out, elapsed_s=latency / 1000)
     approvals.record(ctx.c, ctx.ws, a, "probe", "ok", completion=out, cost=cost)
