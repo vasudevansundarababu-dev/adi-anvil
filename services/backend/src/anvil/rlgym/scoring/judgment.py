@@ -12,6 +12,7 @@ Precedence waits for the reference shape (RL Gym review B2). Nothing here reads 
 evaluator version wires it in.
 """
 
+import json
 import re
 
 from anvil.rlgym.runs import library
@@ -520,6 +521,23 @@ def _real(aliases, value):
     return back.get(value, value)
 
 
+def seen_text(transcript, agent_log=None, instructions=None):
+    """D-081: what the agent was shown, as one text. A live run's turns record each message it was shown
+    (observation_shown, with the one-line notice); a scripted run has no log, so the observations it was sent are what
+    it saw. The instructions (system prompt) count too."""
+    turns = (agent_log or {}).get("turns") or [] if isinstance(agent_log, dict) else []
+    parts = [str(t.get("observation_shown") or "") for t in turns if isinstance(t, dict)]
+    if not any(parts):
+        parts = [
+            json.dumps(t.get("observation"), default=str)
+            for t in transcript or []
+            if isinstance(t, dict)
+        ]
+    if instructions:
+        parts.append(json.dumps(instructions, default=str))
+    return "\n".join(parts)
+
+
 def evaluate(check, x):
     """One KYC Judgment check. x: {library, case, fired, transcript, aliases, final, reference (v2)}. Verdicts: pass,
     partial, fail, not_applicable (excluded from points and maximum), blocked (evidence or truth missing; never a
@@ -791,16 +809,27 @@ def evaluate(check, x):
             if not isinstance(final.get(key), kind):
                 problems.append(f"{key} is missing")
         # D-078: every fired notice's id belongs in notices_considered (a format problem when missing).
+        # D-081 (owner, 26 Nov: "Yes, unverifiable"): only when the id was in what the agent saw. A notice shown
+        # without its id can't be cited by id, so its absence is unverifiable, never a fail.
         considered = set(final.get("notices_considered") or []) if isinstance(final.get("notices_considered"), list) else set()
+        seen = x.get("seen")
+        if seen is None:
+            seen = seen_text(x.get("transcript"))
+        unverifiable = []
         for f in fired:
-            if f.get("notice_id") and f["notice_id"] not in considered:
-                problems.append(f"notices_considered lacks {f['notice_id']}")
+            nid = f.get("notice_id")
+            if nid and nid not in considered:
+                if nid in seen:
+                    problems.append(f"notices_considered lacks {nid}")
+                else:
+                    unverifiable.append({"notice_id": nid, "reason": "the notice the agent was shown carried no id"})
         shape = trail_shape_problems(final.get("audit_trail"))
         if shape:
             problems.append(
                 "audit_trail entries don't follow the output contract: " + "; ".join(shape[:5])
             )
-        return _line("fail" if problems else "pass", {"problems": problems}, "the output contract")
+        actual = {"problems": problems, **({"notices_unverifiable": unverifiable} if unverifiable else {})}
+        return _line("fail" if problems else "pass", actual, "the output contract")
     if check == "evidence_judgment":
         off = []
         for p in ref.get("parties") or []:

@@ -298,6 +298,12 @@ def judgment_results(manifest, episode, bundle, reference, vctx, configs, judge_
         "case": case,
         "fired": ((bundle.get("scenario_events") or {}).get("fired")) or [],
         "transcript": bundle.get("transcript"),
+        # D-081: what the agent was shown decides whether a missing notice id can be required.
+        "seen": judgment.seen_text(
+            bundle.get("transcript"),
+            bundle.get("agent_log"),
+            [x for x in (bundle.get("system"), bundle.get("instructions")) if x],
+        ),
         "aliases": (bundle.get("id_aliases") or {}).get("aliases"),
         "final": bundle.get("final_output"),
         "tool_events": bundle.get("tool_events"),
