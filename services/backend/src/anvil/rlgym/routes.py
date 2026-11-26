@@ -54,6 +54,14 @@ def routes():
             request,
         )
 
+    # Page help (owner, 26 Nov: "Every page has help"): the RL Gym help pack, read-only text for every member.
+    @r.get(W + "/help")
+    def page_help(ws: str, request: Request):
+        from anvil import rlgym_help_pack
+
+        with scope(request, ws):
+            return ok({"version": rlgym_help_pack.HELP_VERSION, "pages": rlgym_help_pack.PAGES}, request)
+
     @r.get(W + "/home")
     def home(ws: str, request: Request):
         with scope(request, ws) as ctx:

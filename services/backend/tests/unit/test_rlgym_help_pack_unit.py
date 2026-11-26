@@ -138,3 +138,32 @@ def test_offline_bot_answers_from_the_page_pack(monkeypatch, page, question, exp
 def test_two_questions_per_page():
     pages = [(q.values if hasattr(q, "values") else q)[0] for q in QUESTIONS]
     assert all(pages.count(p) == 2 for p in SCREENS)
+
+
+def test_the_pack_is_served_read_only_to_members():
+    """GET /workspaces/{ws}/help returns the pack inside the member scope (owner, 26 Nov: "Every page has help")."""
+    import inspect
+
+    from anvil.rlgym import routes
+
+    src = inspect.getsource(routes.routes)
+    i = src.index('@r.get(W + "/help")')
+    block = src[i : i + 400]
+    assert "with scope(request, ws)" in block and "rlgym_help_pack.PAGES" in block
+    assert '@r.post(W + "/help"' not in src
+
+
+def test_every_screen_mounts_its_help():
+    from pathlib import Path
+
+    ui = Path(__file__).resolve().parents[4] / "apps/web/src/components/rlgym"
+    text = "\n".join((ui / f).read_text() for f in ("Home.tsx", "Projects.tsx", "Runs.tsx", "Admin.tsx", "Models.tsx"))
+    # Tab-driven mounts build the key from the tab name.
+    tabs = {
+        "project-": ("tasks", "selection-rules", "suites", "runs", "exports"),
+        "admin-": ("keys", "live", "environments", "evaluators", "templates", "users"),
+    }
+    assert "<PageHelp page={`project-${tab}`} />" in text and "<PageHelp page={`admin-${section}`} />" in text
+    for key in pack.PAGES:
+        tabbed = any(key.startswith(p) and key[len(p) :] in names for p, names in tabs.items())
+        assert tabbed or f"'{key}'" in text or f'"{key}"' in text, key

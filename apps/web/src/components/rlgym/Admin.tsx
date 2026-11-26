@@ -7,6 +7,7 @@ import LiveApprovals from './Live';
 import PluginsPanel from './Plugins';
 import { GymApiError, get, send, short, startAction, when, wsBase } from './api';
 import { Keys, Models } from './Models';
+import { PageHelp } from './help';
 import { labelOf } from './RLGym';
 import { Badge, Env, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery } from './ui';
 
@@ -38,6 +39,7 @@ export default function Admin({ parts }: { parts: string[] }) {
     <main className="page">
       <h2>Admin</h2>
       <Tabs items={tabs} current={section} />
+      {section !== 'models' && <PageHelp page={`admin-${section}`} />}
       {body}
     </main>
   );
