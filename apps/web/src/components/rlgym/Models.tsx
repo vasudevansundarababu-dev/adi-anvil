@@ -397,7 +397,8 @@ function ModelForm({
           <div className="row">
             <label>
               Serving engine
-              <select value={engine} onChange={(e) => setEngine(e.target.value)} disabled={initial.edit}>
+              {/* Editable on a new version too: a model created on TGI's path moves to vLLM as its next version. */}
+              <select value={engine} onChange={(e) => setEngine(e.target.value)}>
                 <option value="tgi">TGI (revision from /info)</option>
                 <option value="vllm">vLLM (revision from HF&rsquo;s Endpoints API)</option>
               </select>

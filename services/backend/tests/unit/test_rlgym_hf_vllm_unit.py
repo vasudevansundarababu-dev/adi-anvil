@@ -209,6 +209,8 @@ def test_the_form_records_the_engine_and_the_endpoint_names():
     src = (Path(__file__).resolve().parents[4] / "apps/web/src/components/rlgym/Models.tsx").read_text()
     assert "engine, namespace: namespace.trim(), endpoint_name: endpointName.trim()" in src
     assert "/systems/endpoint-limits?endpoint_url=" in src
+    # A model created on the TGI path (e.g. the owner's gpt-oss row, 26 Nov) moves to vLLM as a new version.
+    assert "<select value={engine} onChange={(e) => setEngine(e.target.value)}>" in src
     from anvil.rlgym.systems import routes
 
     route_src = inspect.getsource(routes)
