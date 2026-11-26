@@ -49,6 +49,21 @@ function Frame({
 }) {
   return (
     <section className="report">
+      {header.partial && (
+        <div className="banner" role="status">
+          <Badge state="failed" label={`Run ${header.partial.state}`} />{' '}
+          <strong>{header.partial.text}</strong>
+          {header.partial.unscored.length > 0 && (
+            <ul>
+              {header.partial.unscored.map((u: any) => (
+                <li key={u.episode_id}>
+                  {u.case_id ?? u.episode_id} — {u.cause}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       <div className="between">
         <p>
           {(header.test_only || header.test_channel) && <Badge state="draft" label="TEST" />}{' '}

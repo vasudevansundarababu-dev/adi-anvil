@@ -1485,11 +1485,19 @@ def _counts(ctx, run_id):
     return by_state
 
 
+def report_gate(state, pass_finished_at):
+    from anvil.rlgym.results import report
+
+    return report.available({"state": state}, {"finished_at": pass_finished_at})
+
+
 def list_runs(ctx, state=None, q=None, project_id=None):
     rows = ctx.c.execute(
         """SELECT r.*, m.manifest_sha256, m.manifest->'models' models, (m.manifest->'leaderboard')::boolean leaderboard, p.name project_name,
                   p.test_only, sv.suite_id, sv.version suite_version,
-                  sv.name suite_name, (SELECT count(*) FROM runs.episodes e WHERE e.run_id=r.id) episodes
+                  sv.name suite_name, (SELECT count(*) FROM runs.episodes e WHERE e.run_id=r.id) episodes,
+                  (SELECT sp.finished_at FROM scoring.scoring_passes sp WHERE sp.run_id=r.id AND sp.reason<>'draft'
+                   ORDER BY sp.pass DESC LIMIT 1) pass_finished_at
            FROM runs.runs r JOIN projects.projects p USING (workspace_id, project_id)
            JOIN suites.suite_versions sv ON sv.id=r.suite_version_id
            LEFT JOIN runs.run_manifests m ON m.run_id=r.id WHERE r.workspace_id=%s
@@ -1529,7 +1537,8 @@ def list_runs(ctx, state=None, q=None, project_id=None):
                 "episodes": r["episodes"],
                 "leaderboard": r["leaderboard"] is True,
                 "refusal_reasons": r["refusal_reasons"],
-                "report_available": r["state"] == "completed",
+                # D-072: an ended run (failed and cancelled included) with a finished scoring pass has a report.
+                "report_available": report_gate(r["state"], r["pass_finished_at"]),
             }
         )
     return out
@@ -1604,7 +1613,7 @@ def get_run(ctx, run_id):
         # D-056: applied / warned counts of the tasks' policy_id_map (only runs whose tasks carried one).
         **({"policy_maps": _policy_maps(ctx, run_id)} if m and _has_maps(m["manifest"]) else {}),
         "instance": instance,
-        "report_available": run["state"] == "completed",
+        "report_available": report_gate(run["state"], latest and latest["finished_at"]),
         "note": MOCK_NOTE if run["execution_mode"] == "controlled_mock" else LIVE_NOTE,
         "live_spend": _live_spend(ctx, run_id, m),
     }

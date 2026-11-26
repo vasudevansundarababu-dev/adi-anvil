@@ -242,6 +242,62 @@ def score_cards(d):
 
 PLACEHOLDER_NOTE = "TEST — graded on placeholder rules, not valid as a result"
 
+# D-072: a run that ended (completed, failed or cancelled) with a finished scoring pass has a report. A failed or
+# cancelled run's report is headed by its state and by the episodes the shown pass did not score, with their causes;
+# only a completed run exports a PDF or a package (header "ready").
+ENDED = ("completed", "failed", "cancelled")
+
+
+def available(run, pass_row):
+    return run["state"] in ENDED and bool(pass_row and pass_row.get("finished_at"))
+
+
+def unavailable_message(run, pass_row):
+    if run["state"] not in ENDED:
+        return "The report is ready when the run completes. Live progress is on Overview."
+    return f"This run is {run['state']} with no finished scoring pass, so it has no report yet."
+
+
+def _cause(e):
+    if e.get("last_error"):
+        return e["last_error"]
+    if e["state"] == "cancelled":
+        return "cancelled before it was played"
+    if e["state"] in ("queued", "running"):
+        return f"not played ({e['state']} when the run ended)"
+    return f"not scored ({e['state']})"
+
+
+def partial_note(d):
+    """None for a completed run; otherwise the run state, which pass is shown and every episode it did not score."""
+    if d.run["state"] == "completed":
+        return None
+    unscored = [
+        {"episode_id": e["id"], "case_id": e["case_id"], "state": e["state"], "cause": _cause(e)}
+        for e in d.episodes
+        if e.get("score") is None
+    ]
+    causes = {}
+    for u in unscored:
+        causes[u["cause"]] = causes.get(u["cause"], 0) + 1
+    total, number = len(d.episodes), d.pass_row["pass"]
+    scored = total - len(unscored)
+    kind = "a re-score" if d.pass_row["reason"] == "rescore" else d.pass_row["reason"]
+    return {
+        "state": d.run["state"],
+        "pass": {"number": number, "reason": d.pass_row["reason"]},
+        "episodes": total,
+        "scored": scored,
+        "unscored": unscored,
+        "causes": causes,
+        "text": (
+            f"This run {'was cancelled' if d.run['state'] == 'cancelled' else d.run['state']}. Showing scoring pass "
+            f"{number} ({kind}): {scored} of {total} episodes scored; the {len(unscored)} unscored "
+            f"episode{'s are' if len(unscored) != 1 else ' is'} in no score or pass rate. "
+            "Not a completed run: no PDF or package."
+        ),
+    }
+
 
 def header(d):
     m = d.manifest
@@ -251,6 +307,8 @@ def header(d):
         "name": d.run["name"],
         "state": d.run["state"],
         "ready": d.run["state"] == "completed",
+        "available": available(d.run, d.pass_row),
+        "partial": partial_note(d),
         "project": m["project"],
         # Authoring's test-only marker: the report is labelled TEST.
         "test_only": bool(m.get("test_only")),
@@ -1133,11 +1191,11 @@ def tab(c, ws, run_id, name):
     if name not in TABS:
         raise GymError("VALIDATION_FAILED", "Unknown report view", {"tabs": list(TABS)})
     d, view = build(c, ws, run_id)
-    if d.run["state"] != "completed":
+    if not available(d.run, d.pass_row):
         return {
             "header": view["header"],
             "ready": False,
-            "message": "The report is ready when the run completes. Live progress is on Overview.",
+            "message": unavailable_message(d.run, d.pass_row),
         }
     return {
         "header": view["header"],

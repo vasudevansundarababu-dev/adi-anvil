@@ -201,7 +201,7 @@ function RunsList() {
                       {r.report_available ? (
                         <Link href={`/gym/runs/${r.id}/report`}>Report</Link>
                       ) : (
-                        <button disabled title="Available when the run is completed">
+                        <button disabled title="Available when the run has ended with a finished scoring pass">
                           Report
                         </button>
                       )}
