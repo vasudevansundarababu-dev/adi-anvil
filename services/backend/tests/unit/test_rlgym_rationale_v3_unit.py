@@ -145,7 +145,8 @@ def test_the_suggested_fix_is_rationale_v3_until_the_config_has_the_judge():
 
     fix = fixes.suggested("kyc-judgment-rubric-v1:rationale", {"grader": "kyc-judgment.g2.rationale"})
     assert fix["defect"] == "D-067" and fix["config"]["live_judge"] == V3["live_judge"]
-    assert fixes.suggested("kyc-judgment-rubric-v1:rationale", fix["config"]) is None
+    # D-083 (owner, 26 Nov): once judged, the next suggested fix is v6 (gate, median of 3, 4096).
+    assert fixes.suggested("kyc-judgment-rubric-v1:rationale", fix["config"])["defect"] == "D-083"
 
 
 def _v2_allowed():
@@ -269,9 +270,10 @@ def test_the_suggested_fix_on_v4_is_v5_and_none_once_applied():
     v4 = {"grader": "kyc-judgment.g2.rationale", "evidence": "final_output", "reference": "adi.utility.reference.v2",
           "live_judge": {"provider": "google", "model_id": "gemini-3.8-flash"}, "rubric": V3["rubric"]}
     fix = fixes.suggested("kyc-judgment-rubric-v1:rationale", v4)
-    assert fix["config"]["live_judge"]["max_output_tokens"] == 2048
+    # D-083 (owner, 26 Nov) supersedes the v4 → v5 step: a judged version's suggested fix is v6.
+    assert fix["defect"] == "D-083" and fix["config"]["live_judge"]["max_output_tokens"] == 4096
     assert fix["config"]["rubric"] == v4["rubric"]  # the rubric and thresholds do not change
-    assert "2048" in fix["reason"]
+    assert "4096" in fix["reason"]
     assert fixes.suggested("kyc-judgment-rubric-v1:rationale", fix["config"]) is None
 
 

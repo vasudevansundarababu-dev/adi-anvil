@@ -58,6 +58,15 @@ function Frame({
           . A provider-refused episode counts as failed (score 0).
         </p>
       )}
+      {(header.judge_disagreement ?? []).length > 0 && (
+        <p className="banner" role="note">
+          Judge disagreement (rationale v6, median of 3 decided):{' '}
+          {header.judge_disagreement
+            .map((j: any) => `${j.case_id ?? j.episode_id} (${j.scores.join(', ')})`)
+            .join('; ')}
+          . Its samples spanned pass and fail; worth an SME look.
+        </p>
+      )}
       {header.partial && (
         <div className="banner" role="status">
           <Badge state="failed" label={`Run ${header.partial.state}`} />{' '}

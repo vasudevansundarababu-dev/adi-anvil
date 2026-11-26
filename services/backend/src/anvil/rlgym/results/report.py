@@ -272,6 +272,28 @@ def refusals(d):
     return out
 
 
+def judge_disagreement(d):
+    """D-083 (rationale v6): episodes whose judged line's samples span pass and fail (the median decided; the judge
+    disagreed with itself by a full band). Each with its scores, so a reader can see how far apart they were."""
+    cases = {e["id"]: e for e in d.cases}
+    out = []
+    for r in d.receipts:
+        if r["episode_id"] not in cases:
+            continue
+        for line in r.get("block_lines") or []:
+            actual = line.get("actual") or {}
+            if isinstance(actual, dict) and actual.get("disagreement"):
+                out.append(
+                    {
+                        "episode_id": r["episode_id"],
+                        "case_id": cases[r["episode_id"]].get("case_id"),
+                        "criterion_id": r["criterion_id"],
+                        "scores": [s.get("score") for s in actual.get("samples") or []],
+                    }
+                )
+    return sorted(out, key=lambda x: x["episode_id"])
+
+
 def available(run, pass_row):
     return run["state"] in ENDED and bool(pass_row and pass_row.get("finished_at"))
 
@@ -334,6 +356,7 @@ def header(d):
         "available": available(d.run, d.pass_row),
         "partial": partial_note(d),
         "refusals": refusals(d),
+        "judge_disagreement": judge_disagreement(d),
         "project": m["project"],
         # Authoring's test-only marker: the report is labelled TEST.
         "test_only": bool(m.get("test_only")),

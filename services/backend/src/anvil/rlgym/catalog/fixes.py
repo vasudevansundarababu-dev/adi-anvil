@@ -243,14 +243,26 @@ def _rationale_v3(config=None):
     from anvil.rlgym.scoring import rationale_judge
 
     judged = bool((config or {}).get("live_judge"))
+    if judged:
+        # D-083 (owner, 26 Nov: "Yes, all three for the judge fix"): from a judged version (v3 to v5), v6.
+        return {
+            "defect": "D-083",
+            "reason": (
+                "D-083: a deterministic principles gate before the judge (no principle entries: fail, no call); the "
+                "judge runs 3 times and the median score decides (all 3 kept; pass and fail together flag judge "
+                "disagreement); 4096 output tokens, and an answer at its output limit blocks the line. The judged "
+                "JSON is sent whole (up to 32000 characters; longer is blocked, never cut). Rubric and thresholds "
+                "unchanged."
+            ),
+            "source": "rlgym:D-083",
+            "config": rationale_judge.v6_config(
+                {k: v for k, v in (config or {}).items() if k not in ("known_cases",)}
+            ),
+        }
     return {
         "defect": "D-067",
         "reason": (
-            "D-067: the rationale judge's output limit goes from 1024 to 2048 tokens (its thinking counts against "
-            "it; v4's allowed known case used 990), so an answer is not cut before its JSON; rubric and thresholds "
-            "unchanged"
-            if judged
-            else "D-067: rationale was a format check only; v3 adds the rationale's reasoning judged by "
+            "D-067: rationale was a format check only; v3 adds the rationale's reasoning judged by "
             "google gemini-3.8-flash under the owner-approved rubric (25 Nov), the format check kept as its own line"
         ),
         "source": "rlgym:D-067",

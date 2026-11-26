@@ -13,6 +13,7 @@ pass and never judged by a mock. No output → blocked; no rationale at all → 
 """
 
 import json
+import statistics
 
 # v5: room for the judge's thinking before its JSON (v4's "allowed" call used 990 of 1024; a cut answer is blocked).
 JUDGE = {"provider": "google", "model_id": "gemini-3.8-flash", "max_output_tokens": 2048}
@@ -32,6 +33,13 @@ RUBRIC = (
     "Score 1.0 for a clear pass, about 0.5 for a partial, 0 for a fail."
 )
 AGREEMENT_REQUIRED = 1.0  # E-007: the judge agrees with every judged known case's expected verdict
+# D-083, v6 (owner, 26 Nov: "Yes, all three for the judge fix"): a deterministic principles gate before the judge, the
+# median of 3 judge calls, and 4096 output tokens (any call at its output limit blocks the line). The judged JSON is
+# sent whole up to text_limit characters (v5's path cut it at 8000, mid-JSON); longer is blocked, never cut.
+JUDGE_V6 = {**JUDGE, "max_output_tokens": 4096, "samples": 3, "text_limit": 32000}
+GATE = "principles"
+NO_PRINCIPLES = "no principles given"
+TRUNCATED = {"MAX_TOKENS", "max_tokens", "length"}  # Gemini, Anthropic, OpenAI-compatible
 
 
 def v3_config(base):
@@ -41,6 +49,21 @@ def v3_config(base):
         "live_judge": dict(JUDGE),
         "rubric": {"text": RUBRIC, "source": RUBRIC_SOURCE, "thresholds": dict(THRESHOLDS)},
     }
+
+
+def v6_config(base):
+    """Rationale v6's configuration from a judged version's (v3 to v5): the rubric and thresholds kept; the judge gets
+    3 samples, 4096 output tokens and the whole judged text; the principles gate runs first."""
+    return {**base, "live_judge": dict(JUDGE_V6), "gate": GATE}
+
+
+def principle_entries(final):
+    """The audit trail's principle and conclusion entries (what the judge reads as principles_and_conclusions); None
+    when the audit trail isn't a list of entries."""
+    trail = final.get("audit_trail")
+    if not isinstance(trail, list):
+        return None
+    return [e for e in trail if isinstance(e, dict) and (e.get("principle") or e.get("conclusion"))]
 
 
 def is_judged(config):
@@ -54,9 +77,10 @@ def _line(verdict, actual=None, expected=None, record=None):
     return out
 
 
-def judged_text(final):
+def judged_text(final, limit=12000):
     """What the judge reads: the rationale, the audit trail's principles and conclusions, the decision, the rules
-    applied and the assessments (the agent's own output only; never the reference)."""
+    applied and the assessments (the agent's own output only; never the reference). v6 passes limit=None: the whole
+    JSON (its length is checked against the judge's text_limit instead of being cut)."""
     trail = [e for e in final.get("audit_trail") or [] if isinstance(e, dict)]
     reasoning = [
         {k: e.get(k) for k in ("sop_step", "principle", "conclusion") if e.get(k)}
@@ -70,7 +94,8 @@ def judged_text(final):
         "rules_applied": final.get("rules_applied"),
         "assessments": final.get("assessments"),
     }
-    return json.dumps(parts, default=str, ensure_ascii=False)[:12000]
+    text = json.dumps(parts, default=str, ensure_ascii=False)
+    return text if limit is None else text[:limit]
 
 
 def verdict_of(score, thresholds):
@@ -100,10 +125,17 @@ def line(config, final, judge_call, ran=False):
         isinstance(e, dict) and (e.get("principle") or e.get("conclusion"))
         for e in final.get("audit_trail") or []
     )
+    judge_cfg = config.get("live_judge") or JUDGE
+    if config.get("gate") == GATE and not principle_entries(final):
+        # v6: the rubric's Fail ("gives no principle") decided without the judge: no call, no cost.
+        return _line("fail", {"score": 0, "reason": NO_PRINCIPLES, "judge_calls": 0}, expected)
     if not has_reasoning:
         return _line("fail", {"score": 0, "reason": "no rationale and no principle (not judged)"}, expected)
     if judge_call is None:
         return _line("blocked", expected={**expected, "judge": "judged only when scoring (no judge here)"})
+    samples = int(judge_cfg.get("samples") or 1)
+    if samples > 1:
+        return _sampled(config, final, judge_call, rubric, thresholds, expected, samples)
     text = judged_text(final)
     got = judge_call(rubric.get("text") or RUBRIC, text, float(thresholds["pass"]))
     if got is None:
@@ -119,6 +151,57 @@ def line(config, final, judge_call, ran=False):
         {"score": score, "reason": got.get("reason"), "judge": got.get("judge")},
         expected,
         record=got.get("record"),
+    )
+
+
+def _sampled(config, final, judge_call, rubric, thresholds, expected, samples):
+    """v6: `samples` judge calls on the same text; the median score decides. A call that is blocked, missing or ended
+    at its output limit blocks the line (never a pass). Every sample's score, reason and finish reason is kept."""
+    limit = int((config.get("live_judge") or {}).get("text_limit") or 32000)
+    text = judged_text(final, limit=None)
+    if len(text) > limit:
+        return _line(
+            "blocked",
+            expected={**expected, "judge": f"judged text too long ({len(text)} > {limit} characters); not cut, not judged"},
+        )
+    got_all, records = [], []
+    for _ in range(samples):
+        got = judge_call(rubric.get("text") or RUBRIC, text, float(thresholds["pass"]))
+        if got is None:
+            return _line(
+                "blocked",
+                expected={**expected, "judge": "no live judge: live calls off or no active judge approval"},
+            )
+        records.append(got.get("record") or {})
+        if got.get("blocked"):
+            return _line("blocked", expected={**expected, "judge": got["blocked"]}, record={"samples": records})
+        finish = (got.get("record") or {}).get("finish_reason")
+        if finish in TRUNCATED:
+            return _line(
+                "blocked",
+                expected={**expected, "judge": f"a judge answer ended at its output limit ({finish}); not judged"},
+                record={"samples": records},
+            )
+        got_all.append(got)
+    scores = [float(g["score"]) for g in got_all]
+    median = statistics.median(scores)
+    chosen = min(got_all, key=lambda g: abs(float(g["score"]) - median))
+    verdicts = {verdict_of(s, thresholds) for s in scores}
+    return _line(
+        verdict_of(median, thresholds),
+        {
+            "score": median,
+            "reason": chosen.get("reason"),
+            "judge": chosen.get("judge"),
+            "samples": [
+                {"score": float(g["score"]), "reason": g.get("reason"), "finish_reason": (g.get("record") or {}).get("finish_reason")}
+                for g in got_all
+            ],
+            # A full band apart: one sample passes and another fails.
+            "disagreement": {"pass", "fail"} <= verdicts,
+        },
+        expected,
+        record={"samples": records},
     )
 
 
@@ -153,8 +236,10 @@ def scorer_call(c, ws, *, run_id=None, episode_id=None, gateway_factory=None):
             episode_id=episode_id,
             gateway_factory=gateway_factory,
             threshold=threshold,
-            # The configuration's own limit (v5: 2048); v3/v4 name none and keep the judge default (1024).
+            # The configuration's own limit (v5: 2048, v6: 4096); v3/v4 name none and keep the judge default (1024).
             max_output_tokens=int(judge.get("max_output_tokens") or live_judge.MAX_OUT),
+            # v6: the whole judged text (up to its text_limit); earlier versions keep the 8000-character cut.
+            text_limit=int(judge.get("text_limit") or 8000),
         )
         if got and got.get("judge") and not got["judge"].startswith(f"{judge['provider']}:"):
             return {"blocked": f"the approval found is for {got['judge']}, not {judge['provider']}"}
@@ -261,4 +346,6 @@ def judge_record_of(name, expected, line_out):
         "prompt": rec.get("prompt"),
         "raw": rec.get("raw"),
         "finish_reason": rec.get("finish_reason"),
+        # v6: every sample's score, reason and finish reason (the receipt keeps the three prompts and answers).
+        **({"samples": actual["samples"], "disagreement": actual.get("disagreement")} if actual.get("samples") else {}),
     }

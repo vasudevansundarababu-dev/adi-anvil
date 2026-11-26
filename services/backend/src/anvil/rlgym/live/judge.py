@@ -181,6 +181,7 @@ def answer_rubric(
     gateway_factory=None,
     threshold=DEFAULT_THRESHOLD,
     max_output_tokens=MAX_OUT,
+    text_limit=8000,
 ):
     """One judge answer {pass, score, reason, judge} from the model named `model_id`, through the gateway, under an
     active approval for that model with use `judge`. None when live calls are off or no approval names the model (the
@@ -196,7 +197,8 @@ def answer_rubric(
     ).fetchone()
     if not a:
         return None
-    prompt = f"Rubric: {rubric}\n\nText to grade:\n{str(text)[:8000]}"
+    # Rationale v6 passes a larger text_limit (the whole judged JSON); every other caller keeps the 8000-character cut.
+    prompt = f"Rubric: {rubric}\n\nText to grade:\n{str(text)[:text_limit]}"
     worst = approvals.max_cost(a, len(prompt) // 3 + 100, max_output_tokens)
     if not approvals.room(c, ws, a, run_id, worst):
         return {"blocked": "the judge approval's cap would be crossed; not judged"}

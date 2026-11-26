@@ -717,11 +717,15 @@ def admission_check(ctx, body):
     judged_episodes = (cases_n + prompts_n) * (attempts or 1)
     for j in resolved.get("live_judges") or []:
         a = live_approvals.find(ctx.c, ctx.ws, j["provider"], j["model_id"], "judge")
+        # Rationale v6: `samples` calls per episode, each with the whole judged text (up to text_limit characters).
+        calls = int(j.get("samples") or 1)
+        prompt_tokens = max(JUDGE_PROMPT_TOKENS, int(j.get("text_limit") or 0) // 3 + 500)
         worst = (
             live_approvals.max_cost(
-                a, JUDGE_PROMPT_TOKENS, int(j.get("max_output_tokens") or live_judge.MAX_OUT)
+                a, prompt_tokens, int(j.get("max_output_tokens") or live_judge.MAX_OUT)
             )
             * judged_episodes
+            * calls
             if a
             else 0
         )
@@ -739,7 +743,7 @@ def admission_check(ctx, body):
                 "judge_approval",
                 True,
                 f"{j['configuration']}: judge {j['provider']} {j['model_id']}, approval {a['id']} covers "
-                f"${float(worst):.4f} ({judged_episodes} episodes, at most one judge call each)",
+                f"${float(worst):.4f} ({judged_episodes} episodes, at most {calls} judge call{'s' if calls > 1 else ''} each)",
             )
         except GymError as exc:
             item("judge_approval", False, f"{j['configuration']}: judge approval", exc.message)
