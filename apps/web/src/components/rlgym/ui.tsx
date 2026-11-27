@@ -280,3 +280,46 @@ export function useClientList<T>(
       ) : null,
   };
 }
+
+// UI standard 3a: the same pager and search for a list that lives inside a loop or a render callback (a hook can't).
+// `name` must be unique on the page, e.g. `batch_${b.id}`. Children render the visible rows (a table, a list).
+export function ClientRows<T>({
+  rows,
+  name,
+  text,
+  placeholder,
+  perPage = 25,
+  children,
+}: {
+  rows: readonly T[] | null | undefined;
+  name: string;
+  text: (row: T) => string;
+  placeholder?: string;
+  perPage?: number;
+  children: (visible: T[]) => React.ReactNode;
+}) {
+  const list = useClientList<T>(rows, { name, text, perPage });
+  return (
+    <>
+      {placeholder ? list.search(placeholder) : null}
+      {children(list.visible)}
+      {list.empty}
+      {list.pager}
+    </>
+  );
+}
+
+// UI standard 3a.4: a long text block shows its first part with "Show more".
+export function ShowMore({ text, limit = 400 }: { text?: string | null; limit?: number }) {
+  const [open, setOpen] = useState(false);
+  if (!text) return null;
+  if (text.length <= limit) return <>{text}</>;
+  return (
+    <>
+      {open ? text : `${text.slice(0, limit).trimEnd()}…`}{' '}
+      <button className="link" onClick={() => setOpen(!open)}>
+        {open ? 'Show less' : 'Show more'}
+      </button>
+    </>
+  );
+}

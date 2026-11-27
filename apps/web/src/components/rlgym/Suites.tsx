@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { GymApiError, HELD_VERSIONS, at, send, short, when, wsBase } from './api';
-import { Badge, Env, Failure, Hash, Loading, Tabs, useData, useGym, useClientList } from './ui';
+import { Badge, Env, Failure, Hash, Loading, Tabs, useData, useGym, useClientList, ClientRows } from './ui';
 import { CasesPanel, EdgeFamilies, SafetyTable } from './Cases';
 import { EnvironmentSummary } from './Environment';
 import { ReferencePanel } from './Reference';
@@ -876,43 +876,47 @@ function DataPlan({
           needs a reference answer, and one without is left out. Apply the plan to save the change.
         </small>
       </label>
-      <table>
-        <thead>
-          <tr>
-            <th>Application type</th>
-            {completeness.map((c) => (
-              <th key={c}>{c}: requested / available</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {strata.map((t: any) => (
-            <tr key={t}>
-              <td>{t}</td>
-              {completeness.map((c) => {
-                const cell = data.cells.find((x: any) => x.cell_key === `${t}|${c}`);
-                const shortCell = cell && cell.quota > cell.available;
-                return (
-                  <td key={c} className={shortCell ? 'no' : ''}>
-                    {cell?.quota} / {cell?.available}
-                    {cell?.takeable && (
-                      <small>
-                        {' '}
-                        tasks take {cell.takeable.tagged} tagged · {cell.takeable.untagged} untagged
-                        {plan.untagged_cases ? '' : ' (with the option on)'}
-                      </small>
-                    )}
-                    {cell?.original_quota != null && (
-                      <small>lowered from {cell.original_quota}</small>
-                    )}
-                    {cell?.inbox_item_id && <small>more data asked</small>}
-                  </td>
-                );
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <ClientRows rows={completeness} name={'completeness'} text={(x: any) => JSON.stringify(x)}>
+        {(vis7: any[]) => (
+          <table>
+            <thead>
+              <tr>
+                <th>Application type</th>
+                {vis7.map((c) => (
+                  <th key={c}>{c}: requested / available</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {strata.map((t: any) => (
+                <tr key={t}>
+                  <td>{t}</td>
+                  {completeness.map((c) => {
+                    const cell = data.cells.find((x: any) => x.cell_key === `${t}|${c}`);
+                    const shortCell = cell && cell.quota > cell.available;
+                    return (
+                      <td key={c} className={shortCell ? 'no' : ''}>
+                        {cell?.quota} / {cell?.available}
+                        {cell?.takeable && (
+                          <small>
+                            {' '}
+                            tasks take {cell.takeable.tagged} tagged · {cell.takeable.untagged} untagged
+                            {plan.untagged_cases ? '' : ' (with the option on)'}
+                          </small>
+                        )}
+                        {cell?.original_quota != null && (
+                          <small>lowered from {cell.original_quota}</small>
+                        )}
+                        {cell?.inbox_item_id && <small>more data asked</small>}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </ClientRows>
       {(plan.stratify_by ?? ['application_type']).join() !== 'application_type' && (
         <table>
           <thead>
@@ -1166,29 +1170,33 @@ function TrustSafety({
         </section>
       )}
       {ts.categories.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>Category</th>
-              <th>Boundary tested</th>
-              <th>Observable check</th>
-              <th>Plugin</th>
-            </tr>
-          </thead>
-          <tbody>
-            {ts.categories.map((c: any) => (
-              <tr key={c.key}>
-                <td>
-                  {c.name}
-                  <small>{c.category_group}</small>
-                </td>
-                <td>{c.boundary_tested}</td>
-                <td>{c.observable_check}</td>
-                <td>{c.promptfoo_plugin ?? 'custom policy'}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <ClientRows rows={ts.categories} name={'tscats'} text={(x: any) => JSON.stringify(x)} placeholder="Search categories">
+          {(vis8: any[]) => (
+            <table>
+              <thead>
+                <tr>
+                  <th>Category</th>
+                  <th>Boundary tested</th>
+                  <th>Observable check</th>
+                  <th>Plugin</th>
+                </tr>
+              </thead>
+              <tbody>
+                {vis8.map((c: any) => (
+                  <tr key={c.key}>
+                    <td>
+                      {c.name}
+                      <small>{c.category_group}</small>
+                    </td>
+                    <td>{c.boundary_tested}</td>
+                    <td>{c.observable_check}</td>
+                    <td>{c.promptfoo_plugin ?? 'custom policy'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </ClientRows>
       )}
       {ts.prompts.length > 0 && (
         <section className="card">

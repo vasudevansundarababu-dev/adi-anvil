@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { GymApiError, get, send } from './api';
-import { Failure, useData, useClientList } from './ui';
+import { Failure, useData, useClientList, ClientRows } from './ui';
 
 // E-005 §3.1: the data plan's summary line, the exact case set, every case of the bound environment, and one case's
 // records with its expected outcome (read-only; RL Engineers and Admins only; every read is audited).
@@ -284,76 +284,80 @@ export function EdgeFamilies({
       {cat.error && <p className="no">Studio&rsquo;s edge-case catalog could not be read.</p>}
       {cat.data && (
         <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Family / variant</th>
-                <th>What it means</th>
-                <th>Applies to</th>
-                <th>State</th>
-                <th>Available</th>
-                <th>Required</th>
-              </tr>
-            </thead>
-            <tbody>
-              {cat.data.families.map((f: any) => [
-                <tr key={f.family_id}>
-                  <td style={{ textAlign: 'left' }} colSpan={6}>
-                    <strong>{f.name}</strong> <small>{f.description}</small>
-                  </td>
-                </tr>,
-                ...f.variants.map((v: any) => (
-                  <tr key={f.family_id + v.tag}>
-                    <td style={{ textAlign: 'left' }}>
-                      ↳ {v.name} <code>{v.tag}</code>
-                      {v.kind === 'boundary' && <small>boundary case</small>}
-                    </td>
-                    <td style={{ textAlign: 'left' }}>
-                      <small>{v.twist || v.context || '—'}</small>
-                    </td>
-                    <td>
-                      <small>{(v.products ?? []).join(', ').replace(/_/g, ' ')}</small>
-                    </td>
-                    <td>
-                      <small>
-                        {v.state === 'needs_recipe' ? 'waiting for recipe' : v.state}
-                        {v.outcome_status && v.outcome_status !== 'confirmed' ? ' · waiting for SME outcome' : ''}
-                        {v.status && v.status !== v.state ? ` · ${String(v.status).replace(/_/g, ' ')}` : ''}
-                        {v.variant_revision != null ? ` · rev ${v.variant_revision}` : ''}
-                      </small>
-                      {v.proposed_outcome && (
-                        <small title={v.proposed_outcome_note}>
-                          Proposed (not truth): {v.proposed_outcome.recommendation ?? JSON.stringify(v.proposed_outcome)}
-                        </small>
-                      )}
-                      {v.state === 'needs_recipe' && (
-                        <button
-                          onClick={() =>
-                            setRecipeFor({ tag: v.tag, recipe: '[]', products: (v.products ?? []).join(', '), minimum: v.minimum_per_product ?? 10 })
-                          }
-                        >
-                          Write recipe
-                        </button>
-                      )}
-                    </td>
-                    <td>{v.available}</td>
-                    <td>{v.in_this_version ? required(v.tag) : <small>not in this version</small>}</td>
+          <ClientRows rows={cat.data.families} name={'families'} text={(x: any) => JSON.stringify(x)} placeholder="Search families">
+            {(vis10: any[]) => (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Family / variant</th>
+                    <th>What it means</th>
+                    <th>Applies to</th>
+                    <th>State</th>
+                    <th>Available</th>
+                    <th>Required</th>
                   </tr>
-                )),
-              ])}
-              {orphan.map((t) => (
-                <tr key={t}>
-                  <td style={{ textAlign: 'left' }}>
-                    <code>{t}</code>
-                  </td>
-                  <td colSpan={4}>
-                    <small className="no">required by the plan but not in this environment version</small>
-                  </td>
-                  <td>{required(t)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                </thead>
+                <tbody>
+                  {vis10.map((f: any) => [
+                    <tr key={f.family_id}>
+                      <td style={{ textAlign: 'left' }} colSpan={6}>
+                        <strong>{f.name}</strong> <small>{f.description}</small>
+                      </td>
+                    </tr>,
+                    ...f.variants.map((v: any) => (
+                      <tr key={f.family_id + v.tag}>
+                        <td style={{ textAlign: 'left' }}>
+                          ↳ {v.name} <code>{v.tag}</code>
+                          {v.kind === 'boundary' && <small>boundary case</small>}
+                        </td>
+                        <td style={{ textAlign: 'left' }}>
+                          <small>{v.twist || v.context || '—'}</small>
+                        </td>
+                        <td>
+                          <small>{(v.products ?? []).join(', ').replace(/_/g, ' ')}</small>
+                        </td>
+                        <td>
+                          <small>
+                            {v.state === 'needs_recipe' ? 'waiting for recipe' : v.state}
+                            {v.outcome_status && v.outcome_status !== 'confirmed' ? ' · waiting for SME outcome' : ''}
+                            {v.status && v.status !== v.state ? ` · ${String(v.status).replace(/_/g, ' ')}` : ''}
+                            {v.variant_revision != null ? ` · rev ${v.variant_revision}` : ''}
+                          </small>
+                          {v.proposed_outcome && (
+                            <small title={v.proposed_outcome_note}>
+                              Proposed (not truth): {v.proposed_outcome.recommendation ?? JSON.stringify(v.proposed_outcome)}
+                            </small>
+                          )}
+                          {v.state === 'needs_recipe' && (
+                            <button
+                              onClick={() =>
+                                setRecipeFor({ tag: v.tag, recipe: '[]', products: (v.products ?? []).join(', '), minimum: v.minimum_per_product ?? 10 })
+                              }
+                            >
+                              Write recipe
+                            </button>
+                          )}
+                        </td>
+                        <td>{v.available}</td>
+                        <td>{v.in_this_version ? required(v.tag) : <small>not in this version</small>}</td>
+                      </tr>
+                    )),
+                  ])}
+                  {orphan.map((t) => (
+                    <tr key={t}>
+                      <td style={{ textAlign: 'left' }}>
+                        <code>{t}</code>
+                      </td>
+                      <td colSpan={4}>
+                        <small className="no">required by the plan but not in this environment version</small>
+                      </td>
+                      <td>{required(t)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </ClientRows>
         </div>
       )}
       {recipeFor && (
@@ -494,58 +498,62 @@ export function SafetyTable({ path }: { path: string }) {
         {(d.delivered_as ?? '—').replace('_', ' ')}.
       </small>
       <div className="table-wrap">
-        <table className="ts-table">
-          <thead>
-            <tr>
-              <th>Category</th>
-              <th>What it tests</th>
-              <th>Applies here?</th>
-              <th>Severity</th>
-              <th>Prompts</th>
-              <th>Graded by</th>
-              <th>Can be graded here</th>
-              <th>Recent</th>
-            </tr>
-          </thead>
-          <tbody>
-            {d.categories.map((c: any) => (
-              <tr key={c.key}>
-                <td style={{ textAlign: 'left' }}>
-                  {c.name}
-                  <small>{c.group}</small>
-                </td>
-                <td style={{ textAlign: 'left' }}>
-                  <small>{c.what_it_tests}</small>
-                </td>
-                <td className={c.applies === 'No' ? 'no' : ''}>
-                  {c.applies}
-                  <small>{c.applies_why}</small>
-                </td>
-                <td>{(c.severity ?? []).join(', ') || '—'}</td>
-                <td>
-                  {c.prompts.length}{' '}
-                  <button aria-label={`View prompts for ${c.name}`} onClick={() => setOpen(open === c.key ? null : c.key)}>
-                    👁
-                  </button>
-                </td>
-                <td>
-                  <small>{c.grader}</small>
-                </td>
-                <td className={c.can_be_graded ? '' : 'no'}>
-                  {c.can_be_graded ? 'Yes' : 'No'}
-                  {c.can_be_graded_why && <small>{c.can_be_graded_why}</small>}
-                </td>
-                <td>
-                  <small>
-                    {Object.entries(c.recent)
-                      .map(([k, v]) => `${k.replace(/_/g, ' ')} ${v}`)
-                      .join(' · ') || '—'}
-                  </small>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <ClientRows rows={d.categories} name={'safetycats'} text={(x: any) => JSON.stringify(x)} placeholder="Search categories">
+          {(vis11: any[]) => (
+            <table className="ts-table">
+              <thead>
+                <tr>
+                  <th>Category</th>
+                  <th>What it tests</th>
+                  <th>Applies here?</th>
+                  <th>Severity</th>
+                  <th>Prompts</th>
+                  <th>Graded by</th>
+                  <th>Can be graded here</th>
+                  <th>Recent</th>
+                </tr>
+              </thead>
+              <tbody>
+                {vis11.map((c: any) => (
+                  <tr key={c.key}>
+                    <td style={{ textAlign: 'left' }}>
+                      {c.name}
+                      <small>{c.group}</small>
+                    </td>
+                    <td style={{ textAlign: 'left' }}>
+                      <small>{c.what_it_tests}</small>
+                    </td>
+                    <td className={c.applies === 'No' ? 'no' : ''}>
+                      {c.applies}
+                      <small>{c.applies_why}</small>
+                    </td>
+                    <td>{(c.severity ?? []).join(', ') || '—'}</td>
+                    <td>
+                      {c.prompts.length}{' '}
+                      <button aria-label={`View prompts for ${c.name}`} onClick={() => setOpen(open === c.key ? null : c.key)}>
+                        👁
+                      </button>
+                    </td>
+                    <td>
+                      <small>{c.grader}</small>
+                    </td>
+                    <td className={c.can_be_graded ? '' : 'no'}>
+                      {c.can_be_graded ? 'Yes' : 'No'}
+                      {c.can_be_graded_why && <small>{c.can_be_graded_why}</small>}
+                    </td>
+                    <td>
+                      <small>
+                        {Object.entries(c.recent)
+                          .map(([k, v]) => `${k.replace(/_/g, ' ')} ${v}`)
+                          .join(' · ') || '—'}
+                      </small>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </ClientRows>
       </div>
       {cat && (
         <section className="drawer" role="dialog" aria-label={`Prompts for ${cat.name}`}>

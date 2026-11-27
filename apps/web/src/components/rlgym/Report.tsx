@@ -3,10 +3,10 @@
 import Link from 'next/link';
 import { EdgeCaseForm, edgeBody, edgeReady, emptyEdge, type EdgeParts } from './EdgeCase';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { isValidElement, useEffect, useId, useState } from 'react';
 import { GymApiError, get, send, wsBase } from './api';
 import { PolicyMapSummary } from './PolicyMap';
-import { Badge, Failure, Hash, Loading, useData, useGym } from './ui';
+import { Badge, Failure, Hash, Loading, useClientList, useData, useGym } from './ui';
 import { HowScored, ScoredBy } from './Scoring';
 
 // The run report (SCREENS 3.22-3.36): five views, drill-downs and the PDF preview. Every view comes from the same
@@ -300,9 +300,23 @@ export function Radar({
   );
 }
 
-function ModelTable({ head, rows }: { head: React.ReactNode[]; rows: React.ReactNode[][] }) {
+// The visible text of a cell, for search (strings, numbers and the text inside elements).
+function nodeText(n: React.ReactNode): string {
+  if (n == null || typeof n === 'boolean') return '';
+  if (typeof n === 'string' || typeof n === 'number') return String(n);
+  if (Array.isArray(n)) return n.map(nodeText).join(' ');
+  if (isValidElement(n)) return nodeText((n.props as { children?: React.ReactNode }).children);
+  return '';
+}
+
+// UI standard 3a: every report table is paged (25 rows, page in the URL) and searchable over 10 rows.
+function ModelTable({ head, rows: all }: { head: React.ReactNode[]; rows: React.ReactNode[][] }) {
+  const name = `t${useId().replace(/[^a-z0-9]/gi, '')}`;
+  const list = useClientList<React.ReactNode[]>(all, { name, text: (r) => r.map(nodeText).join(' ') });
+  const rows = list.visible;
   return (
     <div className="table-wrap">
+      {list.search('Search this table')}
       <table>
         <thead>
           <tr>
@@ -323,11 +337,13 @@ function ModelTable({ head, rows }: { head: React.ReactNode[]; rows: React.React
           ))}
         </tbody>
       </table>
+      {list.empty}
+      {list.pager}
     </div>
   );
 }
 
-const drill = (id: string, kind: string, key = '') =>
+const drill =(id: string, kind: string, key = '') =>
   `/gym/runs/${id}/report/drill/${kind}${key ? `/${encodeURIComponent(key)}` : ''}`;
 
 function OverviewView({ id, v, models }: { id: string; v: any; models: Model[] }) {

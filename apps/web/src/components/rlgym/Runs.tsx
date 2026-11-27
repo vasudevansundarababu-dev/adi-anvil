@@ -1026,8 +1026,8 @@ function Overview({ r }: { r: any }) {
         </div>
       )}
       {m && (
-        <section className="card">
-          <h3>What this run used</h3>
+        <details className="card">
+          <summary>What this run used (suite, environment, evaluators, data, models)</summary>
           <dl className="kv">
             <dt>Suite</dt>
             <dd>
@@ -1099,11 +1099,11 @@ function Overview({ r }: { r: any }) {
             </dd>
           </dl>
           <small>None of this changes for this run, even if a version is later revoked.</small>
-        </section>
+        </details>
       )}
       {r.statistics.by_stratum.length > 0 && (
-        <section className="card">
-          <h3>Results by stratum</h3>
+        <details className="card">
+          <summary>Results by stratum ({r.statistics.by_stratum.length})</summary>
           <div className="table-wrap">
             <>
             {list_strata.search('Search strata')}
@@ -1138,7 +1138,7 @@ function Overview({ r }: { r: any }) {
             {list_strata.pager}
           </>
           </div>
-        </section>
+        </details>
       )}
       {r.statistics.systems.length > 0 && (
         <section className="card">
@@ -1317,12 +1317,13 @@ function Episodes({ id, r }: { id: string; r: any }) {
                 </tbody>
               </table>
             </div>
-            <div className="row">
+            <div className="row pager" role="navigation" aria-label="Pages">
               <button disabled={page <= 1} onClick={() => setPage(page - 1)}>
                 Previous
               </button>
               <small>
-                {list.data.total} episodes · page {page}
+                Showing {list.data.total ? (page - 1) * 50 + 1 : 0}–{Math.min(list.data.total, page * 50)} of{' '}
+                {list.data.total} episodes
               </small>
               <button disabled={page * 50 >= list.data.total} onClick={() => setPage(page + 1)}>
                 Next

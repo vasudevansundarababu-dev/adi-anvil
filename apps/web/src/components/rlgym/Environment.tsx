@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { HELD_VERSIONS, at, short } from './api';
-import { Badge, useData } from './ui';
+import { Badge, useData, ClientRows } from './ui';
 
 // E-005 §2: the suite's environment in one plain line, what scores each criterion (D-034, on the project page), and a
 // collapsed Experiment section: pin another environment version (one person, with a reason; only versions that need
@@ -57,58 +57,62 @@ export function EnvironmentSummary({
                 project&rsquo;s own rule stays a two-person override. Not checked yet: {o?.not_checked}.
               </small>
               <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Version</th>
-                      <th>Cases</th>
-                      <th>Can be used?</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(o?.versions ?? []).map((raw: any) => {
-                      const held = HELD_VERSIONS[raw.version_id];
-                      const v = held
-                        ? { ...raw, selectable: false, reasons: [held, ...raw.reasons] }
-                        : raw;
-                      const ruleNow = (data.header?.environment ?? []).find(
-                        (e: any) => e.alias === b.alias,
-                      );
-                      return (
-                      <tr key={v.version_id} className={v.selectable ? '' : 'muted'}>
-                        <td style={{ textAlign: 'left' }}>
-                          <label className="row">
-                            <input
-                              type="radio"
-                              name={`pin-${b.alias}`}
-                              disabled={!draft || !v.selectable}
-                              checked={pick[b.alias] === v.version_id}
-                              onChange={() => setPick({ ...pick, [b.alias]: v.version_id })}
-                            />
-                            <span className="nowrap">{at(v.version_id)}</span>
-                            {v.version_id === b.binds_now && (
-                              <small>
-                                (this suite
-                                {ruleNow && !ruleNow.follows_project_rule ? ': pinned' : ''})
-                              </small>
-                            )}
-                            {ruleNow?.project_binds_now === v.version_id && (
-                              <small>(project rule)</small>
-                            )}
-                          </label>
-                        </td>
-                        <td className="nowrap">{v.cases ?? '—'}</td>
-                        <td style={{ textAlign: 'left' }}>
-                          {v.selectable ? 'Yes' : <small className="no">{v.reasons.join('; ')}</small>}
-                          {v.warnings.map((w: string) => (
-                            <small key={w}>{w}</small>
-                          ))}
-                        </td>
-                      </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                <ClientRows rows={o?.versions ?? []} name={'versions'} text={(x: any) => JSON.stringify(x)} placeholder="Search versions">
+                  {(vis9: any[]) => (
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Version</th>
+                          <th>Cases</th>
+                          <th>Can be used?</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {vis9.map((raw: any) => {
+                          const held = HELD_VERSIONS[raw.version_id];
+                          const v = held
+                            ? { ...raw, selectable: false, reasons: [held, ...raw.reasons] }
+                            : raw;
+                          const ruleNow = (data.header?.environment ?? []).find(
+                            (e: any) => e.alias === b.alias,
+                          );
+                          return (
+                          <tr key={v.version_id} className={v.selectable ? '' : 'muted'}>
+                            <td style={{ textAlign: 'left' }}>
+                              <label className="row">
+                                <input
+                                  type="radio"
+                                  name={`pin-${b.alias}`}
+                                  disabled={!draft || !v.selectable}
+                                  checked={pick[b.alias] === v.version_id}
+                                  onChange={() => setPick({ ...pick, [b.alias]: v.version_id })}
+                                />
+                                <span className="nowrap">{at(v.version_id)}</span>
+                                {v.version_id === b.binds_now && (
+                                  <small>
+                                    (this suite
+                                    {ruleNow && !ruleNow.follows_project_rule ? ': pinned' : ''})
+                                  </small>
+                                )}
+                                {ruleNow?.project_binds_now === v.version_id && (
+                                  <small>(project rule)</small>
+                                )}
+                              </label>
+                            </td>
+                            <td className="nowrap">{v.cases ?? '—'}</td>
+                            <td style={{ textAlign: 'left' }}>
+                              {v.selectable ? 'Yes' : <small className="no">{v.reasons.join('; ')}</small>}
+                              {v.warnings.map((w: string) => (
+                                <small key={w}>{w}</small>
+                              ))}
+                            </td>
+                          </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </ClientRows>
               </div>
               {draft && (
                 <div className="row">

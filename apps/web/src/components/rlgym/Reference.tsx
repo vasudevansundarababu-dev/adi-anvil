@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { GymApiError, send, when, wsBase } from './api';
-import { Badge, Failure, useData, useGym } from './ui';
+import { Badge, Failure, useData, useGym, ClientRows } from './ui';
 
 // Verification checks run as background jobs: a click queues one and returns at once; the page follows its state on
 // the suite version's job list (every 3 s while it is queued or running) and reloads the result when it is done.
@@ -163,40 +163,44 @@ export function ReferencePanel({ path }: { path: string }) {
               {t.confirmation?.note && <small>Note: {t.confirmation.note}</small>}
             </details>
             {r && (
-              <table>
-                <thead>
-                  <tr>
-                    <th>Case</th>
-                    <th>Points</th>
-                    <th>Replay (V-01)</th>
-                    <th>Where it couldn&rsquo;t follow the task</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {r.cases.map((cs: any) => (
-                    <tr key={cs.case_id}>
-                      <td>
-                        <code>{cs.case_id}</code>
-                      </td>
-                      <td className={cs.full_marks ? 'ok' : cs.awaiting ? '' : 'no'}>
-                        {cs.awaiting
-                          ? `not graded: ${cs.awaiting.status.replace('_', ' ')} (${cs.awaiting.reasons.join('; ')})`
-                          : cs.points}
-                      </td>
-                      <td>
-                        {cs.replay
-                          ? cs.replay.observations_match && cs.replay.end_state_match && cs.replay.verdicts_match
-                            ? 'identical'
-                            : `differs${cs.replay.first_different_step ? ` from step ${cs.replay.first_different_step}` : ''}`
-                          : '—'}
-                      </td>
-                      <td style={{ textAlign: 'left' }}>
-                        <small>{(cs.failures ?? []).map((f: any) => f.reason).join('; ') || '—'}</small>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <ClientRows rows={r.cases} name={'refcases'} text={(x: any) => JSON.stringify(x)} placeholder="Search cases">
+                {(vis12: any[]) => (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Case</th>
+                        <th>Points</th>
+                        <th>Replay (V-01)</th>
+                        <th>Where it couldn&rsquo;t follow the task</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {vis12.map((cs: any) => (
+                        <tr key={cs.case_id}>
+                          <td>
+                            <code>{cs.case_id}</code>
+                          </td>
+                          <td className={cs.full_marks ? 'ok' : cs.awaiting ? '' : 'no'}>
+                            {cs.awaiting
+                              ? `not graded: ${cs.awaiting.status.replace('_', ' ')} (${cs.awaiting.reasons.join('; ')})`
+                              : cs.points}
+                          </td>
+                          <td>
+                            {cs.replay
+                              ? cs.replay.observations_match && cs.replay.end_state_match && cs.replay.verdicts_match
+                                ? 'identical'
+                                : `differs${cs.replay.first_different_step ? ` from step ${cs.replay.first_different_step}` : ''}`
+                              : '—'}
+                          </td>
+                          <td style={{ textAlign: 'left' }}>
+                            <small>{(cs.failures ?? []).map((f: any) => f.reason).join('; ') || '—'}</small>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </ClientRows>
             )}
           </div>
         );

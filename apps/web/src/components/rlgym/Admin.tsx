@@ -9,7 +9,7 @@ import { GymApiError, get, send, short, startAction, when, wsBase } from './api'
 import { Keys, Models } from './Models';
 import { PageHelp } from './help';
 import { labelOf } from './RLGym';
-import { Badge, Env, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery, useClientList } from './ui';
+import { Badge, Env, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery, useClientList, ClientRows } from './ui';
 
 export default function Admin({ parts }: { parts: string[] }) {
   const section = parts[0] ?? 'models';
@@ -354,26 +354,30 @@ function EnvironmentPage({ vid }: { vid: string }) {
                     </span>
                   ))}
                 </div>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Edge case</th>
-                      <th>Rule it tests</th>
-                      <th>Count</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {Object.entries(cat.dimensions?.edge_cases ?? {}).map(([tag, n]: any) => (
-                      <tr key={tag}>
-                        <td>
-                          <code>{tag}</code>
-                        </td>
-                        <td>{cat.edge_case_rules?.[tag]}</td>
-                        <td className={n >= 3 ? 'ok' : 'no'}>{n}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <ClientRows rows={Object.entries(cat.dimensions?.edge_cases ?? {})} name={'envedges'} text={(x: any) => JSON.stringify(x)} placeholder="Search edge cases">
+                  {(vis13: any[]) => (
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Edge case</th>
+                          <th>Rule it tests</th>
+                          <th>Count</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {vis13.map(([tag, n]: any) => (
+                          <tr key={tag}>
+                            <td>
+                              <code>{tag}</code>
+                            </td>
+                            <td>{cat.edge_case_rules?.[tag]}</td>
+                            <td className={n >= 3 ? 'ok' : 'no'}>{n}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </ClientRows>
               </section>
               <section className="card">
                 <h4>Studio inbox · environment defect</h4>

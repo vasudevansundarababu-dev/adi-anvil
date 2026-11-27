@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { GymApiError, send, when, wsBase } from './api';
-import { Badge, Failure, Loading, useData, useGym } from './ui';
+import { Badge, Failure, Loading, useData, useGym, ClientRows } from './ui';
 
 // E-007 phase 1: the run's verification report, in shadow mode (it reports; it blocks nothing).
 const TONE: Record<string, string> = {
@@ -122,78 +122,88 @@ export function Verification({ runId }: { runId: string }) {
                   </details>
                 )}
                 <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Check</th>
-                        <th>Outcome</th>
-                        <th>What it found</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {r.checks.map((c: any) => (
-                        <tr key={c.id}>
-                          <td style={{ textAlign: 'left' }}>
-                            <code>{c.id}</code> {c.name}
-                          </td>
-                          <td>
-                            <Badge state={TONE[c.outcome] ?? 'draft'} label={c.shown_as} />
-                          </td>
-                          <td style={{ textAlign: 'left' }}>
-                            {c.detail}
-                            {Object.keys(c.evidence ?? {}).length > 0 && (
-                              <details>
-                                <summary>Evidence</summary>
-                                <pre style={{ whiteSpace: 'pre-wrap' }}>
-                                  {JSON.stringify(c.evidence, null, 2)}
-                                </pre>
-                              </details>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                  <ClientRows rows={r.checks} name={'checks'} text={(x: any) => JSON.stringify(x)} placeholder="Search checks">
+                    {(vis5: any[]) => (
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Check</th>
+                            <th>Outcome</th>
+                            <th>What it found</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {vis5.map((c: any) => (
+                            <tr key={c.id}>
+                              <td style={{ textAlign: 'left' }}>
+                                <code>{c.id}</code> {c.name}
+                              </td>
+                              <td>
+                                <Badge state={TONE[c.outcome] ?? 'draft'} label={c.shown_as} />
+                              </td>
+                              <td style={{ textAlign: 'left' }}>
+                                {c.detail}
+                                {Object.keys(c.evidence ?? {}).length > 0 && (
+                                  <details>
+                                    <summary>Evidence</summary>
+                                    <pre style={{ whiteSpace: 'pre-wrap' }}>
+                                      {JSON.stringify(c.evidence, null, 2)}
+                                    </pre>
+                                  </details>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </ClientRows>
                 </div>
-                <h4>Regression fixtures</h4>
+                <details>
+                  <summary>Regression fixtures</summary>
                 <small>
                   Synthetic KYC episodes the independent assertions must judge correctly. Their
                   expected outcomes await an SME.
                 </small>
                 <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Fixture</th>
-                        <th>Assertions</th>
-                        <th>next_action v1 / v2 (D-041)</th>
-                        <th>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(r.fixtures ?? []).map((f: any) => (
-                        <tr key={f.id}>
-                          <td style={{ textAlign: 'left' }}>
-                            <code>{f.id}</code> {f.title}
-                            <small>{f.shows}</small>
-                          </td>
-                          <td style={{ textAlign: 'left' }}>
-                            {Object.entries(f.assertions)
-                              .map(([k, v]) => `${k.replace('KYC.', '')} ${v}`)
-                              .join(' · ')}
-                          </td>
-                          <td>
-                            {f.next_action.v1} / {f.next_action.v2_d041}
-                            {f.v1_mismatch && <Badge state="failed" label="Mismatch under v1" />}
-                          </td>
-                          <td>
-                            <small>{f.status}</small>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                  <ClientRows rows={r.fixtures ?? []} name={'fixtures'} text={(x: any) => JSON.stringify(x)} placeholder="Search fixtures">
+                    {(vis6: any[]) => (
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Fixture</th>
+                            <th>Assertions</th>
+                            <th>next_action v1 / v2 (D-041)</th>
+                            <th>Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {vis6.map((f: any) => (
+                            <tr key={f.id}>
+                              <td style={{ textAlign: 'left' }}>
+                                <code>{f.id}</code> {f.title}
+                                <small>{f.shows}</small>
+                              </td>
+                              <td style={{ textAlign: 'left' }}>
+                                {Object.entries(f.assertions)
+                                  .map(([k, v]) => `${k.replace('KYC.', '')} ${v}`)
+                                  .join(' · ')}
+                              </td>
+                              <td>
+                                {f.next_action.v1} / {f.next_action.v2_d041}
+                                {f.v1_mismatch && <Badge state="failed" label="Mismatch under v1" />}
+                              </td>
+                              <td>
+                                <small>{f.status}</small>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </ClientRows>
                 </div>
+                </details>
               </>
             )}
           </section>

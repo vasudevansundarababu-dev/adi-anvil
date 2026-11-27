@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { GymApiError, send, wsBase } from './api';
-import { Badge, Failure, Hash, Loading, useData, useGym } from './ui';
+import { Badge, Failure, Hash, Loading, useData, useGym, ClientRows } from './ui';
 
 // Run page → SME review (SCREENS 3.39): choose episodes, send a batch to Authoring, follow the SMEs' decisions and act
 // on them. SMEs work only in Authoring; decisions arrive from there.
@@ -79,53 +79,57 @@ export default function Sme({ runId }: { runId: string }) {
                 </button>
               </div>
               <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Include</th>
-                      <th>Episode</th>
-                      <th>Model</th>
-                      <th>Score</th>
-                      <th>Suspected cause</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.length === 0 && (
-                      <tr>
-                        <td colSpan={5} style={{ textAlign: 'left' }}>
-                          No episodes to send.
-                        </td>
-                      </tr>
-                    )}
-                    {rows.map((c: any) => (
-                      <tr key={c.id}>
-                        <td>
-                          <input
-                            type="checkbox"
-                            aria-label={`Include ${c.id}`}
-                            disabled={!canWrite}
-                            checked={picked.includes(c.id)}
-                            onChange={(e) =>
-                              setPicked((p) =>
-                                e.target.checked ? [...p, c.id] : p.filter((x) => x !== c.id),
-                              )
-                            }
-                          />
-                        </td>
-                        <td style={{ textAlign: 'left' }}>
-                          <Link href={`/gym/runs/${runId}/episodes/${c.id}?from=sme`}>
-                            {c.task_id} r{c.task_revision} · {c.case_id} · a{c.attempt}
-                          </Link>
-                        </td>
-                        <td>{c.system_id}</td>
-                        <td>
-                          {c.score} · {c.passed ? 'passed' : 'failed'}
-                        </td>
-                        <td>{c.likely_cause ?? '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <ClientRows rows={rows} name={'smerows'} text={(x: any) => JSON.stringify(x)} placeholder="Search episodes">
+                  {(vis3: any[]) => (
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Include</th>
+                          <th>Episode</th>
+                          <th>Model</th>
+                          <th>Score</th>
+                          <th>Suspected cause</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows.length === 0 && (
+                          <tr>
+                            <td colSpan={5} style={{ textAlign: 'left' }}>
+                              No episodes to send.
+                            </td>
+                          </tr>
+                        )}
+                        {vis3.map((c: any) => (
+                          <tr key={c.id}>
+                            <td>
+                              <input
+                                type="checkbox"
+                                aria-label={`Include ${c.id}`}
+                                disabled={!canWrite}
+                                checked={picked.includes(c.id)}
+                                onChange={(e) =>
+                                  setPicked((p) =>
+                                    e.target.checked ? [...p, c.id] : p.filter((x) => x !== c.id),
+                                  )
+                                }
+                              />
+                            </td>
+                            <td style={{ textAlign: 'left' }}>
+                              <Link href={`/gym/runs/${runId}/episodes/${c.id}?from=sme`}>
+                                {c.task_id} r{c.task_revision} · {c.case_id} · a{c.attempt}
+                              </Link>
+                            </td>
+                            <td>{c.system_id}</td>
+                            <td>
+                              {c.score} · {c.passed ? 'passed' : 'failed'}
+                            </td>
+                            <td>{c.likely_cause ?? '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </ClientRows>
               </div>
               <Failure error={failure} />
             </section>
@@ -180,48 +184,52 @@ export default function Sme({ runId }: { runId: string }) {
                     </div>
                   )}
                   <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Episode</th>
-                          <th>SME decision</th>
-                          <th>In reviewed score</th>
-                          <th>Follow-up</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {b.items.map((i: any) => (
-                          <tr key={i.id}>
-                            <td style={{ textAlign: 'left' }}>
-                              <Link href={`/gym/runs/${runId}/episodes/${i.episode_id}?from=sme`}>
-                                {i.task_id} r{i.task_revision}
-                              </Link>
-                              <small>
-                                {i.system_id} · {i.case_id} · {i.score ?? '—'}
-                              </small>
-                            </td>
-                            <td style={{ textAlign: 'left' }}>
-                              {i.decision_label ??
-                                (b.state === 'building' ? 'Sending' : 'Awaiting SME decision')}
-                              {i.rationale && <small>{i.rationale}</small>}
-                              {i.decided_by && <small>{i.decided_by}</small>}
-                            </td>
-                            <td>
-                              {i.decision ? (i.excluded_from_reviewed ? 'Excluded' : 'Kept') : '—'}
-                            </td>
-                            <td style={{ textAlign: 'left' }}>
-                              <FollowUp
-                                item={i}
-                                canWrite={canWrite}
-                                act={act}
-                                base={base}
-                                runId={runId}
-                              />
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                    <ClientRows rows={b.items} name={`batch_${b.id}`} text={(x: any) => JSON.stringify(x)} placeholder="Search this batch">
+                      {(vis4: any[]) => (
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Episode</th>
+                              <th>SME decision</th>
+                              <th>In reviewed score</th>
+                              <th>Follow-up</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {vis4.map((i: any) => (
+                              <tr key={i.id}>
+                                <td style={{ textAlign: 'left' }}>
+                                  <Link href={`/gym/runs/${runId}/episodes/${i.episode_id}?from=sme`}>
+                                    {i.task_id} r{i.task_revision}
+                                  </Link>
+                                  <small>
+                                    {i.system_id} · {i.case_id} · {i.score ?? '—'}
+                                  </small>
+                                </td>
+                                <td style={{ textAlign: 'left' }}>
+                                  {i.decision_label ??
+                                    (b.state === 'building' ? 'Sending' : 'Awaiting SME decision')}
+                                  {i.rationale && <small>{i.rationale}</small>}
+                                  {i.decided_by && <small>{i.decided_by}</small>}
+                                </td>
+                                <td>
+                                  {i.decision ? (i.excluded_from_reviewed ? 'Excluded' : 'Kept') : '—'}
+                                </td>
+                                <td style={{ textAlign: 'left' }}>
+                                  <FollowUp
+                                    item={i}
+                                    canWrite={canWrite}
+                                    act={act}
+                                    base={base}
+                                    runId={runId}
+                                  />
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </ClientRows>
                   </div>
                 </section>
               ))}

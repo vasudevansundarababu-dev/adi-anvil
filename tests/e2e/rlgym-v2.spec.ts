@@ -240,9 +240,9 @@ test('new run: admission checklist, start, episodes run in the local container, 
   await expect(page.getByText(/Scored 120/)).toBeVisible();
   await page.screenshot({ path: 'artifacts/test-runs/rlgym-v2-run-overview.png', fullPage: true });
   await page.getByRole('link', { name: 'Episodes', exact: true }).click();
-  await expect(page.getByText('120 episodes · page 1')).toBeVisible();
+  await expect(page.getByText('Showing 1–50 of 120 episodes')).toBeVisible();
   await page.getByLabel('Verdict').selectOption('failed');
-  await expect(page.getByText(/episodes · page 1/)).toBeVisible();
+  await expect(page.getByText(/Showing 1–\d+ of \d+ episodes/)).toBeVisible();
   await page.getByRole('link', { name: 'Report', exact: true }).click();
   await expect(page.getByRole('navigation', { name: 'Report views' })).toBeVisible();
   await page.goto('/gym/runs?state=completed');
@@ -337,7 +337,7 @@ test('episode viewer and SME review through the ADI Forge stub', async ({ browse
   await page.goto(`/gym/runs/${run!.id}/episodes`);
   await page.getByRole('link', { name: new RegExp(`${run!.id}-e0001`) }).click();
   await expect(page.getByRole('heading', { name: 'Path taken' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Timeline' })).toBeVisible();
+  await page.getByText(/^Timeline \(\d+ steps\)/).click(); // collapsed since the UI pass (standard 3a.4)
   await page.getByRole('button', { name: /^screening/ }).click();
   await expect(page.getByText('golden-kyc:screening v')).toBeVisible();
   await page.screenshot({
