@@ -22,7 +22,7 @@ import uuid
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import GymError, emit, set_scope, system_scope
-from anvil.rlgym.runs import aliasing, clauses, images, instructions, openenv, policy_ids
+from anvil.rlgym.runs import aliasing, clauses, images, instructions, library, openenv, policy_ids
 from anvil.rlgym.runs import events as scenario_log
 from anvil.rlgym.scoring import service as scoring
 from anvil.rlgym.systems import mock_provider
@@ -537,6 +537,11 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
             if at:
                 injected_at = at
                 entry["injected"] = at
+            # C1 `backing` (27 Nov 2026): the agent's copy says "Confirmed by the bank expert", never who; the
+            # entry's observation (the evidence) keeps the backing as the environment served it.
+            agent_obs, relabelled = library.for_agent(agent_obs, tool)
+            if relabelled:
+                entry["backing_relabelled"] = relabelled
             if live_caller:
                 # D-008: how much of this observation the model was shown.
                 from anvil.rlgym.live.agent import without_notices

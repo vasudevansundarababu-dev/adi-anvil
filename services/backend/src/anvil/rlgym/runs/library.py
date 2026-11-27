@@ -30,6 +30,65 @@ def hash_problems(lib):
     ]
 
 
+# C1 additive (owner, 27 Nov 2026): a rule version may say what backs it. Optional; absent means "not stated" and the
+# library reads exactly as before. The agent never sees who the expert was: an expert backing is shown as one phrase.
+BACKINGS = ("document_quote", "expert_confirmed", "expert_clarified")
+EXPERT_BACKING_LABEL = "Confirmed by the bank expert"
+# Keys that could name the expert, dropped from the agent's copy of an expert-backed record (the evidence keeps them).
+EXPERT_NAME_KEYS = (
+    "expert",
+    "expert_id",
+    "expert_name",
+    "confirmed_by",
+    "clarified_by",
+    "backed_by",
+    "backing_by",
+    "backing_note",
+)
+
+
+def backing_problems(lib):
+    """Versions whose `backing` is set to something other than the three C1 values."""
+    return [
+        f"{r['rule_id']} v{v['version']} ({v['backing']})"
+        for r in lib.get("rules") or []
+        for v in r.get("versions") or []
+        if v.get("backing") is not None and v.get("backing") not in BACKINGS
+    ]
+
+
+def _agent_record(x):
+    """(the record as the agent sees it, how many expert backings were relabelled). Walks nested history lists."""
+    if isinstance(x, list):
+        parts = [_agent_record(i) for i in x]
+        return [p for p, _ in parts], sum(n for _, n in parts)
+    if not isinstance(x, dict):
+        return x, 0
+    out, n = {}, 0
+    expert = isinstance(x.get("backing"), str) and x["backing"].startswith("expert_")
+    for k, v in x.items():
+        if expert and k in EXPERT_NAME_KEYS:
+            continue
+        if expert and k == "backing":
+            out[k], n = EXPERT_BACKING_LABEL, n + 1
+            continue
+        out[k], m = _agent_record(v)
+        n += m
+    return out, n
+
+
+def for_agent(obs, tool):
+    """(the observation the agent is shown, relabelled count). Only a successful policy.read is changed, and only its
+    copy: the environment's own record (the evidence) keeps the backing exactly as served."""
+    if tool != "policy.read" or not isinstance(obs, dict) or not obs.get("ok"):
+        return obs, 0
+    output = obs.get("output")
+    if not isinstance(output, dict):
+        return obs, 0
+    shown, n = _agent_record(output)
+    return ({**obs, "output": shown}, n) if n else (obs, 0)
+
+
 def _rule(lib, rule_id):
     return next((r for r in lib.get("rules") or [] if r.get("rule_id") == rule_id), None)
 
@@ -77,8 +136,8 @@ def _derived(lib, facts, case, fired, as_of_sequence, submitted_at):
 
 
 def applicable(lib, case, fired=None, as_of_sequence=None, submitted_at=None):
-    """{"applies": [{rule_id, version, text_sha256, subject, party_ids}], "unresolved": [{rule_id, version,
-    party_id, missing}]}."""
+    """{"applies": [{rule_id, version, text_sha256, subject, party_ids, backing?}], "unresolved": [{rule_id, version,
+    party_id, missing}]}. `backing` only when the version states one."""
     case_facts = dict(case.get("facts") or {})
     parties = [
         {"party_id": p.get("party_id"), "facts": {**case_facts, **(p.get("facts") or {})}}
@@ -107,6 +166,9 @@ def applicable(lib, case, fired=None, as_of_sequence=None, submitted_at=None):
             "subject": rule.get("subject", "case"),
             "party_ids": [],
         }
+        if v.get("backing") is not None:
+            # Only when the library states it, so results from a library without backing keep their exact shape.
+            entry["backing"] = v["backing"]
         if rule.get("subject") == "party" and parties:
             hit = False
             for p in parties:

@@ -583,14 +583,29 @@ def evaluate(check, x):
             final.get("recommendation") == ref.get("recommendation"),
             placeholders=ph,
         )
+        # C1 `backing` (27 Nov 2026): shown with the expected and missing rules when the library states it (the
+        # pinned library's version, or the reference's own field); absent otherwise, so old lines keep their shape.
+        backing = {_key(e): e["backing"] for e in exp if e.get("backing")}
+        if x.get("library"):
+            for r in x["library"].get("rules") or []:
+                for v in r.get("versions") or []:
+                    if v.get("backing"):
+                        backing.setdefault(_key({"rule_id": r["rule_id"], "version": v["version"]}), v["backing"])
+
+        def with_backing(e):
+            b = backing.get(_key(e))
+            return {**e, "backing": b} if b else e
+
+        actual = {
+            k: out[k]
+            for k in ("missing", "extra", "stale", "governs_wrong", "placeholders_applicable")
+            if k in out
+        }
+        actual["missing"] = [with_backing(m) for m in actual["missing"]]
         return _line(
             out["verdict"],
-            {
-                k: out[k]
-                for k in ("missing", "extra", "stale", "governs_wrong", "placeholders_applicable")
-                if k in out
-            },
-            [{"rule_id": e["rule_id"], "version": e["version"]} for e in exp],
+            actual,
+            [with_backing({"rule_id": e["rule_id"], "version": e["version"]}) for e in exp],
         )
     if check == "rule_in_force":
         if not fired:
