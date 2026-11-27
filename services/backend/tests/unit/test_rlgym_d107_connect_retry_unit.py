@@ -2,8 +2,8 @@
 fail for a few seconds with "server closed the connection unexpectedly". The background loops logged it, and six real
 page requests (GET .../catalog/evaluators) answered 500 at 17:48. Postgres itself logged nothing.
 
-Fix: `_connect()` retries a failed *connect* (no statement has been sent, so it is safe) with a short backoff, about
-4 s in all, then raises as before. Errors after the connection is made are never retried here."""
+Fix: `_connect()` retries a failed *connect* (no statement has been sent, so it is safe) with a short backoff (about
+4 s at first, about 12 s since 27 Nov), then raises as before. Errors after the connection is made are never retried here."""
 
 import psycopg
 import pytest
@@ -41,7 +41,7 @@ def test_it_gives_up_after_the_backoff_and_raises(monkeypatch, no_sleep):
     with pytest.raises(psycopg.OperationalError):
         common._connect()
     assert no_sleep == list(common.CONNECT_BACKOFF_S)
-    assert sum(common.CONNECT_BACKOFF_S) <= 5
+    assert sum(common.CONNECT_BACKOFF_S) <= 15  # shared with the sign-in lookup since 27 Nov (about 12 s)
 
 
 def test_other_errors_are_not_retried(monkeypatch, no_sleep):

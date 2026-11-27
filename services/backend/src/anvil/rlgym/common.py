@@ -21,7 +21,7 @@ from fastapi.encoders import jsonable_encoder
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from anvil import auth
+from anvil import auth, db
 from anvil.config import setting
 
 STATUS = {
@@ -43,6 +43,7 @@ STATUS = {
     "KEY_MISSING": 422,
     "BUDGET_EXCEEDED": 409,
     "RATE_LIMITED": 429,
+    "DATABASE_UNAVAILABLE": 503,
 }
 
 
@@ -94,10 +95,10 @@ class Ctx:
         return self.workspace["id"]
 
 
-# D-107: for a few seconds after a restart, new connections through Docker's port forward fail ("server closed the
-# connection unexpectedly") and a page request answered 500. A failed connect has sent no statement, so it is
-# retried with this backoff (seconds, about 4 s in all) before the error is raised as before.
-CONNECT_BACKOFF_S = (0.25, 0.5, 1.0, 2.0)
+# D-107: new connections through Docker's port forward fail for a while ("server closed the connection unexpectedly"),
+# after a restart and later too, and a page request answered 500. A failed connect has sent no statement, so it is
+# retried with the shared backoff (anvil.db, about 12 s in all) before the error is raised as before.
+CONNECT_BACKOFF_S = db.CONNECT_BACKOFF_S
 
 
 def _connect():
@@ -157,6 +158,11 @@ def scope(request: Request, slug: str, services=(), people=True):
         raise GymError("UNAUTHENTICATED", "Service client key required")
     try:
         user = auth.identity(request)
+    except psycopg.OperationalError:
+        # The sign-in lookup couldn't reach the database (after its retries): a server problem, never "signed out".
+        raise GymError(
+            "DATABASE_UNAVAILABLE", "The database is not answering; try again in a moment"
+        ) from None
     except Exception as exc:  # HTTPException from the legacy session layer
         status = getattr(exc, "status_code", 401)
         raise GymError(
