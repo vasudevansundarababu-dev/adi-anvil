@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { GymApiError, get, send } from './api';
-import { Failure, useData, useClientList, ClientRows } from './ui';
+import { Failure, useData, useClientList, ClientRows, PAGE_SIZE, useUrlPage } from './ui';
 
 // E-005 §3.1: the data plan's summary line, the exact case set, every case of the bound environment, and one case's
 // records with its expected outcome (read-only; RL Engineers and Admins only; every read is audited).
@@ -102,6 +102,7 @@ export function CasesPanel({ path, plan, prompts }: { path: string; plan: any; p
   const [show, setShow] = useState<'' | 'set' | 'all'>('');
   const [open, setOpen] = useState<string | null>(null);
   const [filters, setFilters] = useState<Record<string, string>>({});
+  const [urlPage, setUrlPage] = useUrlPage('cases');
   const [page, setPage] = useState(0);
   const [all, setAll] = useState<any>(null);
   const [failure, setFailure] = useState<GymApiError | null>(null);
@@ -109,12 +110,13 @@ export function CasesPanel({ path, plan, prompts }: { path: string; plan: any; p
     setFailure(null);
     const q = new URLSearchParams({
       ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v)),
-      offset: String(nextPage * 50),
-      limit: '50',
+      offset: String(nextPage * PAGE_SIZE),
+      limit: String(PAGE_SIZE),
     });
     try {
       setAll(await get(`${path}/cases?${q}`));
       setPage(nextPage);
+      setUrlPage(nextPage + 1);
     } catch (e) {
       setFailure(e as GymApiError);
     }
@@ -140,7 +142,7 @@ export function CasesPanel({ path, plan, prompts }: { path: string; plan: any; p
         <button
           onClick={() => {
             setShow(show === 'all' ? '' : 'all');
-            if (!all) browse(0);
+            if (!all) browse(urlPage - 1);
           }}
         >
           Browse all cases
@@ -167,16 +169,18 @@ export function CasesPanel({ path, plan, prompts }: { path: string; plan: any; p
           {all && (
             <>
               <small>
-                {all.total} cases on {all.environment} · page {page + 1} of{' '}
-                {Math.max(1, Math.ceil(all.total / 50))}
+                {all.total} cases on {all.environment}
                 {all.expected_outcome && ` · ${all.expected_outcome.note}`}
               </small>
               <CaseTable rows={all.cases} onView={setOpen} />
-              <div className="row">
+              <div className="row pager" role="navigation" aria-label="Pages">
                 <button disabled={page === 0} onClick={() => browse(page - 1)}>
                   Previous
                 </button>
-                <button disabled={(page + 1) * 50 >= all.total} onClick={() => browse(page + 1)}>
+                <small>
+                  Showing {all.total ? page * PAGE_SIZE + 1 : 0}–{Math.min(all.total, (page + 1) * PAGE_SIZE)} of {all.total}
+                </small>
+                <button disabled={(page + 1) * PAGE_SIZE >= all.total} onClick={() => browse(page + 1)}>
                   Next
                 </button>
               </div>

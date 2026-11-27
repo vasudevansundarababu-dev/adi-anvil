@@ -8,7 +8,7 @@ import Episode from './Episode';
 import Report from './Report';
 import Sme from './Sme';
 import { PolicyMapSummary } from './PolicyMap';
-import { Badge, Failure, Hash, Loading, Search, Tabs, useData, useGym, useClientList } from './ui';
+import { Badge, Failure, Hash, Loading, Search, Tabs, useData, useGym, useClientList, PAGE_SIZE, useUrlPage } from './ui';
 import { HowScored, ScoredBy } from './Scoring';
 import { Verification } from './Verification';
 import { PageHelp } from './help';
@@ -1186,8 +1186,8 @@ function Episodes({ id, r }: { id: string; r: any }) {
   const [verdict, setVerdict] = useState('');
   const initial = useSearchParams();
   const [q, setQ] = useState(initial.get('q') ?? '');
-  const [page, setPage] = useState(1);
-  const params = new URLSearchParams({ page: String(page), size: '50' });
+  const [page, setPage] = useUrlPage('episodes');
+  const params = new URLSearchParams({ page: String(page), size: String(PAGE_SIZE) });
   if (system) params.set('system', system);
   if (state) params.set('state', state);
   if (kind) params.set('kind', kind);
@@ -1322,10 +1322,10 @@ function Episodes({ id, r }: { id: string; r: any }) {
                 Previous
               </button>
               <small>
-                Showing {list.data.total ? (page - 1) * 50 + 1 : 0}–{Math.min(list.data.total, page * 50)} of{' '}
+                Showing {list.data.total ? (page - 1) * PAGE_SIZE + 1 : 0}–{Math.min(list.data.total, page * PAGE_SIZE)} of{' '}
                 {list.data.total} episodes
               </small>
-              <button disabled={page * 50 >= list.data.total} onClick={() => setPage(page + 1)}>
+              <button disabled={page * PAGE_SIZE >= list.data.total} onClick={() => setPage(page + 1)}>
                 Next
               </button>
             </div>

@@ -26,3 +26,13 @@ test('stale lines found in the audit stay fixed', () => {
   assert.ok(!src('Live.tsx').includes('time since the episode&rsquo;s previous call'));
   assert.ok(!src('Models.tsx').includes('A TGI endpoint serving the pinned revision'));
 });
+
+test('D-120: every /gym pager shows 10 rows a page', () => {
+  const ui = src('ui.tsx');
+  assert.ok(ui.includes('export const PAGE_SIZE = 10;'));
+  assert.equal((ui.match(/perPage = PAGE_SIZE/g) ?? []).length, 2);
+  assert.ok(!/perPage = \d/.test(ui));
+  assert.ok(src('Runs.tsx').includes('size: String(PAGE_SIZE)'));
+  assert.ok(src('Cases.tsx').includes('limit: String(PAGE_SIZE)'));
+  for (const f of ['Runs.tsx', 'Cases.tsx']) assert.ok(!/\* 50\b|'50'/.test(src(f)), f);
+});

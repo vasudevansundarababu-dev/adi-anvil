@@ -201,7 +201,7 @@ export function Pager({
   onPage: (n: number) => void;
 }) {
   if (!page) return null;
-  // UI standard 3a: "Showing 1–25 of 283" with Previous / Next under the table.
+  // UI standard 3a: "Showing 1–10 of 283" with Previous / Next under the table.
   const first = page.total ? (page.number - 1) * page.per_page + 1 : 0;
   const last = Math.min(page.total, page.number * page.per_page);
   return (
@@ -219,12 +219,34 @@ export function Pager({
   );
 }
 
-// UI standard 3a (owner, 26 Nov 2026): every table and list is paginated (25 a page, page in the URL), and a list
+// D-120 (owner, 27 Nov 2026: "D120 -- 10"): every pager in every app shows 10 rows a page.
+export const PAGE_SIZE = 10;
+
+// A page number kept in the URL as ?<name>_page=N (page 1 leaves the URL clean). For lists the server pages.
+export function useUrlPage(name: string): [number, (n: number) => void] {
+  const key = `${name}_page`;
+  const [page, setPageState] = useState(1);
+  useEffect(() => {
+    setPageState(Math.max(1, Number(new URLSearchParams(window.location.search).get(key) || 1) || 1));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const setPage = (n: number) => {
+    const p = new URLSearchParams(window.location.search);
+    if (n > 1) p.set(key, String(n));
+    else p.delete(key);
+    const qs = p.toString();
+    window.history.replaceState(window.history.state, '', window.location.pathname + (qs ? `?${qs}` : ''));
+    setPageState(n);
+  };
+  return [page, setPage];
+}
+
+// UI standard 3a (owner, 26 Nov 2026): every table and list is paginated (PAGE_SIZE a page, page in the URL), and a list
 // that can hold more than 10 rows has a search box at the left of the toolbar. This pages and searches rows the
 // screen already has (no API change). `name` keeps two lists on one page apart in the URL (?<name>_q=…&<name>_page=…).
 export function useClientList<T>(
   rows: readonly T[] | null | undefined,
-  { name, text, perPage = 25 }: { name: string; text: (row: T) => string; perPage?: number },
+  { name, text, perPage = PAGE_SIZE }: { name: string; text: (row: T) => string; perPage?: number },
 ) {
   const qKey = `${name}_q`;
   const pageKey = `${name}_page`;
@@ -288,7 +310,7 @@ export function ClientRows<T>({
   name,
   text,
   placeholder,
-  perPage = 25,
+  perPage = PAGE_SIZE,
   children,
 }: {
   rows: readonly T[] | null | undefined;

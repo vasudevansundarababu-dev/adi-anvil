@@ -240,7 +240,7 @@ test('new run: admission checklist, start, episodes run in the local container, 
   await expect(page.getByText(/Scored 120/)).toBeVisible();
   await page.screenshot({ path: 'artifacts/test-runs/rlgym-v2-run-overview.png', fullPage: true });
   await page.getByRole('link', { name: 'Episodes', exact: true }).click();
-  await expect(page.getByText('Showing 1–50 of 120 episodes')).toBeVisible();
+  await expect(page.getByText('Showing 1–10 of 120 episodes')).toBeVisible();
   await page.getByLabel('Verdict').selectOption('failed');
   await expect(page.getByText(/Showing 1–\d+ of \d+ episodes/)).toBeVisible();
   await page.getByRole('link', { name: 'Report', exact: true }).click();

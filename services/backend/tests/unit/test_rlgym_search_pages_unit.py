@@ -20,16 +20,17 @@ def test_without_a_page_every_item_comes_back_as_before():
     assert out == {"items": ROWS}
 
 
-def test_pages_of_25_with_a_count():
+def test_pages_of_10_with_a_count():
+    """D-120 (owner, 27 Nov 2026: "D120 -- 10"): 10 rows a page."""
     p1 = paginate(ROWS, page=1, fields=FIELDS)
-    assert [r["id"] for r in p1["items"]] == [f"m-{i:02d}" for i in range(25)]
-    assert p1["page"] == {"number": 1, "per_page": 25, "total": 60, "pages": 3, "q": None}
-    p3 = paginate(ROWS, page=3, fields=FIELDS)
-    assert len(p3["items"]) == 10 and p3["page"]["number"] == 3
+    assert [r["id"] for r in p1["items"]] == [f"m-{i:02d}" for i in range(10)]
+    assert p1["page"] == {"number": 1, "per_page": 10, "total": 60, "pages": 6, "q": None}
+    p6 = paginate(ROWS, page=6, fields=FIELDS)
+    assert len(p6["items"]) == 10 and p6["page"]["number"] == 6
 
 
 def test_a_page_past_the_end_is_the_last_page_and_zero_items_is_one_page():
-    assert paginate(ROWS, page=9, fields=FIELDS)["page"]["number"] == 3
+    assert paginate(ROWS, page=9, fields=FIELDS)["page"]["number"] == 6
     empty = paginate([], page=1, fields=FIELDS)
     assert empty["items"] == [] and empty["page"]["pages"] == 1 and empty["page"]["total"] == 0
 

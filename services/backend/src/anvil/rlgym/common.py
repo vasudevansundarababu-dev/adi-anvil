@@ -288,7 +288,8 @@ def require(condition, code, message, **details):
         raise GymError(code, message, details)
 
 
-PER_PAGE = 25
+# D-120 (owner, 27 Nov 2026: "D120 -- 10"): 10 rows a page in every app.
+PER_PAGE = 10
 
 
 def paginate(items, page=None, q=None, fields=(), per_page=PER_PAGE):
