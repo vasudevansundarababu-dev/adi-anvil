@@ -448,7 +448,7 @@ function EnvironmentPage({ vid }: { vid: string }) {
   );
 }
 
-// D-095: a Studio-authored template's edge-case recipe is a list of conditions ({collection, field, op, value or
+// D-106: a Studio-authored template's edge-case recipe is a list of conditions ({collection, field, op, value or
 // value_ref}), an older one a sentence. Rendering the list as a React child crashed the template page.
 export function recipeText(recipe: unknown): string {
   if (recipe == null) return '—';

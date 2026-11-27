@@ -1,4 +1,4 @@
-"""D-096 (night e2e, 26 Nov 2026): after each RL Gym restart, new Postgres connections through Docker's port forward
+"""D-107 (night e2e, 26 Nov 2026): after each RL Gym restart, new Postgres connections through Docker's port forward
 fail for a few seconds with "server closed the connection unexpectedly". The background loops logged it, and six real
 page requests (GET .../catalog/evaluators) answered 500 at 17:48. Postgres itself logged nothing.
 

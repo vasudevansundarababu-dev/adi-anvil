@@ -7,13 +7,13 @@ import { test } from 'node:test';
 const dir = new URL('../src/components/rlgym/', import.meta.url);
 const src = (f: string) => readFileSync(new URL(f, dir), 'utf8');
 
-test('D-095: a template edge-case recipe is shown as text, never rendered as an object', () => {
+test('D-106: a template edge-case recipe is shown as text, never rendered as an object', () => {
   const admin = src('Admin.tsx');
   assert.ok(admin.includes('· {recipeText(e.recipe)}'));
   assert.ok(!admin.includes('· {e.recipe}'));
 });
 
-test('D-097: the task page and the suite editor have help too', () => {
+test('D-108: the task page and the suite editor have help too', () => {
   const projects = src('Projects.tsx');
   assert.match(projects, /<PageHelp page="project-tasks" \/>\s*<TaskDetail/);
   assert.match(projects, /<PageHelp page="project-suites" \/>\s*<SuiteEditor/);

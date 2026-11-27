@@ -94,7 +94,7 @@ class Ctx:
         return self.workspace["id"]
 
 
-# D-096: for a few seconds after a restart, new connections through Docker's port forward fail ("server closed the
+# D-107: for a few seconds after a restart, new connections through Docker's port forward fail ("server closed the
 # connection unexpectedly") and a page request answered 500. A failed connect has sent no statement, so it is
 # retried with this backoff (seconds, about 4 s in all) before the error is raised as before.
 CONNECT_BACKOFF_S = (0.25, 0.5, 1.0, 2.0)
