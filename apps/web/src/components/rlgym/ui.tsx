@@ -201,18 +201,82 @@ export function Pager({
   onPage: (n: number) => void;
 }) {
   if (!page) return null;
+  // UI standard 3a: "Showing 1–25 of 283" with Previous / Next under the table.
+  const first = page.total ? (page.number - 1) * page.per_page + 1 : 0;
+  const last = Math.min(page.total, page.number * page.per_page);
   return (
     <div className="row pager" role="navigation" aria-label="Pages">
       <button disabled={page.number <= 1} onClick={() => onPage(page.number - 1)}>
-        ← Prev
+        Previous
       </button>
       <small>
-        Page {page.number} of {page.pages} · {page.total} {page.total === 1 ? 'item' : 'items'} ({page.per_page} per
-        page)
+        Showing {first}–{last} of {page.total}
       </small>
       <button disabled={page.number >= page.pages} onClick={() => onPage(page.number + 1)}>
-        Next →
+        Next
       </button>
     </div>
   );
+}
+
+// UI standard 3a (owner, 26 Nov 2026): every table and list is paginated (25 a page, page in the URL), and a list
+// that can hold more than 10 rows has a search box at the left of the toolbar. This pages and searches rows the
+// screen already has (no API change). `name` keeps two lists on one page apart in the URL (?<name>_q=…&<name>_page=…).
+export function useClientList<T>(
+  rows: readonly T[] | null | undefined,
+  { name, text, perPage = 25 }: { name: string; text: (row: T) => string; perPage?: number },
+) {
+  const qKey = `${name}_q`;
+  const pageKey = `${name}_page`;
+  const [q, setQ] = useState('');
+  const [page, setPageState] = useState(1);
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    setQ(p.get(qKey) ?? '');
+    setPageState(Math.max(1, Number(p.get(pageKey) || 1) || 1));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const write = (nextQ: string, nextPage: number) => {
+    const p = new URLSearchParams(window.location.search);
+    if (nextQ) p.set(qKey, nextQ);
+    else p.delete(qKey);
+    if (nextPage > 1) p.set(pageKey, String(nextPage));
+    else p.delete(pageKey);
+    const qs = p.toString();
+    window.history.replaceState(window.history.state, '', window.location.pathname + (qs ? `?${qs}` : ''));
+  };
+  const all = rows ?? [];
+  const needle = q.trim().toLowerCase();
+  const matched = needle ? all.filter((r) => text(r).toLowerCase().includes(needle)) : all;
+  const pages = Math.max(1, Math.ceil(matched.length / perPage));
+  const current = Math.min(page, pages);
+  const visible = matched.slice((current - 1) * perPage, current * perPage);
+  const setSearch = (v: string) => {
+    setQ(v);
+    setPageState(1);
+    write(v, 1);
+  };
+  const setPage = (n: number) => {
+    setPageState(n);
+    write(q, n);
+  };
+  return {
+    visible,
+    total: all.length,
+    matched: matched.length,
+    q,
+    searchable: all.length > 10 || !!q,
+    search: (placeholder: string) =>
+      all.length > 10 || q ? <Search value={q} onChange={setSearch} placeholder={placeholder} /> : null,
+    pager: <Pager page={{ number: current, pages, total: matched.length, per_page: perPage }} onPage={setPage} />,
+    empty:
+      needle && matched.length === 0 ? (
+        <p className="wait">
+          No matches for &lsquo;{q}&rsquo;.{' '}
+          <button className="link" onClick={() => setSearch('')}>
+            Clear search
+          </button>
+        </p>
+      ) : null,
+  };
 }

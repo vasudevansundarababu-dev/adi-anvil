@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { wsBase } from './api';
-import { Badge, Loading, useData, useGym } from './ui';
+import { Badge, Loading, useClientList, useData, useGym } from './ui';
 import { PageHelp } from './help';
 
 // Home · Leaderboard (SCREENS 3.3): the latest completed benchmark run of one project, in one frozen cohort.
@@ -23,6 +23,7 @@ export default function Home() {
       : null,
   );
   const b = board.data;
+  const list = useClientList<any>(b?.rows, { name: 'board', text: (r) => `${r.model} ${r.gate ?? ''}` });
   return (
     <main className="page">
       <div className="between">
@@ -92,6 +93,7 @@ export default function Home() {
           <small>{b.note}</small>
         </p>
       )}
+      {list.search('Search models')}
       <div className="table-wrap scroll">
         <table>
           <thead>
@@ -115,7 +117,7 @@ export default function Home() {
                 </td>
               </tr>
             )}
-            {(b?.rows ?? []).map((r: any) => (
+            {list.visible.map((r: any) => (
               <tr key={r.system_id}>
                 <td>{r.rank ?? 'Unranked'}</td>
                 <td style={{ textAlign: 'left' }}>{r.model}</td>
@@ -150,6 +152,8 @@ export default function Home() {
           </tbody>
         </table>
       </div>
+      {list.empty}
+      {(b?.rows ?? []).length > 0 && list.pager}
       {b?.gate_note && b.rows.length > 0 && <small>{b.gate_note}</small>}
     </main>
   );

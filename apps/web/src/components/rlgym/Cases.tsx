@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { GymApiError, get, send } from './api';
-import { Failure, useData } from './ui';
+import { Failure, useData, useClientList } from './ui';
 
 // E-005 §3.1: the data plan's summary line, the exact case set, every case of the bound environment, and one case's
 // records with its expected outcome (read-only; RL Engineers and Admins only; every read is audited).
@@ -50,8 +50,11 @@ function outcomeText(o: any) {
 function CaseTable({ rows, onView }: { rows: any[]; onView: (id: string) => void }) {
   // E-005 §3.1: the expected outcome is shown to RL Engineers and Admins (SME-owned, read-only), when served.
   const outcomes = rows.some((r: any) => r.expected_outcome);
+  const list_cases = useClientList<any>(rows, { name: 'cases', text: (r) => JSON.stringify(r) });
   return (
     <div className="table-wrap scroll" style={{ maxHeight: 360 }}>
+      <>
+      {list_cases.search('Search cases')}
       <table>
         <thead>
           <tr>
@@ -65,7 +68,7 @@ function CaseTable({ rows, onView }: { rows: any[]; onView: (id: string) => void
           </tr>
         </thead>
         <tbody>
-          {rows.map((r: any) => (
+          {list_cases.visible.map((r: any) => (
             <tr key={r.case_id}>
               <td style={{ textAlign: 'left' }}>
                 <code>{r.case_id}</code>
@@ -87,6 +90,9 @@ function CaseTable({ rows, onView }: { rows: any[]; onView: (id: string) => void
           ))}
         </tbody>
       </table>
+      {list_cases.empty}
+      {list_cases.pager}
+    </>
     </div>
   );
 }

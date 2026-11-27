@@ -4,7 +4,7 @@
 // revoke. A version is qualified only when its own known cases pass; Studio lists qualified versions for S7 blocks.
 import { useState } from 'react';
 import { GymApiError, send, wsBase } from './api';
-import { Badge, Failure, Loading, useData, useGym } from './ui';
+import { Badge, Failure, Loading, useData, useGym, useClientList } from './ui';
 
 export default function PluginsPanel() {
   const { ws, me, say } = useGym();
@@ -22,6 +22,7 @@ export default function PluginsPanel() {
       setFailure(e as GymApiError);
     }
   }
+  const list_plugins = useClientList<any>(data?.items, { name: 'plugins', text: (r) => `${r.id ?? ''} ${r.name ?? ''}` });
   return (
     <section className="card">
       <h4>Verifier plug-ins</h4>
@@ -32,6 +33,8 @@ export default function PluginsPanel() {
       <Loading data={data} error={error}>
         {() =>
           data && (
+            <>
+            {list_plugins.search('Search plug-ins')}
             <table className="blocks">
               <thead>
                 <tr>
@@ -45,7 +48,7 @@ export default function PluginsPanel() {
                 </tr>
               </thead>
               <tbody>
-                {data.items.map((p: any) => (
+                {list_plugins.visible.map((p: any) => (
                   <tr key={`${p.id}-${p.version}`}>
                     <td>
                       {p.name} <code>{p.id}</code>
@@ -109,6 +112,9 @@ export default function PluginsPanel() {
                 ))}
               </tbody>
             </table>
+            {list_plugins.empty}
+            {list_plugins.pager}
+          </>
           )
         }
       </Loading>

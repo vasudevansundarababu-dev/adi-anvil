@@ -8,7 +8,7 @@ import Episode from './Episode';
 import Report from './Report';
 import Sme from './Sme';
 import { PolicyMapSummary } from './PolicyMap';
-import { Badge, Failure, Hash, Loading, Search, Tabs, useData, useGym } from './ui';
+import { Badge, Failure, Hash, Loading, Search, Tabs, useData, useGym, useClientList } from './ui';
 import { HowScored, ScoredBy } from './Scoring';
 import { Verification } from './Verification';
 import { PageHelp } from './help';
@@ -72,6 +72,7 @@ function RunsList() {
   const items = (list.data?.items ?? []).filter(
     (r: any) => !q || `${r.name} ${r.id} ${r.project_name}`.toLowerCase().includes(q.toLowerCase()),
   );
+  const list_runs = useClientList<any>(items, { name: 'runs', text: (r) => `${r.id}` });
   return (
     <main className="page">
       <div className="between">
@@ -136,6 +137,7 @@ function RunsList() {
       <Loading data={list.data} error={list.error}>
         {() => (
           <div className="table-wrap">
+            <>
             <table>
               <thead>
                 <tr>
@@ -155,7 +157,7 @@ function RunsList() {
                     </td>
                   </tr>
                 )}
-                {items.map((r: any) => (
+                {list_runs.visible.map((r: any) => (
                   <tr key={r.id}>
                     <td>
                       <input
@@ -212,6 +214,9 @@ function RunsList() {
                 ))}
               </tbody>
             </table>
+            {list_runs.empty}
+            {list_runs.pager}
+          </>
           </div>
         )}
       </Loading>
@@ -324,6 +329,7 @@ function NewRun() {
       setStarting(false);
     }
   }
+  const list_permodel = useClientList<any>(check?.per_model, { name: 'permodel', text: (r) => `${r.name ?? ''} ${r.system_id ?? ''}` });
   return (
     <div className="work">
       <aside>
@@ -551,6 +557,8 @@ function NewRun() {
               <p>Pick at least one model.</p>
             ) : (
               <div className="table-wrap">
+                <>
+                {list_permodel.search('Search models')}
                 <table>
                   <thead>
                     <tr>
@@ -561,7 +569,7 @@ function NewRun() {
                     </tr>
                   </thead>
                   <tbody>
-                    {check.per_model.map((m: any) => (
+                    {list_permodel.visible.map((m: any) => (
                       <tr key={m.system_id}>
                         <td style={{ textAlign: 'left' }}>
                           {m.name ?? m.system_id} v{m.version}
@@ -575,6 +583,9 @@ function NewRun() {
                     ))}
                   </tbody>
                 </table>
+                {list_permodel.empty}
+                {list_permodel.pager}
+              </>
               </div>
             )}
             <small>
@@ -616,6 +627,7 @@ function Compare() {
     </label>
   );
   const data = result.data;
+  const list_cmpcrit = useClientList<any>(data?.criteria, { name: 'cmpcrit', text: (r) => `${r.criterion_id ?? ''} ${r.label ?? ''}` });
   return (
     <div className="work">
       <aside>
@@ -685,6 +697,8 @@ function Compare() {
               </section>
             </div>
             <div className="table-wrap">
+              <>
+              {list_cmpcrit.search('Search criteria')}
               <table>
                 <thead>
                   <tr>
@@ -695,7 +709,7 @@ function Compare() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.criteria.map((c: any) => (
+                  {list_cmpcrit.visible.map((c: any) => (
                     <tr key={c.criterion_id}>
                       <td style={{ textAlign: 'left' }}>{c.criterion_id}</td>
                       <td>{pct(c.baseline)}</td>
@@ -709,6 +723,9 @@ function Compare() {
                   ))}
                 </tbody>
               </table>
+              {list_cmpcrit.empty}
+              {list_cmpcrit.pager}
+            </>
             </div>
           </>
         )}
@@ -862,6 +879,9 @@ function Overview({ r }: { r: any }) {
   const total = r.total_episodes || 1;
   const m = r.manifest;
   const running = ['admitted', 'running'].includes(r.state);
+  const list_spend = useClientList<any>(r.live_spend, { name: 'spend', text: (r) => `${r.name ?? ''} ${r.approval_id ?? ''}` });
+  const list_strata = useClientList<any>(r.statistics?.by_stratum, { name: 'strata', text: (r) => `${r.dimension} ${r.value} ${r.system_id}` });
+  const list_cost = useClientList<any>(r.statistics?.systems, { name: 'cost', text: (r) => `${r.name ?? ''} ${r.system_id ?? ''}` });
   return (
     <>
       <section className="card">
@@ -896,6 +916,8 @@ function Overview({ r }: { r: any }) {
         {(r.live_spend ?? []).length > 0 && (
           <>
             <h4>Live spend</h4>
+            <>
+            {list_spend.search('Search models')}
             <table className="blocks">
               <thead>
                 <tr>
@@ -908,7 +930,7 @@ function Overview({ r }: { r: any }) {
                 </tr>
               </thead>
               <tbody>
-                {r.live_spend.map((l: any) => (
+                {list_spend.visible.map((l: any) => (
                   <tr key={l.system_id}>
                     <td>
                       {l.name} · {l.provider} <code>{l.model_id}</code>
@@ -947,6 +969,9 @@ function Overview({ r }: { r: any }) {
                 ))}
               </tbody>
             </table>
+            {list_spend.empty}
+            {list_spend.pager}
+          </>
           </>
         )}
       </section>
@@ -1080,6 +1105,8 @@ function Overview({ r }: { r: any }) {
         <section className="card">
           <h3>Results by stratum</h3>
           <div className="table-wrap">
+            <>
+            {list_strata.search('Search strata')}
             <table>
               <thead>
                 <tr>
@@ -1092,7 +1119,7 @@ function Overview({ r }: { r: any }) {
                 </tr>
               </thead>
               <tbody>
-                {r.statistics.by_stratum.map((s: any) => (
+                {list_strata.visible.map((s: any) => (
                   <tr key={`${s.dimension}${s.value}${s.system_id}`}>
                     <td style={{ textAlign: 'left' }}>{s.dimension.replace('_', ' ')}</td>
                     <td style={{ textAlign: 'left' }}>{s.value}</td>
@@ -1107,6 +1134,9 @@ function Overview({ r }: { r: any }) {
                 ))}
               </tbody>
             </table>
+            {list_strata.empty}
+            {list_strata.pager}
+          </>
           </div>
         </section>
       )}
@@ -1114,6 +1144,8 @@ function Overview({ r }: { r: any }) {
         <section className="card">
           <h3>Cost</h3>
           <div className="table-wrap">
+            <>
+            {list_cost.search('Search models')}
             <table>
               <thead>
                 <tr>
@@ -1123,7 +1155,7 @@ function Overview({ r }: { r: any }) {
                 </tr>
               </thead>
               <tbody>
-                {r.statistics.systems.map((s: any) => (
+                {list_cost.visible.map((s: any) => (
                   <tr key={s.system_id}>
                     <td style={{ textAlign: 'left' }}>{s.name}</td>
                     <td>{s.episodes}</td>
@@ -1132,6 +1164,9 @@ function Overview({ r }: { r: any }) {
                 ))}
               </tbody>
             </table>
+            {list_cost.empty}
+            {list_cost.pager}
+          </>
           </div>
           <small>
             Total {usd(r.cost_so_far_usd)} of {usd(Number(r.budget_usd))} cap. Scoring passes:{' '}

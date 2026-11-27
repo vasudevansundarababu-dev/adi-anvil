@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { GymApiError, HELD_VERSIONS, at, send, short, when, wsBase } from './api';
-import { Badge, Env, Failure, Hash, Loading, Tabs, useData, useGym } from './ui';
+import { Badge, Env, Failure, Hash, Loading, Tabs, useData, useGym, useClientList } from './ui';
 import { CasesPanel, EdgeFamilies, SafetyTable } from './Cases';
 import { EnvironmentSummary } from './Environment';
 import { ReferencePanel } from './Reference';
@@ -26,6 +26,7 @@ export function SuitesTab({ project }: { project: string }) {
       setFailure(e as GymApiError);
     }
   }
+  const list_suites = useClientList<any>(data?.items, { name: 'suites', text: (r) => `${r.name ?? ''} ${r.suite_id ?? ''}` });
   return (
     <Loading data={data} error={error}>
       {() => (
@@ -35,6 +36,8 @@ export function SuitesTab({ project }: { project: string }) {
             the same suite version.
           </small>
           <div className="table-wrap">
+            <>
+            {list_suites.search('Search suites')}
             <table>
               <thead>
                 <tr>
@@ -56,7 +59,7 @@ export function SuitesTab({ project }: { project: string }) {
                     </td>
                   </tr>
                 )}
-                {data.items.map((s: any) => {
+                {list_suites.visible.map((s: any) => {
                   const saved = s.versions.find((v: any) => v.state === 'saved');
                   const draftV = s.versions.find((v: any) => v.state === 'draft');
                   const shown = draftV ?? saved;
@@ -154,6 +157,9 @@ export function SuitesTab({ project }: { project: string }) {
                 })}
               </tbody>
             </table>
+            {list_suites.empty}
+            {list_suites.pager}
+          </>
           </div>
           <div className="row">
             <input

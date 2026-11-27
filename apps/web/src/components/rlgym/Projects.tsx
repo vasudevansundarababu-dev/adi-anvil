@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Fragment, useState } from 'react';
 import { GymApiError, HELD_VERSIONS, at, send, short, when, wsBase } from './api';
 import { SuiteEditor, SuitesTab } from './Suites';
-import { Badge, Env, Failure, Hash, Loading, Search, Tabs, useData, useGym } from './ui';
+import { Badge, Env, Failure, Hash, Loading, Search, Tabs, useClientList, useData, useGym } from './ui';
 import { HowScored, ScoredBy } from './Scoring';
 import { GraderWorkbench } from './Workbench';
 import { PageHelp } from './help';
@@ -51,6 +51,7 @@ export function ProjectsList() {
   const [state, setState] = useState('');
   const params = new URLSearchParams({ ...(q ? { q } : {}), ...(state ? { state } : {}) });
   const { data, error } = useData<any>(`${wsBase(ws)}/projects?${params}`);
+  const list = useClientList<any>(data?.items, { name: 'projects', text: (p) => `${p.name} ${p.project_id}` });
   return (
     <main className="page">
       <div className="toolbar">
@@ -96,7 +97,7 @@ export function ProjectsList() {
                     </td>
                   </tr>
                 )}
-                {data.items.map((p: any) => (
+                {list.visible.map((p: any) => (
                   <tr key={p.project_id}>
                     <td>
                       <Link className="link" href={`/gym/projects/${p.project_id}`}>
@@ -151,11 +152,7 @@ export function ProjectsList() {
                 ))}
               </tbody>
             </table>
-            <p style={{ padding: '0 14px 10px' }}>
-              <small>
-                {data.items.length} of {data.total} projects
-              </small>
-            </p>
+            {list.pager}
           </div>
         )}
       </Loading>
@@ -274,6 +271,7 @@ function TasksTab({ project }: { project: string }) {
   const { data, error } = useData<any>(
     `${wsBase(ws)}/projects/${project}/tasks${q ? `?q=${encodeURIComponent(q)}` : ''}`,
   );
+  const list_tasks = useClientList<any>(data?.items, { name: 'tasks', text: (r) => `${r.task_id} ${r.case_id ?? ''}` });
   return (
     <>
       <div className="toolbar">
@@ -283,6 +281,7 @@ function TasksTab({ project }: { project: string }) {
       <Loading data={data} error={error}>
         {() => (
           <div className="table-wrap scroll">
+            <>
             <table>
               <thead>
                 <tr>
@@ -300,7 +299,7 @@ function TasksTab({ project }: { project: string }) {
                     </td>
                   </tr>
                 )}
-                {data.items.map((t: any) => (
+                {list_tasks.visible.map((t: any) => (
                   <tr key={t.id}>
                     <td>
                       <Link
@@ -329,6 +328,9 @@ function TasksTab({ project }: { project: string }) {
                 ))}
               </tbody>
             </table>
+            {list_tasks.empty}
+            {list_tasks.pager}
+          </>
           </div>
         )}
       </Loading>
@@ -422,10 +424,13 @@ function TaskDetail({ project, taskId }: { project: string; taskId: string }) {
 function RunsTab({ project }: { project: string }) {
   const { ws } = useGym();
   const { data, error } = useData<any>(`${wsBase(ws)}/runs?project=${encodeURIComponent(project)}`);
+  const list_pruns = useClientList<any>(data?.items, { name: 'pruns', text: (r) => `${r.id} ${r.name ?? ''} ${r.state ?? ''}` });
   return (
     <Loading data={data} error={error}>
       {() => (
         <div className="table-wrap">
+          <>
+          {list_pruns.search('Search runs')}
           <table>
             <thead>
               <tr>
@@ -445,7 +450,7 @@ function RunsTab({ project }: { project: string }) {
                   </td>
                 </tr>
               )}
-              {data.items.map((r: any) => (
+              {list_pruns.visible.map((r: any) => (
                 <tr key={r.id}>
                   <td>
                     <Link className="link" href={`/gym/runs/${r.id}`}>
@@ -467,6 +472,9 @@ function RunsTab({ project }: { project: string }) {
               ))}
             </tbody>
           </table>
+          {list_pruns.empty}
+          {list_pruns.pager}
+        </>
         </div>
       )}
     </Loading>
@@ -476,10 +484,13 @@ function RunsTab({ project }: { project: string }) {
 function ExportsTab({ project }: { project: string }) {
   const { ws } = useGym();
   const { data, error } = useData<any>(`${wsBase(ws)}/projects/${project}/exports`);
+  const list_exports = useClientList<any>(data?.items, { name: 'exports', text: (r) => `${r.id} ${r.result ?? ''}` });
   return (
     <Loading data={data} error={error}>
       {() => (
         <div className="table-wrap">
+          <>
+          {list_exports.search('Search exports')}
           <table>
             <thead>
               <tr>
@@ -498,7 +509,7 @@ function ExportsTab({ project }: { project: string }) {
                   </td>
                 </tr>
               )}
-              {data.items.map((e: any) => (
+              {list_exports.visible.map((e: any) => (
                 <tr key={e.export_id}>
                   <td>
                     <strong>{e.export_id}</strong>
@@ -532,6 +543,9 @@ function ExportsTab({ project }: { project: string }) {
               ))}
             </tbody>
           </table>
+          {list_exports.empty}
+          {list_exports.pager}
+        </>
         </div>
       )}
     </Loading>
@@ -590,6 +604,8 @@ function SelectionRules({
       setFailure(e as GymApiError);
     }
   }
+  const list_criteria = useClientList<any>(view.data?.criteria, { name: 'criteria', text: (r) => `${r.criterion_id ?? ''} ${r.name ?? ''}` });
+  const list_overrides = useClientList<any>(view.data?.overrides, { name: 'overrides', text: (r) => `${r.alias ?? ''} ${r.reason ?? ''} ${r.state ?? ''}` });
   return (
     <Loading data={view.data} error={view.error}>
       {() => (
@@ -645,6 +661,8 @@ function SelectionRules({
               new version starts a new leaderboard cohort. Pinned: its own leaderboard group.
             </small>
             <div className="table-wrap scroll" style={{ maxHeight: 300 }}>
+              <>
+              {list_criteria.search('Search criteria')}
               <table>
                 <thead>
                   <tr>
@@ -655,7 +673,7 @@ function SelectionRules({
                   </tr>
                 </thead>
                 <tbody>
-                  {view.data.criteria.map((cr: any) => (
+                  {list_criteria.visible.map((cr: any) => (
                     <tr key={cr.criterion_id}>
                       <td>
                         {cr.criterion_id}
@@ -682,6 +700,9 @@ function SelectionRules({
                   ))}
                 </tbody>
               </table>
+              {list_criteria.empty}
+              {list_criteria.pager}
+            </>
             </div>
             {view.data.evaluator_history.length > 0 && (
               <details>
@@ -704,6 +725,8 @@ function SelectionRules({
           <section className="card">
             <h4>Overrides</h4>
             <div className="table-wrap">
+              <>
+              {list_overrides.search('Search overrides')}
               <table>
                 <thead>
                   <tr>
@@ -721,7 +744,7 @@ function SelectionRules({
                       </td>
                     </tr>
                   )}
-                  {view.data.overrides.map((o: any) => (
+                  {list_overrides.visible.map((o: any) => (
                     <tr key={o.id}>
                       <td>
                         {o.from_label} → {o.to_label}
@@ -773,6 +796,9 @@ function SelectionRules({
                   ))}
                 </tbody>
               </table>
+              {list_overrides.empty}
+              {list_overrides.pager}
+            </>
             </div>
           </section>
           <section className="card">

@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { GymApiError, get, send, startAction, when, wsBase } from './api';
-import { Badge, Failure, useData, useGym } from './ui';
+import { Badge, Failure, useData, useGym, useClientList } from './ui';
 
 // E-004 §3.2-3.3: the grader workbench. Drafts are one person's experiment (recorded, no approval); a draft re-score
 // is a new draft pass that never changes the run's reported score; "Ready for leaderboard" needs a second person.
@@ -237,6 +237,7 @@ export function RunDrafts({ run }: { run: any }) {
       setFailure(e as GymApiError);
     }
   }
+  const list_cmprows = useClientList<any>(cmp?.rows, { name: 'cmprows', text: (r) => JSON.stringify(r) });
   if (!['completed', 'cancelled'].includes(run.state)) return null;
   return (
     <details className="card">
@@ -277,6 +278,8 @@ export function RunDrafts({ run }: { run: any }) {
             <small>{cmp.note}</small>
           </p>
           <div className="table-wrap scroll" style={{ maxHeight: 360 }}>
+            <>
+            {list_cmprows.search('Search rows')}
             <table>
               <thead>
                 <tr>
@@ -288,7 +291,7 @@ export function RunDrafts({ run }: { run: any }) {
                 </tr>
               </thead>
               <tbody>
-                {cmp.rows.map((r: any) => (
+                {list_cmprows.visible.map((r: any) => (
                   <tr key={r.episode_id + r.criterion_id} className={r.changed ? 'no' : ''}>
                     <td>{r.episode_id}</td>
                     <td>{r.criterion_id}</td>
@@ -303,6 +306,9 @@ export function RunDrafts({ run }: { run: any }) {
                 ))}
               </tbody>
             </table>
+            {list_cmprows.empty}
+            {list_cmprows.pager}
+          </>
           </div>
         </>
       )}

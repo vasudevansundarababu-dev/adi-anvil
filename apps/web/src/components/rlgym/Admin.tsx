@@ -9,7 +9,7 @@ import { GymApiError, get, send, short, startAction, when, wsBase } from './api'
 import { Keys, Models } from './Models';
 import { PageHelp } from './help';
 import { labelOf } from './RLGym';
-import { Badge, Env, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery } from './ui';
+import { Badge, Env, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery, useClientList } from './ui';
 
 export default function Admin({ parts }: { parts: string[] }) {
   const section = parts[0] ?? 'models';
@@ -484,6 +484,7 @@ function Evaluators() {
   const [dialog, setDialog] = useState<{ fid: string; action: 'deprecate' | 'revoke' } | null>(
     null,
   );
+  const list_frameworks = useClientList<any>(frameworks.data?.items, { name: 'frameworks', text: (r) => `${r.framework ?? ''} ${r.id ?? ''} ${r.version ?? ''}` });
   return (
     <>
       <PluginsPanel />
@@ -496,6 +497,8 @@ function Evaluators() {
       <Loading data={frameworks.data} error={frameworks.error}>
         {() => (
           <div className="table-wrap">
+            <>
+            {list_frameworks.search('Search frameworks')}
             <table>
               <thead>
                 <tr>
@@ -509,7 +512,7 @@ function Evaluators() {
                 </tr>
               </thead>
               <tbody>
-                {frameworks.data.items.map((f: any) => (
+                {list_frameworks.visible.map((f: any) => (
                   <tr key={f.id}>
                     <td>
                       {f.runtime_id === 'python' ? 'Sandboxed Python' : f.runtime_id.toUpperCase()}
@@ -541,6 +544,9 @@ function Evaluators() {
                 ))}
               </tbody>
             </table>
+            {list_frameworks.empty}
+            {list_frameworks.pager}
+          </>
           </div>
         )}
       </Loading>
@@ -892,8 +898,8 @@ function EvaluatorPage({ cid, version }: { cid: string; version: string }) {
                   <small>A run that used it lists it on the run page, under What this run used.</small>
                 </dd>
               </dl>
-              <section className="card">
-                <h4>Version history</h4>
+              <details className="card">
+                <summary>Version history ({data.history.length})</summary>
                 {data.history.map((h: any) => (
                   <div key={h.version} className="between">
                     <Link href={`/gym/admin/evaluators/${cid}/${h.version}`}>v{h.version}</Link>
@@ -907,7 +913,7 @@ function EvaluatorPage({ cid, version }: { cid: string; version: string }) {
                     </small>
                   </div>
                 ))}
-              </section>
+              </details>
               <div className="row">
                 {data.state !== 'revoked' && <button onClick={test}>Run known-case tests</button>}
                 {data.state !== 'revoked' && (
@@ -1100,6 +1106,7 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
   const [evidence, setEvidence] = useState('');
   const [edge, setEdge] = useState<EdgeParts>(emptyEdge);
   const [failure, setFailure] = useState<GymApiError | null>(null);
+  const list_tcrit = useClientList<any>(data?.criteria, { name: 'tcrit', text: (r) => `${r.criterion_id ?? ''} ${r.rule ?? ''}` });
   return (
     <Loading data={data} error={error}>
       {() => (
@@ -1159,6 +1166,8 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
             <section className="card">
               <h4>Criteria and evaluators · pass at {data.pass_mark}</h4>
               <div className="table-wrap scroll" style={{ maxHeight: 320 }}>
+                <>
+                {list_tcrit.search('Search criteria')}
                 <table>
                   <thead>
                     <tr>
@@ -1169,7 +1178,7 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.criteria.map((c: any) => (
+                    {list_tcrit.visible.map((c: any) => (
                       <tr key={c.criterion_id}>
                         <td>
                           {c.criterion_id}
@@ -1184,6 +1193,9 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
                     ))}
                   </tbody>
                 </table>
+                {list_tcrit.empty}
+                {list_tcrit.pager}
+              </>
               </div>
             </section>
             <section className="card">
@@ -1315,6 +1327,7 @@ function Users() {
       (!q || `${u.name} ${u.email}`.toLowerCase().includes(q.toLowerCase())) &&
       (!profile || u.profile === profile),
   );
+  const list_users = useClientList<any>(rows, { name: 'users', text: (r) => `${r.name ?? ''} ${r.email ?? ''}` });
   return (
     <>
       <small>
@@ -1432,6 +1445,7 @@ function Users() {
       <Loading data={data} error={error}>
         {() => (
           <div className="table-wrap">
+            <>
             <table>
               <thead>
                 <tr>
@@ -1443,7 +1457,7 @@ function Users() {
                 </tr>
               </thead>
               <tbody>
-                {rows.map((u: any) => (
+                {list_users.visible.map((u: any) => (
                   <tr key={u.id}>
                     <td>
                       {u.name}
@@ -1543,6 +1557,9 @@ function Users() {
                 ))}
               </tbody>
             </table>
+            {list_users.empty}
+            {list_users.pager}
+          </>
           </div>
         )}
       </Loading>

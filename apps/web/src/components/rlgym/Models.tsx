@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { GymApiError, get, send, startAction, when, wsBase } from './api';
-import { Badge, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery } from './ui';
+import { Badge, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery, useClientList } from './ui';
 import { PageHelp } from './help';
 
 const STATUS_TONE: Record<string, string> = {
@@ -715,16 +715,16 @@ function ModelPage({ id }: { id: string }) {
                 v{data.latest.version} · <Hash value={data.latest.config_sha256} />
               </dd>
             </dl>
-            <section className="card">
-              <h4>Version history</h4>
+            <details className="card">
+              <summary>Version history ({data.versions.length})</summary>
               {data.versions.map((v: any) => (
                 <small key={v.version}>
                   v{v.version} · {v.change_note ?? '—'} · {when(v.created_at)} · {v.created_by}
                 </small>
               ))}
-            </section>
-            <section className="card">
-              <h4>Connection tests</h4>
+            </details>
+            <details className="card">
+              <summary>Connection tests ({data.probes.length})</summary>
               {data.probes.length === 0 && <small>Not tested yet.</small>}
               {data.probes.map((p: any) => (
                 <small key={p.id}>
@@ -733,7 +733,7 @@ function ModelPage({ id }: { id: string }) {
                   {p.details?.note ? ` · ${p.details.note}` : ''}
                 </small>
               ))}
-            </section>
+            </details>
             <section className="card">
               <h4>Used in</h4>
               <small>{data.runs_note}</small>
@@ -753,6 +753,7 @@ function ModelSets() {
   const [name, setName] = useState('');
   const [picked, setPicked] = useState<Record<string, number>>({});
   const [failure, setFailure] = useState<GymApiError | null>(null);
+  const list_sets = useClientList<any>(sets.data?.items, { name: 'sets', text: (r) => `${r.name ?? ''}` });
   return (
     <>
       <div className="toolbar">
@@ -767,6 +768,8 @@ function ModelSets() {
       <Loading data={sets.data} error={sets.error}>
         {() => (
           <div className="table-wrap">
+            <>
+            {list_sets.search('Search model sets')}
             <table>
               <thead>
                 <tr>
@@ -784,7 +787,7 @@ function ModelSets() {
                     </td>
                   </tr>
                 )}
-                {sets.data.items.map((s: any) => (
+                {list_sets.visible.map((s: any) => (
                   <tr key={s.id}>
                     <td>
                       {s.name}
@@ -815,6 +818,9 @@ function ModelSets() {
                 ))}
               </tbody>
             </table>
+            {list_sets.empty}
+            {list_sets.pager}
+          </>
           </div>
         )}
       </Loading>
