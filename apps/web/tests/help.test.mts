@@ -13,6 +13,12 @@ test('D-095: a template edge-case recipe is shown as text, never rendered as an 
   assert.ok(!admin.includes('· {e.recipe}'));
 });
 
+test('D-097: the task page and the suite editor have help too', () => {
+  const projects = src('Projects.tsx');
+  assert.match(projects, /<PageHelp page="project-tasks" \/>\s*<TaskDetail/);
+  assert.match(projects, /<PageHelp page="project-suites" \/>\s*<SuiteEditor/);
+});
+
 test('stale lines found in the audit stay fixed', () => {
   assert.ok(!src('Runs.tsx').includes('package 2.9'));
   assert.ok(!src('Admin.tsx').includes('Runs arrive with work package 2.7'));

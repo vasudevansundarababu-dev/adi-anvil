@@ -167,9 +167,21 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
   const { ws } = useGym();
   const project = useData<any>(`${wsBase(ws)}/projects/${id}`);
   const base = `/gym/projects/${id}`;
-  if (tab === 'tasks' && rest[0]) return <TaskDetail project={id} taskId={rest[0]} />;
+  // D-097: the task page and the suite editor return before the tabs, so they carry their own help box.
+  if (tab === 'tasks' && rest[0])
+    return (
+      <>
+        <PageHelp page="project-tasks" />
+        <TaskDetail project={id} taskId={rest[0]} />
+      </>
+    );
   if (tab === 'suites' && rest[0])
-    return <SuiteEditor project={id} id={rest[0]} step={rest[1] ?? 'bindings'} />;
+    return (
+      <>
+        <PageHelp page="project-suites" />
+        <SuiteEditor project={id} id={rest[0]} step={rest[1] ?? 'bindings'} />
+      </>
+    );
   return (
     <Loading data={project.data} error={project.error}>
       {() => {
