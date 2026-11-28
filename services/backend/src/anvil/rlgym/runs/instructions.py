@@ -312,7 +312,12 @@ def build(actor, clauses=None, output_schema=None, sop=None):
     """{"text", "sha256", "source"} for the actor payload, or GymError TASK_NO_INSTRUCTIONS. `clauses`: the export's
     selected clause versions (E-002), added as a "Policy clauses" part; none → the text and hash are as before.
     `output_schema`: the template's (KYC Judgment C4), added as "Output fields"; none → as before."""
-    actor = actor or {}
+    # C1 `backing` (28 Nov 2026): sections render their other fields as JSON, so a backing inside the task or a clause
+    # would reach the prompt. The agent's view keeps no backing object and no expert id; without one, nothing changes.
+    from anvil.rlgym.runs import library
+
+    actor, _ = library.agent_view(actor or {})
+    clauses, _ = library.agent_view(clauses)
     if isinstance(actor.get("assignment"), str) and actor["assignment"].strip():
         text, source = actor["assignment"].strip(), "assignment"
     elif isinstance(actor.get("sections"), dict) and actor["sections"]:

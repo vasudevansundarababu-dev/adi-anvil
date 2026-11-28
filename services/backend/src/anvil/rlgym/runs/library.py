@@ -31,8 +31,11 @@ def hash_problems(lib):
 
 
 # C1 additive (owner, 27 Nov 2026): a rule version may say what backs it. Optional; absent means "not stated" and the
-# library reads exactly as before. The agent never sees who the expert was: an expert backing is shown as one phrase.
+# library reads exactly as before. Since C1 v1.1 (28 Nov 2026) it is an object {kind, by?, at?, clarification?} with
+# no other fields; `by` is the expert's id. It is for the scorer only: the agent never sees the object, the id, the
+# time or the clarification. An expert backing is shown as one phrase, a document quote by its kind.
 BACKINGS = ("document_quote", "expert_confirmed", "expert_clarified")
+BACKING_FIELDS = ("kind", "by", "at", "clarification")
 EXPERT_BACKING_LABEL = "Confirmed by the bank expert"
 # Keys that could name the expert, dropped from the agent's copy of an expert-backed record (the evidence keeps them).
 EXPERT_NAME_KEYS = (
@@ -47,46 +50,92 @@ EXPERT_NAME_KEYS = (
 )
 
 
+def backing_kind(backing):
+    """The kind of a valid C1 v1.1 backing object, else None."""
+    if isinstance(backing, dict) and backing.get("kind") in BACKINGS:
+        return backing["kind"]
+    return None
+
+
+def _backing_problem(b):
+    """Why a stated backing is not a valid C1 v1.1 object, or None. Never quotes `by`, `at` or the clarification."""
+    if not isinstance(b, dict):
+        return f"not an object: {type(b).__name__}"
+    if b.get("kind") is None:
+        return "no kind"
+    if b["kind"] not in BACKINGS:
+        return f"unknown kind {str(b['kind'])[:40]!r}"
+    extra = sorted(str(k) for k in b if k not in BACKING_FIELDS)
+    if extra:
+        return "unknown field " + ", ".join(repr(k[:40]) for k in extra)
+    return None
+
+
 def backing_problems(lib):
-    """Versions whose `backing` is set to something other than the three C1 values."""
-    return [
-        f"{r['rule_id']} v{v['version']} ({v['backing']})"
-        for r in lib.get("rules") or []
-        for v in r.get("versions") or []
-        if v.get("backing") is not None and v.get("backing") not in BACKINGS
-    ]
+    """Versions whose `backing` is stated but is not a C1 v1.1 object of one of the three kinds. The bare-string form
+    of 27 Nov is refused too (no stored library used it; checked 28 Nov 2026)."""
+    out = []
+    for r in lib.get("rules") or []:
+        for v in r.get("versions") or []:
+            if v.get("backing") is None:
+                continue
+            why = _backing_problem(v["backing"])
+            if why:
+                out.append(f"{r['rule_id']} v{v['version']} ({why})")
+    return out
+
+
+def _agent_backing(b):
+    """(what the agent is shown for a backing, or _DROP; whether it changed). A string kind (27 Nov form) is read as
+    its kind, so an environment that serves it still never shows an expert kind."""
+    kind = b.get("kind") if isinstance(b, dict) else b if isinstance(b, str) else None
+    if kind in ("expert_confirmed", "expert_clarified"):
+        return EXPERT_BACKING_LABEL, True
+    if kind == "document_quote":
+        return "document_quote", b != "document_quote"
+    return _DROP, True
+
+
+_DROP = object()
 
 
 def _agent_record(x):
-    """(the record as the agent sees it, how many expert backings were relabelled). Walks nested history lists."""
+    """(the record as the agent sees it, how many backings were changed). Walks every nested dict and list."""
     if isinstance(x, list):
         parts = [_agent_record(i) for i in x]
         return [p for p, _ in parts], sum(n for _, n in parts)
     if not isinstance(x, dict):
         return x, 0
     out, n = {}, 0
-    expert = isinstance(x.get("backing"), str) and x["backing"].startswith("expert_")
+    has = "backing" in x and x["backing"] is not None
+    shown, changed = _agent_backing(x["backing"]) if has else (None, False)
+    expert = shown == EXPERT_BACKING_LABEL
     for k, v in x.items():
         if expert and k in EXPERT_NAME_KEYS:
             continue
-        if expert and k == "backing":
-            out[k], n = EXPERT_BACKING_LABEL, n + 1
+        if has and k == "backing":
+            n += changed
+            if shown is not _DROP:
+                out[k] = shown
             continue
         out[k], m = _agent_record(v)
         n += m
     return out, n
 
 
+def agent_view(x):
+    """(x as the agent may see it, changed count): every backing, at any depth, reduced to EXPERT_BACKING_LABEL or
+    "document_quote" (anything else dropped), and the keys that could name an expert dropped beside an expert
+    backing. x itself is never changed; with nothing to change, x is returned as is."""
+    shown, n = _agent_record(x)
+    return (shown, n) if n else (x, 0)
+
+
 def for_agent(obs, tool):
-    """(the observation the agent is shown, relabelled count). Only a successful policy.read is changed, and only its
-    copy: the environment's own record (the evidence) keeps the backing exactly as served."""
-    if tool != "policy.read" or not isinstance(obs, dict) or not obs.get("ok"):
-        return obs, 0
-    output = obs.get("output")
-    if not isinstance(output, dict):
-        return obs, 0
-    shown, n = _agent_record(output)
-    return ({**obs, "output": shown}, n) if n else (obs, 0)
+    """(the observation the agent is shown, changed count), for every tool and for errors too: Studio says only
+    policy.read could carry rules and it never serves backing, but RL Gym does not rely on that. Only the agent's copy
+    is changed: the environment's own record (the evidence) keeps the backing exactly as served."""
+    return agent_view(obs)
 
 
 def _rule(lib, rule_id):
@@ -137,7 +186,7 @@ def _derived(lib, facts, case, fired, as_of_sequence, submitted_at):
 
 def applicable(lib, case, fired=None, as_of_sequence=None, submitted_at=None):
     """{"applies": [{rule_id, version, text_sha256, subject, party_ids, backing?}], "unresolved": [{rule_id, version,
-    party_id, missing}]}. `backing` only when the version states one."""
+    party_id, missing}]}. `backing` (its kind) only when the version states one."""
     case_facts = dict(case.get("facts") or {})
     parties = [
         {"party_id": p.get("party_id"), "facts": {**case_facts, **(p.get("facts") or {})}}
@@ -166,9 +215,10 @@ def applicable(lib, case, fired=None, as_of_sequence=None, submitted_at=None):
             "subject": rule.get("subject", "case"),
             "party_ids": [],
         }
-        if v.get("backing") is not None:
-            # Only when the library states it, so results from a library without backing keep their exact shape.
-            entry["backing"] = v["backing"]
+        if backing_kind(v.get("backing")):
+            # Scorer only, and the kind only (never `by`, `at` or the clarification): only when the library states
+            # it, so results from a library without backing keep their exact shape.
+            entry["backing"] = backing_kind(v["backing"])
         if rule.get("subject") == "party" and parties:
             hit = False
             for p in parties:

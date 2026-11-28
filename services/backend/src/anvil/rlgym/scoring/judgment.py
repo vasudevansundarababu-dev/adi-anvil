@@ -585,12 +585,19 @@ def evaluate(check, x):
         )
         # C1 `backing` (27 Nov 2026): shown with the expected and missing rules when the library states it (the
         # pinned library's version, or the reference's own field); absent otherwise, so old lines keep their shape.
-        backing = {_key(e): e["backing"] for e in exp if e.get("backing")}
+        # Since C1 v1.1 (28 Nov) the library's backing is an object; the line carries its kind only, never the expert's
+        # id, the time or the clarification.
+        def kind(b):
+            return library.backing_kind(b) or (b if b in library.BACKINGS else None)
+
+        backing = {_key(e): kind(e["backing"]) for e in exp if kind(e.get("backing"))}
         if x.get("library"):
             for r in x["library"].get("rules") or []:
                 for v in r.get("versions") or []:
-                    if v.get("backing"):
-                        backing.setdefault(_key({"rule_id": r["rule_id"], "version": v["version"]}), v["backing"])
+                    if kind(v.get("backing")):
+                        backing.setdefault(
+                            _key({"rule_id": r["rule_id"], "version": v["version"]}), kind(v["backing"])
+                        )
 
         def with_backing(e):
             b = backing.get(_key(e))

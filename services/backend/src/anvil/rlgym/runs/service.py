@@ -1141,13 +1141,15 @@ def judgment_part(selected, fetch_library, fetch_scenarios=None, pinned=None):
             "HASH_MISMATCH",
             f"The policy library's text hashes don't match their text: {', '.join(bad[:5])}",
         )
-    # C1 additive `backing` (27 Nov 2026): optional, but when stated it is one of the three values.
+    # C1 additive `backing` (27 Nov 2026; an object since C1 v1.1, 28 Nov): optional, but when stated it is an object
+    # {kind, by?, at?, clarification?} whose kind is one of the three. The message never quotes the expert's id.
     unknown = library.backing_problems(lib)
     if unknown:
         raise GymError(
             "VALIDATION_FAILED",
-            f"The policy library has rule versions with an unknown backing: {', '.join(unknown[:5])} "
-            f"(allowed: {', '.join(library.BACKINGS)})",
+            f"The policy library has rule versions with an invalid backing: {', '.join(unknown[:5])} "
+            f"(a backing is an object {{kind, by?, at?, clarification?}}; kind is one of: "
+            f"{', '.join(library.BACKINGS)})",
         )
     return {
         "library_id": lib.get("library_id"),

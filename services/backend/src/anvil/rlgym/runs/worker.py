@@ -537,8 +537,9 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
             if at:
                 injected_at = at
                 entry["injected"] = at
-            # C1 `backing` (27 Nov 2026): the agent's copy says "Confirmed by the bank expert", never who; the
-            # entry's observation (the evidence) keeps the backing as the environment served it.
+            # C1 `backing` (27 Nov 2026; an object since 28 Nov): for every tool, the agent's copy says "Confirmed by
+            # the bank expert" or "document_quote" and never carries the object, the expert's id, the time or the
+            # clarification; the entry's observation (the evidence) keeps the backing as the environment served it.
             agent_obs, relabelled = library.for_agent(agent_obs, tool)
             if relabelled:
                 entry["backing_relabelled"] = relabelled
