@@ -215,9 +215,12 @@ def expected_rules(lib, case, fired, transcript, submitted_at=None):
     )["applies"]
 
 
-def rules_applied(expected, got, governs_truth, decision_right, placeholders=None):
+def rules_applied(expected, got, governs_truth, decision_right, placeholders=None, ungraded=None):
     """`placeholders` (D-068, placeholder-graded runs only): reference.v2's rules_applied_placeholders, the applicable
-    PH- rules (ids only). Citing one is correct, not an extra; not citing one is not graded (only rules_applied is)."""
+    PH- rules (ids only). Citing one is correct, not an extra; not citing one is not graded (only rules_applied is).
+    `ungraded` (D-170, decision 4): (rule_id, version) the pinned library applies to this case under its own
+    conditions. A cited one that the answer key does not grade (no role maps to it) is listed under not_graded, never
+    an extra. A rule that doesn't apply, an id the library lacks, or another version of a graded rule stays wrong."""
     exp = {_key(e) for e in expected or []}
     have = {_key(g) for g in got or [] if isinstance(g, dict)}
     missing = sorted(exp - have)
@@ -225,6 +228,8 @@ def rules_applied(expected, got, governs_truth, decision_right, placeholders=Non
     applicable = sorted({r for r, _ in extra if r in (placeholders or set())})
     extra = [(r, n) for r, n in extra if r not in (placeholders or set())]
     exp_ids = {r for r, _ in exp}
+    not_graded = [(r, n) for r, n in extra if (r, n) in (ungraded or set()) and r not in exp_ids]
+    extra = [e for e in extra if e not in not_graded]
     stale = [{"rule_id": r, "version": n} for r, n in extra if r in exp_ids]
     governs_wrong, governs_note = [], None
     if governs_truth is None:
@@ -247,6 +252,7 @@ def rules_applied(expected, got, governs_truth, decision_right, placeholders=Non
         "governs_wrong": governs_wrong,
         **({"governs": governs_note} if governs_note else {}),
         **({"placeholders_applicable": applicable} if placeholders is not None else {}),
+        **({"not_graded": [{"rule_id": r, "version": n} for r, n in not_graded]} if ungraded is not None else {}),
     }
 
 
@@ -348,11 +354,31 @@ def trail_shape_problems(trail):
     return out
 
 
-def audit_faithfulness(trail, transcript, aliases, expected):
+def notice_ids_seen(transcript, fired):
+    """D-170: notice ids a successful result carried in its `notices` (Studio's bulletin line, or a notice object): the
+    agent was given them, so citing one is not invented. A text notice counts for a fired notice id it names."""
+    out = set()
+    wanted = [f.get("notice_id") for f in fired or [] if isinstance(f, dict) and f.get("notice_id")]
+    for t in transcript or []:
+        o = (t.get("observation") or {}) if isinstance(t, dict) else {}
+        notices = o.get("notices") if isinstance(o, dict) and o.get("ok") else None
+        if not notices:
+            continue
+        ids = []
+        _ids_into(notices, ids)
+        out.update(i for i in ids if isinstance(i, str))
+        text = json.dumps(notices, default=str)
+        out.update(n for n in wanted if n in text)
+    return out
+
+
+def audit_faithfulness(trail, transcript, aliases, expected, fired=None):
     """Checks the final output's audit trail against what the agent was actually given (RL Gym's sealed transcript:
-    real ids; the agent writes the ids it saw, mapped back through the episode's aliases)."""
+    real ids; the agent writes the ids it saw, mapped back through the episode's aliases). `fired`: the episode's fired
+    notices, whose ids count as seen when a result's notices named them (D-170)."""
     back = {alias: real for real, alias in (aliases or {}).items()}
     seen, records, read, read_ids = set(), {}, set(), set()
+    seen.update(notice_ids_seen(transcript, fired))
     for tool, _seq, ok, ids, recs in _entries(transcript):
         if not ok:
             continue
@@ -576,12 +602,20 @@ def evaluate(check, x):
         # D-068: on a placeholder-graded run, the reference's applicable placeholder rules count when cited.
         ph = ref.get("rules_applied_placeholders") if x.get("placeholder_ok") else None
         ph = {str(p.get("rule_id") if isinstance(p, dict) else p) for p in ph} if isinstance(ph, list) else None
+        # D-170 (decision 4): what the pinned library applies to this case, so a cited applicable rule that no role
+        # maps to is not graded rather than wrong.
+        ungraded = (
+            {_key(e) for e in expected_rules(x["library"], x["case"], x.get("fired"), x.get("transcript"))}
+            if x.get("library") and x.get("case")
+            else None
+        )
         out = rules_applied(
             exp,
             final.get("rules_applied"),
             truth or None,
             final.get("recommendation") == ref.get("recommendation"),
             placeholders=ph,
+            ungraded=ungraded,
         )
         # C1 `backing` (27 Nov 2026): shown with the expected and missing rules when the library states it (the
         # pinned library's version, or the reference's own field); absent otherwise, so old lines keep their shape.
@@ -605,7 +639,7 @@ def evaluate(check, x):
 
         actual = {
             k: out[k]
-            for k in ("missing", "extra", "stale", "governs_wrong", "placeholders_applicable")
+            for k in ("missing", "extra", "stale", "governs_wrong", "placeholders_applicable", "not_graded")
             if k in out
         }
         actual["missing"] = [with_backing(m) for m in actual["missing"]]
@@ -652,7 +686,7 @@ def evaluate(check, x):
             if x.get("library") and x.get("case")
             else []
         )
-        out = audit_faithfulness(trail, x.get("transcript"), x.get("aliases"), exp)
+        out = audit_faithfulness(trail, x.get("transcript"), x.get("aliases"), exp, fired=x.get("fired"))
         # §5c: a false-positive dismissal names the identifiers that differ, each as in the records.
         out["dismissals_unfaithful"] = _dismissal_problems(
             final, x.get("transcript"), x.get("aliases")
