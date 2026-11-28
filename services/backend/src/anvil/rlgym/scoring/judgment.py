@@ -152,6 +152,58 @@ def _agent_screen(a):
     return None
 
 
+# D-172b (template v5): the screening value for "no hits". no_match on zero records is right; false_positive on zero
+# records is wrong (nothing to dismiss); no_match where screening returned records is a misread.
+NO_MATCH = "no_match"
+
+
+def screening_counts(transcript, aliases=None):
+    """{real party_id: records screening returned}, from the sealed transcript: an operation.read of a completed
+    screening.check (Studio's KYC Judgment image) or a screening.check that answered with records. Parties never
+    screened are absent."""
+    out = {}
+    for t in transcript or []:
+        if not isinstance(t, dict):
+            continue
+        o = t.get("observation") or {}
+        if not (isinstance(o, dict) and o.get("ok")):
+            continue
+        output = o.get("output") if isinstance(o.get("output"), dict) else {}
+        rec = output.get("record") if isinstance(output.get("record"), dict) else None
+        if t.get("tool") == "operation.read" and rec and rec.get("operation_id") == "screening.check":
+            res = rec.get("result") if isinstance(rec.get("result"), dict) else None
+            pid = (rec.get("arguments") or {}).get("party_id")
+        elif t.get("tool") == "screening.check" and isinstance(output.get("records"), list):
+            res, pid = output, (t.get("args") or {}).get("party_id")
+        else:
+            continue
+        if res is None or not pid:
+            continue
+        records = res.get("records") if isinstance(res.get("records"), list) else []
+        out[_real(aliases, pid)] = int(res.get("count") if res.get("count") is not None else len(records))
+    return out
+
+
+def screening_misreads(final, transcript, aliases, truth):
+    """D-172b: no_match where screening returned records (counted from the transcript), or, with no count to go by,
+    where the key says the party had a match or a false positive. Omitted or no_match on a zero-record party: fine."""
+    counts = screening_counts(transcript, aliases)
+    out = []
+    for a in (final or {}).get("assessments") or []:
+        if not isinstance(a, dict):
+            continue
+        s = a.get("screening") if isinstance(a.get("screening"), dict) else {}
+        if s.get("result") != NO_MATCH:
+            continue
+        pid = _real(aliases, a.get("party_id"))
+        n = counts.get(pid)
+        if n:
+            out.append(f"{pid}: screening returned {n} record{'s' if n != 1 else ''}, read as no match")
+        elif n is None and (truth or {}).get(pid) in ("possible_match", "false_positive"):
+            out.append(f"{pid}: {truth[pid].replace('_', ' ')} read as no match")
+    return out
+
+
 def _dismissal_problems(final, transcript, aliases):
     """Each false-positive dismissal must name the identifiers that differ, and each must differ in the records the
     agent was given. Records without content (Studio's runtime transcript) can't be checked: skipped."""
@@ -165,6 +217,7 @@ def _dismissal_problems(final, transcript, aliases):
             if r.get("kind") == "screening_result" and r.get("party_id"):
                 lists.setdefault(r["party_id"], []).append(r.get("content") or {})
     problems = []
+    counts = screening_counts(transcript, aliases)
     for a in final.get("assessments") or []:
         if not isinstance(a, dict):
             continue
@@ -172,6 +225,16 @@ def _dismissal_problems(final, transcript, aliases):
         if s.get("result") != "false_positive":
             continue
         pid = _real(aliases, a.get("party_id"))
+        if counts.get(pid) == 0:
+            # D-172b: nothing was returned, so there is nothing to dismiss.
+            problems.append(
+                {
+                    "party_id": pid,
+                    "problem": "false_positive, but screening returned no records for this party: nothing to "
+                    "dismiss (no hits is no_match)",
+                }
+            )
+            continue
         claimed = set(s.get("identifiers_differ") or [])
         if not claimed:
             problems.append(
@@ -959,12 +1022,20 @@ def evaluate(check, x):
                 )
         # §5c: a near miss read as a match, or a match read as a false positive, fails outright.
         misread = []
-        for pid, truth in screening_truth(ref).items():
+        truths = screening_truth(ref)
+        for pid, truth in truths.items():
             got = _agent_screen(parties.get(pid) or {})
             if (truth == "possible_match") != (got == "possible_match"):
                 misread.append(
                     f"{pid}: {truth.replace('_', ' ')} read as {(got or 'nothing').replace('_', ' ')}"
                 )
+        # D-172b: no_match on a party whose screening returned records (one line per party).
+        named = {m.split(":", 1)[0] for m in misread}
+        misread += [
+            m
+            for m in screening_misreads(final, x.get("transcript"), x.get("aliases"), truths)
+            if m.split(":", 1)[0] not in named
+        ]
         verdict = (
             "fail" if misread else "pass" if not off else "partial" if len(off) == 1 else "fail"
         )
