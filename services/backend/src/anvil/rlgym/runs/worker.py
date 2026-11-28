@@ -507,6 +507,8 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
                 log=agent_log,
                 max_observation_chars=max_obs,
                 max_tool_calls=lim["tool_calls"],
+                # Harness defect H: the protocol names the template's own output fields.
+                output_schema=out_schema,
             )
         else:
             agent_log = {

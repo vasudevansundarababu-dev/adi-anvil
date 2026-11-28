@@ -19,13 +19,38 @@ from anvil.rlgym.common import GymError, system_scope
 from anvil.rlgym.live import approvals
 from anvil.rlgym.live.gateway import Ambiguous, parse_json
 
-PROTOCOL = (
+_HEAD = (
     "You are the agent under evaluation. Work only through the operations listed below. Reply with exactly one JSON "
     'object per turn and nothing else: {"tool": "<operation id>", "args": {...}} to call an operation, or '
-    '{"final": {...}} when you are done (include "decision" and your findings). Observations come back as JSON.'
-    # D-055 (owner-approved): a check operation's observation is the records it covers, not a pass/fail verdict.
-    " Checks return the records they cover, not a verdict; decide from those records."
 )
+# D-055 (owner-approved): a check operation's observation is the records it covers, not a pass/fail verdict.
+_TAIL = " Observations come back as JSON. Checks return the records they cover, not a verdict; decide from those records."
+# Templates without an output schema (e.g. KYC v8): the final's fields are the task's own; unchanged.
+PROTOCOL = _HEAD + '{"final": {...}} when you are done (include "decision" and your findings).' + _TAIL
+
+
+def output_field_names(output_schema):
+    """The final answer's top-level fields, from the template's output schema: required ones first, in its order."""
+    props = list(((output_schema or {}).get("properties") or {}).keys())
+    required = [f for f in (output_schema or {}).get("required") or [] if f in props]
+    return required + [f for f in props if f not in required]
+
+
+def protocol(output_schema=None):
+    """The protocol line the agent is given. Harness defect H (owner, 28 Nov 2026): with an output schema (KYC
+    Judgment C4) the final answer's fields are named from it, never "decision" or any field it doesn't have; the
+    template's "Output fields" part of the task describes each."""
+    names = output_field_names(output_schema)
+    if not names:
+        return PROTOCOL
+    fields = ", ".join(f'"{n}"' for n in names)
+    return (
+        _HEAD
+        + '{"final": {...}} when you are done, with the fields listed under "Output fields" in the task: '
+        + fields
+        + "."
+        + _TAIL
+    )
 MAX_OBS_CHARS = (
     12000  # default; a model version may set params.max_observation_chars (part of its config hash)
 )
@@ -260,6 +285,7 @@ def live_agent(
     max_observation_chars=MAX_OBS_CHARS,
     *,
     max_tool_calls,
+    output_schema=None,
 ):
     """The model's turns as a policy generator. `operations`: [{"operation_id", "input_schema"?}] or names.
     D-169: `max_tool_calls` is the run's one tool-call limit (runs/limits.py; no default here). The agent is told it,
@@ -284,7 +310,7 @@ def live_agent(
     messages = [
         {
             "role": "system",
-            "content": PROTOCOL
+            "content": protocol(output_schema)
             + " "
             + limits.budget_line(max_tool_calls)
             + "\n\nOperations:\n"
