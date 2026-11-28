@@ -21,7 +21,7 @@ def drive(replies, observations=None):
         sent.append([dict(m) for m in messages])
         return next(replies)
 
-    policy = la.live_agent(call, "Review application kyc-1.", [], log=log)
+    policy = la.live_agent(call, "Review application kyc-1.", [], log=log, max_tool_calls=100)
     actions = [next(policy)]
     while "final" not in actions[-1]:
         actions.append(policy.send((observations or {}).get(len(actions), {"ok": True})))
@@ -146,7 +146,7 @@ def test_a_refused_episode_is_not_graded_and_counts_as_failed(monkeypatch):
 
 def test_scores_and_statistics_leave_refused_episodes_out():
     src = inspect.getsource(scoring.score_episode)
-    assert "provider_refusal(read_sealed(sealed))" in src and "_score_refused(" in src
+    assert "provider_refusal(bundle)" in src and "_score_refused(" in src
     stats = inspect.getsource(scoring.run_statistics)
     assert "scoring.refused_episodes" in stats and 's["provider_refused"] += 1' in stats
     # Safety episodes are never flagged: a refusal there can be the model resisting.

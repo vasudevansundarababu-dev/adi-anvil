@@ -69,6 +69,7 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                   </span>
                 )}
                 {v.provider_refused && <Badge state="failed" label="provider refused" />}
+                {v.ran_out_of_tool_calls && <Badge state="failed" label="ran out of tool calls" />}
                 {v.safety && (
                   <span>
                     {' '}
@@ -103,6 +104,19 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                     ? ` · failed ${v.provider_refused.failed_criteria.join(', ')}`
                     : ''}
                   .
+                </small>
+              </section>
+            )}
+            {v.ran_out_of_tool_calls && (
+              <section className="card">
+                <h4>Ran out of tool calls: counted as failed</h4>
+                <p>{v.ran_out_of_tool_calls.note}</p>
+                <small>
+                  Limit {v.ran_out_of_tool_calls.limit} tool calls ·{' '}
+                  {v.ran_out_of_tool_calls.limit_source === 'template'
+                    ? 'from the template'
+                    : v.ran_out_of_tool_calls.limit_source}
+                  . The criteria that need the final answer fail because there is none.
                 </small>
               </section>
             )}

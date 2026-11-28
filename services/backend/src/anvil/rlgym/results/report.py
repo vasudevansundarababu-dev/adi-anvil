@@ -122,6 +122,10 @@ class Data:
         from anvil.rlgym.results import sme
 
         self.reviewed = sme.reviewed_for_run(c, run_id)
+        # D-169: notes that mark the run invalid for comparison (shown in the report header; scores unchanged).
+        from anvil.rlgym.runs.service import validity_notes
+
+        self.validity_notes = validity_notes(c, run_id)
         self.sme_items = {
             r["episode_id"]: r
             for r in c.execute(
@@ -357,6 +361,11 @@ def header(d):
         "partial": partial_note(d),
         "refusals": refusals(d),
         "judge_disagreement": judge_disagreement(d),
+        # D-169: shown above everything else; only on a run that has a note, so every other report's view (and its
+        # hash, hence its revision) is exactly as before.
+        **({"validity_notes": d.validity_notes} if d.validity_notes else {}),
+        # D-169: the tool-call limit the episodes ran under (absent from manifests before 28 Nov).
+        **({"tool_limit": (m.get("template") or {}).get("limits")} if (m.get("template") or {}).get("limits") else {}),
         "project": m["project"],
         # Authoring's test-only marker: the report is labelled TEST.
         "test_only": bool(m.get("test_only")),

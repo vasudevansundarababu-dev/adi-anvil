@@ -55,7 +55,7 @@ def test_a_kyc_judgment_turn_maps_to_plain_chat_messages():
                           serving={"mode": "inference_endpoint", "endpoint_url": EP}, hf_revision=PINNED)
 
     policy = live_agent(call, "Decide the KYC case.", [{"operation_id": "application.read"}],
-                        application_id="kj-1", log=log)
+                        application_id="kj-1", log=log, max_tool_calls=100)
     action = next(policy)
     assert action == {"tool": "application.read", "args": {"application_id": "kj-1"}}
     final = policy.send({"ok": True, "output": {"records": [{"application_id": "kj-1"}]},

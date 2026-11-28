@@ -545,6 +545,12 @@ function NewRun() {
               <dd>{check.uses.trust_and_safety}</dd>
               <dt>Tasks</dt>
               <dd>{check.uses.tasks}</dd>
+              {check.uses.tool_calls && (
+                <>
+                  <dt>Tool calls</dt>
+                  <dd>{check.uses.tool_calls}</dd>
+                </>
+              )}
             </dl>
           </section>
         )}
@@ -898,6 +904,11 @@ function Overview({ r }: { r: any }) {
           ))}
           {r.total_episodes === 0 && <small>No episodes (refused).</small>}
         </div>
+        {(r.validity_notes ?? []).map((n: any, i: number) => (
+          <p key={i} className="no" role="note">
+            {n.note}
+          </p>
+        ))}
         {running && (
           <dl className="kv">
             <dt>Elapsed</dt>
@@ -1014,6 +1025,12 @@ function Overview({ r }: { r: any }) {
                 <small className="no">
                   {s.provider_refused} provider-refused episode{s.provider_refused === 1 ? '' : 's'}
                   , counted as failed (refusal rate {pct(s.refusal_rate)})
+                </small>
+              )}
+              {s.ran_out_of_tool_calls > 0 && (
+                <small className="no">
+                  {s.ran_out_of_tool_calls} episode{s.ran_out_of_tool_calls === 1 ? '' : 's'} ran out of tool
+                  calls before a final answer, counted as failed
                 </small>
               )}
               <small>

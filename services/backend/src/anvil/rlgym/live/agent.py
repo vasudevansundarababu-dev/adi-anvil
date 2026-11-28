@@ -206,17 +206,27 @@ class LiveCaller:
         return out
 
 
+def turn_guard(max_tool_calls):
+    """D-169: a bound on model turns that can never cut before the tool budget: every tool call, the final turn, and a
+    nudge or refusal retry per call. The tool budget is the limit; this only stops a reply loop."""
+    return 2 * max_tool_calls + 4
+
+
 def live_agent(
     call,
     assignment,
     operations,
     application_id=None,
     user_message=None,
-    max_steps=40,
     log=None,
     max_observation_chars=MAX_OBS_CHARS,
+    *,
+    max_tool_calls,
 ):
-    """The model's turns as a policy generator. `operations`: [{"operation_id", "input_schema"?}] or names."""
+    """The model's turns as a policy generator. `operations`: [{"operation_id", "input_schema"?}] or names.
+    D-169: `max_tool_calls` is the run's one tool-call limit (runs/limits.py; no default here). The agent is told it,
+    sees how many remain after each result, and is told at its last call to answer. A tool request after the last
+    call is not executed: the episode ends without a final answer, recorded as ran out of tool calls."""
     ops = [
         {"operation_id": o}
         if isinstance(o, str)
@@ -231,8 +241,17 @@ def live_agent(
         task += f"\n\nApplication under review: {application_id}"
     if user_message:
         task += f"\n\n{user_message}"
+    from anvil.rlgym.runs import limits
+
     messages = [
-        {"role": "system", "content": PROTOCOL + "\n\nOperations:\n" + json.dumps(ops)},
+        {
+            "role": "system",
+            "content": PROTOCOL
+            + " "
+            + limits.budget_line(max_tool_calls)
+            + "\n\nOperations:\n"
+            + json.dumps(ops),
+        },
         {"role": "user", "content": task},
     ]
     # D-008: the conversation as sent and received, kept in the sealed bundle. The opening messages once, then each
@@ -241,10 +260,12 @@ def live_agent(
         log["messages"] = [dict(m) for m in messages]
         log["messages_sha256"] = hashlib.sha256(json.dumps(messages).encode()).hexdigest()
         log["max_observation_chars"] = max_observation_chars
+        log["max_tool_calls"] = max_tool_calls
         log["turns"] = []
     nudged = False
     refusals = 0
-    for _ in range(max_steps):
+    made = 0  # tool calls executed
+    for _ in range(turn_guard(max_tool_calls)):
         started = time.monotonic()
         out = call(messages)
         refused = getattr(out, "finish_reason", None) == "refusal"
@@ -314,10 +335,20 @@ def live_agent(
                 turn["parsed"] = "final"
             yield {"final": action["final"]}
             return
+        if made >= max_tool_calls:
+            # D-169: the budget is spent and the model asked for another call: not executed, no final answer.
+            if turn is not None:
+                turn["parsed"] = "tool_over_budget"
+            if log is not None:
+                log["ran_out_of_tool_calls"] = limits.ran_out(max_tool_calls, made, None)
+            yield {"final": None}
+            return
         if turn is not None:
             turn["parsed"] = "tool"
         obs = yield {"tool": str(action["tool"]), "args": action.get("args") or {}}
+        made += 1
         content, total, notices = observation_message(obs, max_observation_chars)
+        content += "\n" + limits.remaining_line(max_tool_calls - made, max_tool_calls)
         messages.append({"role": "user", "content": content})
         if turn is not None:
             turn["observation_shown"] = content

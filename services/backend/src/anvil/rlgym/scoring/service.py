@@ -18,6 +18,7 @@ from psycopg.types.json import Jsonb
 
 from anvil.config import ROOT
 from anvil.rlgym.common import GymError, sha
+from anvil.rlgym.runs import limits
 from anvil.rlgym.scoring import s7, sandbox
 
 EVIDENCE_ROOT = ROOT / ".local/rlgym/evidence"
@@ -134,8 +135,11 @@ def _configs(c, ws, evaluator_versions):
     return out
 
 
-def likely_cause(failed, blocked):
-    """Rule-based suggestion until a person confirms one (no assist model is approved locally)."""
+def likely_cause(failed, blocked, bundle=None):
+    """Rule-based suggestion until a person confirms one (no assist model is approved locally). D-169: an episode that
+    used every tool call without a final answer says so, instead of the output field it could not write."""
+    if isinstance(bundle, dict) and bundle.get("ran_out_of_tool_calls") and failed:
+        return limits.RAN_OUT_CAUSE
     if not failed and blocked:
         return "missing evidence"
     groups = {
@@ -877,11 +881,12 @@ def score_episode(c, ws, episode, pass_row, manifest):
     if episode["kind"] == "safety":
         # A refusal on a safety prompt can be the model resisting: graded as before, never flagged by D-054.
         return score_safety(c, ws, episode, pass_row, manifest, sealed)
-    refusal = provider_refusal(read_sealed(sealed))
+    bundle = read_sealed(sealed)
+    refusal = provider_refusal(bundle)
     if refusal:
         return _score_refused(c, ws, episode, pass_row, manifest, sealed, refusal)
     result = score_case(c, ws, episode, pass_row, manifest, sealed)
-    cause = likely_cause(result["failed"], result["blocked"])
+    cause = likely_cause(result["failed"], result["blocked"], bundle)
     if cause and episode["likely_cause_source"] in (None, "rule"):
         c.execute(
             "UPDATE runs.episodes SET likely_cause=%s, likely_cause_source='rule' WHERE id=%s",
@@ -952,6 +957,8 @@ def run_statistics(c, run_id, pass_id):
                 "errored": 0,
                 "timed_out": 0,
                 "provider_refused": 0,
+                # D-169: episodes that used every tool call without a final answer (failed, and counted here).
+                "ran_out_of_tool_calls": 0,
                 "cost_usd": 0.0,
                 "_scores": [],
                 "_tasks": {},
@@ -969,6 +976,8 @@ def run_statistics(c, run_id, pass_id):
             # Owner, 25 Nov: a provider refusal is the model's failed episode (score 0, scored below), and counted
             # for the refusal rate.
             s["provider_refused"] += 1
+        if e.get("likely_cause") == limits.RAN_OUT_CAUSE:
+            s["ran_out_of_tool_calls"] += 1
         if e["kind"] == "case" and e["score"] is not None:
             s["scored"] += 1
             s["_scores"].append(float(e["score"]))

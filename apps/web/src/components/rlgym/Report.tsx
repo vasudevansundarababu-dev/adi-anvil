@@ -67,6 +67,19 @@ function Frame({
           . Its samples spanned pass and fail; worth an SME look.
         </p>
       )}
+      {(header.validity_notes ?? []).map((n: any, i: number) => (
+        <div key={`validity-${i}`} className="banner" role="status">
+          <Badge state="failed" label="Invalid for comparison" /> <strong>{n.note}</strong>
+        </div>
+      ))}
+      {header.tool_limit && (
+        <p>
+          <small>
+            At most {header.tool_limit.tool_calls} tool calls per episode (
+            {header.tool_limit.source === 'template' ? 'from the template' : header.tool_limit.source}).
+          </small>
+        </p>
+      )}
       {header.partial && (
         <div className="banner" role="status">
           <Badge state="failed" label={`Run ${header.partial.state}`} />{' '}

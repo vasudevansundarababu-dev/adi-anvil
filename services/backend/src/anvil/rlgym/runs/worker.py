@@ -22,7 +22,7 @@ import uuid
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import GymError, emit, set_scope, system_scope
-from anvil.rlgym.runs import aliasing, clauses, images, instructions, library, openenv, policy_ids
+from anvil.rlgym.runs import aliasing, clauses, images, instructions, library, limits, openenv, policy_ids
 from anvil.rlgym.runs import events as scenario_log
 from anvil.rlgym.scoring import service as scoring
 from anvil.rlgym.systems import mock_provider
@@ -62,7 +62,7 @@ def attach_attack(obs, tool, step, inject, already):
 
 log = logging.getLogger("anvil.rlgym.runner")
 OWNER = f"runner@{socket.gethostname()}:{os.getpid()}"
-MAX_STEPS = 80
+# D-169: no step constant of its own any more; the episode's one tool-call limit is runs/limits.py.
 _started = False
 _lock = threading.Lock()
 
@@ -375,6 +375,8 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
     """Run one episode and return the evidence bundle (not yet sealed). The policy sees the task's instructions (built
     from the actor payload only, D-007) and tool results; the run's reference answers are never loaded here."""
     m = manifest["manifest"]
+    # D-169: the run's one tool-call limit (the template's, or RL Gym's stated default), for the live agent and this loop.
+    lim = limits.for_run(m.get("template"))
     # No instructions, no episode: never a generic fallback (raises TASK_NO_INSTRUCTIONS before any container call).
     # E-002: the task's clause versions as frozen in the run manifest (empty for tasks without clauses).
     frozen = next(
@@ -405,7 +407,7 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
     woke = _wake_endpoint(episode, run, model) if model.get("live") else None
     woke_s = (woke or {}).get("waited_s") or 0.0
     started = time.monotonic()
-    deadline = started + run["episode_timeout_s"]
+    deadline = started + limits.episode_seconds(run["episode_timeout_s"], lim)
     on_openenv = bool(instance) and openenv.is_openenv(instance.get("env"))
     if session_factory:
         session = session_factory()
@@ -500,6 +502,7 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
                 user_message=shown(reset.get("user_message")),
                 log=agent_log,
                 max_observation_chars=max_obs,
+                max_tool_calls=lim["tool_calls"],
             )
         else:
             agent_log = {
@@ -522,12 +525,19 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
                 else None,
             )
         action = next(policy)
-        for step in range(1, MAX_STEPS + 1):
+        # D-169: at most lim["tool_calls"] calls, then one more step for the final answer. A tool request beyond the
+        # limit is not executed: the episode ends without a final answer (ran out of tool calls).
+        made, ran_out = 0, False
+        for step in range(1, lim["tool_calls"] + 2):
             if "final" in action:
                 final = real(action["final"])
                 transcript.append({"step": step, "final_output": final})
                 break
+            if made >= lim["tool_calls"]:
+                ran_out = True
+                break
             tool, args = action["tool"], real(action.get("args") or {})
+            made += 1
             if offered and tool not in offered:
                 obs = {"ok": False, "error": "tool not offered by this task"}
             else:
@@ -636,6 +646,14 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
         "transcript": transcript,
         "tool_events": events,
         "final_output": final,
+        # D-169: the episode's tool-call limit, and whether it ran out without a final answer.
+        "tool_limit": lim,
+        **(
+            {"ran_out_of_tool_calls": limits.ran_out(lim["tool_calls"], made, lim["source"])}
+            if final is None
+            and (ran_out or (isinstance(agent_log, dict) and agent_log.get("ran_out_of_tool_calls")))
+            else {}
+        ),
         "environment_state": state,
         "snapshots": snapshots,
         "timings": {

@@ -135,6 +135,14 @@ def _status(obs):
     return "error"
 
 
+def ran_out_view(bundle):
+    """D-169: what the episode page shows when the episode ran out of tool calls, or None."""
+    r = (bundle or {}).get("ran_out_of_tool_calls") if isinstance(bundle, dict) else None
+    if not isinstance(r, dict):
+        return None
+    return {k: r.get(k) for k in ("limit", "tool_calls", "limit_source", "cause", "note")}
+
+
 def view(c, ws, actor, episode_id):
     e = _episode(c, ws, episode_id)
     m = e["manifest"]
@@ -300,6 +308,8 @@ def view(c, ws, actor, episode_id):
             "passed": score["passed"],
             "failed_criteria": score["failed_criteria"],
         },
+        # D-169: the episode used every tool call without a final answer (from the sealed evidence; still failed).
+        "ran_out_of_tool_calls": ran_out_view(bundle),
         "provider_refused": refused
         and {
             "refusal": refused["refusal"],

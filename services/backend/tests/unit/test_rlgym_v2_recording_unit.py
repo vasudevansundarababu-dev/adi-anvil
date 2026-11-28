@@ -41,6 +41,7 @@ def test_the_conversation_is_logged_turn_by_turn():
         application_id="kyc-1",
         user_message="Hello from reset",
         log=log,
+        max_tool_calls=100,
         max_observation_chars=1000,
     )
     assert next(policy) == {"tool": "application.read", "args": {}}
@@ -64,7 +65,7 @@ def test_the_conversation_is_logged_turn_by_turn():
 
 def test_no_log_requested_keeps_the_old_behaviour():
     replies = iter([Reply('{"final": {"decision": "x"}}')])
-    assert next(la.live_agent(lambda m: next(replies), "Do it.", [])) == {
+    assert next(la.live_agent(lambda m: next(replies), "Do it.", [], max_tool_calls=100)) == {
         "final": {"decision": "x"}
     }
 

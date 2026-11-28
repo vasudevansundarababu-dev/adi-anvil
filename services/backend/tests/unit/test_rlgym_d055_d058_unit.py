@@ -137,7 +137,7 @@ def test_the_retry_is_in_the_call_ledger_at_no_cost_and_on_the_episode_turn(monk
     g, _ = scripted(httpx.ConnectTimeout, OK)
     caller, rows = _caller(monkeypatch, g)
     log = {}
-    policy = agent.live_agent(caller, "Review the application.", ["case.read"], log=log)
+    policy = agent.live_agent(caller, "Review the application.", ["case.read"], log=log, max_tool_calls=100)
     assert "final" in next(policy)
     assert [r[0] for r in rows] == ["error", "ok"]
     retry = rows[0][1]
@@ -161,7 +161,7 @@ def test_d055_the_guide_says_checks_return_records_not_a_verdict():
     line = "Checks return the records they cover, not a verdict; decide from those records."
     assert line in agent.PROTOCOL
     log = {}
-    policy = agent.live_agent(lambda m: None, "Task.", ["case.read"], log=log)
+    policy = agent.live_agent(lambda m: None, "Task.", ["case.read"], log=log, max_tool_calls=100)
     with contextlib.suppress(Exception):
         next(policy)
     assert line in log["messages"][0]["content"]

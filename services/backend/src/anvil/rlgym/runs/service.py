@@ -19,7 +19,7 @@ from psycopg.types.json import Jsonb
 from anvil.rlgym import integrations
 from anvil.rlgym.catalog import selection
 from anvil.rlgym.common import GymError, audit, emit, new_id, require, sha
-from anvil.rlgym.runs import aliasing, clauses, images, instructions, openenv, sampling
+from anvil.rlgym.runs import aliasing, clauses, images, instructions, limits, openenv, sampling
 from anvil.rlgym.scoring import s7
 from anvil.rlgym.scoring import service as scoring
 from anvil.rlgym.suites import service as suites
@@ -830,6 +830,8 @@ def _uses(r):
         if r.get("prompts")
         else "off",
         "tasks": f"all {len(r.get('tasks') or [])} ready tasks of the project",
+        # D-169: the episode's one tool-call limit (the template's, or RL Gym's stated default).
+        "tool_calls": limits.label(limits.for_activation(r["activation"])) if r.get("activation") else None,
     }
 
 
@@ -909,6 +911,8 @@ def _manifest(run_id, check):
             "name": act["name"],
             "template_sha256": act["template_sha256"],
             "pass_mark": float(act["pass_mark"]),
+            # D-169: frozen with the run: the live agent and the runner loop both read it.
+            "limits": limits.for_activation(act),
             # A test-channel template activation (TEST; absent for releases).
             **({"channel": "test"} if act.get("channel") == "test" else {}),
             # KYC Judgment C4: the output schema the agent is shown (absent for templates without one, e.g. v8).
@@ -1725,6 +1729,8 @@ def get_run(ctx, run_id):
         "report_available": report_gate(run["state"], latest and latest["finished_at"]),
         "note": MOCK_NOTE if run["execution_mode"] == "controlled_mock" else LIVE_NOTE,
         "live_spend": _live_spend(ctx, run_id, m),
+        # D-169: notes that mark this run invalid for comparison (additive; its scores are as they were).
+        "validity_notes": validity_notes(ctx.c, run_id),
     }
 
 
@@ -1870,6 +1876,24 @@ def episode_scores(ctx, run_id):
     }
 
 
+def validity_notes(c, run_id):
+    """D-169: the append-only notes that mark a run invalid for comparison (newest last); [] for almost every run."""
+    return [
+        dict(r)
+        for r in c.execute(
+            """SELECT note, cause, created_by, created_at FROM runs.run_validity_notes WHERE run_id=%s
+               ORDER BY created_at, id""",
+            (run_id,),
+        ).fetchall()
+    ]
+
+
+def validity_check(notes_by_run, *run_ids):
+    """(ok, detail): False when any of the runs carries a validity note, naming each run and its note."""
+    marked = [f"{rid}: {n['note']}" for rid in run_ids for n in notes_by_run.get(rid) or []]
+    return (False, "; ".join(marked)) if marked else (True, None)
+
+
 def compare(ctx, baseline_id, compared_id):
     """Two runs are comparable only on the same suite version and the same environment and evaluator versions."""
     require(
@@ -1911,6 +1935,11 @@ def compare(ctx, baseline_id, compared_id):
         "Same evaluator versions",
         "; ".join(f"{c} v{v}" for c, v in sorted(va ^ vb)) or "a run has no scoring pass",
     )
+    # D-169: a run marked invalid for comparison (e.g. run-0249, cut at 40 turns) is never compared.
+    ok, detail = validity_check(
+        {r: validity_notes(ctx.c, r) for r in (baseline_id, compared_id)}, baseline_id, compared_id
+    )
+    check("valid_for_comparison", ok, "Neither run is marked invalid for comparison", detail)
     sa, sb = episode_scores(ctx, baseline_id), episode_scores(ctx, compared_id)
     check(
         "scored",

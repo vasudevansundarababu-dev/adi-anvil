@@ -8,6 +8,7 @@ from psycopg.types.json import Jsonb
 
 from anvil.rlgym.catalog import evaluators, selection, verifier
 from anvil.rlgym.common import GymError, audit, emit, require, sha
+from anvil.rlgym.runs import limits
 
 
 def _required(doc):
@@ -434,6 +435,8 @@ def activate(c, ws, actor, doc):
                 details={"sop_id": filled.get("sop_id"), "version": filled.get("version")},
             )
         return existing, False
+    # D-169: refused here when malformed, before anything is stored.
+    stated_limits = limits.from_doc(doc)
     result = validate(c, ws, doc, allow_test=channel == "test")
     kct = known_case_tests(
         c,
@@ -479,8 +482,8 @@ def activate(c, ws, actor, doc):
         """INSERT INTO catalog.template_activations(workspace_id,template_id,version,template_key,name,mode,spec_sha256,template_sha256,
              forge_template_id,forge_version,studio_release,default_bindings,workflow,case_dimensions,pass_mark,checks,state,state_reason,
              activated_at,activated_by,forge_template_version_hash,expected_values_from,failure_taxonomy,edge_cases,slice_lists,verifier_files,
-             policy_bindings,output_schema,channel,sop)
-           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+             policy_bindings,output_schema,channel,sop,execution_limits)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
         (
             ws,
             doc["template_id"],
@@ -513,6 +516,8 @@ def activate(c, ws, actor, doc):
             channel,
             # KYC Judgment: the Bank SOP the agent's audit trail is numbered by (sop_step).
             Jsonb(doc.get("sop")) if isinstance(doc.get("sop"), dict) else None,
+            # D-169: the template's execution limits (tool_calls, wall_seconds), when the document states them.
+            Jsonb(stated_limits) if stated_limits else None,
         ),
     ).fetchone()
     for cr in doc["criteria"]:
