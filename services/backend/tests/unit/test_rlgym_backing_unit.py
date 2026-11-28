@@ -193,6 +193,20 @@ def test_every_tool_is_covered_not_only_policy_read():
     assert n == 1 and leaks(shown) == []
 
 
+def test_the_approval_block_never_carries_the_approvers_id_to_the_agent():
+    """The real 605fed3e library (28 Nov) has, per rule version, approval {approved_by, approved_at}, and approved_by
+    is the same person as the expert backing's `by`. No policy.read has served it so far (410 sealed observations
+    checked), but if an environment ever does, the agent still never sees the id or the time."""
+    obs = {"ok": True, "output": {"records": [
+        {"rule_id": "R-A", "text": "t", "approval": {"approved_by": EXPERT_ID, "approved_at": AT, "state": "approved"}},
+        {"rule_id": "R-B", "text": "t", "approved_by": EXPERT_ID},
+    ]}}
+    shown, n = library.for_agent(obs, "policy.read")
+    assert n == 3 and leaks(shown) == []  # one per key dropped
+    assert shown["output"]["records"][0]["approval"] == {"state": "approved"}
+    assert shown["output"]["records"][1] == {"rule_id": "R-B", "text": "t"}
+
+
 def test_an_observation_without_backing_is_passed_through_as_is():
     obs = {"ok": True, "output": {"records": [{"rule_id": "R", "text": "t"}]}}
     assert library.for_agent(obs, "policy.read")[0] is obs

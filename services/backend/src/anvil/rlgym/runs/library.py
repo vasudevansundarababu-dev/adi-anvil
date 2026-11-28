@@ -48,6 +48,9 @@ EXPERT_NAME_KEYS = (
     "backing_by",
     "backing_note",
 )
+# Dropped from the agent's view at any depth, backing or not: the 605fed3e library's approval block names the same
+# person as the expert backing's `by` (28 Nov 2026). No environment has served it so far; this keeps it that way.
+APPROVER_KEYS = ("approved_by", "approved_at")
 
 
 def backing_kind(backing):
@@ -113,6 +116,9 @@ def _agent_record(x):
     for k, v in x.items():
         if expert and k in EXPERT_NAME_KEYS:
             continue
+        if k in APPROVER_KEYS:
+            n += 1
+            continue
         if has and k == "backing":
             n += changed
             if shown is not _DROP:
@@ -125,8 +131,9 @@ def _agent_record(x):
 
 def agent_view(x):
     """(x as the agent may see it, changed count): every backing, at any depth, reduced to EXPERT_BACKING_LABEL or
-    "document_quote" (anything else dropped), and the keys that could name an expert dropped beside an expert
-    backing. x itself is never changed; with nothing to change, x is returned as is."""
+    "document_quote" (anything else dropped), the keys that could name an expert dropped beside an expert backing,
+    and approved_by / approved_at dropped everywhere. x itself is never changed; with nothing to change, x is
+    returned as is."""
     shown, n = _agent_record(x)
     return (shown, n) if n else (x, 0)
 
