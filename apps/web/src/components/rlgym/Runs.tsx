@@ -872,7 +872,7 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
 }
 
 const SEGMENTS: [string, string][] = [
-  ['scored', 'Scored'],
+  ['scored', 'Finished'],
   ['scoring', 'Scoring'],
   ['running', 'Running'],
   ['queued', 'Queued'],
@@ -1304,8 +1304,8 @@ function Episodes({ id, r }: { id: string; r: any }) {
                           <Badge state="failed" label="provider refused" />
                         ) : (
                           <Badge
-                            state={e.state === 'scored' ? 'ready' : e.state}
-                            label={e.state.replace('_', ' ')}
+                            state={e.state === 'scored' ? 'draft' : e.state}
+                            label={e.state === 'scored' ? 'finished' : e.state.replace(/_/g, ' ')}
                           />
                         )}
                         {e.last_error && <small>{e.last_error}</small>}
@@ -1317,7 +1317,15 @@ function Episodes({ id, r }: { id: string; r: any }) {
                             ? 'excluded from score (scored before 25 Nov)'
                             : e.score === null
                               ? '—'
-                              : `${e.score}${e.passed ? ' · passed' : ' · failed'}`}
+                              : (
+                                  <>
+                                    <Badge
+                                      state={e.passed ? 'ready' : 'failed'}
+                                      label={e.passed ? 'Passed' : 'Failed'}
+                                    />{' '}
+                                    {e.score}
+                                  </>
+                                )}
                         {e.failed_criteria?.length ? (
                           <small>{e.failed_criteria.join(', ')}</small>
                         ) : null}

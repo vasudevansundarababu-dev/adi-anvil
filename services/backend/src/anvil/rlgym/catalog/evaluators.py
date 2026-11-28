@@ -562,6 +562,9 @@ def fix_known_cases(config, base, sent):
             "consistency": judgment_configs.CONSISTENCY_5E_KNOWN_CASES,
             "decision_next_action": judgment_configs.DECISION_5E_KNOWN_CASES,
         }.get(judgment_configs.grader_of(config), {})
+    if judgment_configs.grader_of(config) == "rules_applied" and (config or {}).get("rules") == "decisive":
+        # Owner, 28 Nov 2026: decisive rules only; its own known cases replace allowed / disallowed.
+        rule = judgment_configs.decisive_known_cases(base)
     return {**(base or {}), **rule, **sent}
 
 

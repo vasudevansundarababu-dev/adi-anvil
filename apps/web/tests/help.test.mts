@@ -36,3 +36,29 @@ test('D-120: every /gym pager shows 10 rows a page', () => {
   assert.ok(src('Cases.tsx').includes('limit: String(PAGE_SIZE)'));
   for (const f of ['Runs.tsx', 'Cases.tsx']) assert.ok(!/\* 50\b|'50'/.test(src(f)), f);
 });
+
+test('Passed / Failed is the result, apart from the run state; a finished episode is never "passed" by colour', () => {
+  for (const f of ['Runs.tsx', 'Episode.tsx']) {
+    const s = src(f);
+    assert.ok(!s.includes("state={e.state === 'scored' ? 'ready'"), f);
+    assert.ok(
+      s.includes("label={e.passed ? 'Passed' : 'Failed'}") ||
+        s.includes("label={v.score.passed ? 'Passed' : 'Failed'}"),
+      f,
+    );
+  }
+  assert.ok(src('Episode.tsx').includes("return state === 'scored' ? 'finished'"));
+  assert.ok(!src('Runs.tsx').includes("' · passed'"));
+});
+
+test('D-174: the episode page shows why there is no final answer', () => {
+  const s = src('Episode.tsx');
+  assert.ok(s.includes('No final answer: counted as failed'));
+  assert.ok(s.includes("unreadable_final: 'final answer unreadable'"));
+});
+
+test('The environment case count reads cases, or total for catalogs that use it', () => {
+  const s = src('Admin.tsx');
+  assert.ok(s.includes('{v.case_catalog?.cases ?? v.case_catalog?.total ?? '));
+  assert.ok(s.includes('{cat.cases ?? cat.total ?? '));
+});

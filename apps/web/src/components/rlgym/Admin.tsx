@@ -104,7 +104,7 @@ function Environments() {
                     <td>v{v.version}</td>
                     <td>
                       <code>{v.seed_family}</code>
-                      <small>{v.case_catalog?.cases} cases</small>
+                      <small>{v.case_catalog?.cases ?? v.case_catalog?.total ?? '—'} cases</small>
                     </td>
                     <td>
                       <Badge
@@ -294,7 +294,7 @@ function EnvironmentPage({ vid }: { vid: string }) {
                 <div className="grid4">
                   <div className="stat">
                     <small>Cases</small>
-                    <strong>{cat.cases}</strong>
+                    <strong>{cat.cases ?? cat.total ?? '—'}</strong>
                   </div>
                   <div className="stat">
                     <small>Application types</small>

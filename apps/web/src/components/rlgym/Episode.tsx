@@ -19,6 +19,20 @@ const CAUSES: [string, string][] = [
   ['infrastructure', 'Infrastructure'],
 ];
 
+
+// D-174: why an episode has no final answer, in a few words (the full reason is on the card).
+const NO_FINAL: Record<string, string> = {
+  unreadable_final: 'final answer unreadable',
+  ran_out_of_tool_calls: 'ran out of tool calls',
+  provider_refused: 'provider refused',
+  no_final_answer: 'no final answer',
+};
+
+/** The run state of an episode in words: "scored" is a finished episode, whatever its result. */
+export function stateLabel(state: string): string {
+  return state === 'scored' ? 'finished' : state.replace(/_/g, ' ');
+}
+
 export default function Episode({ runId, episodeId }: { runId: string; episodeId: string }) {
   const { ws, me, say } = useGym();
   const from = useSearchParams().get('from');
@@ -59,16 +73,22 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
             <div className="between">
               <h3>
                 {e.task_id} · r{e.task_revision} · {e.case_id}{' '}
-                <Badge
-                  state={e.state === 'scored' ? 'ready' : e.state}
-                  label={e.state.replace('_', ' ')}
-                />{' '}
+                {/* The run state (finished, errored, ...) and the result (Passed / Failed) are two things: a finished
+                    episode that failed is never shown as passed. */}
+                <Badge state={e.state === 'scored' ? 'draft' : e.state} label={stateLabel(e.state)} />{' '}
                 {v.score && (
-                  <span>
-                    {v.score.score} / 100 · {v.score.passed ? 'passed' : 'failed'}
-                  </span>
+                  <>
+                    <Badge
+                      state={v.score.passed ? 'ready' : 'failed'}
+                      label={v.score.passed ? 'Passed' : 'Failed'}
+                    />{' '}
+                    <span>{v.score.score} / 100</span>
+                  </>
                 )}
                 {v.provider_refused && <Badge state="failed" label="provider refused" />}
+                {v.no_final && !v.ran_out_of_tool_calls && (
+                  <Badge state="failed" label={NO_FINAL[v.no_final.kind] ?? 'no final answer'} />
+                )}
                 {v.ran_out_of_tool_calls && <Badge state="failed" label="ran out of tool calls" />}
                 {v.safety && (
                   <span>
@@ -118,6 +138,13 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                     : v.ran_out_of_tool_calls.limit_source}
                   . The criteria that need the final answer fail because there is none.
                 </small>
+              </section>
+            )}
+            {v.no_final && !v.ran_out_of_tool_calls && !v.provider_refused && (
+              <section className="card">
+                <h4>No final answer: counted as failed</h4>
+                <p>{v.no_final.label}</p>
+                {v.no_final.turns?.length ? <small>Turns {v.no_final.turns.join(', ')}.</small> : null}
               </section>
             )}
             <PolicyMapRecord record={v.policy_map} />

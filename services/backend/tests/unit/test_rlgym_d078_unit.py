@@ -66,7 +66,8 @@ def test_no_final_output_after_the_agent_ran_fails_every_output_check():
         assert line["verdict"] == "fail", check
         assert line["actual"] == {"reason": judgment.NO_FINAL_OUTPUT}, check
         assert line["critical"] is False
-    assert judgment.NO_FINAL_OUTPUT == "no final output (step limit)"
+    # D-174 (28 Nov): the fallback text no longer claims a step limit; the real reason is used when the evidence has one.
+    assert judgment.NO_FINAL_OUTPUT == "no final output (reason not recorded)"
     assert judgment.evaluate("tool_calls", x)["verdict"] != "blocked"  # graded on the calls made
 
 

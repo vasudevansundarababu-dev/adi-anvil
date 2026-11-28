@@ -19,11 +19,13 @@ import threading
 import time
 import uuid
 
+import psycopg
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import GymError, emit, set_scope, system_scope
 from anvil.rlgym.runs import aliasing, clauses, images, instructions, library, limits, openenv, policy_ids
 from anvil.rlgym.runs import events as scenario_log
+from anvil.rlgym.runs import outcome
 from anvil.rlgym.scoring import service as scoring
 from anvil.rlgym.systems import mock_provider
 
@@ -75,6 +77,8 @@ def _gateway():
 
 
 GATEWAY_FACTORY = _gateway
+
+from anvil.rlgym.live.agent import DatabaseLost  # noqa: E402  (D-173)
 
 
 def _wake_endpoint(episode, run, model):
@@ -719,6 +723,10 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
             },
             zen=m.get("clause_engine"),
         )
+    # D-174: why there is no final answer, when there isn't one (sealed with the evidence).
+    reason = outcome.no_final(bundle)
+    if reason:
+        bundle["no_final"] = reason
     return bundle
 
 
@@ -797,6 +805,57 @@ def _finish_attempt(c, episode, outcome, note=None):
     )
 
 
+# D-173: how long a runner thread waits for the database to come back to end a try it lost the database in (the lease
+# is longer, and lease recovery stays the fallback).
+DB_RECOVERY_S = 300
+
+
+def _with_database(ws, write, wait_s=None):
+    """Run write(c) in one transaction, retrying while the database is unreachable, for up to wait_s seconds. True once
+    it committed; False if the database never came back (the caller falls back to lease recovery)."""
+    deadline = time.monotonic() + (DB_RECOVERY_S if wait_s is None else wait_s)
+    while True:
+        try:
+            with system_scope(ws) as c:
+                write(c)
+            return True
+        except psycopg.OperationalError:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            time.sleep(min(5.0, left))
+
+
+def database_lost(ws, episode, run, exc, wait_s=None):
+    """D-173: the database went away mid-episode (beyond the connect retry). This try ends at once: the trajectory so
+    far is kept, every answered-but-unrecorded model call is written once (exc.pending), the attempt is closed and the
+    episode is requeued (or errored when its retries are spent), all in one transaction once the database is back. The
+    try's recorded calls stay as they are; nothing is counted twice. Returns "retry", "errored" or "lease" (the
+    database never came back: lease recovery requeues it later, as before)."""
+    kept = keep_trajectory(ws, episode, exc, "errored", "database connection lost")
+    again = episode["tries"] <= run["infra_retries"]
+    note = "D-173: database connection lost mid-episode; this try ended and the episode was " + (
+        "requeued" if again else "errored (no retries left)"
+    )
+
+    def write(c):
+        for pending in getattr(exc, "pending", ()) or ():
+            pending(c)
+        _kept_event(c, ws, episode, kept)
+        _finish_attempt(c, episode, "errored", note)
+        # Only this try: if lease recovery already moved the episode on, its newer try is left alone.
+        c.execute(
+            """UPDATE runs.episodes SET state=%s, lease_owner=NULL, lease_until=NULL, last_error=%s
+               WHERE id=%s AND state='running' AND tries=%s""",
+            ("queued" if again else "errored", note, episode["id"], episode["tries"]),
+        )
+
+    if _with_database(ws, write, wait_s):
+        return "retry" if again else "errored"
+    log.error("D-173: database still unreachable; %s is left to lease recovery", episode["id"])
+    return "lease"
+
+
 def run_episode(ws, episode, session_factory=None):
     run, manifest, instance, actor = _context(ws, episode)
     try:
@@ -805,6 +864,9 @@ def run_episode(ws, episode, session_factory=None):
         ):
             raise RuntimeError("environment instance is not running")
         bundle = execute(episode, run, manifest, instance, actor, session_factory)
+    except (DatabaseLost, psycopg.OperationalError) as exc:
+        # D-173: before the generic handler (DatabaseLost is a RuntimeError), whose own writes would need the database.
+        return database_lost(ws, episode, run, exc)
     except TimeoutError as exc:
         kept = keep_trajectory(ws, episode, exc, "timed_out", "episode timeout")
         with system_scope(ws) as c:

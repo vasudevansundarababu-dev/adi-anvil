@@ -276,8 +276,26 @@ def _rationale_v3(config=None):
     }
 
 
+DECISIVE_REASON = (
+    "Owner, 28 Nov 2026 (decisive rules only): rules_applied grades only the rules the reference's decision rests on "
+    "(each issue's rules and each missing fact's why_needed). A missing decisive rule fails; citing another applicable "
+    "rule is not graded; citing a rule that doesn't apply or doesn't exist is still wrong. rule_in_force is unchanged"
+)
+
+
+def _decisive(config):
+    return {
+        "defect": "owner 28 Nov: decisive rules only",
+        "reason": DECISIVE_REASON,
+        "source": "rlgym:decisive-rules",
+        "config": {**{k: v for k, v in (config or {}).items() if k != "known_cases"}, "rules": "decisive"},
+    }
+
+
 def suggested(cid, config):
     """The suggested fix for this configuration, unless its configuration already is that fix."""
+    if cid == "kyc-judgment-rubric-v1:rules_applied":
+        return None if (config or {}).get("rules") == "decisive" else _decisive(config)
     if cid == "kyc-judgment-rubric-v1:rationale":
         fix = _rationale_v3(config)
         return None if ((config or {}).get("live_judge") or {}) == fix["config"]["live_judge"] else fix

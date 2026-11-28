@@ -46,7 +46,13 @@ def _entries(transcript):
 
 # Coordinator, 26 Nov: an episode that ran but delivered no final output (the step limit) fails every check that grades
 # the output; tool_calls is graded on the calls made. With no evidence at all (a known case) it stays blocked.
-NO_FINAL_OUTPUT = "no final output (step limit)"
+# D-174: the reason when the evidence names none (the real one, from runs/outcome.py, is used whenever there is one).
+NO_FINAL_OUTPUT = "no final output (reason not recorded)"
+
+
+def no_final_reason(x):
+    """D-174: what the criteria say for an episode with no final answer."""
+    return ((x or {}).get("no_final") or {}).get("label") or NO_FINAL_OUTPUT
 
 
 # An operation name (e.g. "operation.read", "policy.read"): dot-separated lowercase words, no digits or hyphens, so a
@@ -213,6 +219,56 @@ def expected_rules(lib, case, fired, transcript, submitted_at=None):
         as_of_sequence=recommend_sequence(transcript),
         submitted_at=submitted_at,
     )["applies"]
+
+
+def decisive_rules(ref):
+    """Owner, 28 Nov 2026 (decisive rules only): the (rule_id, version) pairs the reference's decision rests on, as
+    Studio's answer key records them today: each issue's `rules` (what makes the party's outcome, request or referral)
+    and each missing fact's `why_needed`, at the version the reference applies. An id the reference doesn't apply to
+    this case is left out (e.g. a non-US validity rule listed on a US citizen's expired-ID issue)."""
+    applied = {r["rule_id"]: r["version"] for r in ref.get("rules_applied") or [] if isinstance(r, dict)}
+    ids = [rid for i in ref.get("issues") or [] if isinstance(i, dict) for rid in i.get("rules") or []]
+    ids += [m.get("why_needed") for m in ref.get("facts_missing") or [] if isinstance(m, dict)]
+    return sorted({(rid, applied[rid]) for rid in ids if rid in applied})
+
+
+DECISIVE_NONE = (
+    "the reference records no deciding rule for this case (no issue and no missing fact names one); Studio's answer "
+    "key would have to name the rules behind a clear outcome and the risk rating"
+)
+
+
+def rules_applied_decisive(x, ref, final):
+    """rules_applied, decisive rules only (owner, 28 Nov 2026; evaluator configuration `"rules": "decisive"`).
+    - A decisive rule (decisive_rules) not cited, or cited at another version, fails.
+    - Citing any other rule that applies to the case (the pinned library's conditions, or the reference's own list) is
+      not graded.
+    - Citing a rule that doesn't apply, an id that doesn't exist, or another version of an applicable rule is wrong.
+    - With no decisive rule recorded, the line is not applicable unless a wrong rule is cited (then it fails).
+    Same verdicts as rules_applied: pass with nothing off; partial with one thing off and the right recommendation."""
+    if ref.get("rules_applied") is None:
+        return _line("blocked", expected="the reference's rules (reference.v2 rules_applied)")
+    decisive = set(decisive_rules(ref))
+    applies = {_key(r) for r in ref.get("rules_applied") or [] if isinstance(r, dict)}
+    if x.get("library") and x.get("case"):
+        applies |= {_key(e) for e in expected_rules(x["library"], x["case"], x.get("fired"), x.get("transcript"))}
+    got = {_key(g) for g in final.get("rules_applied") or [] if isinstance(g, dict)}
+    missing = sorted(decisive - got)
+    wrong = sorted(k for k in got if k not in applies)
+    ids_applying = {r for r, _ in applies}
+    actual = {
+        "missing": [{"rule_id": r, "version": n} for r, n in missing],
+        "wrong": [{"rule_id": r, "version": n} for r, n in wrong if r not in ids_applying],
+        "stale": [{"rule_id": r, "version": n} for r, n in wrong if r in ids_applying],
+        "not_graded": [{"rule_id": r, "version": n} for r, n in sorted(got - decisive - set(wrong))],
+    }
+    expected = [{"rule_id": r, "version": n} for r, n in sorted(decisive)]
+    if not decisive and not wrong:
+        return _line("not_applicable", actual, DECISIVE_NONE)
+    off = len(missing) + len(wrong)
+    right = final.get("recommendation") == ref.get("recommendation")
+    verdict = "pass" if off == 0 else "partial" if off == 1 and right else "fail"
+    return _line(verdict, actual, expected or DECISIVE_NONE)
 
 
 def rules_applied(expected, got, governs_truth, decision_right, placeholders=None, ungraded=None):
@@ -580,7 +636,7 @@ def evaluate(check, x):
     if wait:
         return _line("not_applicable", expected={wait[0]: wait[1]})
     if check != "tool_calls" and x.get("final") is None:
-        return _line("fail", {"reason": NO_FINAL_OUTPUT}, "the agent's final output")
+        return _line("fail", {"reason": no_final_reason(x)}, "the agent's final output")
     fired = [
         f
         for f in x.get("fired") or []
@@ -648,6 +704,8 @@ def evaluate(check, x):
             actual,
             [with_backing({"rule_id": e["rule_id"], "version": e["version"]}) for e in exp],
         )
+    if check == "rules_applied_decisive":
+        return rules_applied_decisive(x, ref, final)
     if check == "rule_in_force":
         if not fired:
             return _line("not_applicable", expected="no bulletin was published in this episode")

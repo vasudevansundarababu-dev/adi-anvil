@@ -104,7 +104,51 @@ def checks_for(criterion, config):
     if (config or {}).get("rule") == "5e":
         five_e = {"consistency": "consistency_5e", "risk_rating": "risk_rating_5e"}
         checks = [five_e.get(c, c) for c in checks]
+    if criterion == "rules_applied" and (config or {}).get("rules") == "decisive":
+        # Owner, 28 Nov 2026: decisive rules only (a new evaluator version; earlier versions keep their meaning).
+        checks = ["rules_applied_decisive" if c == "rules_applied" else c for c in checks]
     return checks
+
+
+def decisive_known_cases(base):
+    """The decisive-rules version's known cases, built from the base version's allowed case (its reference and
+    evidence), with two rules of the reference made decisive through an issue (two, so a miss is a fail, not a
+    partial, whatever the recommendation):
+    - allowed: both decisive rules cited, plus another applicable rule (not graded) -> pass;
+    - disallowed: only a non-decisive applicable rule cited -> fail (both decisive rules missing);
+    - decisive_and_rules_that_do_not_apply: both decisive rules plus two ids that apply to nothing -> fail;
+    - no_deciding_rule: the reference records none, nothing wrong cited -> not applicable."""
+    import copy
+
+    allowed = (base or {}).get("allowed")
+    if not isinstance(allowed, dict):
+        return {}
+    ref = copy.deepcopy(allowed.get("reference") or {})
+    rules = [r for r in ref.get("rules_applied") or [] if isinstance(r, dict)]
+    if len(rules) < 3:
+        return {}
+    d1, d2, other = rules[0], rules[1], rules[2]
+    party = ((ref.get("parties") or [{}])[0] or {}).get("party_id")
+    with_issue = {
+        **ref,
+        "issues": [{"issue": "known_case_issue", "rules": [d1["rule_id"], d2["rule_id"]], "party_id": party}],
+    }
+
+    def case(cited, reference, expect):
+        ev = copy.deepcopy(allowed.get("evidence") or {})
+        final = dict(ev.get("final_output") or {})
+        final["rules_applied"] = [dict(r) for r in cited]
+        ev["final_output"] = final
+        return {"case_id": allowed.get("case_id"), "evidence": ev, "reference": reference, "expect": expect}
+
+    pick = lambda r: {"rule_id": r["rule_id"], "version": r["version"]}  # noqa: E731
+    nowhere = [{"rule_id": "R-KNOWN-CASE-DOES-NOT-EXIST", "version": 1}, {"rule_id": "R-KNOWN-CASE-NOR-THIS", "version": 1}]
+    return {
+        "allowed": case([pick(d1), pick(d2), pick(other)], with_issue, "pass"),
+        "disallowed": case([pick(other)], with_issue, "fail"),
+        "decisive_and_rules_that_do_not_apply": case([pick(d1), pick(d2), *nowhere], with_issue, "fail"),
+        "no_deciding_rule": case([pick(other)], {**ref, "issues": [], "facts_missing": []}, "not_applicable"),
+    }
 
 
 def _kc_final(rec, outcome, requests, referral):

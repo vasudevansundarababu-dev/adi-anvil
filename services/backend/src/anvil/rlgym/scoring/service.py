@@ -135,11 +135,23 @@ def _configs(c, ws, evaluator_versions):
     return out
 
 
+NO_FINAL_CAUSES = {
+    "ran_out_of_tool_calls": "ran out of tool calls",
+    "unreadable_final": "final answer unreadable",
+    "provider_refused": "provider refused",
+    "no_final_answer": "no final answer",
+}
+
+
 def likely_cause(failed, blocked, bundle=None):
     """Rule-based suggestion until a person confirms one (no assist model is approved locally). D-169: an episode that
     used every tool call without a final answer says so, instead of the output field it could not write."""
     if isinstance(bundle, dict) and bundle.get("ran_out_of_tool_calls") and failed:
         return limits.RAN_OUT_CAUSE
+    # D-174: an episode without a final answer says why, never "output field wrong".
+    if isinstance(bundle, dict) and "final_output" in bundle and bundle.get("final_output") is None and failed:
+        nf = bundle.get("no_final") or _no_final(bundle) or {}
+        return NO_FINAL_CAUSES.get(nf.get("kind"), "no final answer")
     if not failed and blocked:
         return "missing evidence"
     groups = {
@@ -257,6 +269,12 @@ def _public_case(case_id, start):
     return out
 
 
+def _no_final(bundle):
+    from anvil.rlgym.runs import outcome
+
+    return outcome.no_final(bundle)
+
+
 def judgment_results(manifest, episode, bundle, reference, vctx, configs, judge_call=None):
     """{block_id: line} for every KYC Judgment check of this episode's criteria (template blocks and RL Gym extra
     blocks of kind "judgment"), or {} when there are none (every other template: no change)."""
@@ -310,6 +328,8 @@ def judgment_results(manifest, episode, bundle, reference, vctx, configs, judge_
         ),
         "aliases": (bundle.get("id_aliases") or {}).get("aliases"),
         "final": bundle.get("final_output"),
+        # D-174: why there is no final answer (sealed with the evidence, or read from its turns for older bundles).
+        "no_final": bundle.get("no_final") or _no_final(bundle),
         "tool_events": bundle.get("tool_events"),
         "reference": reference,
         # Test-only projects only: placeholder references graded as if approved (frozen in the manifest).

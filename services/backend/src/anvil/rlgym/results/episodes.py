@@ -135,6 +135,15 @@ def _status(obs):
     return "error"
 
 
+def no_final_view(bundle):
+    """D-174: {kind, label, detail?, turns?} for a sealed episode with no final answer, else None."""
+    from anvil.rlgym.runs import outcome
+
+    if not isinstance(bundle, dict):
+        return None
+    return bundle.get("no_final") or outcome.no_final(bundle)
+
+
 def ran_out_view(bundle):
     """D-169: what the episode page shows when the episode ran out of tool calls, or None."""
     r = (bundle or {}).get("ran_out_of_tool_calls") if isinstance(bundle, dict) else None
@@ -310,6 +319,8 @@ def view(c, ws, actor, episode_id):
         },
         # D-169: the episode used every tool call without a final answer (from the sealed evidence; still failed).
         "ran_out_of_tool_calls": ran_out_view(bundle),
+        # D-174: why the episode has no final answer (None when it has one, or has no sealed evidence).
+        "no_final": no_final_view(bundle),
         "provider_refused": refused
         and {
             "refusal": refused["refusal"],

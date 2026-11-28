@@ -13,6 +13,8 @@ import json
 import time
 from decimal import Decimal
 
+import psycopg
+
 from anvil.rlgym.common import GymError, system_scope
 from anvil.rlgym.live import approvals
 from anvil.rlgym.live.gateway import Ambiguous, parse_json
@@ -69,6 +71,16 @@ class CapReached(GymError):
 
     def __init__(self, message):
         super().__init__("LIVE_CAP", message)
+
+
+class DatabaseLost(RuntimeError):
+    """D-173: the database went away mid-episode, beyond the connect retry. `pending`: ledger writes (callables taking a
+    connection) for model calls that were answered but not yet recorded; the runner writes them, once, when the
+    database is back, in the same transaction that ends the try."""
+
+    def __init__(self, message, pending=()):
+        super().__init__(message)
+        self.pending = list(pending)
 
 
 class EpisodeCapReached(GymError):
@@ -185,7 +197,8 @@ class LiveCaller:
         now = time.monotonic()
         cost = approvals.call_cost(a, out, elapsed_s=now - self._last)
         self._last = now
-        with system_scope(self.ws) as c:
+
+        def write(c, a=a, out=out, cost=cost):
             self._record_retries(c, a, getattr(out, "retries", ()))
             approvals.record(
                 c,
@@ -198,12 +211,37 @@ class LiveCaller:
                 run_id=self.run_id,
                 episode_id=self.episode_id,
             )
+
+        # The call was answered and is billed: it counts in this episode whatever happens to the ledger write.
         self.tokens_in += out.tokens_in
         self.tokens_out += out.tokens_out
         self.cache_write_tokens += int(getattr(out, "cache_write_tokens", 0) or 0)
         self.cache_read_tokens += int(getattr(out, "cache_read_tokens", 0) or 0)
         self.cost += cost
+        try:
+            with system_scope(self.ws) as c:
+                write(c)
+        except psycopg.OperationalError as exc:
+            # D-173: never lose a billed call's line. The runner writes it once the database is back.
+            raise DatabaseLost(
+                "database connection lost after a model call; its usage is written when the database returns",
+                [write],
+            ) from exc
         return out
+
+
+def reply_problem(text):
+    """D-174: why a reply is not an action, in words (the JSON error with its position, or what is missing)."""
+    raw = (text or "").strip()
+    if not raw:
+        return "empty reply"
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return f"not valid JSON: {exc.msg} at character {exc.pos} of {len(raw)}"
+    if not isinstance(value, dict):
+        return f"a JSON {type(value).__name__}, not an object"
+    return 'a JSON object without "final" or "tool" (keys: ' + ", ".join(sorted(map(str, value))[:8]) + ")"
 
 
 def turn_guard(max_tool_calls):
@@ -265,6 +303,7 @@ def live_agent(
     nudged = False
     refusals = 0
     made = 0  # tool calls executed
+    unreadable = []  # D-174: unreadable replies, with why
     for _ in range(turn_guard(max_tool_calls)):
         started = time.monotonic()
         out = call(messages)
@@ -320,7 +359,11 @@ def live_agent(
         if not action or not ("final" in action or "tool" in action):
             if turn is not None:
                 turn["parsed"] = "unreadable"
+            unreadable.append({"turn": len((log or {}).get("turns") or []) or None, "error": reply_problem(out.text)})
             if nudged:
+                if log is not None:
+                    # D-174: why the episode has no final answer (two unreadable replies in a row).
+                    log["unreadable_final"] = {"turns": [u["turn"] for u in unreadable[-2:]], "error": unreadable[-1]["error"]}
                 yield {"final": None}
                 return
             nudged = True
