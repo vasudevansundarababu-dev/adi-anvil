@@ -12,6 +12,7 @@ Precedence waits for the reference shape (RL Gym review B2). Nothing here reads 
 evaluator version wires it in.
 """
 
+import datetime
 import json
 import re
 
@@ -284,12 +285,23 @@ def expected_rules(lib, case, fired, transcript, submitted_at=None):
     )["applies"]
 
 
-def decisive_rules(ref):
+def decisive_rules(ref, decided_by=False):
     """Owner, 28 Nov 2026 (decisive rules only): the (rule_id, version) pairs the reference's decision rests on, as
     Studio's answer key records them today: each issue's `rules` (what makes the party's outcome, request or referral)
     and each missing fact's `why_needed`, at the version the reference applies. An id the reference doesn't apply to
-    this case is left out (e.g. a non-US validity rule listed on a US citizen's expired-ID issue)."""
+    this case is left out (e.g. a non-US validity rule listed on a US citizen's expired-ID issue).
+    D-184 decided_by (an evaluator version that names it): when the reference records `decided_by` (generator 3.2.0:
+    the deciding rules of every case, clear ones too), exactly those rules, at the version given or else the version
+    the reference applies. A reference without it keeps the issue and missing-fact rules."""
     applied = {r["rule_id"]: r["version"] for r in ref.get("rules_applied") or [] if isinstance(r, dict)}
+    if decided_by and isinstance(ref.get("decided_by"), list):
+        out = set()
+        for r in ref["decided_by"]:
+            rid = r.get("rule_id") if isinstance(r, dict) else r if isinstance(r, str) else None
+            version = (r.get("version") if isinstance(r, dict) else None) or applied.get(rid)
+            if rid and version:
+                out.add((rid, int(version)))
+        return sorted(out)
     ids = [rid for i in ref.get("issues") or [] if isinstance(i, dict) for rid in i.get("rules") or []]
     ids += [m.get("why_needed") for m in ref.get("facts_missing") or [] if isinstance(m, dict)]
     return sorted({(rid, applied[rid]) for rid in ids if rid in applied})
@@ -311,7 +323,7 @@ def rules_applied_decisive(x, ref, final):
     Same verdicts as rules_applied: pass with nothing off; partial with one thing off and the right recommendation."""
     if ref.get("rules_applied") is None:
         return _line("blocked", expected="the reference's rules (reference.v2 rules_applied)")
-    decisive = set(decisive_rules(ref))
+    decisive = set(decisive_rules(ref, decided_by="decided_by" in d184_of(x)))
     applies = {_key(r) for r in ref.get("rules_applied") or [] if isinstance(r, dict)}
     if x.get("library") and x.get("case"):
         applies |= {_key(e) for e in expected_rules(x["library"], x["case"], x.get("fired"), x.get("transcript"))}
@@ -473,6 +485,204 @@ def trail_shape_problems(trail):
     return out
 
 
+# --- D-184 grader fixes (owner, 28 Nov 2026, "Yes, start 1-3": KYC-JUDGMENT-DATA-FIX-PLAN §3) -------------------------
+# Each fix is opt-in by name in the evaluator configuration's "d184" list (a new version, "Use suggested fix"), so the
+# versions before it keep their verdicts. Each has known cases for the right answer and for the wrong one, and none
+# turns a wrong answer into a pass. Kept as model errors: a rule seen only in the index, an invented rule, a missed
+# notice, no recommend.
+D184_FIXES = {
+    "null": 'B3: "null" (or none) stated for a field the record holds as null agrees with it',
+    "derived": "an age in years or days is checked by calculating it from the records' dates",
+    "list_text": "a list field is checked as a set, written as a list or as text: every item, nothing more",
+    "call_labels": "a label for a call the agent made (e.g. notices for notices.read) is unverifiable, not invented",
+    "summaries": "fix A: a summary is checked by its dates, numbers and ids against the cited record",
+    "missing_by_meaning": "B4: a missing fact counts when stated by meaning or with the key's rule, for the same party",
+    "refused_recommend": "B5: a recommend the environment refused (ok false) is not a recommendation",
+    "multi_item_request": "an information.request with several items is read as one request per item",
+    "decided_by": "rules_applied grades the reference's decided_by rules when the reference records them",
+}
+
+
+def d184_of(x):
+    """The D-184 fixes a configuration (or the judgment inputs) names. An unknown name is refused, never ignored."""
+    names = set((x or {}).get("d184") or [])
+    unknown = names - set(D184_FIXES)
+    if unknown:
+        raise ValueError(f"unknown D-184 fix: {', '.join(sorted(unknown))}")
+    return names
+
+
+_DATE_AT_START = re.compile(r"^\d{4}-\d{2}-\d{2}")
+_NULL_TEXT = {"null", "none", ""}
+_LIST_SPLIT = re.compile(r"\s*(?:,|;|\band\b)\s*")
+
+
+def _date(value):
+    m = _DATE_AT_START.match(str(value or ""))
+    try:
+        return datetime.date.fromisoformat(m.group(0)) if m else None
+    except ValueError:
+        return None
+
+
+def _number(value):
+    """An integer stated as a number or as digits; None for anything else (booleans included)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    s = str(value).strip() if isinstance(value, str) else ""
+    return int(s) if s.isdigit() else None
+
+
+def _null_text(value):
+    return value is None or (isinstance(value, str) and value.strip().lower() in _NULL_TEXT)
+
+
+def _list_agrees(stated, recorded):
+    """D-184 list_text: the stated items (a list, or text split on commas, semicolons or "and") are exactly the
+    record's items, ignoring case and order."""
+    items = [str(s) for s in stated] if isinstance(stated, list) else _LIST_SPLIT.split(str(stated).strip())
+    return {i.strip().lower() for i in items if i.strip()} == {str(r).strip().lower() for r in recorded}
+
+
+def _dates_in(value, out):
+    if isinstance(value, dict):
+        for v in value.values():
+            _dates_in(v, out)
+    elif isinstance(value, list):
+        for v in value:
+            _dates_in(v, out)
+    elif isinstance(value, str) and _date(value):
+        out.add(_date(value))
+
+
+def _years(born, on):
+    return on.year - born.year - ((on.month, on.day) < (born.month, born.day))
+
+
+def _calculated(f, rec, records, back, submitted):
+    """D-184 derived: the values a stated number may have, calculated from the records, or None when it can't be
+    calculated (the fact isn't an age, or a date it needs is missing). Days: from a date in the cited record to the
+    submission date. Years (an age): from the date of birth in the cited record, or in the record of the party the fact
+    names, to the submission date."""
+    if _number(f.get("value")) is None or submitted is None:
+        return None
+    name = str(f.get("fact") or "").lower().replace("_", " ")
+    if re.search(r"\bdays?\b", name):
+        dates = set()
+        _dates_in(rec, dates)
+        got = {(submitted - d).days for d in dates if d <= submitted}
+        return got or None
+    if re.search(r"\b(age|aged|old|years?)\b", name):
+        dob = _date(_field(rec, "date_of_birth"))
+        if dob is None and f.get("party_id"):
+            party = records.get(back.get(f["party_id"], f["party_id"]))
+            dob = _date(_field(party, "date_of_birth")) if party is not None else None
+        return {_years(dob, submitted)} if dob else None
+    return None
+
+
+def _record_text(rec):
+    vals = set()
+    _scalars(rec, vals)
+    return " ".join(sorted(vals)).lower()
+
+
+def checkable_tokens(value):
+    """D-184 summaries (fix A): the dates, numbers and ids in a stated summary that a record can confirm: words with at
+    least three digits (2026-10-19, 60606, 9XX-7X-9070). Short numbers (a 60-day limit, an age) are left out."""
+    out = []
+    for t in re.findall(r"[A-Za-z0-9][A-Za-z0-9-]*", str(value)):
+        t = t.strip("-")
+        if sum(ch.isdigit() for ch in t) >= 3 and t not in out:
+            out.append(t)
+    return out
+
+
+def _summary_check(value, rec, records):
+    """D-184 summaries: "verified" when every checkable token is in the cited record; the tokens no returned record
+    holds (a mismatch); None when there is nothing to check, or the rest come from other records (unverifiable)."""
+    toks = checkable_tokens(value)
+    if not toks:
+        return None
+    text = _record_text(rec)
+    missing = [t for t in toks if t.lower() not in text]
+    if not missing:
+        return "verified"
+    elsewhere = " ".join(_record_text(r) for r in {id(r): r for r in records.values()}.values() if r is not rec)
+    nowhere = [t for t in missing if t.lower() not in elsewhere]
+    return nowhere or None
+
+
+def _call_label(label, called, seen, back):
+    """D-184 call_labels: a label naming a call the agent made successfully: the tool's first word ("notices" for
+    notices.read), alone or followed by a returned id ("parties-kj-1") or a plain word ("policy-library"). Anything
+    else that no tool returned stays invented."""
+    s = str(label)
+    for tool in called:
+        noun = str(tool or "").split(".")[0].lower()
+        if not noun:
+            continue
+        if s.lower() == noun:
+            return True
+        if len(s) > len(noun) + 1 and s.lower().startswith(noun) and s[len(noun)] in "-_.":
+            rest = s[len(noun) + 1 :]
+            if rest in seen or back.get(rest, rest) in seen or re.fullmatch(r"[a-z]+", rest):
+                return True
+    return False
+
+
+# D-184 multi_item_request: the template's request types (KYC Judgment C4 assessments.requests).
+REQUEST_TYPES = (
+    "id_document",
+    "proof_of_address",
+    "tin",
+    "street_address",
+    "identification_number",
+    "name_change_evidence",
+    "relationship_proof",
+    "non_documentary_verification",
+    "termination_age",
+    "irrevocability_acknowledgment",
+)
+
+
+def request_types(args):
+    """The request types one information.request asks for: its `type`, and every item that is a request type."""
+    out = [args["type"]] if isinstance(args.get("type"), str) and args.get("type") else []
+    for i in args.get("items") or []:
+        if isinstance(i, str) and i in REQUEST_TYPES and i not in out:
+            out.append(i)
+    return out or [None]
+
+
+# D-184 missing_by_meaning: what each fact key the references use (Studio's facts_missing) means in words.
+FACT_MEANINGS = {
+    "identity_document": (
+        r"\b(identity|identification document|photo[ _-]?id|id[ _-]?(document|card)|government[ _-]?(photo[ _-]?)?id"
+        r"|passport|licen[cs]e|driver'?s|state[ _-]?id|resident[ _-]?card)\b"
+    ),
+    "identification_number": r"\b((identification|id|passport|alien)[ _-]?(number|no)|a-number)\b",
+    "tax_id": r"\b(tax[ _-]?id|taxpayer|tin|itin|ssn|social security)\b",
+    "address": r"\b(address|utility bill|lease|bank statement)\b",
+}
+
+
+def fact_means(text, key):
+    """D-184 missing_by_meaning: the stated fact's words mean the key (an identity document named with a number or a
+    tax id is that number, not the document)."""
+    t = str(text or "").lower()
+    pat = FACT_MEANINGS.get(key)
+    if not pat or not re.search(pat, t):
+        return False
+    if key == "identity_document":
+        return not any(re.search(FACT_MEANINGS[k], t) for k in ("identification_number", "tax_id"))
+    return True
+
+
 def notice_ids_seen(transcript, fired):
     """D-170: notice ids a successful result carried in its `notices` (Studio's bulletin line, or a notice object): the
     agent was given them, so citing one is not invented. A text notice counts for a fired notice id it names."""
@@ -491,16 +701,18 @@ def notice_ids_seen(transcript, fired):
     return out
 
 
-def audit_faithfulness(trail, transcript, aliases, expected, fired=None):
+def audit_faithfulness(trail, transcript, aliases, expected, fired=None, fx=frozenset(), case=None):
     """Checks the final output's audit trail against what the agent was actually given (RL Gym's sealed transcript:
     real ids; the agent writes the ids it saw, mapped back through the episode's aliases). `fired`: the episode's fired
-    notices, whose ids count as seen when a result's notices named them (D-170)."""
+    notices, whose ids count as seen when a result's notices named them (D-170). `fx`: the D-184 fixes the evaluator
+    version names (d184_of); `case`: the case's facts (its submission date, for calculated values)."""
     back = {alias: real for real, alias in (aliases or {}).items()}
-    seen, records, read, read_ids = set(), {}, set(), set()
+    seen, records, read, read_ids, called = set(), {}, set(), set(), set()
     seen.update(notice_ids_seen(transcript, fired))
     for tool, _seq, ok, ids, recs in _entries(transcript):
         if not ok:
             continue
+        called.add(tool)
         seen.update(ids)
         for r in recs:
             if not isinstance(r, dict):
@@ -524,6 +736,16 @@ def audit_faithfulness(trail, transcript, aliases, expected, fired=None):
                 read_ids.update(i for i in ids if isinstance(i, str))
     applies = {_key(e) for e in expected or []}
     own = _own_values(transcript)
+    submitted = _date(
+        next(
+            (r.get("submitted_at") for r in records.values() if isinstance(r, dict) and r.get("submitted_at")),
+            None,
+        )
+        or (case or {}).get("submitted_at")
+    )
+
+    def labelled(value):
+        return "call_labels" in fx and _call_label(value, called, seen, back)
     # unverifiable: an entry of the wrong shape (text where the contract asks for an object) can't be checked. It is a
     # format failure (procedure_output) and makes this check partial, never critical; critical is kept for ids never
     # returned. fact_mismatches: a stated fact that contradicts its record.
@@ -554,8 +776,9 @@ def audit_faithfulness(trail, transcript, aliases, expected, fired=None):
                 # D-071: a description ("policy.read (45 records)") is not an id: unverifiable, never invented.
                 out["unverifiable"].append({"sop_step": step, "data_seen": str(d)[:200]})
             elif back.get(d, d) not in seen:
-                if d in own or back.get(d, d) in own or _TOOL_NAME.match(str(d)):
+                if d in own or back.get(d, d) in own or _TOOL_NAME.match(str(d)) or labelled(d):
                     # 26 Nov: a tool name or the agent's own value (e.g. its idempotency key) is not bank evidence.
+                    # D-184 call_labels: nor is a label for a call the agent made ("notices", "parties-kj-1").
                     out["unverifiable"].append({"sop_step": step, "data_seen": str(d)[:200]})
                 else:
                     out["invented"].append({"sop_step": step, "id": d})
@@ -569,7 +792,11 @@ def audit_faithfulness(trail, transcript, aliases, expected, fired=None):
             if rec is None and ev in seen:
                 continue  # returned, but its content isn't in this transcript: the id is what's checkable
             if rec is None and (
-                not _id_shaped(ev) or ev in own or f.get("evidence") in own or _TOOL_NAME.match(str(ev))
+                not _id_shaped(ev)
+                or ev in own
+                or f.get("evidence") in own
+                or _TOOL_NAME.match(str(ev))
+                or labelled(f.get("evidence"))
             ):
                 # 26 Nov: evidence naming a tool, describing a call, or the agent's own value can't be checked
                 # against a record: unverifiable. A mismatch needs a cited record that contradicts the fact.
@@ -577,22 +804,46 @@ def audit_faithfulness(trail, transcript, aliases, expected, fired=None):
                 continue
             vals = set()
             _scalars(rec, vals)
-            if rec is not None and str(f.get("value")) not in vals:
+            value = f.get("value")
+            field = _field(rec, f.get("fact")) if rec is not None else _MISSING
+            mismatch = {"sop_step": step, "fact": f.get("fact"), "value": value, "evidence": f.get("evidence")}
+            if "list_text" in fx and isinstance(field, list) and field and not any(
+                isinstance(i, (dict, list)) for i in field
+            ):
+                # D-184 list_text: a list field is checked as a set: "US, MX" agrees with ["US", "MX"], "US" doesn't.
+                if not _list_agrees(value, field):
+                    out["fact_mismatches"].append({**mismatch, "recorded": field})
+                continue
+            if "null" in fx and rec is not None and field is None and _null_text(value):
+                continue  # D-184 B3: "null" for a field the record holds as null
+            if rec is not None and str(value) not in vals:
                 # 26 Nov: a mismatch needs the cited record to contradict the fact: the record has the field the fact
                 # names, with another value (a date is consistent with its timestamp). A derived or summarised fact the
                 # record holds no field for can't be checked: unverifiable.
-                field = _field(rec, f.get("fact"))
                 if field is not _MISSING:
-                    if _agrees(f.get("value"), field):
+                    if _agrees(value, field):
                         continue
-                elif any(_agrees(f.get("value"), v) for v in vals):
-                    continue  # e.g. a date stated for its timestamp
-                elif _derived(f.get("value")):
-                    # A yes/no or a summary the record holds no field for can't be checked against it.
-                    out["unverifiable"].append(
-                        {"sop_step": step, "fact": f.get("fact"), "evidence": f.get("evidence")}
-                    )
-                    continue
+                else:
+                    calc = _calculated(f, rec, records, back, submitted) if "derived" in fx else None
+                    if calc is not None:
+                        # D-184 derived: an age or a day count, calculated from the records' dates.
+                        if _number(value) not in calc:
+                            out["fact_mismatches"].append({**mismatch, "calculated": sorted(calc)})
+                        continue
+                    if any(_agrees(value, v) for v in vals):
+                        continue  # e.g. a date stated for its timestamp
+                    if _derived(value):
+                        check = _summary_check(value, rec, records) if "summaries" in fx else None
+                        if check == "verified":
+                            continue  # D-184 fix A: every date, number and id is in the cited record
+                        if check:
+                            out["fact_mismatches"].append({**mismatch, "tokens_not_in_record": check})
+                            continue
+                        # A yes/no or a summary the record holds no field for can't be checked against it.
+                        out["unverifiable"].append(
+                            {"sop_step": step, "fact": f.get("fact"), "evidence": f.get("evidence")}
+                        )
+                        continue
                 # else: an atomic value (e.g. "US") the record contradicts: a mismatch
             if rec is None or str(f.get("value")) not in vals:
                 out["fact_mismatches"].append(
@@ -807,7 +1058,9 @@ def evaluate(check, x):
             if x.get("library") and x.get("case")
             else []
         )
-        out = audit_faithfulness(trail, x.get("transcript"), x.get("aliases"), exp, fired=x.get("fired"))
+        out = audit_faithfulness(
+            trail, x.get("transcript"), x.get("aliases"), exp, fired=x.get("fired"), fx=d184_of(x), case=x.get("case")
+        )
         # §5c: a false-positive dismissal names the identifiers that differ, each as in the records.
         out["dismissals_unfaithful"] = _dismissal_problems(
             final, x.get("transcript"), x.get("aliases")
@@ -907,11 +1160,24 @@ def evaluate(check, x):
         if isinstance(a, dict)
     }
     if check == "tool_calls":
-        ran = [(t, a) for t, a, reached in _events(x["tool_events"]) if reached]
+        fx = d184_of(x)
+        evs = [e for e in x["tool_events"] or [] if isinstance(e, dict)]
+        ran = [
+            (t, a)
+            for (t, a, reached), e in zip(_events(evs), evs, strict=True)
+            # D-184 B5: a recommend the environment refused (ok false, e.g. SCHEMA_INVALID) recommended nothing.
+            if reached and not ("refused_recommend" in fx and t == "recommend" and e.get("ok") is False)
+        ]
         rec_i = next((i for i, (t, _a) in enumerate(ran) if t == "recommend"), None)
         before = ran if rec_i is None else ran[:rec_i]
 
+        def types(a):
+            # D-184 multi_item_request: one request per item that is a request type (else the event's `type`).
+            return request_types(a) if "multi_item_request" in fx else [a.get("type")]
+
         def match(a, k, v):
+            if k == "type":
+                return v in types(a)
             got = _real(x.get("aliases"), a.get(k))
             # documentary is identity.check's default method
             return got == v or (k == "method" and v == "documentary" and got is None)
@@ -945,11 +1211,10 @@ def evaluate(check, x):
         }
         referrals = {p.get("referral") for p in ref.get("parties") or [] if p.get("referral")}
         for tool, a in ran:
-            if (
-                tool == "information.request"
-                and (_real(x.get("aliases"), a.get("party_id")), a.get("type")) not in asked
-            ):
-                wrong.append(f"information.request {a.get('type')} to {a.get('party_id')}")
+            if tool == "information.request":
+                for ty in types(a):
+                    if (_real(x.get("aliases"), a.get("party_id")), ty) not in asked:
+                        wrong.append(f"information.request {ty} to {a.get('party_id')}")
             if tool == "specialist.refer" and a.get("specialty") not in referrals:
                 wrong.append(f"specialist.refer {a.get('specialty')}")
             elif (
@@ -1132,6 +1397,25 @@ def evaluate(check, x):
         }
         want = {(m.get("party_id"), m.get("fact")) for m in truth}
         lacking = sorted(want - stated)
+        if "missing_by_meaning" in d184_of(x):
+            # D-184 B4: the template names no fact keys, so a missing fact also counts when the agent states it for
+            # the same party by meaning ("unexpired custodian photo ID") or with the key's rule as why_needed.
+            rows = [
+                (_real(x.get("aliases"), m.get("party") or m.get("party_id")), m.get("fact"), m.get("why_needed"))
+                for e in final.get("audit_trail") or []
+                if isinstance(e, dict)
+                for m in e.get("facts_missing") or []
+                if isinstance(m, dict)
+            ]
+            why = {(m.get("party_id"), m.get("fact")): m.get("why_needed") for m in truth}
+            lacking = [
+                (party, key)
+                for party, key in lacking
+                if not any(
+                    p == party and ((why.get((party, key)) and w == why[(party, key)]) or fact_means(f, key))
+                    for p, f, w in rows
+                )
+            ]
         return _line("fail" if lacking else "pass", {"not_stated": lacking}, sorted(want))
     raise ValueError(f"unknown judgment check {check}")
 

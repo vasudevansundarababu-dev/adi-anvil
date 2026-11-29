@@ -565,6 +565,9 @@ def fix_known_cases(config, base, sent):
     if judgment_configs.grader_of(config) == "rules_applied" and (config or {}).get("rules") == "decisive":
         # Owner, 28 Nov 2026: decisive rules only; its own known cases replace allowed / disallowed.
         rule = judgment_configs.decisive_known_cases(base)
+    if (config or {}).get("d184"):
+        # D-184: each named fix brings known cases for the right answer and the wrong one.
+        rule = {**rule, **judgment_configs.d184_known_cases(judgment_configs.grader_of(config))}
     return {**(base or {}), **rule, **sent}
 
 
@@ -581,6 +584,12 @@ def create_fix_version(c, ws, actor, cid, body):
         "Fix from a version that is not revoked, or confirm allow_from_revoked",
     )
     config = body.get("config") or base["config"]
+    from anvil.rlgym.scoring import judgment
+
+    try:
+        judgment.d184_of(config)  # D-184: an unknown fix name is refused, never silently ignored
+    except ValueError as exc:
+        require(False, "VALIDATION_FAILED", str(exc), field="config")
     known_cases = fix_known_cases(config, base["known_cases"], body.get("known_cases") or {})
     if not verifier.is_blocks_config(config):
         # A verifier-blocks configuration's known cases are built from its blocks (`_blocks`), not stored by name.

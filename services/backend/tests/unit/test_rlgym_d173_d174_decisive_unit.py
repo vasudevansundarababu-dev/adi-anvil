@@ -260,7 +260,10 @@ def test_the_suggested_fix_is_offered_once():
     v3 = {"grader": "kyc-judgment.g2.rules_applied", "evidence": "final_output", "reference": "adi.utility.reference.v2"}
     fix = fixes.suggested("kyc-judgment-rubric-v1:rules_applied", v3)
     assert fix["config"] == {**v3, "rules": "decisive"} and "decisive" in fix["reason"]
-    assert fixes.suggested("kyc-judgment-rubric-v1:rules_applied", fix["config"]) is None
+    # The decisive version isn't offered again; D-184 (decided_by) follows it, and then nothing.
+    after = fixes.suggested("kyc-judgment-rubric-v1:rules_applied", fix["config"])
+    assert after["config"] == {**fix["config"], "d184": ["decided_by"]} and after["source"] == "rlgym:D-184"
+    assert fixes.suggested("kyc-judgment-rubric-v1:rules_applied", after["config"]) is None
 
 
 def _base_known_cases():

@@ -292,10 +292,66 @@ def _decisive(config):
     }
 
 
+# D-184 (owner, 28 Nov 2026, "Yes, start 1-3": KYC-JUDGMENT-DATA-FIX-PLAN §3): the grader fixes each KYC Judgment
+# criterion's fix version names, in order (scoring/judgment.py D184_FIXES says what each does).
+D184 = {
+    "evidence_faithfulness": ["null", "derived", "list_text", "call_labels", "summaries"],
+    "missing_facts": ["missing_by_meaning"],
+    "tool_calls": ["refused_recommend", "multi_item_request"],
+    "rules_applied": ["decided_by"],
+}
+D184_REASON = {
+    "evidence_faithfulness": (
+        'D-184 (run-0251 audit): "null" for a null field agrees (B3); an age or day count is checked by calculating '
+        'it from the records; a list written as text is checked as a set ("US, MX" for ["US","MX"]; "US" still '
+        'fails); a label for a call the agent made ("notices") is unverifiable, not invented; fix A: a summary is '
+        "verified when every date, number and id in it is in the cited record, a mismatch when one is in no record. "
+        "Unchanged, the model's to get right: a rule seen only in the index, an invented rule or id"
+    ),
+    "missing_facts": (
+        "D-184 B4 (run-0251 audit): the template names no fact keys, so a missing fact also counts when stated for the "
+        'same party by meaning ("unexpired custodian photo ID" for identity_document) or with the key\'s rule as '
+        "why_needed. A fact the key doesn't list, or another party's, still fails"
+    ),
+    "tool_calls": (
+        "D-184 (run-0251 audit): B5, a recommend the environment refused (ok false, e.g. SCHEMA_INVALID) is not a "
+        "second recommend, and a refused one alone is still no recommend; an information.request with several items "
+        "is read as one request per item. Two valid recommends and a missed request are unchanged"
+    ),
+    "rules_applied": (
+        "D-184 (KYC-JUDGMENT-DATA-FIX-PLAN): decisive rules from the reference's decided_by (generator 3.2.0: the "
+        "deciding rules of every case, clear ones too) when the reference records it; a reference without it keeps the "
+        "issue and missing-fact rules. A deciding rule missing still fails"
+    ),
+}
+_KJ = "kyc-judgment-rubric-v1:"
+
+
+def _d184(criterion, config):
+    have = list((config or {}).get("d184") or [])
+    names = have + [n for n in D184[criterion] if n not in have]
+    return {
+        "defect": "D-184",
+        "reason": D184_REASON[criterion],
+        "source": "rlgym:D-184",
+        "config": {**{k: v for k, v in (config or {}).items() if k != "known_cases"}, "d184": names},
+    }
+
+
+def _d184_due(criterion, config):
+    return not set(D184[criterion]) <= set((config or {}).get("d184") or [])
+
+
 def suggested(cid, config):
     """The suggested fix for this configuration, unless its configuration already is that fix."""
-    if cid == "kyc-judgment-rubric-v1:rules_applied":
-        return None if (config or {}).get("rules") == "decisive" else _decisive(config)
+    if cid == f"{_KJ}rules_applied":
+        if (config or {}).get("rules") != "decisive":
+            return _decisive(config)
+        # D-184: decided_by follows the decisive-rules version.
+        return _d184("rules_applied", config) if _d184_due("rules_applied", config) else None
+    criterion = cid[len(_KJ) :] if cid.startswith(_KJ) else None
+    if criterion in D184:
+        return _d184(criterion, config) if _d184_due(criterion, config) else None
     if cid == "kyc-judgment-rubric-v1:rationale":
         fix = _rationale_v3(config)
         return None if ((config or {}).get("live_judge") or {}) == fix["config"]["live_judge"] else fix

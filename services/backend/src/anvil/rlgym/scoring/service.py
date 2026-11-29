@@ -346,7 +346,9 @@ def judgment_results(manifest, episode, bundle, reference, vctx, configs, judge_
                 call = (lambda *a, cfg=cfg: judge_call(cfg["live_judge"], *a)) if judge_call else None
                 out[b["id"]] = rationale_judge.line(cfg, x["final"], call, ran=bool(x["transcript"]))
                 continue
-            out[b["id"]] = judgment.evaluate(b["check"], x)
+            # D-184: the fixes the bridge grader's evaluator version names (none for template blocks).
+            fx = (b.get("config") or {}).get("d184")
+            out[b["id"]] = judgment.evaluate(b["check"], {**x, "d184": fx} if fx else x)
         except (
             Exception
         ) as exc:  # a grader bug on an unexpected output shape: this line is blocked, the rest run

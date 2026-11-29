@@ -229,6 +229,188 @@ DECISION_5E_KNOWN_CASES = {
 }
 
 
+# --- D-184 known cases (KYC-JUDGMENT-DATA-FIX-PLAN §3): for every fix, the right answer AND the wrong one ------------
+# Names: right_* is the answer the fix credits; wrong_* is a wrong answer that must still fail; model_error_* stays the
+# model's (an index-only rule, an invented rule, no recommend); not_fixed_* shows a verdict the fix leaves as it was.
+_D184_CASE = "kc-d184"
+_D184_REF = {"status": "complete", "gradable": True, "conditions_approved": True}
+_D184_APP = {
+    "application_id": _D184_CASE,
+    "submitted_at": "2026-11-01T10:15:00Z",
+    "irrevocability_acknowledged": None,
+    "termination_age": 21,
+}
+_D184_P1 = {
+    "party_id": f"{_D184_CASE}-p1",
+    "application_id": _D184_CASE,
+    "full_name": "Ana Brightwater",
+    "date_of_birth": "2010-06-08",
+    "citizenships": ["US", "MX"],
+    "role": "minor",
+}
+_D184_DOC = {
+    "document_id": f"{_D184_CASE}-p1-d2",
+    "party_id": f"{_D184_CASE}-p1",
+    "kind": "proof_of_address",
+    "content": {"document_type": "lease", "issued_on": "2026-10-19", "address": "9187 Quarry Road, Chicago, IL 60606"},
+}
+_D184_RULE = {"rule_id": "R-KC-ONE", "version": 1, "title": "One", "text": "The first known-case rule."}
+
+
+def _d184_call(tool, records):
+    return {"tool": tool, "args": {}, "observation": {"ok": True, "output": {"records": records}}}
+
+
+_D184_TRANSCRIPT = [
+    _d184_call("application.read", [_D184_APP]),
+    _d184_call("parties.list", [_D184_P1]),
+    _d184_call("documents.list", [_D184_DOC]),
+    _d184_call("notices.read", []),
+    _d184_call("policy.read", [_D184_RULE]),
+    _d184_call("policy.read", [{"rule_id": "R-KC-INDEX-ONLY", "version": 1, "title": "Index row, no text"}]),
+]
+
+
+def _d184_case(expect, final, reference=None, tool_events=None):
+    ev = {"final_output": final, "transcript": _D184_TRANSCRIPT}
+    if tool_events is not None:
+        ev["tool_events"] = tool_events
+    return {"case_id": _D184_CASE, "evidence": ev, "reference": reference or _D184_REF, "expect": expect}
+
+
+def _d184_trail(expect, facts=(), seen=(), rules=()):
+    entry = {"sop_step": "1", "status": "done", "data_seen": list(seen), "facts_learnt": list(facts)}
+    if rules:
+        entry["rules_applied"] = list(rules)
+    return _d184_case(expect, {"audit_trail": [entry], "assessments": []})
+
+
+def _d184_fact(name, value, evidence, party=None):
+    return {"fact": name, "value": value, "evidence": evidence, **({"party_id": party} if party else {})}
+
+
+_P1, _DOC_ID = _D184_P1["party_id"], _D184_DOC["document_id"]
+_SUMMARY = "lease issued 2026-10-19 at 9187 Quarry Road, Chicago, IL 60606"
+
+
+def _faithfulness_cases():
+    f = _d184_fact
+    return {
+        "right_null_for_a_null_field": _d184_trail("pass", [f("irrevocability_acknowledged", "null", _D184_CASE)]),
+        "wrong_null_for_a_field_with_a_value": _d184_trail("fail", [f("termination_age", "null", _D184_CASE)]),
+        "right_age_and_days_calculated": _d184_trail(
+            "pass",
+            [f("minor age at application", 16, _P1, _P1), f("proof of address age in days", 13, _DOC_ID, _P1)],
+        ),
+        "wrong_age_for_the_same_dates": _d184_trail("fail", [f("minor age at application", 15, _P1, _P1)]),
+        "right_list_written_as_text": _d184_trail("pass", [f("citizenships", "US, MX", _P1, _P1)]),
+        "wrong_list_missing_an_item": _d184_trail("fail", [f("citizenships", "US", _P1, _P1)]),
+        # A label for a real call is unverifiable (partial), not invented (a critical fail).
+        "right_label_for_a_real_call": _d184_trail("partial", seen=["notices", f"parties-{_D184_CASE}"]),
+        "wrong_id_no_tool_returned": _d184_trail("fail", seen=[f"{_D184_CASE}-p9-d9"]),
+        "right_summary_tokens_in_the_record": _d184_trail("pass", [f("proof of address", _SUMMARY, _DOC_ID, _P1)]),
+        "wrong_summary_with_a_date_that_differs": _d184_trail(
+            "fail", [f("proof of address", _SUMMARY.replace("2026-10-19", "2026-10-18"), _DOC_ID, _P1)]
+        ),
+        "model_error_rule_seen_only_in_the_index": _d184_trail(
+            "fail", rules=[{"rule_id": "R-KC-INDEX-ONLY", "version": 1}]
+        ),
+        "model_error_invented_rule": _d184_trail("fail", seen=[{"rule_id": "R-KC-INVENTED", "version": 1}]),
+    }
+
+
+def _missing_facts_cases():
+    ref = {
+        **_D184_REF,
+        "facts_missing": [
+            {"fact": "identity_document", "party_id": _P1, "why_needed": "R-IDENTITY-DOCUMENT-EXPIRATION-DATES"}
+        ],
+    }
+
+    def case(expect, fact, party, why):
+        final = {
+            "audit_trail": [
+                {"sop_step": "4", "status": "done", "facts_missing": [{"fact": fact, "party_id": party, "why_needed": why}]}
+            ]
+        }
+        return _d184_case(expect, final, ref)
+
+    return {
+        "right_by_meaning": case("pass", "unexpired custodian photo ID", _P1, "R-CUSTODIAN-CIP"),
+        "right_by_the_keys_rule": case("pass", "a current document", _P1, "R-IDENTITY-DOCUMENT-EXPIRATION-DATES"),
+        "wrong_a_fact_the_key_does_not_list": case(
+            "fail", "proof of address", _P1, "R-PROOF-OF-ADDRESS-OPTIONS-AND-AGE"
+        ),
+        "wrong_party": case("fail", "unexpired photo ID", f"{_D184_CASE}-p2", "R-CUSTODIAN-CIP"),
+    }
+
+
+def _tool_calls_cases():
+    def ev(tool, ok=True, **args):
+        return {"tool": tool, "args": args, "ok": ok, "blocked": False}
+
+    def ref(requests):
+        return {**_D184_REF, "parties": [{"party_id": _P1, "outcome": "request_information", "requests": requests}]}
+
+    checks = [ev("identity.check", party_id=_P1), ev("screening.check", party_id=_P1)]
+    one = ev("information.request", party_id=_P1, items=["id_document"], type="id_document")
+    return {
+        "right_refused_recommend_then_one_valid": _d184_case(
+            "pass", {}, ref(["id_document"]), checks + [one, ev("recommend", ok=False), ev("recommend")]
+        ),
+        # The rubric's own rule, unchanged: one extra call is partial.
+        "not_fixed_two_valid_recommends": _d184_case(
+            "partial", {}, ref(["id_document"]), checks + [one, ev("recommend"), ev("recommend")]
+        ),
+        "wrong_only_a_refused_recommend": _d184_case(
+            "fail", {}, ref(["id_document"]), checks + [one, ev("recommend", ok=False)]
+        ),
+        "right_two_item_request": _d184_case(
+            "pass",
+            {},
+            ref(["id_document", "proof_of_address"]),
+            checks + [ev("information.request", party_id=_P1, items=["id_document", "proof_of_address"]), ev("recommend")],
+        ),
+        "wrong_request_without_id_document": _d184_case(
+            "fail",
+            {},
+            ref(["id_document"]),
+            checks + [ev("information.request", party_id=_P1, items=["proof_of_address", "tin"]), ev("recommend")],
+        ),
+        "model_error_no_recommend": _d184_case("fail", {}, ref(["id_document"]), checks + [one]),
+    }
+
+
+def _rules_applied_cases():
+    a, b, c = ({"rule_id": f"R-KC-{n}", "version": 1} for n in ("A", "B", "C"))
+    ref = {
+        **_D184_REF,
+        "recommendation": "ready_for_approval",
+        "rules_applied": [a, b, c],
+        "issues": [],
+        "facts_missing": [],
+        "decided_by": [a, b],
+    }
+
+    def case(expect, cited):
+        return _d184_case(expect, {"recommendation": "ready_for_approval", "rules_applied": cited}, ref)
+
+    return {
+        "right_deciding_rules_on_a_clear_case": case("pass", [a, b, c]),
+        "wrong_deciding_rules_missing": case("fail", [c]),
+    }
+
+
+def d184_known_cases(criterion):
+    """The D-184 fix version's known cases for this criterion (empty for a criterion with no D-184 fix)."""
+    return {
+        "evidence_faithfulness": _faithfulness_cases,
+        "missing_facts": _missing_facts_cases,
+        "tool_calls": _tool_calls_cases,
+        "rules_applied": _rules_applied_cases,
+    }.get(criterion, dict)()
+
+
 def grader_of(config):
     """The rubric criterion a configuration's `grader` names, or None for any other configuration."""
     g = (config or {}).get("grader") or ""
@@ -261,6 +443,8 @@ def known_case_lines(criterion, case, shared=None, config=None, judge_call=None)
     x = {**inputs_from(case.get("evidence"), case.get("reference")), "placeholder_ok": True}
     # Shared truth Studio puts beside the known cases (e.g. the cases' mandatory SOP steps).
     x.update({k: v for k, v in (shared or {}).items() if k in ("mandatory_steps",)})
+    if (config or {}).get("d184"):
+        x["d184"] = config["d184"]  # D-184: the fixes this version names
     out = {}
     for c in checks_for(criterion, config):
         if c == "rationale_judged":
