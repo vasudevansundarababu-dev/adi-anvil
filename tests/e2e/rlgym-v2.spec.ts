@@ -147,6 +147,29 @@ test('admin environments, evaluators and templates', async ({ browser }) => {
   await expect(page.getByRole('row', { name: /golden-kyc:screening · v1/ })).toContainText(
     'allowed ✓',
   );
+  // D-197: three tabs, Eval configurations first and selected by default; the tab is kept in the URL.
+  const sections = page.getByRole('navigation', { name: 'Evaluator sections' });
+  await expect(sections.getByRole('link')).toHaveText([
+    'Eval configurations',
+    'Framework versions',
+    'Plugins',
+  ]);
+  await expect(sections.getByRole('link', { name: 'Eval configurations' })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
+  await sections.getByRole('link', { name: 'Framework versions' }).click();
+  await expect(page).toHaveURL(/tab=frameworks/);
+  await expect(page.getByRole('row', { name: /Sandboxed Python/ }).first()).toBeVisible();
+  await expect(page.getByText(/Showing \d+–\d+ of \d+/).first()).toBeVisible();
+  await page.reload();
+  await expect(sections.getByRole('link', { name: 'Framework versions' })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
+  await sections.getByRole('link', { name: 'Plugins' }).click();
+  await expect(page.getByRole('button', { name: 'Install plug-in version…' })).toBeVisible();
+  await sections.getByRole('link', { name: 'Eval configurations' }).click();
   await page.getByRole('link', { name: 'golden-kyc:screening · v1' }).click();
   await expect(page.getByText('Studio S7 binding', { exact: false })).toBeVisible();
   await page.goto('/gym/admin/templates');

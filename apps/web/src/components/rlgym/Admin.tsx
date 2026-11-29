@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { EdgeCaseForm, edgeBody, edgeReady, emptyEdge, type EdgeParts } from './EdgeCase';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import LiveApprovals from './Live';
 import PluginsPanel from './Plugins';
 import { GymApiError, get, send, short, startAction, when, wsBase } from './api';
@@ -478,155 +478,312 @@ function knownCases(row: any) {
     .join(' · ');
 }
 
+// D-197 (owner, 29 Nov 2026): Admin → Evaluators as three tabs, Eval configurations first. The tab is kept in the URL
+// (?tab=configs|frameworks|plugins; Eval configurations when absent). Each tab's list follows UI standard 3a: toolbar
+// (search at the left, filters as dropdowns, the one primary action at the right), the table, then "Showing 1–10 of
+// N" with Previous / Next under it, the page kept in the URL, and the same empty and loading states. Layout only: the
+// calls, the fix-version flow and the known-case runs are unchanged.
+const EVALUATOR_TABS = [
+  { key: 'configs', label: 'Eval configurations' },
+  { key: 'frameworks', label: 'Framework versions' },
+  { key: 'plugins', label: 'Plugins' },
+] as const;
+type EvaluatorTab = (typeof EVALUATOR_TABS)[number]['key'];
+
+function useEvaluatorTab(): [EvaluatorTab, (t: EvaluatorTab) => void] {
+  const [tab, setTabState] = useState<EvaluatorTab>('configs');
+  useEffect(() => {
+    const t = new URLSearchParams(window.location.search).get('tab');
+    if (EVALUATOR_TABS.some((x) => x.key === t)) setTabState(t as EvaluatorTab);
+  }, []);
+  const setTab = (t: EvaluatorTab) => {
+    // Another tab's list keeps its own search and page in the URL (configs: q, page, state; the others: <tab>_…).
+    const p = new URLSearchParams(window.location.search);
+    p.set('tab', t);
+    window.history.replaceState(window.history.state, '', `${window.location.pathname}?${p.toString()}`);
+    setTabState(t);
+  };
+  return [tab, setTab];
+}
+
+// The same empty state on every tab: what creates the first row, or the search/filter that hid them all.
+function ListEmpty({
+  q,
+  filtered,
+  clear,
+  first,
+}: {
+  q: string;
+  filtered: boolean;
+  clear: () => void;
+  first: string;
+}) {
+  if (q || filtered)
+    return (
+      <p className="wait">
+        {q ? <>No matches for &lsquo;{q}&rsquo;.</> : 'Nothing in this state.'}{' '}
+        <button className="link" onClick={clear}>
+          {q ? 'Clear search' : 'Clear filter'}
+        </button>
+      </p>
+    );
+  return <p className="wait">{first}</p>;
+}
+
+function StateFilter({
+  value,
+  onChange,
+  label,
+  states,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  label: string;
+  states: readonly string[];
+}) {
+  return (
+    <label>
+      <small>State</small>
+      <select value={value} onChange={(e) => onChange(e.target.value)} aria-label={label}>
+        <option value="">All</option>
+        {states.map((s) => (
+          <option key={s} value={s}>
+            {s[0].toUpperCase() + s.slice(1)}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+// A client-side state filter kept in the URL as ?<name>_state=…; changing it goes back to page 1.
+function useUrlFilter(name: string): [string, (v: string) => void] {
+  const key = `${name}_state`;
+  const [value, setValue] = useState('');
+  useEffect(() => {
+    setValue(new URLSearchParams(window.location.search).get(key) ?? '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const set = (v: string) => {
+    const p = new URLSearchParams(window.location.search);
+    if (v) p.set(key, v);
+    else p.delete(key);
+    p.delete(`${name}_page`);
+    const qs = p.toString();
+    window.history.replaceState(window.history.state, '', window.location.pathname + (qs ? `?${qs}` : ''));
+    setValue(v);
+  };
+  return [value, set];
+}
+
 function Evaluators() {
-  const { ws, say } = useGym();
-  // B: search, state filter and page kept in the URL; 25 per page.
+  const [tab, setTab] = useEvaluatorTab();
+  return (
+    <>
+      <small>
+        The RL Gym owns evaluator configurations, framework versions and verifier plug-ins. First
+        configuration versions arrive from Studio&apos;s S7 bindings; fix versions are made on a
+        configuration&apos;s page. A run binds configurations by its project&apos;s rules.
+      </small>
+      <nav className="tabs" aria-label="Evaluator sections">
+        {EVALUATOR_TABS.map((t) => (
+          <a
+            key={t.key}
+            href={`?tab=${t.key}`}
+            aria-current={t.key === tab ? 'page' : undefined}
+            onClick={(e) => {
+              e.preventDefault();
+              setTab(t.key);
+            }}
+          >
+            {t.label}
+          </a>
+        ))}
+      </nav>
+      {tab === 'configs' && <ConfigurationsTab />}
+      {tab === 'frameworks' && <FrameworksTab />}
+      {tab === 'plugins' && <PluginsPanel />}
+    </>
+  );
+}
+
+const CONFIG_STATES = ['qualified', 'registered', 'failed', 'deprecated', 'revoked'] as const;
+
+function ConfigurationsTab() {
+  const { ws } = useGym();
+  // Server-paged (10 a page): search, state and page kept in the URL (?q=…&state=…&page=…).
   const lq = useListQuery(['state']);
   const state = lq.get('state');
   const configs = useData<any>(`${wsBase(ws)}/catalog/evaluators?${lq.params}`);
+  return (
+    <>
+      <div className="toolbar">
+        <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search configurations" />
+        <StateFilter
+          value={state}
+          onChange={(v) => lq.set('state', v)}
+          label="Configuration state"
+          states={CONFIG_STATES}
+        />
+        <small>New versions are made on a configuration&apos;s page (New version… (fix)).</small>
+      </div>
+      <Loading data={configs.data} error={configs.error}>
+        {() => (
+          <>
+            {configs.data.items.length === 0 ? (
+              <ListEmpty
+                q={lq.q}
+                filtered={!!state}
+                clear={() => (lq.q ? lq.set('q', '') : lq.set('state', ''))}
+                first="No evaluator configurations yet. First versions arrive from Studio's S7 bindings when a template is activated."
+              />
+            ) : (
+              <div className="table-wrap scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Configuration</th>
+                      <th>Framework</th>
+                      <th>Evidence</th>
+                      <th>State</th>
+                      <th>Known-case tests</th>
+                      <th>Required for release</th>
+                      <th>Used by</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {configs.data.items.map((e: any) => (
+                      <tr key={`${e.id}@${e.version}`}>
+                        <td>
+                          <Link className="link" href={`/gym/admin/evaluators/${e.id}/${e.version}`}>
+                            {e.id} · v{e.version}
+                          </Link>
+                          <small>criterion {e.criterion_id}</small>
+                        </td>
+                        <td>
+                          {e.runtime_id} {e.framework_version}
+                        </td>
+                        <td>
+                          <code>{e.evidence_type}</code>
+                        </td>
+                        <td>
+                          <Badge state={e.state} />
+                        </td>
+                        <td>
+                          <small>{knownCases(e)}</small>
+                        </td>
+                        <td>Golden KYC V{e.source_template_version}</td>
+                        <td>
+                          {e.used_by.map((p: any) => p.name).join(', ') ||
+                            (e.replaced_by_version ? `replaced by v${e.replaced_by_version}` : '—')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <Pager page={configs.data.page} onPage={lq.setPage} />
+          </>
+        )}
+      </Loading>
+    </>
+  );
+}
+
+const FRAMEWORK_STATES = ['qualified', 'registered', 'deprecated', 'revoked'] as const;
+
+function FrameworksTab() {
+  const { ws, say } = useGym();
   const frameworks = useData<any>(`${wsBase(ws)}/catalog/frameworks`);
+  const [stateFilter, setStateFilter] = useUrlFilter('frameworks');
   const [dialog, setDialog] = useState<{ fid: string; action: 'deprecate' | 'revoke' } | null>(
     null,
   );
-  const list_frameworks = useClientList<any>(frameworks.data?.items, { name: 'frameworks', text: (r) => `${r.framework ?? ''} ${r.id ?? ''} ${r.version ?? ''}` });
+  const rows = (frameworks.data?.items ?? []).filter(
+    (f: any) => !stateFilter || f.state === stateFilter,
+  );
+  const list = useClientList<any>(rows, {
+    name: 'frameworks',
+    text: (r) => `${r.runtime_id ?? ''} ${r.id ?? ''} ${r.version ?? ''}`,
+    alwaysSearch: true,
+  });
   return (
     <>
-      <PluginsPanel />
-      <small>
-        The RL Gym owns framework versions and evaluator configurations (option B). First versions
-        arrive from Studio&apos;s S7 bindings through A-06; fix versions are made on a configuration
-        page. Configurations bind per run by rule (D20).
-      </small>
-      <h3>Framework versions</h3>
+      <div className="toolbar">
+        {list.search('Search framework versions')}
+        <StateFilter
+          value={stateFilter}
+          onChange={(v) => {
+            setStateFilter(v);
+            list.setPage(1);
+          }}
+          label="Framework state"
+          states={FRAMEWORK_STATES}
+        />
+        <small>Framework versions are installed with the RL Gym; you can deprecate or revoke one here.</small>
+      </div>
       <Loading data={frameworks.data} error={frameworks.error}>
         {() => (
-          <div className="table-wrap">
-            <>
-            {list_frameworks.search('Search frameworks')}
-            <table>
-              <thead>
-                <tr>
-                  <th>Framework</th>
-                  <th>Version</th>
-                  <th>State</th>
-                  <th>Reads evidence</th>
-                  <th>Configurations</th>
-                  <th>Image</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {list_frameworks.visible.map((f: any) => (
-                  <tr key={f.id}>
-                    <td>
-                      {f.runtime_id === 'python' ? 'Sandboxed Python' : f.runtime_id.toUpperCase()}
-                      <small>{f.install_note}</small>
-                    </td>
-                    <td>{f.version}</td>
-                    <td>
-                      <Badge state={f.state} />
-                      {!f.installed_locally && <small>not installed locally</small>}
-                    </td>
-                    <td>{f.evidence_types.join(', ')}</td>
-                    <td>{f.configurations}</td>
-                    <td>
-                      <Hash value={f.image_digest} />
-                    </td>
-                    <td>
-                      {['qualified', 'registered'].includes(f.state) && (
-                        <button onClick={() => setDialog({ fid: f.id, action: 'deprecate' })}>
-                          Deprecate
-                        </button>
-                      )}
-                      {f.state === 'deprecated' && (
-                        <button onClick={() => setDialog({ fid: f.id, action: 'revoke' })}>
-                          Revoke…
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {list_frameworks.empty}
-            {list_frameworks.pager}
+          <>
+            {list.visible.length === 0 ? (
+              <ListEmpty
+                q={list.q}
+                filtered={!!stateFilter}
+                clear={() => (list.q ? list.setSearch('') : setStateFilter(''))}
+                first="No framework versions yet. They are installed with the RL Gym."
+              />
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Framework</th>
+                      <th>Version</th>
+                      <th>State</th>
+                      <th>Reads evidence</th>
+                      <th>Configurations</th>
+                      <th>Image</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {list.visible.map((f: any) => (
+                      <tr key={f.id}>
+                        <td>
+                          {f.runtime_id === 'python' ? 'Sandboxed Python' : f.runtime_id.toUpperCase()}
+                          <small>{f.install_note}</small>
+                        </td>
+                        <td>{f.version}</td>
+                        <td>
+                          <Badge state={f.state} />
+                          {!f.installed_locally && <small>not installed locally</small>}
+                        </td>
+                        <td>{f.evidence_types.join(', ')}</td>
+                        <td>{f.configurations}</td>
+                        <td>
+                          <Hash value={f.image_digest} />
+                        </td>
+                        <td>
+                          {['qualified', 'registered'].includes(f.state) && (
+                            <button onClick={() => setDialog({ fid: f.id, action: 'deprecate' })}>
+                              Deprecate
+                            </button>
+                          )}
+                          {f.state === 'deprecated' && (
+                            <button onClick={() => setDialog({ fid: f.id, action: 'revoke' })}>
+                              Revoke…
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {list.pager}
           </>
-          </div>
-        )}
-      </Loading>
-      <div className="toolbar">
-        <h3>Evaluator configurations</h3>
-        <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search configurations" />
-        <label>
-          <small>State</small>
-          <select
-            value={state}
-            onChange={(e) => lq.set('state', e.target.value)}
-            aria-label="Configuration state"
-          >
-            <option value="">All</option>
-            {['qualified', 'registered', 'failed', 'deprecated', 'revoked'].map((s) => (
-              <option key={s} value={s}>
-                {s[0].toUpperCase() + s.slice(1)}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <Pager page={configs.data?.page} onPage={lq.setPage} />
-      <Loading data={configs.data} error={configs.error}>
-        {() => (
-          <div className="table-wrap scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>Configuration</th>
-                  <th>Framework</th>
-                  <th>Evidence</th>
-                  <th>State</th>
-                  <th>Known-case tests</th>
-                  <th>Required for release</th>
-                  <th>Used by</th>
-                </tr>
-              </thead>
-              <tbody>
-                {configs.data.items.length === 0 && (
-                  <tr>
-                    <td colSpan={7} style={{ textAlign: 'left' }}>
-                      No configurations in this state.
-                    </td>
-                  </tr>
-                )}
-                {configs.data.items.map((e: any) => (
-                  <tr key={`${e.id}@${e.version}`}>
-                    <td>
-                      <Link className="link" href={`/gym/admin/evaluators/${e.id}/${e.version}`}>
-                        {e.id} · v{e.version}
-                      </Link>
-                      <small>criterion {e.criterion_id}</small>
-                    </td>
-                    <td>
-                      {e.runtime_id} {e.framework_version}
-                    </td>
-                    <td>
-                      <code>{e.evidence_type}</code>
-                    </td>
-                    <td>
-                      <Badge state={e.state} />
-                    </td>
-                    <td>
-                      <small>{knownCases(e)}</small>
-                    </td>
-                    <td>Golden KYC V{e.source_template_version}</td>
-                    <td>
-                      {e.used_by.map((p: any) => p.name).join(', ') ||
-                        (e.replaced_by_version ? `replaced by v${e.replaced_by_version}` : '—')}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
         )}
       </Loading>
       {dialog && (
@@ -643,7 +800,6 @@ function Evaluators() {
               `Framework ${dialog.fid} ${dialog.action === 'revoke' ? 'revoked' : 'deprecated'}; Studio is told by event.`,
             );
             frameworks.reload();
-            configs.reload();
           }}
         />
       )}

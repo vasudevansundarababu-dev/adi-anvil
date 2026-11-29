@@ -501,7 +501,22 @@ PAGES = {'home': {'title': 'Leaderboard',
                                  'what': 'Deprecate means the version is no longer picked for new runs. Revoke '
                                          'means it is withdrawn. You give a reason.',
                                  'why': 'Without a replacement, runs that need this grader cannot start.',
-                                 'next': 'Make the fix version first. Then deprecate the old one.'}]},
+                                 'next': 'Make the fix version first. Then deprecate the old one.'},
+                                {'term': 'Framework version',
+                                 'what': 'A framework is the program that runs a grader, for example sandboxed '
+                                         'Python. Each configuration names the framework version it runs on.',
+                                 'why': 'A deprecated or revoked framework stops the configurations that use it.',
+                                 'next': 'Open the Framework versions tab. Check Configurations before you '
+                                         'deprecate one.',
+                                 'example': 'Sandboxed Python 1.0.0 runs the KYC Judgment graders.'},
+                                {'term': 'Plug-in (verifier plug-in)',
+                                 'what': 'A plug-in is an extra checker that runs in its own sandbox, with no '
+                                         'network. A version is qualified when its known cases give the expected '
+                                         'results.',
+                                 'why': 'Studio can only use qualified plug-in versions in a template.',
+                                 'next': 'Open the Plugins tab. An Admin installs a version with Install plug-in '
+                                         'version, then re-tests it after any change.',
+                                 'example': 'The GoRules ZEN plug-in evaluates the policy clauses a task selects.'}]},
  'admin-templates': {'title': 'Templates',
                      'does': 'A template is the blueprint for a project’s tasks. Templates come from Studio. This '
                              'page shows if each one is ready to use.',

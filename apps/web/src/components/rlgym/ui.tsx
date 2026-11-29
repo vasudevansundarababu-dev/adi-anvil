@@ -246,7 +246,18 @@ export function useUrlPage(name: string): [number, (n: number) => void] {
 // screen already has (no API change). `name` keeps two lists on one page apart in the URL (?<name>_q=…&<name>_page=…).
 export function useClientList<T>(
   rows: readonly T[] | null | undefined,
-  { name, text, perPage = PAGE_SIZE }: { name: string; text: (row: T) => string; perPage?: number },
+  {
+    name,
+    text,
+    perPage = PAGE_SIZE,
+    alwaysSearch = false,
+  }: {
+    name: string;
+    text: (row: T) => string;
+    perPage?: number;
+    // D-197: show the search box even while the list holds 10 rows or fewer (a list that can grow, in a toolbar).
+    alwaysSearch?: boolean;
+  },
 ) {
   const qKey = `${name}_q`;
   const pageKey = `${name}_page`;
@@ -287,9 +298,14 @@ export function useClientList<T>(
     total: all.length,
     matched: matched.length,
     q,
-    searchable: all.length > 10 || !!q,
+    searchable: alwaysSearch || all.length > 10 || !!q,
     search: (placeholder: string) =>
-      all.length > 10 || q ? <Search value={q} onChange={setSearch} placeholder={placeholder} /> : null,
+      alwaysSearch || all.length > 10 || q ? (
+        <Search value={q} onChange={setSearch} placeholder={placeholder} />
+      ) : null,
+    // D-197: a filter outside the list (a dropdown) goes back to page 1 when it changes.
+    setPage,
+    setSearch,
     pager: <Pager page={{ number: current, pages, total: matched.length, per_page: perPage }} onPage={setPage} />,
     empty:
       needle && matched.length === 0 ? (
