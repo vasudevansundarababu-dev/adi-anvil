@@ -369,6 +369,8 @@ def test_a_suggested_fix_version_for_each_criterion(criterion, names):
     after = fixes.suggested(f"kyc-judgment-rubric-v1:{criterion}", fix["config"])
     if criterion == "evidence_faithfulness":
         assert after["source"] == "rlgym:D-192"  # D-192 (v5) follows the D-184 version
+    elif criterion == "tool_calls":
+        assert after["source"] == "rlgym:D-193"  # D-193 gate checks (v5) follow the D-184 version
     else:
         assert after is None
     cases = evaluators.fix_known_cases(fix["config"], {}, {})

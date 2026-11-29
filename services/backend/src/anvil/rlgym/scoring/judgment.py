@@ -527,8 +527,14 @@ D184_FIXES = {
         "within N days, months or years (a lease within 3 months) is calculated from the cited record's dates to the "
         "submission date"
     ),
+    # D-193 gate checks (owner 29 Nov, "Yes, all three"): tool_calls v5.
+    "gate_checks": (
+        "each check the reference lists for a party (parties[].required_checks) is completed for that party (ok, not "
+        "blocked) before the recommend; a party without the list keeps today's rule"
+    ),
 }
 D192 = ("empty_read", "uncalled_tool", "json_list", "counts", "within_period")
+GATE_CHECKS = ("identity.check", "document.check", "address.check", "screening.check", "authority.check")
 
 
 def request_groups(party):
@@ -1402,14 +1408,21 @@ def evaluate(check, x):
     if check == "tool_calls":
         fx = d184_of(x)
         evs = [e for e in x["tool_events"] or [] if isinstance(e, dict)]
-        ran = [
-            (t, a)
+        steps = [
+            (t, a, e)
             for (t, a, reached), e in zip(_events(evs), evs, strict=True)
             # D-184 B5: a recommend the environment refused (ok false, e.g. SCHEMA_INVALID) recommended nothing.
             if reached and not ("refused_recommend" in fx and t == "recommend" and e.get("ok") is False)
         ]
+        ran = [(t, a) for t, a, _e in steps]
         rec_i = next((i for i, (t, _a) in enumerate(ran) if t == "recommend"), None)
         before = ran if rec_i is None else ran[:rec_i]
+        # D-193 gate checks: completed calls only (ok true, not blocked), before the recommend.
+        completed = [
+            (t, a)
+            for t, a, e in (steps if rec_i is None else steps[:rec_i])
+            if e.get("ok") is True and not e.get("blocked")
+        ]
 
         def types(a):
             # D-184 multi_item_request: one request per item that is a request type (else the event's `type`).
@@ -1427,6 +1440,21 @@ def evaluate(check, x):
                 t == tool and all(match(a, k, v) for k, v in want.items()) for t, a in before
             )
 
+        if "gate_checks" in fx:
+            unknown = sorted(
+                {
+                    str(chk)
+                    for p in ref.get("parties") or []
+                    for chk in p.get("required_checks") or []
+                    if chk not in GATE_CHECKS
+                }
+            )
+            if unknown:
+                # A reference defect, not the model's: the line can't be graded until Studio fixes the list.
+                return _line(
+                    "blocked",
+                    expected=f"required_checks names a check the environment has no such operation for: {', '.join(unknown)}",
+                )
         methods = ref.get("identity_methods") or {}
         truth_screen = screening_truth(ref)
         missed, wrong = [], []
@@ -1450,6 +1478,16 @@ def evaluate(check, x):
                     missed.append(f"information.request {' or '.join(sorted(g))} to {pid}")
             if p.get("referral") and not made("specialist.refer", specialty=p["referral"]):
                 missed.append(f"specialist.refer {p['referral']}")
+            if "gate_checks" in fx:
+                # D-193: the reference's own list for this party; nothing is inferred when it has none.
+                for chk in p.get("required_checks") or []:
+                    if chk in ("identity.check", "screening.check"):
+                        continue  # already required for every party above
+                    if not any(
+                        t == chk and _real(x.get("aliases"), a.get("party_id")) == pid
+                        for t, a in completed
+                    ):
+                        missed.append(f"{chk} {pid}")
         if rec_i is None:
             missed.append("recommend")
         asked = {

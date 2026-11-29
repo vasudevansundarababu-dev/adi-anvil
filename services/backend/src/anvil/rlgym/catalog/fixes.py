@@ -353,8 +353,18 @@ def _d184_due(criterion, config):
 # after the D-184 ones; scoring/judgment.py D184_FIXES says what each does.
 D192 = {
     "evidence_faithfulness": ["empty_read", "uncalled_tool", "json_list", "counts", "within_period"],
+    # D-193 gate checks (owner 29 Nov, "Yes, all three"): tool_calls v5.
+    "tool_calls": ["gate_checks"],
 }
+# The defect each follow-up names (its banner on the version page and its source).
+D192_DEFECT = {"evidence_faithfulness": "D-192", "tool_calls": "D-193"}
 D192_REASON = {
+    "tool_calls": (
+        "D-193 gate checks (owner 29 Nov): a check the reference lists for a party (required_checks, generator 3.3.0, "
+        "e.g. document.check, address.check) must be completed for that party (ok, not blocked) before the "
+        "recommend. A party without required_checks keeps today's rule, so earlier references grade as before; "
+        "nothing is inferred from the documents"
+    ),
     "evidence_faithfulness": (
         "D-192 (run-0253 audit): a call the agent made that returned nothing (notices.read, count 0) counts as seen, "
         'and "none published" or 0 citing it is checked against its count; a call named as evidence that was never '
@@ -368,10 +378,11 @@ D192_REASON = {
 
 def _d192(criterion, config):
     have = list((config or {}).get("d184") or [])
+    defect = D192_DEFECT[criterion]
     return {
-        "defect": "D-192",
+        "defect": defect,
         "reason": D192_REASON[criterion],
-        "source": "rlgym:D-192",
+        "source": f"rlgym:{defect}",
         "config": {
             **{k: v for k, v in (config or {}).items() if k != "known_cases"},
             "d184": have + [n for n in D192[criterion] if n not in have],
@@ -394,7 +405,7 @@ def suggested(cid, config):
     if criterion in D184:
         if _d184_due(criterion, config):
             return _d184(criterion, config)
-        # D-192 follows the D-184 version.
+        # D-192 (evidence_faithfulness) and D-193 gate checks (tool_calls) follow the D-184 version.
         return _d192(criterion, config) if _d192_due(criterion, config) else None
     if cid == "kyc-judgment-rubric-v1:rationale":
         fix = _rationale_v3(config)

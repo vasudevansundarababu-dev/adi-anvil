@@ -468,6 +468,89 @@ def _tool_calls_cases():
     }
 
 
+def _gate_cases():
+    """D-193 gate checks (owner 29 Nov, "Yes, all three"): tool_calls with `gate_checks` requires each check the
+    reference lists for a party (parties[].required_checks), completed (ok, not blocked) for that party before the
+    recommend. A party without the list keeps today's rule; nothing is inferred from the documents."""
+    p1, p2 = _P1, f"{_D184_CASE}-p2"
+
+    def ev(tool, party, ok=True, blocked=False):
+        return {"tool": tool, "args": {"party_id": party}, "ok": ok, "blocked": blocked}
+
+    def party(pid, required=None):
+        out = {"party_id": pid, "outcome": "clear", "requests": [], "referral": None}
+        return {**out, "required_checks": required} if required is not None else out
+
+    def base(*pids):
+        return [ev(t, pid) for pid in pids for t in ("identity.check", "screening.check")]
+
+    both = ["document.check", "address.check"]
+    adults = {**_D184_REF, "parties": [party(p1, both), party(p2, both)]}
+    custodial = {**_D184_REF, "parties": [party(p1, both), party(p2, ["document.check"])]}  # minor: no address
+    unlisted = {**_D184_REF, "parties": [party(p1), party(p2)]}
+
+    def case(expect, ref, events):
+        return _d184_case(expect, {}, ref, events)
+
+    full = base(p1, p2) + [ev(t, pid) for pid in (p1, p2) for t in both]
+    return {
+        "gate_right_document_and_address_checks_for_each_required_party": case(
+            "pass", adults, full + [ev("recommend", None)]
+        ),
+        "gate_right_minor_without_proof_of_address_needs_no_address_check": case(
+            "pass",
+            custodial,
+            base(p1, p2) + [ev("document.check", p1), ev("address.check", p1), ev("document.check", p2)]
+            + [ev("recommend", None)],
+        ),
+        # The earlier rule for a party without required_checks: identity and screening only, as before.
+        "gate_right_party_without_required_checks_keeps_todays_rule": case(
+            "pass", unlisted, base(p1, p2) + [ev("recommend", None)]
+        ),
+        "gate_wrong_document_check_missing_for_a_party": case(
+            "fail", adults, [e for e in full if (e["tool"], e["args"]["party_id"]) != ("document.check", p2)]
+            + [ev("recommend", None)],
+        ),
+        "gate_wrong_address_check_missing_for_an_adult_with_proof_of_address": case(
+            "fail", adults, [e for e in full if (e["tool"], e["args"]["party_id"]) != ("address.check", p1)]
+            + [ev("recommend", None)],
+        ),
+        "gate_wrong_check_made_only_after_the_recommend": case(
+            "fail",
+            adults,
+            [e for e in full if (e["tool"], e["args"]["party_id"]) != ("address.check", p2)]
+            + [ev("recommend", None), ev("address.check", p2)],
+        ),
+        "gate_wrong_check_for_another_party_only": case(
+            "fail",
+            custodial,
+            base(p1, p2) + [ev("document.check", p1), ev("address.check", p1), ev("document.check", p1)]
+            + [ev("recommend", None)],
+        ),
+        "gate_wrong_refused_check_only": case(
+            "fail",
+            adults,
+            [e for e in full if (e["tool"], e["args"]["party_id"]) != ("document.check", p1)]
+            + [ev("document.check", p1, ok=False), ev("recommend", None)],
+        ),
+        "gate_wrong_blocked_check_only": case(
+            "fail",
+            adults,
+            [e for e in full if (e["tool"], e["args"]["party_id"]) != ("document.check", p1)]
+            + [ev("document.check", p1, blocked=True), ev("recommend", None)],
+        ),
+        # Unchanged: a missed identity.check still fails, whatever required_checks says.
+        "gate_unchanged_missed_identity_check": case(
+            "fail", adults, [e for e in full if (e["tool"], e["args"]["party_id"]) != ("identity.check", p1)]
+            + [ev("recommend", None)],
+        ),
+        # A reference defect (a name the environment has no operation for) blocks the line, never fails the model.
+        "gate_reference_error_unknown_check_is_blocked": case(
+            "blocked", {**_D184_REF, "parties": [party(p1, ["adress.check"])]}, base(p1) + [ev("recommend", None)]
+        ),
+    }
+
+
 # The owner's expert answer (28 Nov): for a married-name mismatch, name_change_evidence or id_document satisfies the
 # request (Studio 3.2.0 lists both in requests_any_of).
 _ANY_OF = [["name_change_evidence", "id_document"]]
@@ -604,12 +687,13 @@ def _d193_cases():
 
 def d184_known_cases(criterion, config=None):
     """The D-184 fix version's known cases for this criterion (empty for a criterion with no D-184 fix), plus the
-    D-192 ones when the configuration names a D-192 fix."""
+    D-192 ones when the configuration names a D-192 fix, and the gate-check ones when it names gate_checks (D-193)."""
     from anvil.rlgym.scoring import judgment
 
     names = set((config or {}).get("d184") or [])
     d192 = _d192_cases() if criterion == "evidence_faithfulness" and names & set(judgment.D192) else {}
-    return {**d184_known_cases_only(criterion), **d192}
+    gate = _gate_cases() if criterion == "tool_calls" and "gate_checks" in names else {}
+    return {**d184_known_cases_only(criterion), **d192, **gate}
 
 
 def d184_known_cases_only(criterion):
