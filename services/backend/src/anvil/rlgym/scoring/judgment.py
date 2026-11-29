@@ -323,13 +323,21 @@ def rules_applied_decisive(x, ref, final):
     Same verdicts as rules_applied: pass with nothing off; partial with one thing off and the right recommendation."""
     if ref.get("rules_applied") is None:
         return _line("blocked", expected="the reference's rules (reference.v2 rules_applied)")
-    decisive = set(decisive_rules(ref, decided_by="decided_by" in d184_of(x)))
+    by_decided = "decided_by" in d184_of(x)
+    decisive = set(decisive_rules(ref, decided_by=by_decided))
     applies = {_key(r) for r in ref.get("rules_applied") or [] if isinstance(r, dict)}
     if x.get("library") and x.get("case"):
         applies |= {_key(e) for e in expected_rules(x["library"], x["case"], x.get("fired"), x.get("transcript"))}
+    # D-184 decided_by (Studio 3.2.0): decided_by is a subset of rules_applied, so an issue rule the library's
+    # conditions don't mark applicable (e.g. R-POSSIBLE-MATCH-REFERRAL) is in neither. Citing it is not graded, not wrong.
+    issue_ids = (
+        {rid for i in ref.get("issues") or [] if isinstance(i, dict) for rid in i.get("rules") or [] if isinstance(rid, str)}
+        if by_decided
+        else set()
+    )
     got = {_key(g) for g in final.get("rules_applied") or [] if isinstance(g, dict)}
     missing = sorted(decisive - got)
-    wrong = sorted(k for k in got if k not in applies)
+    wrong = sorted(k for k in got if k not in applies and k[0] not in issue_ids)
     ids_applying = {r for r, _ in applies}
     actual = {
         "missing": [{"rule_id": r, "version": n} for r, n in missing],

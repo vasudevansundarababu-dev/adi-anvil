@@ -317,6 +317,25 @@ def test_a_deciding_rule_missing_still_fails():
     assert decisive([A], ["decided_by"])["verdict"] == "partial"  # one off, right recommendation
 
 
+def test_an_issue_rule_outside_rules_applied_is_not_graded_as_wrong():
+    # Studio 3.2.0: decided_by is a subset of rules_applied, so an issue rule the library's conditions don't mark
+    # applicable (e.g. R-POSSIBLE-MATCH-REFERRAL) is in neither; citing it is not an extra.
+    ref = {**DB_REF, "issues": [{"issue": "a possible match", "rules": ["R-KC-ISSUE-ONLY"], "party_id": "kc-app-p1"}]}
+    issue_only = {"rule_id": "R-KC-ISSUE-ONLY", "version": 2}
+    assert decisive([A, B, issue_only], ref=ref)["verdict"] in ("fail", "partial")  # before: wrong
+    line = decisive([A, B, issue_only], ["decided_by"], ref=ref)
+    assert line["verdict"] == "pass" and issue_only in line["actual"]["not_graded"]
+    # An id that applies to nothing and is no issue's rule is still wrong.
+    nowhere = {"rule_id": "R-KC-NOWHERE", "version": 1}
+    assert decisive([A, B, nowhere], ["decided_by"], ref=ref)["actual"]["wrong"] == [nowhere]
+
+
+def test_decided_by_as_plain_rule_ids_takes_the_reference_version():
+    ref = {**DB_REF, "decided_by": ["R-KC-A", "R-KC-B"]}
+    assert decisive([A, B], ["decided_by"], ref=ref)["verdict"] == "pass"
+    assert decisive([A], ["decided_by"], ref=ref)["verdict"] == "partial"
+
+
 def test_without_decided_by_the_reference_keeps_its_issue_rules():
     ref = {k: v for k, v in DB_REF.items() if k != "decided_by"}
     assert decisive([A, B], ["decided_by"], ref=ref)["verdict"] == "not_applicable"

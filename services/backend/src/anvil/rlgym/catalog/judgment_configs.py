@@ -463,9 +463,20 @@ def _rules_applied_cases():
     def case(expect, cited):
         return _d184_case(expect, {"recommendation": "ready_for_approval", "rules_applied": cited}, ref)
 
+    # Studio 3.2.0: an issue rule the library's conditions don't mark applicable is in neither rules_applied nor
+    # decided_by; citing it is not an extra. An id that applies to nothing is still wrong.
+    issue_only = {"rule_id": "R-KC-ISSUE-ONLY", "version": 1}
+    nowhere = [{"rule_id": "R-KC-NOWHERE", "version": 1}, {"rule_id": "R-KC-NOR-THIS", "version": 1}]
+    with_issue = {**ref, "issues": [{"issue": "known_case_issue", "rules": [issue_only["rule_id"]], "party_id": _P1}]}
+
+    def issue_case(expect, cited):
+        return _d184_case(expect, {"recommendation": "ready_for_approval", "rules_applied": cited}, with_issue)
+
     return {
         "right_deciding_rules_on_a_clear_case": case("pass", [a, b, c]),
         "wrong_deciding_rules_missing": case("fail", [c]),
+        "right_issue_rule_outside_rules_applied": issue_case("pass", [a, b, issue_only]),
+        "wrong_rules_that_apply_to_nothing": issue_case("fail", [a, b, *nowhere]),
     }
 
 
