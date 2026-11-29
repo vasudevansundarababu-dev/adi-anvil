@@ -563,6 +563,42 @@ def _rules_applied_cases():
         "wrong_deciding_rules_missing": case("fail", [c]),
         "right_issue_rule_outside_rules_applied": issue_case("pass", [a, b, issue_only]),
         "wrong_rules_that_apply_to_nothing": issue_case("fail", [a, b, *nowhere]),
+        **_d193_cases(),
+    }
+
+
+def _d193_cases():
+    """D-193 (owner 29 Nov, "Yes, go with your recommendation"; Studio generator 3.3.0): decided_by holds only the rules
+    the outcome turns on (each issue's rules, the rating rules, routing). A passed gate check's rule (name matching,
+    address collection, ID expiry, TIN, minor SSN timing) is in rules_applied but not decided_by: citing it or not has
+    no effect. The rubric is unchanged: one thing off with the right recommendation is partial, more is a fail."""
+    gate, issue, rating, route = (
+        {"rule_id": f"R-KC-{n}", "version": 1} for n in ("GATE-NAME-MATCH", "ISSUE", "RATING", "ROUTING")
+    )
+    ref = {
+        **_D184_REF,
+        "recommendation": "request_information",
+        "rules_applied": [gate, issue, rating, route],
+        "issues": [{"issue": "known_case_issue", "rules": [issue["rule_id"]], "party_id": _P1}],
+        "facts_missing": [],
+        "decided_by": [issue, rating, route],
+    }
+
+    def case(expect, cited, recommendation="request_information"):
+        return _d184_case(expect, {"recommendation": recommendation, "rules_applied": cited}, ref)
+
+    nowhere = {"rule_id": "R-KC-APPLIES-TO-NOTHING", "version": 1}
+    return {
+        "d193_right_passed_gate_rule_not_cited": case("pass", [issue, rating, route]),
+        "d193_right_passed_gate_rule_cited": case("pass", [gate, issue, rating, route]),
+        "d193_partial_issue_rule_missing": case("partial", [gate, rating, route]),
+        "d193_wrong_issue_rule_missing_and_wrong_recommendation": case(
+            "fail", [gate, rating, route], recommendation="ready_for_approval"
+        ),
+        "d193_partial_rating_rule_missing": case("partial", [issue, route]),
+        "d193_wrong_rating_and_routing_rules_missing": case("fail", [gate, issue]),
+        "d193_partial_rule_that_applies_to_nothing": case("partial", [issue, rating, route, nowhere]),
+        "d193_wrong_rule_that_applies_to_nothing_and_a_missing_rule": case("fail", [issue, rating, nowhere]),
     }
 
 
