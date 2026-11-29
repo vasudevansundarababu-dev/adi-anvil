@@ -470,23 +470,27 @@ def _tool_calls_cases():
 
 def _gate_cases():
     """D-193 gate checks (owner 29 Nov, "Yes, all three"): tool_calls with `gate_checks` requires each check the
-    reference lists for a party (parties[].required_checks), completed (ok, not blocked) for that party before the
-    recommend. A party without the list keeps today's rule; nothing is inferred from the documents."""
+    reference lists for a party (a top-level required_checks {party_id: [operation_id, ...]}, agreed with Studio for
+    generator 3.3.0, like identity_methods), completed (ok, not blocked) for that party before the recommend. A
+    reference without the field keeps today's rule; nothing is inferred from the documents."""
     p1, p2 = _P1, f"{_D184_CASE}-p2"
 
     def ev(tool, party, ok=True, blocked=False):
         return {"tool": tool, "args": {"party_id": party}, "ok": ok, "blocked": blocked}
 
-    def party(pid, required=None):
-        out = {"party_id": pid, "outcome": "clear", "requests": [], "referral": None}
-        return {**out, "required_checks": required} if required is not None else out
+    def party(pid):
+        return {"party_id": pid, "outcome": "clear", "requests": [], "referral": None}
+
+    def gated(required):
+        ref = {**_D184_REF, "parties": [party(pid) for pid in required]}
+        return {**ref, "required_checks": {pid: sorted(v) for pid, v in required.items()}}
 
     def base(*pids):
         return [ev(t, pid) for pid in pids for t in ("identity.check", "screening.check")]
 
     both = ["document.check", "address.check"]
-    adults = {**_D184_REF, "parties": [party(p1, both), party(p2, both)]}
-    custodial = {**_D184_REF, "parties": [party(p1, both), party(p2, ["document.check"])]}  # minor: no address
+    adults = gated({p1: both, p2: both})
+    custodial = gated({p1: both, p2: ["document.check"]})  # the minor: no address check (Studio's contents)
     unlisted = {**_D184_REF, "parties": [party(p1), party(p2)]}
 
     def case(expect, ref, events):
@@ -546,8 +550,10 @@ def _gate_cases():
         ),
         # A reference defect (a name the environment has no operation for) blocks the line, never fails the model.
         "gate_reference_error_unknown_check_is_blocked": case(
-            "blocked", {**_D184_REF, "parties": [party(p1, ["adress.check"])]}, base(p1) + [ev("recommend", None)]
+            "blocked", gated({p1: ["adress.check"]}), base(p1) + [ev("recommend", None)]
         ),
+        # An empty list (Studio lists every party): nothing beyond today's checks for that party.
+        "gate_right_empty_list_needs_nothing_more": case("pass", gated({p1: [], p2: []}), base(p1, p2) + [ev("recommend", None)]),
     }
 
 

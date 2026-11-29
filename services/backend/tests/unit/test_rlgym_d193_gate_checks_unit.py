@@ -1,5 +1,5 @@
 """D-193 gate checks (owner 29 Nov, "Yes, all three"): tool_calls v5 = v4 + `gate_checks`. Each check the reference
-lists for a party (parties[].required_checks, Studio generator 3.3.0) must be completed for that party (ok, not
+lists for a party (top-level required_checks {party_id: [...]}, Studio generator 3.3.0) must be completed for that party (ok, not
 blocked) before the recommend. A party without the list keeps today's rule, so earlier references grade exactly as
 before; nothing is inferred from the documents. An unknown check name is a reference defect: blocked."""
 
@@ -44,7 +44,7 @@ def test_every_gate_known_case_gives_its_expected_verdict_under_v5(name):
 def test_the_counts_asked_for_three_pass_and_five_fail_plus_the_unchanged_ones():
     right = [n for n in GATE if n.startswith("gate_right_")]
     wrong = [n for n in GATE if n.startswith("gate_wrong_")]
-    assert len(right) == 3 and all(GATE[n]["expect"] == "pass" for n in right)
+    assert len(right) == 4 and all(GATE[n]["expect"] == "pass" for n in right)
     assert len(wrong) >= 5 and all(GATE[n]["expect"] == "fail" for n in wrong)
     assert GATE["gate_unchanged_missed_identity_check"]["expect"] == "fail"
 
@@ -70,10 +70,23 @@ def test_the_missed_check_names_the_check_and_the_party():
 
 
 def test_aliases_map_the_agents_party_id_back():
-    ref = {"parties": [{"party_id": "kj-x-p1", "outcome": "clear", "requests": [], "required_checks": ["address.check"]}]}
+    ref = {"parties": [{"party_id": "kj-x-p1", "outcome": "clear", "requests": []}], "required_checks": {"kj-x-p1": ["address.check"]}}
     events = [
         {"tool": t, "args": {"party_id": "PTY-1"}, "ok": True, "blocked": False}
         for t in ("identity.check", "screening.check", "address.check")
     ] + [{"tool": "recommend", "args": {}, "ok": True, "blocked": False}]
     x = {"tool_events": events, "reference": ref, "aliases": {"kj-x-p1": "PTY-1"}, "final": {}, "d184": V5["d184"]}
     assert judgment.evaluate("tool_calls", x)["verdict"] == "pass"
+
+
+def test_a_malformed_required_checks_blocks_the_line_and_v4_ignores_the_field():
+    party = {"party_id": "kj-x-p1", "outcome": "clear", "requests": []}
+    bad = {"parties": [party], "required_checks": ["address.check"]}
+    plain = {"parties": [party]}
+    events = [{"tool": "recommend", "args": {}, "ok": True, "blocked": False}]
+    x = {"tool_events": events, "aliases": {}, "final": {}}
+    assert judgment.evaluate("tool_calls", {**x, "reference": bad, "d184": V5["d184"]})["verdict"] == "blocked"
+    # v4 (no gate_checks) never reads the field: the same verdict as a reference without it.
+    v4_bad = judgment.evaluate("tool_calls", {**x, "reference": bad, "d184": V4["d184"]})["verdict"]
+    v4_plain = judgment.evaluate("tool_calls", {**x, "reference": plain, "d184": V4["d184"]})["verdict"]
+    assert v4_bad == v4_plain

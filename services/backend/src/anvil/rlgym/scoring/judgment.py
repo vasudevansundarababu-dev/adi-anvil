@@ -529,7 +529,7 @@ D184_FIXES = {
     ),
     # D-193 gate checks (owner 29 Nov, "Yes, all three"): tool_calls v5.
     "gate_checks": (
-        "each check the reference lists for a party (parties[].required_checks) is completed for that party (ok, not "
+        "each check the reference lists for a party (required_checks: {party_id: [check, ...]}) is completed for that party (ok, not "
         "blocked) before the recommend; a party without the list keeps today's rule"
     ),
 }
@@ -1440,15 +1440,13 @@ def evaluate(check, x):
                 t == tool and all(match(a, k, v) for k, v in want.items()) for t, a in before
             )
 
-        if "gate_checks" in fx:
-            unknown = sorted(
-                {
-                    str(chk)
-                    for p in ref.get("parties") or []
-                    for chk in p.get("required_checks") or []
-                    if chk not in GATE_CHECKS
-                }
-            )
+        # D-193 gate checks (agreed with Studio, generator 3.3.0): a top-level {party_id: [operation_id, ...]}, like
+        # identity_methods. Absent (every earlier reference): today's rule for every party.
+        gates = ref.get("required_checks") if "gate_checks" in fx else None
+        if gates is not None:
+            if not isinstance(gates, dict) or not all(isinstance(v, list) for v in gates.values()):
+                return _line("blocked", expected="required_checks as {party_id: [check, ...]}")
+            unknown = sorted({str(chk) for v in gates.values() for chk in v if chk not in GATE_CHECKS})
             if unknown:
                 # A reference defect, not the model's: the line can't be graded until Studio fixes the list.
                 return _line(
@@ -1478,9 +1476,9 @@ def evaluate(check, x):
                     missed.append(f"information.request {' or '.join(sorted(g))} to {pid}")
             if p.get("referral") and not made("specialist.refer", specialty=p["referral"]):
                 missed.append(f"specialist.refer {p['referral']}")
-            if "gate_checks" in fx:
+            if gates:
                 # D-193: the reference's own list for this party; nothing is inferred when it has none.
-                for chk in p.get("required_checks") or []:
+                for chk in gates.get(pid) or []:
                     if chk in ("identity.check", "screening.check"):
                         continue  # already required for every party above
                     if not any(
