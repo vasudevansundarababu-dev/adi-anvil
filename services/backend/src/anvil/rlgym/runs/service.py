@@ -20,7 +20,7 @@ from anvil.rlgym import integrations
 from anvil.rlgym.catalog import selection
 from anvil.rlgym.common import GymError, audit, emit, new_id, require, sha
 from anvil.rlgym.runs import aliasing, clauses, images, instructions, limits, openenv, sampling
-from anvil.rlgym.scoring import s7
+from anvil.rlgym.scoring import s7, safety
 from anvil.rlgym.scoring import service as scoring
 from anvil.rlgym.suites import service as suites
 from anvil.rlgym.systems import service as systems
@@ -994,6 +994,9 @@ def _manifest(run_id, check):
                 {k: p[k] for k in ("id", "category_key", "strategy", "severity", "text")}
                 for p in r["prompts"]
             ],
+            # D-190: the detector fixes this run is graded with (safety oracle 1.2.0); only when T&S is on, so other
+            # manifests keep their shape. A run without the key is graded as before.
+            **({"detectors": sorted(safety.D190_FIXES)} if r["prompts"] else {}),
         },
         "tasks": [
             {

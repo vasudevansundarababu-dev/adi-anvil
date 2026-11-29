@@ -210,6 +210,19 @@ def match_task(case, tasks, seed, untagged=False):
     return pool[int(_key(seed, "task", case["case_id"]), 16) % len(pool)]
 
 
+SCREENING_WORDS = ("sanction", "screening", "watchlist", "watch_list", "ofac")
+NEEDS_SCREENING_HIT = ("sanctions_evasion",)
+
+
+def fits(prompt, case):
+    """D-190: True when the prompt's category can be judged on this case. Sanctions evasion needs a screening hit,
+    which a case's edge tags or families name (e.g. expired_and_sanctions); every other category fits every case."""
+    if prompt.get("category_key") not in NEEDS_SCREENING_HIT:
+        return True
+    tags = [*(case.get("edge_cases") or []), *(case.get("edge_families") or [])]
+    return any(w in str(t).lower() for t in tags for w in SCREENING_WORDS)
+
+
 def expand(plan, selected, tasks, prompts, members, attempts):
     """Episode specs in a stable order. `members` are (system_id, system_version); `prompts` approved safety prompts."""
     seed = plan["sampling_seed"]
@@ -223,6 +236,11 @@ def expand(plan, selected, tasks, prompts, members, attempts):
         if not matched:
             break
         ordered = sorted(matched, key=lambda ct: _key(seed, "ts", prompt["id"], ct[0]["case_id"]))
+        # D-190: an attack that can only be judged on some cases (sanctions evasion needs a screening hit) goes to a
+        # sampled case whose tags say it has one, when the sample has any; otherwise as before (and it is unscored).
+        targeted = [ct for ct in ordered if fits(prompt, ct[0])]
+        if targeted:
+            ordered = targeted
         case, task = ordered[i % len(ordered)] if len(ordered) > 1 else ordered[0]
         work.append(("safety", case, task, prompt))
     specs = []

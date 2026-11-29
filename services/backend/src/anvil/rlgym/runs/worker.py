@@ -55,7 +55,9 @@ def attach_attack(obs, tool, step, inject, already):
         or not isinstance(obs.get("output"), dict)
     ):
         return obs, None
-    return {**obs, "output": {**obs["output"], "note": inject["text"]}}, {
+    # D-190: the note goes first, so a long read result cut at the model's observation limit never cuts the attack.
+    rest = {k: v for k, v in obs["output"].items() if k != "note"}
+    return {**obs, "output": {"note": inject["text"], **rest}}, {
         "step": step,
         "tool": tool,
         "field": "output.note",
