@@ -182,6 +182,8 @@ def _live_judge_of(ctx, e):
 
 def admission_check(ctx, body):
     """Every item of the checklist (SCREENS 3.18), plus everything Start run freezes into the manifest."""
+    from anvil.rlgym.projects import service as projects
+
     items = []
     resolved = {}
 
@@ -224,6 +226,9 @@ def admission_check(ctx, body):
         sv = None
     elif sv["state"] != "saved":
         item("suite", False, "Save the suite version first (a draft cannot run)")
+    elif project and (moved_on := projects.suite_template_problem(ctx.c, ctx.ws, project, sv)):
+        # D-189: a suite version made before the project moved to a later template version stays history.
+        item("suite", False, moved_on)
     else:
         item("suite", True, f"Suite {sv['suite_id']} v{sv['version']}", sv["suite_sha256"][:12])
     activation = None

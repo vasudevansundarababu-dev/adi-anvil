@@ -1750,10 +1750,20 @@ def ensure_default(c, ws, actor, pid, project_name):
         sv_id = create_suite(c, ws, actor, pid, f"{project_name} default", is_default=True)
     else:
         latest = c.execute(
-            """SELECT id FROM suites.suite_versions WHERE workspace_id=%s AND project_id=%s AND suite_id=%s AND state='saved'
+            """SELECT * FROM suites.suite_versions WHERE workspace_id=%s AND project_id=%s AND suite_id=%s AND state='saved'
                               ORDER BY version DESC LIMIT 1""",
             (ws, pid, suite["suite_id"]),
         ).fetchone()
+        if latest:
+            # D-189: a default version made before the project moved to a later template version stays history;
+            # the moved project gets a new default version even when its ready tasks are the same.
+            from anvil.rlgym.projects import service as projects
+
+            project = c.execute(
+                "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s", (ws, pid)
+            ).fetchone()
+            if project and projects.suite_template_problem(c, ws, project, latest):
+                latest = None
         ready = {r["id"] for r in _ready_tasks(c, ws, pid)}
         current = (
             {

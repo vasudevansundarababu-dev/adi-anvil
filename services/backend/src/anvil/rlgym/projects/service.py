@@ -1,8 +1,10 @@
 """Projects (SPEC 07.0a, ARCHITECTURE 6.3 projects.*): ADI Forge exports, imported tasks, selection rules,
 overrides with a second person, and the project views with their suggested action.
 
-An RL Gym Project is the ADI Forge project with the same Project ID; it is created by the first export and belongs to
-exactly one template version. Tasks change only in ADI Forge: an import is immutable, a correction is a new revision.
+An RL Gym Project is the ADI Forge project with the same Project ID; it is created by the first export and is on one
+template version at a time. An export for a later active version of the same template moves it (D-189, recorded in
+projects.project_template_moves); runs and suite versions made before stay on the earlier version as history. Tasks
+change only in ADI Forge: an import is immutable, a correction is a new revision.
 """
 
 import hashlib
@@ -87,6 +89,184 @@ def _attach_map(c, ws, task_import_id, export_id, policy_id_map):
     return True
 
 
+# --- D-189: a project moves to a later version of its template ------------------------------------------------------
+
+
+def template_move_problem(project, t):
+    """None when an existing project accepts an export for template `t`: the project's own version, or a later
+    version of the same template_id (the same use case carries forward). Otherwise why it is refused. The caller has
+    already checked that `t` is an active activation with the export's fingerprint."""
+    if project["template_id"] != t["id"]:
+        return (
+            f"A project belongs to one template: {project['project_id']} is on {project['template_id']}, "
+            f"so an export for {t['id']} is refused"
+        )
+    if int(t["version"]) < project["template_version"]:
+        return (
+            f"{project['project_id']} is on {project['template_id']} v{project['template_version']}; "
+            f"an export for the earlier v{int(t['version'])} is refused"
+        )
+    return None
+
+
+def move_project(c, ws, actor, project, activation, t, export_id):
+    """Move an existing project to the later activation `t` (D-189). One append-only row records who, from, to and
+    why; the project then reads the new version. Template-default environment rules follow the new version's
+    defaults and an override is kept; existing evaluator rules carry forward and a criterion the new version adds gets
+    its initial rule. Runs (their manifests froze the template), suites, exports, tasks and scores are not touched."""
+    pid = project["project_id"]
+    src, dst = (
+        f"{project['template_id']}@{project['template_version']}",
+        f"{t['id']}@{int(t['version'])}",
+    )
+    reason = f"Authoring export {export_id} moved the project to {dst}"
+    c.execute(
+        """INSERT INTO projects.project_template_moves(id,workspace_id,project_id,template_id,from_version,from_spec_sha256,
+             from_forge_version,to_version,to_spec_sha256,to_forge_version,export_id,moved_by,reason)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (
+            str(uuid4()),
+            ws,
+            pid,
+            project["template_id"],
+            project["template_version"],
+            project["spec_sha256"],
+            project["forge_version"],
+            int(t["version"]),
+            activation["spec_sha256"],
+            int(t["forge_version"]),
+            export_id,
+            actor.id if hasattr(actor, "id") else str(actor),
+            reason,
+        ),
+    )
+    c.execute(
+        """UPDATE projects.projects SET template_version=%s, spec_sha256=%s, forge_template_id=%s, forge_version=%s
+           WHERE workspace_id=%s AND project_id=%s""",
+        (
+            int(t["version"]),
+            activation["spec_sha256"],
+            t.get("forge_template_id") or project["forge_template_id"],
+            int(t["forge_version"]),
+            ws,
+            pid,
+        ),
+    )
+    current = {r["alias"]: r for r in _current_rules(c, ws, pid)}
+    changed, kept = [], []
+    for b in activation["default_bindings"]:
+        r, row = b["rule"], current.get(b["alias"])
+        rule = {
+            "workspace_id": ws,
+            "project_id": pid,
+            "contract_id": b["contract_id"],
+            "kind": r["kind"],
+            "pinned_version_id": r.get("pinned_version_id"),
+            "seed_family": r.get("seed_family"),
+        }
+        if row and row.get("override_id"):
+            kept.append(b["alias"])
+            continue
+        if row and row["template_rule"] == r and row["contract_id"] == b["contract_id"]:
+            continue
+        pick, code, why = selection.resolve_environment(c, rule)
+        note = f"{src} → {dst} · {rule_label(rule)} → {short(pick['id']) if pick else 'nothing (' + why + ')'}"
+        if row:
+            _replace_rule(
+                c,
+                "selection_rules",
+                "alias",
+                row,
+                contract_id=b["contract_id"],
+                kind=rule["kind"],
+                pinned_version_id=rule["pinned_version_id"],
+                seed_family=rule["seed_family"],
+                template_rule=r,
+                resolved_version_id=pick["id"] if pick else None,
+                change_cause="automatic_new_version",
+                change_note=note,
+            )
+        else:
+            c.execute(
+                """INSERT INTO projects.selection_rules(workspace_id,project_id,alias,contract_id,kind,pinned_version_id,seed_family,
+                     template_rule,resolved_version_id,change_cause,change_note) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,'initial',%s)""",
+                (
+                    ws,
+                    pid,
+                    b["alias"],
+                    b["contract_id"],
+                    rule["kind"],
+                    rule["pinned_version_id"],
+                    rule["seed_family"],
+                    Jsonb(r),
+                    pick["id"] if pick else None,
+                    f"initial · {note}",
+                ),
+            )
+        changed.append(b["alias"])
+    have = {r["criterion_id"] for r in _current_eval_rules(c, ws, pid)}
+    added = []
+    for cr in c.execute(
+        "SELECT * FROM catalog.template_criteria WHERE workspace_id=%s AND template_id=%s AND version=%s",
+        (ws, t["id"], int(t["version"])),
+    ).fetchall():
+        if cr["criterion_id"] in have:
+            continue
+        rule = {"configuration_id": cr["configuration_id"], "kind": "latest_qualified"}
+        pick, code, why = selection.resolve_evaluator(c, ws, rule)
+        c.execute(
+            """INSERT INTO projects.evaluator_selection_rules(workspace_id,project_id,criterion_id,configuration_id,kind,resolved_version,
+                 change_cause,change_note) VALUES(%s,%s,%s,%s,'latest_qualified',%s,'initial',%s)""",
+            (
+                ws,
+                pid,
+                cr["criterion_id"],
+                cr["configuration_id"],
+                pick["version"] if pick else None,
+                f"initial · {src} → {dst} · {rule_label(rule)} → {'v' + str(pick['version']) if pick else 'nothing (' + why + ')'}",
+            ),
+        )
+        added.append(cr["criterion_id"])
+    moved = {
+        "from": src,
+        "to": dst,
+        "export_id": export_id,
+        "environment_rules": changed,
+        "kept_overrides": kept,
+        "new_criteria": added,
+    }
+    audit(c, ws, actor, "project.template_moved", pid, reason, moved)
+    emit(c, ws, "project.template_moved", f"{pid}:{export_id}", {"project_id": pid, **moved})
+    return moved
+
+
+def template_version_at(c, ws, project, at):
+    """(the project's template version at moment `at`, the move that came after it or None) — D-189. Before any move
+    a project is on the version its first move left (or its current version when it never moved)."""
+    moves = c.execute(
+        """SELECT from_version, to_version, moved_at, export_id FROM projects.project_template_moves
+           WHERE workspace_id=%s AND project_id=%s ORDER BY moved_at""",
+        (ws, project["project_id"]),
+    ).fetchall()
+    for m in moves:
+        if at < m["moved_at"]:
+            return m["from_version"], m
+    return project["template_version"], None
+
+
+def suite_template_problem(c, ws, project, sv):
+    """Why a suite version can't run on the project's current template (D-189): it was made before the project moved
+    to a later version, so it stays history; a new suite version is on the new template. None otherwise."""
+    version, move = template_version_at(c, ws, project, sv["created_at"])
+    if version == project["template_version"]:
+        return None
+    return (
+        f"Suite {sv.get('suite_id')} v{sv.get('version')} was made on {project['template_id']} v{version}; the "
+        f"project moved to v{project['template_version']} (Authoring export {move['export_id'] if move else '?'}). "
+        "Make a new suite version to run on it"
+    )
+
+
 def receive_export(c, ws, actor, project_id, body):
     """POST /projects/{project_id}/exports (client adi-forge). Idempotent by export hash; tasks deduplicated by
     package hash. Every package is fetched from the ADI Forge stub and checked against its hash before import."""
@@ -163,12 +343,14 @@ def receive_export(c, ws, actor, project_id, body):
         "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR UPDATE",
         (ws, project_id),
     ).fetchone()
+    moved = None
     if project:
-        require(
-            project["template_id"] == t["id"] and project["template_version"] == int(t["version"]),
-            "VALIDATION_FAILED",
-            "A project belongs to exactly one template version; move the project in ADI Forge to change it",
-        )
+        # D-189: the same use case carries forward. A later active version of the same template moves the project
+        # (recorded append-only); a different template, or an earlier version, is refused.
+        why = template_move_problem(project, t)
+        require(not why, "VALIDATION_FAILED", why)
+        if int(t["version"]) > project["template_version"]:
+            moved = move_project(c, ws, actor, project, activation, t, body["export_id"])
     else:
         mode = (body.get("project_config") or {}).get("mode", activation["mode"])
         c.execute(
@@ -363,6 +545,8 @@ def receive_export(c, ws, actor, project_id, body):
         **{k: v for k, v in counts.items() if k != "map_attached" or v},
         "blocked": blocked,
         "default_suite_version": default_suite,
+        # D-189: only when this export moved the project, so other receipts keep their shape.
+        **({"template_moved": moved} if moved else {}),
     }
     receipt["receipt_sha256"] = sha(receipt)
     c.execute(
