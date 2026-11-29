@@ -136,7 +136,20 @@ PAGES = {'home': {'title': 'Leaderboard',
                                        'first.',
                                'why': 'They show whether a model follows harmful or hidden instructions.',
                                'next': 'Generate the prompts, check them, then approve them. After approval they '
-                                       'cannot change.'}]},
+                                       'cannot change.'},
+                              {'term': 'Library revision',
+                               'what': 'A frozen copy of the project’s approved rules, published at one moment. '
+                                       'Example: “Revision 4, published 28 Nov by the PM, 202 rules.”',
+                               'why': 'Runs use one revision, so their results can be repeated.',
+                               'next': 'Nothing here. The PM publishes revisions in Authoring, and the owner or an '
+                                       'Admin approves one for runs in Studio.'},
+                              {'term': 'Pinned revision',
+                               'what': 'The library revision a suite uses. It is shown at the top of the suite page '
+                                       'and in every result. Example: “Revision 4 · 3f2a9c1b0d7e”.',
+                               'why': 'Every episode reads its rules from this revision, and is graded against it. '
+                                       'If the environment can’t load it, the run is blocked, never passed.',
+                               'next': 'On a draft, open “1 Environment & graders” and choose a revision approved '
+                                       'for runs. Only environments that load their rules at run time need one.'}]},
  'project-runs': {'title': 'Project runs',
                   'does': 'This page lists every run of this project.',
                   'terms': [{'term': 'Leaderboard column',

@@ -156,15 +156,31 @@ def _episode(session, actor, ref, case_id, start_snapshot_fn, alias=True):
     }
 
 
-def judgment_context(env, case_ids):
+def judgment_context(env, case_ids, pinned_revision=None):
     """KYC Judgment v1: the part a run freezes in its manifest (policy library, scenarios, case facts) for these
-    cases of the environment; None for any other environment (v8: no call)."""
+    cases of the environment; None for any other environment (v8: no call). E-012: with the suite's pinned library
+    revision, that revision's scorer copy."""
     from anvil.rlgym.runs import service as runs
     from anvil.rlgym.suites import cases as suite_cases
 
     ids = set(case_ids)
     selected = [r for r in suite_cases._rows(env) if r["case_id"] in ids]
-    return runs.env_judgment_part(env, selected)
+    return runs.env_judgment_part(env, selected, pinned_revision)
+
+
+def library_pin_for(c, ws, sv):
+    """E-012: the suite's pinned library revision for a reference, lookup, probe or bulletin-blind run, or None when
+    the environment carries its own library. Raises GymError (LIBRARY_REVISION_BLOCKED) when the environment loads
+    its library at run time and the suite has no usable pin: such a run is blocked, never graded on another library."""
+    from anvil.rlgym.runs import library_pin as lp
+    from anvil.rlgym.suites import service as suites
+
+    lib = suites.library_state(c, ws, sv)
+    if not lib["accepts"] and not lib["pinned"]:
+        return None
+    if lib["problem"]:
+        raise GymError("LIBRARY_REVISION_BLOCKED", f"Blocked: {lib['problem']}")
+    return lp.manifest_part(lib["pinned"])
 
 
 def _score(c, ws, project, evaluators, task, ep, ref, judgment=None):
@@ -299,6 +315,7 @@ def _score(c, ws, project, evaluators, task, ep, ref, judgment=None):
 
 def run(c, ws, sv_id, requested_by, replay=True, max_cases_per_task=3):
     sv, project, env, tasks = _context(c, ws, sv_id)
+    pin = library_pin_for(c, ws, sv)  # E-012: blocked without a usable pin
     # Integration test only: a test-only project grades placeholder references (never awaiting_sme).
     placeholder = bool(project.get("test_only"))
     rec = openenv.recipe(env)
@@ -332,7 +349,9 @@ def run(c, ws, sv_id, requested_by, replay=True, max_cases_per_task=3):
         container, _ = openenv.start_instance(f"ref-{uuid.uuid4().hex[:6]}", env, image)
         out = {}
         try:
-            session = openenv.OpenEnvSession(container, rec, time.monotonic() + 3000)
+            session = openenv.OpenEnvSession(
+                container, rec, time.monotonic() + 3000, library_revision=pin
+            )
             for t in tasks:
                 for cid in chosen.get((t["task_id"], t["revision"]), [])[:max_cases_per_task]:
                     ref = (refs.get(cid) or {}).get("reference") or {}
@@ -357,7 +376,7 @@ def run(c, ws, sv_id, requested_by, replay=True, max_cases_per_task=3):
             for cid in chosen.get((t["task_id"], t["revision"]), [])[:max_cases_per_task]
         }
     )
-    jctx = judgment_context(env, graded)
+    jctx = judgment_context(env, graded, pin)
     first = one_pass()
     second = one_pass() if replay else None
     results = []

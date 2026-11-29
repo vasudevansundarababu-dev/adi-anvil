@@ -24,7 +24,7 @@ import time
 import uuid
 
 from anvil.rlgym.common import GymError
-from anvil.rlgym.runs import images
+from anvil.rlgym.runs import images, library_pin
 
 KIND = "studio-openenv"
 MODE = "openenv_http"
@@ -285,22 +285,42 @@ def start_instance(run_id, env, image_id):
 class OpenEnvSession:
     """One episode on a Studio simulator, speaking the runner's session protocol (`reset`, `call`, `state`)."""
 
-    def __init__(self, container, rec, deadline, bridge=None):
+    def __init__(self, container, rec, deadline, bridge=None, library_revision=None):
         self.rec = rec
         self.bridge = bridge or Bridge(container, rec["port"], deadline)
         self.generation = None
         self.episode = None
+        # E-012: the pinned library revision ({revision_id, sha256, …}) every reset asks for; None: an empty reset.
+        self.library_revision = library_revision
+
+    def _reset(self):
+        """POST /reset: empty as before without a pin; with one, the pin in the body, and the environment's echo of
+        what policy.read now serves checked against it (GymError LIBRARY_REVISION_BLOCKED otherwise)."""
+        body = library_pin.reset_body(self.library_revision)
+        if body is None:
+            return self.bridge.ok("POST", "/reset"), None
+        out = self.bridge.call("POST", "/reset", body)
+        if out.get("status") != 200:
+            err = out.get("body") if isinstance(out.get("body"), dict) else {}
+            raise GymError(
+                "LIBRARY_REVISION_BLOCKED",
+                f"Blocked: the environment couldn't load the pinned {library_pin.label(self.library_revision)} "
+                f"({err.get('code') or 'http_' + str(out.get('status'))})",
+            )
+        got = out.get("body") or {}
+        return got, library_pin.served(self.library_revision, got.get("observation"))
 
     def request(self, body):
         op = body.get("op")
         if op == "reset":
-            out = self.bridge.ok("POST", "/reset")
+            out, served = self._reset()
             obs = out.get("observation") or {}
             if not obs.get("ready"):
                 return {"ok": False, "error": "environment not ready after reset"}
             self.generation, self.episode = obs.get("reset_generation"), obs.get("episode_id")
             inject = body.get("inject")
             return {
+                **({"library_revision": served} if served else {}),
                 "ok": True,
                 "case_id": body.get("case_id"),
                 "reset_generation": self.generation,

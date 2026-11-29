@@ -25,6 +25,7 @@ from anvil.rlgym.runs import (
     images,
     instructions,
     lanes,
+    library_pin,
     limits,
     openenv,
     sampling,
@@ -616,10 +617,29 @@ def admission_check(ctx, body):
                 or None,
             )
         resolved.update(plan=plan, cells=cells, selected=selected, short=short)
-        if env and selected:
+        # E-012 step 5: an environment that loads its library at run time needs a pinned revision approved for runs;
+        # a pin on an environment that carries its own library is refused. Neither: nothing changes (no item).
+        lib_pin, lib_blocked = None, False
+        if env:
+            lib = suites.library_state(ctx.c, ctx.ws, sv)
+            if lib["accepts"] or lib["pinned"]:
+                lib_blocked = lib["problem"] is not None
+                ok = item(
+                    "library_revision",
+                    lib["problem"] is None,
+                    f"Library revision pinned: {lib['pinned']['label']}"
+                    if lib["pinned"] and lib["problem"] is None
+                    else "Blocked: no usable library revision is pinned",
+                    lib["problem"],
+                )
+                if ok:
+                    lib_pin = library_pin.manifest_part(lib["pinned"])
+                    resolved["library_revision"] = lib_pin
+        # A run-time library with no usable pin is never graded with the image's own library: no judgment part.
+        if env and selected and not lib_blocked:
             # KYC Judgment v1: the pinned library and the cases' facts, frozen for grading (v8: nothing, no call).
             try:
-                resolved["judgment"] = env_judgment_part(env["version"], selected)
+                resolved["judgment"] = env_judgment_part(env["version"], selected, lib_pin)
             except GymError as exc:
                 item(
                     "policy_library",
@@ -834,6 +854,17 @@ def _uses(r):
             "version_id": env["version"]["id"],
             "seed_family": env["version"]["seed_family"],
         },
+        # E-012: the pinned library revision (absent without a pin).
+        **(
+            {
+                "library_revision": {
+                    **r["library_revision"],
+                    "label": library_pin.label(r["library_revision"]),
+                }
+            }
+            if r.get("library_revision")
+            else {}
+        ),
         "evaluators": [
             f"{e['configuration_id']} v{e['version']}" for e in r.get("evaluator_versions") or []
         ],
@@ -962,6 +993,8 @@ def _manifest(run_id, check):
         "evaluators": r["evaluator_versions"],
         # KYC Judgment v1: the pinned library and the cases' facts (absent for every other run).
         **({"judgment": r["judgment"]} if r.get("judgment") else {}),
+        # E-012: the pinned library revision the environment loads and grading uses (absent without a pin).
+        **({"library_revision": r["library_revision"]} if r.get("library_revision") else {}),
         # D-034: per criterion, the hash of what scores it and its plain description (absent before D-034).
         **({"graders": r["graders"]} if r.get("graders") else {}),
         "plugins": r.get("plugins") or {},
@@ -1106,9 +1139,11 @@ def placeholder_graded(project):
     return bool((project or {}).get("test_only"))
 
 
-def env_judgment_part(version, selected):
+def env_judgment_part(version, selected, pinned_revision=None):
     """judgment_part for an environment version ({id, registry, scorer_content?}) read from its registry's scorer
-    endpoints. Runs freeze it in the manifest; the reference / lookup / bulletin-blind runs grade with it."""
+    endpoints. Runs freeze it in the manifest; the reference / lookup / bulletin-blind runs grade with it.
+    E-012: with a pinned library revision, the scorer copy of that revision (?revision=), whose hash must be the pin's;
+    the environment version's own scorer_content pin doesn't apply to it."""
     vid, base = version["id"], version.get("registry")
 
     def scenarios_for(ids):
@@ -1124,6 +1159,30 @@ def env_judgment_part(version, selected):
             out["scenarios"].update(got.get("scenarios") or {})
         return out
 
+    if pinned_revision:
+        rid = pinned_revision["revision_id"]
+
+        def fetch_revision():
+            got = integrations.registry_get(
+                f"/versions/{vid}/policy-library",
+                params={"revision": rid},
+                audience="scorer",
+                timeout=30,
+                base=base,
+            )
+            if got.get("revision_id") != rid:
+                raise GymError(
+                    "HASH_MISMATCH",
+                    f"The registry served library revision {got.get('revision_id')}, not the pinned {rid}",
+                )
+            return got
+
+        return judgment_part(
+            selected,
+            fetch_revision,
+            scenarios_for,
+            pinned={"policy_library_sha256": pinned_revision["sha256"]},
+        )
     return judgment_part(
         selected,
         lambda: integrations.registry_get(

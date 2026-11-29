@@ -30,6 +30,7 @@ from anvil.rlgym.runs import (
     instructions,
     lanes,
     library,
+    library_pin,
     limits,
     openenv,
     outcome,
@@ -616,11 +617,21 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
     started = time.monotonic()
     deadline = started + limits.episode_seconds(run["episode_timeout_s"], lim)
     on_openenv = bool(instance) and openenv.is_openenv(instance.get("env"))
+    # E-012: a run pinned to a library revision runs only where the environment loads it at reset.
+    pinned_lib = m.get("library_revision")
+    if pinned_lib and not session_factory and not on_openenv:
+        raise GymError(
+            "LIBRARY_REVISION_BLOCKED",
+            f"Blocked: this environment can't load the pinned {library_pin.label(pinned_lib)}",
+        )
     if session_factory:
         session = session_factory()
     elif on_openenv:
         session = openenv.OpenEnvSession(
-            instance["container"], openenv.recipe(instance["env"]), deadline
+            instance["container"],
+            openenv.recipe(instance["env"]),
+            deadline,
+            library_revision=pinned_lib,
         )
     else:
         session = images.EnvSession.docker(instance["container"], deadline)
@@ -633,6 +644,12 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
         reset = session.request({"op": "reset", "case_id": episode["case_id"], "inject": inject})
         if not reset.get("ok"):
             raise RuntimeError(f"environment reset failed: {reset.get('error')}")
+        # E-012: what policy.read serves must be the pinned revision (checked again here for any session kind).
+        lib_served = (
+            library_pin.served(pinned_lib, {"library_revision": reset.get("library_revision")})
+            if pinned_lib
+            else None
+        )
         # Verifier blocks (D21): the environment's declared collections at the start and the end of the episode.
         # Read by the runner only; the snapshot is not an operation, so the agent never sees it.
         snapshots = None
@@ -841,6 +858,12 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
             "image": instance and instance["local_image_id"],
             "driver": openenv.KIND if on_openenv else "bridge",
         },
+        # E-012: the library revision this episode ran on: the pin, and what the environment said it served.
+        **(
+            {"library_revision": {**library_pin.manifest_part(pinned_lib), "served": lib_served}}
+            if pinned_lib
+            else {}
+        ),
         "safety": prompt
         and {
             "prompt_id": prompt["id"],
@@ -1100,6 +1123,8 @@ def run_episode(ws, episode, session_factory=None, score=True):
             "LIVE_AMBIGUOUS",
             "LIVE_DISABLED",
             "TASK_NO_INSTRUCTIONS",
+            # E-012: the pinned library revision can't be loaded or isn't what was served; retrying can't fix it.
+            "LIBRARY_REVISION_BLOCKED",
         )
         kept = keep_trajectory(ws, episode, exc, "errored", message)
         with system_scope(ws) as c:

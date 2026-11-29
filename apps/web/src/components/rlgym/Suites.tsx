@@ -431,6 +431,13 @@ function SuiteHeader({
             </span>
           ))}
         </span>
+        {(data.library?.accepts || data.library?.pinned) && (
+          <span>
+            <small>Policy library</small>
+            {data.library.pinned ? <strong>{data.library.pinned.label}</strong> : 'Not pinned'}
+            {data.library.problem && <small className="no">{data.library.problem}</small>}
+          </span>
+        )}
         <span>
           <small>Run size</small>
           {rs ? (
@@ -522,6 +529,78 @@ function SuiteHeader({
 
 type Act = (method: 'POST' | 'PATCH', url: string, body: unknown, message?: string) => Promise<any>;
 
+// E-012 step 5: the policy-library revision the suite pins, for an environment that loads its rules at run time.
+// Shown only when the environment loads its library at run time or a revision is pinned (every other suite: nothing).
+function LibraryPin({ data, draft, act, path }: { data: any; draft: boolean; act: Act; path: string }) {
+  const lib = data.library;
+  const [choice, setChoice] = useState('');
+  if (!lib || (!lib.accepts && !lib.pinned)) return null;
+  const revisions: any[] = lib.revisions ?? [];
+  return (
+    <section className="card" aria-label="Policy library revision">
+      <div className="between">
+        <strong>Policy library revision</strong>
+        <Env
+          ok={!lib.problem}
+          label={lib.pinned ? `Pinned · ${lib.pinned.label}` : 'Not pinned'}
+          title={lib.pinned?.sha256}
+        />
+      </div>
+      <p>
+        <small>
+          The environment reads its rules from this revision at the start of every episode, and grading uses the
+          same revision. If the environment can&rsquo;t load it, the run is blocked, never passed.
+        </small>
+      </p>
+      {lib.pinned && (
+        <p>
+          {lib.pinned.label}
+          {lib.pinned.rule_count != null && <small> · {lib.pinned.rule_count} rules</small>}
+          {lib.pinned.approved_for_runs_at && <small> · approved for runs {when(lib.pinned.approved_for_runs_at)}</small>}{' '}
+          <Hash value={lib.pinned.sha256} />
+        </p>
+      )}
+      {lib.problem && <p className="no">{lib.problem}</p>}
+      {draft && revisions.length > 0 && (
+        <div className="row">
+          <select
+            aria-label="Library revision"
+            value={choice || lib.pinned?.revision_id || ''}
+            onChange={(e) => setChoice(e.target.value)}
+          >
+            <option value="" disabled>
+              Choose a revision approved for runs
+            </option>
+            {revisions.map((r: any) => (
+              <option key={r.revision_id} value={r.revision_id}>
+                {r.label}
+                {r.rule_count != null ? ` · ${r.rule_count} rules` : ''}
+              </option>
+            ))}
+          </select>
+          <button
+            className="primary"
+            disabled={!choice || choice === lib.pinned?.revision_id}
+            onClick={() =>
+              act('PATCH', path, { library_revision: { revision_id: choice } }, 'Library revision pinned.')
+            }
+          >
+            Pin revision
+          </button>
+          {lib.pinned && (
+            <button onClick={() => act('PATCH', path, { library_revision: null }, 'Library revision unpinned.')}>
+              Unpin
+            </button>
+          )}
+        </div>
+      )}
+      {!draft && (
+        <small>A saved version can&rsquo;t change. To pin another revision, click New draft.</small>
+      )}
+    </section>
+  );
+}
+
 function Bindings({
   data,
   draft,
@@ -539,6 +618,7 @@ function Bindings({
   return (
     <>
       <EnvironmentSummary data={data} draft={draft} act={act} path={path} />
+      <LibraryPin data={data} draft={draft} act={act} path={path} />
       <details>
         <summary>Advanced: binding rules</summary>
       {data.bindings.map((b: any) => (

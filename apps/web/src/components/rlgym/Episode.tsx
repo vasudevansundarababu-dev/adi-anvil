@@ -100,6 +100,16 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
               </h3>
               <span>
                 sealed <Hash value={v.sealed_sha256} />
+                {v.library_revision && (
+                  <small title="The policy-library revision this episode read its rules from (pinned on the suite)">
+                    {' '}
+                    · policy library{' '}
+                    {v.library_revision.number != null
+                      ? `revision ${v.library_revision.number}`
+                      : v.library_revision.revision_id}{' '}
+                    <Hash value={v.library_revision.sha256} />
+                  </small>
+                )}
               </span>
             </div>
             <small>{v.note}</small>

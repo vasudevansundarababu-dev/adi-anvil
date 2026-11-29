@@ -100,12 +100,13 @@ def run(c, ws, sv_id, requested_by, body=None):
 
     gate = threshold(body)
     sv, project, env, tasks = reference_run._context(c, ws, sv_id)
+    pin = reference_run.library_pin_for(c, ws, sv)  # E-012: blocked without a usable pin
     rec = openenv.recipe(env)
     image = openenv.check_image(env, rec)  # identity-checked local image: nothing built or pulled
     evaluators = reference_run._evaluators(c, ws, project)
     chosen = reference_run._cases(c, ws, sv_id, env, tasks)
     ids = sorted({cid for v in chosen.values() for cid in v})
-    jctx = reference_run.judgment_context(env, ids)
+    jctx = reference_run.judgment_context(env, ids, pin)
     refs = {}
     for i in range(0, len(ids), 50):
         refs.update(
@@ -121,7 +122,9 @@ def run(c, ws, sv_id, requested_by, body=None):
     container, _ = openenv.start_instance(f"blind-{uuid.uuid4().hex[:6]}", env, image)
     rows = []
     try:
-        session = openenv.OpenEnvSession(container, rec, time.monotonic() + 3000)
+        session = openenv.OpenEnvSession(
+            container, rec, time.monotonic() + 3000, library_revision=pin
+        )
 
         def snapshot():
             return session.request({"op": "snapshot"})["collections"]

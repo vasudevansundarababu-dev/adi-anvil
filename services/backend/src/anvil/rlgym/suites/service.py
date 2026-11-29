@@ -165,6 +165,103 @@ def _bound_env(c, ws, pid, sv_id):
     return pick
 
 
+# --- E-012 step 5: the pinned policy-library revision -------------------------------------------------------------
+
+
+def library_pin(c, sv_id):
+    """The suite version's pinned library revision ({revision_id, number, sha256, …}), or None (no pin: every suite
+    before E-012, and any suite whose environment carries its own library)."""
+    return c.execute(
+        "SELECT revision_id, number, sha256, project_id, rule_count, approved_for_runs_at, pinned_by, pinned_at "
+        "FROM suites.suite_library_pins WHERE suite_version_id=%s",
+        (sv_id,),
+    ).fetchone()
+
+
+def library_state(c, ws, sv, with_revisions=False):
+    """For the suite page and the checklist: whether the bound environment loads its library at run time, the pin, and
+    why the pin can't be used (None when it can, or when nothing is needed). `with_revisions` also lists the revisions
+    Studio approves for runs (the picker)."""
+    from anvil.rlgym.runs import library_pin as lp
+
+    pin = library_pin(c, sv["id"])
+    env = _bound_env(c, ws, sv["project_id"], sv["id"])
+    accepts = lp.accepts(env) if env else None
+    out = {
+        "accepts": accepts,
+        "environment_version_id": env and env["id"],
+        "pinned": pin and {**pin, "label": lp.label(pin)},
+        "problem": None,
+        "revisions": None,
+    }
+    if not accepts and not pin:
+        return out
+    if pin and not accepts:
+        out["problem"] = (
+            f"The bound environment version {selection.short(env['id']) if env else '(none)'} carries its own "
+            "library and can't load a pinned revision"
+        )
+        return out
+    try:
+        revisions = lp.approved(env)
+    except GymError as exc:
+        out["problem"] = f"Studio's approved revisions can't be read: {exc.message}"
+        return out
+    if with_revisions:
+        out["revisions"] = [{**r, "label": lp.label(r)} for r in revisions]
+    if not pin:
+        out["problem"] = (
+            "The environment loads its policy library at run time: pin a library revision approved for runs"
+            if revisions
+            else "The environment loads its policy library at run time, and Studio lists no revision approved for runs yet"
+        )
+    else:
+        out["problem"] = lp.pin_problem(pin, revisions)
+    return out
+
+
+def _set_library_pin(c, ws, actor, sv, body_pin):
+    """Pin (or, with None, unpin) a revision on a draft. Only a revision Studio lists as approved for runs on the bound
+    environment version can be pinned; its hash is taken from that list, never from the request."""
+    from anvil.rlgym.runs import library_pin as lp
+
+    c.execute("DELETE FROM suites.suite_library_pins WHERE suite_version_id=%s", (sv["id"],))
+    if body_pin is None:
+        return
+    rid = (body_pin or {}).get("revision_id") if isinstance(body_pin, dict) else None
+    require(rid, "VALIDATION_FAILED", "Choose a library revision", field="library_revision")
+    env = _bound_env(c, ws, sv["project_id"], sv["id"])
+    require(env, "VALIDATION_FAILED", "Bind an environment first", field="library_revision")
+    require(
+        lp.accepts(env),
+        "VALIDATION_FAILED",
+        f"{selection.short(env['id'])} carries its own library; there is nothing to pin",
+        field="library_revision",
+    )
+    match = next((r for r in lp.approved(env) if r["revision_id"] == rid), None)
+    require(
+        match,
+        "VALIDATION_FAILED",
+        "That revision is not approved for runs on the bound environment version",
+        field="library_revision",
+    )
+    c.execute(
+        """INSERT INTO suites.suite_library_pins(suite_version_id,workspace_id,revision_id,number,sha256,project_id,
+           rule_count,approved_for_runs_at,pinned_by) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (
+            sv["id"],
+            ws,
+            match["revision_id"],
+            match.get("number"),
+            match["sha256"],
+            match.get("project_id"),
+            match.get("rule_count"),
+            match.get("approved_for_runs_at"),
+            actor.id,
+        ),
+    )
+
+
 # --- data plan ---------------------------------------------------------------------------------------------------
 
 
@@ -523,6 +620,19 @@ def checklist(c, ws, sv):
             "detail": None,
         }
     )
+    # E-012: only when the environment loads its library at run time, or a pin exists (other suites: as before).
+    lib = library_state(c, ws, sv)
+    if lib["accepts"] or lib["pinned"]:
+        items.append(
+            {
+                "key": "library_revision",
+                "ok": lib["problem"] is None,
+                "label": f"Library revision pinned: {lib['pinned']['label']}"
+                if lib["pinned"] and lib["problem"] is None
+                else "A library revision approved for runs is pinned",
+                "detail": lib["problem"],
+            }
+        )
     return {"can_run": all(i["ok"] for i in items), "items": items}
 
 
@@ -629,6 +739,14 @@ def _copy_from(c, ws, src, dst):
                 b["reason"],
             ),
         )
+    # E-012: a new draft keeps the pinned library revision (its checklist re-checks it against Studio's list).
+    c.execute(
+        """INSERT INTO suites.suite_library_pins(suite_version_id,workspace_id,revision_id,number,sha256,project_id,
+           rule_count,approved_for_runs_at,pinned_by)
+           SELECT %s,workspace_id,revision_id,number,sha256,project_id,rule_count,approved_for_runs_at,pinned_by
+           FROM suites.suite_library_pins WHERE suite_version_id=%s""",
+        (dst, src),
+    )
     plan = c.execute("SELECT * FROM suites.data_plans WHERE suite_version_id=%s", (src,)).fetchone()
     ts = c.execute("SELECT * FROM suites.ts_plans WHERE suite_version_id=%s", (src,)).fetchone()
     return plan, ts
@@ -955,7 +1073,10 @@ def _content(c, sv_id):
            JOIN projects.task_policy_maps m ON m.id=s.policy_map_id WHERE s.suite_version_id=%s ORDER BY 1""",
         (sv_id,),
     ).fetchall()
+    # E-012: the pinned library revision, hashed in only when pinned, so every suite saved without one keeps its hash.
+    pin = library_pin(c, sv_id)
     return {
+        **({"library_revision": [pin["revision_id"], pin["sha256"]]} if pin else {}),
         **({"policy_maps": [[m["package_sha256"], m["map_sha256"]] for m in maps]} if maps else {}),
         "bindings": c.execute(
             "SELECT alias, rule_kind, pinned_version_id, seed_family FROM suites.suite_bindings WHERE suite_version_id=%s ORDER BY alias",
@@ -1225,6 +1346,8 @@ def patch(c, ws, actor, sv_id, body):
                 )
         # Any change to categories or settings needs regeneration and a new approval.
         _write_ts(c, ws, sv_id, settings, cats)
+    if "library_revision" in body:
+        _set_library_pin(c, ws, actor, sv, body["library_revision"])
     audit(
         c,
         ws,
@@ -1669,6 +1792,8 @@ def view(c, ws, sv_id):
             for t, e in sorted(edges.items())
         ],
         "checklist": checklist(c, ws, sv),
+        # E-012: the pinned library revision and, for a draft, the revisions Studio approves for runs.
+        "library": library_state(c, ws, sv, with_revisions=sv["state"] == "draft"),
         "inbox_items": [
             i
             for i in inbox.list_items(c, ws, kind="more_data", project_id=pid)

@@ -311,6 +311,10 @@ def view(c, ws, actor, episode_id):
         "policy_map": (bundle or {}).get("policy_id_map"),
         # G6 / C3: fired scenario events and the notices read (absent for episodes without events).
         "scenario_events": (bundle or {}).get("scenario_events"),
+        # E-012: the library revision the episode ran on (pin and what the environment served; None without a pin).
+        "library_revision": (bundle or {}).get("library_revision")
+        if isinstance(bundle, dict)
+        else None,
         "score": score
         and {
             "score": score["score"],

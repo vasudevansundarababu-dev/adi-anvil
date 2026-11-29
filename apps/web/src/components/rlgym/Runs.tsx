@@ -530,6 +530,15 @@ function NewRun() {
                   : '—'}
                 <small>Bound at Start, then frozen.</small>
               </dd>
+              {check.uses.library_revision && (
+                <>
+                  <dt>Policy library</dt>
+                  <dd>
+                    {check.uses.library_revision.label}
+                    <small>Pinned on the suite; frozen at Start.</small>
+                  </dd>
+                </>
+              )}
               <dt>Evaluators</dt>
               <dd>
                 {check.uses.evaluators.length} configurations
@@ -1120,6 +1129,18 @@ function Overview({ r }: { r: any }) {
                 recipe)
               </small>
             </dd>
+            {m.library_revision && (
+              <>
+                <dt>Policy library</dt>
+                <dd>
+                  {m.library_revision.number != null
+                    ? `Revision ${m.library_revision.number}`
+                    : m.library_revision.revision_id}{' '}
+                  <Hash value={m.library_revision.sha256} />
+                  <small>Pinned: every episode read its rules from this revision, and was graded against it.</small>
+                </dd>
+              </>
+            )}
             <dt>Evaluators</dt>
             <dd>
               {m.evaluators.length} configurations

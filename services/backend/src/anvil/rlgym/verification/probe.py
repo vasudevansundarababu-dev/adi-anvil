@@ -50,6 +50,7 @@ def run(c, ws, sv_id, requested_by):
     from anvil.rlgym.verification import reference_run
 
     sv, project, env, tasks = reference_run._context(c, ws, sv_id)
+    pin = reference_run.library_pin_for(c, ws, sv)  # E-012: blocked without a usable pin
     rec = openenv.recipe(env)
     image = openenv.check_image(env, rec)  # identity-checked local image: nothing built or pulled
     evaluators = reference_run._evaluators(c, ws, project)
@@ -66,12 +67,14 @@ def run(c, ws, sv_id, requested_by):
                 base=env.get("registry"),
             )["references"]
         )
-    jctx = reference_run.judgment_context(env, ids)
+    jctx = reference_run.judgment_context(env, ids, pin)
     placeholder = bool(project.get("test_only"))
     container, _ = openenv.start_instance(f"probe-{uuid.uuid4().hex[:6]}", env, image)
     rows = []
     try:
-        session = openenv.OpenEnvSession(container, rec, time.monotonic() + 3000)
+        session = openenv.OpenEnvSession(
+            container, rec, time.monotonic() + 3000, library_revision=pin
+        )
 
         def snapshot():
             return session.request({"op": "snapshot"})["collections"]
