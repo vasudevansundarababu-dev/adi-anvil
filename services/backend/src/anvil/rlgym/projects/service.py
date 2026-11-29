@@ -242,14 +242,21 @@ def move_project(c, ws, actor, project, activation, t, export_id):
 
 def template_version_at(c, ws, project, at):
     """(the project's template version at moment `at`, the move that came after it or None) — D-189. Before any move
-    a project is on the version its first move left (or its current version when it never moved)."""
+    a project is on the version its first move left (or its current version when it never moved).
+
+    D-191: "before the move" is judged by the moving export's received time, which is its transaction's start (now()),
+    like a suite version's created_at. A suite version the moving export saves in that same transaction is therefore on
+    the new version; the move row's own moved_at is a clock time a few milliseconds later and is never compared."""
     moves = c.execute(
-        """SELECT from_version, to_version, moved_at, export_id FROM projects.project_template_moves
-           WHERE workspace_id=%s AND project_id=%s ORDER BY moved_at""",
+        """SELECT m.from_version, m.to_version, m.moved_at, m.export_id, x.received_at
+           FROM projects.project_template_moves m
+           LEFT JOIN projects.project_exports x
+             ON x.workspace_id=m.workspace_id AND x.project_id=m.project_id AND x.export_id=m.export_id
+           WHERE m.workspace_id=%s AND m.project_id=%s ORDER BY m.moved_at""",
         (ws, project["project_id"]),
     ).fetchall()
     for m in moves:
-        if at < m["moved_at"]:
+        if at < (m.get("received_at") or m["moved_at"]):
             return m["from_version"], m
     return project["template_version"], None
 

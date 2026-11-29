@@ -319,3 +319,25 @@ def test_admission_and_the_default_suite_use_it():
     assert "projects.suite_template_problem(ctx.c, ctx.ws, project, sv)" in src
     d = inspect.getsource(suites.ensure_default)
     assert "suite_template_problem" in d
+
+
+# --- D-191: the moving export's own default suite version is on the new version ------------------------------
+
+
+def test_a_suite_version_saved_by_the_moving_export_is_on_the_new_version():
+    # The 29 Nov case: v3 was saved in the move's own transaction (created_at = the export's received_at = now()),
+    # while the move row's moved_at is a clock time 10 ms later.
+    received = T0 + timedelta(hours=3)
+    move = {**MOVE, "moved_at": received + timedelta(milliseconds=10), "received_at": received}
+    c = Conn(moves=[move])
+    v3 = {"suite_id": "s", "version": 3, "created_at": received}
+    assert projects.template_version_at(c, "ws", moved_project(), received) == (5, None)
+    assert projects.suite_template_problem(c, "ws", moved_project(), v3) is None
+    before = {"suite_id": "s", "version": 2, "created_at": received - timedelta(minutes=1)}
+    assert projects.suite_template_problem(c, "ws", moved_project(), before)
+
+
+def test_before_the_move_is_judged_by_the_export_received_time():
+    src = inspect.getsource(projects.template_version_at)
+    assert "LEFT JOIN projects.project_exports x" in src
+    assert 'at < (m.get("received_at") or m["moved_at"])' in src
