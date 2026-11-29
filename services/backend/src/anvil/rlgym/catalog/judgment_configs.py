@@ -470,9 +470,10 @@ def _tool_calls_cases():
 
 def _gate_cases():
     """D-193 gate checks (owner 29 Nov, "Yes, all three"): tool_calls with `gate_checks` requires each check the
-    reference lists for a party (each parties[] entry's sorted required_checks, Studio ba83f48, generator 3.3.0),
-    completed (ok, not blocked) for that party before the recommend. A party without the field keeps today's rule;
-    nothing is inferred from the documents."""
+    reference lists for a party (Studio d88da07, generator 3.3.0: a top-level required_checks {party_id: [sorted
+    operation ids]}, every party present; a per-party parties[].required_checks is read too), completed (ok, not
+    blocked) for that party before the recommend. A party in neither keeps today's rule; nothing is inferred from the
+    documents."""
     p1, p2 = _P1, f"{_D184_CASE}-p2"
 
     def ev(tool, party, ok=True, blocked=False):
@@ -482,6 +483,14 @@ def _gate_cases():
         return {"party_id": pid, "outcome": "clear", "requests": [], "referral": None}
 
     def gated(required):
+        # The shape 3.3.0 ships: a top-level map, every party present, each list sorted.
+        return {
+            **_D184_REF,
+            "parties": [party(pid) for pid in required],
+            "required_checks": {pid: sorted(v) for pid, v in required.items()},
+        }
+
+    def per_party(required):
         return {
             **_D184_REF,
             "parties": [{**party(pid), "required_checks": sorted(v)} for pid, v in required.items()],
@@ -556,6 +565,17 @@ def _gate_cases():
         ),
         # An empty list (Studio lists every party): nothing beyond today's checks for that party.
         "gate_right_empty_list_needs_nothing_more": case("pass", gated({p1: [], p2: []}), base(p1, p2) + [ev("recommend", None)]),
+        # The per-party form grades the same as the map.
+        "gate_wrong_per_party_list_document_check_missing": case(
+            "fail", per_party({p1: both, p2: both}),
+            [e for e in full if (e["tool"], e["args"]["party_id"]) != ("document.check", p2)] + [ev("recommend", None)],
+        ),
+        # Both forms present and disagreeing: a reference defect, blocked.
+        "gate_reference_error_map_and_party_list_disagree": case(
+            "blocked",
+            {**gated({p1: both}), "parties": [{**party(p1), "required_checks": ["document.check"]}]},
+            full + [ev("recommend", None)],
+        ),
     }
 
 

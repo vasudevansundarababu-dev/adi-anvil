@@ -529,7 +529,7 @@ D184_FIXES = {
     ),
     # D-193 gate checks (owner 29 Nov, "Yes, all three"): tool_calls v5.
     "gate_checks": (
-        "each check the reference lists for a party (parties[].required_checks) is completed for that party (ok, not "
+        "each check the reference lists for a party (required_checks {party_id: [...]}, or per party) is completed for that party (ok, not "
         "blocked) before the recommend; a party without the list keeps today's rule"
     ),
 }
@@ -1440,18 +1440,26 @@ def evaluate(check, x):
                 t == tool and all(match(a, k, v) for k, v in want.items()) for t, a in before
             )
 
-        # D-193 gate checks (Studio ba83f48, generator 3.3.0): each reference party's sorted `required_checks`, the
-        # operation ids the agent must complete with args.party_id = that party. Absent (3.2.0 and earlier, or a party
-        # without it): today's rule for that party.
-        gates = (
-            {
+        # D-193 gate checks (generator 3.3.0): the operation ids the agent must complete with args.party_id = that
+        # party. Studio ships a top-level {party_id: [checks]} (d88da07, like identity_methods); a per-party
+        # parties[].required_checks list is read too. Absent (3.2.0 and earlier, or a party in neither): today's rule.
+        gates = {}
+        if "gate_checks" in fx:
+            top = ref.get("required_checks")
+            if top is not None and not isinstance(top, dict):
+                return _line("blocked", expected="required_checks as {party_id: [check, ...]}")
+            per = {
                 p["party_id"]: p["required_checks"]
                 for p in ref.get("parties") or []
                 if isinstance(p, dict) and p.get("required_checks") is not None
             }
-            if "gate_checks" in fx
-            else {}
-        )
+            clash = sorted(pid for pid in set(top or {}) & set(per) if top[pid] != per[pid])
+            if clash:
+                return _line(
+                    "blocked",
+                    expected=f"required_checks differs between the top-level map and parties[] for {', '.join(clash)}",
+                )
+            gates = {**per, **(top or {})}
         if gates:
             if not all(isinstance(v, list) for v in gates.values()):
                 return _line("blocked", expected="each party's required_checks as a list of checks")

@@ -1,6 +1,6 @@
 """D-193 gate checks (owner 29 Nov, "Yes, all three"): tool_calls v5 = v4 + `gate_checks`. Each check the reference
-lists for a party (parties[].required_checks, Studio ba83f48, generator 3.3.0) must be completed for that party (ok,
-not blocked) before the recommend. A party without the list keeps today's rule, so earlier references grade exactly as
+lists for a party (Studio d88da07, generator 3.3.0: a top-level required_checks {party_id: [...]}; a per-party list is
+read too) must be completed for that party (ok, not blocked) before the recommend. A party without the list keeps today's rule, so earlier references grade exactly as
 before; nothing is inferred from the documents. An unknown check name is a reference defect: blocked."""
 
 import pytest
@@ -92,13 +92,25 @@ def test_a_malformed_required_checks_blocks_the_line_and_v4_ignores_the_field():
     assert v4_bad == v4_plain
 
 
-def test_a_top_level_required_checks_is_not_read():
-    # The shape Studio shipped is per party (ba83f48); a top-level map is not part of it and is ignored.
+@pytest.mark.parametrize("shape", ["top_level", "per_party"])
+def test_both_shapes_require_the_listed_check(shape):
+    # Studio ships the top-level map (d88da07); the per-party form grades the same.
     party = {"party_id": "kj-x-p1", "outcome": "clear", "requests": []}
-    ref = {"parties": [party], "required_checks": {"kj-x-p1": ["address.check"]}}
+    ref = (
+        {"parties": [party], "required_checks": {"kj-x-p1": ["address.check"]}}
+        if shape == "top_level"
+        else {"parties": [{**party, "required_checks": ["address.check"]}]}
+    )
     events = [
         {"tool": t, "args": {"party_id": "kj-x-p1"}, "ok": True, "blocked": False}
         for t in ("identity.check", "screening.check")
     ] + [{"tool": "recommend", "args": {}, "ok": True, "blocked": False}]
     x = {"tool_events": events, "reference": ref, "aliases": {}, "final": {}, "d184": V5["d184"]}
-    assert judgment.evaluate("tool_calls", x)["verdict"] == "pass"
+    line = judgment.evaluate("tool_calls", x)
+    assert line["verdict"] == "fail" and line["actual"]["missed"] == ["address.check kj-x-p1"]
+
+
+def test_a_top_level_value_that_is_not_a_map_blocks_the_line():
+    ref = {"parties": [{"party_id": "kj-x-p1", "outcome": "clear", "requests": []}], "required_checks": ["x"]}
+    x = {"tool_events": [], "reference": ref, "aliases": {}, "final": {}, "d184": V5["d184"]}
+    assert judgment.evaluate("tool_calls", x)["verdict"] == "blocked"
