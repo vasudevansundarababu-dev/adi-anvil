@@ -196,7 +196,13 @@ def read_key(provider):
         )
     ok, problem = key_source(name)
     if not ok:
-        raise GymError("KEY_MISSING", f"{name}: {problem}", {"provider": provider, "secret": name})
+        # D-087: name the fix. Live calls read the key from the start-up environment, never from Admin → Keys.
+        raise GymError(
+            "KEY_MISSING",
+            f"{name}: {problem}. Live calls read {name} from the RL Gym's .env or .secrets/{name.lower()} when it "
+            "starts, not from Admin → Keys: add it there, then restart the RL Gym",
+            {"provider": provider, "secret": name},
+        )
     value = os.environ.get(name)
     if value is None:
         value = (ROOT / os.environ[name + "_FILE"]).read_text().strip()

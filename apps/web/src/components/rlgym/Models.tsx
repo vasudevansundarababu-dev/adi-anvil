@@ -13,6 +13,9 @@ const STATUS_TONE: Record<string, string> = {
   'Setup pending': 'registered',
   Disabled: 'revoked',
   'Live calls disabled': 'deprecated',
+  // D-075: live calls are on, but nothing was sent (no approval allows a probe, or its cap is reached).
+  'Not probed: no approval allows a probe': 'requested',
+  "Not probed: the approval's cap is reached": 'requested',
 };
 
 const PROVIDER_LABEL: Record<string, string> = {
@@ -975,6 +978,13 @@ export function Keys() {
                         label={k.status}
                       />
                       {k.status_note && <small>{k.status_note}</small>}
+                      {/* D-087: whether live calls can use this provider's key (they read .env / .secrets at start). */}
+                      {k.gateway && (
+                        <small className={k.gateway.present ? undefined : 'no'}>
+                          {k.gateway.present ? 'Live calls: key found' : 'Live calls: not used yet'} ·{' '}
+                          {k.gateway.note}
+                        </small>
+                      )}
                       {(k.served_models ?? []).length > 0 && (
                         <details>
                           <summary>

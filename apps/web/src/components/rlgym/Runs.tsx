@@ -46,6 +46,16 @@ function duration(s?: number | null) {
 // New run's Models list: real models first, then the controlled mocks by the template they were built for, so the KYC
 // Judgment mocks can't be mistaken for the golden-KYC ones (run 3 started twice with the wrong mock).
 const MODEL_GROUPS = ['Models', 'KYC Judgment mocks (synthetic)', 'Golden KYC mocks (synthetic)'];
+// D-053: "Haiku 5.5 live v4 (latest v6), …" — the model versions a set pins, marking any that isn't the latest.
+function setPins(set: any, systems: any[] | undefined): string {
+  return (set.members ?? [])
+    .map((m: any) => {
+      const s = (systems ?? []).find((x: any) => x.system_id === m.system_id);
+      const latest = s?.latest?.version;
+      return `${s?.name ?? m.system_id} v${m.system_version}${latest != null && latest !== m.system_version ? ` (latest v${latest})` : ''}`;
+    })
+    .join(', ');
+}
 function modelGroup(s: any): string {
   const id = String(s.system_id || '');
   if (id.startsWith('mock-judgment-')) return 'KYC Judgment mocks (synthetic)';
@@ -423,7 +433,8 @@ function NewRun() {
               </option>
               {(sets.data?.items ?? []).map((s: any) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} (v{s.version})
+                  {/* D-053: each set's pinned model versions, so a set that pins an older version is visible. */}
+                  {s.name} (v{s.version}) · {setPins(s, systems.data?.items)}
                 </option>
               ))}
               <option value="custom">Custom</option>
@@ -496,7 +507,11 @@ function NewRun() {
               <div key={group}>
                 <h4>{group}</h4>
                 {items.map((s: any) => {
-                  const on = members.some((m: any) => m.system_id === s.system_id);
+                  const member = members.find((m: any) => m.system_id === s.system_id);
+                  const on = Boolean(member);
+                  // D-053: a ticked model shows the version the run will use (the set's pin), not the latest.
+                  const uses = member?.system_version ?? s.latest.version;
+                  const older = on && uses !== s.latest.version;
                   return (
                     <label key={s.system_id} className="row">
                       <input
@@ -504,9 +519,16 @@ function NewRun() {
                         checked={on}
                         onChange={(e) => toggle(s.system_id, s.latest.version, e.target.checked)}
                       />
-                      {s.name} v{s.latest.version}{' '}
+                      {s.name} v{uses}{' '}
                       <Badge state={s.status === 'Ready' ? 'ready' : 'draft'} label={s.status} />
                       {s.synthetic && <small>synthetic</small>}
+                      {older && (
+                        <small className="no">
+                          {custom ? 'This line-up uses' : 'This set pins'} v{uses}; the latest is v
+                          {s.latest.version}. To use v{s.latest.version}, choose Custom, then untick and tick{' '}
+                          {s.name}.
+                        </small>
+                      )}
                     </label>
                   );
                 })}

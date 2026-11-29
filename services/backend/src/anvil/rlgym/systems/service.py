@@ -37,6 +37,26 @@ def _admin(ctx):
 # --- keys ------------------------------------------------------------------------------------------------------
 
 
+def _gateway_key(provider):
+    """D-087: {secret, present, note} for the key the live-call gateway uses for this provider. The gateway reads it
+    from the process environment (.env at start) or .secrets, never from this store; this checks only that it is
+    there, without reading its value. None for providers without a key (mock, Vertex ADC)."""
+    from anvil.rlgym.live import gateway
+
+    name = gateway.KEY_NAMES.get(provider)
+    if not name:
+        return None
+    present, problem = gateway.key_source(name)
+    return {
+        "secret": name,
+        "present": bool(present),
+        "note": f"Live calls use {name} from the RL Gym's start-up environment: found."
+        if present
+        else f"Saved here, but live calls don't read this store. They read {name} from the RL Gym's .env or "
+        f".secrets/{name.lower()} when it starts ({problem}). Add it there, then restart the RL Gym.",
+    }
+
+
 def _public_key(row, used_by=0):
     return {
         k: row[k]
@@ -56,6 +76,8 @@ def _public_key(row, used_by=0):
             "created_at",
         )
     } | {
+        # D-087: whether the live-call gateway can find this provider's key (presence only; the value is never read).
+        "gateway": _gateway_key(row["provider"]),
         "used_by": used_by,
         # The model ids the provider served at the last key test (names only; 26 Nov).
         "served_models": row.get("served_models"),
@@ -460,6 +482,12 @@ def _status(ctx, system, version):
     if not probe:
         return "Not tested in 24 h"
     if probe["result"] == "live_disabled":
+        # D-075: the probe sends nothing for three reasons; only one of them means live calls are off here.
+        note = ((probe.get("details") or {}).get("note") or "") if isinstance(probe.get("details"), dict) else ""
+        if "no active live approval allows a probe" in note:
+            return "Not probed: no approval allows a probe"
+        if "total cap would be crossed" in note:
+            return "Not probed: the approval's cap is reached"
         return "Live calls disabled"
     if probe["result"] != "ok":
         return "Unreachable"

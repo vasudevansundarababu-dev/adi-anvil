@@ -374,8 +374,9 @@ PAGES = {'home': {'title': 'Leaderboard',
                   'terms': [{'term': 'Status',
                              'what': 'Ready: the model answered in the last 24 hours. Not tested in 24 h: no '
                                      'answer checked recently. Unreachable: it did not answer. Live calls disabled: paid '
-                                     'calls are switched off here. Setup pending: setup is not finished. Disabled: '
-                                     'switched off on purpose.',
+                                     'calls are switched off here. Not probed: live calls are on, but no request was '
+                                     'sent, because no approval allows a probe or the approval’s cap is reached. '
+                                     'Setup pending: setup is not finished. Disabled: switched off on purpose.',
                              'why': 'A run checks the model before it starts.',
                              'next': 'Click Test now. If it fails, open the model and read the message.'},
                             {'term': 'Test now',
@@ -433,7 +434,16 @@ PAGES = {'home': {'title': 'Leaderboard',
                            'why': 'It proves the key works. It also shows which models you can use.',
                            'next': 'After the test, check that your model is in the “Serves … models” list.',
                            'example': 'Together refused a test call to Qwen/Qwen4-Max. The list shows whether the '
-                                      'key has access, or the name is wrong.'}]},
+                                      'key has access, or the name is wrong.'},
+                          {'term': 'Live calls: key found / not used yet',
+                           'what': 'Live calls don’t use the key saved on this page. They use the key in the RL '
+                                   'Gym’s start-up settings (.env or .secrets). “Key found” means it is there. '
+                                   '“Not used yet” means it is missing there.',
+                           'why': 'Otherwise a key can look ready here while every probe fails.',
+                           'next': 'If it says “Not used yet”, ask the person who runs the RL Gym to add the key '
+                                   'there and restart it.',
+                           'example': 'TOGETHER_API_KEY saved here but not in .env: probes fail with '
+                                      '“secret_missing” until it is added and the RL Gym restarts.'}]},
  'admin-live': {'title': 'Live approvals',
                 'does': 'An approval is the owner’s written permission to use one paid model. It says what the '
                         'model may be used for, how much it may spend, and its prices.',

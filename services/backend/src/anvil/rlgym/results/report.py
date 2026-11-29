@@ -724,12 +724,19 @@ def failures(d):
                 **m,
                 "failed": sum(1 for e in scored if not e["passed"]),
                 "scored": len(scored),
-                "errored": sum(1 for e in mine if e["state"] == "errored"),
-                "timed_out": sum(1 for e in mine if e["state"] == "timed_out"),
+                # D-074: an episode a re-score scored counts as scored, not also as errored or timed out.
+                "errored": sum(1 for e in mine if e["state"] == "errored" and e["score"] is None),
+                "timed_out": sum(1 for e in mine if e["state"] == "timed_out" and e["score"] is None),
             }
         )
-    failed = [e for e in d.scored() if not e["passed"]] + [
-        e for e in d.cases if e["state"] in ("errored", "timed_out")
+    # D-074: on a re-scored run an episode that errored at run time and was scored later is listed once, as scored
+    # (the re-score is what the report shows); only episodes with no score are listed by their run-time state.
+    scored_now = d.scored()
+    scored_ids = {e["id"] for e in scored_now}
+    failed = [e for e in scored_now if not e["passed"]] + [
+        e
+        for e in d.cases
+        if e["state"] in ("errored", "timed_out") and e["id"] not in scored_ids
     ]
     causes = {}
     for e in failed:
