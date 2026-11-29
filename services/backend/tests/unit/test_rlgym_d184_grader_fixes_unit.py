@@ -366,7 +366,11 @@ def test_a_suggested_fix_version_for_each_criterion(criterion, names):
     fix = fixes.suggested(f"kyc-judgment-rubric-v1:{criterion}", base)
     assert fix["config"]["d184"] == names and fix["source"] == "rlgym:D-184"
     assert {k: v for k, v in fix["config"].items() if k != "d184"} == base
-    assert fixes.suggested(f"kyc-judgment-rubric-v1:{criterion}", fix["config"]) is None
+    after = fixes.suggested(f"kyc-judgment-rubric-v1:{criterion}", fix["config"])
+    if criterion == "evidence_faithfulness":
+        assert after["source"] == "rlgym:D-192"  # D-192 (v5) follows the D-184 version
+    else:
+        assert after is None
     cases = evaluators.fix_known_cases(fix["config"], {}, {})
     assert any(c["expect"] == "fail" for c in cases.values()) and any(c["expect"] == "pass" for c in cases.values())
 

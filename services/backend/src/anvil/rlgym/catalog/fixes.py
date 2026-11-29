@@ -349,6 +349,40 @@ def _d184_due(criterion, config):
     return not set(D184[criterion]) <= set((config or {}).get("d184") or [])
 
 
+# D-192 (run-0253 audit, owner 29 Nov "Yes, fix D-192"): evidence_faithfulness v5 adds these names (same key, "d184")
+# after the D-184 ones; scoring/judgment.py D184_FIXES says what each does.
+D192 = {
+    "evidence_faithfulness": ["empty_read", "uncalled_tool", "json_list", "counts", "within_period"],
+}
+D192_REASON = {
+    "evidence_faithfulness": (
+        "D-192 (run-0253 audit): a call the agent made that returned nothing (notices.read, count 0) counts as seen, "
+        'and "none published" or 0 citing it is checked against its count; a call named as evidence that was never '
+        "made is invented; a list written as JSON text ('[\"DE\"]') is that list; a count of parties, documents or "
+        "notices is checked against the call that returned them, a count of risk factors against the reference; "
+        '"within 3 months" is calculated from the cited record\'s dates. Unchanged, the model\'s to get right: an '
+        "invented id, a value or count that differs, a none claim when something was returned"
+    ),
+}
+
+
+def _d192(criterion, config):
+    have = list((config or {}).get("d184") or [])
+    return {
+        "defect": "D-192",
+        "reason": D192_REASON[criterion],
+        "source": "rlgym:D-192",
+        "config": {
+            **{k: v for k, v in (config or {}).items() if k != "known_cases"},
+            "d184": have + [n for n in D192[criterion] if n not in have],
+        },
+    }
+
+
+def _d192_due(criterion, config):
+    return criterion in D192 and not set(D192[criterion]) <= set((config or {}).get("d184") or [])
+
+
 def suggested(cid, config):
     """The suggested fix for this configuration, unless its configuration already is that fix."""
     if cid == f"{_KJ}rules_applied":
@@ -358,7 +392,10 @@ def suggested(cid, config):
         return _d184("rules_applied", config) if _d184_due("rules_applied", config) else None
     criterion = cid[len(_KJ) :] if cid.startswith(_KJ) else None
     if criterion in D184:
-        return _d184(criterion, config) if _d184_due(criterion, config) else None
+        if _d184_due(criterion, config):
+            return _d184(criterion, config)
+        # D-192 follows the D-184 version.
+        return _d192(criterion, config) if _d192_due(criterion, config) else None
     if cid == "kyc-judgment-rubric-v1:rationale":
         fix = _rationale_v3(config)
         return None if ((config or {}).get("live_judge") or {}) == fix["config"]["live_judge"] else fix

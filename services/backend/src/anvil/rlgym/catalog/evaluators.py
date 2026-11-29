@@ -567,7 +567,7 @@ def fix_known_cases(config, base, sent):
         rule = judgment_configs.decisive_known_cases(base)
     if (config or {}).get("d184"):
         # D-184: each named fix brings known cases for the right answer and the wrong one.
-        rule = {**rule, **judgment_configs.d184_known_cases(judgment_configs.grader_of(config))}
+        rule = {**rule, **judgment_configs.d184_known_cases(judgment_configs.grader_of(config), config)}
     return {**(base or {}), **rule, **sent}
 
 

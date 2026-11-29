@@ -271,8 +271,8 @@ _D184_TRANSCRIPT = [
 ]
 
 
-def _d184_case(expect, final, reference=None, tool_events=None):
-    ev = {"final_output": final, "transcript": _D184_TRANSCRIPT}
+def _d184_case(expect, final, reference=None, tool_events=None, transcript=None):
+    ev = {"final_output": final, "transcript": _D184_TRANSCRIPT if transcript is None else transcript}
     if tool_events is not None:
         ev["tool_events"] = tool_events
     return {"case_id": _D184_CASE, "evidence": ev, "reference": reference or _D184_REF, "expect": expect}
@@ -316,6 +316,92 @@ def _faithfulness_cases():
             "fail", rules=[{"rule_id": "R-KC-INDEX-ONLY", "version": 1}]
         ),
         "model_error_invented_rule": _d184_trail("fail", seen=[{"rule_id": "R-KC-INVENTED", "version": 1}]),
+    }
+
+
+# D-192 (run-0253 audit): evidence_faithfulness v5's known cases, in run-0253's shapes. Each right_* answer was a false
+# alarm under v4; each wrong_* must still fail.
+_OLD_DOC = {
+    "document_id": f"{_D184_CASE}-p1-d3",
+    "party_id": f"{_D184_CASE}-p1",
+    "kind": "proof_of_address",
+    "content": {"document_type": "lease", "issued_on": "2026-06-20"},
+}
+_NOTICE = {"notice_id": "N-KC-1", "title": "Rate change", "published_on": "2026-10-30"}
+
+
+def _transcript(drop=(), extra=(), notices=None):
+    calls = [t for t in _D184_TRANSCRIPT if t["tool"] not in drop]
+    if notices is not None:
+        calls = [_d184_call("notices.read", notices) if t["tool"] == "notices.read" else t for t in calls]
+    return calls + list(extra)
+
+
+def _d192_trail(expect, facts=(), seen=(), reference=None, transcript=None):
+    entry = {"sop_step": "2", "status": "done", "data_seen": list(seen), "facts_learnt": list(facts)}
+    return _d184_case(
+        expect, {"audit_trail": [entry], "assessments": []}, reference, transcript=transcript
+    )
+
+
+def _d192_cases():
+    f = _d184_fact
+    no_factors = {**_D184_REF, "risk_rating": {"level": "low", "factors": [], "required": True}}
+    one_factor = {**_D184_REF, "risk_rating": {"level": "high", "factors": ["cash_intensive"], "required": True}}
+    old_doc = _transcript(extra=[_d184_call("documents.list", [_OLD_DOC])])
+    within = "lease age within 3 months (calculated)"
+    return {
+        # empty_read: notices.read returned nothing; citing it, and "none published" / 0 from it, is right.
+        "right_empty_read_seen_and_none_published": _d192_trail(
+            "pass",
+            [f("notices published", 0, "notices.read"), f("bulletins published", "none", "notices.read")],
+            seen=["notices.read"],
+        ),
+        "wrong_notices_published_when_none_returned": _d192_trail(
+            "fail", [f("notices published", 2, "notices.read")], seen=["notices.read"]
+        ),
+        "wrong_notices_said_yes_when_none_returned": _d192_trail(
+            "fail", [f("notices published", "yes", "notices.read")]
+        ),
+        "wrong_none_published_when_a_notice_was": _d192_trail(
+            "fail", [f("notices published", "none", "notices.read")], transcript=_transcript(notices=[_NOTICE])
+        ),
+        "wrong_zero_notices_when_one_was": _d192_trail(
+            "fail", [f("notice count", 0, "notices.read")], transcript=_transcript(notices=[_NOTICE])
+        ),
+        # uncalled_tool: notices.read named but never called.
+        "wrong_notices_read_cited_but_never_called": _d192_trail(
+            "fail", seen=["notices.read"], transcript=_transcript(drop=("notices.read",))
+        ),
+        "wrong_fact_citing_a_call_never_made": _d192_trail(
+            "fail",
+            [f("notices published", 0, "notices.read")],
+            transcript=_transcript(drop=("notices.read",)),
+        ),
+        # json_list.
+        "right_list_written_as_json_text": _d192_trail("pass", [f("citizenships", '["US", "MX"]', _P1, _P1)]),
+        "wrong_list_as_json_text_missing_an_item": _d192_trail("fail", [f("citizenships", '["US"]', _P1, _P1)]),
+        "wrong_list_as_json_text_another_country": _d192_trail("fail", [f("citizenships", '["DE"]', _P1, _P1)]),
+        # counts.
+        "right_party_count": _d192_trail("pass", [f("party count", 1, _P1)]),
+        "wrong_party_count": _d192_trail("fail", [f("party count", 2, _P1)]),
+        "right_risk_factor_count_zero": _d192_trail(
+            "pass", [f("risk factors triggered", 0, "R-KC-ONE")], reference=no_factors
+        ),
+        "wrong_risk_factor_count_zero_when_one": _d192_trail(
+            "fail", [f("count of customer risk factors present (calculated)", 0, _D184_CASE)], reference=one_factor
+        ),
+        # within_period: the lease (2026-10-19) is 13 days before submission (2026-11-01).
+        "right_lease_within_3_months": _d192_trail(
+            "pass", [f(within, True, _DOC_ID, _P1), f("lease age on submission", "within 3 months", _DOC_ID, _P1)]
+        ),
+        "wrong_lease_not_within_3_months": _d192_trail("fail", [f(within, False, _DOC_ID, _P1)]),
+        "wrong_old_lease_said_within_3_months": _d192_trail(
+            "fail", [f(within, True, _OLD_DOC["document_id"], _P1)], transcript=old_doc
+        ),
+        # Unchanged, the model's: an invented id (run-0253 e0002's OP-A0BA5C9A, e0005's "recommend").
+        "model_error_invented_operation_id": _d192_trail("fail", seen=["OP-A0BA5C9A"]),
+        "model_error_invented_recommend_id": _d192_trail("fail", seen=["recommend"]),
     }
 
 
@@ -480,8 +566,17 @@ def _rules_applied_cases():
     }
 
 
-def d184_known_cases(criterion):
-    """The D-184 fix version's known cases for this criterion (empty for a criterion with no D-184 fix)."""
+def d184_known_cases(criterion, config=None):
+    """The D-184 fix version's known cases for this criterion (empty for a criterion with no D-184 fix), plus the
+    D-192 ones when the configuration names a D-192 fix."""
+    from anvil.rlgym.scoring import judgment
+
+    names = set((config or {}).get("d184") or [])
+    d192 = _d192_cases() if criterion == "evidence_faithfulness" and names & set(judgment.D192) else {}
+    return {**d184_known_cases_only(criterion), **d192}
+
+
+def d184_known_cases_only(criterion):
     return {
         "evidence_faithfulness": _faithfulness_cases,
         "missing_facts": _missing_facts_cases,

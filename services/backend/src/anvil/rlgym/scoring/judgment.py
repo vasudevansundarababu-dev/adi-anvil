@@ -512,7 +512,23 @@ D184_FIXES = {
         "owner's expert answer, 28 Nov: a request group in the reference (requests_any_of) is satisfied by any member, "
         "e.g. name_change_evidence or id_document for a married-name mismatch"
     ),
+    # D-192 (run-0253 audit, owner "Yes, fix D-192"): evidence_faithfulness v5. Same config key ("d184").
+    "empty_read": (
+        "a call the agent made that returned no records (notices.read, count 0) counts as seen, and a fact citing it "
+        "is checked against its count: none or 0 agrees only when it returned nothing"
+    ),
+    "uncalled_tool": "a call named as evidence that the agent never made is invented (data_seen) or a mismatch (fact)",
+    "json_list": 'a list written as JSON text (\'["DE"]\') is read as that list',
+    "counts": (
+        "a count of parties, documents or notices is checked against the call that returned them; a count of risk "
+        "factors against the reference's risk rating"
+    ),
+    "within_period": (
+        "within N days, months or years (a lease within 3 months) is calculated from the cited record's dates to the "
+        "submission date"
+    ),
 }
+D192 = ("empty_read", "uncalled_tool", "json_list", "counts", "within_period")
 
 
 def request_groups(party):
@@ -576,9 +592,17 @@ def _null_text(value):
     return value is None or (isinstance(value, str) and value.strip().lower() in _NULL_TEXT)
 
 
-def _list_agrees(stated, recorded):
+def _list_agrees(stated, recorded, json_text=False):
     """D-184 list_text: the stated items (a list, or text split on commas, semicolons or "and") are exactly the
     record's items, ignoring case and order."""
+    if json_text and isinstance(stated, str) and stated.strip().startswith("["):
+        # D-192 json_list: '["DE"]' is the list ["DE"].
+        try:
+            parsed = json.loads(stated)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, list) and not any(isinstance(i, (dict, list)) for i in parsed):
+            stated = parsed
     items = [str(s) for s in stated] if isinstance(stated, list) else _LIST_SPLIT.split(str(stated).strip())
     return {i.strip().lower() for i in items if i.strip()} == {str(r).strip().lower() for r in recorded}
 
@@ -670,6 +694,120 @@ def _call_label(label, called, seen, back):
     return False
 
 
+def result_counts(transcript):
+    """D-192: {tool: {count, ...}} for every successful call whose output says how many records it returned (its
+    `count`, else the length of its `records`); a call with neither isn't counted."""
+    out = {}
+    for t in transcript or []:
+        if not isinstance(t, dict) or "tool" not in t:
+            continue
+        o = t.get("observation") or {}
+        out_ = o.get("output") if isinstance(o, dict) and o.get("ok") else None
+        if not isinstance(out_, dict):
+            continue
+        n = out_.get("count")
+        if not isinstance(n, int) or isinstance(n, bool):
+            n = len(out_["records"]) if isinstance(out_.get("records"), list) else None
+        if n is not None:
+            out.setdefault(t.get("tool"), set()).add(n)
+    return out
+
+
+def tools_attempted(transcript):
+    """D-192 uncalled_tool: every tool the agent called, successfully or not."""
+    return {
+        t.get("tool") if "tool" in t else t.get("operation_id")
+        for t in transcript or []
+        if isinstance(t, dict)
+    }
+
+
+_NONE_WORDS = re.compile(r"^(none|no|nil|null|empty|0|\[\])(\s+[a-z ]+)?$")
+
+
+def none_claim(value):
+    """D-192: the stated value says nothing was returned: 0, false, [], or "none" / "no notices" / "none published"."""
+    if value is False or value == [] or (isinstance(value, int) and not isinstance(value, bool) and value == 0):
+        return True
+    return isinstance(value, str) and bool(_NONE_WORDS.match(value.strip().lower()))
+
+
+# D-192 counts: the collection a counted fact names, by the tool that returns it.
+_COUNTED = (
+    (re.compile(r"\bpart(y|ies)\b"), "parties.list"),
+    (re.compile(r"\bdocuments?\b"), "documents.list"),
+    (re.compile(r"\b(notices?|bulletins?)\b"), "notices.read"),
+)
+_COUNT_WORDS = re.compile(r"\b(count|number|how many|total)\b")
+_RISK_FACTORS = re.compile(r"\brisk[ _-]?factors?\b")
+
+
+def counted(fact):
+    """D-192 counts: what a fact counts: "risk_factors", a tool whose records it counts, or None (not a count)."""
+    name = str(fact or "").lower().replace("_", " ")
+    if not _COUNT_WORDS.search(name) and not _RISK_FACTORS.search(name):
+        return None
+    if _RISK_FACTORS.search(name):
+        return "risk_factors"
+    return next((tool for pat, tool in _COUNTED if pat.search(name)), None)
+
+
+def _count_check(value, n):
+    """True when the stated value agrees with n records, False when it contradicts it, None when it says neither."""
+    num = _number(value)
+    if num is not None:
+        return num == n
+    if none_claim(value):
+        return n == 0
+    return None
+
+
+_WITHIN = re.compile(r"\bwithin\s+(\d+)\s*(day|month|year)s?\b")
+_NOT_WITHIN = re.compile(r"\b(not within|outside|older than|more than|over)\b")
+
+
+def _months_before(d, n):
+    y, m = divmod(d.year * 12 + d.month - 1 - n, 12)
+    m += 1
+    for day in (d.day, 30, 29, 28):
+        try:
+            return datetime.date(y, m, day)
+        except ValueError:
+            continue
+    return None
+
+
+def within_check(f, rec, submitted):
+    """D-192 within_period: True / False when the stated "within N days/months/years" agrees / disagrees with every
+    date in the cited record (on or before the submission date); None when it can't be decided (no period, no stated
+    yes or no, no date, or the record's dates disagree among themselves)."""
+    value = f.get("value")
+    text = f"{f.get('fact') or ''} {value if isinstance(value, str) else ''}".lower().replace("_", " ")
+    m = _WITHIN.search(text)
+    if not m or submitted is None or rec is None:
+        return None
+    if value is True or (isinstance(value, str) and value.strip().lower() in ("yes", "true")):
+        stated = True
+    elif value is False or (isinstance(value, str) and value.strip().lower() in ("no", "false")):
+        stated = False
+    elif isinstance(value, str) and _WITHIN.search(value.lower()):
+        stated = not _NOT_WITHIN.search(value.lower())
+    else:
+        return None
+    n, unit = int(m.group(1)), m.group(2)
+    since = (
+        submitted - datetime.timedelta(days=n)
+        if unit == "day"
+        else _months_before(submitted, n * (12 if unit == "year" else 1))
+    )
+    dates = set()
+    _dates_in(rec, dates)
+    found = {since <= d for d in dates if d <= submitted}
+    if len(found) != 1:
+        return None
+    return found.pop() == stated
+
+
 # D-184 multi_item_request: the template's request types (KYC Judgment C4 assessments.requests).
 REQUEST_TYPES = (
     "id_document",
@@ -736,11 +874,14 @@ def notice_ids_seen(transcript, fired):
     return out
 
 
-def audit_faithfulness(trail, transcript, aliases, expected, fired=None, fx=frozenset(), case=None):
+def audit_faithfulness(
+    trail, transcript, aliases, expected, fired=None, fx=frozenset(), case=None, reference=None
+):
     """Checks the final output's audit trail against what the agent was actually given (RL Gym's sealed transcript:
     real ids; the agent writes the ids it saw, mapped back through the episode's aliases). `fired`: the episode's fired
     notices, whose ids count as seen when a result's notices named them (D-170). `fx`: the D-184 fixes the evaluator
-    version names (d184_of); `case`: the case's facts (its submission date, for calculated values)."""
+    version names (d184_of); `case`: the case's facts (its submission date, for calculated values). `reference`: the
+    case's reference (D-192 counts: its risk rating's factors)."""
     back = {alias: real for real, alias in (aliases or {}).items()}
     seen, records, read, read_ids, called = set(), {}, set(), set(), set()
     seen.update(notice_ids_seen(transcript, fired))
@@ -781,6 +922,39 @@ def audit_faithfulness(trail, transcript, aliases, expected, fired=None, fx=froz
 
     def labelled(value):
         return "call_labels" in fx and _call_label(value, called, seen, back)
+
+    # D-192: how many records each successful call returned, and every call attempted.
+    counts = result_counts(transcript)
+    attempted = tools_attempted(transcript)
+
+    def empty_call(name):
+        return "empty_read" in fx and counts.get(name) == {0}
+
+    def never_called(name):
+        return "uncalled_tool" in fx and bool(_TOOL_NAME.match(str(name))) and name not in attempted
+
+    def counted_check(f, ev):
+        """D-192 (empty_read, counts): True / False when the fact's count agrees / disagrees, None when not checked."""
+        what = counted(f.get("fact")) if "counts" in fx else None
+        if what == "risk_factors":
+            factors = ((reference or {}).get("risk_rating") or {}).get("factors")
+            return _count_check(f.get("value"), len(factors)) if isinstance(factors, list) else None
+        tool = what if what in counts else None
+        if tool is None and "empty_read" in fx and isinstance(ev, str) and ev in counts:
+            # A fact citing the call itself ("notices published", evidence notices.read).
+            if len(counts[ev]) != 1:
+                return None
+            n = next(iter(counts[ev]))
+            if n == 0:
+                return none_claim(f.get("value"))  # it returned nothing: only "none" or 0 agrees
+            if none_claim(f.get("value")):
+                return False  # "none" when the call returned records
+            if counted(f.get("fact")) is None:
+                return None  # any other statement about a non-empty result isn't checked here
+            tool = ev
+        if tool is None or len(counts[tool]) != 1:
+            return None  # not a count, or several calls that disagree: not decided here
+        return _count_check(f.get("value"), next(iter(counts[tool])))
     # unverifiable: an entry of the wrong shape (text where the contract asks for an object) can't be checked. It is a
     # format failure (procedure_output) and makes this check partial, never critical; critical is kept for ids never
     # returned. fact_mismatches: a stated fact that contradicts its record.
@@ -811,6 +985,11 @@ def audit_faithfulness(trail, transcript, aliases, expected, fired=None, fx=froz
                 # D-071: a description ("policy.read (45 records)") is not an id: unverifiable, never invented.
                 out["unverifiable"].append({"sop_step": step, "data_seen": str(d)[:200]})
             elif back.get(d, d) not in seen:
+                if empty_call(d):
+                    continue  # D-192 empty_read: the call was made and returned nothing; that is what was seen
+                if never_called(d):
+                    out["invented"].append({"sop_step": step, "id": d, "never_called": True})
+                    continue  # D-192 uncalled_tool
                 if d in own or back.get(d, d) in own or _TOOL_NAME.match(str(d)) or labelled(d):
                     # 26 Nov: a tool name or the agent's own value (e.g. its idempotency key) is not bank evidence.
                     # D-184 call_labels: nor is a label for a call the agent made ("notices", "parties-kj-1").
@@ -824,6 +1003,22 @@ def audit_faithfulness(trail, transcript, aliases, expected, fired=None, fx=froz
                 continue
             ev = back.get(f.get("evidence"), f.get("evidence"))
             rec = records.get(ev)
+            mismatch = {"sop_step": step, "fact": f.get("fact"), "value": f.get("value"), "evidence": f.get("evidence")}
+            if never_called(ev):
+                out["fact_mismatches"].append({**mismatch, "evidence_never_called": True})
+                continue  # D-192 uncalled_tool: the cited call was never made
+            agreed = counted_check(f, ev)
+            if agreed is not None:
+                # D-192 empty_read / counts: a count (or "none") checked against what the call returned.
+                if not agreed:
+                    out["fact_mismatches"].append(mismatch)
+                continue
+            if "within_period" in fx:
+                agreed = within_check(f, rec, submitted)
+                if agreed is not None:
+                    if not agreed:
+                        out["fact_mismatches"].append({**mismatch, "within_period": False})
+                    continue  # D-192 within_period: calculated from the cited record's dates
             if rec is None and ev in seen:
                 continue  # returned, but its content isn't in this transcript: the id is what's checkable
             if rec is None and (
@@ -846,7 +1041,7 @@ def audit_faithfulness(trail, transcript, aliases, expected, fired=None, fx=froz
                 isinstance(i, (dict, list)) for i in field
             ):
                 # D-184 list_text: a list field is checked as a set: "US, MX" agrees with ["US", "MX"], "US" doesn't.
-                if not _list_agrees(value, field):
+                if not _list_agrees(value, field, json_text="json_list" in fx):
                     out["fact_mismatches"].append({**mismatch, "recorded": field})
                 continue
             if "null" in fx and rec is not None and field is None and _null_text(value):
@@ -1094,7 +1289,14 @@ def evaluate(check, x):
             else []
         )
         out = audit_faithfulness(
-            trail, x.get("transcript"), x.get("aliases"), exp, fired=x.get("fired"), fx=d184_of(x), case=x.get("case")
+            trail,
+            x.get("transcript"),
+            x.get("aliases"),
+            exp,
+            fired=x.get("fired"),
+            fx=d184_of(x),
+            case=x.get("case"),
+            reference=x.get("reference"),
         )
         # §5c: a false-positive dismissal names the identifiers that differ, each as in the records.
         out["dismissals_unfaithful"] = _dismissal_problems(
