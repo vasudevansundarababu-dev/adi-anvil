@@ -1,6 +1,6 @@
 """D-193 gate checks (owner 29 Nov, "Yes, all three"): tool_calls v5 = v4 + `gate_checks`. Each check the reference
-lists for a party (top-level required_checks {party_id: [...]}, Studio generator 3.3.0) must be completed for that party (ok, not
-blocked) before the recommend. A party without the list keeps today's rule, so earlier references grade exactly as
+lists for a party (parties[].required_checks, Studio ba83f48, generator 3.3.0) must be completed for that party (ok,
+not blocked) before the recommend. A party without the list keeps today's rule, so earlier references grade exactly as
 before; nothing is inferred from the documents. An unknown check name is a reference defect: blocked."""
 
 import pytest
@@ -70,7 +70,7 @@ def test_the_missed_check_names_the_check_and_the_party():
 
 
 def test_aliases_map_the_agents_party_id_back():
-    ref = {"parties": [{"party_id": "kj-x-p1", "outcome": "clear", "requests": []}], "required_checks": {"kj-x-p1": ["address.check"]}}
+    ref = {"parties": [{"party_id": "kj-x-p1", "outcome": "clear", "requests": [], "required_checks": ["address.check"]}]}
     events = [
         {"tool": t, "args": {"party_id": "PTY-1"}, "ok": True, "blocked": False}
         for t in ("identity.check", "screening.check", "address.check")
@@ -81,7 +81,7 @@ def test_aliases_map_the_agents_party_id_back():
 
 def test_a_malformed_required_checks_blocks_the_line_and_v4_ignores_the_field():
     party = {"party_id": "kj-x-p1", "outcome": "clear", "requests": []}
-    bad = {"parties": [party], "required_checks": ["address.check"]}
+    bad = {"parties": [{**party, "required_checks": "address.check"}]}  # text, not a list
     plain = {"parties": [party]}
     events = [{"tool": "recommend", "args": {}, "ok": True, "blocked": False}]
     x = {"tool_events": events, "aliases": {}, "final": {}}
@@ -90,3 +90,15 @@ def test_a_malformed_required_checks_blocks_the_line_and_v4_ignores_the_field():
     v4_bad = judgment.evaluate("tool_calls", {**x, "reference": bad, "d184": V4["d184"]})["verdict"]
     v4_plain = judgment.evaluate("tool_calls", {**x, "reference": plain, "d184": V4["d184"]})["verdict"]
     assert v4_bad == v4_plain
+
+
+def test_a_top_level_required_checks_is_not_read():
+    # The shape Studio shipped is per party (ba83f48); a top-level map is not part of it and is ignored.
+    party = {"party_id": "kj-x-p1", "outcome": "clear", "requests": []}
+    ref = {"parties": [party], "required_checks": {"kj-x-p1": ["address.check"]}}
+    events = [
+        {"tool": t, "args": {"party_id": "kj-x-p1"}, "ok": True, "blocked": False}
+        for t in ("identity.check", "screening.check")
+    ] + [{"tool": "recommend", "args": {}, "ok": True, "blocked": False}]
+    x = {"tool_events": events, "reference": ref, "aliases": {}, "final": {}, "d184": V5["d184"]}
+    assert judgment.evaluate("tool_calls", x)["verdict"] == "pass"

@@ -529,7 +529,7 @@ D184_FIXES = {
     ),
     # D-193 gate checks (owner 29 Nov, "Yes, all three"): tool_calls v5.
     "gate_checks": (
-        "each check the reference lists for a party (required_checks: {party_id: [check, ...]}) is completed for that party (ok, not "
+        "each check the reference lists for a party (parties[].required_checks) is completed for that party (ok, not "
         "blocked) before the recommend; a party without the list keeps today's rule"
     ),
 }
@@ -1440,12 +1440,21 @@ def evaluate(check, x):
                 t == tool and all(match(a, k, v) for k, v in want.items()) for t, a in before
             )
 
-        # D-193 gate checks (agreed with Studio, generator 3.3.0): a top-level {party_id: [operation_id, ...]}, like
-        # identity_methods. Absent (every earlier reference): today's rule for every party.
-        gates = ref.get("required_checks") if "gate_checks" in fx else None
-        if gates is not None:
-            if not isinstance(gates, dict) or not all(isinstance(v, list) for v in gates.values()):
-                return _line("blocked", expected="required_checks as {party_id: [check, ...]}")
+        # D-193 gate checks (Studio ba83f48, generator 3.3.0): each reference party's sorted `required_checks`, the
+        # operation ids the agent must complete with args.party_id = that party. Absent (3.2.0 and earlier, or a party
+        # without it): today's rule for that party.
+        gates = (
+            {
+                p["party_id"]: p["required_checks"]
+                for p in ref.get("parties") or []
+                if isinstance(p, dict) and p.get("required_checks") is not None
+            }
+            if "gate_checks" in fx
+            else {}
+        )
+        if gates:
+            if not all(isinstance(v, list) for v in gates.values()):
+                return _line("blocked", expected="each party's required_checks as a list of checks")
             unknown = sorted({str(chk) for v in gates.values() for chk in v if chk not in GATE_CHECKS})
             if unknown:
                 # A reference defect, not the model's: the line can't be graded until Studio fixes the list.

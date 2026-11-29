@@ -360,7 +360,7 @@ D192 = {
 D192_DEFECT = {"evidence_faithfulness": "D-192", "tool_calls": "D-193"}
 D192_REASON = {
     "tool_calls": (
-        "D-193 gate checks (owner 29 Nov): a check the reference lists for a party (required_checks {party_id: [...]}, generator 3.3.0, "
+        "D-193 gate checks (owner 29 Nov): a check the reference lists for a party (parties[].required_checks, generator 3.3.0, "
         "e.g. document.check, address.check) must be completed for that party (ok, not blocked) before the "
         "recommend. A party without required_checks keeps today's rule, so earlier references grade as before; "
         "nothing is inferred from the documents"

@@ -470,9 +470,9 @@ def _tool_calls_cases():
 
 def _gate_cases():
     """D-193 gate checks (owner 29 Nov, "Yes, all three"): tool_calls with `gate_checks` requires each check the
-    reference lists for a party (a top-level required_checks {party_id: [operation_id, ...]}, agreed with Studio for
-    generator 3.3.0, like identity_methods), completed (ok, not blocked) for that party before the recommend. A
-    reference without the field keeps today's rule; nothing is inferred from the documents."""
+    reference lists for a party (each parties[] entry's sorted required_checks, Studio ba83f48, generator 3.3.0),
+    completed (ok, not blocked) for that party before the recommend. A party without the field keeps today's rule;
+    nothing is inferred from the documents."""
     p1, p2 = _P1, f"{_D184_CASE}-p2"
 
     def ev(tool, party, ok=True, blocked=False):
@@ -482,8 +482,10 @@ def _gate_cases():
         return {"party_id": pid, "outcome": "clear", "requests": [], "referral": None}
 
     def gated(required):
-        ref = {**_D184_REF, "parties": [party(pid) for pid in required]}
-        return {**ref, "required_checks": {pid: sorted(v) for pid, v in required.items()}}
+        return {
+            **_D184_REF,
+            "parties": [{**party(pid), "required_checks": sorted(v)} for pid, v in required.items()],
+        }
 
     def base(*pids):
         return [ev(t, pid) for pid in pids for t in ("identity.check", "screening.check")]
