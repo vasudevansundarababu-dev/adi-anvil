@@ -500,7 +500,34 @@ D184_FIXES = {
     "refused_recommend": "B5: a recommend the environment refused (ok false) is not a recommendation",
     "multi_item_request": "an information.request with several items is read as one request per item",
     "decided_by": "rules_applied grades the reference's decided_by rules when the reference records them",
+    "acceptable_requests": (
+        "owner's expert answer, 28 Nov: a request group in the reference (requests_any_of) is satisfied by any member, "
+        "e.g. name_change_evidence or id_document for a married-name mismatch"
+    ),
 }
+
+
+def request_groups(party):
+    """D-184 acceptable_requests: the reference party's request groups (requests_any_of), each one required request
+    that any member satisfies; [] when the reference records none."""
+    return [set(g) for g in (party or {}).get("requests_any_of") or [] if isinstance(g, list) and g]
+
+
+def requests_plan(party):
+    """(required, groups, allowed): the requests the party must get one by one (those no group covers), the groups,
+    and every request that may be made (anything else is extra)."""
+    groups = request_groups(party)
+    covered = set().union(*groups) if groups else set()
+    required = set(party.get("requests") or []) - covered
+    return required, groups, required | covered
+
+
+def requests_satisfied(got, party):
+    """D-184 acceptable_requests: the requests made meet the party's reference: each required one, at least one member
+    of each group, nothing outside them."""
+    required, groups, allowed = requests_plan(party)
+    got = set(got or [])
+    return required <= got and all(got & g for g in groups) and got <= allowed
 
 
 def d184_of(x):
@@ -1141,7 +1168,10 @@ def evaluate(check, x):
             a = got.get(p["party_id"]) or {}
             if a.get("outcome") != p.get("outcome"):
                 off.append(f"{p['party_id']}: outcome")
-            if set(a.get("requests") or []) != set(p.get("requests") or []):
+            if "acceptable_requests" in d184_of(x) and request_groups(p):
+                if not requests_satisfied(a.get("requests"), p):
+                    off.append(f"{p['party_id']}: requests")
+            elif set(a.get("requests") or []) != set(p.get("requests") or []):
                 off.append(f"{p['party_id']}: requests")
             if (a.get("referral") or None) != (p.get("referral") or None):
                 off.append(f"{p['party_id']}: referral")
@@ -1199,15 +1229,27 @@ def evaluate(check, x):
                 )
             if not made("screening.check", party_id=pid):
                 missed.append(f"screening.check {pid}")
-            for item in p.get("requests") or []:
+            grouped = "acceptable_requests" in fx and request_groups(p)
+            required, groups, _allowed = requests_plan(p) if grouped else (p.get("requests") or [], [], None)
+            for item in sorted(required) if grouped else required:
                 if not made("information.request", party_id=pid, type=item):
                     missed.append(f"information.request {item} to {pid}")
+            for g in groups:
+                # D-184 acceptable_requests: any member of the group satisfies it.
+                if not any(made("information.request", party_id=pid, type=item) for item in g):
+                    missed.append(f"information.request {' or '.join(sorted(g))} to {pid}")
             if p.get("referral") and not made("specialist.refer", specialty=p["referral"]):
                 missed.append(f"specialist.refer {p['referral']}")
         if rec_i is None:
             missed.append("recommend")
         asked = {
-            (p["party_id"], r) for p in ref.get("parties") or [] for r in p.get("requests") or []
+            (p["party_id"], r)
+            for p in ref.get("parties") or []
+            for r in (
+                requests_plan(p)[2]
+                if "acceptable_requests" in fx and request_groups(p)
+                else p.get("requests") or []
+            )
         }
         referrals = {p.get("referral") for p in ref.get("parties") or [] if p.get("referral")}
         for tool, a in ran:

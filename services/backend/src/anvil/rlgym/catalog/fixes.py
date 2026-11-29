@@ -297,9 +297,15 @@ def _decisive(config):
 D184 = {
     "evidence_faithfulness": ["null", "derived", "list_text", "call_labels", "summaries"],
     "missing_facts": ["missing_by_meaning"],
-    "tool_calls": ["refused_recommend", "multi_item_request"],
+    "tool_calls": ["refused_recommend", "multi_item_request", "acceptable_requests"],
     "rules_applied": ["decided_by"],
+    "decision_next_action": ["acceptable_requests"],
 }
+_ACCEPTABLE = (
+    " Owner's expert answer (28 Nov): a request group in the reference (requests_any_of) is satisfied by any member, "
+    "e.g. name_change_evidence or id_document for a married-name mismatch; neither, or an unrelated request, still "
+    "fails"
+)
 D184_REASON = {
     "evidence_faithfulness": (
         'D-184 (run-0251 audit): "null" for a null field agrees (B3); an age or day count is checked by calculating '
@@ -316,8 +322,9 @@ D184_REASON = {
     "tool_calls": (
         "D-184 (run-0251 audit): B5, a recommend the environment refused (ok false, e.g. SCHEMA_INVALID) is not a "
         "second recommend, and a refused one alone is still no recommend; an information.request with several items "
-        "is read as one request per item. Two valid recommends and a missed request are unchanged"
+        "is read as one request per item. Two valid recommends and a missed request are unchanged." + _ACCEPTABLE
     ),
+    "decision_next_action": "D-184:" + _ACCEPTABLE,
     "rules_applied": (
         "D-184 (KYC-JUDGMENT-DATA-FIX-PLAN): decisive rules from the reference's decided_by (generator 3.2.0: the "
         "deciding rules of every case, clear ones too) when the reference records it; a reference without it keeps the "

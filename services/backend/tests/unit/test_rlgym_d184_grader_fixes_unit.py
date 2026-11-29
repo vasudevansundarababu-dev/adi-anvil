@@ -335,8 +335,9 @@ def test_the_configuration_names_the_fixes_and_unknown_names_are_refused():
     [
         ("evidence_faithfulness", ALL_FAITH),
         ("missing_facts", ["missing_by_meaning"]),
-        ("tool_calls", ["refused_recommend", "multi_item_request"]),
+        ("tool_calls", ["refused_recommend", "multi_item_request", "acceptable_requests"]),
         ("rules_applied", ["decided_by"]),
+        ("decision_next_action", ["acceptable_requests"]),
     ],
 )
 def test_a_suggested_fix_version_for_each_criterion(criterion, names):
@@ -357,7 +358,9 @@ def test_the_decided_by_fix_follows_the_decisive_version():
     assert "d184" not in fixes.suggested("kyc-judgment-rubric-v1:rules_applied", plain)["config"]
 
 
-@pytest.mark.parametrize("criterion", ["evidence_faithfulness", "missing_facts", "tool_calls", "rules_applied"])
+@pytest.mark.parametrize(
+    "criterion", ["evidence_faithfulness", "missing_facts", "tool_calls", "rules_applied", "decision_next_action"]
+)
 def test_every_known_case_gives_its_expected_verdict_and_wrong_ones_fail(criterion):
     base = {"grader": f"kyc-judgment.g2.{criterion}"}
     if criterion == "rules_applied":
@@ -376,3 +379,71 @@ def test_every_known_case_gives_its_expected_verdict_and_wrong_ones_fail(criteri
             old = judgment_configs.known_case_lines(criterion, case, config={**config, "d184": []})
             assert judgment.combine(old)["verdict"] != "pass", name
     assert any(n.startswith("wrong_") for n in cases)
+
+
+# --- acceptable requests (owner's expert answer, 28 Nov: name_change_evidence OR id_document) -------------------------
+ANY_PARTY = {
+    "party_id": "kc-app-p1",
+    "outcome": "request_information",
+    "requests": ["id_document"],
+    "requests_any_of": [["name_change_evidence", "id_document"]],
+    "referral": None,
+}
+ANY_REF = {**REF, "parties": [ANY_PARTY]}
+
+
+def requested(items):
+    return [ev("information.request", party_id="kc-app-p1", items=[i], type=i) for i in items]
+
+
+def test_tool_calls_accept_either_request_of_the_group():
+    fx = ["acceptable_requests"]
+    name_change = CHECKS + requested(["name_change_evidence"]) + [ev("recommend")]
+    assert tool_calls(name_change, ref=ANY_REF)["verdict"] == "fail"  # before: id_document missed
+    assert tool_calls(name_change, fx, ref=ANY_REF)["verdict"] == "pass"
+    for items in (["id_document"], ["id_document", "name_change_evidence"]):
+        assert tool_calls(CHECKS + requested(items) + [ev("recommend")], fx, ref=ANY_REF)["verdict"] == "pass", items
+
+
+def test_tool_calls_fail_with_neither_request_or_an_unrelated_one():
+    fx = ["acceptable_requests"]
+    for items in ([], ["proof_of_address"]):
+        line = tool_calls(CHECKS + requested(items) + [ev("recommend")], fx, ref=ANY_REF)
+        assert line["verdict"] == "fail", items
+        assert "information.request id_document or name_change_evidence to kc-app-p1" in line["actual"]["missed"]
+
+
+def decision(requests, fx=None, outcome="request_information"):
+    final = {
+        "recommendation": "request_information",
+        "officer_verification": False,
+        "assessments": [{"party_id": "kc-app-p1", "outcome": outcome, "issues": [], "requests": requests}],
+    }
+    ref = {**ANY_REF, "recommendation": "request_information", "officer_verification": False}
+    x = {"final": final, "transcript": TRANSCRIPT, "reference": ref}
+    if fx is not None:
+        x["d184"] = fx
+    return judgment.evaluate("decision", x)
+
+
+def test_the_decision_accepts_either_request_of_the_group():
+    fx = ["acceptable_requests"]
+    assert decision(["name_change_evidence"])["verdict"] == "partial"  # before: requests off
+    for requests in (["name_change_evidence"], ["id_document"], ["id_document", "name_change_evidence"]):
+        assert decision(requests, fx)["verdict"] == "pass", requests
+
+
+def test_the_decision_with_neither_request_or_an_unrelated_one_is_never_a_pass():
+    fx = ["acceptable_requests"]
+    for requests in ([], ["proof_of_address"], ["name_change_evidence", "proof_of_address"]):
+        line = decision(requests, fx)
+        # The rubric's own rule, unchanged: one thing off is partial, two or more fail.
+        assert line["verdict"] == "partial" and line["actual"]["off"] == ["kc-app-p1: requests"], requests
+        assert decision(requests, fx, outcome="clear")["verdict"] == "fail"
+
+
+def test_a_reference_without_groups_grades_requests_as_before():
+    fx = ["acceptable_requests"]
+    plain = {**REF, "parties": [{k: v for k, v in ANY_PARTY.items() if k != "requests_any_of"}]}
+    events = CHECKS + requested(["name_change_evidence"]) + [ev("recommend")]
+    assert tool_calls(events, fx, ref=plain)["verdict"] == "fail"

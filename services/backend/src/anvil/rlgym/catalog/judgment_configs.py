@@ -378,6 +378,74 @@ def _tool_calls_cases():
             checks + [ev("information.request", party_id=_P1, items=["proof_of_address", "tin"]), ev("recommend")],
         ),
         "model_error_no_recommend": _d184_case("fail", {}, ref(["id_document"]), checks + [one]),
+        **_acceptable_tool_cases(ev, checks),
+    }
+
+
+# The owner's expert answer (28 Nov): for a married-name mismatch, name_change_evidence or id_document satisfies the
+# request (Studio 3.2.0 lists both in requests_any_of).
+_ANY_OF = [["name_change_evidence", "id_document"]]
+
+
+_ACCEPTABLE_PARTY = {
+    "party_id": _P1,
+    "outcome": "request_information",
+    "requests": ["id_document"],
+    "requests_any_of": _ANY_OF,
+    "referral": None,
+}
+
+
+def _acceptable_tool_cases(ev, checks):
+    ref = {**_D184_REF, "parties": [dict(_ACCEPTABLE_PARTY)]}
+
+    def case(expect, items):
+        reqs = [ev("information.request", party_id=_P1, items=[i], type=i) for i in items]
+        return _d184_case(expect, {}, ref, checks + reqs + [ev("recommend")])
+
+    return {
+        "right_either_name_change_evidence": case("pass", ["name_change_evidence"]),
+        # id_document alone passed before too (it is the canonical request).
+        "unchanged_id_document_alone": case("pass", ["id_document"]),
+        "wrong_neither_request": case("fail", []),
+        "wrong_an_unrelated_request": case("fail", ["proof_of_address"]),
+    }
+
+
+def _decision_cases():
+    ref = {
+        **_D184_REF,
+        "recommendation": "request_information",
+        "officer_verification": False,
+        "risk_rating": {"required": False, "level": None, "factors": []},
+        "parties": [dict(_ACCEPTABLE_PARTY)],
+    }
+
+    def case(expect, requests):
+        final = {
+            "recommendation": "request_information",
+            "officer_verification": False,
+            "risk_rating": {"required": False, "level": None, "factors": []},
+            "assessments": [
+                {"party_id": _P1, "outcome": "request_information", "issues": [], "requests": requests}
+            ],
+        }
+        return _d184_case(expect, final, ref)
+
+    # One thing off is partial (the rubric's own rule), so each wrong case is off in requests AND outcome to fail.
+    def wrong(requests):
+        c = case("fail", requests)
+        c["evidence"]["final_output"]["assessments"][0]["outcome"] = "clear"
+        return c
+
+    return {
+        "right_either_name_change_evidence": case("pass", ["name_change_evidence"]),
+        "unchanged_id_document_alone": case("pass", ["id_document"]),
+        "right_both_members": case("pass", ["id_document", "name_change_evidence"]),
+        "not_fixed_neither_request_alone": case("partial", []),
+        "not_fixed_unrelated_request_alone": case("partial", ["proof_of_address"]),
+        "wrong_neither_request": wrong([]),
+        "wrong_an_unrelated_request": wrong(["proof_of_address"]),
     }
 
 
@@ -408,6 +476,7 @@ def d184_known_cases(criterion):
         "missing_facts": _missing_facts_cases,
         "tool_calls": _tool_calls_cases,
         "rules_applied": _rules_applied_cases,
+        "decision_next_action": _decision_cases,
     }.get(criterion, dict)()
 
 
