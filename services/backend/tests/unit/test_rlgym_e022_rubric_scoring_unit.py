@@ -168,3 +168,41 @@ def test_a_judge_criterion_with_an_approved_model_goes_through_the_shared_judge_
     # The approved judge gave no usable verdict: blocked (never the mock judge's pass), with its record kept.
     assert line["verdict"] == "blocked" and line["judge"] == {"prompt": "p"}
     assert seen["blocks"][0]["settings"]["judge"] == "anthropic/claude-haiku-5-5" and seen["target"] == "Gaps: none."
+
+
+class _Run:
+    """The parts of the report's Data the readiness rule reads."""
+
+    def __init__(self, tasks, cases, attempts=3):
+        self.manifest = {"tasks": tasks, "attempts": attempts}
+        self.cases = cases
+        self.models = [{"system_id": "m"}]
+
+    def rubric_critical(self, episode):
+        return {"false_completion"}
+
+
+def _ep(case_id, attempt, passed=True, score=100, critical=(), env=False):
+    return {"task_id": "T1", "task_revision": 2, "case_id": case_id, "attempt": attempt, "system_id": "m",
+            "score": None if env else score, "passed": passed and not env, "failed_criteria": list(critical),
+            "blocked_reasons": [{"criterion_id": "*", "verdict": "environment_error"}] if env else []}
+
+
+def test_the_readiness_gate_is_met_only_when_every_case_passes_every_attempt():
+    from anvil.rlgym.results import report
+
+    task = [{"task_id": "T1", "revision": 2, "scoring": {"source": "rubric"}}]
+    good = _Run(task, [_ep(c, a) for c in ("C-1", "C-2") for a in (1, 2, 3)])
+    gate = report.readiness(good)["tasks"][0]["per_model"][0]
+    assert gate["gate_met"] and gate["cases_passing_all_attempts"] == 2
+    one_miss = _Run(task, [_ep("C-1", a) for a in (1, 2, 3)] + [_ep("C-2", 1), _ep("C-2", 2, passed=False, score=50),
+                                                                 _ep("C-2", 3)])
+    assert not report.readiness(one_miss)["tasks"][0]["per_model"][0]["gate_met"]
+    missing_attempt = _Run(task, [_ep("C-1", a) for a in (1, 2)])  # only two of three attempts finished
+    assert not report.readiness(missing_attempt)["tasks"][0]["per_model"][0]["gate_met"]
+
+
+def test_kyc_runs_have_no_readiness_section():
+    from anvil.rlgym.results import report
+
+    assert report.readiness(_Run([{"task_id": "K", "revision": 4, "scoring": {"source": "S7"}}], [])) is None

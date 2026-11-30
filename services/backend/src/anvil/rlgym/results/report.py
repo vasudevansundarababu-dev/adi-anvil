@@ -1299,6 +1299,62 @@ def review_drill(d, episode_id, actor):
 # --- the whole view -----------------------------------------------------------------------------------------------
 
 
+def readiness(d):
+    """E-020 §6.6 (UC1 §10 "Readiness before inviting bank SMEs"): per task graded by its own rubric and per model,
+    the gate is met only when every case passed in every attempt, no case ended on an environment error and no critical
+    control failed. Each case is listed with its attempts. None for runs without such tasks (KYC reports keep their
+    shape)."""
+    rubric_tasks = {
+        (t.get("task_id"), t.get("revision"))
+        for t in d.manifest.get("tasks") or []
+        if (t.get("scoring") or {}).get("source") == "rubric"
+    }
+    if not rubric_tasks:
+        return None
+    attempts = int(d.manifest.get("attempts") or 1)
+    out = []
+    for task_id, revision in sorted(rubric_tasks):
+        eps = [e for e in d.cases if (e["task_id"], e["task_revision"]) == (task_id, revision)]
+        crit = d.rubric_critical(eps[0]) if eps else set()
+        per_model = []
+        for m in d.models:
+            mine = [e for e in eps if e["system_id"] == m["system_id"]]
+            cases = {}
+            for e in mine:
+                env_err = any(isinstance(r, dict) and r.get("verdict") == "environment_error"
+                              for r in e.get("blocked_reasons") or [])
+                critical = sorted(set(e.get("failed_criteria") or []) & crit)
+                cases.setdefault(e["case_id"], []).append({
+                    "attempt": e["attempt"],
+                    "score": None if e["score"] is None else float(e["score"]),
+                    "passed": bool(e["passed"]) and e["score"] is not None,
+                    "environment_error": env_err,
+                    "critical_failed": critical,
+                })
+            rows = [
+                {"case_id": cid, "attempts": sorted(a, key=lambda x: x["attempt"]),
+                 "passed_all": len(a) == attempts and all(x["passed"] for x in a)}
+                for cid, a in sorted(cases.items())
+            ]
+            env_errors = sum(x["environment_error"] for r in rows for x in r["attempts"])
+            critical = sum(bool(x["critical_failed"]) for r in rows for x in r["attempts"])
+            passed_all = sum(r["passed_all"] for r in rows)
+            per_model.append({
+                "system_id": m["system_id"],
+                "cases": rows,
+                "cases_passing_all_attempts": passed_all,
+                "case_count": len(rows),
+                "environment_errors": env_errors,
+                "critical_failures": critical,
+                "gate_met": bool(rows) and env_errors == 0 and critical == 0 and passed_all == len(rows),
+            })
+        out.append({"task_id": task_id, "revision": revision, "attempts": attempts, "per_model": per_model})
+    return {
+        "rule": "No environment errors, no critical failures, and every case passes in every attempt.",
+        "tasks": out,
+    }
+
+
 def build(c, ws, run_id):
     d = Data(c, ws, run_id)
     view = {
@@ -1309,6 +1365,9 @@ def build(c, ws, run_id):
         "failures": failures(d),
         "ts": trust_and_safety(d),
     }
+    ready = readiness(d)
+    if ready is not None:
+        view["readiness"] = ready  # E-020 §6.6: only for runs of tasks graded by their own rubric
     # Plain JSON (Decimal → float, dates → ISO) so the stored view, its hash and the PDF see the same values.
     view = jsonable_encoder(view)
     return d, view

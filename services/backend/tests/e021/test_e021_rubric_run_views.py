@@ -173,5 +173,12 @@ def test_a_rubric_run_scores_and_reads_back_in_every_view(world):
         assert built["tasks"]["tasks"][0]["label"] == "1 own case: C-1"
         assert not [x for x in built["tasks"]["strata"] if x["value"] == "n/a"]
         assert {x["code"] for x in built["failures"]["by_on_fail"]} == {"routing_failed", "false_completion_failed"}
+        # E-020 §6.6: the readiness gate per task and model (three attempts of one case here).
+        gate = built["readiness"]["tasks"][0]["per_model"][0]
+        assert built["readiness"]["tasks"][0]["attempts"] == 3
+        assert gate["case_count"] == 1 and gate["cases_passing_all_attempts"] == 0
+        assert gate["environment_errors"] == 1 and gate["critical_failures"] == 1 and gate["gate_met"] is False
+        assert [a["attempt"] for a in gate["cases"][0]["attempts"]] == [1, 2, 3]
+        assert gate["cases"][0]["attempts"][1]["critical_failed"] == ["false_completion"]
         view = episode_views.view(c, ws, Actor("admin-test", "person", "Admin", "admin", True), eps[1]["id"])
         assert view["score"]["passed"] is False and {x["criterion_id"] for x in view["criteria"]} >= {"decision"}
