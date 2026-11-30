@@ -1732,10 +1732,14 @@ def view(c, ws, sv_id):
     ).fetchone()
     cat = with_edges(env) or {}
     edges = edge_counts(env) or {}
+    from anvil.rlgym.runs.sampling import task_case_ids
+
     unmatched = [
         t["task_id"]
         for t in tasks
         if cat
+        # E-020: a task that brings its own cases is matched by ID at admission (missing IDs are reported there).
+        and not task_case_ids(t)
         and (
             _cases_for(cat, t["case_selector"]) == 0
             or any(
@@ -1784,6 +1788,8 @@ def view(c, ws, sv_id):
             # D-056: how many tasks carry a captured policy_id_map in this version.
             "policy_maps": sum(1 for t in tasks if t["policy_map_id"]),
             "unmatched": unmatched,
+            # E-020: the cases each task brings itself (none for KYC tasks, which take cases by application type).
+            "own_cases": {t["task_id"]: task_case_ids(t) for t in tasks if task_case_ids(t)},
             "by_application_type": {
                 k: sum(1 for t in tasks if k in _sel_types(t["case_selector"]))
                 for k in sorted(set().union(*(_sel_types(t["case_selector"]) for t in tasks)))

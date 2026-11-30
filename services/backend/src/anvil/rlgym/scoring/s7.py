@@ -23,8 +23,68 @@ def _num(x):
     return int(v) if v.is_integer() else v
 
 
+SCALES = ("all_or_zero", "anchors")
+
+
+def declared(rubric):
+    """E-020 / E-021: a task rubric with a declared scale → (profile, None) or (None, reason). Same profile shape as S7,
+    so scoring and reports read it unchanged.
+    - `all_or_zero` (AML: 4 × 25, pass at 75): pass earns the criterion's points, partial and fail earn 0.
+    - `anchors`: explicit pass / partial / fail points per criterion (KYC-style 5/2/0), declared instead of written.
+    Critical controls (`critical`: [{id, grader}]) are lines worth 0 points; a fail on one fails the case whatever its
+    points, like a critical criterion."""
+    scale = rubric.get("scale") if isinstance(rubric.get("scale"), dict) else {}
+    kind = scale.get("kind")
+    if kind not in SCALES:
+        return None, f"rubric scale {kind!r} is not one of {', '.join(SCALES)}"
+    criteria = [c for c in rubric.get("criteria") or [] if isinstance(c, dict) and c.get("id")]
+    if not criteria:
+        return None, "the rubric lists no criteria"
+    controls = [c for c in rubric.get("critical") or [] if isinstance(c, dict) and c.get("id")]
+    clash = sorted({c["id"] for c in controls} & {c["id"] for c in criteria})
+    if clash:
+        return None, f"rubric: critical control ids repeat criterion ids: {', '.join(clash)}"
+    if kind == "all_or_zero":
+        points = {c["id"]: _num(c.get("points") if c.get("points") is not None else scale.get("points") or 0)
+                  for c in criteria}
+        top = _num(scale.get("max") if scale.get("max") is not None else sum(points.values()))
+        anchors = {"pass": 1, "partial": 0, "fail": 0}
+        if any(p <= 0 for p in points.values()):
+            return None, "rubric: every all-or-zero criterion needs positive points"
+    else:
+        anchors = {k: _num(scale.get(k, 0)) for k in ("pass", "partial", "fail")}
+        if not (anchors["pass"] > anchors["partial"] >= anchors["fail"] >= 0):
+            return None, f"rubric: anchors {anchors} are not pass > partial ≥ fail ≥ 0"
+        points = {c["id"]: _num(c.get("points") if c.get("points") is not None else anchors["pass"])
+                  for c in criteria}
+        top = _num(scale.get("max") if scale.get("max") is not None else sum(points.values()))
+    if sum(points.values()) != top:
+        return None, f"rubric: the points add up to {sum(points.values())}, not the maximum {top}"
+    threshold = scale.get("pass_at")
+    if threshold is None or not 0 < _num(threshold) <= top:
+        return None, f"rubric: pass_at {threshold!r} is outside 0–{top}"
+    if kind == "all_or_zero":
+        # fraction() reads anchors relative to pass: pass 1 → full points, partial and fail 0.
+        anchors = {"pass": 1, "partial": 0, "fail": 0}
+    text = hashlib.sha256(repr(sorted(rubric.get("scale", {}).items())).encode()).hexdigest()
+    return {
+        "source": "rubric",
+        "scale": kind,
+        "anchors": anchors,
+        "max_points": top,
+        "threshold_points": _num(threshold),
+        "weights": {**points, **{c["id"]: 0 for c in controls}},
+        "critical": sorted({c["id"] for c in criteria if c.get("critical") is True} | {c["id"] for c in controls}),
+        "controls": sorted(c["id"] for c in controls),
+        "graders": {c["id"]: c.get("grader") for c in [*criteria, *controls] if isinstance(c.get("grader"), dict)},
+        "rule_sha256": text,
+    }, None
+
+
 def profile(s7):
     """→ (profile, None) or (None, reason)."""
+    if isinstance(s7, dict) and isinstance(s7.get("scale"), dict):
+        return declared(s7)
     if not isinstance(s7, dict):
         return None, "the task has no S7 section"
     criteria = [c for c in s7.get("criteria") or [] if isinstance(c, dict) and c.get("id")]

@@ -17,12 +17,44 @@ def _key(seed, *parts):
     return hashlib.sha256(":".join([str(seed), *map(str, parts)]).encode()).hexdigest()
 
 
+def task_case_ids(task):
+    """E-020 / E-021: the case IDs a task carries itself (its `cases` section, copied to the selector at import).
+    Empty for KYC tasks, which take catalog cases by application type."""
+    ids = ((task or {}).get("case_selector") or {}).get("case_ids")
+    return [i for i in ids if isinstance(i, str) and i] if isinstance(ids, list) else []
+
+
+def per_task(tasks):
+    """True when every suite task brings its own cases: the suite then runs exactly those cases (no strata)."""
+    return bool(tasks) and all(task_case_ids(t) for t in tasks)
+
+
+def select_per_task(cases, tasks):
+    """Each task's own cases that the bound environment has, in a stable order. A listed case the environment lacks is
+    reported short (cell `task:<task_id>`), never replaced. Returns (selected, per-task counts, short cells)."""
+    by_id = {c["case_id"]: c for c in cases}
+    picked, counts, short = [], {}, []
+    for t in sorted(tasks, key=lambda t: t["task_id"]):
+        want = task_case_ids(t)
+        have = [by_id[i] for i in want if i in by_id]
+        key = f"task:{t['task_id']}"
+        counts[key] = len(have)
+        if len(have) < len(want):
+            short.append({"cell_key": key, "quota": len(want), "picked": len(have),
+                          "missing": [i for i in want if i not in by_id]})
+        picked += [c for c in have if c not in picked]
+    picked.sort(key=lambda c: c["case_id"])
+    return picked, counts, short
+
+
 def select_cases(plan, cells, cases, tasks=None):
     """Pick cases for every cell of the plan. Edge-case minimums are filled first (they count toward their stratum
     cell); then each stratum × completeness cell up to its (possibly lowered) quota, never more than exists.
     `tasks`: the suite's tasks; when given, only cases one of them takes are sampled (an edge-focused task takes only
     cases with its tag, so a type-only sample could pick cases no task runs). Without tasks, every case is eligible.
     Returns (selected cases in a stable order, per-cell picks, short cells)."""
+    if per_task(tasks):
+        return select_per_task(cases, tasks)
     seed = plan["sampling_seed"]
     untagged = bool(plan.get("untagged_cases"))
     if tasks:
@@ -98,6 +130,10 @@ def select_checked(plan, cells, cases, tasks, references_for, gradable_for=None,
     (optional) returns the ids whose reference can be graded: any selected case (tagged or not) that can't (awaiting
     the SME, or the PM in a real project) is skipped the same way and its id appended to `skipped`. Each case is asked
     about once per check. Returns (selected, per-cell picks, short cells, excluded case ids in the order found)."""
+    if per_task(tasks):
+        # E-020: each case's hidden key is the task's own (Authoring); Studio's scorer isn't asked.
+        selected, counts, short = select_per_task(cases, tasks)
+        return selected, counts, short, []
     excluded, checked, graded = [], set(), set()
     awaiting = []
     pool = cases
@@ -173,6 +209,14 @@ def match_task(case, tasks, seed, untagged=False):
     """The ready task of this case's class: same application type and completeness; a task focused on an edge tag is
     used only for cases carrying that tag, and preferred for them. `untagged` (the plan's D-059 option): an untagged
     case no plain task takes goes to an edge-focused task of its application type."""
+    # E-020: a task that lists its own cases takes exactly those (the first such task by id), and no others.
+    own = sorted((t for t in tasks if case.get("case_id") in task_case_ids(t)), key=lambda t: t["task_id"])
+    if own:
+        return own[0]
+    if any(task_case_ids(t) for t in tasks):
+        tasks = [t for t in tasks if not task_case_ids(t)]
+        if not tasks:
+            return None
     # A task without `completeness` (ADI Forge's exports name only the application type) takes either completeness.
     same = [
         t
