@@ -33,7 +33,9 @@ def blind_actor(actor):
     out = copy.deepcopy(actor or {})
     if isinstance(out.get("tools"), list):
         out["tools"] = [t for t in out["tools"] if t != "notices.read"]
-    s3 = (out.get("sections") or {}).get("S3")
+    from anvil.rlgym.runs import sections as by_kind
+
+    s3 = by_kind.find(out.get("sections"), "tools")  # E-021: the same object for keyed S3
     if isinstance(s3, dict) and isinstance(s3.get("tools"), list):
         s3["tools"] = [t for t in s3["tools"] if t != "notices.read"]
     return out

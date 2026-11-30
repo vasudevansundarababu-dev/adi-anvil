@@ -113,14 +113,16 @@ def apply(actor, spec, environment_version, env_policies):
     if why:
         record["warning"] = why
         return actor, record
+    from anvil.rlgym.runs import sections as by_kind
+
     sections = (actor or {}).get("sections")
-    s4 = sections.get("S4") if isinstance(sections, dict) else None
+    s4 = by_kind.find(sections, "rules")  # E-021: keyed S4, or the listed rules section
     rules = s4.get("statePolicies") if isinstance(s4, dict) else None
     if not isinstance(rules, list) or not rules:
         record["warning"] = "the task's S4 lists no policy rules; nothing to map"
         return actor, record
     shown = copy.deepcopy(actor)
-    for rule in shown["sections"]["S4"]["statePolicies"]:
+    for rule in by_kind.find(shown["sections"], "rules")["statePolicies"]:
         if not isinstance(rule, dict):
             continue
         original = rule.get("ruleId")

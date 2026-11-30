@@ -292,7 +292,9 @@ def _score(c, ws, project, evaluators, task, ep, ref, judgment=None):
                     if ln.get("verdict") != "pass"
                 ],
             }
-    s7_section = ((((task["private"] or {}).get("authored") or {}).get("sections")) or {}).get("S7")
+    from anvil.rlgym.runs import sections as by_kind
+
+    s7_section = by_kind.find((((task["private"] or {}).get("authored") or {}).get("sections")) or {}, "rubric")
     prof, _ = s7.profile(s7_section) if s7_section else (None, None)
     counted = {
         k: v["verdict"]

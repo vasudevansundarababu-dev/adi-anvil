@@ -322,6 +322,14 @@ def build(actor, clauses=None, output_schema=None, sop=None):
         text, source = actor["assignment"].strip(), "assignment"
     elif isinstance(actor.get("sections"), dict) and actor["sections"]:
         text, source = from_sections(actor["sections"]), "sections"
+    elif isinstance(actor.get("sections"), list) and actor["sections"]:
+        # E-021: template-driven sections, rendered by kind under the template's own titles and order.
+        from anvil.rlgym.runs import sections as by_kind
+
+        bad = by_kind.problems(actor["sections"])
+        if bad:
+            raise GymError("TASK_NO_INSTRUCTIONS", "; ".join(bad))
+        text, source = by_kind.render(actor["sections"]), "sections_by_kind"
     else:
         text, source = "", None
     if not text:

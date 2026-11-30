@@ -36,17 +36,22 @@ PLAIN = {
 
 
 def _sections(actor):
+    # E-021: keyed (S1–S8) or listed (by kind) sections.
     s = (actor or {}).get("sections")
-    return s if isinstance(s, dict) else {}
+    return s if isinstance(s, (dict, list)) else {}
 
 
 def offered(actor):
-    s3 = _sections(actor).get("S3") if isinstance(_sections(actor).get("S3"), dict) else {}
-    return set(s3.get("tools") or []) | set((actor or {}).get("tools") or [])
+    from anvil.rlgym.runs import sections as by_kind
+
+    s3 = by_kind.find_dict(_sections(actor), "tools")
+    return by_kind.tool_names(s3.get("tools")) | set((actor or {}).get("tools") or [])
 
 
 def steps(actor):
-    s5 = _sections(actor).get("S5") if isinstance(_sections(actor).get("S5"), dict) else {}
+    from anvil.rlgym.runs import sections as by_kind
+
+    s5 = by_kind.find_dict(_sections(actor), "procedure")
     out = []
     for i, st in enumerate(s5.get("steps") or [], 1):
         if isinstance(st, dict) and st.get("tool"):

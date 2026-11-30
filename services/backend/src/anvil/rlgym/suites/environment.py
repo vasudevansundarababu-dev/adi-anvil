@@ -19,10 +19,13 @@ REF = re.compile(r"(?:case_reference|reference_answers)\.([A-Za-z0-9_]+)")
 def task_tools(actor):
     actor = actor or {}
     tools = set(actor.get("tools") or [])
-    sections = actor.get("sections") if isinstance(actor.get("sections"), dict) else {}
-    s3 = sections.get("S3") if isinstance(sections.get("S3"), dict) else {}
-    tools |= set(s3.get("tools") or [])
-    s5 = sections.get("S5") if isinstance(sections.get("S5"), dict) else {}
+    # E-021: found by kind (tools, procedure); keyed S3/S5 payloads give the same objects as before.
+    from anvil.rlgym.runs import sections as by_kind
+
+    sections = actor.get("sections")
+    s3 = by_kind.find_dict(sections, "tools")
+    tools |= by_kind.tool_names(s3.get("tools"))
+    s5 = by_kind.find_dict(sections, "procedure")
     for step in s5.get("steps") or []:
         if isinstance(step, dict):
             if step.get("tool"):
