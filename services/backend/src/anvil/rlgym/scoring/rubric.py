@@ -88,13 +88,24 @@ def plugin_line(c, episode, prof, criterion_id, grader, bundle, key, invoke=None
         **({"case_reference": key} if "case_reference" in reads else {}),
         "files": files,
     }
+    # A judge kind with an approved judge model: the model answers outside the sandbox through the same path as
+    # verifier blocks (service.judge_answers), and the plug-in grades with its answers; mock-judge needs none.
+    answers, judge_blocked, judge_records = service.judge_answers(c, episode, job["blocks"], evidence, key)
+    if answers:
+        job["judge_answers"] = answers
     result = runner.run(m, job, invoke=invoke if invoke is not None else service.PLUGIN_INVOKE)
     line = next((x for x in result.get("results") or [] if x.get("block_id") == block["id"]), None)
     if not line:
         return {"verdict": "blocked", "detail": ["the plug-in returned no result for the block"]}
+    if block["id"] in judge_blocked:
+        # The approved judge gave no usable verdict: blocked, never the mock judge's verdict.
+        return {"verdict": "blocked", "actual": {"missing": judge_blocked[block["id"]]},
+                "detail": [judge_blocked[block["id"]]], "plugin": f"{m['id']} {m['version']}",
+                **({"judge": judge_records[block["id"]]} if block["id"] in judge_records else {})}
     return {"verdict": line.get("verdict", "blocked"), "expected": line.get("expected"), "actual": line.get("actual"),
             "detail": [x for x in [line.get("detail")] if x] if isinstance(line.get("detail"), str) else line.get("detail") or [],
-            "plugin": f"{m['id']} {m['version']}"}
+            "plugin": f"{m['id']} {m['version']}",
+            **({"judge": judge_records[block["id"]]} if block["id"] in judge_records else {})}
 
 
 def grade_all(c, episode, prof, bundle, key, invoke=None):
@@ -175,7 +186,9 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
             (episode["id"], pass_row["id"], ws, cid, receipt["configuration_id"], receipt["configuration_version"],
              verdict, points, weight, Jsonb([f"{sealed['bundle_ref']}#transcript"]), Jsonb(detail), sha(receipt),
              Jsonb([{"block_id": f"{cid}:{grader.get('kind')}", "kind": grader.get("kind"), "verdict": verdict,
-                     "expected": v.get("expected"), "actual": v.get("actual")}])),
+                     "expected": v.get("expected"), "actual": v.get("actual"),
+                     # D-008: the judge's exact prompt and raw answer, beside the line it decided.
+                     **({"judge": v["judge"]} if v.get("judge") else {})}])),
         )
     result = s7.outcome(prof, counted, prof["weights"])
     score = round(100 * result["points"] / result["max_points"], 2) if result["max_points"] else None

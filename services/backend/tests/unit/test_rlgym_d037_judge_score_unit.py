@@ -98,7 +98,10 @@ def test_no_usable_score_blocks_the_line(text):
 
 
 def test_scoring_passes_the_block_threshold_to_the_judge():
+    # The approved-judge call lives in judge_answers (E-022: shared by verifier blocks and the rubric's judge kind);
+    # plugin_results uses it, so the block's threshold still reaches the judge on this path.
     assert (
         'threshold=float(st.get("threshold", live_judge.DEFAULT_THRESHOLD))'
-        in inspect.getsource(scoring.plugin_results)
+        in inspect.getsource(scoring.judge_answers)
     )
+    assert "judge_answers(c, episode, blocks, evidence_all, reference)" in inspect.getsource(scoring.plugin_results)

@@ -131,17 +131,12 @@ def _lines_fields(content, skip=()):
 
 
 def _render_tools(c):
-    lines = []
-    for t in (c or {}).get("tools") or [] if isinstance(c, dict) else c or []:
-        if isinstance(t, dict):
-            name = t.get("operation_id") or t.get("name") or t.get("id")
-            desc = _text(t.get("description") or t.get("purpose"))
-            lines.append(f"- {name}" + (f": {desc}" if desc else ""))
-        elif _text(t):
-            lines.append(f"- {_text(t)}")
+    """The section's prose (the systems, what to do when a tool fails). The tool list itself is not rendered: the
+    environment offers its operations to the agent (schemas), as KYC's S3 renderer does, so the text can never name a
+    tool the environment doesn't offer."""
     if isinstance(c, dict):
-        lines += _lines_fields(c, skip=("tools",))
-    return lines
+        return _lines_fields(c, skip=("tools",))
+    return []
 
 
 def _render_rules(c):

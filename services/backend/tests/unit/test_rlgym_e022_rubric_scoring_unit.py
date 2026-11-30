@@ -124,3 +124,37 @@ def test_a_rule_engine_criterion_runs_in_its_pinned_plugin_with_the_inline_decis
     bad = {**grader, "config": {**grader["config"], "rules": {**grader["config"]["rules"], "sha256": "0" * 64}}}
     assert rubric.plugin_line(Rows(), {"id": "e1", "run_id": "r", "case_id": "c"}, p, "priority", bad,
                               bundle([], {}, END), KEY, invoke=invoke)["verdict"] == "blocked"
+
+
+def test_a_judge_criterion_with_an_approved_model_goes_through_the_shared_judge_path(monkeypatch):
+    from anvil.rlgym.scoring import service
+
+    grader = {"kind": "judge", "config": {"rubric": "Pass when the rationale names each unresolved gap.",
+                                          "judge": "anthropic/claude-haiku-5-5", "target": "output.rationale"}}
+
+    class Rows(FakeCursor):
+        def fetchone(self):
+            return {"id": "plugin-promptfoo-1.1.0", "state": "qualified",
+                    "manifest": {"id": "promptfoo", "version": "1.1.0", "reads": ["output"], "timeout_seconds": 20,
+                                 "image": "x", "entrypoint": ["python"]}}
+
+    seen = {}
+
+    def fake_answers(c, episode, blocks, evidence_all, reference):
+        seen["blocks"], seen["target"] = blocks, evidence_all["output"]["rationale"]
+        return {}, {blocks[0]["id"]: "the judge's answer had no usable score"}, {blocks[0]["id"]: {"prompt": "p"}}
+
+    monkeypatch.setattr(service, "judge_answers", fake_answers)
+
+    def invoke(args, payload, timeout):
+        job = json.loads(payload)
+        out = {"schema": "adi.verifier-result.v1", "results": [
+            {"block_id": job["blocks"][0]["id"], "verdict": "pass", "detail": "mock"}]}
+        return 0, json.dumps(out).encode(), b""
+
+    p = {**prof(), "plugins": {"rationale": {"framework_version_id": "plugin-promptfoo-1.1.0"}}}
+    line = rubric.plugin_line(Rows(), {"id": "e1", "run_id": "r", "case_id": "c", "workspace_id": "ws"}, p,
+                              "rationale", grader, bundle([], {"rationale": "Gaps: none."}, END), KEY, invoke=invoke)
+    # The approved judge gave no usable verdict: blocked (never the mock judge's pass), with its record kept.
+    assert line["verdict"] == "blocked" and line["judge"] == {"prompt": "p"}
+    assert seen["blocks"][0]["settings"]["judge"] == "anthropic/claude-haiku-5-5" and seen["target"] == "Gaps: none."

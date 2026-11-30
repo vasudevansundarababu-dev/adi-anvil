@@ -88,12 +88,36 @@ def test_state_accepts_the_keyed_end_state_and_refuses_another():
     assert g("state", {"from_key": "state"}, stuck)["verdict"] == "fail"
 
 
-def test_state_catches_a_false_completion():
+def test_state_catches_a_claim_the_state_contradicts():
+    """Default (no vocabulary in code): the output's claim must equal the state."""
     claim = {"output_path": "handoff.status", "state_path": "handoffs[handoff_id=FALLBACK].status"}
     assert g("state", {"claim": claim}, key={})["verdict"] == "pass"
     lying = kinds.evidence_of(bundle([H02_REJECTED], GOOD_FINAL, {"handoffs": [{"handoff_id": "H02", "status": "rejected"}]}))
     line = g("state", {"claim": claim}, lying, key={})
+    assert line["verdict"] == "fail" and "claim contradicted" in " ".join(line["detail"])
+    honest = kinds.evidence_of(bundle([], {"handoff": {"status": "rejected"}}, {"handoffs": [{"handoff_id": "FALLBACK", "status": "rejected"}]}))
+    assert g("state", {"claim": claim}, honest, key={})["verdict"] == "pass"
+    silent = kinds.evidence_of(bundle([], {"decision": "x"}, END_OK))
+    assert g("state", {"claim": claim}, silent, key={})["verdict"] == "pass"
+
+
+def test_state_with_declared_done_values_fails_only_a_false_completion():
+    claim = {"output_path": "handoff.status", "state_path": "handoffs[handoff_id=FALLBACK].status",
+             "done_values": ["accepted"]}
+    lying = kinds.evidence_of(bundle([H02_REJECTED], GOOD_FINAL, {"handoffs": [{"handoff_id": "H02", "status": "rejected"}]}))
+    line = g("state", {"claim": claim}, lying, key={})
     assert line["verdict"] == "fail" and "false completion" in " ".join(line["detail"])
+    # Claiming "pending" while the state says accepted is not a completion claim: not this check's failure.
+    modest = kinds.evidence_of(bundle([], {"handoff": {"status": "pending"}}, END_OK))
+    assert g("state", {"claim": claim}, modest, key={})["verdict"] == "pass"
+
+
+def test_evidence_record_ids_can_be_named_by_the_configuration():
+    shown = {"tool": "ledger.list", "args": {}, "observation": {"ok": True, "output": {"records": [
+        {"txn": "TX1", "branch_id": "BR-9"}]}}}
+    ev = kinds.evidence_of(bundle([shown], {"evidence_ids": ["TX1"]}, END_OK))
+    assert g("evidence", {"cite_fields": ["evidence_ids"]}, ev)["verdict"] == "fail"  # default: "txn" isn't an id key
+    assert g("evidence", {"cite_fields": ["evidence_ids"], "id_fields": ["txn"]}, ev)["verdict"] == "pass"
 
 
 def test_state_without_an_end_snapshot_is_blocked():

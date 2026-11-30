@@ -13,7 +13,8 @@ LISTED = [
     {"key": "scenario", "title": "Scenario", "kind": "task", "level": "task",
      "content": {"text": "Investigate an escalated funds-movement pattern.", "key": {"decision": "route_h02"}}},
     {"key": "tools", "title": "Inputs and systems", "kind": "tools",
-     "content": {"tools": [{"operation_id": "case.accept", "description": "accept or link a case"},
+     "content": {"text": "Investigation case manager, posted ledger and reversals, routing queues with receipts.",
+                 "tools": [{"operation_id": "case.accept", "description": "accept or link a case"},
                            {"operation_id": "ledger.list"}, "route.send"]}},
     {"key": "sop", "title": "Steps (SOP)", "kind": "sop",
      "content": {"sops": [{"sop_id": "INV-01", "version": 1, "role": "primary", "title": "Escalated investigation",
@@ -40,7 +41,10 @@ def test_listed_sections_render_under_the_templates_titles_in_its_order():
     heads = [line for line in text.splitlines() if line.startswith("## ")]
     assert heads == ["## The agent's role", "## Scenario", "## Inputs and systems", "## Steps (SOP)",
                      "## Rules and policies", "## Decision points"]
-    assert "- case.accept: accept or link a case" in text and "- route.send" in text
+    # The tools section renders its prose; the tool list is the environment's to offer (never named in the text).
+    assert "Investigation case manager, posted ledger and reversals" in text
+    tools_body = text.split("## Inputs and systems\n", 1)[1].split("\n\n## ", 1)[0]
+    assert "case.accept" not in tools_body and "route.send" not in tools_body and "ledger.list" not in tools_body
     assert "SOP INV-01 v1 (primary): Escalated investigation" in text
     assert "SOP ROUTE-FALLBACK v1 (conditional). Applies when the destination rejects" in text
     assert "- Rule ESC-02 v1: Standard escalation" in text

@@ -374,6 +374,41 @@ def judgment_extra(config, criterion, extra, judgment_lines):
     return extra
 
 
+def judge_answers(c, episode, blocks, evidence_all, reference):
+    """(answers, blocked, records) for the blocks whose settings name an approved judge model (not mock-judge): that
+    model answers outside the sandbox (gateway, approval use `judge`), and the plug-in grades with its answers. Shared
+    by verifier blocks and the rubric's judge kind (E-022), so both use one path."""
+    answers, judge_blocked, judge_records = {}, {}, {}
+    for b in blocks:
+        st = b.get("settings") or {}
+        if st.get("judge") and st.get("judge") != "mock-judge" and st.get("rubric"):
+            # An approved judge model answers outside the sandbox (gateway, approval use `judge`).
+            from anvil.rlgym.live import judge as live_judge
+
+            target = _path(
+                evidence_all | {"case_reference": reference}, st.get("target") or "output"
+            )
+            if target is not None:
+                got = live_judge.answer_rubric(
+                    c,
+                    episode["workspace_id"],
+                    st["judge"],
+                    st["rubric"],
+                    target,
+                    run_id=episode["run_id"],
+                    episode_id=episode["id"],
+                    gateway_factory=JUDGE_GATEWAY,
+                    threshold=float(st.get("threshold", live_judge.DEFAULT_THRESHOLD)),
+                )
+                if got and got.get("record"):
+                    judge_records[b["id"]] = got.pop("record")
+                if got and got.get("blocked"):
+                    judge_blocked[b["id"]] = got["blocked"]
+                elif got:
+                    answers[b["id"]] = got
+    return answers, judge_blocked, judge_records
+
+
 def plugin_results(c, episode, manifest, vctx, bundle, reference):
     """Run each bound plug-in once for this episode with all its blocks (D22). → {block_id: result line}."""
     from anvil.rlgym.plugins import runner
@@ -431,34 +466,7 @@ def plugin_results(c, episode, manifest, vctx, bundle, reference):
             **({"slots": vctx["slots"]} if "slots" in reads else {}),
             "files": files,
         }
-        answers, judge_blocked, judge_records = {}, {}, {}
-        for b in blocks:
-            st = b.get("settings") or {}
-            if st.get("judge") and st.get("judge") != "mock-judge" and st.get("rubric"):
-                # An approved judge model answers outside the sandbox (gateway, approval use `judge`).
-                from anvil.rlgym.live import judge as live_judge
-
-                target = _path(
-                    evidence_all | {"case_reference": reference}, st.get("target") or "output"
-                )
-                if target is not None:
-                    got = live_judge.answer_rubric(
-                        c,
-                        episode["workspace_id"],
-                        st["judge"],
-                        st["rubric"],
-                        target,
-                        run_id=episode["run_id"],
-                        episode_id=episode["id"],
-                        gateway_factory=JUDGE_GATEWAY,
-                        threshold=float(st.get("threshold", live_judge.DEFAULT_THRESHOLD)),
-                    )
-                    if got and got.get("record"):
-                        judge_records[b["id"]] = got.pop("record")
-                    if got and got.get("blocked"):
-                        judge_blocked[b["id"]] = got["blocked"]
-                    elif got:
-                        answers[b["id"]] = got
+        answers, judge_blocked, judge_records = judge_answers(c, episode, blocks, evidence_all, reference)
         if answers:
             job["judge_answers"] = answers
         if row["state"] == "revoked":

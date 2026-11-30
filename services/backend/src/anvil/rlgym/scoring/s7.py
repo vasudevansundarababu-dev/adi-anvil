@@ -66,7 +66,10 @@ def declared(rubric):
     if kind == "all_or_zero":
         # fraction() reads anchors relative to pass: pass 1 → full points, partial and fail 0.
         anchors = {"pass": 1, "partial": 0, "fail": 0}
-    text = hashlib.sha256(repr(sorted(rubric.get("scale", {}).items())).encode()).hexdigest()
+    # The whole rubric's shared content hash (RFC 8785 JCS): what the run froze is exactly what Authoring sent.
+    from anvil.rlgym.runs import content
+
+    text = content.content_sha256(rubric)
     return {
         "source": "rubric",
         "scale": kind,

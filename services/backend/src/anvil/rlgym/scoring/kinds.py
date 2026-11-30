@@ -26,7 +26,6 @@ IN_PROCESS = ("field_match", "trace", "state", "evidence", "rules_cited")
 PLUGIN_KINDS = {"rule_engine": "gorules-zen", "judge": "promptfoo"}
 KINDS = IN_PROCESS + tuple(PLUGIN_KINDS)
 MISSING = object()
-DONE_WORDS = ("accepted", "completed", "complete", "sent", "done", "filed", "closed")
 
 
 # --- paths ----------------------------------------------------------------------------------------------------------
@@ -241,8 +240,12 @@ def trace(config, ev, key):
 
 
 def state(config, ev, key):
-    """The key's expected state ({path: value}) against the end snapshot. `claim`: {output_path, state_path} also
-    fails a final answer that claims completion the state doesn't show (a false completion)."""
+    """The key's expected state ({path: value}) against the end snapshot. `claim`: {output_path, state_path,
+    done_values?} also fails a final answer whose claim the state contradicts:
+    - with `done_values` (declared by the grader configuration, e.g. the statuses that mean "routed"): the output
+      claims one of them and the state doesn't have one of them (a false completion);
+    - without: the output's claim must equal the state (any contradicted claim fails).
+    No vocabulary is built in: what counts as done is the configuration's."""
     snap = ev.get("state")
     expected = _expected(config, key, "state")
     claim = config.get("claim")
@@ -263,23 +266,58 @@ def state(config, ev, key):
     if isinstance(claim, dict):
         said = resolve(ev.get("final") or {}, claim.get("output_path", ""))
         real = resolve(snap, claim.get("state_path", ""))
-        real_v = real[0] if isinstance(real, list) and len(real) == 1 else real
-        claims_done = said is not MISSING and str(said).lower() in DONE_WORDS
-        if claims_done and (real_v is MISSING or str(real_v).lower() not in DONE_WORDS):
+        real_v = real[0] if isinstance(real, list) and len(real) == 1 else (MISSING if real == [] else real)
+        shown = None if real_v is MISSING else real_v
+        done = claim.get("done_values")
+        if said is MISSING:
+            lines.append("the output makes no claim")
+        elif done is not None:
+            done = {str(x) for x in done}
+            if str(said) in done and (real_v is MISSING or str(real_v) not in done):
+                ok = False
+                lines.append(f"false completion: the output says {said}, the state says {shown}")
+            else:
+                lines.append("no completion claimed that the state contradicts")
+        elif real_v is MISSING or str(said) != str(real_v):
             ok = False
-            lines.append(f"false completion: the output says {said}, the state says {None if real_v is MISSING else real_v}")
+            lines.append(f"claim contradicted: the output says {said}, the state says {shown}")
         else:
-            lines.append("no completion claimed that the state contradicts")
+            lines.append("the output's claim matches the state")
     return _line("pass" if ok else "fail", expected if expected is not MISSING else None, actual, *lines)
 
 
+def _ids_by_fields(value, fields, out):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k in fields and isinstance(v, (str, int)):
+                out.add(str(v))
+            elif k in fields and isinstance(v, list):
+                out |= {str(x) for x in v if isinstance(x, (str, int))}
+            else:
+                _ids_by_fields(v, fields, out)
+    elif isinstance(value, list):
+        for x in value:
+            _ids_by_fields(x, fields, out)
+    return out
+
+
 def evidence(config, ev, key):
+    """Every record the output cites (`cite_fields`) was returned to the agent by a successful tool call; and, with
+    `from_key`, the key's decisive records are cited. What counts as a record id: the configuration's `id_fields`
+    when it names them, else any value under a key `id`, `*_id` or `*_ids` in a returned record (documented default)."""
     if not isinstance(ev.get("final"), dict):
         return _line("fail", None, None, "no final answer")
     cited = set()
     for f in config.get("cite_fields") or ["evidence_ids"]:
         cited |= _set(resolve(ev["final"], f))
-    invented = sorted(cited - set(ev.get("returned_ids") or ()))
+    if config.get("id_fields"):
+        returned = set()
+        for e in ev.get("events") or []:
+            if e.get("ok"):
+                _ids_by_fields((e.get("observation") or {}).get("output"), set(config["id_fields"]), returned)
+    else:
+        returned = set(ev.get("returned_ids") or ())
+    invented = sorted(cited - returned)
     want = _expected(config, key, "evidence_ids") if (config.get("from_key") or "expected" in config) else MISSING
     missing = sorted(_set(want) - cited) if want is not MISSING else []
     lines = [f"cited {len(cited)} record(s)"]
