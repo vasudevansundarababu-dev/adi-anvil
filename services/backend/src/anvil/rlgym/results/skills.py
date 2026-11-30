@@ -138,6 +138,23 @@ def compare(first, second):
     }
 
 
+def instruction_following(d, versions):
+    """{"system@version": {"final_wrapper_missing": n, "episodes": m}}: per model, the case episodes of the shown pass
+    whose final answer came without its wrapper (their receipts say so), out of its scored case episodes."""
+    from anvil.rlgym.live import final_reader
+
+    out = {}
+    for e in d.cases:
+        mine = d.by_episode.get(e["id"])
+        if not mine:
+            continue
+        key = f"{e['system_id']}@{versions.get(e['system_id'])}"
+        row = out.setdefault(key, {"final_wrapper_missing": 0, "episodes": 0})
+        row["episodes"] += 1
+        row["final_wrapper_missing"] += int(final_reader.in_receipts(mine.values()))
+    return out
+
+
 def run_profile(d):
     """The skill profile of one run (report Data), keyed by "system_id@version"."""
     from anvil.rlgym.results import report
@@ -203,6 +220,9 @@ def run_profile(d):
         "criteria_outcomes": criteria_outcomes(
             [r for r in d.receipts if r["episode_id"] in episodes]
         ),
+        # D-194 A (owner, 29 Nov: "F: flag only"): instruction-following misses per model. Final answers sent without
+        # their {"final": …} wrapper, accepted as exactly the output fields and graded in full. No score effect.
+        "instruction_following": instruction_following(d, versions),
         "note": (
             "Reasoning and decisioning count only on cases the no-AI lookup gets wrong (E-011 §3), and need at "
             f"least {MIN_DISCRIMINATING} per model. Golden KYC v8 criteria use E-011 §4's first-pass mapping "

@@ -1484,6 +1484,16 @@ function SkillsView({ id, d }: { id: string; d: any }) {
           ...skills.map((k) => skillCell(d.profile[m][k])),
         ])}
       />
+      {/* D-194 A ("F: flag only"): instruction-following misses, counted and shown, with no score effect. */}
+      {Object.values(d.instruction_following ?? {}).some((x: any) => x.final_wrapper_missing > 0) && (
+        <ModelTable
+          head={['Model', 'Instruction following: final answers without their wrapper']}
+          rows={Object.entries(d.instruction_following).map(([m, x]: [string, any]) => [
+            d.models[m] ?? m,
+            `${x.final_wrapper_missing} of ${x.episodes} episodes (graded in full; no score effect)`,
+          ])}
+        />
+      )}
       {Object.entries(d.by_account_type ?? {}).map(([t, prof]: [string, any]) => (
         <section key={t}>
           <h4>{t}</h4>

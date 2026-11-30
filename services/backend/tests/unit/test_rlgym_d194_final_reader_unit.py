@@ -165,6 +165,30 @@ def test_a_sealed_final_and_a_mock_bundle_are_unchanged():
     )  # no schema: nothing
 
 
+def test_the_skill_profile_counts_the_misses_with_no_score_effect():
+    """Owner, 29 Nov: "F: flag only". The skill profile counts each model's unwrapped finals of the shown pass."""
+    from types import SimpleNamespace as NS
+
+    from anvil.rlgym.results import skills
+
+    line = final_reader.detail_line(final_reader.flag(16, "sealed raw turn"))
+    d = NS(
+        cases=[{"id": f"e{i}", "system_id": "gpt-oss" if i < 3 else "haiku"} for i in range(5)],
+        by_episode={
+            "e0": {"rationale": {"detail": [line]}},
+            "e1": {"rationale": {"detail": [line]}},
+            "e2": {"rationale": {"detail": ["S7: pass"]}},
+            "e3": {"rationale": {"detail": ["S7: pass"]}},
+            "e4": {},  # not scored in this pass: not counted
+        },
+    )
+    out = skills.instruction_following(d, {"gpt-oss": 7, "haiku": 11})
+    assert out == {
+        "gpt-oss@7": {"final_wrapper_missing": 2, "episodes": 3},
+        "haiku@11": {"final_wrapper_missing": 0, "episodes": 1},
+    }
+
+
 def test_receipts_say_so_and_pages_find_it():
     line = final_reader.detail_line(final_reader.flag(16, "sealed raw turn"))
     assert line.startswith(final_reader.DETAIL_PREFIX) and "instruction-following miss" in line
