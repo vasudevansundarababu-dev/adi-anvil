@@ -8,13 +8,12 @@ import uuid
 import psycopg
 import pytest
 from psycopg.rows import dict_row
+from test_e021_content_store import _guard
 
 from anvil.rlgym.admin.users import framework_seed
 from anvil.rlgym.catalog import evaluators
 from anvil.rlgym.common import Actor, Ctx, GymError
 from anvil.rlgym.runs import service as runs
-
-from test_e021_content_store import _guard
 
 STUDIO = Actor("studio", "service", "studio")
 

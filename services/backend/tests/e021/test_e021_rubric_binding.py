@@ -7,16 +7,14 @@ import uuid
 
 import psycopg
 import pytest
-from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from test_e021_grader_evaluators import STUDIO, app, body
+from test_e021_grader_evaluators import ws as ws  # noqa: F401  (the fixture)
 
 from anvil.rlgym.catalog import evaluators
 from anvil.rlgym.common import Actor, Ctx, GymError
 from anvil.rlgym.projects import service as projects
 from anvil.rlgym.runs import service as runs
-
-from test_e021_grader_evaluators import STUDIO, app, body
-from test_e021_grader_evaluators import ws as ws  # noqa: F401  (the fixture)
 
 ADMIN = Actor("admin-1-test", "person", "Admin One", "admin", True)
 RUBRIC = {"criteria": [{"criterion_id": "routing", "text": "Routing", "points": 25, "award": "all_or_zero",

@@ -17,14 +17,13 @@ from psycopg.types.json import Jsonb
 from anvil.rlgym.common import Actor
 from anvil.rlgym.projects import task_keys
 from anvil.rlgym.results import episodes as episode_views
-from anvil.rlgym.runs import content, worker
+from anvil.rlgym.runs import worker
 from anvil.rlgym.scoring import s7
 from anvil.rlgym.scoring import service as scoring
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "unit"))
 from test_e021_content_store import _guard  # noqa: E402
 from test_rlgym_e022_reset_content_unit import (  # noqa: E402
-    CASE,
     INSTANCE,
     ContentEngine,
     episode_content,
