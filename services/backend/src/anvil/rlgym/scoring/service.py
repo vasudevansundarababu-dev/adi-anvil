@@ -171,6 +171,18 @@ def likely_cause(failed, blocked, bundle=None):
     return "output field wrong" if failed else None
 
 
+def rubric_cause(result):
+    """E-020: the rule's suggestion for an episode scored with its task's own rubric, in words that hold for any task
+    (KYC's criterion names never apply): an environment error is the environment's, never the model's."""
+    if result.get("environment_error"):
+        return "environment defect"
+    if result.get("critical_failed"):
+        return "critical control failed"
+    if result.get("failed"):
+        return "criteria failed"
+    return "missing evidence" if result.get("blocked") else None
+
+
 def verifier_context(c, ws, episode, manifest):
     """The activated template's verifier blocks per criterion, where open values come from, and the task's private SME
     slot values and extra State checks. All of it stays in the scoring sandbox; none reaches the candidate."""
@@ -986,7 +998,7 @@ def score_episode(c, ws, episode, pass_row, manifest):
     if refusal:
         return _score_refused(c, ws, episode, pass_row, manifest, sealed, refusal)
     result = score_case(c, ws, episode, pass_row, manifest, sealed)
-    cause = likely_cause(result["failed"], result["blocked"], bundle)
+    cause = rubric_cause(result) if "critical_failed" in result else likely_cause(result["failed"], result["blocked"], bundle)
     if cause and episode["likely_cause_source"] in (None, "rule"):
         c.execute(
             "UPDATE runs.episodes SET likely_cause=%s, likely_cause_source='rule' WHERE id=%s",

@@ -1581,6 +1581,16 @@ def scoring_note(m):
             + (f" (S7 couldn't be read as points for {len(unread)} task(s))" if unread else "")
         )
     p = profs[0]
+    if p.get("source") == "rubric":
+        # E-020: each task's own rubric (its declared scale); a failed critical control fails the case.
+        same = all((q.get("max_points"), q.get("threshold_points")) == (p["max_points"], p["threshold_points"])
+                   for q in profs)
+        controls = ", ".join(p.get("controls") or []) or "none"
+        return (
+            f"Scored with each task's own rubric: pass at {p['threshold_points']:g} of {p['max_points']:g} points, "
+            f"all or zero per criterion unless anchored; a failed critical control ({controls}) fails the case "
+            "whatever its points" + ("" if same else " (tasks differ; see each task)") + "."
+        )
     a = p["anchors"]
     crit = ", ".join(p["critical"]) or "none"
     same = all(

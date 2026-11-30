@@ -246,3 +246,17 @@ def test_the_gate_lists_environment_errors_critical_failures_and_unscored_attemp
     assert cell["not_scored_list"][0]["detail"] == "environment instance is not running"
     assert cell["average"] == 91.67 and not cell["gate_met"] and cell["cases_passing_all_attempts"] == 0
     assert view["models"][0]["gate_met"] is False and len(view["models"][0]["environment_error_list"]) == 2
+
+
+def test_the_suggested_cause_of_a_rubric_episode_never_uses_kyc_words():
+    from anvil.rlgym.scoring import service
+
+    assert service.rubric_cause({"environment_error": "ledger fixture missing", "failed": [], "blocked": ["a"],
+                                 "critical_failed": []}) == "environment defect"
+    assert service.rubric_cause({"failed": ["routing"], "blocked": [], "critical_failed": ["false_completion"]}) == (
+        "critical control failed")
+    assert service.rubric_cause({"failed": ["decision"], "blocked": [], "critical_failed": []}) == "criteria failed"
+    assert service.rubric_cause({"failed": [], "blocked": ["a"], "critical_failed": []}) == "missing evidence"
+    assert service.rubric_cause({"failed": [], "blocked": [], "critical_failed": []}) is None
+    # KYC keeps its own rule and words.
+    assert service.likely_cause(["decision"], []) == "wrong decision"

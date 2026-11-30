@@ -209,6 +209,9 @@ def test_a_rubric_run_scores_and_reads_back_in_every_view(world):
         assert all(r["receipt"].get("status") for r in rv["receipts"])
         env_view = episode_views.view(c, ws, Actor("admin-test", "person", "Admin", "admin", True), eps[2]["id"])
         assert env_view["rubric"]["environment_error"] == "ledger fixture missing"
+        # The rule's suggestion says whose it is: the environment's, never the model's.
+        assert env_view["episode"]["likely_cause"] == "environment defect"
+        assert view["episode"]["likely_cause"] == "critical control failed"
         assert env_view["rubric"]["points"] is None
         # The readiness view: the task's title and each case's change; each attempt's outcome kept apart.
         task_view = built["readiness"]["tasks"][0]

@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { GymApiError, send, wsBase } from './api';
 import { PolicyMapRecord } from './PolicyMap';
+import { EpisodeRubric } from './RubricViews';
 import { Badge, Failure, Hash, Loading, useData, useGym, ClientRows, ShowMore } from './ui';
 
 // Episode viewer (SCREENS 3.38): read-only, from the sealed evidence. Selecting a criterion highlights its nodes on the
@@ -72,11 +73,20 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
             </small>
             <div className="between">
               <h3>
-                {e.task_id} · r{e.task_revision} · {e.case_id}{' '}
+                {/* E-022: a v2 task is named by its title (its id is Authoring's UUID). */}
+                {v.rubric?.task_title ? (
+                  <>
+                    {v.rubric.task_title} <small>{e.task_id}</small>
+                  </>
+                ) : (
+                  e.task_id
+                )}{' '}
+                · r{e.task_revision} · {e.case_id}{' '}
                 {/* The run state (finished, errored, ...) and the result (Passed / Failed) are two things: a finished
                     episode that failed is never shown as passed. */}
                 <Badge state={e.state === 'scored' ? 'draft' : e.state} label={stateLabel(e.state)} />{' '}
-                {v.score && (
+                {/* E-020 §6.5: an environment error is never a model failure, so it shows no Passed/Failed. */}
+                {v.score && !v.rubric?.environment_error && (
                   <>
                     <Badge
                       state={v.score.passed ? 'ready' : 'failed'}
@@ -85,6 +95,14 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                     <span>{v.score.score} / 100</span>
                   </>
                 )}
+                {/* E-020 / E-022: a failed critical control fails the case whatever its points; an environment error
+                    is kept apart (never a model failure). */}
+                {(v.rubric?.controls ?? [])
+                  .filter((c: any) => c.verdict === 'fail')
+                  .map((c: any) => (
+                    <Badge key={c.criterion_id} state="failed" label={`critical: ${c.text}`} />
+                  ))}
+                {v.rubric?.environment_error && <Badge state="draft" label="environment error" />}
                 {v.provider_refused && <Badge state="failed" label="provider refused" />}
                 {v.no_final && !v.ran_out_of_tool_calls && (
                   <Badge state="failed" label={NO_FINAL[v.no_final.kind] ?? 'no final answer'} />
@@ -163,6 +181,8 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
               </section>
             )}
             <PolicyMapRecord record={v.policy_map} />
+            {/* A template without a workflow (e.g. a v2 template) has no path to show. */}
+            {v.path.nodes.length > 0 && (
             <section className="card">
               <h4>Path taken</h4>
               <div className="graph" role="img" aria-label="Path over the workflow">
@@ -194,7 +214,10 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                 </small>
               )}
             </section>
+            )}
+            {v.rubric && <EpisodeRubric r={v.rubric} />}
             <div className="grid2">
+              {!v.rubric && (
               <section className="card">
                 <h4>Criteria</h4>
                 <div className="chips">
@@ -286,6 +309,7 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                   </ClientRows>
                 )}
               </section>
+              )}
               <section className="card">
                 <h4>Investigate</h4>
                 <label>

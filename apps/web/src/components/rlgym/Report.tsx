@@ -8,6 +8,7 @@ import { GymApiError, get, send, wsBase } from './api';
 import { PolicyMapSummary } from './PolicyMap';
 import { Badge, Failure, Hash, Loading, useClientList, useData, useGym } from './ui';
 import { HowScored, ScoredBy } from './Scoring';
+import { ReadinessView } from './RubricViews';
 
 // The run report (SCREENS 3.22-3.36): five views, drill-downs and the PDF preview. Every view comes from the same
 // report view the PDF prints, identified by view_sha256.
@@ -103,7 +104,7 @@ function Frame({
             <strong className="no">{header.placeholder_note}</strong>
           )}{' '}
           {header.cohort} · manifest <Hash value={header.manifest_sha256} />{' '}
-          {header.scoring && <small>{header.scoring}</small>}
+          {header.scoring && <small>{header.scoring}</small>}{' '}
           {header.agent_view && <small>{header.agent_view.note}</small>}
           {header.agent_view?.known_leaks?.length > 0 && (
             <small className="no">
@@ -122,7 +123,8 @@ function Frame({
       </div>
       {view && (
         <nav className="tabs" aria-label="Report views">
-          {VIEWS.map(([key, label]) => (
+          {/* E-020 §6.6: a run of tasks graded by their own rubric also has its readiness gate. */}
+          {[...VIEWS, ...(header.readiness_gate ? [['readiness', 'Readiness gate']] : [])].map(([key, label]) => (
             <Link
               key={key}
               href={`/gym/runs/${id}/report/${key}`}
@@ -165,6 +167,9 @@ function ReportView({ id, view }: { id: string; view: string }) {
             )}
             {view === 'ts' && (
               <TsView id={id} v={data.data.view} models={data.data.header.models} />
+            )}
+            {view === 'readiness' && (
+              <ReadinessView id={id} v={data.data.view} models={data.data.header.models} />
             )}
             <small>
               View <Hash value={data.data.view_sha256} />

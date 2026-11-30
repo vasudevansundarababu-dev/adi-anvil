@@ -1350,7 +1350,7 @@ def _rubric_items(c, ws, pid):
 
     out = []
     for row in c.execute(
-        """SELECT t.task_id, t.revision, p.content FROM projects.task_imports t JOIN projects.task_payloads p
+        """SELECT t.task_id, t.revision, t.title, p.content FROM projects.task_imports t JOIN projects.task_payloads p
              ON p.workspace_id=t.workspace_id AND p.package_sha256=t.package_sha256 AND p.part='private'
            WHERE t.workspace_id=%s AND t.project_id=%s AND t.state IN ('ready','blocked') ORDER BY t.task_id""",
         (ws, pid),
@@ -1364,7 +1364,7 @@ def _rubric_items(c, ws, pid):
             if cid:
                 out.append((row["task_id"], row["revision"], {"criterion_id": cid, "text": item.get("text") or cid,
                                                                "kind": (item.get("grader") or {}).get("kind"),
-                                                               "control": control}))
+                                                               "control": control, "task_title": row["title"]}))
     return out
 
 
@@ -1379,7 +1379,7 @@ def rubric_bindings(c, ws, pid):
         row = named.setdefault(item["criterion_id"], {"criterion_id": item["criterion_id"], "text": item["text"],
                                                        "control": item["control"], "kinds": set(), "tasks": set()})
         row["kinds"].add(item["kind"])
-        row["tasks"].add(f"{task_id} r{revision}")
+        row["tasks"].add(f"{item['task_title'] or task_id} r{revision}")
     if not named:
         return []
     rules = {r["criterion_id"]: r for r in _current_eval_rules(c, ws, pid)}

@@ -415,7 +415,7 @@ def view(c, ws, actor, episode_id):
     rubric_part = None
     if (frozen.get("scoring") or {}).get("source") == "rubric":
         private = c.execute(
-            """SELECT p.content FROM projects.task_imports t JOIN projects.task_payloads p
+            """SELECT t.title, p.content FROM projects.task_imports t JOIN projects.task_payloads p
                ON p.workspace_id=t.workspace_id AND p.package_sha256=t.package_sha256 AND p.part='private' WHERE t.id=%s""",
             (e["task_import_id"],),
         ).fetchone()
@@ -428,6 +428,7 @@ def view(c, ws, actor, episode_id):
                                     ("library_revision", task_part.get("library_revision"))) if v} or None
         rubric_part = rubric_view(frozen["scoring"], task_keys.rubric_of((private or {}).get("content")), receipts,
                                   bundle, score, reset=reset)
+        rubric_part["task_title"] = (private or {}).get("title")
         if not contract and isinstance(final, dict):
             # A v2 task states its output in the template's contract, not in the agent's part: compare what was answered.
             contract = list(final)

@@ -8,10 +8,14 @@ import { SuiteEditor, SuitesTab } from './Suites';
 import { Badge, Env, Failure, Hash, Loading, Search, Tabs, useClientList, useData, useGym } from './ui';
 import { HowScored, ScoredBy } from './Scoring';
 import { GraderWorkbench } from './Workbench';
+import { RubricCriteria, TaskV2 } from './RubricViews';
 import { PageHelp } from './help';
 
 function caseText(sel: any) {
   if (!sel) return '—';
+  // E-020: a task that brings its own cases runs exactly them.
+  if (Array.isArray(sel.case_ids) && sel.case_ids.length)
+    return `${sel.case_ids.length} own case${sel.case_ids.length === 1 ? '' : 's'}: ${sel.case_ids.slice(0, 6).join(', ')}${sel.case_ids.length > 6 ? ' …' : ''}`;
   return [sel.application_type, sel.completeness, ...(sel.edge_cases ?? [])]
     .filter(Boolean)
     .join(' · ');
@@ -372,11 +376,20 @@ function TaskDetail({ project, taskId }: { project: string; taskId: string }) {
           <main>
             <div className="row">
               <h3>
-                {data.task.task_id} · revision {data.task.revision}
+                {/* E-022: a v2 task is named by its title (its id is Authoring's UUID). */}
+                {data.v2 && data.task.title && data.task.title !== data.task.task_id ? (
+                  <>
+                    {data.task.title} <small>{data.task.task_id}</small>
+                  </>
+                ) : (
+                  data.task.task_id
+                )}{' '}
+                · revision {data.task.revision}
               </h3>
               <Badge state={data.task.state} />
               <span className="badge immut">Immutable</span>
             </div>
+            {data.task.state_reason && <small>{data.task.state_reason}</small>}
             <dl className="kv">
               <dt>Template</dt>
               <dd>{data.template_name}</dd>
@@ -387,17 +400,23 @@ function TaskDetail({ project, taskId }: { project: string; taskId: string }) {
                 <Hash value={data.task.package_sha256} />
               </dd>
             </dl>
-            <section className="card">
-              <h4>As the agent sees it</h4>
-              <PartView value={data.actor} labels={ACTOR_LABELS} />
-            </section>
-            <section className="card">
-              <h4>
-                Rubric and expected result <Badge state="deprecated" label={data.private_label} />
-              </h4>
-              <PartView value={data.private} labels={PRIVATE_LABELS} />
-            </section>
-            {data.workflow && (
+            {data.v2 ? (
+              <TaskV2 project={project} v2={data.v2} />
+            ) : (
+              <>
+                <section className="card">
+                  <h4>As the agent sees it</h4>
+                  <PartView value={data.actor} labels={ACTOR_LABELS} />
+                </section>
+                <section className="card">
+                  <h4>
+                    Rubric and expected result <Badge state="deprecated" label={data.private_label} />
+                  </h4>
+                  <PartView value={data.private} labels={PRIVATE_LABELS} />
+                </section>
+              </>
+            )}
+            {data.workflow && (data.workflow.nodes ?? []).length > 0 && (
               <section className="card">
                 <h4>Workflow</h4>
                 <div className="flow">
@@ -722,6 +741,9 @@ function SelectionRules({
             )}
             <GraderWorkbench project={project} criteria={view.data.criteria} />
           </section>
+          {view.data.rubric_criteria && (
+            <RubricCriteria project={project} rows={view.data.rubric_criteria} reload={reload} />
+          )}
           <section className="card">
             <h4>Overrides</h4>
             <div className="table-wrap">

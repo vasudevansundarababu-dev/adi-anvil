@@ -28,6 +28,9 @@ AGENT = "author_and_agent"
 VISIBILITIES = (AGENT, "private_reference", "private_rubric")
 SCALE_KINDS = ("weighted", "all_or_zero", "anchored")
 KEY = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+# A bound profile's parts every agent is shown, whatever the template declares (agreed with Authoring, 30 Nov): its name
+# and its entity. Every other part follows the template's declared visibility.
+PROFILE_ALWAYS = (("name", "Profile"), ("entity", "Entity"))
 # The policy-library formats a v2 task's pinned revision may have (v1.2 adds `sops[]`, contracts-e022 §5).
 LIBRARY_FORMATS = ("adi.utility.policy-library.v1.1", "adi.utility.policy-library.v1.2")
 
@@ -378,7 +381,13 @@ def join(profile, task_body, library=None, bound_profile=None):
             if kind == "inputs":
                 continue  # the environment and data binding: the RL Gym's, never the agent's text
             if kind == "profile":
-                entry["fields"] = _ordered(s, (bound_profile or {}).get("body") or {})
+                # Agreed with Authoring (its View as agent, 30 Nov): the profile's name and entity, then only the fields
+                # the template declares agent-visible (none when it declares none). The full body goes to the engine.
+                body = (bound_profile or {}).get("body") or {}
+                shown = [{"label": label, "value": body[k]} for k, label in PROFILE_ALWAYS
+                         if body.get(k) not in (None, "") and k not in {f.get("key") for f in _fields(s)
+                                                                       if f.get("visibility") == AGENT}]
+                entry["fields"] = shown + _ordered(s, body)
             elif kind == "rules":
                 docs = [d for d in (library or {}).get("documents") or [] if isinstance(d, dict)]
                 if docs:

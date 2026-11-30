@@ -156,3 +156,20 @@ def test_the_output_contract_and_grader_kinds_are_read_from_the_profile():
     assert template_v2.decision_values(PROFILE) == ["escalate", "close"]
     assert template_v2.grader_kinds(PROFILE) == {"field_match", "trace", "state"}
     assert template_v2.decision_values({}) is None and template_v2.grader_kinds({}) is None
+
+
+def test_a_profile_shows_its_name_and_entity_and_only_its_declared_agent_fields():
+    """Agreed with Authoring (its View as agent): the name and entity always; other parts only when the template declares
+    them agent-visible; private parts never."""
+    bound = {"id": "prj_a.india", "version": "1", "body": {"name": "Next Bank India operating profile",
+                                                           "entity": "Next Bank India", "internal_limits": "SECRET",
+                                                           "queues": [{"queue_id": "Q-PROFILE-ONLY"}]}}
+    sections, problems = template_v2.join(PROFILE, TASK, LIBRARY, bound)
+    bank = next(s for s in sections if s["kind"] == "profile")
+    assert problems == [] and bank["fields"] == [
+        {"label": "Profile", "value": "Next Bank India operating profile"}, {"label": "Entity", "value": "Next Bank India"}]
+    bare = {**PROFILE, "sections": [{**s, "fields": None} if s["key"] == "bank" else s for s in PROFILE["sections"]]}
+    sections, _ = template_v2.join(bare, TASK, LIBRARY, bound)
+    text = instructions.build({"sections": sections})["text"]
+    assert "Profile: Next Bank India operating profile" in text and "Entity: Next Bank India" in text
+    assert "SECRET" not in text and "Q-PROFILE-ONLY" not in text

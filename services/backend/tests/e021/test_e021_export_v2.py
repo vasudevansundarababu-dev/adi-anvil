@@ -343,7 +343,8 @@ def test_rubric_criteria_are_listed_bound_by_an_admin_only_and_the_task_page_sho
         view = projects.selection_view(c, ws, pid, ADMIN)
         rows = {r["criterion_id"]: r for r in view["rubric_criteria"]}
         assert set(rows) == {"decision", "routing", "missed_routing"} and rows["missed_routing"]["control"]
-        assert rows["decision"]["kinds"] == ["field_match"] and rows["decision"]["tasks"] == [f"{entry['task']['id']} r1"]
+        assert rows["decision"]["kinds"] == ["field_match"]
+        assert rows["decision"]["tasks"] == ["Investigate INV-101 (Next Bank India) r1"]  # named by the task's title
         assert not rows["decision"]["ok"] and rows["decision"]["candidates"] == []
         assert "Not bound yet" in rows["decision"]["reason"]
         # A qualified field_match configuration becomes a candidate for the field_match criterion only.
