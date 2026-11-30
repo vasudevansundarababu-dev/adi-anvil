@@ -122,7 +122,9 @@ def receipt_shown(event):
         return {k: r[k] for k in ("status", "id", "destination") if r.get(k) not in (None, "")}
     out = (event.get("observation") or {}).get("output")
     if isinstance(out, dict) and out.get("receipt_status") not in (None, ""):
-        return {"status": out["receipt_status"]}
+        # contracts-e022 draft 3 §11: flat fields, receipt_status with receipt_id or acknowledgement_id.
+        rid = out.get("receipt_id") or out.get("acknowledgement_id")
+        return {"status": out["receipt_status"], **({"id": rid} if rid else {})}
     return None
 
 

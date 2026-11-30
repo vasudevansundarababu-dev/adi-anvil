@@ -661,6 +661,12 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
         )
         if not reset.get("ok"):
             raise RuntimeError(f"environment reset failed: {reset.get('error')}")
+        if reset.get("environment_error"):
+            # contracts-e022 draft 3 §11: the environment can't stage this episode (an entity mismatch, a broken
+            # fixture): stop before the agent runs, so nothing is spent on it; an environment error, never retried.
+            raise GymError(
+                "CONTENT_BLOCKED", f"Blocked: the environment reported at reset: {reset['environment_error']}"
+            )
         # E-022: the engine must have loaded exactly what was sent (else CONTENT_BLOCKED: an environment error).
         content_loaded = (
             content.check_echo(content_sent, {content.ECHO_FIELD: reset.get(content.ECHO_FIELD)})

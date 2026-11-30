@@ -35,11 +35,16 @@ class ContentEngine:
     """The engine contract the RL Gym relies on: load `content` at reset, echo its hashes, answer reads from the case
     records, answer scripted calls by call number, report a broken fixture as environment_error."""
 
-    def __init__(self, echo_tamper=None, broken_ledger=False):
+    def __init__(self, echo_tamper=None, broken_ledger=False, refuse_reset=None, reset_error=None):
         self.gen, self.resets, self.calls, self.case, self.script = 0, [], {}, None, []
         self.echo_tamper, self.broken_ledger = echo_tamper, broken_ledger
+        self.refuse_reset, self.reset_error = refuse_reset, reset_error
+        self.steps = 0
 
     def call(self, method, path, body=None):
+        if path == "/reset" and self.refuse_reset:
+            # Studio's error body (as the E-012 path reads it): code and details at the top level.
+            return {"status": 409, "body": {"code": self.refuse_reset, "details": {"reason": self.refuse_reset}}}
         if path == "/reset":
             self.resets.append(body)
             self.gen += 1
@@ -61,7 +66,8 @@ class ContentEngine:
                 loaded[f"{self.echo_tamper}_sha256"] = "f" * 64
             # contracts-e022 draft 2 §11: the engine echoes `content` (a sha256 per part, plus its own counts).
             obs = {"ready": True, "reset_generation": self.gen, "episode_id": f"ep-{self.gen}",
-                   **({"content": {**loaded, "scripted_calls": len(self.script)}} if c else {})}
+                   **({"content": {**loaded, "scripted_calls": len(self.script)}} if c else {}),
+                   **({"environment_error": self.reset_error} if self.reset_error else {})}
             return {"status": 200, "body": {"observation": obs, "info": {"sealed_generation": self.gen - 1,
                                                                           "sealed_sha256": "e" * 64}}}
         if path == "/operations":
@@ -69,6 +75,7 @@ class ContentEngine:
         if path == "/state":
             return {"status": 200, "body": {"reset_generation": self.gen, "collections": (self.case or {}).get("collections")}}
         if path == "/step":
+            self.steps += 1
             op, args = body["action"]["operation_id"], body["action"]["arguments"]
             n = self.calls[op] = self.calls.get(op, 0) + 1
             if op == "records.read":
@@ -390,3 +397,73 @@ def test_admission_names_every_content_problem(monkeypatch):
     assert "task T-IN case C-03: the dataset case names no subject {collection, id} for the agent" in problems
     assert any(p.startswith("task T-IN case C-04: Studio has no content") for p in problems)
     assert "the template refuses operation fly, which the environment doesn't offer" in problems
+
+
+# --- contracts-e022 draft 3 ---------------------------------------------------------------------------------------
+
+
+def test_a_refused_content_reset_and_an_environment_error_at_reset_stop_before_the_agent_runs():
+    for engine, words in ((ContentEngine(refuse_reset="HASH_MISMATCH"), "refused the episode's content (HASH_MISMATCH"),
+                          (ContentEngine(reset_error="case entity NB-US is not the profile's NB-IN"),
+                           "reported at reset: case entity NB-US")):
+        with pytest.raises(GymError) as e:
+            run(engine, episode_content())
+        assert e.value.code == "CONTENT_BLOCKED" and words in e.value.message
+        assert engine.steps == 0  # the agent never ran: nothing was spent on a broken episode
+    # Without content, a refused reset is still E-012's library error (KYC unchanged).
+    s = session_for(ContentEngine(refuse_reset="library_revision_unavailable"),
+                    library_revision={"revision_id": "r", "number": 1, "sha256": "a" * 64})
+    with pytest.raises(GymError) as e:
+        s.request({"op": "reset", "case_id": "kj-1", "inject": None})
+    assert e.value.code == "LIBRARY_REVISION_BLOCKED"
+
+
+def test_admission_freezes_the_environment_spec_and_checks_each_cases_canonical_model(monkeypatch):
+    from anvil.rlgym.runs import sampling
+
+    model = [{"content_type": "canonical_model", "id": "banking-canonical", "version": "2", "sha256": "m" * 64}]
+    spec = {**envelope({"deployment": {"engine_id": "shared"}}, "environment_spec", 2, "aml-uc2-env"), "pins": model}
+    same = {**envelope(CASE, "dataset_case", 1, "aml.C-01"), "owner_app": "studio", "pins": model}
+    older = {**envelope({**CASE, "v": 1}, "dataset_case", 1, "aml.C-02"), "owner_app": "studio",
+             "pins": [{**model[0], "version": "1"}]}
+    _store(monkeypatch, INDIA, LIB_IN)
+    served = {e["sha256"]: e for e in (same, older)}
+    monkeypatch.setattr(content, "put", lambda c, env, workspace_id=None, fetched_by="rlgym": content.ref(env))
+    task = {"task_id": "T-IN", "revision": 1, "case_selector": {"case_ids": ["C-01", "C-02"]},
+            "private_v2": _private("T-IN", INDIA, LIB_IN, _engine_case("C-01", same), _engine_case("C-02", older))}
+    pairs, _ = sampling.own_pairs([task])
+    part, problems = content.freeze(None, "ws", [task], pairs, fetcher=lambda o, sha: served[sha],
+                                    environment_spec=spec)
+    assert part["environment_spec"] == content.ref(spec)
+    assert problems == ["task T-IN case C-02: the dataset case is on banking-canonical@1, the environment on "
+                        "banking-canonical@2"]
+    _, problems = content.freeze(None, "ws", [task], pairs[:1], fetcher=lambda o, sha: served[sha],
+                                 environment_spec={**spec, "pins": []})
+    assert problems == ["the environment spec aml-uc2-env v1 pins no canonical model, so its cases' data can't be "
+                        "checked against it"]
+
+
+def test_accepts_content_is_read_from_the_mirror_or_the_live_record(monkeypatch):
+    from anvil.rlgym import integrations
+
+    pin = {"id": "aml-uc2-env", "version": "1", "sha256": "s" * 64}
+    assert content.accepts({"id": "v@1", "accepts_content": {"environment_spec": pin}}) == ({"environment_spec": pin},
+                                                                                          None)
+    monkeypatch.setattr(integrations, "registry_get", lambda path, **kw: {"id": "v@1"})
+    assert content.accepts({"id": "v@1"}) == (None, None)  # a baked image (KYC)
+
+    def down(path, **kw):
+        raise GymError("REGISTRY_UNAVAILABLE", "Studio's registry is not answering; try again")
+
+    monkeypatch.setattr(integrations, "registry_get", down)
+    assert content.accepts({"id": "v@1"}) == (None, "Studio's registry is not answering; try again")
+
+
+def test_a_flat_receipt_names_its_id():
+    from anvil.rlgym.scoring import kinds
+
+    flat = {"observation": {"output": {"status": "completed", "receipt_status": "rejected", "receipt_id": "R-1"}}}
+    assert kinds.receipt_shown(flat) == {"status": "rejected", "id": "R-1"}
+    ack = {"observation": {"output": {"receipt_status": "accepted", "acknowledgement_id": "A-9"}}}
+    assert kinds.receipt_shown(ack) == {"status": "accepted", "id": "A-9"}
+    assert kinds.receipt_shown({"observation": {"output": {"status": "completed"}}}) is None

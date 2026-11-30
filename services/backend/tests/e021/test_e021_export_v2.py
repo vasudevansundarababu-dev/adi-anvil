@@ -245,6 +245,22 @@ def test_a_task_with_problems_is_imported_blocked_with_every_reason_and_stays_bl
         assert rows(c, "SELECT state FROM projects.task_imports WHERE id=%s", imp["id"])[0]["state"] == "blocked"
 
 
+def test_a_rubric_that_carries_config_ref_is_blocked(ws, owner):
+    """contracts-e022 draft 3 §9: an Admin binds each criterion in the RL Gym; the approved rubric names only the kind."""
+    t = activate(ws)
+    pid = "prj_" + uuid.uuid4().hex[:12]
+    rubric = copy.deepcopy(RUBRIC)
+    rubric["criteria"][1]["grader"]["config_ref"] = {"id": "neutral:routing", "version": 1}
+    entry = task_entry(owner, pid, "india", "Asia/Kolkata", "Next Bank India", rubric=rubric)
+    with app(ws) as c:
+        receipt = projects.receive_export(c, ws, FORGE, pid, export(pid, t, [entry]))
+        c.commit()
+        assert [b["reason"] for b in receipt["blocked"]] == ["TASK_RUBRIC_INVALID"]
+        why = rows(c, "SELECT state_reason FROM projects.task_imports WHERE workspace_id=%s AND project_id=%s",
+                   ws, pid)[0]["state_reason"]
+        assert "config_ref is not a rubric field (an Admin binds each criterion in the RL Gym): routing" in why
+
+
 def test_an_export_is_refused_whole_and_nothing_is_imported(ws, owner):
     t = activate(ws)
     plain = activate(ws, template_id="tpl-v1-only", version=1, profile=None)

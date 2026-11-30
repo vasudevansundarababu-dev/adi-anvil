@@ -119,7 +119,7 @@ def test_project_content_the_export_doesnt_carry_is_never_dropped_in_silence():
                                         "level": "project", "fields": [field("limits", "Limits")]}]}
     _, problems = template_v2.join(profile, TASK, LIBRARY, BOUND)
     assert problems == ["the template's project section constraints (constraints) has agent-visible fields, but the "
-                        "export carries no project content for it"]
+                        "task carries no content for it (project_sections)"]
 
 
 def rubric(**over):
@@ -173,3 +173,40 @@ def test_a_profile_shows_its_name_and_entity_and_only_its_declared_agent_fields(
     text = instructions.build({"sections": sections})["text"]
     assert "Profile: Next Bank India operating profile" in text and "Entity: Next Bank India" in text
     assert "SECRET" not in text and "Q-PROFILE-ONLY" not in text
+
+
+def test_project_sections_carry_the_projects_own_agent_visible_values_in_the_templates_order():
+    """Authoring (30 Nov): the task body's project_sections [{key, title, kind, version, values}] hold only the fields the
+    template declares agent-visible, for project-level sections without a built-in screen."""
+    constraints = {"key": "constraints", "title": "Operating constraints", "kind": "constraints", "level": "project",
+                   "fields": [field("limits", "Limits"), field("notes", "Internal notes", "private_reference")]}
+    profile = {**PROFILE, "sections": [*PROFILE["sections"][:2], constraints, *PROFILE["sections"][2:]]}
+    task = {**TASK, "project_sections": [{"key": "constraints", "title": "Operating constraints", "kind": "constraints",
+                                          "version": 2, "values": {"limits": "Escalate within one business day"}}]}
+    sections, problems = template_v2.join(profile, task, LIBRARY, BOUND)
+    assert problems == []
+    assert [s["title"] for s in sections][:4] == ["The problem", "Inputs and systems", "Operating constraints",
+                                                  "Bank profile"]
+    text = instructions.build({"sections": sections})["text"]
+    assert "## Operating constraints\nLimits: Escalate within one business day" in text
+    bad = {**TASK, "project_sections": [
+        {"key": "constraints", "title": "Other", "kind": "constraints", "values": {"notes": "x", "extra": "y"}},
+        {"key": "bank", "title": "Bank profile", "kind": "profile", "values": {}}]}
+    _, problems = template_v2.join(profile, bad, LIBRARY, BOUND)
+    assert "project section constraints: its title or kind differs from the template's" in problems
+    assert "field constraints.notes is private_reference in the template; it can't be in the agent's part" in problems
+    assert "field constraints.extra is not declared by the template" in problems
+    assert "project section 'bank' is not a project-level section of the template that carries values" in problems
+
+
+def test_draft_3_scale_rules():
+    """contracts-e022 draft 3 §1: no weighted scale; the template's critical failures may be plain strings, numbered by
+    their place (CF1, CF2…), and the rubric's declared_scale must state them so."""
+    weighted = {**PROFILE, "declaredScale": {**PROFILE["declaredScale"], "kind": "weighted"}}
+    assert any("declared scale kind 'weighted'" in w for w in template_v2.profile_problems(weighted))
+    plain = {**PROFILE, "declaredScale": {**PROFILE["declaredScale"], "criticalFailures": ["Missed mandatory routing"]}}
+    assert template_v2.template_scale(plain)["critical_failures"] == [{"id": "CF1", "text": "Missed mandatory routing"}]
+    numbered = rubric(critical_failures=[{"id": "CF1", "text": "Missed mandatory routing", "grader": {"kind": "trace"}}],
+                      declared_scale={**rubric()["declared_scale"],
+                                      "critical_failures": [{"id": "CF1", "text": "Missed mandatory routing"}]})
+    assert template_v2.rubric_within_scale(numbered, plain) == []

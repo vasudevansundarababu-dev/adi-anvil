@@ -682,6 +682,37 @@ def admission_check(ctx, body):
                 for t in v2_tasks
                 if export_v2.environment_version_id(t["private_v2"]["pins"]) != env["version"]["id"]
             ]
+            # contracts-e022 draft 3 §14: the environment loads content at reset (accepts_content names its spec, fetched
+            # by hash and verified now) and, when the tasks pin their own library, takes it per episode (accepts_library
+            # without a project).
+            accepted, unreadable = content.accepts(env["version"])
+            spec_env, env_problems = None, []
+            if unreadable:
+                env_problems.append(f"the environment's registry record can't be read: {unreadable}")
+            elif not (accepted or {}).get("environment_spec"):
+                env_problems.append(
+                    f"{env['version']['id']} doesn't load content at reset (no accepts_content): tasks that bring their "
+                    "own content can't run on it"
+                )
+            else:
+                try:
+                    spec_env = content.fetch(
+                        ctx.c, "studio", "environment_spec", accepted["environment_spec"], None, fetched_by="admission"
+                    )
+                except GymError as exc:
+                    env_problems.append(f"environment spec: {exc.message}")
+            if own_library and not unreadable:
+                takes = library_pin.accepts(env["version"])
+                if not takes:
+                    env_problems.append(
+                        "the tasks pin their own library revision, but the environment loads none at reset (no "
+                        "accepts_library)"
+                    )
+                elif takes.get("project_id"):
+                    env_problems.append(
+                        "the environment loads one project's library (its accepts_library names a project): tasks that "
+                        "pin their own revision need it without one"
+                    )
             ops = (env_row or {}).get("operations")
             frozen, why = content.freeze(
                 ctx.c,
@@ -690,8 +721,9 @@ def admission_check(ctx, body):
                 selected,
                 refuse=(activation or {}).get("refuse"),
                 operations={o.get("operation_id") for o in ops if isinstance(o, dict)} if isinstance(ops, list) else None,
+                environment_spec=spec_env,
             )
-            problems = elsewhere + why
+            problems = elsewhere + env_problems + why
             item(
                 "content",
                 not problems,
@@ -999,11 +1031,12 @@ def _next_id(c):
 
 
 def _resolve_rubric_graders(ctx, project, prof):
-    """E-022 §3/§4 (RL Gym review A6): each criterion and critical control of a task's rubric is graded by an RL Gym
-    evaluator version (a grader-kind configuration, qualified on its own known cases), never by a configuration written
-    into the rubric. The grader names it by config_ref {id, version?} (version: pinned; none: latest qualified), or the
-    project's evaluator rule for that criterion binds it, as for template criteria. The kind must match. Plug-in kinds
-    are pinned to the plug-in version qualified now. → (profile with frozen graders, None) or (None, reason)."""
+    """E-022 §3/§4 (RL Gym review A6; contracts-e022 draft 3 §9): each criterion and critical control of a task's rubric
+    is graded by an RL Gym evaluator version (a grader-kind configuration, qualified on its own known cases), never by a
+    configuration written into the rubric. The rubric names only the kind; the project's evaluator rule for the
+    criterion (an Admin's binding: latest qualified, or pinned) selects the version, as for template criteria. The kind
+    must match. Plug-in kinds are pinned to the plug-in version qualified now.
+    → (profile with frozen graders, None) or (None, reason)."""
     from anvil.rlgym.catalog import evaluators, selection
     from anvil.rlgym.plugins import service as plugins
     from anvil.rlgym.scoring import kinds as grader_kinds
@@ -1013,23 +1046,14 @@ def _resolve_rubric_graders(ctx, project, prof):
     if missing:
         bad.append("no grader for " + ", ".join(missing))
     for cid, g in sorted(prof["graders"].items()):
-        ref = (g or {}).get("config_ref") or {}
-        rule = None
-        if ref.get("id"):
-            rule = {
-                "configuration_id": ref["id"],
-                "kind": "pinned" if ref.get("version") else "latest_qualified",
-                "pinned_version": int(ref["version"]) if ref.get("version") else None,
-            }
-        else:
-            row = ctx.c.execute(
-                """SELECT configuration_id, kind, pinned_version FROM projects.evaluator_selection_rules
-                   WHERE workspace_id=%s AND project_id=%s AND criterion_id=%s AND valid_to IS NULL""",
-                (ctx.ws, project["project_id"], cid),
-            ).fetchone()
-            rule = dict(row) if row else None
+        row = ctx.c.execute(
+            """SELECT configuration_id, kind, pinned_version FROM projects.evaluator_selection_rules
+               WHERE workspace_id=%s AND project_id=%s AND criterion_id=%s AND valid_to IS NULL""",
+            (ctx.ws, project["project_id"], cid),
+        ).fetchone()
+        rule = dict(row) if row else None
         if not rule:
-            bad.append(f"{cid}: no grader: the rubric names no config_ref and the project has no evaluator rule for it")
+            bad.append(f"{cid}: not bound yet: an Admin binds it to a qualified evaluator version (Selection rules)")
             continue
         pick, _code, reason = selection.resolve_evaluator(ctx.c, ctx.ws, rule)
         if not pick:

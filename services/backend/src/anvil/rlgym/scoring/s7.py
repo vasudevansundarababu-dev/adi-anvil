@@ -45,8 +45,8 @@ def declared(rubric):
       pass, partial and fail earn the highest, middle and lowest level;
     - `weighted`: refused here, not guessed: it needs a grader that returns a fraction (code_verifier, later).
     `pass_mark` is in points. `critical_failures[]` ({id, text, grader}) are 0-point lines: a fail on one fails the case
-    whatever its points. Each criterion and control names its grader {kind, config_ref?}; admission binds it to an RL
-    Gym evaluator version."""
+    whatever its points. Each criterion and control names its grader kind ({kind}); the project's evaluator rules bind it
+    to an RL Gym evaluator version (contracts-e022 draft 3 §9: config_ref is not a rubric field)."""
     criteria = [c for c in rubric.get("criteria") or [] if isinstance(c, dict) and c.get("criterion_id")]
     if not criteria:
         return None, "the rubric lists no criteria"

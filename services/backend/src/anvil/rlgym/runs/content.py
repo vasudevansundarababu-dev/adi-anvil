@@ -334,7 +334,35 @@ def pin(content_type, ref):
     return {"content_type": content_type, "id": str(ref["id"]), "version": str(ref["version"]), "sha256": ref["sha256"]}
 
 
-def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None):
+# contracts-e022 draft 3 §14: a content-at-reset environment's registry version record names its spec. A record without
+# it is a baked image (KYC), read as before.
+ACCEPTS = "accepts_content"
+
+
+def accepts(version):
+    """(the version record's accepts_content or None, why it couldn't be read or None): the mirror's when it keeps it,
+    else the live registry record."""
+    if version.get(ACCEPTS) is not None:
+        return version[ACCEPTS] or None, None
+    from anvil.rlgym import integrations
+
+    try:
+        rec = integrations.registry_get(f"/versions/{version['id']}", timeout=10, base=version.get("registry"))
+    except GymError as exc:
+        return None, exc.message
+    return rec.get(ACCEPTS) or None, None
+
+
+def canonical_model(env):
+    """(id, version) of the canonical model an envelope pins, or None."""
+    return next(
+        ((str(p.get("id")), str(p.get("version"))) for p in env.get("pins") or []
+         if isinstance(p, dict) and p.get("content_type") == "canonical_model"),
+        None,
+    )
+
+
+def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None, environment_spec=None):
     """The manifest's `content` for a run whose tasks bring their own content (Authoring's v2 export), or (None, [])
     when none does (every KYC run). Per task: its profiles and library revision (stored at import; each must still be
     in the store). Per (task, case) pair selected: its dataset case (Studio's, fetched by hash now when not stored,
@@ -347,6 +375,14 @@ def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None):
     if not own:
         return None, []
     problems, part = [], {"tasks": {}}
+    spec_model = None
+    if environment_spec:
+        # contracts-e022 draft 3 §4: every case's dataset must be on the spec's canonical model version.
+        part["environment_spec"] = ref(environment_spec)
+        spec_model = canonical_model(environment_spec)
+        if spec_model is None:
+            problems.append(f"the environment spec {environment_spec.get('id')} v{environment_spec.get('version')} pins "
+                            "no canonical model, so its cases' data can't be checked against it")
     engine = {}
     for (tid, rev), private in sorted(own.items()):
         pins = private.get("pins") or {}
@@ -381,6 +417,10 @@ def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None):
             problems.append(f"task {tid} case {cid}: the dataset case carries {', '.join(leaked)}; keys never go to the engine")
         if subject_line(body) is None:
             problems.append(f"task {tid} case {cid}: the dataset case names no subject {{collection, id}} for the agent")
+        if spec_model and canonical_model(env) != spec_model:
+            have = canonical_model(env)
+            problems.append(f"task {tid} case {cid}: the dataset case is on "
+                            f"{'@'.join(have) if have else 'no canonical model'}, the environment on {'@'.join(spec_model)}")
         for s in cs.get("script") or []:
             if operations is not None and s.get("operation_id") not in operations:
                 problems.append(f"task {tid} case {cid}: scripted operation {s.get('operation_id')} is not one the "

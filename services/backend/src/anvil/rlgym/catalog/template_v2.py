@@ -26,7 +26,12 @@ PROFILE_SCHEMA = "praxis.template_profile.v2"
 LEVELS = ("template", "project", "task")
 AGENT = "author_and_agent"
 VISIBILITIES = (AGENT, "private_reference", "private_rubric")
-SCALE_KINDS = ("weighted", "all_or_zero", "anchored")
+# contracts-e022 draft 3 §1/§9: no `weighted` (points per criterion already weight; no grader returns a fraction).
+SCALE_KINDS = ("all_or_zero", "anchored")
+# Project-level kinds with a built-in Authoring screen, whose content reaches the agent by its own path (the bound
+# profile, the library revision's documents and SOPs) or never (the environment binding, the rubric defaults). Every
+# other project-level section's agent-visible values travel in the task body's `project_sections` (Authoring, 30 Nov).
+BUILT_IN_PROJECT = ("inputs", "profile", "rules", "sop", "rubric")
 KEY = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # A bound profile's parts every agent is shown, whatever the template declares (agreed with Authoring, 30 Nov): its name
 # and its entity. Every other part follows the template's declared visibility.
@@ -144,12 +149,20 @@ def refuse_problems(refuse):
 # Each is read by its own mapper into one comparable form; neither accepts the other's spelling.
 
 
-def _critical(items):
-    return [{"id": x.get("id"), "text": x.get("text")} for x in items or [] if isinstance(x, dict)]
+def _critical(items, numbered=False):
+    """[{id, text}]. `numbered` (the template's camelCase list, contracts-e022 draft 3 §1): a plain string is numbered by
+    its place, CF1, CF2…"""
+    out = []
+    for i, x in enumerate(items or [], 1):
+        if isinstance(x, dict):
+            out.append({"id": x.get("id"), "text": x.get("text")})
+        elif numbered and isinstance(x, str):
+            out.append({"id": f"CF{i}", "text": x})
+    return out
 
 
-def _scale(kind, criteria, points_each, total, pass_mark, critical):
-    out = {"kind": kind, "total": total, "pass_mark": pass_mark, "critical_failures": _critical(critical)}
+def _scale(kind, criteria, points_each, total, pass_mark, critical, numbered=False):
+    out = {"kind": kind, "total": total, "pass_mark": pass_mark, "critical_failures": _critical(critical, numbered)}
     if criteria is not None:
         out["criteria"] = criteria
     if points_each is not None:
@@ -160,7 +173,7 @@ def _scale(kind, criteria, points_each, total, pass_mark, critical):
 def template_scale(profile):
     s = (profile or {}).get("declaredScale") or {}
     return _scale(s.get("kind"), s.get("criteria"), s.get("pointsEach"), s.get("total"), s.get("passMark"),
-                  s.get("criticalFailures"))
+                  s.get("criticalFailures"), numbered=True)
 
 
 def rubric_scale(rubric):
@@ -335,6 +348,33 @@ def _decision_points(task, library):
     return out, problems
 
 
+def _project_sections(by_key, given):
+    """Authoring's `project_sections` [{key, title, kind, version, values}] (agreed 30 Nov): the agent-visible values of
+    the project's own sections, as confirmed at approval. → ({key: values}, problems). Each must be a project-level
+    section of the template without a built-in screen, under its title and kind, holding only fields the template
+    declares agent-visible."""
+    if given is None:
+        return {}, []
+    if not isinstance(given, list):
+        return {}, ["project_sections must be a list"]
+    out, problems = {}, []
+    for ps in given:
+        key = ps.get("key") if isinstance(ps, dict) else None
+        s = by_key.get(key)
+        if s is None or s.get("level") != "project" or s.get("kind") in BUILT_IN_PROJECT:
+            problems.append(f"project section {key!r} is not a project-level section of the template that carries "
+                            "values")
+            continue
+        if ps.get("title") not in (None, s.get("title")) or ps.get("kind") not in (None, s.get("kind")):
+            problems.append(f"project section {key}: its title or kind differs from the template's")
+        if key in out:
+            problems.append(f"project section {key} appears twice")
+        values = ps.get("values")
+        problems += _task_field_problems(s, values)
+        out[key] = values if isinstance(values, dict) else {}
+    return out, problems
+
+
 def join(profile, task_body, library=None, bound_profile=None):
     """(sections, problems): the agent's part of a v2 task, as listed sections in the template's order ({key, title,
     kind, fields?: [{label, value}], content?}); every agent-visible thing the template, the task, its library revision
@@ -354,6 +394,8 @@ def join(profile, task_body, library=None, bound_profile=None):
             problems.append(f"section {key} is a {s['kind']} section; it can't be in the agent's part")
             continue
         problems += _task_field_problems(s, values)
+    project_values, project_problems = _project_sections(by_key, task.get("project_sections"))
+    problems += project_problems
     sops, sop_problems = _sops(task, library)
     points, point_problems = _decision_points(task, library)
     problems += sop_problems + point_problems
@@ -393,10 +435,13 @@ def join(profile, task_body, library=None, bound_profile=None):
                 if docs:
                     entry["content"] = {"documents": [{k: d.get(k) for k in ("title", "document_id", "document_version")}
                                                       for d in docs]}
-            elif kind not in ("sop", "procedure") and any(f.get("visibility") == AGENT for f in _fields(s)):
-                # Never dropped in silence: the agent would miss what the template says it sees.
-                problems.append(f"the template's project section {s['key']} ({kind}) has agent-visible fields, but the "
-                                "export carries no project content for it")
+            elif kind not in BUILT_IN_PROJECT:
+                if s["key"] in project_values:
+                    entry["fields"] = _ordered(s, project_values[s["key"]])
+                elif any(f.get("visibility") == AGENT for f in _fields(s)):
+                    # Never dropped in silence: the agent would miss what the template says it sees.
+                    problems.append(f"the template's project section {s['key']} ({kind}) has agent-visible fields, but "
+                                    "the task carries no content for it (project_sections)")
         elif level == "task":
             values = given.get(s["key"]) if isinstance(given.get(s["key"]), dict) else {}
             entry["fields"] = _ordered(s, values)

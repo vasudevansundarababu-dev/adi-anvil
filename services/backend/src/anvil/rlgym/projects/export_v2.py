@@ -257,6 +257,14 @@ def _rubric_problems(rubric, profile):
         return ["the rubric doesn't declare its scale (criteria with points and awards, pass_mark)"]
     out = []
     allowed = template_v2.grader_kinds(profile)
+    named = [*(rubric.get("criteria") or []), *(rubric.get("critical_failures") or [])]
+    carrying = sorted(str(x.get("criterion_id") or x.get("id")) for x in named
+                      if isinstance(x, dict) and isinstance(x.get("grader"), dict) and "config_ref" in x["grader"])
+    if carrying:
+        # contracts-e022 draft 3 §9: binding lives in the RL Gym (an Admin, per criterion), so the approved rubric names
+        # only the kind; an evaluator id here would be an SME's pick or an edited rubric.
+        out.append("config_ref is not a rubric field (an Admin binds each criterion in the RL Gym): "
+                   + ", ".join(carrying))
     for cid, g in sorted(prof["graders"].items()):
         kind = g.get("kind")
         if kind not in kinds.KINDS:

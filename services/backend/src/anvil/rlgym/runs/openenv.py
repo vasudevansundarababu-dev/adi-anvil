@@ -312,6 +312,15 @@ class OpenEnvSession:
             # environment with its own library) or library_revision_incompatible (409: a bulletin names a rule the
             # revision lacks). A refused reset changes nothing in the environment.
             reason = (err.get("details") or {}).get("reason") or err.get("code")
+            if self.content:
+                # contracts-e022 draft 3 §11: the engine refuses content it can't load (a part that doesn't match its
+                # hash, a malformed part, a library and a pin at once): an environment error, never retried.
+                raise GymError(
+                    "CONTENT_BLOCKED",
+                    f"Blocked: the environment refused the episode's content "
+                    f"({reason or 'http_' + str(out.get('status'))}, HTTP {out.get('status')})",
+                    {"reason": reason, "status": out.get("status")},
+                )
             raise GymError(
                 "LIBRARY_REVISION_BLOCKED",
                 f"Blocked: the environment couldn't load the pinned {library_pin.label(self.library_revision)} "
@@ -337,6 +346,9 @@ class OpenEnvSession:
                 **({"library_revision": served} if served else {}),
                 # E-022: what the engine says it loaded (sha256 per part), checked by the worker against what it sent.
                 **({content.ECHO_FIELD: obs.get(content.ECHO_FIELD)} if self.content else {}),
+                # contracts-e022 draft 3 §11: a broken fixture found while loading (an entity mismatch, a profile_map
+                # path the profile lacks) is reported on the reset itself.
+                **({"environment_error": obs["environment_error"]} if obs.get("environment_error") else {}),
                 "ok": True,
                 "case_id": body.get("case_id"),
                 "reset_generation": self.generation,
