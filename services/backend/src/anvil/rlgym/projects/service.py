@@ -1312,8 +1312,82 @@ def remove_override(c, ws, actor, short_id):
     return c.execute("SELECT * FROM projects.rule_overrides WHERE id=%s", (row["id"],)).fetchone()
 
 
+def rubric_criteria(c, ws, pid):
+    """{criterion_id: {grader kinds}} named by the rubrics of the project's current tasks, ready or blocked (a task may
+    be blocked until its criteria are bound, so binding can't wait for it to be ready). E-020: the criteria and critical
+    controls a task's own rubric declares. Empty for KYC projects (their criteria are the template's)."""
+    from anvil.rlgym.runs import sections as by_kind
+    from anvil.rlgym.scoring import s7
+
+    out = {}
+    for row in c.execute(
+        """SELECT p.content FROM projects.task_imports t JOIN projects.task_payloads p
+             ON p.workspace_id=t.workspace_id AND p.package_sha256=t.package_sha256 AND p.part='private'
+           WHERE t.workspace_id=%s AND t.project_id=%s AND t.state IN ('ready','blocked')""",
+        (ws, pid),
+    ).fetchall():
+        private = row["content"] or {}
+        rubric = private.get("rubric") if isinstance(private.get("rubric"), dict) else by_kind.find(
+            by_kind.sections_of(private), "rubric")
+        if not s7.is_declared(rubric):
+            continue
+        for item in [*(rubric.get("criteria") or []), *(rubric.get("critical_failures") or [])]:
+            if isinstance(item, dict) and (item.get("criterion_id") or item.get("id")):
+                out.setdefault(item.get("criterion_id") or item["id"], set()).add((item.get("grader") or {}).get("kind"))
+    return out
+
+
+def _bind_rubric_criterion(c, ws, actor, pid, criterion, body, current, reason):
+    """E-020 / RL Gym review A6: admin1 binds a criterion a task's rubric names (never edited: the approved rubric keeps
+    Authoring's hash) to an RL Gym evaluator version: a grader-kind configuration whose kind is the rubric's. The first
+    binding creates the rule; a later one may point it at another configuration."""
+    from anvil.rlgym.catalog import evaluators
+
+    kinds_named = rubric_criteria(c, ws, pid).get(criterion)
+    if not kinds_named:
+        raise GymError("NOT_FOUND", "Criterion not found")
+    require(len(kinds_named) == 1, "BINDING_INCOMPATIBLE",
+            f"The tasks' rubrics name {criterion} with different grader kinds ({', '.join(sorted(map(str, kinds_named)))}); "
+            "one evaluator version can't grade both")
+    configuration_id = body.get("configuration_id") or (current or {}).get("configuration_id")
+    require(configuration_id, "VALIDATION_FAILED", "configuration_id is required to bind a rubric criterion",
+            field="configuration_id")
+    kind = body.get("kind")
+    require(kind in ("latest_qualified", "pinned"), "VALIDATION_FAILED", "kind must be latest_qualified or pinned",
+            field="kind")
+    rule = {"configuration_id": configuration_id, "kind": kind,
+            "pinned_version": body.get("pinned_version") if kind == "pinned" else None}
+    pick, code, why = selection.resolve_evaluator(c, ws, rule)
+    if not pick:
+        raise GymError("BINDING_INCOMPATIBLE", f"The rule selects nothing ({why})")
+    cfg = pick["config"] or {}
+    want = next(iter(kinds_named))
+    require(cfg.get("runner") == evaluators.GRADER_KIND_RUNNER and cfg.get("kind") == want, "BINDING_INCOMPATIBLE",
+            f"{criterion} is graded by kind {want}; {pick['id']} v{pick['version']} is not a {want} configuration")
+    note = (f"{criterion} → {configuration_id} {rule_label(rule)}"
+            f"{' v' + str(rule['pinned_version']) if kind == 'pinned' else ''} · v{pick['version']} · by {actor.name} · {reason}")
+    if current:
+        _replace_rule(c, "evaluator_selection_rules", "criterion_id", current, configuration_id=configuration_id,
+                      kind=kind, pinned_version=rule["pinned_version"], resolved_version=pick["version"],
+                      change_cause="pinned_by_project" if kind == "pinned" else "unpinned", change_note=note,
+                      changed_by=actor.id)
+    else:
+        c.execute(
+            """INSERT INTO projects.evaluator_selection_rules(workspace_id,project_id,criterion_id,configuration_id,kind,
+                 pinned_version,resolved_version,change_cause,change_note,changed_by)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,'initial',%s,%s)""",
+            (ws, pid, criterion, configuration_id, kind, rule["pinned_version"], pick["version"], note, actor.id),
+        )
+    audit(c, ws, actor, "evaluator_rule.changed", f"{pid}:{criterion}", reason, rule)
+    emit(c, ws, "binding.changed", f"{pid}:{criterion}",
+         {"project_id": pid, "criterion": criterion, "to": pick["version"], "resolved": True, "note": note})
+    refresh_state(c, ws, pid)
+    return {"criterion_id": criterion, **rule, "resolved_version": pick["version"]}
+
+
 def set_evaluator_rule(c, ws, actor, pid, criterion, body):
-    """PUT /projects/{id}/evaluator-rules/{criterion}: Latest qualified, or Pinned (its own leaderboard group)."""
+    """PUT /projects/{id}/evaluator-rules/{criterion}: Latest qualified, or Pinned (its own leaderboard group). A
+    criterion a task's own rubric names (E-020) is bound by admin1 here too: first binding or a new configuration."""
     actor.require_person()
     reason = (body.get("reason") or "").strip()
     require(reason, "VALIDATION_FAILED", "A reason is required", field="reason")
@@ -1321,6 +1395,15 @@ def set_evaluator_rule(c, ws, actor, pid, criterion, body):
     current = next(
         (r for r in _current_eval_rules(c, ws, pid) if r["criterion_id"] == criterion), None
     )
+    template_criterion = current is not None and c.execute(
+        """SELECT 1 FROM catalog.template_criteria tc JOIN projects.projects p ON p.workspace_id=tc.workspace_id
+             AND p.template_id=tc.template_id AND p.template_version=tc.version
+           WHERE p.workspace_id=%s AND p.project_id=%s AND tc.criterion_id=%s""",
+        (ws, pid, criterion),
+    ).fetchone() is not None
+    if not template_criterion:
+        # Not one of the template's criteria: a criterion a task's own rubric names (or nothing: NOT_FOUND there).
+        return _bind_rubric_criterion(c, ws, actor, pid, criterion, body, current, reason)
     if not current:
         raise GymError("NOT_FOUND", "Criterion not found")
     kind = body.get("kind")

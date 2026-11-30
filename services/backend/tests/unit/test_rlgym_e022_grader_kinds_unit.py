@@ -190,3 +190,12 @@ def test_a_result_is_matched_against_the_output_when_the_call_returned_no_receip
     key["events"][0]["result"] = {"case": {"status": "closed"}}
     line = g("trace", {"from_key": "events"}, kinds.evidence_of(bundle([read], GOOD_FINAL, END_OK)), key)
     assert line["verdict"] == "fail" and line["actual"][0]["sent"] and line["actual"][0]["accepted"] is False
+
+
+def test_rule_labels_read_environment_and_evaluator_pins():
+    from anvil.rlgym.catalog.selection import rule_label
+
+    assert rule_label({"kind": "pinned", "pinned_version_id": "env@v2"}) == "Pinned · env v2"
+    # An evaluator rule pins a configuration version number (this raised KeyError before 30 Nov).
+    assert rule_label({"kind": "pinned", "configuration_id": "aml:routing", "pinned_version": 3}) == "Pinned · v3"
+    assert rule_label({"kind": "latest_qualified", "configuration_id": "aml:routing"}) == "Latest qualified"

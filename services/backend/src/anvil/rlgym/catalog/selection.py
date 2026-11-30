@@ -69,6 +69,10 @@ def resolve_environment(c, rule, allow_test=None):
 
 def rule_label(rule):
     if rule["kind"] == "pinned":
+        # Environment rules pin a version id; evaluator rules pin a configuration version number (before 30 Nov a
+        # pinned evaluator rule raised KeyError here, so pinning an evaluator through set_evaluator_rule failed).
+        if "pinned_version_id" not in rule and rule.get("pinned_version") is not None:
+            return f"Pinned · v{rule['pinned_version']}"
         return f"Pinned · {short(rule['pinned_version_id'])}"
     if rule["kind"] == "same_data":
         return f"Same data · {rule['seed_family']}"
