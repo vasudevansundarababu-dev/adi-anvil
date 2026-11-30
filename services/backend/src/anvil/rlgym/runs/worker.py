@@ -750,8 +750,14 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
                 application_id=shown(episode["case_id"]) if on_openenv else None,
                 # The offered operations (schemas), as a model is given them: recommend's policy_bundle const.
                 operations=_offered_operations(session)
-                if on_openenv and str(model["model_id"]).startswith("mock/judgment-")
+                if on_openenv
+                and (
+                    str(model["model_id"]).startswith("mock/judgment-")
+                    or model["model_id"] == mock_provider.GENERIC
+                )
                 else None,
+                # E2E rehearsal: the generic stand-in answers in the template's output fields (None for v8).
+                output_schema=out_schema,
             )
         action = next(policy)
         # D-169: at most lim["tool_calls"] calls, then one more step for the final answer. A tool request beyond the

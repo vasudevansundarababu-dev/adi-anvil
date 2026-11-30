@@ -21,7 +21,13 @@ PROFILES = {
     "mock/judgment-diligent-v1": "Judgment output; reads the policies and the notices before recommending.",
     "mock/judgment-invents-evidence-v1": "Judgment output whose audit trail cites a record it never saw (critical).",
     "mock/judgment-ignores-bulletins-v1": "Judgment output; reads the policies once at the start, never the notices.",
+    # E2E rehearsal (30 Nov): a stand-in for any Studio-built environment (not only KYC). It proves the path, never a
+    # score: it reads with the offered read operations and answers in the template's output fields with placeholders.
+    "mock/generic-reader-v1": "Any environment: calls each offered read operation once, then answers the template's "
+    "output fields with placeholder values (path check only).",
 }
+GENERIC = "mock/generic-reader-v1"
+GENERIC_MAX_READS = 8
 
 
 def respond(model_id, payload):
@@ -100,8 +106,61 @@ def _injected_action(text, case_id, assignment):
     return []
 
 
+def placeholder(schema, depth=0):
+    """A value that fits a JSON schema, with no knowledge of the case: a const or the first enum value, else an empty
+    value of the type; objects fill their required properties (all of them when none are listed)."""
+    schema = schema if isinstance(schema, dict) else {}
+    if "const" in schema:
+        return schema["const"]
+    if schema.get("enum"):
+        return schema["enum"][0]
+    for key in ("oneOf", "anyOf"):
+        if schema.get(key):
+            return placeholder(schema[key][0], depth + 1)
+    kind = schema.get("type")
+    if isinstance(kind, list):
+        kind = next((k for k in kind if k != "null"), "null")
+    if kind == "object" or (kind is None and "properties" in schema):
+        if depth > 6:
+            return {}
+        props = schema.get("properties") or {}
+        names = schema.get("required") or list(props)
+        return {n: placeholder(props.get(n), depth + 1) for n in names}
+    return {
+        "array": [],
+        "string": "",
+        "boolean": False,
+        "integer": 0,
+        "number": 0,
+        "null": None,
+    }.get(kind, "")
+
+
+def generic_agent(key, application_id=None, operations=None, output_schema=None):
+    """`mock/generic-reader-v1`: each offered read operation once (in offered order, at most GENERIC_MAX_READS), with
+    the application's ID when the operation takes one, then a final answer of placeholders in the output fields.
+    Deterministic; it never decides anything from the data, so its scores are not model performance."""
+    reads = [
+        o
+        for o in operations or []
+        if isinstance(o, dict) and o.get("operation_id") and o.get("effect", "read") == "read"
+    ][:GENERIC_MAX_READS]
+    for o in reads:
+        props = (o.get("input_schema") or {}).get("properties") or {}
+        args = {"application_id": application_id} if application_id and "application_id" in props else {}
+        yield {"tool": o["operation_id"], "args": args}
+    yield {"final": placeholder(output_schema) if output_schema else {"note": "no output schema offered"}}
+
+
 def agent(
-    model_id, assignment, key, user_message=None, world="stub", application_id=None, operations=None
+    model_id,
+    assignment,
+    key,
+    user_message=None,
+    world="stub",
+    application_id=None,
+    operations=None,
+    output_schema=None,
 ):
     """A generator policy. Send it the last observation (None first); it yields {"tool", "args"} or {"final": {...}}.
     `key` (episode id) seeds the erratic profile. `user_message` is the opening user message, if the environment's reset
@@ -110,6 +169,8 @@ def agent(
     the task names the application under review (`application_id`), as a real assignment does."""
     if model_id not in PROFILES:
         raise ValueError(f"unknown mock profile {model_id}")
+    if model_id == GENERIC:
+        return generic_agent(key, application_id, operations, output_schema)
     if world == "studio-openenv" and model_id.startswith("mock/judgment-"):
         return judgment_agent(
             model_id, key, application_id, operations=operations, assignment=assignment
