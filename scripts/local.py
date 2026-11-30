@@ -732,6 +732,10 @@ def main():
         keycloak_theme()
     elif cmd == "rlgym-registry":
         rlgym_registry(args[0] if args else "check")
+    elif cmd == "rlgym-runner":
+        # E-017: the RL Gym runner as its own process (start the API with RLGYM_RUNNER=off). RLGYM_RUNNER=workers
+        # adds lane workers only; one process coordinates (a database advisory lock).
+        run([str(PY), "-m", "anvil.rlgym.runs.runner"], env={**env(), "RLGYM_V2": "1"})
     elif cmd == "rlgym-demo":
         ensure_rlgym_settings()
         run([str(PY), "services/stubs/bootstrap.py", *args], env=env())

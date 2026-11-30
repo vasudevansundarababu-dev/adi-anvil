@@ -183,4 +183,18 @@ def routes():
                 201,
             )
 
+    # E-017: Admin → Runner (maximum lanes at once, provider pacing).
+    @r.get(W + "/runner-settings")
+    def runner_settings(ws: str, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(service.runner_settings(ctx), request)
+
+    @r.patch(W + "/runner-settings")
+    def set_runner_settings(ws: str, request: Request, body: dict = Body(default_factory=dict)):
+        with scope(request, ws) as ctx:
+            return ok(
+                idempotent(ctx, request, body, lambda: service.set_runner_settings(ctx, body)),
+                request,
+            )
+
     return r

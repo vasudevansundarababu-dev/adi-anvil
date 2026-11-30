@@ -881,6 +881,65 @@ const SEGMENTS: [string, string][] = [
   ['cancelled', 'Cancelled'],
 ];
 
+// E-017 §2.6: one progress bar per lane (one model in the run, its own worker and environment copy). Runs started
+// before lanes have none, and show only the run's bar above.
+const LANE_STATE: Record<string, string> = { waiting: 'Waiting for a free lane', active: 'Running', done: 'Done' };
+
+function LanesCard({ lanes }: { lanes?: any[] }) {
+  if (!lanes?.length) return null;
+  const running = lanes.filter((l) => l.state === 'active').length;
+  return (
+    <>
+      <h4>
+        Lanes <small>{running ? `${running} running at the same time` : 'none running'}</small>
+      </h4>
+      <table className="blocks">
+        <thead>
+          <tr>
+            <th>Model</th>
+            <th>Progress</th>
+            <th>Running now</th>
+            <th>Spend so far</th>
+            <th>State</th>
+          </tr>
+        </thead>
+        <tbody>
+          {lanes.map((l) => {
+            const total = l.total || 1;
+            return (
+              <tr key={l.lane_id}>
+                <td>
+                  {l.name} <small>v{l.system_version}</small>
+                </td>
+                <td>
+                  <div className="stack" role="img" aria-label={`${l.name}: ${l.done} of ${l.total} episodes done`}>
+                    <span data-s="scored" style={{ width: `${(100 * (l.done - l.errored)) / total}%` }} />
+                    <span data-s="errored" style={{ width: `${(100 * l.errored) / total}%` }} />
+                    <span data-s="running" style={{ width: `${(100 * (l.running + l.scoring)) / total}%` }} />
+                  </div>
+                  <small>
+                    {l.done} of {l.total} done · {l.running} running · {l.scoring} scoring · {l.queued} queued
+                    {l.errored ? ` · ${l.errored} errored or timed out` : ''}
+                  </small>
+                </td>
+                <td>{l.current_episode ? <small>{l.current_episode.case_id}</small> : '—'}</td>
+                <td>{usd(Number(l.spend_usd))}</td>
+                <td>
+                  <Badge
+                    state={l.state === 'active' ? 'running' : l.state === 'done' ? 'completed' : 'queued'}
+                    label={LANE_STATE[l.state] ?? l.state}
+                  />
+                  {l.note && <small className="no">{l.note}</small>}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
 function Overview({ r }: { r: any }) {
   const total = r.total_episodes || 1;
   const m = r.manifest;
@@ -924,6 +983,7 @@ function Overview({ r }: { r: any }) {
             </dd>
           </dl>
         )}
+        <LanesCard lanes={r.lanes} />
         {(r.live_spend ?? []).length > 0 && (
           <>
             <h4>Live spend</h4>

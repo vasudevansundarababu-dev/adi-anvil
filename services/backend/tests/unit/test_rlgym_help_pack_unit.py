@@ -16,7 +16,7 @@ SCREENS = [
     "home", "projects", "project-tasks", "project-selection-rules", "project-suites", "project-runs",
     "project-exports", "runs", "run-new", "run-compare", "run-overview", "run-report", "run-episodes", "run-sme",
     "run-verification", "admin-models", "admin-model-sets", "admin-keys", "admin-live", "admin-environments",
-    "admin-evaluators", "admin-templates", "admin-users",
+    "admin-evaluators", "admin-templates", "admin-users", "admin-runner",
 ]
 
 
@@ -106,6 +106,8 @@ QUESTIONS = [
     ("admin-templates", "How do I ask Studio for a new case kind?", "TEMPLATES: Send to Studio inbox"),
     ("admin-users", "What can a Viewer profile do?", "USERS: Profiles"),
     ("admin-users", "How does an invite work?", "USERS: Invite"),
+    ("admin-runner", "How many models run at once?", "RUNNER: Maximum lanes"),
+    ("admin-runner", "Why do lanes on one provider share requests per minute?", "RUNNER: Requests per minute per provider"),
 ]
 
 
@@ -161,7 +163,7 @@ def test_every_screen_mounts_its_help():
     # Tab-driven mounts build the key from the tab name.
     tabs = {
         "project-": ("tasks", "selection-rules", "suites", "runs", "exports"),
-        "admin-": ("keys", "live", "environments", "evaluators", "templates", "users"),
+        "admin-": ("keys", "live", "environments", "evaluators", "templates", "users", "runner"),
     }
     assert "<PageHelp page={`project-${tab}`} />" in text and "<PageHelp page={`admin-${section}`} />" in text
     for key in pack.PAGES:

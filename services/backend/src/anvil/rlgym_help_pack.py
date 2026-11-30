@@ -222,7 +222,16 @@ PAGES = {'home': {'title': 'Leaderboard',
                             'next': 'Open the cases that disagree to see what changed.'}]},
  'run-overview': {'title': 'Run overview',
                   'does': 'This page shows a run’s progress and cost. You can cancel or re-score the run here.',
-                  'terms': [{'term': 'Cost so far and Live spend',
+                  'terms': [{'term': 'Lane',
+                             'what': 'One model in a run, with its own worker and its own copy of the environment. '
+                                     'Lanes run at the same time; each model’s episodes still run one after '
+                                     'another.',
+                             'why': 'Several models finish in about the time of one. Results are the same as '
+                                    'running them one at a time.',
+                             'next': 'Watch each lane’s bar. A lane that waits is waiting for a free lane (Admin → '
+                                     'Runner).',
+                             'example': 'A run of Haiku, Opus and gpt-oss has three lanes, each with its own bar.'},
+                            {'term': 'Cost so far and Live spend',
                              'what': 'You see what the run has spent so far. For a paid model, Live spend shows '
                                      'each kind of cost and the calls made.',
                              'why': 'Every paid call is recorded. A call with no answer may still be billed, so it '
@@ -545,7 +554,25 @@ PAGES = {'home': {'title': 'Leaderboard',
                             'what': 'An invite creates the person’s sign-in with a temporary password. They change '
                                     'it the first time they sign in.',
                             'why': 'Access is by invitation only. Every change is recorded.',
-                            'next': 'Give the temporary password to the person privately.'}]}}
+                            'next': 'Give the temporary password to the person privately.'}]},
+ 'admin-runner': {'title': 'Runner',
+                  'does': 'Here an Admin sets how many models run at once on this machine, and how fast each '
+                          'provider may be called.',
+                  'terms': [{'term': 'Maximum lanes',
+                             'what': 'How many models run at once on this machine. More lanes need more memory, '
+                                     'one environment copy each.',
+                             'why': 'Lanes beyond the maximum wait their turn, so the machine never runs out of '
+                                    'memory.',
+                             'next': 'Keep 4 on this machine unless an engineer says otherwise.',
+                             'example': 'A run of 6 models with a maximum of 4: 4 start, and the 5th starts when '
+                                        'one finishes.'},
+                            {'term': 'Requests per minute per provider',
+                             'what': 'How often all lanes together may call one provider account. Opus and Haiku '
+                                     'share one Anthropic account, so they share this rate.',
+                             'why': 'Too many calls at once get "too many requests" answers. Then every lane on '
+                                    'that provider waits a little and sends again, at no cost.',
+                             'next': 'Leave it empty to use each model’s own rate. Set it if the provider says '
+                                     'your account allows less.'}]}}
 
 
 def paragraphs(keys=None):

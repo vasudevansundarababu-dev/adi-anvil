@@ -21,6 +21,7 @@ export default function Admin({ parts }: { parts: string[] }) {
     ['evaluators', 'Evaluators'],
     ['templates', 'Templates'],
     ['users', 'Users'],
+    ['runner', 'Runner'],
   ].map(([key, label]) => ({ key, label, href: `/gym/admin/${key}` }));
   let body: React.ReactNode;
   if (section === 'environments' && parts[1]) body = <EnvironmentPage vid={parts[1]} />;
@@ -32,6 +33,7 @@ export default function Admin({ parts }: { parts: string[] }) {
     body = <TemplatePage tid={parts[1]} version={parts[2] ?? '1'} />;
   else if (section === 'templates') body = <Templates />;
   else if (section === 'users') body = <Users />;
+  else if (section === 'runner') body = <Runner />;
   else if (section === 'keys') body = <Keys />;
   else if (section === 'live') body = <LiveApprovals />;
   else body = <Models parts={parts.slice(1)} />;
@@ -42,6 +44,117 @@ export default function Admin({ parts }: { parts: string[] }) {
       {section !== 'models' && <PageHelp page={`admin-${section}`} />}
       {body}
     </main>
+  );
+}
+
+// E-017: Admin → Runner. Maximum lanes at once (one lane per model, each with its own environment copy) and the
+// requests per minute each provider account allows, shared by every lane on it. Only an Admin changes them.
+function Runner() {
+  const { ws, me, say } = useGym();
+  const path = `${wsBase(ws)}/runner-settings`;
+  const { data, error, reload } = useData<any>(path);
+  const [lanes, setLanes] = useState<string>('');
+  const [rpm, setRpm] = useState<Record<string, string>>({});
+  const [failure, setFailure] = useState<GymApiError | null>(null);
+  const admin = me.profile === 'admin';
+  async function save() {
+    setFailure(null);
+    try {
+      await send('PATCH', path, {
+        ...(lanes ? { max_lanes: Number(lanes) } : {}),
+        provider_rpm: Object.fromEntries(Object.entries(rpm).map(([k, v]) => [k, v === '' ? null : Number(v)])),
+      });
+      setLanes('');
+      setRpm({});
+      say('Runner settings saved. New lanes start under the new maximum.');
+      reload();
+    } catch (e) {
+      setFailure(e as GymApiError);
+    }
+  }
+  return (
+    <Loading data={data} error={error}>
+      {() => (
+        <section className="card">
+          <h3>Runner</h3>
+          <dl className="kv">
+            <dt>Maximum lanes at once</dt>
+            <dd>
+              {data.max_lanes}
+              <small>
+                {data.active_lanes} running now, {data.waiting_lanes} waiting. Default {data.default_max_lanes}. One
+                lane per model.
+              </small>
+            </dd>
+            <dt>Lane workers in this process</dt>
+            <dd>
+              {data.lane_workers} <small>runner mode: {data.runner_mode}</small>
+            </dd>
+          </dl>
+          <h4>Requests per minute per provider</h4>
+          <p>
+            <small>
+              Every lane on one provider account shares this rate (Opus and Haiku share one Anthropic account). A
+              provider without a value is paced at the calling model&rsquo;s own rate, else {data.default_rpm} a
+              minute. After a &ldquo;too many requests&rdquo; answer, every lane on that provider waits, then sends
+              again.
+            </small>
+          </p>
+          <table className="blocks">
+            <thead>
+              <tr>
+                <th>Provider</th>
+                <th>Requests per minute</th>
+              </tr>
+            </thead>
+            <tbody>
+              {['anthropic', 'openai', 'google', 'vertex', 'huggingface', 'together', 'fireworks', 'groq', 'openrouter'].map(
+                (p) => (
+                  <tr key={p}>
+                    <td>{p}</td>
+                    <td>
+                      {admin ? (
+                        <input
+                          type="number"
+                          min={1}
+                          aria-label={`Requests per minute for ${p}`}
+                          placeholder={data.provider_rpm[p] ? String(data.provider_rpm[p]) : 'model rate'}
+                          value={rpm[p] ?? ''}
+                          onChange={(e) => setRpm({ ...rpm, [p]: e.target.value })}
+                        />
+                      ) : (
+                        (data.provider_rpm[p] ?? 'model rate')
+                      )}
+                    </td>
+                  </tr>
+                ),
+              )}
+            </tbody>
+          </table>
+          {admin ? (
+            <div className="row">
+              <label>
+                <small>Maximum lanes at once</small>
+                <input
+                  type="number"
+                  min={1}
+                  max={32}
+                  placeholder={String(data.max_lanes)}
+                  value={lanes}
+                  onChange={(e) => setLanes(e.target.value)}
+                />
+              </label>
+              <button className="primary" onClick={save} disabled={!lanes && !Object.keys(rpm).length}>
+                Save runner settings
+              </button>
+            </div>
+          ) : (
+            <small>Only an Admin changes these.</small>
+          )}
+          <Failure error={failure} />
+        </section>
+      )}
+    </Loading>
   );
 }
 

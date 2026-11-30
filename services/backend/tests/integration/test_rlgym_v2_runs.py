@@ -342,3 +342,78 @@ def test_stub_versions_keep_working_after_the_rl_gym_follows_studio(small_suite,
         done["state"] == "completed"
         and done["manifest"]["environment"]["version_id"] == "golden-kyc-openenv@v3"
     )
+
+
+def _results_of(run_id):
+    """{(task, case, system, attempt, prompt): (score, {criterion: verdict}, tool events, final)}: what the real graders
+    decided and what they read. Ids in tool events and the final answer are real (D-039 aliases are for the agent
+    only), so they compare across runs; the alias table itself is random per episode by design."""
+    out = {}
+    with psycopg.connect(setting("MIGRATION_DATABASE_URL"), row_factory=dict_row) as c:
+        p = c.execute(
+            "SELECT id FROM scoring.scoring_passes WHERE run_id=%s AND pass=1", (run_id,)
+        ).fetchone()
+        for e in c.execute("SELECT * FROM runs.episodes WHERE run_id=%s", (run_id,)).fetchall():
+            score = c.execute(
+                "SELECT score, passed FROM scoring.episode_scores WHERE episode_id=%s AND pass_id=%s",
+                (e["id"], p["id"]),
+            ).fetchone()
+            verdicts = {
+                r["criterion_id"]: r["verdict"]
+                for r in c.execute(
+                    "SELECT criterion_id, verdict FROM scoring.criterion_receipts WHERE episode_id=%s AND pass_id=%s",
+                    (e["id"], p["id"]),
+                ).fetchall()
+            }
+            sealed = c.execute(
+                "SELECT * FROM runs.sealed_evidence WHERE episode_id=%s", (e["id"],)
+            ).fetchone()
+            b = scoring.read_sealed(sealed)
+            events = [
+                {k: v for k, v in x.items() if k not in ("at", "ms", "elapsed_ms")}
+                for x in b.get("tool_events") or []
+            ]
+            out[(e["task_id"], e["case_id"], e["system_id"], e["attempt"], e["ts_prompt_id"])] = (
+                score and (score["score"], score["passed"]),
+                verdicts,
+                json.dumps(events, sort_keys=True, default=str),
+                json.dumps(b.get("final_output"), sort_keys=True, default=str),
+            )
+    return out
+
+
+def test_lanes_and_serial_give_the_same_results(small_suite, monkeypatch):
+    """E-017 §3 on the real stack: the same suite on the controlled mock, once with one instance and one episode at a
+    time (RLGYM_LANES=off), once with a lane per model and four lane workers at once. The real graders give the same
+    score and the same verdict on every criterion of every episode, from the same tool events and final answers."""
+    import threading
+    import time
+
+    admin, base = person("admin-1"), small_suite["base"]
+    monkeypatch.setenv("RLGYM_LANES", "off")
+    serial = post(admin, base + "/runs", body(small_suite, name="E-017 serial"), 201).json()["data"]
+    assert worker.drain(timeout=900)
+    monkeypatch.setenv("RLGYM_LANES", "on")
+    laned = post(admin, base + "/runs", body(small_suite, name="E-017 lanes"), 201).json()["data"]
+    stop = threading.Event()
+
+    def loop(step):
+        while not stop.is_set():
+            if not step():
+                time.sleep(0.05)
+
+    steps = [worker.lane_step] * 4 + [worker.coordinator_step, worker.scorer_step]
+    threads = [threading.Thread(target=loop, args=(s,), daemon=True) for s in steps]
+    for t in threads:
+        t.start()
+    end = time.time() + 900
+    run_path = base + f"/runs/{laned['run']['id']}"
+    while time.time() < end and admin.get(run_path).json()["data"]["state"] in ("admitted", "running"):
+        time.sleep(0.5)
+    stop.set()
+    done = admin.get(run_path).json()["data"]
+    assert done["state"] == "completed" and len(done["lanes"]) == 3
+    assert all(lane["state"] == "done" for lane in done["lanes"])
+    a, b = _results_of(serial["run"]["id"]), _results_of(laned["run"]["id"])
+    assert a.keys() == b.keys() and len(a) == 30
+    assert [k for k in a if a[k] != b[k]] == []

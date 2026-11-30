@@ -19,7 +19,16 @@ from psycopg.types.json import Jsonb
 from anvil.rlgym import integrations
 from anvil.rlgym.catalog import selection
 from anvil.rlgym.common import GymError, audit, emit, new_id, require, sha
-from anvil.rlgym.runs import aliasing, clauses, images, instructions, limits, openenv, sampling
+from anvil.rlgym.runs import (
+    aliasing,
+    clauses,
+    images,
+    instructions,
+    lanes,
+    limits,
+    openenv,
+    sampling,
+)
 from anvil.rlgym.scoring import s7, safety
 from anvil.rlgym.scoring import service as scoring
 from anvil.rlgym.suites import service as suites
@@ -1689,6 +1698,79 @@ def _scoring(ctx, m, latest):
         return {}
 
 
+def runner_settings(ctx):
+    """E-017, Admin → Runner: the workspace's maximum lanes at once and provider pacing, with what runs now."""
+    s = lanes.settings(ctx.c, ctx.ws)
+    from anvil.rlgym.live import pacing
+    from anvil.rlgym.runs import worker
+
+    active = ctx.c.execute(
+        "SELECT count(*) n FROM runs.run_lanes WHERE workspace_id=%s AND state='active'", (ctx.ws,)
+    ).fetchone()["n"]
+    waiting = ctx.c.execute(
+        "SELECT count(*) n FROM runs.run_lanes WHERE workspace_id=%s AND state='waiting'", (ctx.ws,)
+    ).fetchone()["n"]
+    return {
+        **s,
+        "default_max_lanes": lanes.DEFAULT_MAX_LANES,
+        "default_rpm": pacing.DEFAULT_RPM,
+        "lanes_per_model": 1,
+        "active_lanes": active,
+        "waiting_lanes": waiting,
+        # This process: how its runner is set (the separate-process deployment shows its own).
+        "runner_mode": worker.runner_mode(),
+        "lane_workers": worker.worker_count(),
+    }
+
+
+def set_runner_settings(ctx, body):
+    """Admin only (a person). max_lanes 1-32; provider_rpm {provider: rpm > 0} (an empty value clears a provider)."""
+    ctx.actor.require_person()
+    require(ctx.actor.profile == "admin", "FORBIDDEN", "Runner settings are changed by an Admin")
+    cur = lanes.settings(ctx.c, ctx.ws)
+    max_lanes = body.get("max_lanes", cur["max_lanes"])
+    require(
+        isinstance(max_lanes, int) and not isinstance(max_lanes, bool) and 1 <= max_lanes <= 32,
+        "VALIDATION_FAILED",
+        "Maximum lanes is a whole number from 1 to 32",
+        field="max_lanes",
+    )
+    rpm = dict(cur["provider_rpm"])
+    for provider, v in (body.get("provider_rpm") or {}).items():
+        require(
+            provider in systems.PROVIDERS,
+            "VALIDATION_FAILED",
+            f"Unknown provider {provider}",
+            field="provider_rpm",
+        )
+        if v in (None, "", 0):
+            rpm.pop(provider, None)
+            continue
+        require(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 100000,
+            "VALIDATION_FAILED",
+            "Requests per minute is a number above 0",
+            field="provider_rpm",
+        )
+        rpm[provider] = v
+    ctx.c.execute(
+        """INSERT INTO runs.runner_settings(workspace_id,max_lanes,provider_rpm,updated_by,updated_at)
+           VALUES(%s,%s,%s,%s,now()) ON CONFLICT (workspace_id) DO UPDATE
+           SET max_lanes=excluded.max_lanes, provider_rpm=excluded.provider_rpm, updated_by=excluded.updated_by,
+               updated_at=now()""",
+        (ctx.ws, max_lanes, Jsonb(rpm), ctx.actor.id),
+    )
+    audit(
+        ctx.c,
+        ctx.ws,
+        ctx.actor,
+        "runner.settings_changed",
+        str(ctx.ws),
+        details={"max_lanes": max_lanes, "provider_rpm": rpm, "was": cur},
+    )
+    return runner_settings(ctx)
+
+
 def get_run(ctx, run_id):
     run = _run(ctx, run_id)
     m = _manifest_row(ctx, run_id)
@@ -1714,7 +1796,10 @@ def get_run(ctx, run_id):
     elapsed = (
         (run["finished_at"] or now) - (run["started_at"] or run["created_at"])
     ).total_seconds()
-    eta = remaining * float(timings["ms"]) / 1000 if timings["ms"] and remaining else None
+    # E-017: one progress line per lane (model); with lanes running together the remaining time divides by them.
+    lane_rows = lanes.progress(ctx.c, run_id)
+    parallel = max(1, sum(1 for x in lane_rows if x["state"] == "active"))
+    eta = remaining * float(timings["ms"]) / 1000 / parallel if timings["ms"] and remaining else None
     instance = ctx.c.execute(
         "SELECT id, container, started_at, stopped_at, local_image_id, environment_version_id FROM runs.instances WHERE run_id=%s ORDER BY started_at DESC LIMIT 1",
         (run_id,),
@@ -1730,6 +1815,8 @@ def get_run(ctx, run_id):
         # D-034: how each criterion was scored in this run (its latest scoring pass and frozen manifest).
         "scoring": _scoring(ctx, m, latest),
         "counts": counts,
+        # E-017: per lane: model, state, episodes done / running / scoring / queued, spend, the episode running now.
+        "lanes": [{**x, "name": names.get(x["system_id"], x["system_id"])} for x in lane_rows],
         "total_episodes": sum(counts.values()),
         "elapsed_s": round(elapsed),
         "estimated_remaining_s": round(eta) if eta else None,

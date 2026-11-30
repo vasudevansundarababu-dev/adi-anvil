@@ -1067,8 +1067,10 @@ def database_lost(ws, episode, run, exc, wait_s=None):
 def run_episode(ws, episode, session_factory=None, score=True):
     """Run, seal and (with `score`) score one leased episode. E-017 workers pass score=False: the sealed episode waits
     in state 'scoring' for a scorer (score_pending), so the lane goes on to its next episode."""
-    session_factory = session_factory or SESSION_FACTORY
     run, manifest, instance, actor = _context(ws, episode)
+    if session_factory is None and SESSION_FACTORY is not None:
+        # Tests: the in-memory environment of this episode's instance (its lane's, or the run's), as a container is.
+        session_factory = lambda: SESSION_FACTORY(instance)  # noqa: E731
     try:
         if session_factory is None and (
             not instance or not images.instance_alive(instance["container"])

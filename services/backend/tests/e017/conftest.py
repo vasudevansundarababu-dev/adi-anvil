@@ -58,7 +58,15 @@ def seed_run(
     manifest = {
         "tasks": [],
         "models": [
-            {"system_id": s, "version": 1, "model_id": m, "synthetic": True} for s, m in models
+            {
+                "system_id": s,
+                "version": 1,
+                "provider": "mock",
+                "model_id": m,
+                "synthetic": True,
+                "config_sha256": "c" * 64,
+            }
+            for s, m in models
         ],
         "environment": {"version_id": "test-env@1"},
         "execution_mode": "controlled_mock",
