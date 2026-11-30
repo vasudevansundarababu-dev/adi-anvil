@@ -39,6 +39,15 @@ def reference_scope(manifest, episode):
     return env
 
 
+def reference_row(c, ws, manifest, episode):
+    """The episode's reference row: Studio's (the environment version's), or the task's own key for a task graded with
+    its own rubric. For grading and the audited human views only; the runner never reads references."""
+    return c.execute(
+        "SELECT reference FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s AND case_id=%s",
+        (ws, reference_scope(manifest, episode), episode["case_id"]),
+    ).fetchone()
+
+
 def _key_of(case):
     for f in KEY_FIELDS:
         if isinstance(case.get(f), dict):

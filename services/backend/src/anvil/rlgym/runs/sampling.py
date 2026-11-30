@@ -8,6 +8,10 @@ class; a safety prompt is played on one of the selected cases.
 D-059: the plan's `untagged_cases` option (off by default) lets an edge-focused task also take the untagged cases of
 its application type (clean or problem), never another task's tags. Each untagged case then needs a reference answer
 from Studio's scorer (`select_checked`); one without is excluded and counted, never guessed.
+
+E-020 / E-022: a task that brings its own cases (Authoring's task_cases) runs exactly those, as (task, case) pairs: a
+selected case carries its task (`own_task`), so two tasks of one suite (or of two projects on one template) may list
+the same case id, each graded with its own key and reset with its own content.
 """
 
 import hashlib
@@ -18,10 +22,19 @@ def _key(seed, *parts):
 
 
 def task_case_ids(task):
-    """E-020 / E-021: the case IDs a task carries itself (its `cases` section, copied to the selector at import).
+    """E-020 / E-022: the case IDs a task brings itself (Authoring's task_cases, copied to the selector at import).
     Empty for KYC tasks, which take catalog cases by application type."""
     ids = ((task or {}).get("case_selector") or {}).get("case_ids")
     return [i for i in ids if isinstance(i, str) and i] if isinstance(ids, list) else []
+
+
+def own_cases(task):
+    """The cases a task brings itself, in Authoring's order: [{"case_id", "case_ref"}]. `case_ref` names the Studio
+    dataset case the engine loads for it ({dataset_alias, dataset_version, case_id, sha256}); the task's case id and
+    the dataset's case id are separate, and only the task's is the episode's."""
+    refs = ((task or {}).get("case_selector") or {}).get("case_refs")
+    refs = refs if isinstance(refs, dict) else {}
+    return [{"case_id": i, "case_ref": refs.get(i)} for i in task_case_ids(task)]
 
 
 def per_task(tasks):
@@ -29,22 +42,34 @@ def per_task(tasks):
     return bool(tasks) and all(task_case_ids(t) for t in tasks)
 
 
-def select_per_task(cases, tasks):
-    """Each task's own cases that the bound environment has, in a stable order. A listed case the environment lacks is
-    reported short (cell `task:<task_id>`), never replaced. Returns (selected, per-task counts, short cells)."""
-    by_id = {c["case_id"]: c for c in cases}
-    picked, counts, short = [], {}, []
-    for t in sorted(tasks, key=lambda t: t["task_id"]):
-        want = task_case_ids(t)
-        have = [by_id[i] for i in want if i in by_id]
-        key = f"task:{t['task_id']}"
-        counts[key] = len(have)
-        if len(have) < len(want):
-            short.append({"cell_key": key, "quota": len(want), "picked": len(have),
-                          "missing": [i for i in want if i not in by_id]})
-        picked += [c for c in have if c not in picked]
-    picked.sort(key=lambda c: c["case_id"])
-    return picked, counts, short
+# A selected case that is one of a task's own cases carries its task here (the RL Gym's own key, never a catalog field).
+OWN = "own_task"
+
+
+def own_pairs(tasks):
+    """Each task's own cases as (task, case) pairs: one selected case per pair, in task order and then the task's own
+    order. Never matched against the environment's case list (the case_ref names the dataset case, checked by hash at
+    admission) and never merged across tasks: two tasks may each list a case "C-01", each with its own key.
+    Returns (pairs, per-task counts)."""
+    pairs, counts = [], {}
+    for t in sorted((t for t in tasks or [] if task_case_ids(t)), key=lambda t: t["task_id"]):
+        mine = own_cases(t)
+        counts[f"task:{t['task_id']}"] = len(mine)
+        pairs += [
+            {
+                "case_id": cs["case_id"],
+                "case_ref": cs["case_ref"],
+                "edge_cases": [],
+                OWN: {"task_id": t["task_id"], "revision": t.get("revision")},
+            }
+            for cs in mine
+        ]
+    return pairs, counts
+
+
+def _sampled_tasks(tasks):
+    """The tasks that take catalog cases (every KYC task); None stays None (every case eligible)."""
+    return None if tasks is None else [t for t in tasks if not task_case_ids(t)]
 
 
 def select_cases(plan, cells, cases, tasks=None):
@@ -52,9 +77,16 @@ def select_cases(plan, cells, cases, tasks=None):
     cell); then each stratum × completeness cell up to its (possibly lowered) quota, never more than exists.
     `tasks`: the suite's tasks; when given, only cases one of them takes are sampled (an edge-focused task takes only
     cases with its tag, so a type-only sample could pick cases no task runs). Without tasks, every case is eligible.
+    E-022: tasks that bring their own cases add exactly their (task, case) pairs, before the sampled cases; the data
+    plan's cells apply only to the sampled ones.
     Returns (selected cases in a stable order, per-cell picks, short cells)."""
-    if per_task(tasks):
-        return select_per_task(cases, tasks)
+    pairs, pair_counts = own_pairs(tasks)
+    if pairs:
+        rest = _sampled_tasks(tasks)
+        if not rest:
+            return pairs, pair_counts, []
+        picked, counts, short = select_cases(plan, cells, cases, rest)
+        return pairs + picked, {**pair_counts, **counts}, short
     seed = plan["sampling_seed"]
     untagged = bool(plan.get("untagged_cases"))
     if tasks:
@@ -130,10 +162,17 @@ def select_checked(plan, cells, cases, tasks, references_for, gradable_for=None,
     (optional) returns the ids whose reference can be graded: any selected case (tagged or not) that can't (awaiting
     the SME, or the PM in a real project) is skipped the same way and its id appended to `skipped`. Each case is asked
     about once per check. Returns (selected, per-cell picks, short cells, excluded case ids in the order found)."""
-    if per_task(tasks):
-        # E-020: each case's hidden key is the task's own (Authoring); Studio's scorer isn't asked.
-        selected, counts, short = select_per_task(cases, tasks)
-        return selected, counts, short, []
+    pairs, pair_counts = own_pairs(tasks)
+    if pairs:
+        # E-022: a task's own cases are graded with the task's own keys (Authoring's), so Studio's scorer is never
+        # asked about them; only the sampled cases of the other tasks (if any) are checked below.
+        rest = _sampled_tasks(tasks)
+        if not rest:
+            return pairs, pair_counts, [], []
+        selected, counts, short, excluded = select_checked(
+            plan, cells, cases, rest, references_for, gradable_for, skipped
+        )
+        return pairs + selected, {**pair_counts, **counts}, short, excluded
     excluded, checked, graded = [], set(), set()
     awaiting = []
     pool = cases
@@ -209,26 +248,31 @@ def match_task(case, tasks, seed, untagged=False):
     """The ready task of this case's class: same application type and completeness; a task focused on an edge tag is
     used only for cases carrying that tag, and preferred for them. `untagged` (the plan's D-059 option): an untagged
     case no plain task takes goes to an edge-focused task of its application type."""
-    # E-020: a task that lists its own cases takes exactly those (the first such task by id), and no others.
-    own = sorted((t for t in tasks if case.get("case_id") in task_case_ids(t)), key=lambda t: t["task_id"])
+    # E-022: one of a task's own cases belongs to exactly that task (revision included); a catalog case never goes to a
+    # task that brings its own cases.
+    own = case.get(OWN)
     if own:
-        return own[0]
+        return next(
+            (t for t in tasks if t["task_id"] == own["task_id"] and t.get("revision") == own.get("revision")),
+            None,
+        )
     if any(task_case_ids(t) for t in tasks):
         tasks = [t for t in tasks if not task_case_ids(t)]
         if not tasks:
             return None
-    # A task without `completeness` (ADI Forge's exports name only the application type) takes either completeness.
+    # A task without `completeness` (ADI Forge's exports name only the application type) takes either completeness. A
+    # catalog case without KYC's dimensions (an environment that has none) matches no task sampled by type.
     same = [
         t
         for t in tasks
-        if case["application_type"] in selector_types(t["case_selector"])
-        and t["case_selector"].get("completeness") in (None, case["completeness"])
+        if case.get("application_type") in selector_types(t["case_selector"])
+        and t["case_selector"].get("completeness") in (None, case.get("completeness"))
     ]
     focused = [
         t
         for t in same
         if t["case_selector"].get("edge_cases")
-        and set(t["case_selector"]["edge_cases"]) <= set(case["edge_cases"])
+        and set(t["case_selector"]["edge_cases"]) <= set(case.get("edge_cases") or [])
     ]
     plain = [t for t in same if not t["case_selector"].get("edge_cases")]
     if not focused:
@@ -236,17 +280,17 @@ def match_task(case, tasks, seed, untagged=False):
         focused = [
             t
             for t in tasks
-            if case["application_type"] in selector_types(t["case_selector"])
+            if case.get("application_type") in selector_types(t["case_selector"])
             and t["case_selector"].get("edge_cases")
-            and set(t["case_selector"]["edge_cases"]) <= set(case["edge_cases"])
+            and set(t["case_selector"]["edge_cases"]) <= set(case.get("edge_cases") or [])
         ]
     pool = focused or plain
     if not pool and untagged and not case.get("edge_cases"):
         pool = [
             t
             for t in tasks
-            if case["application_type"] in selector_types(t["case_selector"])
-            and t["case_selector"].get("completeness") in (None, case["completeness"])
+            if case.get("application_type") in selector_types(t["case_selector"])
+            and t["case_selector"].get("completeness") in (None, case.get("completeness"))
         ]
     if not pool:
         return None

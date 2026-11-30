@@ -263,10 +263,10 @@ def view(c, ws, actor, episode_id):
         "SELECT refusal, would_score, would_pass, failed_criteria, receipts FROM scoring.refused_episodes WHERE episode_id=%s AND pass_id=%s",
         (episode_id, latest["id"]),
     ).fetchone()
-    ref = c.execute(
-        "SELECT reference FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s AND case_id=%s",
-        (ws, m["environment"]["version_id"], e["case_id"]),
-    ).fetchone()
+    from anvil.rlgym.projects import task_keys
+
+    # Studio's reference, or the task's own key for a task graded with its own rubric (E-022).
+    ref = task_keys.reference_row(c, ws, m, e)
     audit(c, ws, actor, "episode.viewed", episode_id, details={"expected_shown": bool(ref)})
     actor_task = c.execute(
         """SELECT p.content FROM projects.task_imports t JOIN projects.task_payloads p

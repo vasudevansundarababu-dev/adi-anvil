@@ -747,10 +747,21 @@ def task_results(d):
     }
 
 
+def case_label(d):
+    """How run-wide lists name a case: its id, or "<task> · <id>" when the run has that case id in more than one task
+    (E-022: two tasks may each bring a case "C-01", and they are different cases). A KYC case is always in one task,
+    so its lists read as before."""
+    tasks_of = {}
+    for e in d.cases:
+        tasks_of.setdefault(e["case_id"], set()).add(e["task_id"])
+    return lambda e: e["case_id"] if len(tasks_of.get(e["case_id"]) or ()) <= 1 else f"{e['task_id']} · {e['case_id']}"
+
+
 def _disagreement_cases(d):
+    label = case_label(d)
     by_case = {}
     for e in d.scored():
-        by_case.setdefault(e["case_id"], set()).add(bool(e["passed"]))
+        by_case.setdefault(label(e), set()).add(bool(e["passed"]))
     return sorted(c for c, v in by_case.items() if len(v) > 1)
 
 
@@ -1000,22 +1011,38 @@ def workflow_strip(d, episode, bundle):
     return out
 
 
-def case_view(d, case_id, actor=None, audit_view=True):
-    rows = [e for e in d.cases if e["case_id"] == case_id]
+def _case_rows(d, key):
+    """The case episodes a drill key names: a case id, or "<task> · <case id>" (case_label) when the run has that case
+    id in more than one task. A bare id that is in several tasks names no single case."""
+    task_id, _, case_id = key.rpartition(" · ")
+    rows = [e for e in d.cases if e["case_id"] == case_id and (not task_id or e["task_id"] == task_id)]
     if not rows:
         raise GymError("NOT_FOUND", "Case not in this run")
+    tasks = sorted({e["task_id"] for e in rows})
+    if len(tasks) > 1:
+        raise GymError(
+            "VALIDATION_FAILED",
+            f"Case {case_id} is in {len(tasks)} tasks of this run; open it as \"<task> · {case_id}\"",
+            {"tasks": tasks},
+        )
+    return case_id, rows
+
+
+def case_view(d, case_id, actor=None, audit_view=True):
+    from anvil.rlgym.projects import task_keys
+
+    key = case_id
+    case_id, rows = _case_rows(d, key)
     first = rows[0]
-    ref = d.c.execute(
-        "SELECT reference FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s AND case_id=%s",
-        (d.ws, d.manifest["environment"]["version_id"], case_id),
-    ).fetchone()
+    ref = task_keys.reference_row(d.c, d.ws, d.manifest, first)
+    own_key = task_keys.reference_scope(d.manifest, first) != d.manifest["environment"]["version_id"]
     if audit_view and actor is not None:
         audit(
             d.c,
             d.ws,
             actor,
             "report.expected_viewed",
-            f"{d.run['id']}:{case_id}",
+            f"{d.run['id']}:{key}",
             details={"view": "case"},
         )
     heat = capability_values(d, rows)
@@ -1053,11 +1080,16 @@ def case_view(d, case_id, actor=None, audit_view=True):
             "completeness": first["completeness"],
             "edge_cases": first["edge_cases"],
         },
+        # A task graded with its own rubric shows its own key as Authoring wrote it; Studio's reference keeps its fields.
         "required": ref
-        and {
-            k: ref["reference"].get(k)
-            for k in ("decision", "next_action", "exceptions", "party_count", "instrument")
-        },
+        and (
+            ref["reference"].get("key")
+            if own_key
+            else {
+                k: ref["reference"].get(k)
+                for k in ("decision", "next_action", "exceptions", "party_count", "instrument")
+            }
+        ),
         "required_note": "Expected answers come from the private reference; this view is audited.",
         "heatmap": [{"capability": k, "per_model": v} for k, v in heat.items()],
         "per_model": per_model,
@@ -1087,7 +1119,8 @@ def capability_drill(d, key):
             ]
             per[m["system_id"]] = _pct(sum(1 for r in mine if r["verdict"] == "pass"), len(mine))
         by_case = {}
-        case_of = {x["id"]: x["case_id"] for x in d.cases}
+        label = case_label(d)
+        case_of = {x["id"]: label(x) for x in d.cases}
         for r in rs:
             by_case.setdefault(case_of[r["episode_id"]], set()).add(r["verdict"])
         rows.append(
@@ -1259,13 +1292,12 @@ def risk_drill(d):
 
 
 def review_drill(d, episode_id, actor):
+    from anvil.rlgym.projects import task_keys
+
     e = next((x for x in d.cases if x["id"] == episode_id), None)
     if not e:
         raise GymError("NOT_FOUND", "Episode not in this run")
-    ref = d.c.execute(
-        "SELECT reference FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s AND case_id=%s",
-        (d.ws, d.manifest["environment"]["version_id"], e["case_id"]),
-    ).fetchone()
+    ref = task_keys.reference_row(d.c, d.ws, d.manifest, e)
     audit(d.c, d.ws, actor, "report.expected_viewed", episode_id, details={"view": "review"})
     bundle = d.bundle(e) if e["bundle_ref"] else None
     receipts = d.by_episode.get(e["id"], {})

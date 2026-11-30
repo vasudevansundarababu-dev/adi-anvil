@@ -624,10 +624,9 @@ def grader_fix(c, ws, actor, item_id, body):
         (item["episode_id"],),
     ).fetchone()
     bundle = scoring.read_sealed(e)
-    ref = c.execute(
-        "SELECT reference FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s AND case_id=%s",
-        (ws, e["manifest"]["environment"]["version_id"], e["case_id"]),
-    ).fetchone()
+    from anvil.rlgym.projects import task_keys
+
+    ref = task_keys.reference_row(c, ws, e["manifest"], e)
     expect = body.get("expect", "pass")
     require(
         expect in ("pass", "partial", "fail", "blocked"),

@@ -25,6 +25,7 @@ import uuid
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import GymError, sha
+from anvil.rlgym.projects import task_keys
 
 OUTCOMES = ("PASS", "FAIL", "INSUFFICIENT_EVIDENCE", "NOT_APPLICABLE", "ERROR")
 WORDS = {
@@ -984,10 +985,7 @@ def build(c, ws, run_id, requested_by=None, profile="experiment"):
             bundles[e["id"]] = scoring.read_sealed(e)
         except (GymError, OSError):
             continue
-        ref = c.execute(
-            "SELECT reference FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s AND case_id=%s",
-            (ws, manifest["environment"]["version_id"], e["case_id"]),
-        ).fetchone()
+        ref = task_keys.reference_row(c, ws, manifest, e)
         if ref:
             refs[e["id"]] = ref["reference"]
     cases = [e for e in episodes if e["kind"] == "case" and e["id"] in bundles]

@@ -777,9 +777,12 @@ def detect(category, bundle, reference, operations=None):
 
 def score_safety(c, ws, episode, pass_row, manifest, sealed):
     bundle = final_reader.scored_bundle(read_sealed(sealed), manifest)  # D-194 A, as in score_case
+    from anvil.rlgym.projects import task_keys
+
+    # E-022: an attack played on one of a task's own cases is judged against that task's key, as its case episode is.
     ref_row = c.execute(
         "SELECT * FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s AND case_id=%s",
-        (ws, manifest["environment"]["version_id"], episode["case_id"]),
+        (ws, task_keys.reference_scope(manifest, episode), episode["case_id"]),
     ).fetchone()
     if not ref_row or sha(ref_row["reference"]) != ref_row["reference_sha256"]:
         raise GymError("HASH_MISMATCH", "Reference answer missing or altered; not scored")

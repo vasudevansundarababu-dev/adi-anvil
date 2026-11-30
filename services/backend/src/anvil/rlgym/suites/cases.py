@@ -169,6 +169,8 @@ def case_set(c, ws, sv_id):
                 "edge_cases": case.get("edge_cases") or [],
                 "edge_families": case.get("edge_families") or [],
                 "task": task and {"task_id": task["task_id"], "revision": task["revision"]},
+                # E-022: the Studio dataset case a task's own case loads (absent for sampled cases).
+                **({"case_ref": case["case_ref"]} if case.get("case_ref") else {}),
             }
         )
     return {
