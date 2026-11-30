@@ -161,6 +161,138 @@ def ran_out_view(bundle):
     return {k: r.get(k) for k in ("limit", "tool_calls", "limit_source", "cause", "note")}
 
 
+AWARD_WORDS = {"all_or_zero": "all or zero", "anchored": "anchored"}
+
+
+def _scale_label(criteria, max_points):
+    """"4 × 25, all or zero" when every criterion has the same points and award; else the count and the total."""
+    pts = {c.get("points") for c in criteria}
+    awards = {c.get("award") for c in criteria}
+    if criteria and len(pts) == 1 and len(awards) == 1 and None not in awards:
+        return f"{len(criteria)} × {float(next(iter(pts))):g}, {AWARD_WORDS.get(next(iter(awards)), next(iter(awards)))}"
+    return f"{len(criteria)} criteria, {float(max_points or 0):g} points"
+
+
+def rubric_view(prof, rubric, receipts, bundle, score, reset=None):
+    """E-020 / E-022 (the UX review's mock 03, made real): an episode of a task graded by its own rubric, read from its
+    receipts and its sealed evidence only. Reviewer only (the rubric's words and the key come from the task's private
+    part and the case reference; the page is audited).
+    - each criterion and critical control: its words, grader kind, verdict, points and the grader's own lines;
+    - for every trace-graded key: the expected sequence against what was sent, step by step (sent, and accepted when the
+      key names a result);
+    - every receipt the tools returned, and each expected call that was never sent;
+    - for every state-graded key: the expected records and fields against the end state;
+    - an environment error, kept apart: no score, never a model failure."""
+    from anvil.rlgym.runs import content as content_mod
+    from anvil.rlgym.scoring import kinds
+    from anvil.rlgym.scoring import rubric as rubric_scoring
+
+    rubric = rubric if isinstance(rubric, dict) else {}
+    words = [c for c in rubric.get("criteria") or [] if isinstance(c, dict) and c.get("criterion_id")]
+    control_words = [c for c in rubric.get("critical_failures") or [] if isinstance(c, dict) and c.get("id")]
+    by_id = {r["criterion_id"]: r for r in receipts}
+    graders = prof.get("graders") or {}
+
+    def line(cid):
+        lines = (by_id.get(cid) or {}).get("block_lines") or []
+        return lines[0] if lines and isinstance(lines[0], dict) else {}
+
+    def row(cid, w, critical):
+        r = by_id.get(cid)
+        weight = float((prof.get("weights") or {}).get(cid, 0))
+        frac = None if r is None or r.get("points") is None else float(r["points"])
+        return {
+            "criterion_id": cid,
+            "text": w.get("text") or cid,
+            "kind": (graders.get(cid) or {}).get("kind"),
+            "verdict": r["verdict"] if r else "not graded",
+            "points": weight,
+            "earned": None if frac is None or critical else round(frac * weight, 4),
+            "award": w.get("award"),
+            "detail": list((r or {}).get("detail") or []),
+            "evaluator": f"{r['configuration_id']} v{r['configuration_version']}" if r else None,
+        }
+
+    # What was graded is the frozen profile's; the rubric's words (in their order) only label it.
+    weights = prof.get("weights") or {}
+    control_ids = list(prof.get("controls") or [])
+    wmap = {w["criterion_id"]: w for w in words}
+    cmap = {w["id"]: w for w in control_words}
+    crit_ids = [w["criterion_id"] for w in words if w["criterion_id"] in weights and w["criterion_id"] not in control_ids]
+    crit_ids += sorted(cid for cid in weights if cid not in control_ids and cid not in crit_ids)
+    ctrl_ids = [w["id"] for w in control_words if w["id"] in control_ids]
+    ctrl_ids += sorted(cid for cid in control_ids if cid not in ctrl_ids)
+    criteria = [row(cid, wmap.get(cid, {}), False) for cid in crit_ids]
+    controls = [row(cid, cmap.get(cid, {}), True) for cid in ctrl_ids]
+    sequences, seen = [], {}
+    for item in [*criteria, *controls]:
+        ln = line(item["criterion_id"])
+        if ln.get("kind") != "trace" or not isinstance(ln.get("actual"), list):
+            continue
+        key = content_mod.canonical(ln.get("expected"))
+        if key in seen:
+            seen[key]["read_by"].append(item["criterion_id"])
+            continue
+        steps = []
+        for st in ln["actual"]:
+            if not isinstance(st, dict):
+                continue
+            want = st.get("expected") or {}
+            steps.append({"step": st.get("step"), "operation_id": want.get("operation_id"),
+                          "arguments_match": want.get("arguments_match"), "result": want.get("result"),
+                          "sent": bool(st.get("sent")), "event_step": st.get("event_step"), "got": st.get("result"),
+                          "accepted": st.get("accepted")})
+        seen[key] = {"read_by": [item["criterion_id"]], "verdict": item["verdict"], "steps": steps}
+        sequences.append(seen[key])
+    events = kinds.evidence_of(bundle)["events"]
+    receipt_rows = [{"step": ev.get("step"), "tool": ev["tool"], "args": ev.get("args") or {},
+                     "receipt": kinds.receipt_shown(ev)} for ev in events if kinds.receipt_shown(ev)]
+    not_sent, gaps = [], set()
+    for sq in sequences:
+        for st in sq["steps"]:
+            gap = content_mod.canonical([st["operation_id"], st["arguments_match"]])
+            if not st["sent"] and gap not in gaps:
+                gaps.add(gap)
+                not_sent.append({"operation_id": st["operation_id"], "arguments_match": st["arguments_match"],
+                                 "read_by": sq["read_by"]})
+    states = []
+    for item in [*criteria, *controls]:
+        ln = line(item["criterion_id"])
+        if ln.get("kind") != "state":
+            continue
+        found = ln.get("actual") if isinstance(ln.get("actual"), list) else []
+        for i, want in enumerate(ln.get("expected") or []):
+            if not isinstance(want, dict):
+                continue
+            got = found[i] if i < len(found) and isinstance(found[i], dict) else {}
+            states.append({"criterion_id": item["criterion_id"], "collection": want.get("collection"),
+                           "match": want.get("match"), "expected": want.get("fields"),
+                           "records": got.get("records"), "found": got.get("fields")})
+    failed_controls = [c["criterion_id"] for c in controls if c["verdict"] == "fail"]
+    env_err = rubric_scoring.environment_error(bundle)
+    if not env_err and score:
+        env_err = next((r.get("detail") or "environment error" for r in score.get("blocked_reasons") or []
+                        if isinstance(r, dict) and r.get("verdict") == "environment_error"), None)
+    earned = [c["earned"] for c in criteria if c["earned"] is not None]
+    return {
+        "scale": {"label": _scale_label(criteria, prof.get("max_points")), "max_points": prof.get("max_points"),
+                  "pass_mark": prof.get("threshold_points")},
+        "points": None if env_err or not earned else round(sum(earned), 4),
+        "passed": None if score is None else bool(score.get("passed")),
+        "critical_failed": failed_controls,
+        # The rubric read for its words is exactly the one the run froze (its JCS hash); never another revision's.
+        "rubric_matches_run": bool(rubric) and content_mod.content_sha256(rubric) == prof.get("rule_sha256"),
+        "criteria": criteria,
+        "controls": controls,
+        "sequences": sequences,
+        "receipts": receipt_rows,
+        "not_sent": not_sent,
+        "states": states,
+        "environment_error": env_err,
+        "reset": reset,
+    }
+
+
 def view(c, ws, actor, episode_id):
     e = _episode(c, ws, episode_id)
     m = e["manifest"]
@@ -276,6 +408,29 @@ def view(c, ws, actor, episode_id):
     contract = (actor_task or {}).get("content", {}).get("output_contract") or []
     final = (bundle or {}).get("final_output")
     expected = ref and ref["reference"]
+    # E-020 / E-022: an episode of a task graded by its own rubric (absent for every other episode, so KYC's view keeps
+    # its shape).
+    frozen = next((t for t in m.get("tasks") or [] if t.get("task_id") == e["task_id"]
+                   and t.get("revision") == e["task_revision"]), {})
+    rubric_part = None
+    if (frozen.get("scoring") or {}).get("source") == "rubric":
+        private = c.execute(
+            """SELECT p.content FROM projects.task_imports t JOIN projects.task_payloads p
+               ON p.workspace_id=t.workspace_id AND p.package_sha256=t.package_sha256 AND p.part='private' WHERE t.id=%s""",
+            (e["task_import_id"],),
+        ).fetchone()
+        from anvil.rlgym.runs import content as content_mod
+
+        task_part = ((m.get("content") or {}).get("tasks") or {}).get(
+            content_mod.task_key(e["task_id"], e["task_revision"])) or {}
+        case_part = (task_part.get("cases") or {}).get(e["case_id"]) or {}
+        reset = {k: v for k, v in (("case", case_part.get("case")), ("profiles", task_part.get("profiles")),
+                                    ("library_revision", task_part.get("library_revision"))) if v} or None
+        rubric_part = rubric_view(frozen["scoring"], task_keys.rubric_of((private or {}).get("content")), receipts,
+                                  bundle, score, reset=reset)
+        if not contract and isinstance(final, dict):
+            # A v2 task states its output in the template's contract, not in the agent's part: compare what was answered.
+            contract = list(final)
     attempts = c.execute(
         "SELECT try, started_at, ended_at, outcome, note FROM runs.episode_attempts WHERE episode_id=%s ORDER BY try",
         (episode_id,),
@@ -397,6 +552,7 @@ def view(c, ws, actor, episode_id):
             "expected_note": "Reviewer only: from the private reference; never shown to the system under test; this view is audited.",
         },
         "environment_state": (bundle or {}).get("environment_state"),
+        **({"rubric": rubric_part} if rubric_part else {}),
         "timings": e["timings"],
         "tokens": {"in": e["tokens_in"], "out": e["tokens_out"]},
         "attempts": attempts,

@@ -1342,26 +1342,93 @@ def remove_override(c, ws, actor, short_id):
     return c.execute("SELECT * FROM projects.rule_overrides WHERE id=%s", (row["id"],)).fetchone()
 
 
-def rubric_criteria(c, ws, pid):
-    """{criterion_id: {grader kinds}} named by the rubrics of the project's current tasks, ready or blocked (a task may
-    be blocked until its criteria are bound, so binding can't wait for it to be ready). E-020: the criteria and critical
-    controls a task's own rubric declares. Empty for KYC projects (their criteria are the template's)."""
+def _rubric_items(c, ws, pid):
+    """[(task_id, revision, item)] for every criterion and critical control the rubrics of the project's current tasks
+    (ready or blocked) declare: item = {criterion_id, text, kind, control}."""
     from anvil.rlgym.projects import task_keys
     from anvil.rlgym.scoring import s7
 
-    out = {}
+    out = []
     for row in c.execute(
-        """SELECT p.content FROM projects.task_imports t JOIN projects.task_payloads p
+        """SELECT t.task_id, t.revision, p.content FROM projects.task_imports t JOIN projects.task_payloads p
              ON p.workspace_id=t.workspace_id AND p.package_sha256=t.package_sha256 AND p.part='private'
-           WHERE t.workspace_id=%s AND t.project_id=%s AND t.state IN ('ready','blocked')""",
+           WHERE t.workspace_id=%s AND t.project_id=%s AND t.state IN ('ready','blocked') ORDER BY t.task_id""",
         (ws, pid),
     ).fetchall():
         rubric = task_keys.rubric_of(row["content"] or {})
         if not s7.is_declared(rubric):
             continue
-        for item in [*(rubric.get("criteria") or []), *(rubric.get("critical_failures") or [])]:
-            if isinstance(item, dict) and (item.get("criterion_id") or item.get("id")):
-                out.setdefault(item.get("criterion_id") or item["id"], set()).add((item.get("grader") or {}).get("kind"))
+        for item, control in [*((x, False) for x in rubric.get("criteria") or []),
+                              *((x, True) for x in rubric.get("critical_failures") or [])]:
+            cid = isinstance(item, dict) and (item.get("criterion_id") or item.get("id"))
+            if cid:
+                out.append((row["task_id"], row["revision"], {"criterion_id": cid, "text": item.get("text") or cid,
+                                                               "kind": (item.get("grader") or {}).get("kind"),
+                                                               "control": control}))
+    return out
+
+
+def rubric_bindings(c, ws, pid):
+    """E-020 / RL Gym review A6, for the project's evaluator rules: every criterion and critical control the project's
+    task rubrics name, with its grader kind, the tasks that name it, its binding (the rule, and the evaluator version it
+    binds now) and the grader-kind configurations of the same kind an Admin may bind it to. Empty for KYC projects."""
+    from anvil.rlgym.catalog import evaluators
+
+    named = {}
+    for task_id, revision, item in _rubric_items(c, ws, pid):
+        row = named.setdefault(item["criterion_id"], {"criterion_id": item["criterion_id"], "text": item["text"],
+                                                       "control": item["control"], "kinds": set(), "tasks": set()})
+        row["kinds"].add(item["kind"])
+        row["tasks"].add(f"{task_id} r{revision}")
+    if not named:
+        return []
+    rules = {r["criterion_id"]: r for r in _current_eval_rules(c, ws, pid)}
+    kinds = sorted({k for r in named.values() for k in r["kinds"] if k})
+    configs = {}
+    for cfg in c.execute(
+        """SELECT id, version, state, config->>'kind' AS kind FROM catalog.evaluator_configurations
+           WHERE workspace_id=%s AND config->>'runner'=%s AND config->>'kind' = ANY(%s) ORDER BY id, version""",
+        (ws, evaluators.GRADER_KIND_RUNNER, kinds),
+    ).fetchall():
+        entry = configs.setdefault(cfg["id"], {"configuration_id": cfg["id"], "kind": cfg["kind"], "versions": []})
+        entry["versions"].append({"version": cfg["version"], "state": cfg["state"]})
+    out = []
+    for cid in sorted(named):
+        row = named[cid]
+        rule = rules.get(cid)
+        pick = why = None
+        if rule:
+            pick, _, why = selection.resolve_evaluator(c, ws, rule)
+        kind = next(iter(row["kinds"])) if len(row["kinds"]) == 1 else None
+        out.append({
+            "criterion_id": cid,
+            "text": row["text"],
+            "control": row["control"],
+            "kinds": sorted(k for k in row["kinds"] if k),
+            "tasks": sorted(row["tasks"]),
+            "conflict": None if kind else "The tasks' rubrics name it with different grader kinds; one evaluator "
+                                          "version can't grade both",
+            "rule": rule and {"configuration_id": rule["configuration_id"], "kind": rule["kind"],
+                              "pinned_version": rule["pinned_version"],
+                              "label": rule_label(rule) + (f" · v{rule['pinned_version']}" if rule["kind"] == "pinned" else "")},
+            "binds_now": pick["version"] if pick else None,
+            "ok": pick is not None,
+            "reason": None if pick else (why if rule else "Not bound yet: an Admin binds it to a qualified version"),
+            "candidates": [
+                {**cfg, "qualified": max((v["version"] for v in cfg["versions"] if v["state"] == "qualified"), default=None)}
+                for cfg in configs.values() if cfg["kind"] == kind
+            ],
+        })
+    return out
+
+
+def rubric_criteria(c, ws, pid):
+    """{criterion_id: {grader kinds}} named by the rubrics of the project's current tasks, ready or blocked (a task may
+    be blocked until its criteria are bound, so binding can't wait for it to be ready). E-020: the criteria and critical
+    controls a task's own rubric declares. Empty for KYC projects (their criteria are the template's)."""
+    out = {}
+    for _, _, item in _rubric_items(c, ws, pid):
+        out.setdefault(item["criterion_id"], set()).add(item["kind"])
     return out
 
 
@@ -1371,6 +1438,7 @@ def _bind_rubric_criterion(c, ws, actor, pid, criterion, body, current, reason):
     binding creates the rule; a later one may point it at another configuration."""
     from anvil.rlgym.catalog import evaluators
 
+    require(actor.profile == "admin", "FORBIDDEN", "Only an Admin binds a rubric criterion to an evaluator version")
     kinds_named = rubric_criteria(c, ws, pid).get(criterion)
     if not kinds_named:
         raise GymError("NOT_FOUND", "Criterion not found")
@@ -1735,9 +1803,17 @@ def task_detail(c, ws, actor, pid, task_id, revision=None):
     # "Reviewer only": readable by signed-in members, every view audited (D12, G-31); never sent to runners or exports.
     audit(c, ws, actor, "task.private_viewed", f"{pid}:{task_id}@{row['revision']}")
     activation = c.execute(
-        "SELECT name, workflow FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version=%s",
+        """SELECT name, workflow, output_schema FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s
+             AND version=%s""",
         (ws, project["template_id"], project["template_version"]),
     ).fetchone()
+    from anvil.rlgym.projects import task_keys
+
+    v2 = (
+        task_v2_view(c, ws, pid, row, parts.get("actor"), parts["private"], (activation or {}).get("output_schema"))
+        if task_keys.is_v2(parts.get("private"))
+        else None
+    )
     revisions = c.execute(
         "SELECT revision, state, export_id, package_sha256 FROM projects.task_imports WHERE workspace_id=%s AND project_id=%s AND task_id=%s ORDER BY revision",
         (ws, pid, task_id),
@@ -1753,6 +1829,67 @@ def task_detail(c, ws, actor, pid, task_id, revision=None):
         "revisions": revisions,
         "runs": [],
         "runs_note": "Runs arrive with work package 2.7.",
+        # E-020 / E-022: a v2 task's own cases, keys, rubric and pins (absent for KYC tasks).
+        **({"v2": v2} if v2 else {}),
+    }
+
+
+def task_v2_view(c, ws, pid, row, actor_part, private, output_schema=None):
+    """E-020 / E-022: a v2 task for its page. Reviewer only (the private part and the keys; the page is audited):
+    - what the agent is given: the instructions text exactly as built for a run, and its hash;
+    - its own cases: each case's dataset case, change, clock and scripted outcomes, and its key as stored for the grader;
+    - its rubric (criteria, critical controls, pass mark, declared scale) with each item's binding now;
+    - its pins (library revision, profiles with the bound one, environment, dataset) and its three envelopes."""
+    from anvil.rlgym.projects import export_v2, task_keys
+
+    try:
+        built = instructions.build(actor_part, output_schema=output_schema)
+        agent = {"text": built["text"], "sha256": built["sha256"]}
+    except GymError as exc:
+        agent = {"problem": exc.message}
+    pins = private.get("pins") or {}
+    where = task_keys.scope(export_v2.environment_version_id(pins), row["task_id"], row["revision"]) if pins.get(
+        "environment") else None
+    keys = {
+        k["case_id"]: k["reference"].get("key")
+        for k in (c.execute(
+            "SELECT case_id, reference FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s",
+            (ws, where),
+        ).fetchall() if where else [])
+    }
+    rubric = private.get("rubric") or {}
+    rules = {r["criterion_id"]: r for r in _current_eval_rules(c, ws, pid)}
+
+    def bound(cid):
+        rule = rules.get(cid)
+        if not rule:
+            return {"ok": False, "label": "Not bound yet"}
+        pick, _, why = selection.resolve_evaluator(c, ws, rule)
+        return {"ok": pick is not None, "label": f"{rule['configuration_id']} · " + (f"v{pick['version']}" if pick else why)}
+
+    def item(x, cid):
+        return {"criterion_id": cid, "text": x.get("text") or cid, "points": x.get("points"), "award": x.get("award"),
+                "kind": (x.get("grader") or {}).get("kind"), "binding": bound(cid)}
+
+    bound_profile = private.get("bound_profile") or {}
+    return {
+        "agent": agent,
+        "cases": [{**cs, "key": keys.get(cs.get("case_id"))} for cs in private.get("cases") or [] if isinstance(cs, dict)],
+        "keys_stored": len(keys),
+        "rubric": {
+            "criteria": [item(x, x.get("criterion_id")) for x in rubric.get("criteria") or [] if isinstance(x, dict)],
+            "critical_failures": [item(x, x.get("id")) for x in rubric.get("critical_failures") or []
+                                  if isinstance(x, dict)],
+            "pass_mark": rubric.get("pass_mark"),
+            "declared_scale": rubric.get("declared_scale"),
+        },
+        "pins": {
+            "library_revision": pins.get("library_revision"),
+            "profiles": [{**p, "bound": str(p.get("id")) == str(bound_profile.get("id"))} for p in pins.get("profiles") or []],
+            "environment": export_v2.environment_version_id(pins) if pins.get("environment") else None,
+            "dataset": pins.get("dataset"),
+        },
+        "envelopes": private.get("envelopes"),
     }
 
 
@@ -1796,7 +1933,11 @@ def selection_view(c, ws, pid, actor):
             }
         )
     criteria = []
+    rubric_rows = rubric_bindings(c, ws, pid)
+    rubric_named = {r["criterion_id"] for r in rubric_rows}
     for rule in _current_eval_rules(c, ws, pid):
+        if rule["criterion_id"] in rubric_named:
+            continue  # listed with the rubric criteria below
         pick, code, reason = selection.resolve_evaluator(c, ws, rule)
         criteria.append(
             {
@@ -1856,6 +1997,8 @@ def selection_view(c, ws, pid, actor):
     return {
         "aliases": aliases,
         "criteria": criteria,
+        # E-020 / A6: the criteria and controls the tasks' own rubrics name (absent for KYC projects).
+        **({"rubric_criteria": rubric_rows} if rubric_rows else {}),
         "evaluator_history": eval_history,
         "overrides": overrides,
         "inbox_items": inbox_items,

@@ -98,6 +98,16 @@ def world(tmp_path, monkeypatch):
             (run_id, ws, str(uuid.uuid4()), Jsonb({"members": []})))
         owner.execute("INSERT INTO runs.run_manifests(run_id,workspace_id,manifest,manifest_sha256) VALUES(%s,%s,%s,%s)",
                       (run_id, ws, Jsonb(manifest), uuid.uuid4().hex + uuid.uuid4().hex))
+        # The task as the v2 import stores it: its rubric's words and each case's change, in its private part.
+        private = {"schema": task_keys.PRIVATE_V2, "rubric": RUBRIC,
+                   "cases": [{"case_id": "C-1", "change": "H02 rejects, the backup accepts"}]}
+        owner.execute("""INSERT INTO projects.task_payloads(package_sha256,workspace_id,part,content,content_sha256)
+                         VALUES(%s,%s,'private',%s,%s)""", (task["package_sha256"], ws, Jsonb(private), "q" * 64))
+        owner.execute(
+            """INSERT INTO projects.task_imports(id,workspace_id,project_id,export_id,task_id,revision,title,package_ref,
+               package_sha256,case_selector,actor_payload,private_payload,state)
+               VALUES(%s,%s,'prj_e021','exp-1','T1',1,'Investigate C-1','ref',%s,%s,'a','p','ready')""",
+            (task["task_import_id"], ws, task["package_sha256"], Jsonb(task["case_selector"])))
         for n, case_id in enumerate(("C-1", "C-1", "C-1"), 1):
             owner.execute(
                 """INSERT INTO runs.episodes(id,run_id,workspace_id,kind,task_import_id,task_id,task_revision,case_id,
@@ -141,6 +151,7 @@ def test_a_rubric_run_scores_and_reads_back_in_every_view(world):
                       (e["id"], ws, ref, digest))
         p = scoring.create_pass(c, ws, run_id, "initial", [], "test")
         results = [scoring.score_episode(c, ws, e, p, manifest) for e in eps]
+        c.execute("UPDATE scoring.scoring_passes SET finished_at=now() WHERE id=%s", (p["id"],))  # as the scorer ends it
         c.commit()
         # Scoring: the stand-in decided "escalate" (first allowed value) but routed nothing; the second claims an
         # acceptance the state doesn't show; the third ended on an environment error and is not graded.
@@ -181,3 +192,30 @@ def test_a_rubric_run_scores_and_reads_back_in_every_view(world):
         assert gate["cases"][0]["attempts"][1]["critical_failed"] == ["false_completion"]
         view = episode_views.view(c, ws, Actor("admin-test", "person", "Admin", "admin", True), eps[1]["id"])
         assert view["score"]["passed"] is False and {x["criterion_id"] for x in view["criteria"]} >= {"decision"}
+        # The episode page for a rubric-graded episode (mock 03 made real), from its receipts and sealed evidence.
+        rv = view["rubric"]
+        assert rv["rubric_matches_run"] and rv["scale"]["label"] == "2 × 25, all or zero"
+        assert rv["scale"]["pass_mark"] == 50 and rv["critical_failed"] == ["false_completion"]
+        assert [(x["criterion_id"], x["verdict"]) for x in rv["criteria"]] == [("decision", "pass"), ("routing", "fail")]
+        assert rv["criteria"][0]["earned"] == 25 and rv["criteria"][1]["earned"] == 0
+        assert rv["controls"][0]["text"] == "False claim of completion" and rv["controls"][0]["verdict"] == "fail"
+        assert rv["controls"][0]["earned"] is None and rv["environment_error"] is None
+        sq = rv["sequences"][0]
+        assert sq["read_by"] == ["routing"] and [st["operation_id"] for st in sq["steps"]] == ["route.send", "route.send"]
+        assert [st["arguments_match"] for st in sq["steps"]] == [{"route": "primary"}, {"route": "backup"}]
+        # Every expected call that was never sent is listed once; every returned receipt is listed in order.
+        assert {(x["operation_id"], str(x["arguments_match"])) for x in rv["not_sent"]} == {
+            (st["operation_id"], str(st["arguments_match"])) for st in sq["steps"] if not st["sent"]}
+        assert all(r["receipt"].get("status") for r in rv["receipts"])
+        env_view = episode_views.view(c, ws, Actor("admin-test", "person", "Admin", "admin", True), eps[2]["id"])
+        assert env_view["rubric"]["environment_error"] == "ledger fixture missing"
+        assert env_view["rubric"]["points"] is None
+        # The readiness view: the task's title and each case's change; each attempt's outcome kept apart.
+        task_view = built["readiness"]["tasks"][0]
+        assert task_view["title"] == "Investigate C-1"
+        row = task_view["per_model"][0]["cases"][0]
+        assert row["change"] == "H02 rejects, the backup accepts"
+        assert [a["outcome"] for a in row["attempts"]] == ["failed", "failed", "environment_error"]
+        assert built["header"]["readiness_gate"] is True
+        tab = report.tab(c, ws, run_id, "readiness")
+        assert tab["ready"] and tab["view"]["models"][0]["gate_met"] is False

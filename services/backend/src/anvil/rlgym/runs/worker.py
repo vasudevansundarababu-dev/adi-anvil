@@ -1073,10 +1073,12 @@ def _kept_event(c, ws, episode, kept):
         )
 
 
-def _finish_attempt(c, episode, outcome, note=None):
+def _finish_attempt(c, episode, outcome, note=None, code=None):
+    """End the episode's current try. `code`: the error's code when it ended on one (E-020 §6.5: environment errors are
+    told apart from other errors by code, never by the note's words)."""
     c.execute(
-        "UPDATE runs.episode_attempts SET ended_at=now(), outcome=%s, note=%s WHERE episode_id=%s AND try=%s",
-        (outcome, note, episode["id"], episode["tries"]),
+        "UPDATE runs.episode_attempts SET ended_at=now(), outcome=%s, note=%s, error_code=%s WHERE episode_id=%s AND try=%s",
+        (outcome, note, code, episode["id"], episode["tries"]),
     )
 
 
@@ -1181,7 +1183,7 @@ def run_episode(ws, episode, session_factory=None, score=True):
         kept = keep_trajectory(ws, episode, exc, "errored", message)
         with system_scope(ws) as c:
             _kept_event(c, ws, episode, kept)
-            _finish_attempt(c, episode, "errored", message[:500])
+            _finish_attempt(c, episode, "errored", message[:500], exc.code if isinstance(exc, GymError) else None)
             # A live call that may have been delivered, a cap, or a disabled gateway is never retried automatically.
             again = not final and episode["tries"] <= run["infra_retries"]
             if isinstance(exc, GymError) and exc.code == "LIVE_CAP":

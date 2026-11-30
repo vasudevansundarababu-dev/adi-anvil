@@ -15,6 +15,8 @@ from psycopg.types.json import Jsonb
 from test_e021_content_store import _guard
 
 from anvil.rlgym import integrations
+from anvil.rlgym.admin.users import framework_seed
+from anvil.rlgym.catalog import evaluators
 from anvil.rlgym.common import Actor, GymError
 from anvil.rlgym.projects import export_v2, task_keys
 from anvil.rlgym.projects import service as projects
@@ -50,6 +52,12 @@ def ws():
     with psycopg.connect(os.environ["MIGRATION_DATABASE_URL"], autocommit=True) as owner:
         owner.execute("INSERT INTO admin.workspaces(id,slug,name,tier) VALUES(%s,%s,'E-022 v2 export','dev')",
                       (w, "it-e022-" + w[:8]))
+        # The built-in frameworks (the grader-kinds engine among them), as the RL Gym seeds them.
+        for fid, runtime, version, digest, evidence, installed, note, state in framework_seed():
+            owner.execute(
+                """INSERT INTO catalog.framework_versions(id,runtime_id,version,image_digest,evidence_types,installed_locally,
+                     install_note,state,created_by) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'test') ON CONFLICT (id) DO NOTHING""",
+                (fid, runtime, version, digest, evidence, installed, note, state))
     return w
 
 
@@ -317,3 +325,63 @@ def test_a_v1_export_is_received_as_before(ws, owner, monkeypatch):
         imp = rows(c, "SELECT * FROM projects.task_imports WHERE workspace_id=%s AND project_id=%s", ws, pid)[0]
         assert imp["state"] == "ready" and imp["case_selector"] == {"application_type": "individual"}
         assert imp["complexity"] == "standard" and owner.calls == []
+
+
+ADMIN = Actor("admin-1-test", "person", "Admin One", "admin", True)
+ENGINEER = Actor("rl-eng-test", "person", "RL Engineer", "rl_engineer", False)
+
+
+def test_rubric_criteria_are_listed_bound_by_an_admin_only_and_the_task_page_shows_its_own_cases(ws, owner):
+    from test_e021_grader_evaluators import STUDIO, body
+
+    t = activate(ws)
+    pid = "prj_" + uuid.uuid4().hex[:12]
+    entry = task_entry(owner, pid, "india", "Asia/Kolkata", "Next Bank India")
+    with app(ws) as c:
+        projects.receive_export(c, ws, FORGE, pid, export(pid, t, [entry]))
+        c.commit()
+        view = projects.selection_view(c, ws, pid, ADMIN)
+        rows = {r["criterion_id"]: r for r in view["rubric_criteria"]}
+        assert set(rows) == {"decision", "routing", "missed_routing"} and rows["missed_routing"]["control"]
+        assert rows["decision"]["kinds"] == ["field_match"] and rows["decision"]["tasks"] == [f"{entry['task']['id']} r1"]
+        assert not rows["decision"]["ok"] and rows["decision"]["candidates"] == []
+        assert "Not bound yet" in rows["decision"]["reason"]
+        # A qualified field_match configuration becomes a candidate for the field_match criterion only.
+        final = {"final_output": {"decision": "escalate"}, "transcript": [], "snapshots": {"end": {}}}
+        known = {"allowed": {"evidence": final, "reference": {"decision": "escalate"}, "expect": "pass"},
+                 "disallowed": {"evidence": final, "reference": {"decision": "close"}, "expect": "fail"},
+                 "missing_evidence": {"evidence": final, "reference": {}, "expect": "blocked"}}
+        cfg, _ = evaluators.create_from_studio(c, ws, STUDIO, body(criterion="decision", kind="field_match",
+                                                                    params={"field": "decision"}, known=known))
+        evaluators.run_known_case_tests(c, ws, STUDIO, cfg["id"], cfg["version"])
+        c.commit()
+        rows = {r["criterion_id"]: r for r in projects.selection_view(c, ws, pid, ADMIN)["rubric_criteria"]}
+        assert [x["configuration_id"] for x in rows["decision"]["candidates"]] == [cfg["id"]]
+        assert rows["decision"]["candidates"][0]["qualified"] == cfg["version"] and rows["routing"]["candidates"] == []
+        # Only an Admin binds a rubric criterion.
+        with pytest.raises(GymError) as e:
+            projects.set_evaluator_rule(c, ws, ENGINEER, pid, "decision",
+                                        {"kind": "latest_qualified", "configuration_id": cfg["id"], "reason": "bind"})
+        assert e.value.code == "FORBIDDEN"
+        c.rollback()
+        projects.set_evaluator_rule(c, ws, ADMIN, pid, "decision",
+                                    {"kind": "latest_qualified", "configuration_id": cfg["id"], "reason": "bind"})
+        c.commit()
+        view = projects.selection_view(c, ws, pid, ADMIN)
+        rows = {r["criterion_id"]: r for r in view["rubric_criteria"]}
+        assert rows["decision"]["ok"] and rows["decision"]["binds_now"] == cfg["version"]
+        assert rows["decision"]["rule"]["configuration_id"] == cfg["id"]
+        # A bound rubric criterion isn't listed again with the template's criteria.
+        assert "decision" not in {x["criterion_id"] for x in view["criteria"]}
+        # The task page: what the agent is given, the task's own cases with their keys, the rubric and the pins.
+        page = projects.task_detail(c, ws, ADMIN, pid, entry["task"]["id"])
+        v2 = page["v2"]
+        assert "Entity: Next Bank India" in v2["agent"]["text"] and len(v2["agent"]["sha256"]) == 64
+        assert [x["case_id"] for x in v2["cases"]] == ["C-01", "C-02"] and v2["keys_stored"] == 2
+        assert v2["cases"][0]["key"]["decision"] == "escalate" and v2["cases"][0]["clock"]["time_zone"] == "Asia/Kolkata"
+        assert v2["cases"][0]["case_ref"]["dataset_alias"] == "aml-cases" and v2["cases"][0]["change"] == "H02 rejects"
+        crit = {x["criterion_id"]: x for x in v2["rubric"]["criteria"]}
+        assert crit["decision"]["binding"]["ok"] and not crit["routing"]["binding"]["ok"]
+        assert v2["rubric"]["critical_failures"][0]["criterion_id"] == "missed_routing"
+        assert [p["bound"] for p in v2["pins"]["profiles"]] == [True] and v2["pins"]["environment"] == "aml-engine@1"
+        assert v2["envelopes"]["rubric"]["id"] == f"{entry['task']['id']}.rubric"

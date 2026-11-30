@@ -173,19 +173,29 @@ def test_a_judge_criterion_with_an_approved_model_goes_through_the_shared_judge_
 class _Run:
     """The parts of the report's Data the readiness rule reads."""
 
-    def __init__(self, tasks, cases, attempts=3):
+    def __init__(self, tasks, cases, attempts=3, codes=None, private=None):
         self.manifest = {"tasks": tasks, "attempts": attempts}
         self.cases = cases
         self.models = [{"system_id": "m"}]
+        self.codes, self.private = codes or {}, private or {}
 
     def rubric_critical(self, episode):
         return {"false_completion"}
 
+    def attempt_codes(self):
+        return self.codes
 
-def _ep(case_id, attempt, passed=True, score=100, critical=(), env=False):
-    return {"task_id": "T1", "task_revision": 2, "case_id": case_id, "attempt": attempt, "system_id": "m",
-            "score": None if env else score, "passed": passed and not env, "failed_criteria": list(critical),
-            "blocked_reasons": [{"criterion_id": "*", "verdict": "environment_error"}] if env else []}
+    def task_part(self, task):
+        return self.private, "Investigate INV-101"
+
+
+def _ep(case_id, attempt, passed=True, score=100, critical=(), env=False, state="scored", error=None):
+    return {"id": f"e-{case_id}-{attempt}", "task_id": "T1", "task_revision": 2, "case_id": case_id,
+            "attempt": attempt, "system_id": "m", "state": state, "last_error": error,
+            "score": None if env or state != "scored" else score, "passed": passed and not env and state == "scored",
+            "failed_criteria": list(critical),
+            "blocked_reasons": [{"criterion_id": "*", "verdict": "environment_error", "detail": "ledger fixture missing"}]
+            if env else []}
 
 
 def test_the_readiness_gate_is_met_only_when_every_case_passes_every_attempt():
@@ -206,3 +216,33 @@ def test_kyc_runs_have_no_readiness_section():
     from anvil.rlgym.results import report
 
     assert report.readiness(_Run([{"task_id": "K", "revision": 4, "scoring": {"source": "S7"}}], [])) is None
+
+
+def test_the_gate_lists_environment_errors_critical_failures_and_unscored_attempts_apart():
+    from anvil.rlgym.results import report
+
+    task = [{"task_id": "T1", "revision": 2, "scoring": {"source": "rubric"},
+             "case_selector": {"case_ids": ["C-2", "C-1"]}}]
+    private = {"cases": [{"case_id": "C-1", "change": "H02 rejects"}, {"case_id": "C-2", "change": "no change"}],
+               "rubric": {"criteria": [], "critical_failures": [{"id": "false_completion",
+                                                                 "text": "False claim of completed routing"}]},
+               "schema": "rlgym.task-private.v2"}
+    eps = [_ep("C-1", 1, env=True), _ep("C-1", 2, passed=False, score=75, critical=["false_completion"]),
+           _ep("C-1", 3, state="errored", error="Blocked: the environment loaded different case than the RL Gym sent"),
+           _ep("C-2", 1), _ep("C-2", 2, state="errored", error="environment instance is not running"), _ep("C-2", 3)]
+    codes = {"e-C-1-3": "CONTENT_BLOCKED", "e-C-2-2": None}
+    view = report.readiness(_Run(task, eps, codes=codes, private=private))
+    cell = view["tasks"][0]["per_model"][0]
+    assert view["tasks"][0]["title"] == "Investigate INV-101" and view["attempts"] == 3
+    # Rows follow the task's own case order, each with its change.
+    assert [(r["case_id"], r["change"]) for r in cell["cases"]] == [("C-2", "no change"), ("C-1", "H02 rejects")]
+    c1 = cell["cases"][1]["attempts"]
+    assert [a["outcome"] for a in c1] == ["environment_error", "failed", "environment_error"]
+    assert c1[0]["detail"] == "ledger fixture missing" and c1[2]["detail"].startswith("Blocked:")
+    assert [a["outcome"] for a in cell["cases"][0]["attempts"]] == ["passed", "not_scored", "passed"]
+    assert cell["environment_errors"] == 2 and cell["critical_failures"] == 1 and cell["not_scored"] == 1
+    assert cell["critical_failure_list"][0]["controls"] == [{"id": "false_completion",
+                                                             "text": "False claim of completed routing"}]
+    assert cell["not_scored_list"][0]["detail"] == "environment instance is not running"
+    assert cell["average"] == 91.67 and not cell["gate_met"] and cell["cases_passing_all_attempts"] == 0
+    assert view["models"][0]["gate_met"] is False and len(view["models"][0]["environment_error_list"]) == 2

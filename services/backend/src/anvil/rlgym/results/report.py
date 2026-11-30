@@ -167,6 +167,28 @@ class Data:
             }
         return self._rubric_critical.get((episode["task_id"], episode["task_revision"]), set())
 
+    def attempt_codes(self):
+        """{episode_id: the error code its last try ended on} (E-020 §6.5: environment errors told apart by code)."""
+        if not hasattr(self, "_attempt_codes"):
+            ids = [e["id"] for e in self.cases]
+            rows = self.c.execute(
+                """SELECT DISTINCT ON (episode_id) episode_id, error_code FROM runs.episode_attempts
+                   WHERE episode_id = ANY(%s) ORDER BY episode_id, try DESC""",
+                (ids,),
+            ).fetchall() if ids else []
+            self._attempt_codes = {r["episode_id"]: r["error_code"] for r in rows}
+        return self._attempt_codes
+
+    def task_part(self, task):
+        """A frozen task's private part and title (a v2 task: its rubric and each case's engine content)."""
+        row = self.c.execute(
+            """SELECT t.title, p.content FROM projects.task_imports t LEFT JOIN projects.task_payloads p
+                 ON p.workspace_id=t.workspace_id AND p.package_sha256=t.package_sha256 AND p.part='private'
+               WHERE t.workspace_id=%s AND t.id=%s""",
+            (self.ws, task.get("task_import_id")),
+        ).fetchone()
+        return (row or {}).get("content") or {}, (row or {}).get("title")
+
     def environment_errors(self, system_id):
         """E-020 §6.5: case episodes that ended on an environment error (not graded, kept apart from model failures)."""
         return [
@@ -418,6 +440,9 @@ def header(d):
         "models": d.models,
         "note": m["note"],
         "footer": FOOTER,
+        # E-020 §6.6: a run of tasks graded by their own rubric has a readiness gate (its own report view).
+        **({"readiness_gate": True} if any((t.get("scoring") or {}).get("source") == "rubric"
+                                           for t in m.get("tasks") or []) else {}),
     }
 
 
@@ -1331,59 +1356,120 @@ def review_drill(d, episode_id, actor):
 # --- the whole view -----------------------------------------------------------------------------------------------
 
 
+# E-020 §6.5: errors that are the environment's (pinned content the engine didn't load, a library revision it couldn't
+# serve), told apart by the attempt's code; never a model failure.
+ENVIRONMENT_CODES = ("CONTENT_BLOCKED", "LIBRARY_REVISION_BLOCKED")
+
+
+def attempt_outcome(e, codes, critical):
+    """One case episode for the readiness gate: passed, failed (with any critical control it failed), an environment
+    error (graded: the engine reported one; or errored with an environment code), or not scored (any other error, a
+    timeout, a cancelled or unplayed episode)."""
+    env = next((r for r in e.get("blocked_reasons") or [] if isinstance(r, dict)
+                and r.get("verdict") == "environment_error"), None)
+    out = {"attempt": e["attempt"], "episode_id": e["id"],
+           "score": None if e.get("score") is None else float(e["score"]), "critical_failed": []}
+    if env is not None:
+        out.update(outcome="environment_error", detail=env.get("detail") or "environment error")
+    elif e.get("score") is None and codes.get(e["id"]) in ENVIRONMENT_CODES:
+        out.update(outcome="environment_error", detail=e.get("last_error") or codes[e["id"]])
+    elif e.get("score") is None:
+        out.update(outcome="not_scored", detail=_cause(e))
+    else:
+        out["critical_failed"] = sorted(set(e.get("failed_criteria") or []) & critical)
+        out["outcome"] = "passed" if e.get("passed") and not out["critical_failed"] else "failed"
+    # The shape the gate read before (kept for its readers).
+    out["passed"] = out["outcome"] == "passed"
+    out["environment_error"] = out["outcome"] == "environment_error"
+    return out
+
+
 def readiness(d):
-    """E-020 §6.6 (UC1 §10 "Readiness before inviting bank SMEs"): per task graded by its own rubric and per model,
-    the gate is met only when every case passed in every attempt, no case ended on an environment error and no critical
-    control failed. Each case is listed with its attempts. None for runs without such tasks (KYC reports keep their
+    """E-020 §6.6 (UC1 §10 "Readiness before inviting bank SMEs"; the owner's "three runs" are a run's attempts: "repeats
+    exist in the RL Gym; the gate is a report rule"): per task graded by its own rubric and per model, the gate is met
+    only when every case passed in every attempt, no attempt ended on an environment error and no critical control
+    failed. Each case is listed with its change and its attempts; the environment errors, critical failures and
+    unscored attempts behind the gate are listed by case. None for runs without such tasks (KYC reports keep their
     shape)."""
-    rubric_tasks = {
-        (t.get("task_id"), t.get("revision"))
-        for t in d.manifest.get("tasks") or []
-        if (t.get("scoring") or {}).get("source") == "rubric"
-    }
+    from anvil.rlgym.projects import task_keys
+    from anvil.rlgym.runs.sampling import task_case_ids
+
+    rubric_tasks = sorted(
+        (t for t in d.manifest.get("tasks") or [] if (t.get("scoring") or {}).get("source") == "rubric"),
+        key=lambda t: (t.get("task_id"), t.get("revision")),
+    )
     if not rubric_tasks:
         return None
     attempts = int(d.manifest.get("attempts") or 1)
-    out = []
-    for task_id, revision in sorted(rubric_tasks):
+    codes = d.attempt_codes()
+    out, totals = [], {m["system_id"]: [] for m in d.models}
+    for t in rubric_tasks:
+        task_id, revision = t.get("task_id"), t.get("revision")
+        private, title = d.task_part(t)
+        changes = {cs.get("case_id"): cs.get("change") for cs in private.get("cases") or [] if isinstance(cs, dict)}
+        words = {c.get("id"): c.get("text") for c in (task_keys.rubric_of(private) or {}).get("critical_failures") or []
+                 if isinstance(c, dict)}
         eps = [e for e in d.cases if (e["task_id"], e["task_revision"]) == (task_id, revision)]
-        crit = d.rubric_critical(eps[0]) if eps else set()
+        crit = d.rubric_critical(eps[0]) if eps else set((t.get("scoring") or {}).get("critical") or [])
+        order = task_case_ids(t)
         per_model = []
         for m in d.models:
             mine = [e for e in eps if e["system_id"] == m["system_id"]]
             cases = {}
             for e in mine:
-                env_err = any(isinstance(r, dict) and r.get("verdict") == "environment_error"
-                              for r in e.get("blocked_reasons") or [])
-                critical = sorted(set(e.get("failed_criteria") or []) & crit)
-                cases.setdefault(e["case_id"], []).append({
-                    "attempt": e["attempt"],
-                    "score": None if e["score"] is None else float(e["score"]),
-                    "passed": bool(e["passed"]) and e["score"] is not None,
-                    "environment_error": env_err,
-                    "critical_failed": critical,
-                })
+                cases.setdefault(e["case_id"], []).append(attempt_outcome(e, codes, crit))
+            ids = [i for i in order if i in cases] + sorted(i for i in cases if i not in order)
             rows = [
-                {"case_id": cid, "attempts": sorted(a, key=lambda x: x["attempt"]),
-                 "passed_all": len(a) == attempts and all(x["passed"] for x in a)}
-                for cid, a in sorted(cases.items())
+                {"case_id": cid, "change": changes.get(cid),
+                 "attempts": sorted(cases[cid], key=lambda x: x["attempt"]),
+                 "passed_all": len(cases[cid]) == attempts and all(x["outcome"] == "passed" for x in cases[cid])}
+                for cid in ids
             ]
-            env_errors = sum(x["environment_error"] for r in rows for x in r["attempts"])
-            critical = sum(bool(x["critical_failed"]) for r in rows for x in r["attempts"])
+            flat = [(r["case_id"], x) for r in rows for x in r["attempts"]]
+            env_list = [{"task_id": task_id, "case_id": cid, "attempt": x["attempt"], "episode_id": x["episode_id"],
+                         "detail": x["detail"]} for cid, x in flat if x["outcome"] == "environment_error"]
+            crit_list = [{"task_id": task_id, "case_id": cid, "attempt": x["attempt"], "episode_id": x["episode_id"],
+                          "controls": [{"id": k, "text": words.get(k) or k} for k in x["critical_failed"]]}
+                         for cid, x in flat if x["critical_failed"]]
+            unscored = [{"task_id": task_id, "case_id": cid, "attempt": x["attempt"], "episode_id": x["episode_id"],
+                         "detail": x["detail"]} for cid, x in flat if x["outcome"] == "not_scored"]
+            scores = [x["score"] for _, x in flat if x["score"] is not None]
             passed_all = sum(r["passed_all"] for r in rows)
-            per_model.append({
+            cell = {
                 "system_id": m["system_id"],
                 "cases": rows,
                 "cases_passing_all_attempts": passed_all,
                 "case_count": len(rows),
-                "environment_errors": env_errors,
-                "critical_failures": critical,
-                "gate_met": bool(rows) and env_errors == 0 and critical == 0 and passed_all == len(rows),
-            })
-        out.append({"task_id": task_id, "revision": revision, "attempts": attempts, "per_model": per_model})
+                "average": round(sum(scores) / len(scores), 2) if scores else None,
+                "environment_errors": len(env_list),
+                "environment_error_list": env_list,
+                "critical_failures": len(crit_list),
+                "critical_failure_list": crit_list,
+                "not_scored": len(unscored),
+                "not_scored_list": unscored,
+                "gate_met": bool(rows) and not env_list and not crit_list and passed_all == len(rows),
+            }
+            per_model.append(cell)
+            totals[m["system_id"]].append(cell)
+        out.append({"task_id": task_id, "revision": revision, "title": title, "attempts": attempts,
+                    "per_model": per_model})
+    models = []
+    for m in d.models:
+        cells = totals[m["system_id"]]
+        models.append({
+            "system_id": m["system_id"],
+            "cases_passing_all_attempts": sum(x["cases_passing_all_attempts"] for x in cells),
+            "case_count": sum(x["case_count"] for x in cells),
+            "environment_error_list": [y for x in cells for y in x["environment_error_list"]],
+            "critical_failure_list": [y for x in cells for y in x["critical_failure_list"]],
+            "not_scored_list": [y for x in cells for y in x["not_scored_list"]],
+            "gate_met": bool(cells) and all(x["gate_met"] for x in cells),
+        })
     return {
         "rule": "No environment errors, no critical failures, and every case passes in every attempt.",
+        "attempts": attempts,
         "tasks": out,
+        "models": models,
     }
 
 
@@ -1410,11 +1496,13 @@ def view_sha(view):
 
 
 TABS = ("overview", "tasks", "agent", "failures", "ts")
+# E-020 §6.6: only a run of tasks graded by their own rubric has this view.
+OPTIONAL_TABS = ("readiness",)
 
 
 def tab(c, ws, run_id, name):
-    if name not in TABS:
-        raise GymError("VALIDATION_FAILED", "Unknown report view", {"tabs": list(TABS)})
+    if name not in TABS + OPTIONAL_TABS:
+        raise GymError("VALIDATION_FAILED", "Unknown report view", {"tabs": list(TABS + OPTIONAL_TABS)})
     d, view = build(c, ws, run_id)
     if not available(d.run, d.pass_row):
         return {
@@ -1422,6 +1510,8 @@ def tab(c, ws, run_id, name):
             "ready": False,
             "message": unavailable_message(d.run, d.pass_row),
         }
+    if name not in view:
+        raise GymError("NOT_FOUND", "This run has no readiness gate: none of its tasks is graded by its own rubric")
     return {
         "header": view["header"],
         "ready": True,

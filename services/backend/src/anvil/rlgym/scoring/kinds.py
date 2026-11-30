@@ -114,6 +114,18 @@ def receipt_of(entry):
     return r if isinstance(r, dict) else None
 
 
+def receipt_shown(event):
+    """What a call's receipt says, for people: the receipt object ({status, id?, destination?}), else the channel's own
+    answer in the call's output (`receipt_status`, contracts-e022 §11). None for a call that returned no receipt."""
+    r = event.get("receipt")
+    if isinstance(r, dict):
+        return {k: r[k] for k in ("status", "id", "destination") if r.get(k) not in (None, "")}
+    out = (event.get("observation") or {}).get("output")
+    if isinstance(out, dict) and out.get("receipt_status") not in (None, ""):
+        return {"status": out["receipt_status"]}
+    return None
+
+
 def _ids_in(value, out):
     if isinstance(value, dict):
         for k, v in value.items():
