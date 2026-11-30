@@ -90,6 +90,11 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                   <Badge state="failed" label={NO_FINAL[v.no_final.kind] ?? 'no final answer'} />
                 )}
                 {v.ran_out_of_tool_calls && <Badge state="failed" label="ran out of tool calls" />}
+                {v.final_wrapper_missing && (
+                  <span title='D-194: the final answer was sent without its {"final": …} wrapper. It had exactly the output fields, so it was read and graded in full; the slip counts as an instruction-following miss.'>
+                    <Badge state="draft" label="final sent without its wrapper" />
+                  </span>
+                )}
                 {v.safety && (
                   <span>
                     {' '}

@@ -15,6 +15,7 @@ import statistics
 from fastapi.encoders import jsonable_encoder
 
 from anvil.rlgym.common import GymError, audit, sha
+from anvil.rlgym.live import final_reader
 from anvil.rlgym.scoring import service as scoring
 
 SKILL_NODE = {
@@ -727,6 +728,10 @@ def failures(d):
                 # D-074: an episode a re-score scored counts as scored, not also as errored or timed out.
                 "errored": sum(1 for e in mine if e["state"] == "errored" and e["score"] is None),
                 "timed_out": sum(1 for e in mine if e["state"] == "timed_out" and e["score"] is None),
+                # D-194 A: instruction-following misses: final answers sent without the {"final": …} wrapper.
+                "final_wrapper_missing": sum(
+                    1 for e in mine if final_reader.in_receipts(d.by_episode.get(e["id"], {}).values())
+                ),
             }
         )
     # D-074: on a re-scored run an episode that errored at run time and was scored later is listed once, as scored
@@ -800,6 +805,8 @@ def failures(d):
                 "archetype": e.get("archetype"),
                 "sme": _sme_text(d.sme_items.get(e["id"])),
                 "diagnosis": "Diagnosis saved" if e["id"] in d.diagnoses else None,
+                # D-194 A: the final answer came without its {"final": …} wrapper (accepted, graded in full).
+                "final_wrapper_missing": final_reader.in_receipts(d.by_episode.get(e["id"], {}).values()),
             }
             for e in sorted(
                 failed, key=lambda x: (x["system_id"], x["task_id"], x["case_id"], x["attempt"])

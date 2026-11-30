@@ -196,7 +196,8 @@ def test_the_worker_seals_the_reason_and_the_scorer_and_page_read_it():
     assert '"no_final": bundle.get("no_final") or _no_final(bundle)' in inspect.getsource(scoring.judgment_results)
     from anvil.rlgym.results import episodes
 
-    assert '"no_final": no_final_view(bundle)' in inspect.getsource(episodes.view)
+    # D-194 A: once a pass accepted an unwrapped final answer, the page shows that instead of no final answer.
+    assert '"no_final": None if wrapper_missing else no_final_view(bundle)' in inspect.getsource(episodes.view)
 
 
 # --- decisive rules -----------------------------------------------------------------------------------------------------

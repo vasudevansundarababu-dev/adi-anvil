@@ -667,6 +667,9 @@ function FailuresView({ id, v, models }: { id: string; v: any; models: Model[] }
             </p>
             <small>
               errored {p.errored} · timed out {p.timed_out}
+              {p.final_wrapper_missing ? (
+                <> · final answers without their wrapper {p.final_wrapper_missing} (graded in full)</>
+              ) : null}
             </small>
           </section>
         ))}
@@ -782,7 +785,7 @@ function FailuresView({ id, v, models }: { id: string; v: any; models: Model[] }
           e.model,
           e.score ?? e.state,
           e.likely_cause ?? '—',
-          e.failed_criteria.join(', '),
+          e.failed_criteria.join(', ') + (e.final_wrapper_missing ? ' · final sent without its wrapper' : ''),
           e.sme,
           <Link key="d" href={drill(id, 'review', e.episode_id)}>
             {e.diagnosis ?? 'Diagnose'}

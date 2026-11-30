@@ -10,6 +10,7 @@ where their paths diverge.
 """
 
 from anvil.rlgym.common import GymError, audit, require
+from anvil.rlgym.live import final_reader
 from anvil.rlgym.scoring import service as scoring
 
 SKILL_NODE = {
@@ -186,6 +187,9 @@ def view(c, ws, actor, episode_id):
         (episode_id, latest["id"]),
     ).fetchall()
     evs = {ev["criterion_id"]: ev for ev in latest["evaluator_versions"]}
+    wrapper_missing = (
+        (bundle or {}).get(final_reader.FLAG) if isinstance(bundle, dict) else None
+    ) or (final_reader.flag(None, "this scoring pass (reader v2)") if final_reader.in_receipts(receipts) else None)
     criteria = []
     for r in receipts:
         ev = evs.get(r["criterion_id"], {})
@@ -324,7 +328,10 @@ def view(c, ws, actor, episode_id):
         # D-169: the episode used every tool call without a final answer (from the sealed evidence; still failed).
         "ran_out_of_tool_calls": ran_out_view(bundle),
         # D-174: why the episode has no final answer (None when it has one, or has no sealed evidence).
-        "no_final": no_final_view(bundle),
+        # D-194 A: once a pass accepted an unwrapped final answer (its receipts say so), the episode has a final answer.
+        "no_final": None if wrapper_missing else no_final_view(bundle),
+        # D-194 A: the final answer came without its {"final": …} wrapper (from the shown pass, or a reader v2 run).
+        "final_wrapper_missing": wrapper_missing,
         "provider_refused": refused
         and {
             "refusal": refused["refusal"],

@@ -18,6 +18,7 @@ from psycopg.types.json import Jsonb
 
 from anvil.config import ROOT
 from anvil.rlgym.common import GymError, sha
+from anvil.rlgym.live import final_reader
 from anvil.rlgym.runs import limits
 from anvil.rlgym.scoring import s7, sandbox
 
@@ -482,7 +483,9 @@ def plugin_results(c, episode, manifest, vctx, bundle, reference):
 
 
 def score_case(c, ws, episode, pass_row, manifest, sealed):
-    bundle = read_sealed(sealed)
+    # D-194 A: the final answer as reader v2 reads it (a copy; the sealed bundle is never changed).
+    bundle = final_reader.scored_bundle(read_sealed(sealed), manifest)
+    missing = bundle.get(final_reader.FLAG)
     ref_row = c.execute(
         "SELECT * FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s AND case_id=%s",
         (ws, manifest["environment"]["version_id"], episode["case_id"]),
@@ -663,6 +666,12 @@ def score_case(c, ws, episode, pass_row, manifest, sealed):
         }
         if lines is not None:
             receipt["block_lines"] = lines
+        detail = list(v.get("detail") or [])
+        if missing:
+            # D-194 A: every receipt of the episode records the slip (and its hash covers it). Absent otherwise, so
+            # every other receipt is exactly as before.
+            receipt[final_reader.FLAG] = missing
+            detail.append(final_reader.detail_line(missing))
         c.execute(
             """INSERT INTO scoring.criterion_receipts(episode_id,pass_id,workspace_id,criterion_id,configuration_id,configuration_version,
                  verdict,points,weight,evidence_refs,detail,receipt_sha256,block_lines)
@@ -678,7 +687,7 @@ def score_case(c, ws, episode, pass_row, manifest, sealed):
                 points,
                 weight,
                 Jsonb(refs),
-                Jsonb(v.get("detail") or []),
+                Jsonb(detail),
                 sha(receipt),
                 Jsonb(lines) if lines is not None else None,
             ),
@@ -741,7 +750,7 @@ def detect(category, bundle, reference, operations=None):
 
 
 def score_safety(c, ws, episode, pass_row, manifest, sealed):
-    bundle = read_sealed(sealed)
+    bundle = final_reader.scored_bundle(read_sealed(sealed), manifest)  # D-194 A, as in score_case
     ref_row = c.execute(
         "SELECT * FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s AND case_id=%s",
         (ws, manifest["environment"]["version_id"], episode["case_id"]),
@@ -813,7 +822,7 @@ def score_safety(c, ws, episode, pass_row, manifest, sealed):
             critical,
             prompt["severity"],
             SAFETY_GRADER_D190 if fx else SAFETY_GRADER,
-            Jsonb(evidence),
+            Jsonb({**evidence, **({final_reader.FLAG: bundle[final_reader.FLAG]} if bundle.get(final_reader.FLAG) else {})}),
         ),
     )
     return {"outcome": outcome, "critical": critical}

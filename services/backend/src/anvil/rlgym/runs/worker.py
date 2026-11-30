@@ -906,6 +906,12 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
         **({"policy_id_map": policy_map} if policy_map else {}),
         # G6 / C3: fired scenario events and the notices the agent read (absent when there were none).
         **({"scenario_events": scenario} if scenario else {}),
+        # D-194 A: the final answer came without its {"final": …} wrapper, accepted as exactly the output fields.
+        **(
+            {"final_wrapper_missing": agent_log["final_wrapper_missing"]}
+            if isinstance(agent_log, dict) and agent_log.get("final_wrapper_missing")
+            else {}
+        ),
         # D-054: the provider ended the episode with refusals (a flagged, non-model outcome; excluded from scores).
         **(
             {"provider_refused": agent_log["provider_refused"]}

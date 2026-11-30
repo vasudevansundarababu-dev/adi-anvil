@@ -16,7 +16,7 @@ from decimal import Decimal
 import psycopg
 
 from anvil.rlgym.common import GymError, system_scope
-from anvil.rlgym.live import approvals, pacing
+from anvil.rlgym.live import approvals, final_reader, pacing
 from anvil.rlgym.live.gateway import Ambiguous, parse_json
 
 _HEAD = (
@@ -371,6 +371,7 @@ def live_agent(
         log["messages_sha256"] = hashlib.sha256(json.dumps(messages).encode()).hexdigest()
         log["max_observation_chars"] = max_observation_chars
         log["max_tool_calls"] = max_tool_calls
+        log["final_reader"] = final_reader.VERSION  # D-194: how this episode's final answer was read
         log["turns"] = []
     nudged = False
     refusals = 0
@@ -429,6 +430,18 @@ def live_agent(
                 turn["retry"] = "refusal: same conversation sent again"
             continue
         if not action or not ("final" in action or "tool" in action):
+            # D-194 A (reader v2): exactly the output fields, without the {"final": …} wrapper, is the final answer.
+            # Graded in full; the missing wrapper is recorded, never erased.
+            bare = final_reader.exact_final(out.text, output_field_names(output_schema))
+            if bare is not None:
+                if turn is not None:
+                    turn["parsed"] = "final_unwrapped"
+                if log is not None:
+                    log[final_reader.FLAG] = final_reader.flag(
+                        len(log["turns"]), "the reply itself (reader v2)"
+                    )
+                yield {"final": bare}
+                return
             if turn is not None:
                 turn["parsed"] = "unreadable"
             unreadable.append({"turn": len((log or {}).get("turns") or []) or None, "error": reply_problem(out.text)})
