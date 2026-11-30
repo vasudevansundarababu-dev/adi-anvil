@@ -20,7 +20,26 @@ REVISIONS_PATH = "/versions/{vid}/library-revisions"
 RESET_FIELD = "library_revision"
 ECHO_FIELD = "library_revision"
 UNAVAILABLE = "library_revision_unavailable"
-PIN_FIELDS = ("revision_id", "number", "sha256", "project_id", "rule_count", "approved_for_runs_at")
+PIN_FIELDS = (
+    "revision_id",
+    "number",
+    "sha256",
+    "project_id",
+    "rule_count",
+    "approved_for_runs_at",
+    "approved_by_role",  # Studio 31861b5: "admin" (the owner approves as Admin)
+)
+# The C1 format names RL Gym can grade (Studio 9a0b179 sends Authoring's export name). Any other declared format is
+# refused at the suite and at admission: never loaded and graded on a guess.
+FORMATS = ("adi.utility.policy-library.v1.1",)
+
+
+def format_problem(accepts):
+    """Why an environment's declared library format can't be used, or None."""
+    fmt = (accepts or {}).get("format")
+    if fmt in FORMATS:
+        return None
+    return f"The environment loads library format {fmt!r}; RL Gym grades only {', '.join(FORMATS)}"
 
 
 def short(sha256):

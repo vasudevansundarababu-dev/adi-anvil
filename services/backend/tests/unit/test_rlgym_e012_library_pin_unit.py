@@ -297,7 +297,25 @@ def _state(monkeypatch, pin, accepts, revisions=REVS, env=True):
     return suites.library_state(NoRows(), "ws", SV, with_revisions=True)
 
 
-ACC = {"project_id": "605fed3e", "format": "adi.policy-library.v1.1"}
+ACC = {"project_id": "605fed3e", "format": "adi.utility.policy-library.v1.1"}
+
+
+def test_only_the_c1_format_studio_sends_is_accepted(monkeypatch):
+    assert library_pin.format_problem(ACC) is None
+    out = _state(monkeypatch, PIN, {**ACC, "format": "adi.policy-library.v1.1"})
+    assert "grades only adi.utility.policy-library.v1.1" in out["problem"]
+
+
+def test_studios_revision_list_shape_is_read(monkeypatch):
+    """Studio 9a0b179 / 31861b5: {version_id, accepts_library, revisions: [... approved_by_role]}."""
+    row = {**REVS[0], "revision_id": "plx-c4447c1b5b313d1a-r4", "approved_by_role": "admin"}
+    monkeypatch.setattr(
+        integrations,
+        "registry_get",
+        lambda path, **k: {"version_id": "kj@5", "accepts_library": ACC, "revisions": [row]},
+    )
+    (got,) = library_pin.approved({"id": "kj@5"})
+    assert got["revision_id"] == "plx-c4447c1b5b313d1a-r4" and got["approved_by_role"] == "admin"
 
 
 def test_an_environment_with_its_own_library_and_no_pin_needs_nothing(monkeypatch):

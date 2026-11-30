@@ -202,6 +202,9 @@ def library_state(c, ws, sv, with_revisions=False):
             "library and can't load a pinned revision"
         )
         return out
+    if lp.format_problem(accepts):
+        out["problem"] = lp.format_problem(accepts)
+        return out
     try:
         revisions = lp.approved(env)
     except GymError as exc:
