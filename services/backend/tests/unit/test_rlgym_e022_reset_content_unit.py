@@ -51,16 +51,17 @@ class ContentEngine:
             loaded = {}
             for name in ("environment_spec", "case"):
                 if c.get(name):
-                    loaded[name] = content.content_sha256(c[name]["body"])
+                    loaded[f"{name}_sha256"] = content.content_sha256(c[name]["body"])
             if c.get("profiles"):
-                loaded["profiles"] = [content.content_sha256(p["body"]) for p in c["profiles"]]
-            for name in ("script", "clock"):
+                loaded["profiles_sha256"] = [content.content_sha256(p["body"]) for p in c["profiles"]]
+            for name in ("script", "clock", "refuse"):
                 if name in c:
-                    loaded[name] = content.content_sha256(c[name])
+                    loaded[f"{name}_sha256"] = content.content_sha256(c[name])
             if self.echo_tamper:
-                loaded[self.echo_tamper] = "f" * 64
+                loaded[f"{self.echo_tamper}_sha256"] = "f" * 64
+            # contracts-e022 draft 2 §11: the engine echoes `content` (a sha256 per part, plus its own counts).
             obs = {"ready": True, "reset_generation": self.gen, "episode_id": f"ep-{self.gen}",
-                   **({"content_loaded": loaded} if c else {})}
+                   **({"content": {**loaded, "scripted_calls": len(self.script)}} if c else {})}
             return {"status": 200, "body": {"observation": obs, "info": {"sealed_generation": self.gen - 1,
                                                                           "sealed_sha256": "e" * 64}}}
         if path == "/operations":
@@ -127,13 +128,13 @@ def test_the_reset_carries_the_content_and_returns_the_engines_echo():
     s = session_for(engine)
     got = s.request({"op": "reset", "case_id": "C-1", "inject": None, "content": block})
     assert got["ok"] and engine.resets[-1] == {"content": block}
-    assert content.check_echo(sent, {"content_loaded": got["content_loaded"]}) == sent
+    assert content.check_echo(sent, {"content": got["content"]}) == sent
 
 
 def test_without_content_the_reset_is_exactly_as_before():
     engine = ContentEngine()
     got = session_for(engine).request({"op": "reset", "case_id": "kj-1", "inject": None})
-    assert got["ok"] and engine.resets == [None] and "content_loaded" not in got
+    assert got["ok"] and engine.resets == [None] and "content" not in got
 
 
 EPISODE = {"id": "e1", "run_id": "r", "kind": "case", "system_id": "m", "case_id": "C-1", "task_id": "T1",

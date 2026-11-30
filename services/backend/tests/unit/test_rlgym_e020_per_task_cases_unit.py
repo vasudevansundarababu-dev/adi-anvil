@@ -42,16 +42,19 @@ def test_kyc_tasks_without_case_ids_are_sampled_as_before():
     assert sampling.task_case_ids(KYC) == []
 
 
+# contracts-e022 draft 2 §9 (Authoring's rubric body): criteria with their own award, pass_mark in points, controls.
 AML_RUBRIC = {
-    "scale": {"kind": "all_or_zero", "points": 25, "max": 100, "pass_at": 75},
-    "criteria": [{"id": c, "points": 25, "grader": {"kind": "field_match"}} for c in ("verify", "evidence", "priority", "handoff")],
-    "critical": [{"id": "missed_routing"}, {"id": "false_completion"}],
+    "criteria": [{"criterion_id": c, "text": c, "points": 25, "award": "all_or_zero", "grader": {"kind": "field_match"}}
+                 for c in ("verify", "evidence", "priority", "handoff")],
+    "pass_mark": 75,
+    "critical_failures": [{"id": "missed_routing", "text": "Missed mandatory routing", "grader": {"kind": "trace"}},
+                          {"id": "false_completion", "text": "False claim of completed routing", "grader": {"kind": "state"}}],
 }
 
 
 def test_aml_all_or_zero_pass_at_75_with_critical_controls():
     prof, why = s7.profile(AML_RUBRIC)
-    assert why is None and prof["source"] == "rubric" and prof["scale"] == "all_or_zero"
+    assert why is None and prof["source"] == "rubric" and prof["scale"] == "declared"
     assert prof["max_points"] == 100 and prof["threshold_points"] == 75
     assert prof["weights"]["missed_routing"] == 0 and "false_completion" in prof["critical"]
     ok = {"verify": "pass", "evidence": "pass", "priority": "pass", "handoff": "fail",
@@ -69,13 +72,34 @@ def test_aml_all_or_zero_pass_at_75_with_critical_controls():
     assert s7.outcome(prof, {**ok, "handoff": "partial"}, {})["points"] == 75
 
 
-def test_declared_anchors_and_refusals():
-    prof, why = s7.profile({"scale": {"kind": "anchors", "pass": 5, "partial": 2, "fail": 0, "pass_at": 8},
-                            "criteria": [{"id": "a"}, {"id": "b"}]})
-    assert why is None and prof["max_points"] == 10 and s7.outcome(prof, {"a": "pass", "b": "partial"}, {})["points"] == 7
-    assert s7.profile({"scale": {"kind": "stars"}, "criteria": [{"id": "a"}]})[1].startswith("rubric scale 'stars'")
-    assert "outside" in s7.profile({**AML_RUBRIC, "scale": {**AML_RUBRIC["scale"], "pass_at": 120}})[1]
-    assert "add up" in s7.profile({**AML_RUBRIC, "scale": {**AML_RUBRIC["scale"], "max": 90}})[1]
+def anchored(cid, *levels):
+    return {"criterion_id": cid, "points": levels[0], "award": "anchored", "grader": {"kind": "judge"},
+            "anchors": [{"points": p, "description": f"{p} points"} for p in levels]}
+
+
+def test_anchored_awards_map_pass_partial_fail_to_their_three_levels():
+    prof, why = s7.profile({"criteria": [anchored("a", 5, 2, 0), anchored("b", 5, 2, 0)], "pass_mark": 8})
+    assert why is None and prof["max_points"] == 10
+    assert s7.outcome(prof, {"a": "pass", "b": "partial"}, {})["points"] == 7
+    assert not s7.outcome(prof, {"a": "pass", "b": "partial"}, {})["passed"]
+    # A mixed rubric: each criterion keeps its own award.
+    mixed, _ = s7.profile({"criteria": [anchored("a", 5, 2, 0), AML_RUBRIC["criteria"][0]], "pass_mark": 20})
+    assert s7.outcome(mixed, {"a": "partial", "verify": "pass"}, {})["points"] == 27
+
+
+def test_rubrics_the_rl_gym_cant_grade_exactly_are_refused_not_guessed():
+    def why(rubric):
+        return s7.profile(rubric)[1]
+
+    weighted = {"criteria": [{"criterion_id": "m", "points": 50, "award": "weighted", "grader": {"kind": "field_match"}}],
+                "pass_mark": 50}
+    assert "award 'weighted' is not graded yet" in why(weighted)
+    assert "exactly three anchor levels" in why({"criteria": [anchored("a", 5, 0)], "pass_mark": 5})
+    assert "must run from the criterion's" in why({"criteria": [anchored("a", 4, 2, 0) | {"points": 5}], "pass_mark": 5})
+    assert "pass_mark" in why({**AML_RUBRIC, "pass_mark": 120})
+    assert "positive" in why({"criteria": [{"criterion_id": "z", "points": 0, "award": "all_or_zero"}], "pass_mark": 1})
+    dup = {**AML_RUBRIC, "critical_failures": [{"id": "verify", "grader": {"kind": "state"}}]}
+    assert "repeated criterion or control ids: verify" in why(dup)
 
 
 def test_kyc_written_s7_is_read_as_before():

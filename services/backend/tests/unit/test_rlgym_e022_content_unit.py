@@ -88,7 +88,16 @@ def test_the_reset_content_and_what_the_engine_must_echo():
     assert body["case"] == {k: case[k] for k in ("id", "version", "sha256", "body")}
     assert sent == {"environment_spec": spec["sha256"], "case": case["sha256"], "profiles": [profile["sha256"]],
                     "script": content.content_sha256(script), "clock": content.content_sha256(clock)}
-    assert content.check_echo(sent, {"content_loaded": dict(sent)}) == sent
+    echo = {f"{k}_sha256": v for k, v in sent.items()}
+    assert content.check_echo(sent, {"content": {**echo, "scripted_calls": 2}}) == sent
+
+
+def test_the_templates_refusals_are_sent_and_echoed_like_every_part():
+    refuse = [{"operation_id": "rating.change", "reason": "Level 2 may not change a risk rating"}]
+    body, sent = content.reset_content(case=envelope(CASE), refuse=refuse)
+    assert body["refuse"] == refuse and sent["refuse"] == content.content_sha256(refuse)
+    with pytest.raises(GymError):
+        content.check_echo(sent, {"content": {"case_sha256": sent["case"]}})  # refuse not echoed
 
 
 def test_nothing_to_send_keeps_the_reset_exactly_as_before():
@@ -102,7 +111,7 @@ def test_a_missing_or_different_echo_blocks_the_episode():
         content.check_echo(sent, {})
     assert e.value.code == "CONTENT_BLOCKED"
     with pytest.raises(GymError) as e:
-        content.check_echo(sent, {"content_loaded": {"case": "f" * 64}})
+        content.check_echo(sent, {"content": {"case_sha256": "f" * 64}})
     assert e.value.code == "CONTENT_BLOCKED" and "case" in e.value.message
 
 

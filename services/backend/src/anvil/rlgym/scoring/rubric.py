@@ -146,7 +146,7 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
         if verdict not in (*SCORABLE, "blocked", "not_applicable"):
             verdict = "blocked"
         weight = float(prof["weights"].get(cid, 0))
-        points = s7.fraction(prof, verdict) if verdict in SCORABLE else None
+        points = s7.fraction(prof, verdict, cid) if verdict in SCORABLE else None
         if verdict in SCORABLE or verdict == "blocked":
             counted[cid] = verdict
         if verdict in SCORABLE:

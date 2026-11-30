@@ -37,10 +37,11 @@ APPROVED_STATES = ("approved",)
 EXCLUDED = {"template": (("workflow", "layout"),)}
 MAX_SAFE = 2**53 - 1
 
-# Reset (contracts-e022 §11; RL Gym review A3)
+# Reset (contracts-e022 draft 2 §11; Studio 392f911 echoes `content` on /reset): the RL Gym sends these parts and the
+# engine echoes `<part>_sha256` for each one it loaded (profiles: a list), beside its own counts.
 RESET_FIELD = "content"
-ECHO_FIELD = "content_loaded"
-RESET_PARTS = ("environment_spec", "case", "profiles", "script", "clock")
+ECHO_FIELD = "content"
+RESET_PARTS = ("environment_spec", "case", "profiles", "script", "clock", "refuse")
 
 
 # --- RFC 8785 JCS ------------------------------------------------------------------------------------------------
@@ -178,8 +179,9 @@ def ref(env):
 # --- the reset ---------------------------------------------------------------------------------------------------
 
 
-def reset_content(environment_spec=None, case=None, profiles=None, script=None, clock=None):
-    """The reset's `content` block from verified envelopes (spec, case, profiles) plus the case's script and clock.
+def reset_content(environment_spec=None, case=None, profiles=None, script=None, clock=None, refuse=None):
+    """The reset's `content` block from verified envelopes (spec, case, profiles), the case's script and clock, and the
+    template's authority refusals (`refuse`, sent for every case).
     Returns (content, sent) where `sent` holds the sha256 the engine must echo for each part; (None, {}) when there is
     nothing to send (KYC's baked images: the reset body is exactly as before)."""
     content, sent = {}, {}
@@ -190,7 +192,7 @@ def reset_content(environment_spec=None, case=None, profiles=None, script=None, 
     if profiles:
         content["profiles"] = [{k: p[k] for k in ("id", "version", "sha256", "body")} for p in profiles]
         sent["profiles"] = [p["sha256"] for p in profiles]
-    for name, value in (("script", script), ("clock", clock)):
+    for name, value in (("script", script), ("clock", clock), ("refuse", refuse)):
         if value is not None:
             content[name] = value
             sent[name] = content_sha256(value)
@@ -216,21 +218,23 @@ def _no_keys(content):
 
 
 def check_echo(sent, observation):
-    """The engine's echo of what it loaded, checked part by part. Returns the echo. Raises GymError CONTENT_BLOCKED
-    (an environment error: the episode is not graded) when an echo is missing or differs."""
+    """The engine's echo of what it loaded (`content.<part>_sha256`), checked part by part. Returns {part: sha256}.
+    Raises GymError CONTENT_BLOCKED (an environment error: the episode is not graded) when a part's echo is missing or
+    differs."""
     if not sent:
         return None
     echo = (observation or {}).get(ECHO_FIELD)
     if not isinstance(echo, dict):
         raise GymError("CONTENT_BLOCKED", "Blocked: the environment didn't say which content it loaded")
-    wrong = [name for name, sha in sent.items() if echo.get(name) != sha]
+    loaded = {name: echo.get(f"{name}_sha256") for name in sent}
+    wrong = [name for name, sha in sent.items() if loaded[name] != sha]
     if wrong:
         raise GymError(
             "CONTENT_BLOCKED",
             "Blocked: the environment loaded different " + ", ".join(wrong) + " than the RL Gym sent",
-            {"sent": {k: sent[k] for k in wrong}, "loaded": {k: echo.get(k) for k in wrong}},
+            {"sent": {k: sent[k] for k in wrong}, "loaded": {k: loaded[k] for k in wrong}},
         )
-    return {k: echo[k] for k in sent}
+    return loaded
 
 
 def subject_line(case_body):
@@ -273,7 +277,8 @@ def get(c, content_type, sha256, workspace_id=None):
 
 
 # --- per episode (the run manifest pins; the worker loads and sends) --------------------------------------------
-# The manifest freezes, at admission: `content` = {"environment_spec": pin, "profiles": [pins]} for the run, and
+# The manifest freezes, at admission: `content` = {"environment_spec": pin, "profiles": [pins], "refuse": [...]} for
+# the run (refuse: the template's authority constraints), and
 # `case_content` = {case_id: {"case": pin, "script": [...], "clock": {...}}} per selected case. A manifest without them
 # (every KYC run) sends nothing: the reset is exactly as before.
 
@@ -298,4 +303,5 @@ def load_episode(c, ws, manifest, case_id):
     spec = load(run_part["environment_spec"]) if run_part.get("environment_spec") else None
     case = load(case_part["case"]) if case_part.get("case") else None
     profiles = [load(p) for p in run_part.get("profiles") or []]
-    return reset_content(spec, case, profiles or None, case_part.get("script"), case_part.get("clock"))
+    return reset_content(spec, case, profiles or None, case_part.get("script"), case_part.get("clock"),
+                         run_part.get("refuse"))

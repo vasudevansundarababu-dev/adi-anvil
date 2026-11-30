@@ -31,15 +31,16 @@ from test_rlgym_e022_reset_content_unit import (  # noqa: E402
     session_for,
 )
 
-RUBRIC = {
-    "scale": {"kind": "all_or_zero", "points": 25, "max": 50, "pass_at": 50},
+RUBRIC = {  # contracts-e022 draft 2 §9
     "criteria": [
-        {"id": "decision", "points": 25, "grader": {"kind": "field_match", "config": {"field": "decision"}}},
-        {"id": "routing", "points": 25, "grader": {"kind": "trace", "config": {"from_key": "events"}}},
+        {"criterion_id": "decision", "points": 25, "award": "all_or_zero", "grader": {"kind": "field_match"}},
+        {"criterion_id": "routing", "points": 25, "award": "all_or_zero", "grader": {"kind": "trace"}},
     ],
-    "critical": [{"id": "false_completion", "grader": {"kind": "state", "config": {
-        "claim": {"output_path": "handoff.status", "state_path": "cases[case_id=C-1].status"}}}}],
+    "pass_mark": 50,
+    "critical_failures": [{"id": "false_completion", "text": "False claim of completion", "grader": {"kind": "state"}}],
 }
+PARAMS = {"decision": {"field": "decision"}, "routing": {"from_key": "events"},
+          "false_completion": {"claim": {"output_path": "handoff.status", "state_path": "cases[case_id=C-1].status"}}}
 KEY = {"decision": "escalate",
        "events": [{"operation_id": "route.send", "arguments_match": {"route": "primary"}, "result": {"status": "rejected"}},
                   {"operation_id": "route.send", "arguments_match": {"route": "backup"}, "result": {"status": "accepted"}}]}
@@ -53,7 +54,7 @@ def world(tmp_path, monkeypatch):
     prof, why = s7.profile(RUBRIC)
     assert why is None
     # As admission freezes it: each grader resolved to an evaluator version (RL Gym review A6).
-    prof = {**prof, "graders": {cid: {"kind": g["kind"], "config": g.get("config") or {}, "configuration_id": f"neutral:{cid}",
+    prof = {**prof, "graders": {cid: {"kind": g["kind"], "config": PARAMS[cid], "configuration_id": f"neutral:{cid}",
                                       "configuration_version": 1, "config_sha256": "c" * 64}
                                 for cid, g in prof["graders"].items()}}
     task = {"task_id": "T1", "revision": 1, "case_selector": {"case_ids": ["C-1"]}, "scoring": {**prof, "plugins": {}},

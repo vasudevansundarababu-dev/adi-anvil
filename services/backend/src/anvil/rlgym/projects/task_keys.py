@@ -79,7 +79,10 @@ def read(private):
             missing = sorted(set(prof["weights"]) - set(prof["graders"]))
             if missing:
                 problems.append("rubric: no grader for " + ", ".join(missing))
-            problems += [f"rubric {cid}: {p}" for cid, g in prof["graders"].items() for p in kinds.problems(g)]
+            # The rubric names each grader's kind (contracts-e022 §9); its parameters are the RL Gym evaluator
+            # version admission binds, so only the kind is checked here.
+            problems += [f"rubric {cid}: unknown grader kind {g.get('kind')!r}" for cid, g in prof["graders"].items()
+                         if g.get("kind") not in kinds.KINDS]
     return cases, rubric, problems
 
 

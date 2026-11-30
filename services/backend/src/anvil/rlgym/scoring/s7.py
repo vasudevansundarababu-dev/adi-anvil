@@ -23,70 +23,85 @@ def _num(x):
     return int(v) if v.is_integer() else v
 
 
-SCALES = ("all_or_zero", "anchors")
+AWARDS = ("all_or_zero", "anchored")  # "weighted" needs a grader that returns a fraction: none of the built kinds does
+
+
+def is_declared(rubric):
+    """A task rubric in contracts-e022 draft 2's shape (Authoring): criteria[{criterion_id, points, award, …}] and
+    pass_mark. KYC's written S7 (criteria[{id, weight}] and scoringRule) is not one."""
+    return (
+        isinstance(rubric, dict)
+        and "pass_mark" in rubric
+        and isinstance(rubric.get("criteria"), list)
+        and any(isinstance(c, dict) and "criterion_id" in c for c in rubric["criteria"])
+    )
 
 
 def declared(rubric):
-    """E-020 / E-021: a task rubric with a declared scale → (profile, None) or (None, reason). Same profile shape as S7,
-    so scoring and reports read it unchanged.
-    - `all_or_zero` (AML: 4 × 25, pass at 75): pass earns the criterion's points, partial and fail earn 0.
-    - `anchors`: explicit pass / partial / fail points per criterion (KYC-style 5/2/0), declared instead of written.
-    Critical controls (`critical`: [{id, grader}]) are lines worth 0 points; a fail on one fails the case whatever its
-    points, like a critical criterion."""
-    scale = rubric.get("scale") if isinstance(rubric.get("scale"), dict) else {}
-    kind = scale.get("kind")
-    if kind not in SCALES:
-        return None, f"rubric scale {kind!r} is not one of {', '.join(SCALES)}"
-    criteria = [c for c in rubric.get("criteria") or [] if isinstance(c, dict) and c.get("id")]
+    """E-020 / contracts-e022 §9: a task's own rubric → (profile, None) or (None, reason). Same profile shape as S7, so
+    scoring and reports read it unchanged; each criterion carries its own award:
+    - `all_or_zero`: pass earns the criterion's points; partial and fail earn 0 (AML: 4 × 25, pass at 75);
+    - `anchored`: `anchors[]` levels {points, description}; exactly three, the highest being the criterion's points:
+      pass, partial and fail earn the highest, middle and lowest level;
+    - `weighted`: refused here, not guessed: it needs a grader that returns a fraction (code_verifier, later).
+    `pass_mark` is in points. `critical_failures[]` ({id, text, grader}) are 0-point lines: a fail on one fails the case
+    whatever its points. Each criterion and control names its grader {kind, config_ref?}; admission binds it to an RL
+    Gym evaluator version."""
+    criteria = [c for c in rubric.get("criteria") or [] if isinstance(c, dict) and c.get("criterion_id")]
     if not criteria:
         return None, "the rubric lists no criteria"
-    controls = [c for c in rubric.get("critical") or [] if isinstance(c, dict) and c.get("id")]
-    clash = sorted({c["id"] for c in controls} & {c["id"] for c in criteria})
-    if clash:
-        return None, f"rubric: critical control ids repeat criterion ids: {', '.join(clash)}"
-    if kind == "all_or_zero":
-        points = {c["id"]: _num(c.get("points") if c.get("points") is not None else scale.get("points") or 0)
-                  for c in criteria}
-        top = _num(scale.get("max") if scale.get("max") is not None else sum(points.values()))
-        anchors = {"pass": 1, "partial": 0, "fail": 0}
-        if any(p <= 0 for p in points.values()):
-            return None, "rubric: every all-or-zero criterion needs positive points"
-    else:
-        anchors = {k: _num(scale.get(k, 0)) for k in ("pass", "partial", "fail")}
-        if not (anchors["pass"] > anchors["partial"] >= anchors["fail"] >= 0):
-            return None, f"rubric: anchors {anchors} are not pass > partial ≥ fail ≥ 0"
-        points = {c["id"]: _num(c.get("points") if c.get("points") is not None else anchors["pass"])
-                  for c in criteria}
-        top = _num(scale.get("max") if scale.get("max") is not None else sum(points.values()))
-    if sum(points.values()) != top:
-        return None, f"rubric: the points add up to {sum(points.values())}, not the maximum {top}"
-    threshold = scale.get("pass_at")
-    if threshold is None or not 0 < _num(threshold) <= top:
-        return None, f"rubric: pass_at {threshold!r} is outside 0–{top}"
-    if kind == "all_or_zero":
-        # fraction() reads anchors relative to pass: pass 1 → full points, partial and fail 0.
-        anchors = {"pass": 1, "partial": 0, "fail": 0}
-    # The whole rubric's shared content hash (RFC 8785 JCS): what the run froze is exactly what Authoring sent.
+    controls = [c for c in rubric.get("critical_failures") or [] if isinstance(c, dict) and c.get("id")]
+    ids = [c["criterion_id"] for c in criteria] + [c["id"] for c in controls]
+    dup = sorted({i for i in ids if ids.count(i) > 1})
+    if dup:
+        return None, "rubric: repeated criterion or control ids: " + ", ".join(dup)
+    points, awards = {}, {}
+    for c in criteria:
+        cid, pts = c["criterion_id"], c.get("points")
+        if not isinstance(pts, (int, float)) or isinstance(pts, bool) or pts <= 0:
+            return None, f"rubric {cid}: points must be a positive number"
+        award = c.get("award")
+        if award not in AWARDS:
+            return None, (f"rubric {cid}: award {award!r} is not graded yet" if award == "weighted"
+                          else f"rubric {cid}: award {award!r} is not one of {', '.join(AWARDS)}")
+        if award == "all_or_zero":
+            awards[cid] = {"pass": 1, "partial": 0, "fail": 0}
+        else:
+            levels = sorted({_num(a.get("points")) for a in c.get("anchors") or [] if isinstance(a, dict)
+                             and isinstance(a.get("points"), (int, float))}, reverse=True)
+            if len(levels) != 3:
+                return None, f"rubric {cid}: an anchored award needs exactly three anchor levels (found {len(levels)})"
+            if levels[0] != _num(pts) or levels[2] < 0:
+                return None, f"rubric {cid}: anchor levels {levels} must run from the criterion's {pts} points down to 0 or more"
+            awards[cid] = {"pass": 1, "partial": levels[1] / levels[0], "fail": levels[2] / levels[0]}
+        points[cid] = _num(pts)
+    top = sum(points.values())
+    mark = rubric.get("pass_mark")
+    if not isinstance(mark, (int, float)) or isinstance(mark, bool) or not 0 < mark <= top:
+        return None, f"rubric: pass_mark {mark!r} must be in points, above 0 and at most {top}"
     from anvil.rlgym.runs import content
 
-    text = content.content_sha256(rubric)
     return {
         "source": "rubric",
-        "scale": kind,
-        "anchors": anchors,
-        "max_points": top,
-        "threshold_points": _num(threshold),
+        "scale": "declared",
+        # Per-criterion awards (fraction() reads them); the shared anchors stay for readers of the S7 shape.
+        "anchors": {"pass": 1, "partial": 0, "fail": 0},
+        "awards": awards,
+        "max_points": _num(top),
+        "threshold_points": _num(mark),
         "weights": {**points, **{c["id"]: 0 for c in controls}},
-        "critical": sorted({c["id"] for c in criteria if c.get("critical") is True} | {c["id"] for c in controls}),
+        "critical": sorted(c["id"] for c in controls),
         "controls": sorted(c["id"] for c in controls),
-        "graders": {c["id"]: c.get("grader") for c in [*criteria, *controls] if isinstance(c.get("grader"), dict)},
-        "rule_sha256": text,
+        "graders": {c.get("criterion_id") or c.get("id"): c.get("grader") for c in [*criteria, *controls]
+                    if isinstance(c.get("grader"), dict)},
+        # The whole rubric's shared content hash (RFC 8785 JCS): what the run froze is exactly what Authoring sent.
+        "rule_sha256": content.content_sha256(rubric),
     }, None
 
 
 def profile(s7):
     """→ (profile, None) or (None, reason)."""
-    if isinstance(s7, dict) and isinstance(s7.get("scale"), dict):
+    if is_declared(s7):
         return declared(s7)
     if not isinstance(s7, dict):
         return None, "the task has no S7 section"
@@ -135,8 +150,12 @@ def profile(s7):
     }, None
 
 
-def fraction(prof, verdict):
-    """The share of a criterion's weight a verdict earns: pass 1, partial e.g. 2/5, fail 0."""
+def fraction(prof, verdict, criterion=None):
+    """The share of a criterion's weight a verdict earns: pass 1, partial e.g. 2/5, fail 0. A declared rubric gives
+    each criterion its own award (`awards`); S7 profiles have one set of anchors for all."""
+    award = (prof.get("awards") or {}).get(criterion) if criterion is not None else None
+    if award is not None:
+        return award.get(verdict)
     a = prof["anchors"]
     return {"pass": 1.0, "partial": a["partial"] / a["pass"], "fail": a["fail"] / a["pass"]}.get(
         verdict
@@ -150,7 +169,7 @@ def outcome(prof, verdicts, weights):
     counted = {k: v for k, v in verdicts.items()}
     max_points = sum(float(weights.get(k, prof["weights"].get(k, 0))) for k in counted)
     points = sum(
-        float(weights.get(k, prof["weights"].get(k, 0))) * (fraction(prof, v) or 0.0)
+        float(weights.get(k, prof["weights"].get(k, 0))) * (fraction(prof, v, k) or 0.0)
         for k, v in counted.items()
     )
     share = prof["threshold_points"] / prof["max_points"]

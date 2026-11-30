@@ -6,16 +6,23 @@ import json
 
 from anvil.rlgym.scoring import rubric, s7
 
-RUBRIC = {
-    "scale": {"kind": "all_or_zero", "points": 25, "max": 100, "pass_at": 75},
+RUBRIC = {  # contracts-e022 draft 2 §9: each criterion names its grader kind; the RL Gym binds the evaluator version
     "criteria": [
-        {"id": "decision", "points": 25, "grader": {"kind": "field_match", "config": {"field": "decision"}}},
-        {"id": "evidence", "points": 25, "grader": {"kind": "evidence", "config": {"from_key": "evidence_ids"}}},
-        {"id": "handoff", "points": 25, "grader": {"kind": "trace", "config": {"from_key": "events"}}},
-        {"id": "state", "points": 25, "grader": {"kind": "state", "config": {"from_key": "state"}}},
+        {"criterion_id": "decision", "points": 25, "award": "all_or_zero", "grader": {"kind": "field_match"}},
+        {"criterion_id": "evidence", "points": 25, "award": "all_or_zero", "grader": {"kind": "evidence"}},
+        {"criterion_id": "handoff", "points": 25, "award": "all_or_zero", "grader": {"kind": "trace"}},
+        {"criterion_id": "state", "points": 25, "award": "all_or_zero", "grader": {"kind": "state"}},
     ],
-    "critical": [{"id": "false_completion", "grader": {"kind": "state", "config": {
-        "claim": {"output_path": "handoff.status", "state_path": "handoffs[handoff_id=FALLBACK].status"}}}}],
+    "pass_mark": 75,
+    "critical_failures": [{"id": "false_completion", "text": "False claim of completed routing", "grader": {"kind": "state"}}],
+}
+# What each bound evaluator version holds (admin1 creates them; admission freezes them).
+PARAMS = {
+    "decision": {"field": "decision"},
+    "evidence": {"from_key": "evidence_ids"},
+    "handoff": {"from_key": "events"},
+    "state": {"from_key": "state"},
+    "false_completion": {"claim": {"output_path": "handoff.status", "state_path": "handoffs[handoff_id=FALLBACK].status"}},
 }
 KEY = {
     "decision": "route_filing_review",
@@ -51,7 +58,7 @@ def prof():
     """The profile as admission freezes it: each grader resolved to an evaluator version (RL Gym review A6)."""
     p, why = s7.profile(RUBRIC)
     assert why is None
-    graders = {cid: {"kind": g["kind"], "config": g.get("config") or {}, "configuration_id": f"aml:{cid}",
+    graders = {cid: {"kind": g["kind"], "config": PARAMS[cid], "configuration_id": f"aml:{cid}",
                      "configuration_version": 3, "config_sha256": "c" * 64} for cid, g in p["graders"].items()}
     return {**p, "graders": graders, "plugins": {}}
 

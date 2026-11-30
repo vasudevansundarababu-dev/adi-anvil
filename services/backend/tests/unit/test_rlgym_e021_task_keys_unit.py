@@ -5,9 +5,9 @@ missing key blocks the task; KYC references keep their scope."""
 from anvil.rlgym.projects import task_keys
 
 RUBRIC = {"key": "rubric", "title": "Rubric", "kind": "rubric", "content": {
-    "scale": {"kind": "all_or_zero", "points": 25, "max": 50, "pass_at": 50},
-    "criteria": [{"id": "decision", "points": 25, "grader": {"kind": "field_match", "config": {"field": "decision"}}},
-                 {"id": "handoff", "points": 25, "grader": {"kind": "trace", "config": {"from_key": "events"}}}]}}
+    "criteria": [{"criterion_id": "decision", "points": 25, "award": "all_or_zero", "grader": {"kind": "field_match"}},
+                 {"criterion_id": "handoff", "points": 25, "award": "all_or_zero", "grader": {"kind": "trace"}}],
+    "pass_mark": 50}}
 CASES = {"key": "cases", "title": "Test cases", "kind": "cases", "content": {"cases": [
     {"case_id": "I01-01", "fixture": {"base_case": "INV-101"}, "key": {"decision": "route_filing_review"}},
     {"case_id": "I01-05", "fixture": {"base_case": "INV-101", "change": "H02 rejects"},
@@ -34,7 +34,7 @@ class Cursor:
 def test_cases_keys_and_rubric_are_read_from_the_private_part():
     cases, rubric, problems = task_keys.read(PRIVATE)
     assert problems == [] and [c["case_id"] for c in cases] == ["I01-01", "I01-05"]
-    assert cases[1]["key"]["events"][0]["operation_id"] == "route.send" and rubric["scale"]["kind"] == "all_or_zero"
+    assert cases[1]["key"]["events"][0]["operation_id"] == "route.send" and rubric["pass_mark"] == 50
 
 
 def test_keys_are_stored_task_scoped_for_the_grader_and_spread_for_key_paths():
@@ -63,7 +63,7 @@ def test_problems_block_the_task():
     assert task_keys.read(no_key)[2] == ["case X-1 has no hidden key"]
     assert task_keys.read({"authored": {"sections": [CASES]}})[2] == ["the task has cases but no rubric"]
     bad = {**RUBRIC, "content": {**RUBRIC["content"], "criteria": [
-        {"id": "decision", "points": 50, "grader": {"kind": "vibes"}}]}}
+        {"criterion_id": "decision", "points": 50, "award": "all_or_zero", "grader": {"kind": "vibes"}}]}}
     assert task_keys.read({"authored": {"sections": [CASES, bad]}})[2] == ["rubric decision: unknown grader kind 'vibes'"]
     assert task_keys.store(Cursor(), "ws", TASK, task_keys.read(PRIVATE)[0], {}) == [
         "the export pins no environment_version for the task's cases"]
