@@ -301,6 +301,40 @@ class LiveCaller:
         return out
 
 
+NUDGE_VERSION = "rlgym-format-nudge@2"
+_HOW = (
+    'To call an operation, send {"tool": "<operation>", "args": {...}}. '
+    'To finish, send {"final": {...}} with the output fields.'
+)
+
+
+def format_nudge(text):
+    """D-194 C (owner, 29 Nov 2026): the retry message after an unreadable reply says exactly what is wrong with the
+    reply's format, and how a readable reply looks. It never says anything about the content (no field is named as
+    missing, extra or wrong), and it is the same for every model."""
+    raw = (text or "").strip()
+    if not raw:
+        return "Your reply was empty. " + _HOW
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        embedded = parse_json(raw)
+        if isinstance(embedded, dict):
+            return (
+                'Your reply has text around its JSON object, and the object has no "final" or "tool" key. '
+                "Reply with one JSON object only. " + _HOW
+            )
+        return f"Your reply is not valid JSON ({exc.msg} at character {exc.pos}). Reply with one JSON object only. " + _HOW
+    if not isinstance(value, dict):
+        kind = {list: "a JSON array", str: "a JSON string", bool: "JSON true or false"}.get(
+            type(value), "a JSON number"
+        )
+        if value is None:
+            kind = "JSON null"
+        return f"Your reply is {kind}, not an object. Reply with one JSON object only. " + _HOW
+    return 'Your reply has no "final" or "tool" key. ' + _HOW
+
+
 def reply_problem(text):
     """D-174: why a reply is not an action, in words (the JSON error with its position, or what is missing)."""
     raw = (text or "").strip()
@@ -372,6 +406,7 @@ def live_agent(
         log["max_observation_chars"] = max_observation_chars
         log["max_tool_calls"] = max_tool_calls
         log["final_reader"] = final_reader.VERSION  # D-194: how this episode's final answer was read
+        log["nudge_version"] = NUDGE_VERSION  # D-194 C: the retry message after an unreadable reply
         log["turns"] = []
     nudged = False
     refusals = 0
@@ -452,7 +487,7 @@ def live_agent(
                 yield {"final": None}
                 return
             nudged = True
-            nudge = "Reply with one JSON object only, as described."
+            nudge = format_nudge(out.text)  # D-194 C: what is wrong with the reply's format, never its content
             messages.append({"role": "user", "content": nudge})
             if turn is not None:
                 turn["nudge"] = nudge

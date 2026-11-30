@@ -59,7 +59,7 @@ def test_the_conversation_is_logged_turn_by_turn():
         and t1["observation_chars"] > 1000
         and "[cut: showing 1000 of" in t1["observation_shown"]
     )
-    assert t2["parsed"] == "unreadable" and t2["nudge"].startswith("Reply with one JSON")
+    assert t2["parsed"] == "unreadable" and t2["nudge"].startswith("Your reply ")  # D-194 C: names the format error
     assert t3["parsed"] == "final" and t3["tokens_in"] == 10 and t3["finish_reason"] == "end_turn"
 
 
