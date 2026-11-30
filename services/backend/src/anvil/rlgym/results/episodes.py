@@ -33,6 +33,14 @@ CAUSES = (
 WRITERS = ("admin", "rl_engineer")
 
 
+def config_rules(config):
+    """A configuration's per-tool rule objects. `rules` is a list of them for Python rule checks, but a KYC Judgment
+    rules_applied config may say `"rules": "decisive"` (D-198); that names a mode, not rules, so there are none here.
+    (30 Nov: iterating that string's characters broke every run-0256 episode page.)"""
+    rules = (config or {}).get("rules") if isinstance(config, dict) else None
+    return [r for r in rules if isinstance(r, dict)] if isinstance(rules, list) else []
+
+
 def _episode(c, ws, episode_id):
     row = c.execute(
         """SELECT e.*, r.name run_name, r.state run_state, r.project_id, p.name project_name, m.manifest, m.manifest_sha256,
@@ -198,7 +206,7 @@ def view(c, ws, actor, episode_id):
             (ws, r["configuration_id"], r["configuration_version"]),
         ).fetchone()
         nodes = {SKILL_NODE.get(ev.get("skill_group"))}
-        for rule in (cfg or {}).get("config", {}).get("rules", []):
+        for rule in config_rules((cfg or {}).get("config")):
             if rule.get("tool") in node_of:
                 nodes.add(node_of[rule["tool"]])
         for line in r.get("block_lines") or []:
