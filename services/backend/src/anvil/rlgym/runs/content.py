@@ -334,6 +334,67 @@ def pin(content_type, ref):
     return {"content_type": content_type, "id": str(ref["id"]), "version": str(ref["version"]), "sha256": ref["sha256"]}
 
 
+def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None):
+    """The manifest's `content` for a run whose tasks bring their own content (Authoring's v2 export), or (None, [])
+    when none does (every KYC run). Per task: its profiles and library revision (stored at import; each must still be
+    in the store). Per (task, case) pair selected: its dataset case (Studio's, fetched by hash now when not stored,
+    verified, and naming the record the agent works on), its script and clock. For the run: the template's refusals.
+    `tasks` are admission's task rows with `private_v2` (the v2 private part); `operations` the environment's operation
+    ids (None: not known), checked against every scripted and refused operation. Returns (part, problems)."""
+    from anvil.rlgym.runs.sampling import OWN
+
+    own = {(t["task_id"], t["revision"]): t["private_v2"] for t in tasks or [] if t.get("private_v2")}
+    if not own:
+        return None, []
+    problems, part = [], {"tasks": {}}
+    engine = {}
+    for (tid, rev), private in sorted(own.items()):
+        pins = private.get("pins") or {}
+        entry = {"profiles": [], "cases": {}}
+        for p in pins.get("profiles") or []:
+            entry["profiles"].append(pin("profile", p))
+        if pins.get("library_revision"):
+            entry["library_revision"] = pin("library_revision", pins["library_revision"])
+        for p in [*entry["profiles"], *([entry["library_revision"]] if entry.get("library_revision") else [])]:
+            if get(c, p["content_type"], p["sha256"], ws) is None:
+                problems.append(f"task {tid}: its {p['content_type']} {p['id']} v{p['version']} is not in the content store")
+        part["tasks"][task_key(tid, rev)] = entry
+        engine[(tid, rev)] = {cs["case_id"]: cs for cs in private.get("cases") or [] if isinstance(cs, dict)}
+    for case in selected or []:
+        mine = case.get(OWN)
+        key = (mine["task_id"], mine["revision"]) if mine else None
+        if key not in own:
+            continue
+        tid, cid = key[0], case["case_id"]
+        cs = engine[key].get(cid)
+        if cs is None or not isinstance(cs.get("case_ref"), dict):
+            problems.append(f"task {tid} case {cid}: no case_ref was imported for it")
+            continue
+        try:
+            env = fetch(c, "studio", "dataset_case", cs["case_ref"], None, fetched_by="admission", fetcher=fetcher)
+        except GymError as exc:
+            problems.append(f"task {tid} case {cid}: {exc.message}")
+            continue
+        body = env.get("body") if isinstance(env.get("body"), dict) else {}
+        leaked = [f for f in KEY_FIELDS if f in body]
+        if leaked:
+            problems.append(f"task {tid} case {cid}: the dataset case carries {', '.join(leaked)}; keys never go to the engine")
+        if subject_line(body) is None:
+            problems.append(f"task {tid} case {cid}: the dataset case names no subject {{collection, id}} for the agent")
+        for s in cs.get("script") or []:
+            if operations is not None and s.get("operation_id") not in operations:
+                problems.append(f"task {tid} case {cid}: scripted operation {s.get('operation_id')} is not one the "
+                                "environment offers")
+        part["tasks"][task_key(*key)]["cases"][cid] = {
+            "case": ref(env), **{k: cs[k] for k in ("script", "clock") if cs.get(k)}}
+    if refuse:
+        part["refuse"] = refuse
+        for r in refuse:
+            if operations is not None and r.get("operation_id") not in operations:
+                problems.append(f"the template refuses operation {r.get('operation_id')}, which the environment doesn't offer")
+    return part, problems
+
+
 def load_episode(c, ws, manifest, episode):
     """(block, sent) for one episode's reset, every envelope loaded from the store and re-verified against its pin.
     The task's part is found by the episode's task and revision, the case's by the episode's case id within it.

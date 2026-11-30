@@ -12,14 +12,13 @@ import psycopg
 import pytest
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from test_e021_content_store import _guard
 
 from anvil.rlgym import integrations
 from anvil.rlgym.common import Actor, GymError
 from anvil.rlgym.projects import export_v2, task_keys
 from anvil.rlgym.projects import service as projects
 from anvil.rlgym.runs import content
-
-from test_e021_content_store import _guard
 
 FORGE = Actor("adi-forge", "service", "ADI Forge")
 PROFILE = {

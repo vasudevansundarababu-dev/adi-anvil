@@ -22,6 +22,7 @@ from anvil.rlgym.common import GymError, audit, emit, new_id, require, sha
 from anvil.rlgym.runs import (
     aliasing,
     clauses,
+    content,
     images,
     instructions,
     lanes,
@@ -323,6 +324,9 @@ def admission_check(ctx, body):
             ).fetchone()
             from anvil.rlgym.projects import task_keys
 
+            # E-022: a v2 task's private part also holds each case's engine content and its pins (frozen below).
+            if task_keys.is_v2((private or {}).get("content")):
+                t["private_v2"] = private["content"]
             # E-021 / E-022: the rubric (a v2 task's own, or KYC's S7 read from its keyed sections exactly as before).
             s7_section = task_keys.rubric_of((private or {}).get("content"))
             if s7_section is None:
@@ -635,7 +639,22 @@ def admission_check(ctx, body):
         # E-012 step 5: an environment that loads its library at run time needs a pinned revision approved for runs;
         # a pin on an environment that carries its own library is refused. Neither: nothing changes (no item).
         lib_pin, lib_blocked = None, False
-        if env:
+        own_library = [t for t in resolved.get("tasks") or [] if ((t.get("private_v2") or {}).get("pins") or {}).get(
+            "library_revision")]
+        if env and own_library:
+            # E-022: each task pins its own library revision (two projects of one template each bring their bank's),
+            # sent with its episodes' content; a suite-wide pin would be a second, conflicting library.
+            suite_pin = suites.library_pin(ctx.c, sv["id"])
+            lib_blocked = suite_pin is not None
+            item(
+                "library_revision",
+                not lib_blocked,
+                "Library revision pinned by each task",
+                "The suite pins a library revision, but its tasks each pin their own; remove the suite's pin"
+                if lib_blocked
+                else None,
+            )
+        elif env:
             lib = suites.library_state(ctx.c, ctx.ws, sv)
             if lib["accepts"] or lib["pinned"]:
                 lib_blocked = lib["problem"] is not None
@@ -650,6 +669,37 @@ def admission_check(ctx, body):
                 if ok:
                     lib_pin = library_pin.manifest_part(lib["pinned"])
                     resolved["library_revision"] = lib_pin
+        # E-022: what each episode's reset carries for tasks that bring their own content (Authoring's v2 export), frozen
+        # here and re-verified by the worker per episode. A task pinned to another environment version than the bound
+        # one is refused (its keys and scripts were approved there).
+        v2_tasks = [t for t in resolved.get("tasks") or [] if t.get("private_v2")]
+        if env and v2_tasks:
+            from anvil.rlgym.projects import export_v2
+
+            elsewhere = [
+                f"{t['task_id'][:8]} r{t['revision']} was approved on "
+                f"{export_v2.environment_version_id(t['private_v2']['pins'])}, not the bound {env['version']['id']}"
+                for t in v2_tasks
+                if export_v2.environment_version_id(t["private_v2"]["pins"]) != env["version"]["id"]
+            ]
+            ops = (env_row or {}).get("operations")
+            frozen, why = content.freeze(
+                ctx.c,
+                ctx.ws,
+                v2_tasks,
+                selected,
+                refuse=(activation or {}).get("refuse"),
+                operations={o.get("operation_id") for o in ops if isinstance(o, dict)} if isinstance(ops, list) else None,
+            )
+            problems = elsewhere + why
+            item(
+                "content",
+                not problems,
+                f"Content pinned and fetched by hash ({sum(len(x['cases']) for x in (frozen or {}).get('tasks', {}).values())}"
+                f" cases of {len(v2_tasks)} tasks)",
+                "; ".join(problems[:6]) + (" …" if len(problems) > 6 else "") if problems else None,
+            )
+            resolved["content"] = frozen
         # A run-time library with no usable pin is never graded with the image's own library: no judgment part.
         if env and selected and not lib_blocked:
             # KYC Judgment v1: the pinned library and the cases' facts, frozen for grading (v8: nothing, no call).
@@ -1074,6 +1124,8 @@ def _manifest(run_id, check):
         **({"judgment": r["judgment"]} if r.get("judgment") else {}),
         # E-012: the pinned library revision the environment loads and grading uses (absent without a pin).
         **({"library_revision": r["library_revision"]} if r.get("library_revision") else {}),
+        # E-022: each episode's reset content, per task and per (task, case) (absent for runs without it, e.g. KYC).
+        **({"content": r["content"]} if r.get("content") else {}),
         # D-034: per criterion, the hash of what scores it and its plain description (absent before D-034).
         **({"graders": r["graders"]} if r.get("graders") else {}),
         "plugins": r.get("plugins") or {},

@@ -296,3 +296,97 @@ def test_the_tasks_library_revision_is_sent_as_a_content_part_and_its_echo_check
                        {"assignment": "x"}, lambda: session_for(ContentEngine(echo_tamper="library_revision")),
                        episode_content=ec)
     assert e.value.code == "CONTENT_BLOCKED" and "library_revision" in e.value.message
+
+
+# --- admission freezes each task's and each pair's content (content.freeze) -------------------------------------
+
+
+def _private(tid, profile, library, *cases):
+    return {"schema": "rlgym.task-private.v2",
+            "pins": {"profiles": [{"id": profile["id"], "version": int(profile["version"]), "sha256": profile["sha256"]}],
+                     "library_revision": {"id": library["id"], "version": int(library["version"]),
+                                          "sha256": library["sha256"]},
+                     "environment": {"id": "engine-env", "version": 1}, "dataset": {"alias": "aml", "version": 1}},
+            "cases": list(cases)}
+
+
+def _engine_case(cid, case_env, **extra):
+    alias, _, dataset_case = case_env["id"].partition(".")
+    return {"case_id": cid, "case_ref": {"dataset_alias": alias, "dataset_version": int(case_env["version"]),
+                                         "case_id": dataset_case, "sha256": case_env["sha256"]}, **extra}
+
+
+def test_admission_freezes_each_tasks_profiles_library_and_each_pairs_case(monkeypatch):
+    from anvil.rlgym.runs import sampling
+
+    india_case = envelope(CASE, "dataset_case", 1, "aml.C-01")
+    us_case = envelope({**CASE, "variant": "us"}, "dataset_case", 1, "aml.C-01us")
+    for e in (india_case, us_case):
+        e["owner_app"] = "studio"
+    _store(monkeypatch, INDIA, US, LIB_IN, LIB_US)  # Authoring's, stored at import
+    served = {e["sha256"]: e for e in (india_case, us_case)}
+    asked = []
+
+    def studio(owner, sha):
+        asked.append((owner, sha))
+        return served[sha]
+
+    monkeypatch.setattr(content, "put", lambda c, env, workspace_id=None, fetched_by="rlgym": content.ref(env))
+    tasks = [
+        {"task_id": "T-IN", "revision": 1, "case_selector": {"case_ids": ["C-01"]},
+         "private_v2": _private("T-IN", INDIA, LIB_IN, _engine_case("C-01", india_case, script=SCRIPT,
+                                                                     clock={"now": "2026-11-12T09:30:00",
+                                                                            "time_zone": "Asia/Kolkata"}))},
+        {"task_id": "T-US", "revision": 3, "case_selector": {"case_ids": ["C-01"]},
+         "private_v2": _private("T-US", US, LIB_US, _engine_case("C-01", us_case))},
+    ]
+    pairs, _ = sampling.own_pairs(tasks)
+    part, problems = content.freeze(None, "ws", tasks, pairs, refuse=REFUSE,
+                                    operations={"records.read", "route.send", "rating.change"}, fetcher=studio)
+    assert problems == [] and [o for o, _ in asked] == ["studio", "studio"]
+    assert part["refuse"] == REFUSE and set(part["tasks"]) == {"T-IN@r1", "T-US@r3"}
+    india, us = part["tasks"]["T-IN@r1"], part["tasks"]["T-US@r3"]
+    assert india["profiles"] == [content.ref(INDIA)] and us["library_revision"] == content.ref(LIB_US)
+    assert india["cases"]["C-01"] == {"case": content.ref(india_case), "script": SCRIPT,
+                                      "clock": {"now": "2026-11-12T09:30:00", "time_zone": "Asia/Kolkata"}}
+    assert us["cases"]["C-01"] == {"case": content.ref(us_case)}
+    # What admission froze is exactly what each episode loads.
+    _store(monkeypatch, INDIA, US, LIB_IN, LIB_US, india_case, us_case)
+    block, _ = content.load_episode(None, "ws", {"content": part}, {"task_id": "T-US", "task_revision": 3,
+                                                                    "case_id": "C-01"})
+    assert block["case"]["body"]["variant"] == "us" and block["profiles"][0]["id"] == "prj_b.us"
+    # KYC runs freeze nothing.
+    assert content.freeze(None, "ws", [{"task_id": "K", "revision": 1, "case_selector": {}}], []) == (None, [])
+
+
+def test_admission_names_every_content_problem(monkeypatch):
+    from anvil.rlgym.runs import sampling
+
+    keyed = envelope({**CASE, "expected": {"decision": "x"}}, "dataset_case", 1, "aml.C-02")
+    nameless = envelope({"collections": {}}, "dataset_case", 1, "aml.C-03")
+    for e in (keyed, nameless):
+        e["owner_app"] = "studio"
+    served = {e["sha256"]: e for e in (keyed, nameless)}
+
+    def studio(owner, sha):
+        if sha not in served:
+            raise GymError("NOT_FOUND", "Studio has no content with sha256 " + sha[:12])
+        return served[sha]
+
+    _store(monkeypatch, INDIA)  # the library revision is missing from the store
+    monkeypatch.setattr(content, "put", lambda c, env, workspace_id=None, fetched_by="rlgym": content.ref(env))
+    missing = {"id": "aml.C-04", "version": "1", "sha256": "9" * 64}
+    task = {"task_id": "T-IN", "revision": 1, "case_selector": {"case_ids": ["C-02", "C-03", "C-04"]},
+            "private_v2": _private("T-IN", INDIA, LIB_IN,
+                                   _engine_case("C-02", keyed, script=[{"operation_id": "teleport", "call_n": 1,
+                                                                        "returns": {"status": "completed"}}]),
+                                   _engine_case("C-03", nameless), _engine_case("C-04", missing))}
+    pairs, _ = sampling.own_pairs([task])
+    _, problems = content.freeze(None, "ws", [task], pairs, refuse=[{"operation_id": "fly", "reason": "no"}],
+                                 operations={"records.read", "route.send"}, fetcher=studio)
+    assert "task T-IN: its library_revision plx-india v1 is not in the content store" in problems
+    assert "task T-IN case C-02: the dataset case carries expected; keys never go to the engine" in problems
+    assert "task T-IN case C-02: scripted operation teleport is not one the environment offers" in problems
+    assert "task T-IN case C-03: the dataset case names no subject {collection, id} for the agent" in problems
+    assert any(p.startswith("task T-IN case C-04: Studio has no content") for p in problems)
+    assert "the template refuses operation fly, which the environment doesn't offer" in problems
