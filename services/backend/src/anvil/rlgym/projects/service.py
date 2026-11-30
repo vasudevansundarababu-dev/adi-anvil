@@ -478,6 +478,19 @@ def receive_export(c, ws, actor, project_id, body):
         if no_instructions:
             state, reason = "blocked", f"TASK_NO_INSTRUCTIONS: {no_instructions}"
             blocked.append({"task_id": task["task_id"], "reason": "TASK_NO_INSTRUCTIONS"})
+        # E-020 / E-021 (stage 5): the task's own cases, hidden keys and rubric (private part, listed sections). Their
+        # case IDs go into the selector; each key is stored for the grader only; a bad rubric or key blocks the task.
+        from anvil.rlgym.projects import task_keys
+
+        selector = task["case_selector"]
+        own_cases, own_rubric, key_problems = task_keys.read(package["private"])
+        if own_cases:
+            selector = {**selector, "case_ids": [cs["case_id"] for cs in own_cases]}
+            if not key_problems:
+                key_problems = task_keys.store(c, ws, task, own_cases, task_keys.pins_of(body, task))
+        if key_problems:
+            state, reason = "blocked", "TASK_CASES_INVALID: " + "; ".join(key_problems[:5])
+            blocked.append({"task_id": task["task_id"], "reason": "TASK_CASES_INVALID"})
         # E-002: the export's selected clause versions (approved-task-export.v1 policy_clauses, optional). An invalid
         # clause blocks the task here, so a run never meets it.
         policy_clauses = task.get("policy_clauses") or None
@@ -501,7 +514,7 @@ def receive_export(c, ws, actor, project_id, body):
                 task.get("title") or task["task_id"],
                 task["package_ref"],
                 task["package_sha256"],
-                Jsonb(task["case_selector"]),
+                Jsonb(selector),
                 f"rlgym-pkg://{task['package_sha256']}/actor",
                 f"rlgym-pkg://{task['package_sha256']}/private",
                 state,

@@ -1399,7 +1399,12 @@ def start(ctx, body):
             {"run_id": run_id, "project_id": project_id, "reasons": reasons},
         )
         return {"run": get_run(ctx, run_id), "refused": True, "check": public_check(check)}
-    _fetch_references(ctx, r["env"]["version"]["id"], [c["case_id"] for c in r["selected"]])
+    # E-020: cases a task brings itself are graded with the task's own key (stored at import); only the others are
+    # Studio's to answer.
+    from anvil.rlgym.runs.sampling import task_case_ids
+
+    own = {i for t in (r.get("tasks") or []) for i in task_case_ids(t)}
+    _fetch_references(ctx, r["env"]["version"]["id"], [c["case_id"] for c in r["selected"] if c["case_id"] not in own])
     manifest = _manifest(run_id, check)
     ctx.c.execute(
         """INSERT INTO runs.runs(id,workspace_id,project_id,name,suite_version_id,model_set,attempts,budget_usd,episode_timeout_s,

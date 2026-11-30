@@ -486,9 +486,11 @@ def score_case(c, ws, episode, pass_row, manifest, sealed):
     # D-194 A: the final answer as reader v2 reads it (a copy; the sealed bundle is never changed).
     bundle = final_reader.scored_bundle(read_sealed(sealed), manifest)
     missing = bundle.get(final_reader.FLAG)
+    from anvil.rlgym.projects import task_keys
+
     ref_row = c.execute(
         "SELECT * FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s AND case_id=%s",
-        (ws, manifest["environment"]["version_id"], episode["case_id"]),
+        (ws, task_keys.reference_scope(manifest, episode), episode["case_id"]),
     ).fetchone()
     if not ref_row or sha(ref_row["reference"]) != ref_row["reference_sha256"]:
         raise GymError("HASH_MISMATCH", "Reference answer missing or altered; not scored")
