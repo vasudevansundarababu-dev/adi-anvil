@@ -302,10 +302,15 @@ class OpenEnvSession:
         out = self.bridge.call("POST", "/reset", body)
         if out.get("status") != 200:
             err = out.get("body") if isinstance(out.get("body"), dict) else {}
+            # Studio 9a0b179: details.reason is library_revision_unavailable (404 not found; 409 hash mismatch or an
+            # environment with its own library) or library_revision_incompatible (409: a bulletin names a rule the
+            # revision lacks). A refused reset changes nothing in the environment.
+            reason = (err.get("details") or {}).get("reason") or err.get("code")
             raise GymError(
                 "LIBRARY_REVISION_BLOCKED",
                 f"Blocked: the environment couldn't load the pinned {library_pin.label(self.library_revision)} "
-                f"({err.get('code') or 'http_' + str(out.get('status'))})",
+                f"({reason or 'http_' + str(out.get('status'))}, HTTP {out.get('status')})",
+                {"reason": reason, "status": out.get("status")},
             )
         got = out.get("body") or {}
         return got, library_pin.served(self.library_revision, got.get("observation"))

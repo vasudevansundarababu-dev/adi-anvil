@@ -152,6 +152,44 @@ def test_an_unloadable_revision_blocks_the_episode():
     assert library_pin.UNAVAILABLE in e.value.message
 
 
+def test_the_library_travels_inline_only_when_it_is_the_pinned_revision():
+    """Studio 9a0b179: the image makes no network call, so the reset carries the library admission froze (its hash
+    is the pin's). A judgment part of another revision is never sent."""
+    lib = {"rules": []}
+    pin = library_pin.with_library(PIN, {"library": lib, "library_sha256": A})
+    assert library_pin.reset_body(pin)["library_revision"]["library"] == lib
+    other = library_pin.with_library(PIN, {"library": lib, "library_sha256": B})
+    assert "library" not in library_pin.reset_body(other)["library_revision"]
+    assert library_pin.with_library(None, {"library": lib}) is None
+    assert "library" not in library_pin.manifest_part(pin)  # the manifest and receipts carry id and hash only
+
+
+@pytest.mark.parametrize(
+    "status,reason",
+    [(404, "library_revision_unavailable"), (409, "library_revision_unavailable"), (409, "library_revision_incompatible")],
+)
+def test_studio_refusals_block_with_their_reason(status, reason):
+    class Refusing(Sim):
+        def call(self, method, path, body=None):
+            if path == "/reset" and body:
+                return {"status": status, "body": {"code": "CONFLICT", "details": {"reason": reason}}}
+            return super().call(method, path, body)
+
+    with pytest.raises(GymError) as e:
+        _session(Refusing(), PIN).request({"op": "reset", "case_id": "c1"})
+    assert e.value.code == "LIBRARY_REVISION_BLOCKED" and reason in e.value.message
+    assert e.value.details == {"reason": reason, "status": status}
+
+
+def test_studios_echo_shape_is_accepted():
+    """Studio echoes {revision_id, sha256, rule_count} at the top and in the observation; RL Gym reads the
+    observation's."""
+    sim = LibSim(echo={"revision_id": PIN["revision_id"], "sha256": A, "rule_count": 211})
+    out = _session(sim, {**PIN, "library": {"rules": []}}).request({"op": "reset", "case_id": "c1"})
+    assert out["library_revision"]["rule_count"] == 211
+    assert sim.reset_bodies[0]["library_revision"]["library"] == {"rules": []}
+
+
 def test_a_blocked_episode_is_never_retried_and_the_bundle_records_the_revision():
     src = inspect.getsource(worker.run_episode)
     assert '"LIBRARY_REVISION_BLOCKED"' in src  # in the no-retry codes: errored, never scored

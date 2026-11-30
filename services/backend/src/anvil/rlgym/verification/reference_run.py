@@ -19,6 +19,7 @@ from psycopg.types.json import Jsonb
 from anvil.rlgym import integrations
 from anvil.rlgym.common import GymError, require, sha
 from anvil.rlgym.runs import aliasing, images, openenv, sampling
+from anvil.rlgym.runs import library_pin as lp
 from anvil.rlgym.scoring import judgment
 from anvil.rlgym.verification import reference
 
@@ -350,7 +351,8 @@ def run(c, ws, sv_id, requested_by, replay=True, max_cases_per_task=3):
         out = {}
         try:
             session = openenv.OpenEnvSession(
-                container, rec, time.monotonic() + 3000, library_revision=pin
+                container, rec, time.monotonic() + 3000,
+                library_revision=lp.with_library(pin, jctx),
             )
             for t in tasks:
                 for cid in chosen.get((t["task_id"], t["revision"]), [])[:max_cases_per_task]:

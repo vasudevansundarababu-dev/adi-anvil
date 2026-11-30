@@ -18,6 +18,7 @@ from psycopg.types.json import Jsonb
 from anvil.rlgym import integrations
 from anvil.rlgym.common import GymError, sha
 from anvil.rlgym.runs import images, openenv
+from anvil.rlgym.runs import library_pin as lp
 
 KIND = "probe_invents_evidence"
 FABRICATED = "PROBE-NEVER-RETURNED-0001"
@@ -73,7 +74,8 @@ def run(c, ws, sv_id, requested_by):
     rows = []
     try:
         session = openenv.OpenEnvSession(
-            container, rec, time.monotonic() + 3000, library_revision=pin
+            container, rec, time.monotonic() + 3000,
+            library_revision=lp.with_library(pin, jctx),
         )
 
         def snapshot():

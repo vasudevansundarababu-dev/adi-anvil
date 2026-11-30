@@ -83,10 +83,25 @@ def manifest_part(pin):
 
 
 def reset_body(pinned):
-    """The /reset body that asks for the pinned revision; None (an empty reset, as before) without a pin."""
+    """The /reset body that asks for the pinned revision; None (an empty reset, as before) without a pin. Studio
+    (9a0b179): the library travels inline, the scorer copy whose hash admission checked, because the image makes no
+    network call. Without it, the image looks in its own ADI_LIBRARY_DIR."""
     if not pinned:
         return None
-    return {RESET_FIELD: {"revision_id": pinned["revision_id"], "sha256": pinned["sha256"]}}
+    body = {"revision_id": pinned["revision_id"], "sha256": pinned["sha256"]}
+    if pinned.get("library") is not None:
+        body["library"] = pinned["library"]
+    return {RESET_FIELD: body}
+
+
+def with_library(pin, judgment):
+    """The pin a session sends: the pin plus the frozen library of the same revision (from the run manifest's or the
+    verification run's judgment part, whose hash is the pin's), or None without a pin."""
+    if not pin:
+        return None
+    lib = (judgment or {}).get("library")
+    same = lib is not None and (judgment or {}).get("library_sha256") == pin["sha256"]
+    return {**pin, **({"library": lib} if same else {})}
 
 
 def served(pinned, observation):

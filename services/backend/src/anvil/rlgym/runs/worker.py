@@ -631,7 +631,7 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
             instance["container"],
             openenv.recipe(instance["env"]),
             deadline,
-            library_revision=pinned_lib,
+            library_revision=library_pin.with_library(pinned_lib, m.get("judgment")),
         )
     else:
         session = images.EnvSession.docker(instance["container"], deadline)
