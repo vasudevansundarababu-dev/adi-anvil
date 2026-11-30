@@ -189,6 +189,12 @@ def test_project_sections_carry_the_projects_own_agent_visible_values_in_the_tem
                                                   "Bank profile"]
     text = instructions.build({"sections": sections})["text"]
     assert "## Operating constraints\nLimits: Escalate within one business day" in text
+    # Authoring always sends each such section at its confirmed version; an optional field left empty sends values {}:
+    # nothing is rendered for it and the task isn't blocked.
+    empty = {**TASK, "project_sections": [{"key": "constraints", "title": "Operating constraints",
+                                           "kind": "constraints", "version": 1, "values": {}}]}
+    sections, problems = template_v2.join(profile, empty, LIBRARY, BOUND)
+    assert problems == [] and "Operating constraints" not in [s["title"] for s in sections]
     bad = {**TASK, "project_sections": [
         {"key": "constraints", "title": "Other", "kind": "constraints", "values": {"notes": "x", "extra": "y"}},
         {"key": "bank", "title": "Bank profile", "kind": "profile", "values": {}}]}
