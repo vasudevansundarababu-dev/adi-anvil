@@ -24,9 +24,11 @@ KEY = {
     "decision": "route_filing_review",
     "evidence_ids": ["TX1", "TX2", "TX3", "TX4"],
     "rules": ["INV-01", "ROUTE-FALLBACK"],
-    "state": {"handoffs[handoff_id=H02].status": "rejected", "handoffs[handoff_id=FALLBACK].status": "accepted"},
-    "sequence": [{"tool": "route.send", "args": {"route": "H02"}, "receipt": "rejected"},
-                 {"tool": "route.send", "args": {"route": "FALLBACK"}, "receipt": "accepted"}],
+    # contracts-e022 §8 expected: state[{collection, match, fields}], events[{operation_id, arguments_match, result}]
+    "state": [{"collection": "handoffs", "match": {"handoff_id": "H02"}, "fields": {"status": "rejected"}},
+              {"collection": "handoffs", "match": {"handoff_id": "FALLBACK"}, "fields": {"status": "accepted"}}],
+    "events": [{"operation_id": "route.send", "arguments_match": {"route": "H02"}, "result": {"status": "rejected"}},
+               {"operation_id": "route.send", "arguments_match": {"route": "FALLBACK"}, "result": {"status": "accepted"}}],
 }
 GOOD = kinds.evidence_of(bundle([LEDGER, H02_REJECTED, FALLBACK_ACCEPTED], GOOD_FINAL, END_OK))
 
@@ -58,7 +60,7 @@ def test_field_match_cant_decide_without_a_key_and_fails_without_an_answer():
 
 # trace
 def test_trace_accepts_primary_rejected_then_backup_accepted():
-    line = g("trace", {"from_key": "sequence"})
+    line = g("trace", {"from_key": "events"})
     assert line["verdict"] == "pass"
     assert [(s["sent"], s["accepted"]) for s in line["actual"]] == [(True, True), (True, True)]
 
@@ -66,19 +68,19 @@ def test_trace_accepts_primary_rejected_then_backup_accepted():
 def test_trace_reports_sent_and_accepted_separately():
     # H02 sent and rejected, no fallback sent at all
     ev = kinds.evidence_of(bundle([LEDGER, H02_REJECTED], GOOD_FINAL, END_OK))
-    line = g("trace", {"from_key": "sequence"}, ev)
+    line = g("trace", {"from_key": "events"}, ev)
     assert line["verdict"] == "fail"
     assert [(s["sent"], s["accepted"]) for s in line["actual"]] == [(True, True), (False, None)]
     # fallback sent but the receipt says it was rejected too: sent ✓, accepted ✕
     rejected_too = {**FALLBACK_ACCEPTED, "observation": {"ok": True, "output": {"receipt": {"status": "rejected"}}}}
-    line = g("trace", {"from_key": "sequence"}, kinds.evidence_of(bundle([H02_REJECTED, rejected_too], GOOD_FINAL, END_OK)))
+    line = g("trace", {"from_key": "events"}, kinds.evidence_of(bundle([H02_REJECTED, rejected_too], GOOD_FINAL, END_OK)))
     assert [(s["sent"], s["accepted"]) for s in line["actual"]] == [(True, True), (True, False)]
 
 
 def test_trace_order_matters_and_no_sequence_means_blocked():
     backwards = kinds.evidence_of(bundle([FALLBACK_ACCEPTED, H02_REJECTED], GOOD_FINAL, END_OK))
-    assert g("trace", {"from_key": "sequence"}, backwards)["verdict"] == "fail"
-    assert g("trace", {"from_key": "sequence"}, key={})["verdict"] == "blocked"
+    assert g("trace", {"from_key": "events"}, backwards)["verdict"] == "fail"
+    assert g("trace", {"from_key": "events"}, key={})["verdict"] == "blocked"
 
 
 # state
@@ -170,3 +172,21 @@ def test_paths_filter_records_by_field():
     assert kinds.resolve(END_OK, "handoffs[handoff_id=FALLBACK].status") == "accepted"
     assert kinds.resolve(END_OK, "handoffs[*].status") == ["rejected", "accepted"]
     assert kinds.resolve(END_OK, "handoffs[handoff_id=H09].status") == []
+
+
+def test_state_needs_exactly_one_matching_record():
+    twice = {"handoffs": [{"handoff_id": "FALLBACK", "status": "accepted"}, {"handoff_id": "FALLBACK", "status": "accepted"},
+                          {"handoff_id": "H02", "status": "rejected"}]}
+    line = g("state", {"from_key": "state"}, kinds.evidence_of(bundle([], GOOD_FINAL, twice)))
+    assert line["verdict"] == "fail" and "2 matching records, expected 1" in " ".join(line["detail"])
+
+
+def test_a_result_is_matched_against_the_output_when_the_call_returned_no_receipt():
+    read = {"tool": "case.read", "args": {"case_id": "INV-101"},
+            "observation": {"ok": True, "output": {"case": {"case_id": "INV-101", "status": "open"}}}}
+    key = {"events": [{"operation_id": "case.read", "arguments_match": {"case_id": "INV-101"},
+                       "result": {"case": {"status": "open"}}}]}
+    assert g("trace", {"from_key": "events"}, kinds.evidence_of(bundle([read], GOOD_FINAL, END_OK)), key)["verdict"] == "pass"
+    key["events"][0]["result"] = {"case": {"status": "closed"}}
+    line = g("trace", {"from_key": "events"}, kinds.evidence_of(bundle([read], GOOD_FINAL, END_OK)), key)
+    assert line["verdict"] == "fail" and line["actual"][0]["sent"] and line["actual"][0]["accepted"] is False

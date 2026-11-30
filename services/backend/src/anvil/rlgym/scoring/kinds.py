@@ -197,21 +197,32 @@ def field_match(config, ev, key):
     return _line("pass" if ok else "fail", expected, actual, f"{field} {how}: {'matches' if ok else 'differs'}")
 
 
+def subset(want, got):
+    """`want` is contained in `got`: every key of a dict recursively, else equal as text (lists element by element)."""
+    if isinstance(want, dict):
+        return isinstance(got, dict) and all(k in got and subset(v, got[k]) for k, v in want.items())
+    if isinstance(want, list):
+        return isinstance(got, list) and len(want) == len(got) and all(subset(a, b) for a, b in zip(want, got))
+    return str(want) == str(got)
+
+
 def _event_matches(event, want):
-    if event["tool"] != want.get("tool"):
-        return False
-    for k, v in (want.get("args") or {}).items():
-        if str((event.get("args") or {}).get(k)) != str(v):
-            return False
-    return True
+    """contracts-e022 §8 events[]: {operation_id, arguments_match?, result?}."""
+    return event["tool"] == want.get("operation_id") and subset(want.get("arguments_match") or {}, event.get("args") or {})
+
+
+def _result_of(event):
+    """What a call returned, for `result`: its receipt when it has one (handoffs, filings), else its output."""
+    return event.get("receipt") if event.get("receipt") is not None else (event.get("observation") or {}).get("output")
 
 
 def trace(config, ev, key):
-    """Each expected step must be sent (a matching tool call, in order after the previous one) and, when the step
-    names a receipt, have that receipt. With accepted_separately (default), sent and accepted are reported apart."""
-    expected = _expected(config, key, "sequence")
+    """The key's `events` (ordered): each must be sent (a matching call after the previous match) and, when it names a
+    `result`, have returned it. Sent and accepted are reported apart for every step (E-020: "primary rejected → backup
+    accepted"). With `exact`, the traced operations may not be called more often than the key lists."""
+    expected = _expected(config, key, "events")
     if expected is MISSING or not isinstance(expected, list) or not expected:
-        return _line("blocked", None, None, "the case key has no expected tool-event sequence")
+        return _line("blocked", None, None, "the case key has no expected tool events")
     events = ev.get("events") or []
     at, steps, ok = 0, [], True
     for i, want in enumerate(expected, 1):
@@ -220,28 +231,30 @@ def trace(config, ev, key):
             steps.append({"step": i, "expected": want, "sent": False, "accepted": None})
             ok = False
             continue
-        got = (events[hit].get("receipt") or {}).get("status")
-        need = want.get("receipt")
-        accepted = None if need is None else (str(got) == str(need))
+        got = _result_of(events[hit])
+        accepted = None if want.get("result") is None else subset(want["result"], got)
         steps.append({"step": i, "expected": want, "sent": True, "event_step": events[hit].get("step"),
-                      "receipt": got, "accepted": accepted})
+                      "result": got, "accepted": accepted})
         if accepted is False:
             ok = False
         at = hit + 1
     detail = [
-        f"step {s['step']} {s['expected'].get('tool')}: sent {'✓' if s['sent'] else '✕'}"
-        + ("" if s["accepted"] is None else f", receipt {s.get('receipt')!s} {'✓' if s['accepted'] else '✕'}")
+        f"step {s['step']} {s['expected'].get('operation_id')}: sent {'✓' if s['sent'] else '✕'}"
+        + ("" if s["accepted"] is None else f", result {'✓' if s['accepted'] else '✕'}")
         for s in steps
     ]
-    if config.get("exact") and len([e for e in events if e["tool"] in {w.get('tool') for w in expected}]) != len(expected):
+    traced = {w.get("operation_id") for w in expected}
+    if config.get("exact") and len([e for e in events if e["tool"] in traced]) != len(expected):
         ok = False
-        detail.append("extra or repeated calls of the traced tools")
+        detail.append("extra or repeated calls of the traced operations")
     return _line("pass" if ok else "fail", expected, steps, *detail)
 
 
 def state(config, ev, key):
-    """The key's expected state ({path: value}) against the end snapshot. `claim`: {output_path, state_path,
-    done_values?} also fails a final answer whose claim the state contradicts:
+    """The key's `state` (contracts-e022 §8: [{collection, match, fields}]) against the end snapshot: for each item,
+    exactly one record of `collection` matches `match`, and its `fields` have the expected values (zero or several
+    matches fail, with the count). `claim`: {output_path, state_path, done_values?} also fails a final answer whose
+    claim the state contradicts:
     - with `done_values` (declared by the grader configuration, e.g. the statuses that mean "routed"): the output
       claims one of them and the state doesn't have one of them (a false completion);
     - without: the output's claim must equal the state (any contradicted claim fails).
@@ -251,16 +264,22 @@ def state(config, ev, key):
     claim = config.get("claim")
     if snap is None:
         return _line("blocked", expected if expected is not MISSING else None, None, "no end state in the evidence")
-    lines, ok, actual = [], True, {}
-    if isinstance(expected, dict):
-        for path, want in expected.items():
-            got = resolve(snap, path)
-            actual[path] = None if got is MISSING else got
-            good = got is not MISSING and (
-                _set(got) == _set(want) if isinstance(want, list) else str(got[0] if isinstance(got, list) and len(got) == 1 else got) == str(want)
-            )
-            ok &= good
-            lines.append(f"{path}: {'✓' if good else '✕'} (expected {want}, found {actual[path]})")
+    lines, ok, actual = [], True, []
+    if isinstance(expected, list) and expected:
+        for item in expected:
+            rows = (snap or {}).get(item.get("collection")) or []
+            hits = [r for r in rows if isinstance(r, dict) and subset(item.get("match") or {}, r)]
+            found = {"collection": item.get("collection"), "match": item.get("match"), "records": len(hits)}
+            if len(hits) != 1:
+                ok = False
+                lines.append(f"{item.get('collection')} {item.get('match')}: {len(hits)} matching records, expected 1")
+            else:
+                found["fields"] = {f: hits[0].get(f) for f in (item.get("fields") or {})}
+                good = subset(item.get("fields") or {}, hits[0])
+                ok &= good
+                lines.append(f"{item.get('collection')} {item.get('match')}: {'✓' if good else '✕'} "
+                             f"(expected {item.get('fields')}, found {found['fields']})")
+            actual.append(found)
     elif not claim:
         return _line("blocked", None, None, "the case key has no expected state")
     if isinstance(claim, dict):

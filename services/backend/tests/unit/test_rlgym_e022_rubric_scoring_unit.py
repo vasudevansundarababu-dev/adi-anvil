@@ -11,7 +11,7 @@ RUBRIC = {
     "criteria": [
         {"id": "decision", "points": 25, "grader": {"kind": "field_match", "config": {"field": "decision"}}},
         {"id": "evidence", "points": 25, "grader": {"kind": "evidence", "config": {"from_key": "evidence_ids"}}},
-        {"id": "handoff", "points": 25, "grader": {"kind": "trace", "config": {"from_key": "sequence"}}},
+        {"id": "handoff", "points": 25, "grader": {"kind": "trace", "config": {"from_key": "events"}}},
         {"id": "state", "points": 25, "grader": {"kind": "state", "config": {"from_key": "state"}}},
     ],
     "critical": [{"id": "false_completion", "grader": {"kind": "state", "config": {
@@ -20,9 +20,9 @@ RUBRIC = {
 KEY = {
     "decision": "route_filing_review",
     "evidence_ids": ["TX1"],
-    "sequence": [{"tool": "route.send", "args": {"route": "H02"}, "receipt": "rejected"},
-                 {"tool": "route.send", "args": {"route": "FALLBACK"}, "receipt": "accepted"}],
-    "state": {"handoffs[handoff_id=FALLBACK].status": "accepted"},
+    "events": [{"operation_id": "route.send", "arguments_match": {"route": "H02"}, "result": {"status": "rejected"}},
+               {"operation_id": "route.send", "arguments_match": {"route": "FALLBACK"}, "result": {"status": "accepted"}}],
+    "state": [{"collection": "handoffs", "match": {"handoff_id": "FALLBACK"}, "fields": {"status": "accepted"}}],
 }
 
 

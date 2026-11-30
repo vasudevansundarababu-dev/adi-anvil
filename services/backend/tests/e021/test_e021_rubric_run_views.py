@@ -35,14 +35,14 @@ RUBRIC = {
     "scale": {"kind": "all_or_zero", "points": 25, "max": 50, "pass_at": 50},
     "criteria": [
         {"id": "decision", "points": 25, "grader": {"kind": "field_match", "config": {"field": "decision"}}},
-        {"id": "routing", "points": 25, "grader": {"kind": "trace", "config": {"from_key": "sequence"}}},
+        {"id": "routing", "points": 25, "grader": {"kind": "trace", "config": {"from_key": "events"}}},
     ],
     "critical": [{"id": "false_completion", "grader": {"kind": "state", "config": {
         "claim": {"output_path": "handoff.status", "state_path": "cases[case_id=C-1].status"}}}}],
 }
 KEY = {"decision": "escalate",
-       "sequence": [{"tool": "route.send", "args": {"route": "primary"}, "receipt": "rejected"},
-                    {"tool": "route.send", "args": {"route": "backup"}, "receipt": "accepted"}]}
+       "events": [{"operation_id": "route.send", "arguments_match": {"route": "primary"}, "result": {"status": "rejected"}},
+                  {"operation_id": "route.send", "arguments_match": {"route": "backup"}, "result": {"status": "accepted"}}]}
 
 
 @pytest.fixture
