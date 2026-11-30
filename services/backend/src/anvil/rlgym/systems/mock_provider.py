@@ -136,7 +136,7 @@ def placeholder(schema, depth=0):
     }.get(kind, "")
 
 
-def generic_agent(key, application_id=None, operations=None, output_schema=None):
+def generic_agent(key, application_id=None, operations=None, output_schema=None, subject=None):
     """`mock/generic-reader-v1`: each offered read operation once (in offered order, at most GENERIC_MAX_READS), with
     the application's ID when the operation takes one, then a final answer of placeholders in the output fields.
     Deterministic; it never decides anything from the data, so its scores are not model performance."""
@@ -145,9 +145,12 @@ def generic_agent(key, application_id=None, operations=None, output_schema=None)
         for o in operations or []
         if isinstance(o, dict) and o.get("operation_id") and o.get("effect", "read") == "read"
     ][:GENERIC_MAX_READS]
+    # The record the case is about: the case content's subject (E-022: {collection, id_field, id}), else the KYC
+    # application id. An operation that takes that id field is called with it.
+    field, value = ((subject or {}).get("id_field"), (subject or {}).get("id")) if subject else ("application_id", application_id)
     for o in reads:
         props = (o.get("input_schema") or {}).get("properties") or {}
-        args = {"application_id": application_id} if application_id and "application_id" in props else {}
+        args = {field: value} if field and value and field in props else {}
         yield {"tool": o["operation_id"], "args": args}
     yield {"final": placeholder(output_schema) if output_schema else {"note": "no output schema offered"}}
 
@@ -161,6 +164,7 @@ def agent(
     application_id=None,
     operations=None,
     output_schema=None,
+    subject=None,
 ):
     """A generator policy. Send it the last observation (None first); it yields {"tool", "args"} or {"final": {...}}.
     `key` (episode id) seeds the erratic profile. `user_message` is the opening user message, if the environment's reset
@@ -170,7 +174,7 @@ def agent(
     if model_id not in PROFILES:
         raise ValueError(f"unknown mock profile {model_id}")
     if model_id == GENERIC:
-        return generic_agent(key, application_id, operations, output_schema)
+        return generic_agent(key, application_id, operations, output_schema, subject)
     if world == "studio-openenv" and model_id.startswith("mock/judgment-"):
         return judgment_agent(
             model_id, key, application_id, operations=operations, assignment=assignment

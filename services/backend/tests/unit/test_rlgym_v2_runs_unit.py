@@ -176,7 +176,8 @@ def test_the_mock_agent_never_receives_a_reference():
     params = inspect.signature(mock_provider.agent).parameters
     # world picks the tool set; application_id is what the task names (actor-visible), never a reference;
     # operations are the offered tool schemas, exactly what a live model is given; output_schema is the template's
-    # output fields, which a live model is also shown (instructions.build), never an answer.
+    # output fields, which a live model is also shown (instructions.build), never an answer; subject is the record the
+    # case is about (E-022: the case content's {collection, id_field, id}), which the agent is told, never a key.
     assert list(params) == [
         "model_id",
         "assignment",
@@ -186,6 +187,7 @@ def test_the_mock_agent_never_receives_a_reference():
         "application_id",
         "operations",
         "output_schema",
+        "subject",
     ]
     body = inspect.getsource(worker.execute).split('"""')[2]  # the code after the docstring
     assert "reference" not in body and "scoring" not in body

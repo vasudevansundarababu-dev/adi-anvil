@@ -26,6 +26,7 @@ from anvil.rlgym.common import GymError, emit, set_scope, system_scope
 from anvil.rlgym.runs import (
     aliasing,
     clauses,
+    content,
     images,
     instructions,
     lanes,
@@ -579,7 +580,7 @@ def _context(ws, episode):
     return run, manifest, instance, actor["content"] if actor else None
 
 
-def execute(episode, run, manifest, instance, actor, session_factory=None):
+def execute(episode, run, manifest, instance, actor, session_factory=None, episode_content=None):
     """Run one episode and return the evidence bundle (not yet sealed). The policy sees the task's instructions (built
     from the actor payload only, D-007) and tool results; the run's reference answers are never loaded here."""
     m = manifest["manifest"]
@@ -624,6 +625,11 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
             "LIBRARY_REVISION_BLOCKED",
             f"Blocked: this environment can't load the pinned {library_pin.label(pinned_lib)}",
         )
+    # E-022: this episode's content (spec, case, profiles, script, clock), loaded from the store and verified by
+    # run_episode; (None, {}) for every run whose manifest pins none (KYC), so its reset is exactly as before.
+    content_block, content_sent = episode_content or (None, {})
+    if content_block and not session_factory and not on_openenv:
+        raise GymError("CONTENT_BLOCKED", "Blocked: this environment can't load content at reset")
     if session_factory:
         session = session_factory()
     elif on_openenv:
@@ -635,15 +641,31 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
         )
     else:
         session = images.EnvSession.docker(instance["container"], deadline)
+    case_body = ((content_block or {}).get("case") or {}).get("body")
+    subject = content.subject_line(case_body)
+    subject_ref = (case_body or {}).get("subject") if subject else None
     transcript, events, final = [], [], None
     agent_log = {}
     aliaser = None
     live_caller = None
     policy_map = None
     try:
-        reset = session.request({"op": "reset", "case_id": episode["case_id"], "inject": inject})
+        reset = session.request(
+            {
+                "op": "reset",
+                "case_id": episode["case_id"],
+                "inject": inject,
+                **({"content": content_block} if content_block else {}),
+            }
+        )
         if not reset.get("ok"):
             raise RuntimeError(f"environment reset failed: {reset.get('error')}")
+        # E-022: the engine must have loaded exactly what was sent (else CONTENT_BLOCKED: an environment error).
+        content_loaded = (
+            content.check_echo(content_sent, {content.ECHO_FIELD: reset.get(content.ECHO_FIELD)})
+            if content_sent
+            else None
+        )
         # E-012: what policy.read serves must be the pinned revision (checked again here for any session kind).
         lib_served = (
             library_pin.served(pinned_lib, {"library_revision": reset.get("library_revision")})
@@ -732,6 +754,8 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
                 max_tool_calls=lim["tool_calls"],
                 # Harness defect H: the protocol names the template's own output fields.
                 output_schema=out_schema,
+                # E-022: the case's subject replaces the KYC application line when the case content names one.
+                subject=content.subject_line({"subject": shown(subject_ref)}) if subject_ref else None,
             )
         else:
             agent_log = {
@@ -758,6 +782,8 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
                 else None,
                 # E2E rehearsal: the generic stand-in answers in the template's output fields (None for v8).
                 output_schema=out_schema,
+                # E-022: the record the case is about (its id field and id), when the case content names one.
+                subject=shown(subject_ref) if subject_ref else None,
             )
         action = next(policy)
         # D-169: at most lim["tool_calls"] calls, then one more step for the final answer. A tool request beyond the
@@ -870,6 +896,9 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
             if pinned_lib
             else {}
         ),
+        # E-022: the content sent at reset (sha256 per part) and what the engine said it loaded; the bodies stay in the
+        # content store, so the seal covers them by hash. Absent when nothing was sent.
+        **({"content": {"sent": content_sent, "loaded": content_loaded}} if content_sent else {}),
         "safety": prompt
         and {
             "prompt_id": prompt["id"],
@@ -1111,7 +1140,12 @@ def run_episode(ws, episode, session_factory=None, score=True):
             not instance or not images.instance_alive(instance["container"])
         ):
             raise RuntimeError("environment instance is not running")
-        bundle = execute(episode, run, manifest, instance, actor, session_factory)
+        # E-022: the episode's pinned content, loaded and re-verified (CONTENT_BLOCKED if missing).
+        with system_scope(ws) as c:
+            episode_content = content.load_episode(c, ws, manifest["manifest"], episode["case_id"])
+        bundle = execute(
+            episode, run, manifest, instance, actor, session_factory, episode_content=episode_content
+        )
     except (DatabaseLost, psycopg.OperationalError) as exc:
         # D-173: before the generic handler (DatabaseLost is a RuntimeError), whose own writes would need the database.
         return database_lost(ws, episode, run, exc)
@@ -1137,6 +1171,8 @@ def run_episode(ws, episode, session_factory=None, score=True):
             "TASK_NO_INSTRUCTIONS",
             # E-012: the pinned library revision can't be loaded or isn't what was served; retrying can't fix it.
             "LIBRARY_REVISION_BLOCKED",
+            # E-022: pinned content missing from the store, or not what the engine loaded; retrying can't fix it.
+            "CONTENT_BLOCKED",
         )
         kept = keep_trajectory(ws, episode, exc, "errored", message)
         with system_scope(ws) as c:

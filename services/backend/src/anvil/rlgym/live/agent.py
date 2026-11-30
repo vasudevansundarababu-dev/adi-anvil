@@ -412,6 +412,7 @@ def live_agent(
     *,
     max_tool_calls,
     output_schema=None,
+    subject=None,
 ):
     """The model's turns as a policy generator. `operations`: [{"operation_id", "input_schema"?}] or names.
     D-169: `max_tool_calls` is the run's one tool-call limit (runs/limits.py; no default here). The agent is told it,
@@ -428,7 +429,10 @@ def live_agent(
         # D-007: never a generic fallback; the worker refuses a task without instructions before this point.
         raise GymError("TASK_NO_INSTRUCTIONS", "No task instructions for the live agent")
     task = assignment
-    if application_id:
+    if subject:
+        # E-022: the record the case is about, from the case content ("Under review: <collection> <id>").
+        task += f"\n\n{subject}"
+    elif application_id:
         task += f"\n\nApplication under review: {application_id}"
     if user_message:
         task += f"\n\n{user_message}"

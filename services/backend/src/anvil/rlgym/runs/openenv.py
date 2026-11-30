@@ -24,7 +24,7 @@ import time
 import uuid
 
 from anvil.rlgym.common import GymError
-from anvil.rlgym.runs import images, library_pin
+from anvil.rlgym.runs import content, images, library_pin
 
 KIND = "studio-openenv"
 MODE = "openenv_http"
@@ -292,11 +292,17 @@ class OpenEnvSession:
         self.episode = None
         # E-012: the pinned library revision ({revision_id, sha256, …}) every reset asks for; None: an empty reset.
         self.library_revision = library_revision
+        # E-022: the next reset's content block (set per episode by the reset request); None: nothing sent.
+        self.content = None
 
     def _reset(self):
         """POST /reset: empty as before without a pin; with one, the pin in the body, and the environment's echo of
         what policy.read now serves checked against it (GymError LIBRARY_REVISION_BLOCKED otherwise)."""
         body = library_pin.reset_body(self.library_revision)
+        if self.content:
+            # E-022 §5 (contracts-e022 §11): this episode's content (spec, case, profiles, script, clock) beside the
+            # library pin. Without it the reset body is exactly as before (KYC's baked images).
+            body = {**(body or {}), content.RESET_FIELD: self.content}
         if body is None:
             return self.bridge.ok("POST", "/reset"), None
         out = self.bridge.call("POST", "/reset", body)
@@ -313,11 +319,14 @@ class OpenEnvSession:
                 {"reason": reason, "status": out.get("status")},
             )
         got = out.get("body") or {}
-        return got, library_pin.served(self.library_revision, got.get("observation"))
+        return got, (
+            library_pin.served(self.library_revision, got.get("observation")) if self.library_revision else None
+        )
 
     def request(self, body):
         op = body.get("op")
         if op == "reset":
+            self.content = body.get("content")
             out, served = self._reset()
             obs = out.get("observation") or {}
             if not obs.get("ready"):
@@ -326,6 +335,8 @@ class OpenEnvSession:
             inject = body.get("inject")
             return {
                 **({"library_revision": served} if served else {}),
+                # E-022: what the engine says it loaded (sha256 per part), checked by the worker against what it sent.
+                **({content.ECHO_FIELD: obs.get(content.ECHO_FIELD)} if self.content else {}),
                 "ok": True,
                 "case_id": body.get("case_id"),
                 "reset_generation": self.generation,
@@ -368,6 +379,9 @@ class OpenEnvSession:
                     # D-069: Studio 2.7.0's one-line notice on the call after a bulletin is published (absent
                     # otherwise, so an observation without one is exactly as before).
                     **({"notices": obs["notices"]} if obs.get("notices") else {}),
+                    # E-022 / E-020 §6.5: a broken tool or fixture the engine reports is an environment error, kept
+                    # apart from model failures by the scorer (absent otherwise, so observations are as before).
+                    **({"environment_error": obs["environment_error"]} if obs.get("environment_error") else {}),
                 }
             if 400 <= (status or 0) < 500:
                 err = out.get("body") or {}
