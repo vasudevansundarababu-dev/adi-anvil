@@ -8,9 +8,12 @@ agreed rename in draft 2 is one edit (as runs/library_pin.py does for the librar
   hashes without /workflow/layout). Verified against the shared vectors (contracts/canonical/vectors.json).
 - Envelope: schema_version adi.content.v1, content_type, id, version, sha256, owner_app, approval, pins, body, and
   (RL Gym review R6) body_schema `urn:adi-labs:content:<type>:v<N>`: an unknown major is refused, never guessed.
-- Reset: the RL Gym sends `content` (environment spec, the case, profiles, script, clock) beside `library_revision`;
-  the engine echoes what it loaded as sha256s and the RL Gym checks every one. A missing or different echo blocks the
-  episode as an environment error (never a model failure, never a pass). Keys are never sent.
+- Reset: the RL Gym sends `content` (environment spec, the case, the task's profiles and library revision, script,
+  clock, refusals); the engine echoes what it loaded as sha256s and the RL Gym checks every one. A missing or different
+  echo blocks the episode as an environment error (never a model failure, never a pass). Keys are never sent.
+- Per task, never per run: two tasks of one run (or two projects of one template) may pin different profiles and
+  library revisions, and two tasks may each bring a case with the same id. The manifest keys task content by task and
+  revision, and case content by the task's own case id within it.
 """
 
 import hashlib
@@ -38,10 +41,12 @@ EXCLUDED = {"template": (("workflow", "layout"),)}
 MAX_SAFE = 2**53 - 1
 
 # Reset (contracts-e022 draft 2 §11; Studio 392f911 echoes `content` on /reset): the RL Gym sends these parts and the
-# engine echoes `<part>_sha256` for each one it loaded (profiles: a list), beside its own counts.
+# engine echoes `<part>_sha256` for each one it loaded (profiles: a list), beside its own counts. `library_revision` as a
+# part is the RL Gym's proposal to Studio (30 Nov): the task's own revision, for content-at-reset engines.
 RESET_FIELD = "content"
 ECHO_FIELD = "content"
-RESET_PARTS = ("environment_spec", "case", "profiles", "script", "clock", "refuse")
+RESET_PARTS = ("environment_spec", "case", "profiles", "library_revision", "script", "clock", "refuse")
+ENVELOPE_PARTS = ("environment_spec", "case", "library_revision")
 
 
 # --- RFC 8785 JCS ------------------------------------------------------------------------------------------------
@@ -179,13 +184,17 @@ def ref(env):
 # --- the reset ---------------------------------------------------------------------------------------------------
 
 
-def reset_content(environment_spec=None, case=None, profiles=None, script=None, clock=None, refuse=None):
-    """The reset's `content` block from verified envelopes (spec, case, profiles), the case's script and clock, and the
-    template's authority refusals (`refuse`, sent for every case).
+def reset_content(
+    environment_spec=None, case=None, profiles=None, script=None, clock=None, refuse=None, library_revision=None
+):
+    """The reset's `content` block from verified envelopes (spec, case, profiles, library revision), the case's script
+    and clock, and the template's authority refusals (`refuse`, sent for every case).
     Returns (content, sent) where `sent` holds the sha256 the engine must echo for each part; (None, {}) when there is
     nothing to send (KYC's baked images: the reset body is exactly as before)."""
     content, sent = {}, {}
-    for name, env in (("environment_spec", environment_spec), ("case", case)):
+    given = {"environment_spec": environment_spec, "case": case, "library_revision": library_revision}
+    for name in ENVELOPE_PARTS:
+        env = given[name]
         if env:
             content[name] = {k: env[k] for k in ("id", "version", "sha256", "body")}
             sent[name] = env["sha256"]
@@ -276,32 +285,94 @@ def get(c, content_type, sha256, workspace_id=None):
     return verify(row["envelope"], content_type, sha256, require_approved=False)
 
 
+def fetch(c, owner, content_type, ref, workspace_id=None, fetched_by="rlgym", fetcher=None):
+    """A pinned envelope: from the store when it is there, else fetched by hash from its owner (`fetcher`, default the
+    owner's content API), verified (type, body schema, approval, JCS hash) and checked against the pin's id and version
+    and owner, then stored. `ref` is an exported pin ({id, version, sha256}) or a case_ref. Studio's content is stored
+    shared (`workspace_id` None), Authoring's in its workspace. Raises GymError; nothing unverified is ever used."""
+    p = pin(content_type, ref)
+    env = get(c, content_type, p["sha256"], workspace_id)
+    if env is None:
+        from anvil.rlgym import integrations
+
+        got = (fetcher or integrations.content_by_hash)(owner, p["sha256"])
+        env = verify(got, content_type, p["sha256"])
+        if env.get("owner_app") != owner:
+            raise GymError("VALIDATION_FAILED", f"{content_type} {p['id']} is {env.get('owner_app')}'s, not {owner}'s")
+        put(c, env, workspace_id=workspace_id, fetched_by=fetched_by)
+    if str(env.get("id")) != p["id"] or str(env.get("version")) != p["version"]:
+        raise GymError(
+            "HASH_MISMATCH",
+            f"{content_type} pinned as {p['id']} v{p['version']} is {env.get('id')} v{env.get('version')} by its hash",
+        )
+    return env
+
+
 # --- per episode (the run manifest pins; the worker loads and sends) --------------------------------------------
-# The manifest freezes, at admission: `content` = {"environment_spec": pin, "profiles": [pins], "refuse": [...]} for
-# the run (refuse: the template's authority constraints), and
-# `case_content` = {case_id: {"case": pin, "script": [...], "clock": {...}}} per selected case. A manifest without them
-# (every KYC run) sends nothing: the reset is exactly as before.
+# The manifest freezes, at admission, `content`:
+#   {"environment_spec": pin?, "refuse": [...]?,                       the run's (the environment's, the template's)
+#    "tasks": {"<task_id>@r<revision>": {                               each task's own pins (Authoring's export)
+#        "profiles": [pins], "library_revision": pin?,
+#        "cases": {"<task case id>": {"case": pin, "script": [...]?, "clock": {...}?}}}}}
+# A manifest without it (every KYC run) sends nothing: the reset is exactly as before.
 
 
-def load_episode(c, ws, manifest, case_id):
+def task_key(task_id, revision):
+    return f"{task_id}@r{int(revision)}"
+
+
+def pin(content_type, ref):
+    """A content pin from an exported reference ({id, version, sha256}) or a case_ref (dataset_case: id
+    `<dataset alias>.<case id>`, version the dataset version)."""
+    if content_type == "dataset_case":
+        return {
+            "content_type": "dataset_case",
+            "id": f"{ref['dataset_alias']}.{ref['case_id']}",
+            "version": str(ref["dataset_version"]),
+            "sha256": ref["sha256"],
+        }
+    return {"content_type": content_type, "id": str(ref["id"]), "version": str(ref["version"]), "sha256": ref["sha256"]}
+
+
+def load_episode(c, ws, manifest, episode):
     """(block, sent) for one episode's reset, every envelope loaded from the store and re-verified against its pin.
-    A pinned piece that isn't stored is CONTENT_BLOCKED (an environment error, not retried, never a model failure)."""
-    run_part = manifest.get("content") or {}
-    case_part = (manifest.get("case_content") or {}).get(case_id) or {}
-    if not run_part and not case_part:
+    The task's part is found by the episode's task and revision, the case's by the episode's case id within it.
+    A pinned piece that isn't stored, or a task with content but none for this case, is CONTENT_BLOCKED (an
+    environment error, not retried, never a model failure)."""
+    part = manifest.get("content") or {}
+    if not part:
         return None, {}
+    tasks = part.get("tasks") or {}
+    task = tasks.get(task_key(episode["task_id"], episode["task_revision"]))
+    case = None
+    if task is not None:
+        case = (task.get("cases") or {}).get(episode["case_id"])
+        if case is None:
+            raise GymError(
+                "CONTENT_BLOCKED",
+                f"Blocked: no content is pinned for case {episode['case_id']} of task {episode['task_id']}",
+            )
+    task, case = task or {}, case or {}
 
-    def load(pin):
-        env = get(c, pin["content_type"], pin["sha256"], ws)
+    def load(p):
+        env = get(c, p["content_type"], p["sha256"], ws)
         if env is None:
             raise GymError(
                 "CONTENT_BLOCKED",
-                f"Blocked: pinned {pin['content_type']} {pin.get('id')} v{pin.get('version')} is not in the content store",
+                f"Blocked: pinned {p['content_type']} {p.get('id')} v{p.get('version')} is not in the content store",
             )
         return env
 
-    spec = load(run_part["environment_spec"]) if run_part.get("environment_spec") else None
-    case = load(case_part["case"]) if case_part.get("case") else None
-    profiles = [load(p) for p in run_part.get("profiles") or []]
-    return reset_content(spec, case, profiles or None, case_part.get("script"), case_part.get("clock"),
-                         run_part.get("refuse"))
+    spec = load(part["environment_spec"]) if part.get("environment_spec") else None
+    case_env = load(case["case"]) if case.get("case") else None
+    profiles = [load(p) for p in task.get("profiles") or []]
+    library = load(task["library_revision"]) if task.get("library_revision") else None
+    return reset_content(
+        spec,
+        case_env,
+        profiles or None,
+        case.get("script"),
+        case.get("clock"),
+        part.get("refuse"),
+        library_revision=library,
+    )

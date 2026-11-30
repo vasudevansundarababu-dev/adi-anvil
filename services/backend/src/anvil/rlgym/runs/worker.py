@@ -625,8 +625,9 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
             "LIBRARY_REVISION_BLOCKED",
             f"Blocked: this environment can't load the pinned {library_pin.label(pinned_lib)}",
         )
-    # E-022: this episode's content (spec, case, profiles, script, clock), loaded from the store and verified by
-    # run_episode; (None, {}) for every run whose manifest pins none (KYC), so its reset is exactly as before.
+    # E-022: this episode's content (spec, case, its task's profiles and library revision, script, clock), loaded from
+    # the store and verified by run_episode; (None, {}) for every run whose manifest pins none (KYC), so its reset is
+    # exactly as before.
     content_block, content_sent = episode_content or (None, {})
     if content_block and not session_factory and not on_openenv:
         raise GymError("CONTENT_BLOCKED", "Blocked: this environment can't load content at reset")
@@ -1142,9 +1143,10 @@ def run_episode(ws, episode, session_factory=None, score=True):
             not instance or not images.instance_alive(instance["container"])
         ):
             raise RuntimeError("environment instance is not running")
-        # E-022: the episode's pinned content, loaded and re-verified (CONTENT_BLOCKED if missing).
+        # E-022: the episode's pinned content (its task's and its case's), loaded and re-verified (CONTENT_BLOCKED if
+        # missing).
         with system_scope(ws) as c:
-            episode_content = content.load_episode(c, ws, manifest["manifest"], episode["case_id"])
+            episode_content = content.load_episode(c, ws, manifest["manifest"], episode)
         bundle = execute(
             episode, run, manifest, instance, actor, session_factory, episode_content=episode_content
         )

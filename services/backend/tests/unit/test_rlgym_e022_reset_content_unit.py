@@ -49,7 +49,7 @@ class ContentEngine:
                 self.case = (c.get("case") or {}).get("body")
                 self.script = c.get("script") or []
             loaded = {}
-            for name in ("environment_spec", "case"):
+            for name in ("environment_spec", "case", "library_revision"):
                 if c.get(name):
                     loaded[f"{name}_sha256"] = content.content_sha256(c[name]["body"])
             if c.get("profiles"):
@@ -214,3 +214,85 @@ def test_the_live_agent_is_told_the_case_subject_and_kyc_keeps_its_application_l
     assert "Under review: cases C-1" in user and "Application under review" not in user
     next(live_agent(call, "Review the application.", [], application_id="kj-1", max_tool_calls=10))
     assert "Application under review: kj-1" in sent[-1][1]["content"]
+
+
+# --- per task (two projects of one template: India and US) ------------------------------------------------------
+
+
+def _store(monkeypatch, *envelopes):
+    store = {(e["content_type"], e["sha256"]): e for e in envelopes}
+    monkeypatch.setattr(content, "get", lambda c, t, sha, ws=None: store.get((t, sha)))
+
+
+INDIA = envelope({"entity": "bank-india", "time_zone": "Asia/Kolkata"}, "profile", 1, "prj_a.india")
+US = envelope({"entity": "bank-us", "time_zone": "America/New_York"}, "profile", 1, "prj_b.us")
+LIB_IN = envelope({"format": "adi.utility.policy-library.v1.2", "sops": [{"sop_id": "ESC-01", "text": "India"}]},
+                  "library_revision", 2, "plx-india")
+LIB_US = envelope({"format": "adi.utility.policy-library.v1.2", "sops": [{"sop_id": "ESC-01", "text": "US"}]},
+                  "library_revision", 2, "plx-us")
+CASE_IN = envelope(CASE, "dataset_case", 1, "aml.C-01")
+CASE_US = envelope({**CASE, "variant": "us"}, "dataset_case", 1, "aml.C-01-us")
+SPEC = envelope({"tools": ["records.read", "route.send"]}, "environment_spec", 2, "env")
+REFUSE = [{"operation_id": "rating.change", "reason": "Level 2 may not change a risk rating"}]
+PER_TASK = {"content": {
+    "environment_spec": content.ref(SPEC), "refuse": REFUSE,
+    "tasks": {
+        "T-IN@r1": {"profiles": [content.ref(INDIA)], "library_revision": content.ref(LIB_IN),
+                    "cases": {"C-01": {"case": content.ref(CASE_IN), "script": SCRIPT,
+                                       "clock": {"now": "2026-11-12T09:30:00", "time_zone": "Asia/Kolkata"}}}},
+        "T-US@r3": {"profiles": [content.ref(US)], "library_revision": content.ref(LIB_US),
+                    "cases": {"C-01": {"case": content.ref(CASE_US),
+                                       "clock": {"now": "2026-11-12T09:30:00", "time_zone": "America/New_York"}}}},
+    }}}
+
+
+def test_each_episode_resets_with_its_own_tasks_profile_library_and_case(monkeypatch):
+    _store(monkeypatch, SPEC, INDIA, US, LIB_IN, LIB_US, CASE_IN, CASE_US)
+    india, sent_in = content.load_episode(None, "ws", PER_TASK, {"task_id": "T-IN", "task_revision": 1, "case_id": "C-01"})
+    us, sent_us = content.load_episode(None, "ws", PER_TASK, {"task_id": "T-US", "task_revision": 3, "case_id": "C-01"})
+    # Same case id, two tasks: each its own case, bank profile, library revision and clock; the run's parts are shared.
+    assert india["case"]["id"] == "aml.C-01" and us["case"]["id"] == "aml.C-01-us"
+    assert [p["id"] for p in india["profiles"]] == ["prj_a.india"] and [p["id"] for p in us["profiles"]] == ["prj_b.us"]
+    assert india["library_revision"]["body"]["sops"][0]["text"] == "India"
+    assert sent_us["library_revision"] == LIB_US["sha256"] and sent_us["profiles"] == [US["sha256"]]
+    assert india["clock"]["time_zone"] == "Asia/Kolkata" and us["clock"]["time_zone"] == "America/New_York"
+    assert "script" in india and "script" not in us
+    assert india["refuse"] == us["refuse"] == REFUSE and india["environment_spec"] == us["environment_spec"]
+
+
+def test_a_task_with_content_but_none_for_the_case_or_a_missing_piece_is_blocked(monkeypatch):
+    _store(monkeypatch, SPEC, INDIA, LIB_IN, CASE_IN, CASE_US, LIB_US)
+    with pytest.raises(GymError) as e:
+        content.load_episode(None, "ws", PER_TASK, {"task_id": "T-IN", "task_revision": 1, "case_id": "C-02"})
+    assert e.value.code == "CONTENT_BLOCKED" and "case C-02 of task T-IN" in e.value.message
+    with pytest.raises(GymError) as e:  # US's profile is not stored
+        content.load_episode(None, "ws", PER_TASK, {"task_id": "T-US", "task_revision": 3, "case_id": "C-01"})
+    assert e.value.code == "CONTENT_BLOCKED" and "profile prj_b.us" in e.value.message
+    # Another revision of the task has no pinned content of its own: it is not given another revision's.
+    other, _ = content.load_episode(None, "ws", PER_TASK, {"task_id": "T-IN", "task_revision": 2, "case_id": "C-01"})
+    assert "case" not in other and "profiles" not in other
+    # A manifest without content (every KYC run) sends nothing.
+    assert content.load_episode(None, "ws", {"tasks": []}, {"task_id": "K", "task_revision": 1, "case_id": "x"}) == (
+        None, {})
+
+
+def test_a_case_ref_pins_its_dataset_case():
+    ref = {"dataset_alias": "aml-cases", "dataset_version": 3, "case_id": "I01-05", "sha256": "b" * 64}
+    assert content.pin("dataset_case", ref) == {"content_type": "dataset_case", "id": "aml-cases.I01-05",
+                                                "version": "3", "sha256": "b" * 64}
+    assert content.pin("profile", {"id": "prj_a.india", "version": 2, "sha256": "c" * 64})["version"] == "2"
+
+
+def test_the_tasks_library_revision_is_sent_as_a_content_part_and_its_echo_checked(monkeypatch):
+    _store(monkeypatch, SPEC, INDIA, LIB_IN, CASE_IN)
+    ec = content.load_episode(None, "ws", PER_TASK, {"task_id": "T-IN", "task_revision": 1, "case_id": "C-01"})
+    engine = ContentEngine()
+    bundle = worker.execute({**EPISODE, "task_id": "T-IN", "case_id": "C-01"}, {"episode_timeout_s": 20}, MANIFEST,
+                            INSTANCE, {"assignment": "Review the case."}, lambda: session_for(engine), episode_content=ec)
+    assert engine.resets[0]["content"]["library_revision"]["id"] == "plx-india"
+    assert bundle["content"]["loaded"]["library_revision"] == LIB_IN["sha256"]
+    with pytest.raises(GymError) as e:
+        worker.execute({**EPISODE, "task_id": "T-IN", "case_id": "C-01"}, {"episode_timeout_s": 20}, MANIFEST, INSTANCE,
+                       {"assignment": "x"}, lambda: session_for(ContentEngine(echo_tamper="library_revision")),
+                       episode_content=ec)
+    assert e.value.code == "CONTENT_BLOCKED" and "library_revision" in e.value.message
