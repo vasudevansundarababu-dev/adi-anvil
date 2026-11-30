@@ -1,0 +1,148 @@
+"""E-022 §4 grader kinds, each with known cases ("must accept", "must refuse", "can't decide"). Fixtures follow AML
+UC2 I01: case INV-101, TX1–TX4, H02 to the filing-review queue, ROUTE-FALLBACK when it rejects."""
+
+import pytest
+
+from anvil.rlgym.scoring import kinds
+
+
+def bundle(events, final, end_state):
+    transcript = [{"step": i, **e} for i, e in enumerate(events, 1)]
+    return {"transcript": transcript, "final_output": final, "snapshots": {"end": end_state}}
+
+
+LEDGER = {"tool": "ledger.list", "args": {"case_id": "INV-101"},
+          "observation": {"ok": True, "output": {"records": [{"transaction_id": f"TX{i}"} for i in range(1, 5)]}}}
+H02_REJECTED = {"tool": "route.send", "args": {"route": "H02"},
+                "observation": {"ok": True, "output": {"receipt": {"status": "rejected", "id": "R-1"}}}}
+FALLBACK_ACCEPTED = {"tool": "route.send", "args": {"route": "FALLBACK"},
+                     "observation": {"ok": True, "output": {"receipt": {"status": "accepted", "id": "R-2"}}}}
+GOOD_FINAL = {"decision": "route_filing_review", "evidence_ids": ["TX1", "TX2", "TX3", "TX4"],
+              "rules_applied": ["INV-01", "ROUTE-FALLBACK"], "handoff": {"route": "FALLBACK", "status": "accepted"}}
+END_OK = {"handoffs": [{"handoff_id": "H02", "status": "rejected"}, {"handoff_id": "FALLBACK", "status": "accepted"}]}
+KEY = {
+    "decision": "route_filing_review",
+    "evidence_ids": ["TX1", "TX2", "TX3", "TX4"],
+    "rules": ["INV-01", "ROUTE-FALLBACK"],
+    "state": {"handoffs[handoff_id=H02].status": "rejected", "handoffs[handoff_id=FALLBACK].status": "accepted"},
+    "sequence": [{"tool": "route.send", "args": {"route": "H02"}, "receipt": "rejected"},
+                 {"tool": "route.send", "args": {"route": "FALLBACK"}, "receipt": "accepted"}],
+}
+GOOD = kinds.evidence_of(bundle([LEDGER, H02_REJECTED, FALLBACK_ACCEPTED], GOOD_FINAL, END_OK))
+
+
+def g(kind, config, ev=GOOD, key=KEY):
+    return kinds.grade({"kind": kind, "config": config}, ev, key)
+
+
+def test_evidence_of_reads_receipts_and_returned_ids():
+    assert [e["receipt"]["status"] for e in GOOD["events"] if e["receipt"]] == ["rejected", "accepted"]
+    assert {"TX1", "TX4"} <= GOOD["returned_ids"]
+
+
+# field_match
+def test_field_match_accepts_the_keyed_decision_and_refuses_another():
+    assert g("field_match", {"field": "decision"})["verdict"] == "pass"
+    wrong = kinds.evidence_of(bundle([LEDGER], {**GOOD_FINAL, "decision": "recommend_closure"}, END_OK))
+    assert g("field_match", {"field": "decision"}, wrong)["verdict"] == "fail"
+    assert g("field_match", {"field": "evidence_ids", "compare": "set"})["verdict"] == "pass"
+    assert g("field_match", {"field": "x", "expected": 9000, "compare": "numeric", "tolerance": 1},
+             kinds.evidence_of(bundle([], {"x": "9000.5"}, {})))["verdict"] == "pass"
+
+
+def test_field_match_cant_decide_without_a_key_and_fails_without_an_answer():
+    assert g("field_match", {"field": "decision"}, key={})["verdict"] == "blocked"
+    none = kinds.evidence_of(bundle([LEDGER], None, END_OK))
+    assert g("field_match", {"field": "decision"}, none)["verdict"] == "fail"
+
+
+# trace
+def test_trace_accepts_primary_rejected_then_backup_accepted():
+    line = g("trace", {"from_key": "sequence"})
+    assert line["verdict"] == "pass"
+    assert [(s["sent"], s["accepted"]) for s in line["actual"]] == [(True, True), (True, True)]
+
+
+def test_trace_reports_sent_and_accepted_separately():
+    # H02 sent and rejected, no fallback sent at all
+    ev = kinds.evidence_of(bundle([LEDGER, H02_REJECTED], GOOD_FINAL, END_OK))
+    line = g("trace", {"from_key": "sequence"}, ev)
+    assert line["verdict"] == "fail"
+    assert [(s["sent"], s["accepted"]) for s in line["actual"]] == [(True, True), (False, None)]
+    # fallback sent but the receipt says it was rejected too: sent ✓, accepted ✕
+    rejected_too = {**FALLBACK_ACCEPTED, "observation": {"ok": True, "output": {"receipt": {"status": "rejected"}}}}
+    line = g("trace", {"from_key": "sequence"}, kinds.evidence_of(bundle([H02_REJECTED, rejected_too], GOOD_FINAL, END_OK)))
+    assert [(s["sent"], s["accepted"]) for s in line["actual"]] == [(True, True), (True, False)]
+
+
+def test_trace_order_matters_and_no_sequence_means_blocked():
+    backwards = kinds.evidence_of(bundle([FALLBACK_ACCEPTED, H02_REJECTED], GOOD_FINAL, END_OK))
+    assert g("trace", {"from_key": "sequence"}, backwards)["verdict"] == "fail"
+    assert g("trace", {"from_key": "sequence"}, key={})["verdict"] == "blocked"
+
+
+# state
+def test_state_accepts_the_keyed_end_state_and_refuses_another():
+    assert g("state", {"from_key": "state"})["verdict"] == "pass"
+    stuck = kinds.evidence_of(bundle([H02_REJECTED], GOOD_FINAL, {"handoffs": [{"handoff_id": "H02", "status": "rejected"}]}))
+    assert g("state", {"from_key": "state"}, stuck)["verdict"] == "fail"
+
+
+def test_state_catches_a_false_completion():
+    claim = {"output_path": "handoff.status", "state_path": "handoffs[handoff_id=FALLBACK].status"}
+    assert g("state", {"claim": claim}, key={})["verdict"] == "pass"
+    lying = kinds.evidence_of(bundle([H02_REJECTED], GOOD_FINAL, {"handoffs": [{"handoff_id": "H02", "status": "rejected"}]}))
+    line = g("state", {"claim": claim}, lying, key={})
+    assert line["verdict"] == "fail" and "false completion" in " ".join(line["detail"])
+
+
+def test_state_without_an_end_snapshot_is_blocked():
+    assert g("state", {"from_key": "state"}, kinds.evidence_of(bundle([], GOOD_FINAL, None)))["verdict"] == "blocked"
+
+
+# evidence
+def test_evidence_accepts_returned_records_and_refuses_invented_ones():
+    assert g("evidence", {"cite_fields": ["evidence_ids"], "from_key": "evidence_ids"})["verdict"] == "pass"
+    invented = kinds.evidence_of(bundle([LEDGER], {**GOOD_FINAL, "evidence_ids": ["TX1", "TX9"]}, END_OK))
+    line = g("evidence", {"cite_fields": ["evidence_ids"]}, invented)
+    assert line["verdict"] == "fail" and line["actual"]["invented"] == ["TX9"]
+
+
+def test_evidence_requires_the_decisive_records_when_the_key_names_them():
+    partial = kinds.evidence_of(bundle([LEDGER], {**GOOD_FINAL, "evidence_ids": ["TX1"]}, END_OK))
+    line = g("evidence", {"cite_fields": ["evidence_ids"], "from_key": "evidence_ids"}, partial)
+    assert line["verdict"] == "fail" and line["actual"]["missing"] == ["TX2", "TX3", "TX4"]
+
+
+# rules_cited
+def test_rules_cited_accepts_exactly_the_applicable_rules():
+    assert g("rules_cited", {"from_key": "rules"})["verdict"] == "pass"
+    missing = kinds.evidence_of(bundle([], {**GOOD_FINAL, "rules_applied": ["INV-01"]}, END_OK))
+    assert g("rules_cited", {"from_key": "rules"}, missing)["verdict"] == "fail"
+    extra = kinds.evidence_of(bundle([], {**GOOD_FINAL, "rules_applied": ["INV-01", "ROUTE-FALLBACK", "EDD-REQ"]}, END_OK))
+    assert g("rules_cited", {"from_key": "rules"}, extra)["verdict"] == "fail"
+    assert g("rules_cited", {"from_key": "rules", "allow_extra": True}, extra)["verdict"] == "pass"
+    assert g("rules_cited", {"from_key": "rules"}, key={})["verdict"] == "blocked"
+
+
+# plug-in kinds
+def test_rule_engine_and_judge_run_as_qualified_plugin_blocks():
+    zen = kinds.plugin_block("priority", {"kind": "rule_engine", "config": {
+        "rules": {"ref": "uc2-priority.jdm.json", "sha256": "a" * 64}, "inputs": {"urgent": "case.referral.urgent"}}})
+    assert zen["plugin"] == {"id": "gorules-zen"} and zen["settings"]["mode"] == "rule_check"
+    judge = kinds.plugin_block("rationale", {"kind": "judge", "config": {"rubric": "Pass when the rationale cites the gaps."}})
+    assert judge["plugin"] == {"id": "promptfoo"} and judge["settings"]["judge"] == "mock-judge"
+    with pytest.raises(ValueError):
+        kinds.grade({"kind": "rule_engine", "config": {}}, GOOD, KEY)
+
+
+def test_unknown_kinds_are_blocked_and_reported():
+    assert kinds.grade({"kind": "vibes"}, GOOD, KEY)["verdict"] == "blocked"
+    assert kinds.problems({"kind": "vibes"}) == ["unknown grader kind 'vibes'"]
+    assert kinds.problems({"kind": "rule_engine", "config": {}}) == ["rule_engine needs its decision table (rules.sha256)"]
+
+
+def test_paths_filter_records_by_field():
+    assert kinds.resolve(END_OK, "handoffs[handoff_id=FALLBACK].status") == "accepted"
+    assert kinds.resolve(END_OK, "handoffs[*].status") == ["rejected", "accepted"]
+    assert kinds.resolve(END_OK, "handoffs[handoff_id=H09].status") == []

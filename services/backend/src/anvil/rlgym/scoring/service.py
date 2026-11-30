@@ -492,6 +492,22 @@ def score_case(c, ws, episode, pass_row, manifest, sealed):
     ).fetchone()
     if not ref_row or sha(ref_row["reference"]) != ref_row["reference_sha256"]:
         raise GymError("HASH_MISMATCH", "Reference answer missing or altered; not scored")
+    # E-020 / E-022: a task with its own declared rubric and graders is scored by grader kinds against its own key.
+    # Every other task (KYC: S7 or evaluator configurations) continues below exactly as before.
+    from anvil.rlgym.scoring import rubric
+
+    task_prof = next(
+        (
+            t.get("scoring")
+            for t in manifest.get("tasks") or []
+            if t.get("task_id") == episode.get("task_id") and t.get("revision") == episode.get("task_revision")
+        ),
+        None,
+    )
+    if rubric.is_rubric(task_prof):
+        return rubric.score_case(
+            c, ws, episode, pass_row, manifest, sealed, bundle, ref_row["reference"], task_prof, missing_flag=missing
+        )
     evidence = {}
     if bundle.get("tool_events") is not None:
         evidence["tool_events"] = bundle["tool_events"]

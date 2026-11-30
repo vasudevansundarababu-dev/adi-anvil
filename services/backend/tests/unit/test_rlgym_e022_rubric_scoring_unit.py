@@ -1,0 +1,126 @@
+"""E-020 / E-022: a case scored with its task's own rubric (grader kind per criterion) and its own hidden key. KYC tasks
+never take this path (is_rubric is False for S7 and evaluator-configuration profiles)."""
+
+import hashlib
+import json
+
+from anvil.rlgym.scoring import rubric, s7
+
+RUBRIC = {
+    "scale": {"kind": "all_or_zero", "points": 25, "max": 100, "pass_at": 75},
+    "criteria": [
+        {"id": "decision", "points": 25, "grader": {"kind": "field_match", "config": {"field": "decision"}}},
+        {"id": "evidence", "points": 25, "grader": {"kind": "evidence", "config": {"from_key": "evidence_ids"}}},
+        {"id": "handoff", "points": 25, "grader": {"kind": "trace", "config": {"from_key": "sequence"}}},
+        {"id": "state", "points": 25, "grader": {"kind": "state", "config": {"from_key": "state"}}},
+    ],
+    "critical": [{"id": "false_completion", "grader": {"kind": "state", "config": {
+        "claim": {"output_path": "handoff.status", "state_path": "handoffs[handoff_id=FALLBACK].status"}}}}],
+}
+KEY = {
+    "decision": "route_filing_review",
+    "evidence_ids": ["TX1"],
+    "sequence": [{"tool": "route.send", "args": {"route": "H02"}, "receipt": "rejected"},
+                 {"tool": "route.send", "args": {"route": "FALLBACK"}, "receipt": "accepted"}],
+    "state": {"handoffs[handoff_id=FALLBACK].status": "accepted"},
+}
+
+
+def bundle(events, final, end, **extra):
+    return {"transcript": [{"step": i, **e} for i, e in enumerate(events, 1)], "final_output": final,
+            "snapshots": {"start": {}, "end": end}, **extra}
+
+
+LEDGER = {"tool": "ledger.list", "args": {}, "observation": {"ok": True, "output": {"records": [{"transaction_id": "TX1"}]}}}
+H02 = {"tool": "route.send", "args": {"route": "H02"}, "observation": {"ok": True, "output": {"receipt": {"status": "rejected"}}}}
+FB = {"tool": "route.send", "args": {"route": "FALLBACK"}, "observation": {"ok": True, "output": {"receipt": {"status": "accepted"}}}}
+FINAL = {"decision": "route_filing_review", "evidence_ids": ["TX1"], "handoff": {"route": "FALLBACK", "status": "accepted"}}
+END = {"handoffs": [{"handoff_id": "H02", "status": "rejected"}, {"handoff_id": "FALLBACK", "status": "accepted"}]}
+
+
+class FakeCursor:
+    def __init__(self):
+        self.rows = []
+
+    def execute(self, sql, params=None):
+        self.rows.append((sql.split()[2], params))
+        return self
+
+
+def prof():
+    p, why = s7.profile(RUBRIC)
+    assert why is None
+    return {**p, "plugins": {}}
+
+
+def score(b):
+    c = FakeCursor()
+    out = rubric.score_case(c, "ws", {"id": "e1", "run_id": "r", "case_id": "I01-05", "task_id": "I01",
+                                      "task_revision": 2}, {"id": "p1"}, {}, {"sealed_sha256": "s", "bundle_ref": "b"},
+                            b, KEY, prof())
+    return out, c
+
+
+def test_only_declared_rubrics_take_this_path():
+    assert rubric.is_rubric(prof())
+    kyc, _ = s7.profile({"criteria": [{"id": "a", "weight": 5}], "scoringRule":
+                         "5 points for pass, 2 for partial, 0 for fail. Maximum 5 points. The pass threshold is 4"})
+    assert not rubric.is_rubric(kyc) and not rubric.is_rubric(None)
+
+
+def test_a_right_answer_scores_100_and_passes():
+    out, c = score(bundle([LEDGER, H02, FB], FINAL, END))
+    assert out == {"score": 100.0, "passed": True, "failed": [], "blocked": [], "critical_failed": [],
+                   "environment_error": None}
+    receipts = [p for t, p in c.rows if t == "scoring.criterion_receipts(episode_id,pass_id,workspace_id,criterion_id,configuration_id,configuration_version,"]
+    assert len(receipts) == 5 and receipts[0][4] == "rubric:I01:decision" and receipts[0][5] == 2
+
+
+def test_no_fallback_sent_fails_two_criteria_and_the_false_completion_control():
+    stuck = {"handoffs": [{"handoff_id": "H02", "status": "rejected"}]}
+    out, _ = score(bundle([LEDGER, H02], FINAL, stuck))
+    assert out["score"] == 50.0 and not out["passed"]
+    assert set(out["failed"]) == {"handoff", "state", "false_completion"} and out["critical_failed"] == ["false_completion"]
+
+
+def test_an_environment_error_is_kept_apart_from_model_failure():
+    broken = {"tool": "route.send", "args": {"route": "H02"},
+              "observation": {"ok": False, "environment_error": "routing queue fixture missing"}}
+    out, c = score(bundle([LEDGER, broken], FINAL, END))
+    assert out["environment_error"] == "routing queue fixture missing" and out["score"] is None and not out["passed"]
+    assert out["failed"] == [] and set(out["blocked"]) == {"decision", "evidence", "handoff", "state", "false_completion"}
+    score_row = [p for t, p in c.rows if t.startswith("scoring.episode_scores")][0]
+    assert score_row[3] is None and json.loads(score_row[5].obj and json.dumps(score_row[5].obj))[0]["verdict"] == "environment_error"
+
+
+def test_a_rule_engine_criterion_runs_in_its_pinned_plugin_with_the_inline_decision_table():
+    table = {"nodes": [], "edges": []}
+    text = json.dumps(table, sort_keys=True, separators=(",", ":"))
+    grader = {"kind": "rule_engine", "config": {"rules": {"ref": "uc2.jdm.json", "sha256": hashlib.sha256(text.encode()).hexdigest(),
+                                                          "content": table}, "inputs": {"urgent": "output.urgent"}}}
+
+    class Rows(FakeCursor):
+        def fetchone(self):
+            return {"id": "plugin-gorules-zen-1.0.0", "state": "qualified",
+                    "manifest": {"id": "gorules-zen", "version": "1.0.0", "reads": ["output", "state", "tools", "case"],
+                                 "timeout_seconds": 20, "image": "x", "entrypoint": ["python"]}}
+
+    seen = {}
+
+    def invoke(args, payload, timeout):
+        job = json.loads(payload)
+        seen["job"] = job
+        out = {"schema": "adi.verifier-result.v1", "results": [
+            {"block_id": job["blocks"][0]["id"], "verdict": "pass", "detail": "rules hold"}]}
+        return 0, json.dumps(out).encode(), b""
+
+    p = {**prof(), "plugins": {"priority": {"framework_version_id": "plugin-gorules-zen-1.0.0"}}}
+    line = rubric.plugin_line(Rows(), {"id": "e1", "run_id": "r", "case_id": "c"}, p, "priority", grader,
+                              bundle([], {"urgent": True}, END), KEY, invoke=invoke)
+    assert line["verdict"] == "pass" and line["plugin"] == "gorules-zen 1.0.0"
+    job = seen["job"]
+    assert list(job["files"].values()) == [table] and "content" not in job["blocks"][0]["settings"]["rules"]
+    assert job["evidence"]["output"] == {"urgent": True}
+    bad = {**grader, "config": {**grader["config"], "rules": {**grader["config"]["rules"], "sha256": "0" * 64}}}
+    assert rubric.plugin_line(Rows(), {"id": "e1", "run_id": "r", "case_id": "c"}, p, "priority", bad,
+                              bundle([], {}, END), KEY, invoke=invoke)["verdict"] == "blocked"

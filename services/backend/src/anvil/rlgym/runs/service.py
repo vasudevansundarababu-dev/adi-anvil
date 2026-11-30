@@ -330,6 +330,33 @@ def admission_check(ctx, body):
             if s7_section is None:
                 continue
             prof, why = s7.profile(s7_section)
+            if prof and prof.get("source") == "rubric":
+                # E-022 §4: each criterion's grader kind must be usable; a plug-in kind is pinned to its qualified
+                # plug-in version now, so the run is reproducible.
+                from anvil.rlgym.scoring import kinds as grader_kinds
+
+                bad = [f"{cid}: {p}" for cid, g in prof["graders"].items() for p in grader_kinds.problems(g)]
+                missing_grader = sorted(set(prof["weights"]) - set(prof["graders"]))
+                if missing_grader:
+                    bad.append("no grader for " + ", ".join(missing_grader))
+                pins = {}
+                for cid, g in prof["graders"].items():
+                    pid = grader_kinds.PLUGIN_KINDS.get(g.get("kind"))
+                    if pid:
+                        row = ctx.c.execute(
+                            """SELECT id, image_digest FROM catalog.framework_versions
+                               WHERE runtime_id=%s AND state='qualified' AND manifest IS NOT NULL
+                               ORDER BY state_changed_at DESC NULLS LAST, created_at DESC LIMIT 1""",
+                            (pid,),
+                        ).fetchone()
+                        if row:
+                            pins[cid] = {"framework_version_id": row["id"], "image": row["image_digest"]}
+                        else:
+                            bad.append(f"{cid}: no qualified {pid} plug-in")
+                if bad:
+                    prof, why = None, "; ".join(bad)
+                else:
+                    prof = {**prof, "plugins": pins}
             if prof:
                 t["scoring"] = prof
             else:

@@ -1,0 +1,193 @@
+"""E-020 / E-022: score a case episode with its task's own rubric (declared scale, a grader kind per criterion) and its
+own hidden key. Used only when the task's frozen scoring profile came from a declared rubric with graders; every KYC
+task (S7 or evaluator configurations) is scored exactly as before.
+
+- Each criterion and critical control is graded by its kind (scoring/kinds.py). In-process kinds run here; plug-in
+  kinds (rule_engine → gorules-zen, judge → promptfoo) run in the qualified plug-in's sandbox, pinned at admission.
+- Receipts: configuration_id `rubric:<task_id>:<criterion_id>`, configuration_version = the task revision; the receipt
+  hash covers the grader configuration, the verdict and its evidence. Environment errors are kept apart: an episode
+  that ended on an environment error is not graded (blocked, reason environment_error), never a model failure.
+- Score: points per the declared scale; pass at the rubric's pass mark with every critical control satisfied.
+"""
+
+import hashlib
+import json
+
+from psycopg.types.json import Jsonb
+
+from anvil.rlgym.common import sha
+from anvil.rlgym.scoring import kinds, s7
+
+SCORABLE = ("pass", "partial", "fail")
+
+
+def is_rubric(prof):
+    return bool(prof) and prof.get("source") == "rubric" and bool(prof.get("graders"))
+
+
+def _canonical(x):
+    return json.dumps(x, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _rules_file(cfg):
+    """A rule_engine decision table travels inline (content as data): rules {ref, sha256, content}; the hash must match."""
+    rules = cfg.get("rules") or {}
+    content = rules.get("content")
+    if content is None:
+        return None, "the decision table's content is missing"
+    text = content if isinstance(content, str) else _canonical(content)
+    if hashlib.sha256(text.encode()).hexdigest() != rules.get("sha256"):
+        return None, "the decision table does not match its sha256"
+    return text, None
+
+
+def plugin_line(c, episode, prof, criterion_id, grader, bundle, key, invoke=None):
+    """Run one plug-in kind as a verifier block in its pinned plug-in version."""
+    from anvil.rlgym.plugins import runner
+    from anvil.rlgym.scoring import service
+
+    pin = (prof.get("plugins") or {}).get(criterion_id) or {}
+    row = (
+        c.execute("SELECT * FROM catalog.framework_versions WHERE id=%s", (pin["framework_version_id"],)).fetchone()
+        if pin.get("framework_version_id")
+        else None
+    )
+    if not row:
+        return {"verdict": "blocked", "detail": [f"no qualified {kinds.PLUGIN_KINDS[grader['kind']]} plug-in pinned"]}
+    if row["state"] == "revoked":
+        return {"verdict": "blocked", "detail": [f"plug-in {row['id']} is revoked"]}
+    block = kinds.plugin_block(criterion_id, grader)
+    files = {}
+    if grader["kind"] == "rule_engine":
+        text, why = _rules_file(grader.get("config") or {})
+        if why:
+            return {"verdict": "blocked", "detail": [why]}
+        # The plug-in reads each file as the parsed decision table (as verifier_files are stored), keyed by its hash.
+        files[block["settings"]["rules"]["sha256"]] = json.loads(text)
+        block["settings"]["rules"] = {k: v for k, v in block["settings"]["rules"].items() if k != "content"}
+    snaps = bundle.get("snapshots") or {}
+    evidence = {
+        "state": {"start": snaps.get("start"), "end": snaps.get("end")} if snaps.get("end") is not None else None,
+        "tools": [
+            {"step": t.get("step"), "tool": t["tool"], "args": t.get("args") or {},
+             "status": "ok" if (t.get("observation") or {}).get("ok") else "error", "result": t.get("observation")}
+            for t in bundle.get("transcript") or [] if "tool" in t
+        ],
+        "output": bundle.get("final_output"),
+        "case": service._public_case(episode["case_id"], snaps.get("start")),
+    }
+    m = row["manifest"]
+    reads = set(m["reads"])
+    job = {
+        "schema": "adi.verifier-job.v1",
+        "run_id": episode["run_id"],
+        "episode_id": episode["id"],
+        "blocks": [{"id": block["id"], "criterion_id": criterion_id, "settings": block["settings"],
+                    "on_fail": block["on_fail"]}],
+        "evidence": {k: v for k, v in evidence.items() if k in reads and v is not None},
+        **({"case_reference": key} if "case_reference" in reads else {}),
+        "files": files,
+    }
+    result = runner.run(m, job, invoke=invoke if invoke is not None else service.PLUGIN_INVOKE)
+    line = next((x for x in result.get("results") or [] if x.get("block_id") == block["id"]), None)
+    if not line:
+        return {"verdict": "blocked", "detail": ["the plug-in returned no result for the block"]}
+    return {"verdict": line.get("verdict", "blocked"), "expected": line.get("expected"), "actual": line.get("actual"),
+            "detail": [x for x in [line.get("detail")] if x] if isinstance(line.get("detail"), str) else line.get("detail") or [],
+            "plugin": f"{m['id']} {m['version']}"}
+
+
+def grade_all(c, episode, prof, bundle, key, invoke=None):
+    """{criterion_id: line} for every criterion and critical control of the task's rubric."""
+    ev = kinds.evidence_of(bundle)
+    out = {}
+    for cid, grader in sorted(prof["graders"].items()):
+        if grader.get("kind") in kinds.PLUGIN_KINDS:
+            out[cid] = plugin_line(c, episode, prof, cid, grader, bundle, key, invoke=invoke)
+        else:
+            out[cid] = kinds.grade(grader, ev, key)
+    return out
+
+
+def environment_error(bundle):
+    """The episode ended on an environment error (a broken tool or fixture), not on anything the model did."""
+    for t in (bundle or {}).get("transcript") or []:
+        obs = (t or {}).get("observation") or {}
+        if isinstance(obs, dict) and obs.get("environment_error"):
+            return obs.get("environment_error") if isinstance(obs.get("environment_error"), str) else "environment error"
+    err = (bundle or {}).get("environment_error")
+    return err if err else None
+
+
+def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, missing_flag=None, invoke=None):
+    from anvil.rlgym.live import final_reader
+
+    task_ref = f"rubric:{episode.get('task_id')}"
+    env_err = environment_error(bundle)
+    lines = (
+        {cid: {"verdict": "blocked", "detail": [f"environment error: {env_err}"]} for cid in prof["graders"]}
+        if env_err
+        else grade_all(c, episode, prof, bundle, key, invoke=invoke)
+    )
+    counted, failed, blocked, earned = {}, [], [], 0.0
+    for cid in sorted(lines):
+        v = lines[cid]
+        verdict = v.get("verdict", "blocked")
+        if verdict not in (*SCORABLE, "blocked", "not_applicable"):
+            verdict = "blocked"
+        weight = float(prof["weights"].get(cid, 0))
+        points = s7.fraction(prof, verdict) if verdict in SCORABLE else None
+        if verdict in SCORABLE or verdict == "blocked":
+            counted[cid] = verdict
+        if verdict in SCORABLE:
+            earned += weight * float(points or 0)
+            if verdict != "pass":
+                failed.append(cid)
+        elif verdict == "blocked":
+            blocked.append(cid)
+        grader = prof["graders"][cid]
+        detail = [*(v.get("detail") or [])]
+        detail.append(
+            f"{grader.get('kind')}: {verdict}"
+            + (f" = {round((points or 0) * weight, 4):g} of {weight:g} points" if weight else "")
+            + (" (critical control)" if cid in prof.get("controls", []) else "")
+        )
+        if missing_flag:
+            detail.append(final_reader.detail_line(missing_flag))
+        receipt = {
+            "episode_id": episode["id"],
+            "pass_id": str(pass_row["id"]),
+            "criterion_id": cid,
+            "configuration_id": f"{task_ref}:{cid}",
+            "configuration_version": int(episode.get("task_revision") or 1),
+            "config_sha256": sha(grader),
+            "verdict": verdict,
+            "points": points,
+            "expected": v.get("expected"),
+            "actual": v.get("actual"),
+            "sealed_sha256": sealed["sealed_sha256"],
+            **({final_reader.FLAG: missing_flag} if missing_flag else {}),
+        }
+        c.execute(
+            """INSERT INTO scoring.criterion_receipts(episode_id,pass_id,workspace_id,criterion_id,configuration_id,configuration_version,
+                 verdict,points,weight,evidence_refs,detail,receipt_sha256,block_lines)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (episode["id"], pass_row["id"], ws, cid, receipt["configuration_id"], receipt["configuration_version"],
+             verdict, points, weight, Jsonb([f"{sealed['bundle_ref']}#transcript"]), Jsonb(detail), sha(receipt),
+             Jsonb([{"block_id": f"{cid}:{grader.get('kind')}", "kind": grader.get("kind"), "verdict": verdict,
+                     "expected": v.get("expected"), "actual": v.get("actual")}])),
+        )
+    result = s7.outcome(prof, counted, prof["weights"])
+    score = round(100 * result["points"] / result["max_points"], 2) if result["max_points"] else None
+    reasons = [{"criterion_id": b, "verdict": "blocked"} for b in blocked]
+    if env_err:
+        reasons = [{"criterion_id": "*", "verdict": "environment_error", "detail": env_err}]
+    passed = bool(result["passed"]) and not env_err
+    c.execute(
+        """INSERT INTO scoring.episode_scores(episode_id,pass_id,workspace_id,score,passed,blocked_reasons,failed_criteria)
+           VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+        (episode["id"], pass_row["id"], ws, None if env_err else score, passed, Jsonb(reasons),
+         sorted(set(failed) | set(result["critical_failed"]))),
+    )
+    return {"score": None if env_err else score, "passed": passed, "failed": failed, "blocked": blocked,
+            "critical_failed": result["critical_failed"], "environment_error": env_err}
