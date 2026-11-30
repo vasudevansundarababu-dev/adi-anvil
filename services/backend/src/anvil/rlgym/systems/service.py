@@ -650,7 +650,9 @@ def _live_probe(ctx, v):
             None,
         )
     worst = approvals.max_cost(a, 60, 8)
-    if not approvals.room(ctx.c, ctx.ws, a, None, worst):
+    # E-017: reserved under a row lock in its own transaction (never check-then-call), settled when recorded.
+    held = approvals.reserve(ctx.ws, a, worst, "probe", hold_s=30 + 600 + 120)
+    if held is None:
         return (
             "live_disabled",
             "none",
@@ -677,7 +679,9 @@ def _live_probe(ctx, v):
             hf_revision=v.get("hf_revision"),
         )
     except gateway.Ambiguous as exc:
-        approvals.record(ctx.c, ctx.ws, a, "probe", "ambiguous", cost=worst, note=exc.message)
+        approvals.record(
+            ctx.c, ctx.ws, a, "probe", "ambiguous", cost=worst, note=exc.message, reservation=held
+        )
         return (
             "unreachable",
             "live",
@@ -703,11 +707,11 @@ def _live_probe(ctx, v):
         note = exc.message + (
             f" (differs: {', '.join(d['mismatch'])})" if d.get("mismatch") else ""
         ) + (f": {answer['provider_excerpt']}" if answer.get("provider_excerpt") else "")
-        approvals.record(ctx.c, ctx.ws, a, "probe", "error", note=note[:500])
+        approvals.record(ctx.c, ctx.ws, a, "probe", "error", note=note[:500], reservation=held)
         return "unreachable", "live", None, {"error": exc.message, "approval": a["id"], **answer}, 0
     latency = int((time.perf_counter() - started) * 1000)
     cost = approvals.call_cost(a, out, elapsed_s=latency / 1000)
-    approvals.record(ctx.c, ctx.ws, a, "probe", "ok", completion=out, cost=cost)
+    approvals.record(ctx.c, ctx.ws, a, "probe", "ok", completion=out, cost=cost, reservation=held)
     return (
         "ok",
         "live",

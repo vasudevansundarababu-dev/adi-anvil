@@ -10,8 +10,15 @@ import json
 
 from anvil.rlgym.catalog.verifier import RUBRICS
 from anvil.rlgym.common import GymError
-from anvil.rlgym.live import approvals
+from anvil.rlgym.live import approvals, pacing
 from anvil.rlgym.live.gateway import Ambiguous, live_enabled, parse_json
+
+
+def _provider_rpm(c, ws):
+    """E-017: the workspace's Runner setting for provider pacing ({} when none)."""
+    from anvil.rlgym.runs import lanes
+
+    return lanes.settings(c, ws)["provider_rpm"]
 
 # Room for the verdict after the model's own reasoning: thinking models (Gemini 3.8 Flash, Claude 5.5) count reasoning
 # tokens against the output limit, and at 200 half of the Gemini judge's answers were cut off before the JSON.
@@ -98,21 +105,30 @@ def rubric_verdicts(
         rubric = described.get(b["rubric_id"], {"title": b["rubric_id"], "description": ""})
         prompt = f"Rubric: {rubric['title']}. {rubric['description']}\n\nAgent output:\n{_texts(evidence)}"
         worst = approvals.max_cost(a, len(prompt) // 3 + 100, MAX_OUT)
-        if not approvals.room(c, ws, a, run_id, worst):
+        # E-017: reserved under a row lock in its own transaction (concurrent scorers), settled when recorded.
+        held = approvals.reserve(
+            ws, a, worst, "judge", run_id=run_id, episode_id=episode_id, run_budget=False,
+            hold_s=60 + pacing.MAX_WAIT_S + 120,
+        )
+        if held is None:
             out[b["id"]] = {
                 "verdict": "blocked",
                 "reason": "the judge approval's cap would be crossed",
             }
             continue
         try:
-            done = gw.complete(
+            done = pacing.send(
                 judge["provider"],
-                judge["model_id"],
-                [{"role": "system", "content": JUDGE}, {"role": "user", "content": prompt}],
-                max_output_tokens=MAX_OUT,
-                temperature=0,
-                serving=judge.get("serving"),
-                hf_revision=judge.get("hf_revision"),
+                pacing.rpm_for(judge["provider"], judge.get("rpm"), _provider_rpm(c, ws)),
+                lambda: gw.complete(
+                    judge["provider"],
+                    judge["model_id"],
+                    [{"role": "system", "content": JUDGE}, {"role": "user", "content": prompt}],
+                    max_output_tokens=MAX_OUT,
+                    temperature=0,
+                    serving=judge.get("serving"),
+                    hf_revision=judge.get("hf_revision"),
+                ),
             )
         except Ambiguous as exc:
             approvals.record(
@@ -125,6 +141,7 @@ def rubric_verdicts(
                 run_id=run_id,
                 episode_id=episode_id,
                 note=exc.message,
+                reservation=held,
             )
             out[b["id"]] = {
                 "verdict": "blocked",
@@ -134,7 +151,8 @@ def rubric_verdicts(
             continue
         except GymError as exc:
             approvals.record(
-                c, ws, a, "judge", "error", run_id=run_id, episode_id=episode_id, note=exc.message
+                c, ws, a, "judge", "error", run_id=run_id, episode_id=episode_id, note=exc.message,
+                reservation=held,
             )
             out[b["id"]] = {
                 "verdict": "blocked",
@@ -153,6 +171,7 @@ def rubric_verdicts(
             cost=cost,
             run_id=run_id,
             episode_id=episode_id,
+            reservation=held,
         )
         answer = parse_json(done.text) or {}
         score = score_of(answer)
@@ -200,19 +219,28 @@ def answer_rubric(
     # Rationale v6 passes a larger text_limit (the whole judged JSON); every other caller keeps the 8000-character cut.
     prompt = f"Rubric: {rubric}\n\nText to grade:\n{str(text)[:text_limit]}"
     worst = approvals.max_cost(a, len(prompt) // 3 + 100, max_output_tokens)
-    if not approvals.room(c, ws, a, run_id, worst):
+    # E-017: reserved under a row lock in its own transaction (concurrent scorers), settled when recorded.
+    held = approvals.reserve(
+        ws, a, worst, "judge", run_id=run_id, episode_id=episode_id, run_budget=False,
+        hold_s=60 + pacing.MAX_WAIT_S + 120,
+    )
+    if held is None:
         return {"blocked": "the judge approval's cap would be crossed; not judged"}
     if gateway_factory is None:
         from anvil.rlgym.live.gateway import Gateway
 
         gateway_factory = Gateway
     try:
-        done = gateway_factory().complete(
+        done = pacing.send(
             a["provider"],
-            a["model_id"],
-            [{"role": "system", "content": JUDGE}, {"role": "user", "content": prompt}],
-            max_output_tokens=max_output_tokens,
-            temperature=0,
+            pacing.rpm_for(a["provider"], None, _provider_rpm(c, ws)),
+            lambda: gateway_factory().complete(
+                a["provider"],
+                a["model_id"],
+                [{"role": "system", "content": JUDGE}, {"role": "user", "content": prompt}],
+                max_output_tokens=max_output_tokens,
+                temperature=0,
+            ),
         )
     except Ambiguous as exc:
         approvals.record(
@@ -225,6 +253,7 @@ def answer_rubric(
             run_id=run_id,
             episode_id=episode_id,
             note=exc.message,
+            reservation=held,
         )
         return {
             "blocked": "judge call not answered; not retried",
@@ -232,7 +261,8 @@ def answer_rubric(
         }
     except GymError as exc:
         approvals.record(
-            c, ws, a, "judge", "error", run_id=run_id, episode_id=episode_id, note=exc.message
+            c, ws, a, "judge", "error", run_id=run_id, episode_id=episode_id, note=exc.message,
+            reservation=held,
         )
         return {
             "blocked": f"judge error: {exc.message}",
@@ -248,6 +278,7 @@ def answer_rubric(
         cost=approvals.call_cost(a, done),
         run_id=run_id,
         episode_id=episode_id,
+        reservation=held,
     )
     answer = parse_json(done.text) or {}
     score = score_of(answer)

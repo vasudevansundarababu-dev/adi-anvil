@@ -32,7 +32,7 @@ class C:
 
 @pytest.fixture(autouse=True)
 def quiet(monkeypatch):
-    monkeypatch.setattr(approvals, "room", lambda *a, **k: True)
+    monkeypatch.setattr(approvals, "reserve", lambda *a, **k: 1)
     monkeypatch.setattr(approvals, "record", lambda *a, **k: None)
 
 

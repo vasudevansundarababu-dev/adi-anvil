@@ -58,7 +58,7 @@ def test_an_answered_call_whose_usage_cannot_be_written_raises_database_lost_wit
         raise psycopg.OperationalError("server closed the connection unexpectedly")
 
     monkeypatch.setattr(agent, "system_scope", scope)
-    monkeypatch.setattr(approvals, "room", lambda *a, **k: True)
+    monkeypatch.setattr(approvals, "reserve", lambda *a, **k: 1)
     monkeypatch.setattr(approvals, "max_cost", lambda *a, **k: Decimal("0.01"))
     monkeypatch.setattr(approvals, "call_cost", lambda *a, **k: Decimal("0.02"))
     recorded = []

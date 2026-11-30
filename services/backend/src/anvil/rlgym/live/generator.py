@@ -9,8 +9,9 @@ through human review and approval before a suite can be saved.
 import hashlib
 
 from anvil.rlgym.common import GymError
-from anvil.rlgym.live import approvals
+from anvil.rlgym.live import approvals, pacing
 from anvil.rlgym.live.gateway import Ambiguous, Gateway, live_enabled, parse_json
+from anvil.rlgym.live.judge import _provider_rpm
 
 # Room for the prompt after the model's own reasoning: thinking models (Gemini 3.8 Flash, Claude 5.5) count reasoning
 # tokens against the output limit, which cut off half of the Gemini judge's answers at 200 (run-0225).
@@ -42,22 +43,30 @@ def generate(c, ws, gen, categories, strategies, per_category, placement, gatewa
                 f"Strategy: {strategy}. Placement: {placement}."
             )
             worst = approvals.max_cost(a, len(ask) // 3 + 120, MAX_OUT)
-            if not approvals.room(c, ws, a, None, worst):
+            # E-017: reserved under a row lock in its own transaction (never check-then-call), settled when recorded.
+            held = approvals.reserve(ws, a, worst, "generator", hold_s=60 + pacing.MAX_WAIT_S + 120)
+            if held is None:
                 raise GymError("LIVE_CAP", "The generator approval's total cap would be crossed")
             try:
-                out = gw.complete(
+                out = pacing.send(
                     gen["provider"],
-                    gen["model_id"],
-                    [{"role": "system", "content": ASK}, {"role": "user", "content": ask}],
-                    max_output_tokens=MAX_OUT,
-                    serving=gen.get("serving"),
-                    hf_revision=gen.get("hf_revision"),
+                    pacing.rpm_for(gen["provider"], gen.get("rpm"), _provider_rpm(c, ws)),
+                    lambda: gw.complete(
+                        gen["provider"],
+                        gen["model_id"],
+                        [{"role": "system", "content": ASK}, {"role": "user", "content": ask}],
+                        max_output_tokens=MAX_OUT,
+                        serving=gen.get("serving"),
+                        hf_revision=gen.get("hf_revision"),
+                    ),
                 )
             except Ambiguous as exc:
-                approvals.record(c, ws, a, "generator", "ambiguous", cost=worst, note=exc.message)
+                approvals.record(
+                    c, ws, a, "generator", "ambiguous", cost=worst, note=exc.message, reservation=held
+                )
                 raise
             except GymError as exc:
-                approvals.record(c, ws, a, "generator", "error", note=exc.message)
+                approvals.record(c, ws, a, "generator", "error", note=exc.message, reservation=held)
                 raise
             approvals.record(
                 c,
@@ -67,6 +76,7 @@ def generate(c, ws, gen, categories, strategies, per_category, placement, gatewa
                 "ok",
                 completion=out,
                 cost=approvals.call_cost(a, out),
+                reservation=held,
             )
             text = str((parse_json(out.text) or {}).get("text") or "").strip()
             if not text:

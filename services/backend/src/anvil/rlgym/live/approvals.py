@@ -153,12 +153,14 @@ def uptime_reserve(a, wakes):
     return uptime_cost(a, (WAKE_MAX_S if wakes else 0) + IDLE_TAIL_S) if a else Decimal(0)
 
 
-def record_uptime(c, ws, a, seconds, *, note, run_id=None, episode_id=None, estimate=False):
+def record_uptime(
+    c, ws, a, seconds, *, note, run_id=None, episode_id=None, estimate=False, reservation=None
+):
     """An uptime line (use 'uptime'): a wake, or the idle tail (status 'estimate'). Charged to the run and the caps."""
     cost = uptime_cost(a, seconds)
     record(
         c, ws, a, "uptime", "estimate" if estimate else "ok", cost=cost, run_id=run_id, episode_id=episode_id,
-        note=note,
+        note=note, reservation=reservation,
     )
     return cost
 
@@ -402,18 +404,152 @@ def max_cost(a, tokens_in, max_out, caching=False, timeout_s=None):
     )
 
 
-def room(c, ws, a, run_id, next_max):
-    """Whether one more call (its maximum cost) stays within the run cap and the total cap."""
-    run_left = Decimal(str(a["per_run_cap_usd"])) - (
-        spent(c, ws, a["id"], run_id) if run_id else Decimal(0)
+def held(c, ws, aid=None, run_id=None, system_id=None):
+    """E-017: open reservations (not settled, not expired) for an approval, a run, or one lane of a run."""
+    sql = (
+        "SELECT coalesce(sum(amount_usd),0) s FROM systems.live_reservations WHERE workspace_id=%s "
+        "AND settled_at IS NULL AND expires_at > clock_timestamp()"
     )
-    total_left = Decimal(str(a["total_cap_usd"])) - spent(c, ws, a["id"])
+    params = [ws]
+    for col, v in (("approval_id", aid), ("run_id", run_id), ("system_id", system_id)):
+        if v is not None:
+            sql += f" AND {col}=%s"
+            params.append(v)
+    return Decimal(str(c.execute(sql, params).fetchone()["s"]))
+
+
+def room(c, ws, a, run_id, next_max):
+    """Whether one more call (its maximum cost) stays within the run cap and the total cap, counting what concurrent
+    callers have reserved. A read only: a paid call reserves (reserve) instead."""
+    run_left = Decimal(str(a["per_run_cap_usd"])) - (
+        spent(c, ws, a["id"], run_id) + held(c, ws, a["id"], run_id) if run_id else Decimal(0)
+    )
+    total_left = Decimal(str(a["total_cap_usd"])) - spent(c, ws, a["id"]) - held(c, ws, a["id"])
     return next_max <= run_left and next_max <= total_left
 
 
-def record(
-    c, ws, a, use, status, *, completion=None, cost=None, run_id=None, episode_id=None, note=None
+def _run_spent(c, ws, run_id, system_id=None):
+    """Recorded spend of a run (every approval), or of one lane (its episodes' calls)."""
+    if system_id is None:
+        return Decimal(
+            str(
+                c.execute(
+                    "SELECT coalesce(sum(cost_usd),0) s FROM systems.live_calls WHERE workspace_id=%s AND run_id=%s",
+                    (ws, run_id),
+                ).fetchone()["s"]
+            )
+        )
+    return Decimal(
+        str(
+            c.execute(
+                """SELECT coalesce(sum(l.cost_usd),0) s FROM systems.live_calls l JOIN runs.episodes e ON e.id=l.episode_id
+                   WHERE l.workspace_id=%s AND l.run_id=%s AND e.system_id=%s""",
+                (ws, run_id, system_id),
+            ).fetchone()["s"]
+        )
+    )
+
+
+def lane_share(budget, caps, mine):
+    """E-017 budget fairness: a lane may use up to its own approval's per-run cap, scaled down so the shares of all the
+    run's live lanes fit in the run budget together. No lane can starve another. `caps`: every live lane's per-run cap;
+    `mine`: this lane's."""
+    budget, mine = Decimal(str(budget)), Decimal(str(mine))
+    total = sum((Decimal(str(x)) for x in caps), Decimal(0))
+    if total <= budget or total == 0:
+        return mine
+    return (mine * budget / total).quantize(Decimal("0.000001"))
+
+
+def reserve(
+    ws,
+    a,
+    amount,
+    use,
+    *,
+    run_id=None,
+    episode_id=None,
+    system_id=None,
+    hold_s=600,
+    lane_caps=None,
+    run_budget=True,
 ):
+    """E-017: reserve a paid call's ceiling before sending it, in its own short transaction, under a row lock on the
+    approval (then the run), so concurrent lanes, scorers, the generator and probes can never cross a cap together.
+    Checks: the approval's total cap and per-run cap; with a run and `run_budget` (the agent's own calls and wakes),
+    the run budget; with a lane (system_id and lane_caps), the lane's fair share of the budget. Judge calls in scoring
+    check their own approval's caps only (run_budget=False), as before. Returns the reservation id, or None when a cap has no room (the
+    caller doesn't send). The reservation counts until settled (settle, in the transaction that records the call's
+    real cost) or until it expires (a call that crashed)."""
+    from anvil.rlgym.common import system_scope
+
+    amount = Decimal(str(amount))
+    with system_scope(ws) as c:
+        a = c.execute(
+            "SELECT * FROM systems.live_approvals WHERE workspace_id=%s AND id=%s FOR UPDATE",
+            (ws, a["id"]),
+        ).fetchone()
+        if not a or a["revoked_at"] is not None or a["expires_at"] <= _now():
+            return None
+        total_left = Decimal(str(a["total_cap_usd"])) - spent(c, ws, a["id"]) - held(c, ws, a["id"])
+        if amount > total_left:
+            return None
+        if run_id:
+            run_left = (
+                Decimal(str(a["per_run_cap_usd"]))
+                - spent(c, ws, a["id"], run_id)
+                - held(c, ws, a["id"], run_id)
+            )
+            if amount > run_left:
+                return None
+        if run_id and run_budget:
+            run = c.execute(
+                "SELECT budget_usd FROM runs.runs WHERE workspace_id=%s AND id=%s FOR UPDATE",
+                (ws, run_id),
+            ).fetchone()
+            if run is not None:
+                budget = Decimal(str(run["budget_usd"]))
+                if amount > budget - _run_spent(c, ws, run_id) - held(c, ws, run_id=run_id):
+                    return None
+                if system_id is not None and lane_caps:
+                    share = lane_share(budget, lane_caps, a["per_run_cap_usd"])
+                    used = _run_spent(c, ws, run_id, system_id) + held(
+                        c, ws, run_id=run_id, system_id=system_id
+                    )
+                    if amount > share - used:
+                        return None
+        return c.execute(
+            """INSERT INTO systems.live_reservations(workspace_id,approval_id,use,run_id,episode_id,system_id,amount_usd,
+               expires_at) VALUES(%s,%s,%s,%s,%s,%s,%s,clock_timestamp() + make_interval(secs => %s)) RETURNING id""",
+            (ws, a["id"], use, run_id, episode_id, system_id, amount, int(hold_s)),
+        ).fetchone()["id"]
+
+
+def settle(c, ws, reservation_id):
+    """Release a reservation in the transaction that records the call's real cost (or its failure)."""
+    if reservation_id is not None:
+        c.execute(
+            "UPDATE systems.live_reservations SET settled_at=clock_timestamp() WHERE workspace_id=%s AND id=%s AND settled_at IS NULL",
+            (ws, reservation_id),
+        )
+
+
+def record(
+    c,
+    ws,
+    a,
+    use,
+    status,
+    *,
+    completion=None,
+    cost=None,
+    run_id=None,
+    episode_id=None,
+    note=None,
+    reservation=None,
+):
+    # E-017: the line and the release of its reservation commit together (never a gap where neither counts).
+    settle(c, ws, reservation)
     c.execute(
         """INSERT INTO systems.live_calls(workspace_id,approval_id,use,run_id,episode_id,provider,model_id,request_id,status,
              tokens_in,tokens_out,cost_usd,note,cache_write_tokens,cache_read_tokens)

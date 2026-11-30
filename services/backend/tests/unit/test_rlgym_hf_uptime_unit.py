@@ -86,13 +86,16 @@ def wake_env(monkeypatch):
     monkeypatch.setattr(worker, "GATEWAY_FACTORY", Gateway)
     monkeypatch.setattr(worker, "system_scope", Scope)
     monkeypatch.setattr(worker.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(approvals, "room", lambda c, ws, a, run_id, worst: rec["room"] and rec.setdefault("worst", worst))
+    # E-017: the full wake is reserved (row lock), not checked; the reservation id, or None without room.
+    monkeypatch.setattr(approvals, "reserve", lambda ws, a, worst, use, **k: (rec.setdefault("worst", worst) and 1) if rec["room"] else None)
+    monkeypatch.setattr(worker, "manifest_of", lambda episode: {})
+    monkeypatch.setattr(worker, "_lane_caps", lambda ws, m: [])
     monkeypatch.setattr(approvals, "record_uptime",
                         lambda c, ws, a, seconds, **k: rec["uptime"].append((seconds, k)) or approvals.uptime_cost(a, seconds))
     return rec
 
 
-EP = {"id": "e1", "workspace_id": "ws", "run_id": "run-1"}
+EP = {"id": "e1", "workspace_id": "ws", "run_id": "run-1", "system_id": "hf-gpt-oss"}
 RUN = {"id": "run-1", "episode_timeout_s": 600}
 MODEL = {"live": {"approval_id": "la-hf", "serving": {"engine": "vllm", "endpoint_url": "https://x.endpoints.huggingface.cloud"}}}
 

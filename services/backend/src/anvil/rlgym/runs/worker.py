@@ -23,9 +23,19 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import GymError, emit, set_scope, system_scope
-from anvil.rlgym.runs import aliasing, clauses, images, instructions, library, limits, openenv, policy_ids
+from anvil.rlgym.runs import (
+    aliasing,
+    clauses,
+    images,
+    instructions,
+    lanes,
+    library,
+    limits,
+    openenv,
+    outcome,
+    policy_ids,
+)
 from anvil.rlgym.runs import events as scenario_log
-from anvil.rlgym.runs import outcome
 from anvil.rlgym.scoring import service as scoring
 from anvil.rlgym.systems import mock_provider
 
@@ -68,7 +78,9 @@ log = logging.getLogger("anvil.rlgym.runner")
 OWNER = f"runner@{socket.gethostname()}:{os.getpid()}"
 # D-169: no step constant of its own any more; the episode's one tool-call limit is runs/limits.py.
 _started = False
-_lock = threading.Lock()
+_lock = threading.Lock()  # drain() callers only; the runner pool takes no global lock (E-017)
+# Tests: an in-memory environment session for every episode, and no containers (None in every real process).
+SESSION_FACTORY = None
 
 
 def _gateway():
@@ -81,6 +93,13 @@ def _gateway():
 GATEWAY_FACTORY = _gateway
 
 from anvil.rlgym.live.agent import DatabaseLost  # noqa: E402  (D-173)
+
+
+def manifest_of(episode):
+    with system_scope(episode["workspace_id"]) as c:
+        return c.execute(
+            "SELECT manifest FROM runs.run_manifests WHERE run_id=%s", (episode["run_id"],)
+        ).fetchone()["manifest"]
 
 
 def _wake_endpoint(episode, run, model):
@@ -108,10 +127,23 @@ def _wake_endpoint(episode, run, model):
         a = c.execute(
             "SELECT * FROM systems.live_approvals WHERE workspace_id=%s AND id=%s", (ws, live["approval_id"])
         ).fetchone()
-        if not approvals.room(c, ws, a, episode["run_id"], approvals.uptime_cost(a, WAKE_MAX_S)):
-            raise GymError(
-                "LIVE_CAP", "The approval's cap has no room for a full endpoint wake (10 min at its hourly price)"
-            )
+    # E-017: a full wake is reserved under a row lock (the approval's caps and this lane's share), then settled to
+    # the wake's real uptime.
+    held = approvals.reserve(
+        ws,
+        a,
+        approvals.uptime_cost(a, WAKE_MAX_S),
+        "uptime",
+        run_id=episode["run_id"],
+        episode_id=episode["id"],
+        system_id=episode["system_id"],
+        lane_caps=_lane_caps(ws, manifest_of(episode)),
+        hold_s=WAKE_MAX_S + 120,
+    )
+    if held is None:
+        raise GymError(
+            "LIVE_CAP", "The approval's cap has no room for a full endpoint wake (10 min at its hourly price)"
+        )
     lease(WAKE_MAX_S + run["episode_timeout_s"] + 60)
     t0 = time.monotonic()
     try:
@@ -121,7 +153,7 @@ def _wake_endpoint(episode, run, model):
         with system_scope(ws) as c:
             approvals.record_uptime(
                 c, ws, a, time.monotonic() - t0, note="endpoint wake", run_id=episode["run_id"],
-                episode_id=episode["id"],
+                episode_id=episode["id"], reservation=held,
             )
     lease(run["episode_timeout_s"] + 60)
     return woke
@@ -253,18 +285,27 @@ def prepare_runs(ws):
                 "SELECT * FROM catalog.environment_versions WHERE id=%s", (vid,)
             ).fetchone()
             driver = openenv.KIND if openenv.is_openenv(env) else "bridge"
+            laned = lanes_on()
             try:
                 if driver == openenv.KIND:
                     why = startable(env, run["manifest"])
                     if why:
                         raise GymError("CONFLICT", why)
                     image = openenv.resolve(c, vid, env)
-                    container, _ready = openenv.start_instance(
-                        run["id"], env, image["local_image_id"]
+                    # E-017: each lane starts its own instance when a slot is free (start_lanes); here the image is
+                    # checked once for the run, so a bad image still fails the run before anything starts.
+                    container = (
+                        None
+                        if laned
+                        else openenv.start_instance(run["id"], env, image["local_image_id"])[0]
                     )
                 else:
                     image = images.build(c, vid)
-                    container = images.start_instance(run["id"], image["local_image_id"])
+                    container = (
+                        None
+                        if laned
+                        else images.start_instance(run["id"], image["local_image_id"])
+                    )
             except (GymError, RuntimeError, OSError) as exc:
                 message = exc.message if isinstance(exc, GymError) else str(exc)
                 if isinstance(exc, GymError) and exc.details:
@@ -295,18 +336,21 @@ def prepare_runs(ws):
                 )
                 emit(c, ws, "run.failed", run["id"], {"run_id": run["id"], "reason": message[:300]})
                 continue
-            c.execute(
-                "INSERT INTO runs.instances(id,workspace_id,run_id,environment_version_id,local_image_id,container,idle_timeout_s) VALUES(%s,%s,%s,%s,%s,%s,%s)",
-                (
-                    f"inst-{uuid.uuid4().hex[:10]}",
-                    ws,
-                    run["id"],
-                    vid,
-                    image["local_image_id"],
-                    container,
-                    900,
-                ),
-            )
+            if laned:
+                lanes.create(c, ws, run["id"])
+            else:
+                c.execute(
+                    "INSERT INTO runs.instances(id,workspace_id,run_id,environment_version_id,local_image_id,container,idle_timeout_s) VALUES(%s,%s,%s,%s,%s,%s,%s)",
+                    (
+                        f"inst-{uuid.uuid4().hex[:10]}",
+                        ws,
+                        run["id"],
+                        vid,
+                        image["local_image_id"],
+                        container,
+                        900,
+                    ),
+                )
             c.execute(
                 "UPDATE runs.runs SET state='running', started_at=now() WHERE id=%s", (run["id"],)
             )
@@ -320,11 +364,170 @@ def prepare_runs(ws):
                     "image": image["image_tag"],
                     "container": container,
                     "driver": driver,
+                    **({"lanes": True} if laned else {}),
                 },
             )
 
 
+def _lane_caps(ws, m):
+    """E-017 fairness: the per-run cap of each live model's approval in the run (one entry per lane)."""
+    ids = [(x.get("live") or {}).get("approval_id") for x in m.get("models") or []]
+    ids = [i for i in ids if i]
+    if not ids:
+        return []
+    with system_scope(ws) as c:
+        caps = {
+            r["id"]: r["per_run_cap_usd"]
+            for r in c.execute(
+                "SELECT id, per_run_cap_usd FROM systems.live_approvals WHERE workspace_id=%s AND id = ANY(%s)",
+                (ws, ids),
+            ).fetchall()
+        }
+    return [caps[i] for i in ids if i in caps]
+
+
+def lanes_on():
+    """E-017: new runs run one lane per model (RLGYM_LANES=off: one instance per run and one episode at a time, as
+    before; a fallback, not a mode for results)."""
+    return os.environ.get("RLGYM_LANES", "on") != "off"
+
+
+def _start_lane_instance(c, ws, lane):
+    """Start one lane's instance from the run's environment version (the same image, digest and data as every other
+    lane of the run). Returns the container name. Raises like prepare_runs' start."""
+    manifest = c.execute(
+        "SELECT manifest FROM runs.run_manifests WHERE run_id=%s", (lane["run_id"],)
+    ).fetchone()["manifest"]
+    vid = manifest["environment"]["version_id"]
+    env = c.execute("SELECT * FROM catalog.environment_versions WHERE id=%s", (vid,)).fetchone()
+    label = f"{lane['run_id']}-{lane['system_id'][:12]}"
+    if openenv.is_openenv(env):
+        why = startable(env, manifest)
+        if why:
+            raise GymError("CONFLICT", why)
+        image = openenv.resolve(c, vid, env)
+        container, _ready = openenv.start_instance(label, env, image["local_image_id"])
+    else:
+        image = images.build(c, vid)
+        container = images.start_instance(label, image["local_image_id"])
+    return vid, image, container
+
+
+def start_lanes(ws):
+    """E-017 §2.2: while fewer than the workspace's maximum lanes are active, give the oldest waiting lane its own
+    instance. A lane whose instance can't start errors its own episodes only; the other lanes go on."""
+    while True:
+        with system_scope(ws) as c:
+            lanes.lock_starts(c, ws)
+            if lanes.active_count(c, ws) >= lanes.settings(c, ws)["max_lanes"]:
+                return
+            lane = lanes.next_waiting(c, ws, _live_ok())
+            if not lane:
+                return
+            try:
+                if SESSION_FACTORY is not None:  # tests: an in-memory environment, no container
+                    vid, image, container = (
+                        c.execute(
+                            "SELECT manifest->'environment'->>'version_id' v FROM runs.run_manifests WHERE run_id=%s",
+                            (lane["run_id"],),
+                        ).fetchone()["v"],
+                        {"local_image_id": "test-image", "image_tag": "test"},
+                        f"test-{lane['id']}",
+                    )
+                else:
+                    vid, image, container = _start_lane_instance(c, ws, lane)
+            except (GymError, RuntimeError, OSError) as exc:
+                message = exc.message if isinstance(exc, GymError) else str(exc)
+                log.warning("lane %s of %s could not start: %s", lane["id"], lane["run_id"], message)
+                c.rollback()
+                set_scope(c, ws)
+                lanes.lock_starts(c, ws)
+                c.execute(
+                    """UPDATE runs.episodes SET state='errored', last_error=%s
+                       WHERE run_id=%s AND system_id=%s AND system_version=%s AND state='queued'""",
+                    (
+                        f"environment not started: {message}"[:500],
+                        lane["run_id"],
+                        lane["system_id"],
+                        lane["system_version"],
+                    ),
+                )
+                c.execute(
+                    "UPDATE runs.run_lanes SET state='done', finished_at=now(), note=%s WHERE id=%s",
+                    (f"instance not started: {message}"[:300], lane["id"]),
+                )
+                continue
+            inst = f"inst-{uuid.uuid4().hex[:10]}"
+            c.execute(
+                """INSERT INTO runs.instances(id,workspace_id,run_id,environment_version_id,local_image_id,container,
+                   idle_timeout_s,lane_id) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (inst, ws, lane["run_id"], vid, image["local_image_id"], container, 900, lane["id"]),
+            )
+            c.execute(
+                "UPDATE runs.run_lanes SET state='active', instance_id=%s, started_at=now() WHERE id=%s",
+                (inst, lane["id"]),
+            )
+            emit(
+                c,
+                ws,
+                "run.lane_started",
+                lane["run_id"],
+                {
+                    "run_id": lane["run_id"],
+                    "lane_id": lane["id"],
+                    "system_id": lane["system_id"],
+                    "container": container,
+                },
+            )
+
+
+def finish_lanes(ws):
+    """A lane with nothing left (or whose run ended or was cancelled, with nothing running) stops its instance and
+    frees its slot."""
+    with system_scope(ws) as c:
+        for lane in lanes.finished(c, ws):
+            if lane["instance_id"]:
+                inst = c.execute(
+                    "SELECT * FROM runs.instances WHERE id=%s AND stopped_at IS NULL",
+                    (lane["instance_id"],),
+                ).fetchone()
+                if inst:
+                    if SESSION_FACTORY is None:
+                        images.stop_instance(inst["container"])
+                    c.execute(
+                        "UPDATE runs.instances SET stopped_at=now() WHERE id=%s", (inst["id"],)
+                    )
+            c.execute(
+                "UPDATE runs.run_lanes SET state='done', finished_at=now() WHERE id=%s",
+                (lane["id"],),
+            )
+
+
 def lease(ws):
+    """E-017: the next episode of a free lane; then (runs admitted before lanes) one running episode per run."""
+    with system_scope(ws) as c:
+        lane = lanes.lease_lane(c, ws, _live_ok())
+        e = lanes.next_episode(c, lane) if lane else None
+        if e:
+            return _mark_leased(c, ws, e)
+    return _lease_legacy(ws)
+
+
+def _mark_leased(c, ws, e):
+    run = c.execute("SELECT * FROM runs.runs WHERE id=%s", (e["run_id"],)).fetchone()
+    tries = e["tries"] + 1
+    c.execute(
+        "UPDATE runs.episodes SET state='running', tries=%s, lease_owner=%s, lease_until=now() + make_interval(secs => %s) WHERE id=%s",
+        (tries, OWNER, run["episode_timeout_s"] + 60, e["id"]),
+    )
+    c.execute(
+        "INSERT INTO runs.episode_attempts(episode_id,workspace_id,try,started_at) VALUES(%s,%s,%s,now())",
+        (e["id"], ws, tries),
+    )
+    return {**e, "tries": tries}
+
+
+def _lease_legacy(ws):
     with system_scope(ws) as c:
         e = c.execute(
             # One running episode per run: a run's instance is one environment (Studio's simulator holds one
@@ -334,22 +537,19 @@ def lease(ws):
                WHERE e.workspace_id=%s AND e.state='queued' AND r.state='running' AND r.cancel_requested_at IS NULL
                  AND (r.execution_mode <> 'live' OR %s)
                  AND NOT EXISTS (SELECT 1 FROM runs.episodes x WHERE x.run_id=e.run_id AND x.state='running')
+                 AND NOT EXISTS (SELECT 1 FROM runs.run_lanes l WHERE l.run_id=e.run_id)
                ORDER BY e.queued_at, e.id LIMIT 1 FOR UPDATE OF e, r SKIP LOCKED""",
             (ws, _live_ok()),
         ).fetchone()
         if not e:
             return None
-        run = c.execute("SELECT * FROM runs.runs WHERE id=%s", (e["run_id"],)).fetchone()
-        tries = e["tries"] + 1
-        c.execute(
-            "UPDATE runs.episodes SET state='running', tries=%s, lease_owner=%s, lease_until=now() + make_interval(secs => %s) WHERE id=%s",
-            (tries, OWNER, run["episode_timeout_s"] + 60, e["id"]),
-        )
-        c.execute(
-            "INSERT INTO runs.episode_attempts(episode_id,workspace_id,try,started_at) VALUES(%s,%s,%s,now())",
-            (e["id"], ws, tries),
-        )
-        return {**e, "tries": tries}
+        # E-017: the same stale-snapshot race as a lane (see lanes.lease_lane): with the run row now locked, a new
+        # statement checks that no other process leased an episode of this run in between.
+        if c.execute(
+            "SELECT 1 FROM runs.episodes WHERE run_id=%s AND state='running' LIMIT 1", (e["run_id"],)
+        ).fetchone():
+            return None
+        return _mark_leased(c, ws, e)
 
 
 def _context(ws, episode):
@@ -359,8 +559,9 @@ def _context(ws, episode):
             "SELECT manifest, manifest_sha256 FROM runs.run_manifests WHERE run_id=%s",
             (episode["run_id"],),
         ).fetchone()
-        instance = c.execute(
-            "SELECT * FROM runs.instances WHERE run_id=%s AND stopped_at IS NULL ORDER BY started_at DESC LIMIT 1",
+        # E-017: the episode's lane instance; a run without lanes uses its single instance, as before.
+        instance = lanes.instance_for(c, episode) or c.execute(
+            "SELECT * FROM runs.instances WHERE run_id=%s AND lane_id IS NULL AND stopped_at IS NULL ORDER BY started_at DESC LIMIT 1",
             (episode["run_id"],),
         ).fetchone()
         if instance:
@@ -487,6 +688,9 @@ def execute(episode, run, manifest, instance, actor, session_factory=None):
                 model,
                 # Continuous metering: the gap before this episode plus the time since, less the wake (its own line).
                 metered_for_s=max(0.0, gap_s + (time.monotonic() - gap_at) - woke_s) if gap_at else 0.0,
+                # E-017: this lane's fair share of the run budget (every live lane's per-run cap, for the scaling).
+                system_id=episode["system_id"],
+                lane_caps=_lane_caps(episode["workspace_id"], m),
             )
             operations = (
                 session.request({"op": "operations"}).get("operations")
@@ -860,7 +1064,10 @@ def database_lost(ws, episode, run, exc, wait_s=None):
     return "lease"
 
 
-def run_episode(ws, episode, session_factory=None):
+def run_episode(ws, episode, session_factory=None, score=True):
+    """Run, seal and (with `score`) score one leased episode. E-017 workers pass score=False: the sealed episode waits
+    in state 'scoring' for a scorer (score_pending), so the lane goes on to its next episode."""
+    session_factory = session_factory or SESSION_FACTORY
     run, manifest, instance, actor = _context(ws, episode)
     try:
         if session_factory is None and (
@@ -899,11 +1106,24 @@ def run_episode(ws, episode, session_factory=None):
             # A live call that may have been delivered, a cap, or a disabled gateway is never retried automatically.
             again = not final and episode["tries"] <= run["infra_retries"]
             if isinstance(exc, GymError) and exc.code == "LIVE_CAP":
-                # The run stops at its cap: nothing more is started for it.
-                c.execute(
-                    "UPDATE runs.episodes SET state='errored', last_error=%s WHERE run_id=%s AND state='queued'",
-                    (f"not run: {message}"[:500], episode["run_id"]),
-                )
+                # The run stops at its cap: nothing more is started for it. E-017: a cap is one model's approval or
+                # one lane's share of the run budget, so with lanes only that lane stops; the other lanes go on.
+                if lanes.has_lanes(c, episode["run_id"]):
+                    c.execute(
+                        """UPDATE runs.episodes SET state='errored', last_error=%s
+                           WHERE run_id=%s AND system_id=%s AND system_version=%s AND state='queued'""",
+                        (
+                            f"not run: {message}"[:500],
+                            episode["run_id"],
+                            episode["system_id"],
+                            episode["system_version"],
+                        ),
+                    )
+                else:
+                    c.execute(
+                        "UPDATE runs.episodes SET state='errored', last_error=%s WHERE run_id=%s AND state='queued'",
+                        (f"not run: {message}"[:500], episode["run_id"]),
+                    )
                 emit(
                     c,
                     ws,
@@ -950,34 +1170,68 @@ def run_episode(ws, episode, session_factory=None):
             episode["id"],
             {"episode_id": episode["id"], "run_id": episode["run_id"], "sealed_sha256": digest},
         )
+    if not score:
+        return "sealed"
     with system_scope(ws) as c:
-        pass_row = c.execute(
-            "SELECT * FROM scoring.scoring_passes WHERE run_id=%s AND pass=1", (episode["run_id"],)
-        ).fetchone()
-        try:
-            result = scoring.score_episode(
-                c, ws, {**episode, "likely_cause_source": None}, pass_row, manifest["manifest"]
-            )
-        except (
-            Exception
-        ) as exc:  # a scoring failure is recorded on the episode, never a silent pass
-            c.rollback()
-            set_scope(c, ws)
-            message = exc.message if isinstance(exc, GymError) else f"{type(exc).__name__}: {exc}"
-            c.execute(
-                "UPDATE runs.episodes SET state='errored', last_error=%s WHERE id=%s",
-                (f"scoring: {message}"[:500], episode["id"]),
-            )
-            return "errored"
-        c.execute("UPDATE runs.episodes SET state='scored' WHERE id=%s", (episode["id"],))
-        emit(
-            c,
-            ws,
-            "episode.scored",
-            episode["id"],
-            {"episode_id": episode["id"], "run_id": episode["run_id"], **result},
+        return _score_locked(c, ws, episode["id"], manifest["manifest"], wait=True) or "scored"
+
+
+def _score_locked(c, ws, episode_id, manifest=None, wait=False):
+    """Score one sealed episode under a row lock on it, re-checking it still waits for scoring, so the inline path and
+    any number of scorers (threads or processes) never score it twice. None when another scorer has it (skip) or it
+    is no longer waiting."""
+    lock = "FOR UPDATE" if wait else "FOR UPDATE SKIP LOCKED"
+    episode = c.execute(
+        f"SELECT * FROM runs.episodes WHERE id=%s AND state='scoring' {lock}", (episode_id,)
+    ).fetchone()
+    if not episode:
+        return None
+    if manifest is None:
+        manifest = c.execute(
+            "SELECT manifest FROM runs.run_manifests WHERE run_id=%s", (episode["run_id"],)
+        ).fetchone()["manifest"]
+    pass_row = c.execute(
+        "SELECT * FROM scoring.scoring_passes WHERE run_id=%s AND pass=1", (episode["run_id"],)
+    ).fetchone()
+    try:
+        result = scoring.score_episode(c, ws, {**episode, "likely_cause_source": None}, pass_row, manifest)
+    except Exception as exc:  # a scoring failure is recorded on the episode, never a silent pass
+        c.rollback()
+        set_scope(c, ws)
+        message = exc.message if isinstance(exc, GymError) else f"{type(exc).__name__}: {exc}"
+        c.execute(
+            "UPDATE runs.episodes SET state='errored', last_error=%s WHERE id=%s AND state='scoring'",
+            (f"scoring: {message}"[:500], episode["id"]),
         )
+        return "errored"
+    c.execute("UPDATE runs.episodes SET state='scored' WHERE id=%s", (episode["id"],))
+    emit(
+        c,
+        ws,
+        "episode.scored",
+        episode["id"],
+        {"episode_id": episode["id"], "run_id": episode["run_id"], **result},
+    )
     return "scored"
+
+
+def score_pending(ws, limit=25):
+    """E-017 §2.5, the scoring queue: score sealed episodes waiting in state 'scoring', oldest first, one transaction
+    each. Returns how many were scored or errored."""
+    done = 0
+    for _ in range(limit):
+        with system_scope(ws) as c:
+            row = c.execute(
+                """SELECT e.id FROM runs.episodes e JOIN runs.sealed_evidence s ON s.episode_id=e.id
+                   WHERE e.workspace_id=%s AND e.state='scoring' ORDER BY s.sealed_at, e.id
+                   LIMIT 1 FOR UPDATE OF e SKIP LOCKED""",
+                (ws,),
+            ).fetchone()
+            if not row:
+                return done
+            if _score_locked(c, ws, row["id"]):
+                done += 1
+    return done
 
 
 def finish_runs(ws):
@@ -1015,8 +1269,14 @@ def finish_runs(ws):
             for inst in c.execute(
                 "SELECT * FROM runs.instances WHERE run_id=%s AND stopped_at IS NULL", (run["id"],)
             ).fetchall():
-                images.stop_instance(inst["container"])
+                if SESSION_FACTORY is None:
+                    images.stop_instance(inst["container"])
                 c.execute("UPDATE runs.instances SET stopped_at=now() WHERE id=%s", (inst["id"],))
+            # E-017: every lane of the run is done once the run is (their instances were stopped above).
+            c.execute(
+                "UPDATE runs.run_lanes SET state='done', finished_at=coalesce(finished_at, now()) WHERE run_id=%s AND state <> 'done'",
+                (run["id"],),
+            )
             emit(
                 c,
                 ws,
@@ -1042,7 +1302,8 @@ def finish_runs(ws):
                WHERE i.workspace_id=%s AND i.stopped_at IS NULL AND r.state IN ('completed','failed','cancelled')""",
             (ws,),
         ).fetchall():
-            images.stop_instance(inst["container"])
+            if SESSION_FACTORY is None:
+                images.stop_instance(inst["container"])
             c.execute("UPDATE runs.instances SET stopped_at=now() WHERE id=%s", (inst["id"],))
     # E-007 phase 1 (shadow): a verification report for each run that just completed, in its own transaction after
     # the run is final. It reports only; any error is logged and never touches the run.
@@ -1058,18 +1319,31 @@ def finish_runs(ws):
             )
 
 
+def coordinate(ws):
+    """The bookkeeping half of a pass: requeue lost leases, prepare admitted runs, start lanes under the cap, stop
+    finished lanes. Safe in several threads and processes (row locks and a per-workspace advisory lock)."""
+    recover_leases(ws)
+    prepare_runs(ws)
+    finish_lanes(ws)
+    start_lanes(ws)
+
+
 def tick():
-    """One pass over every workspace. Returns the number of episodes processed."""
+    """One serial pass over every workspace (drain, tests, and the single-process fallback): every episode is run,
+    sealed and scored in this thread. Returns the number of episodes processed."""
     done = 0
     for ws in _workspaces():
-        recover_leases(ws)
-        prepare_runs(ws)
+        coordinate(ws)
         for _ in range(25):
             episode = lease(ws)
             if not episode:
                 break
             run_episode(ws, episode)
             done += 1
+            finish_lanes(ws)
+            start_lanes(ws)
+        done += score_pending(ws)
+        finish_lanes(ws)
         finish_runs(ws)
     return done
 
@@ -1093,30 +1367,103 @@ def drain(timeout=600):
     return False
 
 
-def start_runner(interval=1.0):
-    global _started
-    if (
-        _started
-        or os.environ.get("RLGYM_V2") != "1"
-        or os.environ.get("RLGYM_RUNNER", "on") == "off"
-    ):
-        return
-    _started = True
+def worker_count():
+    """E-017 §2.3: lane workers in this process (RLGYM_LANE_WORKERS, default the local cap of 4). The lane cap itself is
+    the workspace's maximum lanes; a worker with no free lane waits."""
+    try:
+        return max(1, min(32, int(os.environ.get("RLGYM_LANE_WORKERS", lanes.DEFAULT_MAX_LANES))))
+    except ValueError:
+        return lanes.DEFAULT_MAX_LANES
 
+
+def _forever(name, step, interval):
     def loop():
         while True:
             try:
-                with _lock:
-                    n = tick()
-            except (
-                Exception
-            ):  # keep the loop alive; the failure is logged and the episode lease expires
-                log.exception("runner tick failed")
+                n = step()
+            except Exception:  # keep the loop alive; the failure is logged and the episode lease expires
+                log.exception("%s failed", name)
                 n = 0
             if not n:
                 time.sleep(interval)
 
-    threading.Thread(target=loop, name="rlgym-runner", daemon=True).start()
+    t = threading.Thread(target=loop, name=name, daemon=True)
+    t.start()
+    return t
+
+
+def lane_step():
+    """One lane worker pass: run and seal one episode of a free lane (scoring is queued)."""
+    for ws in _workspaces():
+        episode = lease(ws)
+        if episode:
+            run_episode(ws, episode, score=False)
+            return 1
+    return 0
+
+
+def coordinator_step():
+    for ws in _workspaces():
+        coordinate(ws)
+        finish_runs(ws)
+    return 0
+
+
+def scorer_step():
+    return sum(score_pending(ws) for ws in _workspaces())
+
+
+def runner_mode():
+    """RLGYM_RUNNER: "on" (default: everything in this process, as before), "workers" (lane workers and the scorer
+    only), "off" (nothing: the API when a separate runner process runs). Unknown values read as "off"."""
+    if os.environ.get("RLGYM_V2") != "1":
+        return "off"
+    mode = os.environ.get("RLGYM_RUNNER", "on")
+    return mode if mode in ("on", "workers", "off") else "off"
+
+
+_guard = None  # the connection holding the coordinator lock for this process's lifetime
+
+
+def hold_coordinator_lock():
+    """E-017: exactly one process coordinates (lease recovery, run and lane starts, run finishing, and the action and
+    verification job loops, whose recovery would otherwise mark another process's jobs lost): a session advisory lock
+    held for the life of the process. True when this process holds it."""
+    global _guard
+    if _guard is not None:
+        return True
+    from anvil.rlgym.common import _connect
+
+    c = _connect()
+    c.autocommit = True
+    if c.execute("SELECT pg_try_advisory_lock(hashtext('rlgym.coordinator')) ok").fetchone()["ok"]:
+        _guard = c
+        return True
+    c.close()
+    return False
+
+
+def start_runner(interval=1.0, mode=None):
+    """E-017: the runner as a pool: a coordinator (only in the one process holding the coordinator lock),
+    `worker_count()` lane workers (no global lock: lanes are claimed with row locks, so several processes may run
+    workers) and a scorer. Started once per process. Returns the threads started."""
+    global _started
+    mode = mode or runner_mode()
+    if _started or mode == "off":
+        return []
+    _started = True
+    threads = []
+    if mode == "on":
+        if hold_coordinator_lock():
+            threads.append(_forever("rlgym-coordinator", coordinator_step, interval))
+        else:
+            log.warning("another process coordinates the RL Gym runner; this one runs lane workers only")
+    threads += [
+        _forever(f"rlgym-lane-{i + 1}", lane_step, interval) for i in range(worker_count())
+    ]
+    threads.append(_forever("rlgym-scorer", scorer_step, interval))
+    log.info("RL Gym runner (%s) started: %d lane workers, 1 scorer (%s)", mode, worker_count(), OWNER)
+    return threads
 
 
 def utcnow():

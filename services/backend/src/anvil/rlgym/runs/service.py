@@ -10,8 +10,8 @@ Only the controlled mock provider can run here (live provider calls are not appr
 so, and its scores are synthetic, never model performance.
 """
 
-import logging
 import datetime as dt
+import logging
 import statistics
 
 from psycopg.types.json import Jsonb
@@ -164,6 +164,12 @@ def _live_line(ctx, v):
         "params": v["params"] or {},
         "serving": v["serving"] or {},
         "hf_revision": v.get("hf_revision"),
+        # E-017: the model version's requests per minute, for provider pacing across lanes (absent when not stated).
+        **(
+            {"rpm": (v.get("limits") or {})["rpm"]}
+            if isinstance(v.get("limits"), dict) and (v.get("limits") or {}).get("rpm")
+            else {}
+        ),
     }, None
 
 

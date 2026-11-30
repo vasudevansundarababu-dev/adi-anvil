@@ -119,7 +119,7 @@ def _caller(monkeypatch, gateway):
 
     rows = []
     monkeypatch.setattr(agent, "system_scope", lambda ws: contextlib.nullcontext(C()))
-    monkeypatch.setattr(approvals, "room", lambda *a, **k: True)
+    monkeypatch.setattr(approvals, "reserve", lambda *a, **k: 1)
     monkeypatch.setattr(approvals, "max_cost", lambda *a, **k: Decimal("0.01"))
     monkeypatch.setattr(
         approvals, "record", lambda c, ws, a, use, status, **k: rows.append((status, k))

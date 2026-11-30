@@ -204,8 +204,14 @@ def start_verification_runner(interval=2.0):
     if (
         _started
         or os.environ.get("RLGYM_V2") != "1"
-        or os.environ.get("RLGYM_RUNNER", "on") == "off"
+        or os.environ.get("RLGYM_RUNNER", "on") != "on"
     ):
+        return
+    from anvil.rlgym.runs import worker
+
+    # E-017: only the coordinating process runs verification jobs (its recovery would mark another process's lost).
+    if not worker.hold_coordinator_lock():
+        log.warning("another process coordinates the RL Gym runner; verification jobs run there")
         return
     _started = True
     try:

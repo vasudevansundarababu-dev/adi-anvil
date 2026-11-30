@@ -306,7 +306,13 @@ def tick():
 
 def start_action_runner(interval=1.0):
     global _started
-    if _started or os.environ.get("RLGYM_V2") != "1" or os.environ.get("RLGYM_RUNNER", "on") == "off":
+    if _started or os.environ.get("RLGYM_V2") != "1" or os.environ.get("RLGYM_RUNNER", "on") != "on":
+        return
+    from anvil.rlgym.runs import worker
+
+    # E-017: only the coordinating process runs the job loop (its recovery would mark another process's jobs lost).
+    if not worker.hold_coordinator_lock():
+        log.warning("another process coordinates the RL Gym runner; action jobs run there")
         return
     _started = True
     try:

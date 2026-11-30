@@ -319,7 +319,7 @@ def test_an_unusable_judge_answer_blocks_the_line_never_fails_it(monkeypatch):
             return Row()
 
     recorded = []
-    monkeypatch.setattr(approvals, "room", lambda *a, **k: True)
+    monkeypatch.setattr(approvals, "reserve", lambda *a, **k: 1)
     monkeypatch.setattr(approvals, "record", lambda *a, **k: recorded.append((a[4], k.get("cost"))))
     sent = []
 
@@ -371,7 +371,7 @@ def test_an_unusable_judge_answer_blocks_the_line_never_fails_it(monkeypatch):
     )
     assert unanswered["blocked"] == "judge call not answered; not retried"
     assert unanswered["record"]["prompt"].startswith("Rubric: rubric")
-    monkeypatch.setattr(approvals, "room", lambda *a, **k: False)
+    monkeypatch.setattr(approvals, "reserve", lambda *a, **k: None)
     assert (
         "cap"
         in lj.answer_rubric(
@@ -401,7 +401,7 @@ def test_the_live_ts_generator_has_room_after_reasoning_and_names_a_cut_off_repl
         "price_out_per_mtok_usd": Decimal("3.75"),
     }
     monkeypatch.setattr(approvals, "find", lambda *a, **k: approval)
-    monkeypatch.setattr(approvals, "room", lambda *a, **k: True)
+    monkeypatch.setattr(approvals, "reserve", lambda *a, **k: 1)
     monkeypatch.setattr(approvals, "record", lambda *a, **k: None)
     sent = []
 
@@ -483,12 +483,12 @@ def test_an_episode_limit_ends_only_that_episode_and_the_approval_cap_stops_the_
         "live": {"approval_id": "la-h", "params": {"max_output_tokens": 4096}},
     }
     caller = agent.LiveCaller(object(), "ws", "run-x", "e1", model)
-    monkeypatch.setattr(approvals, "room", lambda *a, **k: True)
+    monkeypatch.setattr(approvals, "reserve", lambda *a, **k: 1)
     with pytest.raises(agent.EpisodeCapReached) as ep:
         caller([{"role": "user", "content": "x" * 30000}])
     assert ep.value.code == "LIVE_EPISODE_CAP"
     caller.episode_cap = Decimal("10")
-    monkeypatch.setattr(approvals, "room", lambda *a, **k: False)
+    monkeypatch.setattr(approvals, "reserve", lambda *a, **k: None)
     with pytest.raises(agent.CapReached) as run_cap:
         caller([{"role": "user", "content": "hi"}])
     assert (
