@@ -308,31 +308,77 @@ _HOW = (
 )
 
 
-def format_nudge(text):
-    """D-194 C (owner, 29 Nov 2026): the retry message after an unreadable reply says exactly what is wrong with the
-    reply's format, and how a readable reply looks. It never says anything about the content (no field is named as
-    missing, extra or wrong), and it is the same for every model."""
+def _objects(raw):
+    """Every top-level JSON object in a reply, in order, and whether anything but whitespace lies outside them."""
+    decoder, found, pos, outside = json.JSONDecoder(), [], 0, False
+    while pos < len(raw):
+        start = raw.find("{", pos)
+        if start == -1:
+            outside = outside or bool(raw[pos:].strip())
+            break
+        try:
+            value, end = decoder.raw_decode(raw, start)
+        except ValueError:
+            outside = outside or bool(raw[pos : start + 1].strip())
+            pos = start + 1
+            continue
+        outside = outside or bool(raw[pos:start].strip())
+        if isinstance(value, dict):
+            found.append(value)
+        pos = end
+    return found, outside
+
+
+def _keys(obj):
+    keys = [str(k) for k in obj]
+    return ", ".join(f'"{k}"' for k in keys[:20]) + (" …" if len(keys) > 20 else "") if keys else "none"
+
+
+def format_nudge(text, operations=None, unknown_tool=None):
+    """D-194 C (owner, 29 Nov 2026: "Ok implement C on telling what is missing"): the one retry after an unreadable
+    reply says exactly what is wrong with the reply's FORMAT, and how a readable reply looks. Never anything about its
+    content: what it decided, or whether its answer is right. The same messages for every model:
+    - no "final" or "tool" key: the top-level keys it has, and how to finish or call an operation;
+    - invalid JSON: where parsing failed;
+    - several JSON objects, or text around the object;
+    - not an object (an array, a string, a number, true/false, null), or empty;
+    - an unknown operation id (`unknown_tool`): that it is unknown, with the operations offered."""
+    if unknown_tool is not None:
+        offered = ", ".join(f'"{o}"' for o in (operations or [])[:40])
+        return (
+            f'The operation "{unknown_tool}" is unknown. The operations you can call are: {offered}. '
+            + _HOW
+        )
     raw = (text or "").strip()
     if not raw:
         return "Your reply was empty. " + _HOW
     try:
         value = json.loads(raw)
     except json.JSONDecodeError as exc:
-        embedded = parse_json(raw)
-        if isinstance(embedded, dict):
+        objs, outside = _objects(raw)
+        if len(objs) > 1:
             return (
-                'Your reply has text around its JSON object, and the object has no "final" or "tool" key. '
-                "Reply with one JSON object only. " + _HOW
+                f"Your reply has {len(objs)} JSON objects{' and text around them' if outside else ''}. "
+                "Reply with exactly one JSON object. " + _HOW
             )
-        return f"Your reply is not valid JSON ({exc.msg} at character {exc.pos}). Reply with one JSON object only. " + _HOW
+        if objs:
+            return (
+                f'Your reply has text around its JSON object, and the object has no "final" or "tool" key '
+                f"(its top-level keys: {_keys(objs[0])}). Reply with exactly one JSON object. " + _HOW
+            )
+        line = raw.count("\n", 0, exc.pos) + 1
+        return (
+            f"Your reply is not valid JSON: {exc.msg} at character {exc.pos} (line {line}). "
+            "Reply with exactly one JSON object. " + _HOW
+        )
     if not isinstance(value, dict):
         kind = {list: "a JSON array", str: "a JSON string", bool: "JSON true or false"}.get(
             type(value), "a JSON number"
         )
         if value is None:
             kind = "JSON null"
-        return f"Your reply is {kind}, not an object. Reply with one JSON object only. " + _HOW
-    return 'Your reply has no "final" or "tool" key. ' + _HOW
+        return f"Your reply is {kind}, not an object. Reply with exactly one JSON object. " + _HOW
+    return f'Your reply has no "final" or "tool" key. Its top-level keys are: {_keys(value)}. ' + _HOW
 
 
 def reply_problem(text):
@@ -377,6 +423,7 @@ def live_agent(
         else {k: o[k] for k in ("operation_id", "input_schema") if k in o}
         for o in operations
     ]
+    op_names = [o["operation_id"] for o in ops if o.get("operation_id")]  # D-194 C: the offered ids
     if not (assignment or "").strip():
         # D-007: never a generic fallback; the worker refuses a task without instructions before this point.
         raise GymError("TASK_NO_INSTRUCTIONS", "No task instructions for the live agent")
@@ -464,10 +511,25 @@ def live_agent(
             if turn is not None:
                 turn["retry"] = "refusal: same conversation sent again"
             continue
-        if not action or not ("final" in action or "tool" in action):
+        # D-194 C: an operation id that isn't offered is a format error of the reply (one retry, then no final answer);
+        # it is not sent to the environment. Only when the offered operations are known.
+        unknown = (
+            str(action["tool"])
+            if action
+            and "final" not in action
+            and "tool" in action
+            and op_names
+            and str(action["tool"]) not in op_names
+            else None
+        )
+        if not action or not ("final" in action or "tool" in action) or unknown:
             # D-194 A (reader v2): exactly the output fields, without the {"final": …} wrapper, is the final answer.
             # Graded in full; the missing wrapper is recorded, never erased.
-            bare = final_reader.exact_final(out.text, output_field_names(output_schema))
+            bare = (
+                None
+                if unknown
+                else final_reader.exact_final(out.text, output_field_names(output_schema))
+            )
             if bare is not None:
                 if turn is not None:
                     turn["parsed"] = "final_unwrapped"
@@ -479,7 +541,12 @@ def live_agent(
                 return
             if turn is not None:
                 turn["parsed"] = "unreadable"
-            unreadable.append({"turn": len((log or {}).get("turns") or []) or None, "error": reply_problem(out.text)})
+            unreadable.append(
+                {
+                    "turn": len((log or {}).get("turns") or []) or None,
+                    "error": f'unknown operation "{unknown}"' if unknown else reply_problem(out.text),
+                }
+            )
             if nudged:
                 if log is not None:
                     # D-174: why the episode has no final answer (two unreadable replies in a row).
@@ -487,7 +554,8 @@ def live_agent(
                 yield {"final": None}
                 return
             nudged = True
-            nudge = format_nudge(out.text)  # D-194 C: what is wrong with the reply's format, never its content
+            # D-194 C: what is wrong with the reply's format, never its content.
+            nudge = format_nudge(out.text, op_names, unknown_tool=unknown)
             messages.append({"role": "user", "content": nudge})
             if turn is not None:
                 turn["nudge"] = nudge

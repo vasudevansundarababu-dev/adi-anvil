@@ -259,7 +259,7 @@ def test_live_agent_protocol_one_json_action_per_turn():
         "final": {"decision": "specialist_review"}
     }
     assert "Application under review: kyc-1" in sent[0]
-    assert "Reply with one JSON object only" in sent[-1]  # one nudge after an unreadable answer
+    assert "Reply with exactly one JSON object" in sent[-1]  # one nudge after an unreadable answer
 
 
 def test_parse_json_finds_the_first_object():
