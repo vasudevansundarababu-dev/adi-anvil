@@ -1,0 +1,172 @@
+"""Gap check (E-020 / E-022): a run whose tasks bring their own cases, keys and rubric is executed, sealed, scored and
+then read back by the RL Gym's own views (run statistics, the report, the episode page). Disposable database only
+(see test_e021_content_store.py); evidence written to a temporary folder, never the stack's. Synthetic, neutral data;
+the engine is the generic in-memory double of tests/unit/test_rlgym_e022_reset_content_unit.py."""
+
+import copy
+import os
+import sys
+import uuid
+from pathlib import Path
+
+import psycopg
+import pytest
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from anvil.rlgym.common import Actor
+from anvil.rlgym.projects import task_keys
+from anvil.rlgym.results import episodes as episode_views
+from anvil.rlgym.runs import content, worker
+from anvil.rlgym.scoring import s7
+from anvil.rlgym.scoring import service as scoring
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "unit"))
+from test_e021_content_store import _guard  # noqa: E402
+from test_rlgym_e022_reset_content_unit import (  # noqa: E402
+    CASE,
+    INSTANCE,
+    ContentEngine,
+    episode_content,
+    session_for,
+)
+
+RUBRIC = {
+    "scale": {"kind": "all_or_zero", "points": 25, "max": 50, "pass_at": 50},
+    "criteria": [
+        {"id": "decision", "points": 25, "grader": {"kind": "field_match", "config": {"field": "decision"}}},
+        {"id": "routing", "points": 25, "grader": {"kind": "trace", "config": {"from_key": "sequence"}}},
+    ],
+    "critical": [{"id": "false_completion", "grader": {"kind": "state", "config": {
+        "claim": {"output_path": "handoff.status", "state_path": "cases[case_id=C-1].status"}}}}],
+}
+KEY = {"decision": "escalate",
+       "sequence": [{"tool": "route.send", "args": {"route": "primary"}, "receipt": "rejected"},
+                    {"tool": "route.send", "args": {"route": "backup"}, "receipt": "accepted"}]}
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    _guard()
+    monkeypatch.setattr(scoring, "EVIDENCE_ROOT", tmp_path)
+    ws, run_id = str(uuid.uuid4()), f"run-{uuid.uuid4().int % 10**12:012d}"
+    prof, why = s7.profile(RUBRIC)
+    assert why is None
+    task = {"task_id": "T1", "revision": 1, "case_selector": {"case_ids": ["C-1"]}, "scoring": {**prof, "plugins": {}},
+            "end_state": True,  # as admission freezes it for a rubric with a state grader
+            "task_import_id": str(uuid.uuid4()), "package_sha256": "p" * 64}
+    # Every top-level key the real builder (runs/service.py _manifest) writes, with neutral values.
+    manifest = {
+        "schema": "rlgym.run-manifest.v1", "run_id": run_id, "execution_mode": "controlled_mock", "synthetic": True,
+        "leaderboard": False, "note": "E-021 gap check: synthetic", "test_only": True,
+        "project": {"id": "prj_e021", "name": "E-021 gap check"},
+        "template": {"id": "tpl-e021", "version": 1, "name": "Neutral template", "template_sha256": "t" * 64,
+                     "pass_mark": 75.0, "limits": {"tool_calls": 40},
+                     "output_schema": {"type": "object", "properties": {"decision": {"enum": ["escalate", "close"]}}}},
+        "suite": {"id": str(uuid.uuid4()), "suite_id": "s-e021", "version": 1, "name": "Gap check", "suite_sha256": "s" * 64},
+        "environment": {"alias": "primary", "version_id": "engine-env@1", "registry_image_digest": "sha256:" + "5" * 64,
+                        "seed_family": "neutral", "seed_sha256": "c" * 64, "spec_sha256": "d" * 64,
+                        "rule": "pinned engine-env@1", "local_image": {"tag": "engine:1", "id": "sha256:" + "5" * 64}},
+        "evaluators": [], "plugins": {},
+        "data_plan": {"sample_size": 1, "completeness_quotas": {}, "required_edges": {}, "sampling_seed": 1,
+                      "missing_policy": "block", "short_cells": [], "case_ids": ["C-1"], "case_ids_sha256": "x" * 64},
+        "trust_and_safety": {"enabled": False, "placement": None, "delivered_as": None, "prompt_set_sha256": None,
+                             "prompts": []},
+        "tasks": [task],
+        "models": [{"system_id": "m", "version": 1, "name": "stand-in", "provider": "mock",
+                    "model_id": "mock/generic-reader-v1", "config_sha256": "x", "synthetic": True}],
+        "attempts": 3, "episode_timeout_s": 600, "infra_retries": 0, "budget_usd": 1, "episodes": 3,
+        "episode_formula": "(cases + safety prompts) × models × attempts", "projected_usd": 0,
+    }
+    with psycopg.connect(os.environ["MIGRATION_DATABASE_URL"], autocommit=True) as owner:
+        owner.execute("INSERT INTO admin.workspaces(id,slug,name,tier) VALUES(%s,%s,'E-021 gap check','dev')",
+                      (ws, "it-e021-" + ws[:8]))
+        owner.execute("SET session_replication_role = replica")
+        owner.execute(
+            """INSERT INTO projects.projects(workspace_id,project_id,name,template_id,template_version,spec_sha256,
+               forge_template_id,forge_version,mode,state,test_only)
+               VALUES(%s,'prj_e021','E-021 gap check','tpl-e021',1,%s,'tpl-e021',1,'single_agent','ready',true)""",
+            (ws, "t" * 64))
+        owner.execute(
+            """INSERT INTO runs.runs(id,workspace_id,project_id,name,suite_version_id,model_set,attempts,budget_usd,
+               episode_timeout_s,infra_retries,execution_mode,state,created_by,started_at)
+               VALUES(%s,%s,'prj_e021','E-021 gap check',%s,%s,1,1,600,0,'controlled_mock','completed','test',now())""",
+            (run_id, ws, str(uuid.uuid4()), Jsonb({"members": []})))
+        owner.execute("INSERT INTO runs.run_manifests(run_id,workspace_id,manifest,manifest_sha256) VALUES(%s,%s,%s,%s)",
+                      (run_id, ws, Jsonb(manifest), uuid.uuid4().hex + uuid.uuid4().hex))
+        for n, case_id in enumerate(("C-1", "C-1", "C-1"), 1):
+            owner.execute(
+                """INSERT INTO runs.episodes(id,run_id,workspace_id,kind,task_import_id,task_id,task_revision,case_id,
+                   application_type,completeness,edge_cases,system_id,system_version,attempt,state,queued_at,tries)
+                   VALUES(%s,%s,%s,'case',%s,'T1',1,%s,'n/a','complete','{}','m',1,%s,'scoring',now(),1)""",
+                (f"{run_id}-e{n:04d}", run_id, ws, task["task_import_id"], case_id, n))
+    with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as c:
+        c.execute("SELECT set_config('rlgym.workspace', %s, false)", (ws,))
+        assert task_keys.store(c, ws, task, [{"case_id": "C-1", "key": KEY}],
+                               {"environment_version": "engine-env@1"}) == []
+        c.commit()
+    return ws, run_id, manifest
+
+
+def _execute(manifest, episode, engine, answer=None):
+    ep = {**episode, "ts_prompt_id": None}
+    bundle = worker.execute(ep, {"episode_timeout_s": 20}, {"manifest": manifest, "manifest_sha256": "m" * 64},
+                            INSTANCE, {"assignment": "Review the case."}, lambda: session_for(engine),
+                            episode_content=episode_content())
+    if answer is not None:  # a different agent answer on the same, real trajectory shape
+        bundle = copy.deepcopy(bundle)
+        bundle["final_output"] = answer
+    return bundle
+
+
+def test_a_rubric_run_scores_and_reads_back_in_every_view(world):
+    ws, run_id, manifest = world
+    with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as c:
+        c.execute("SELECT set_config('rlgym.workspace', %s, false)", (ws,))
+        eps = c.execute("SELECT * FROM runs.episodes WHERE run_id=%s ORDER BY id", (run_id,)).fetchall()
+        bundles = [
+            _execute(manifest, eps[0], ContentEngine()),                                  # stand-in: no routing
+            _execute(manifest, eps[1], ContentEngine(), {"decision": "escalate",
+                                                         "handoff": {"status": "accepted"}}),  # false completion
+            _execute(manifest, eps[2], ContentEngine(broken_ledger=True)),               # environment error
+        ]
+        for e, b in zip(eps, bundles, strict=True):
+            ref, digest = worker.seal(ws, e, b)
+            c.execute("""INSERT INTO runs.sealed_evidence(episode_id,workspace_id,try,bundle_ref,sealed_sha256,tokens_in,
+                         tokens_out,cost_usd,timings,synthetic) VALUES(%s,%s,1,%s,%s,0,0,0,'{}',true)""",
+                      (e["id"], ws, ref, digest))
+        p = scoring.create_pass(c, ws, run_id, "initial", [], "test")
+        results = [scoring.score_episode(c, ws, e, p, manifest) for e in eps]
+        c.commit()
+        # Scoring: the stand-in decided "escalate" (first allowed value) but routed nothing; the second claims an
+        # acceptance the state doesn't show; the third ended on an environment error and is not graded.
+        assert results[0]["score"] == 50.0 and not results[0]["passed"] and results[0]["failed"] == ["routing"]
+        assert "false_completion" in results[1]["critical_failed"] and not results[1]["passed"]
+        assert results[2]["environment_error"] == "ledger fixture missing" and results[2]["score"] is None
+        receipts = c.execute("SELECT * FROM scoring.criterion_receipts WHERE pass_id=%s ORDER BY episode_id, criterion_id",
+                             (p["id"],)).fetchall()
+        assert {r["configuration_id"] for r in receipts} == {"rubric:T1:decision", "rubric:T1:routing",
+                                                            "rubric:T1:false_completion"}
+        # The views: these are the gap check (each must read a rubric run without code that assumes evaluator configs).
+        stats = scoring.run_statistics(c, run_id, p["id"])
+        assert stats is not None
+        from anvil.rlgym.results import report
+
+        _, built = report.build(c, ws, run_id)
+        card = built["overview"]["cards"][0]
+        # Gap 1: a critical control's failure fails the gate (it showed PASSED before).
+        assert card["gate"] == "FAILED" and "false_completion" in " ".join(card["gate_notes"])
+        # Gap 2: the environment error is visible and kept apart (it was in no count before).
+        fail_row = built["failures"]["per_model"][0]
+        assert fail_row["environment_errors"] == 1 and fail_row["scored"] == 2 and fail_row["errored"] == 0
+        # Gap 3: one row per rubric criterion and control, from the receipts (empty before).
+        rows = {r["criterion_id"]: r for r in built["tasks"]["criteria"]}
+        assert set(rows) == {"decision", "routing", "false_completion"}
+        assert rows["routing"]["per_model"]["m"] == 0.0 and rows["decision"]["per_model"]["m"] == 1.0
+        assert rows["routing"]["scored_by"] == "grader kind trace"
+        # Gap 4: the task is labelled by its own cases, not "None · any completeness"; no n/a strata.
+        assert built["tasks"]["tasks"][0]["label"] == "1 own case: C-1"
+        assert not [x for x in built["tasks"]["strata"] if x["value"] == "n/a"]
+        assert {x["code"] for x in built["failures"]["by_on_fail"]} == {"routing_failed", "false_completion_failed"}
+        view = episode_views.view(c, ws, Actor("admin-test", "person", "Admin", "admin", True), eps[1]["id"])
+        assert view["score"]["passed"] is False and {x["criterion_id"] for x in view["criteria"]} >= {"decision"}

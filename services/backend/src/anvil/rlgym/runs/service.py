@@ -357,6 +357,10 @@ def admission_check(ctx, body):
                     prof, why = None, "; ".join(bad)
                 else:
                     prof = {**prof, "plugins": pins}
+                    # The runner snapshots the end state for graders that read it (state, rule_engine); a neutral
+                    # flag, so the worker never reads grading configuration.
+                    if {g.get("kind") for g in prof["graders"].values()} & {"state", "rule_engine"}:
+                        t["end_state"] = True
             if prof:
                 t["scoring"] = prof
             else:
@@ -1087,6 +1091,8 @@ def _manifest(run_id, check):
                 "instructions_sha256": t.get("instructions_sha256"),
                 # D-036: the task's S7 scoring profile (numbers and the rule's hash; never the private text).
                 **({"scoring": t["scoring"]} if t.get("scoring") else {}),
+                # E-022: snapshot the case's end state for this task's graders (absent otherwise, as before).
+                **({"end_state": True} if t.get("end_state") else {}),
                 **(
                     {"scoring_unreadable": t["scoring_unreadable"]}
                     if t.get("scoring_unreadable")
@@ -1444,9 +1450,10 @@ def start(ctx, body):
                 task["task_id"],
                 task["revision"],
                 case["case_id"],
-                case["application_type"],
-                case["completeness"],
-                case["edge_cases"],
+                # E-020: per-task cases need not carry KYC's strata dimensions; "n/a" says so (KYC rows always do).
+                case.get("application_type") or "n/a",
+                case.get("completeness") or "n/a",
+                case.get("edge_cases") or [],
                 prompt["id"] if prompt else None,
                 prompt["category_key"] if prompt else None,
                 spec["system_id"],

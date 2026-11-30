@@ -1830,8 +1830,12 @@ def _sel_types(sel):
 
 
 def selector_label(sel):
-    """A task's selector in words: its application type(s), completeness and edge cases."""
+    """A task's selector in words: its own cases (E-020), or its application type(s), completeness and edge cases."""
     sel = sel or {}
+    own = sel.get("case_ids")
+    if isinstance(own, list) and own:
+        return f"{len(own)} own case{'s' if len(own) != 1 else ''}: " + ", ".join(map(str, own[:6])) + (
+            " …" if len(own) > 6 else "")
     types = sel.get("application_types") or sel.get("application_type")
     first = ", ".join(types) if isinstance(types, list) else str(types)
     return " · ".join(

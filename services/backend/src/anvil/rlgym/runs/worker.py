@@ -675,7 +675,9 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
         # Verifier blocks (D21): the environment's declared collections at the start and the end of the episode.
         # Read by the runner only; the snapshot is not an operation, so the agent never sees it.
         snapshots = None
-        if (instance or {}).get("env") and instance["env"].get("schema"):
+        # E-022: a task whose own graders read the case state needs the end snapshot too, whatever the environment
+        # declares. Admission froze that as the task's `end_state` flag (execute never reads grading data).
+        if ((instance or {}).get("env") and instance["env"].get("schema")) or (frozen.get("end_state") and on_openenv):
             snapshots = {
                 "start": session.request({"op": "snapshot"}).get("collections"),
                 "end": None,

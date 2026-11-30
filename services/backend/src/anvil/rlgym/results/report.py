@@ -156,6 +156,26 @@ class Data:
             )
         return groups
 
+    def rubric_critical(self, episode):
+        """E-020: the critical criteria and controls of the episode's task when its rubric was declared (empty for KYC
+        tasks: their gates are the evaluators' is_gate, as before)."""
+        if not hasattr(self, "_rubric_critical"):
+            self._rubric_critical = {
+                (t.get("task_id"), t.get("revision")): set((t.get("scoring") or {}).get("critical") or [])
+                for t in self.manifest.get("tasks") or []
+                if (t.get("scoring") or {}).get("source") == "rubric"
+            }
+        return self._rubric_critical.get((episode["task_id"], episode["task_revision"]), set())
+
+    def environment_errors(self, system_id):
+        """E-020 §6.5: case episodes that ended on an environment error (not graded, kept apart from model failures)."""
+        return [
+            e
+            for e in self.cases
+            if e["system_id"] == system_id
+            and any(isinstance(r, dict) and r.get("verdict") == "environment_error" for r in e.get("blocked_reasons") or [])
+        ]
+
     def scored(self, system_id=None, episodes=None):
         rows = episodes if episodes is not None else self.cases
         return [
@@ -219,7 +239,7 @@ def score_cards(d):
                 cid
                 for e in scored
                 for cid in (e["failed_criteria"] or [])
-                if d.evaluators.get(cid, {}).get("is_gate")
+                if d.evaluators.get(cid, {}).get("is_gate") or cid in d.rubric_critical(e)
             }
         )
         notes = []
@@ -587,6 +607,9 @@ def observations_cut(d):
     }
 
 
+NOT_APPLICABLE = "n/a"  # a case dimension the case doesn't have (E-020 per-task cases); see runs/service.py
+
+
 def _task_label(task):
     if not task:
         return ""
@@ -646,6 +669,8 @@ def task_results(d):
             ("Completeness", e["completeness"]),
         ] + [("Edge case", t) for t in e["edge_cases"]]
         for dim, value in keys:
+            if value == NOT_APPLICABLE:
+                continue  # E-020: a dimension the case doesn't have (per-task cases) is not a stratum
             s = strata.setdefault((dim, value), {})
             s.setdefault(e["system_id"], []).append(bool(e["passed"]))
     criteria = []
@@ -680,6 +705,31 @@ def task_results(d):
                 "scoring": scored.get(cid),
             }
         )
+    # E-020 / E-022: criteria graded by a task's own rubric (receipts "rubric:<task>:<criterion>"), one row each.
+    rubric_ids = sorted(
+        {(r["criterion_id"], r["configuration_id"], r["configuration_version"]) for r in d.receipts
+         if str(r["configuration_id"]).startswith("rubric:") and r["criterion_id"] not in d.evaluators}
+    )
+    for cid, conf, ver in rubric_ids:
+        per, blocked = {}, 0
+        for m in d.models:
+            rs = [r for r in d.receipts if r["configuration_id"] == conf and r["criterion_id"] == cid
+                  and _system_of(d, r["episode_id"]) == m["system_id"]]
+            scorable = [r for r in rs if r["verdict"] in scoring.SCORABLE]
+            per[m["system_id"]] = _pct(sum(1 for r in scorable if r["verdict"] == "pass"), len(scorable))
+            blocked += sum(1 for r in rs if r["verdict"] == "blocked")
+        kind = next((ln.get("kind") for r in d.receipts if r["configuration_id"] == conf
+                     for ln in (r.get("block_lines") or []) if ln.get("kind")), None)
+        criteria.append({
+            "criterion_id": cid,
+            "capability": None,
+            "weight": next((r["weight"] for r in d.receipts if r["configuration_id"] == conf), None),
+            "per_model": per,
+            "blocked": blocked,
+            "evaluator": f"{conf} r{ver}",
+            "scored_by": f"grader kind {kind}" if kind else scorer.UNKNOWN,
+            "scoring": None,
+        })
     return {
         "slices": slices(d),
         "tasks": [rows[k] for k in sorted(rows)],
@@ -731,6 +781,12 @@ def failures(d):
                 # D-194 A: instruction-following misses: final answers sent without the {"final": …} wrapper.
                 "final_wrapper_missing": sum(
                     1 for e in mine if final_reader.in_receipts(d.by_episode.get(e["id"], {}).values())
+                ),
+                # E-020 §6.5: environment errors, never counted as model failures (absent when there are none).
+                **(
+                    {"environment_errors": len(d.environment_errors(m["system_id"]))}
+                    if d.environment_errors(m["system_id"])
+                    else {}
                 ),
             }
         )

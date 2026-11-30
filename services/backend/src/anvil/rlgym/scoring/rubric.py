@@ -185,8 +185,11 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (episode["id"], pass_row["id"], ws, cid, receipt["configuration_id"], receipt["configuration_version"],
              verdict, points, weight, Jsonb([f"{sealed['bundle_ref']}#transcript"]), Jsonb(detail), sha(receipt),
+             # The verifier-block line shape every view already reads (block id, kind, expected, actual, verdict and
+             # the on_fail code the report groups failures by: the grader configuration's, else <criterion>_failed).
              Jsonb([{"block_id": f"{cid}:{grader.get('kind')}", "kind": grader.get("kind"), "verdict": verdict,
                      "expected": v.get("expected"), "actual": v.get("actual"),
+                     "on_fail": (grader.get("config") or {}).get("on_fail") or f"{cid}_failed",
                      # D-008: the judge's exact prompt and raw answer, beside the line it decided.
                      **({"judge": v["judge"]} if v.get("judge") else {})}])),
         )
