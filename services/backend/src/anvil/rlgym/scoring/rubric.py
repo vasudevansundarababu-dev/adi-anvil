@@ -4,8 +4,8 @@ task (S7 or evaluator configurations) is scored exactly as before.
 
 - Each criterion and critical control is graded by its kind (scoring/kinds.py). In-process kinds run here; plug-in
   kinds (rule_engine → gorules-zen, judge → promptfoo) run in the qualified plug-in's sandbox, pinned at admission.
-- Receipts: configuration_id `rubric:<task_id>:<criterion_id>`, configuration_version = the task revision; the receipt
-  hash covers the grader configuration, the verdict and its evidence. Environment errors are kept apart: an episode
+- Receipts: the evaluator version admission resolved for the criterion (configuration id and version, RL Gym review
+  A6); the receipt hash covers the configuration hash, the verdict and its expected and actual values. Environment errors are kept apart: an episode
   that ended on an environment error is not graded (blocked, reason environment_error), never a model failure.
 - Score: points per the declared scale; pass at the rubric's pass mark with every critical control satisfied.
 """
@@ -15,7 +15,7 @@ import json
 
 from psycopg.types.json import Jsonb
 
-from anvil.rlgym.common import sha
+from anvil.rlgym.common import GymError, sha
 from anvil.rlgym.scoring import kinds, s7
 
 SCORABLE = ("pass", "partial", "fail")
@@ -133,7 +133,6 @@ def environment_error(bundle):
 def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, missing_flag=None, invoke=None):
     from anvil.rlgym.live import final_reader
 
-    task_ref = f"rubric:{episode.get('task_id')}"
     env_err = environment_error(bundle)
     lines = (
         {cid: {"verdict": "blocked", "detail": [f"environment error: {env_err}"]} for cid in prof["graders"]}
@@ -165,13 +164,16 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
         )
         if missing_flag:
             detail.append(final_reader.detail_line(missing_flag))
+        if not grader.get("configuration_id"):
+            # Admission resolves every grader to an evaluator version (A6); a frozen grader without one is a defect.
+            raise GymError("VALIDATION_FAILED", f"{cid}: the frozen grader names no evaluator version")
         receipt = {
             "episode_id": episode["id"],
             "pass_id": str(pass_row["id"]),
             "criterion_id": cid,
-            "configuration_id": f"{task_ref}:{cid}",
-            "configuration_version": int(episode.get("task_revision") or 1),
-            "config_sha256": sha(grader),
+            "configuration_id": grader["configuration_id"],
+            "configuration_version": int(grader["configuration_version"]),
+            "config_sha256": grader.get("config_sha256") or sha(grader),
             "verdict": verdict,
             "points": points,
             "expected": v.get("expected"),
@@ -207,3 +209,23 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
     )
     return {"score": None if env_err else score, "passed": passed, "failed": failed, "blocked": blocked,
             "critical_failed": result["critical_failed"], "environment_error": env_err}
+
+
+def known_case(c, ws, row, case):
+    """One known case of a grader-kind configuration (catalog row): its evidence (a sealed-bundle-like object:
+    final_output, transcript, snapshots.end) graded against its reference (a case key) by the configuration's kind,
+    in process or in the kind's qualified plug-in. → {"verdict", "detail"}."""
+    cfg = row["config"] or {}
+    grader = {"kind": cfg.get("kind"), "config": cfg.get("params") or {}}
+    evidence = case.get("evidence") or {}
+    if grader["kind"] in kinds.PLUGIN_KINDS:
+        from anvil.rlgym.plugins import service as plugins
+
+        bound = plugins.resolve(c, {"id": kinds.PLUGIN_KINDS[grader["kind"]]})
+        prof = {"plugins": {row["criterion_id"]: {"framework_version_id": bound["id"]}} if bound else {}}
+        episode = {"id": f"known-case:{row['id']}@{row['version']}", "run_id": "known-case",
+                   "case_id": case.get("case_id") or "known-case", "workspace_id": ws}
+        line = plugin_line(c, episode, prof, row["criterion_id"], grader, evidence, case.get("reference") or {})
+    else:
+        line = kinds.grade(grader, kinds.evidence_of(evidence), case.get("reference") or {})
+    return {"verdict": line.get("verdict", "blocked"), "detail": line.get("detail") or []}

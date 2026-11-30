@@ -331,36 +331,11 @@ def admission_check(ctx, body):
                 continue
             prof, why = s7.profile(s7_section)
             if prof and prof.get("source") == "rubric":
-                # E-022 §4: each criterion's grader kind must be usable; a plug-in kind is pinned to its qualified
-                # plug-in version now, so the run is reproducible.
-                from anvil.rlgym.scoring import kinds as grader_kinds
-
-                bad = [f"{cid}: {p}" for cid, g in prof["graders"].items() for p in grader_kinds.problems(g)]
-                missing_grader = sorted(set(prof["weights"]) - set(prof["graders"]))
-                if missing_grader:
-                    bad.append("no grader for " + ", ".join(missing_grader))
-                pins = {}
-                for cid, g in prof["graders"].items():
-                    pid = grader_kinds.PLUGIN_KINDS.get(g.get("kind"))
-                    if pid:
-                        row = ctx.c.execute(
-                            """SELECT id, image_digest FROM catalog.framework_versions
-                               WHERE runtime_id=%s AND state='qualified' AND manifest IS NOT NULL
-                               ORDER BY state_changed_at DESC NULLS LAST, created_at DESC LIMIT 1""",
-                            (pid,),
-                        ).fetchone()
-                        if row:
-                            pins[cid] = {"framework_version_id": row["id"], "image": row["image_digest"]}
-                        else:
-                            bad.append(f"{cid}: no qualified {pid} plug-in")
-                if bad:
-                    prof, why = None, "; ".join(bad)
-                else:
-                    prof = {**prof, "plugins": pins}
-                    # The runner snapshots the end state for graders that read it (state, rule_engine); a neutral
-                    # flag, so the worker never reads grading configuration.
-                    if {g.get("kind") for g in prof["graders"].values()} & {"state", "rule_engine"}:
-                        t["end_state"] = True
+                prof, why = _resolve_rubric_graders(ctx, project, prof)
+                # The runner snapshots the end state for graders that read it (state, rule_engine); a neutral flag,
+                # so the worker never reads grading configuration.
+                if prof and {g["kind"] for g in prof["graders"].values()} & {"state", "rule_engine"}:
+                    t["end_state"] = True
             if prof:
                 t["scoring"] = prof
             else:
@@ -520,12 +495,20 @@ def admission_check(ctx, body):
                 }
             )
         frameworks = sorted({e["framework"] for e in evaluator_versions})
-        item(
-            "evaluators",
-            evaluator_versions and not bad,
-            f"Evaluators qualified ({len(evaluator_versions)} configurations · {', '.join(frameworks) or 'none'})",
-            "; ".join(bad) or None,
-        )
+        # E-020: a template whose criteria are per task (every task graded by its own rubric) has no template-level
+        # evaluators; its graders were resolved per task above. KYC templates are checked exactly as before.
+        rubric_only = bool(tasks) and all((t.get("scoring") or {}).get("source") == "rubric" for t in tasks)
+        if rubric_only and not evaluator_versions:
+            n = sum(len(t["scoring"]["graders"]) for t in tasks)
+            item("evaluators", not bad, f"Graders qualified ({n} evaluator versions from the tasks' rubrics)",
+                 "; ".join(bad) or None)
+        else:
+            item(
+                "evaluators",
+                evaluator_versions and not bad,
+                f"Evaluators qualified ({len(evaluator_versions)} configurations · {', '.join(frameworks) or 'none'})",
+                "; ".join(bad) or None,
+            )
         resolved["evaluator_versions"] = evaluator_versions
         # Rationale v3 (D-067): a configuration judged by a live model needs that judge's approval (listed below).
         resolved["live_judges"] = [
@@ -965,6 +948,70 @@ def public_check(check):
 
 def _next_id(c):
     return "run-" + f"{c.execute('SELECT nextval(%s) n', ('runs.run_number',)).fetchone()['n']:04d}"
+
+
+def _resolve_rubric_graders(ctx, project, prof):
+    """E-022 §3/§4 (RL Gym review A6): each criterion and critical control of a task's rubric is graded by an RL Gym
+    evaluator version (a grader-kind configuration, qualified on its own known cases), never by a configuration written
+    into the rubric. The grader names it by config_ref {id, version?} (version: pinned; none: latest qualified), or the
+    project's evaluator rule for that criterion binds it, as for template criteria. The kind must match. Plug-in kinds
+    are pinned to the plug-in version qualified now. → (profile with frozen graders, None) or (None, reason)."""
+    from anvil.rlgym.catalog import evaluators, selection
+    from anvil.rlgym.plugins import service as plugins
+    from anvil.rlgym.scoring import kinds as grader_kinds
+
+    bad, graders, pins = [], {}, {}
+    missing = sorted(set(prof["weights"]) - set(prof["graders"]))
+    if missing:
+        bad.append("no grader for " + ", ".join(missing))
+    for cid, g in sorted(prof["graders"].items()):
+        ref = (g or {}).get("config_ref") or {}
+        rule = None
+        if ref.get("id"):
+            rule = {
+                "configuration_id": ref["id"],
+                "kind": "pinned" if ref.get("version") else "latest_qualified",
+                "pinned_version": int(ref["version"]) if ref.get("version") else None,
+            }
+        else:
+            row = ctx.c.execute(
+                """SELECT configuration_id, kind, pinned_version FROM projects.evaluator_selection_rules
+                   WHERE workspace_id=%s AND project_id=%s AND criterion_id=%s AND valid_to IS NULL""",
+                (ctx.ws, project["project_id"], cid),
+            ).fetchone()
+            rule = dict(row) if row else None
+        if not rule:
+            bad.append(f"{cid}: no grader: the rubric names no config_ref and the project has no evaluator rule for it")
+            continue
+        pick, _code, reason = selection.resolve_evaluator(ctx.c, ctx.ws, rule)
+        if not pick:
+            bad.append(f"{cid}: {reason}")
+            continue
+        cfg = pick["config"] or {}
+        label = f"{pick['id']} v{pick['version']}"
+        if cfg.get("runner") != evaluators.GRADER_KIND_RUNNER:
+            bad.append(f"{cid}: {label} is not a grader-kind configuration")
+            continue
+        if g.get("kind") and g["kind"] != cfg.get("kind"):
+            bad.append(f"{cid}: the rubric names {g['kind']}, {label} grades with {cfg.get('kind')}")
+            continue
+        graders[cid] = {
+            "kind": cfg["kind"],
+            "config": cfg.get("params") or {},
+            "configuration_id": pick["id"],
+            "configuration_version": pick["version"],
+            "config_sha256": pick["config_sha256"],
+        }
+        plugin_id = grader_kinds.PLUGIN_KINDS.get(cfg["kind"])
+        if plugin_id:
+            bound = plugins.resolve(ctx.c, {"id": plugin_id})
+            if not bound:
+                bad.append(f"{cid}: no qualified {plugin_id} plug-in")
+                continue
+            pins[cid] = {"framework_version_id": bound["id"], "image": bound["image_digest"]}
+    if bad:
+        return None, "; ".join(bad)
+    return {**prof, "graders": graders, "plugins": pins}, None
 
 
 def _manifest(run_id, check):

@@ -705,10 +705,10 @@ def task_results(d):
                 "scoring": scored.get(cid),
             }
         )
-    # E-020 / E-022: criteria graded by a task's own rubric (receipts "rubric:<task>:<criterion>"), one row each.
+    # E-020 / E-022: criteria graded by a task's own rubric (not the template's evaluators), one row each.
     rubric_ids = sorted(
         {(r["criterion_id"], r["configuration_id"], r["configuration_version"]) for r in d.receipts
-         if str(r["configuration_id"]).startswith("rubric:") and r["criterion_id"] not in d.evaluators}
+         if r["criterion_id"] not in d.evaluators}
     )
     for cid, conf, ver in rubric_ids:
         per, blocked = {}, 0
@@ -726,7 +726,7 @@ def task_results(d):
             "weight": next((r["weight"] for r in d.receipts if r["configuration_id"] == conf), None),
             "per_model": per,
             "blocked": blocked,
-            "evaluator": f"{conf} r{ver}",
+            "evaluator": f"{conf} v{ver}",
             "scored_by": f"grader kind {kind}" if kind else scorer.UNKNOWN,
             "scoring": None,
         })

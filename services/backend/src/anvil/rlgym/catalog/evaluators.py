@@ -15,6 +15,7 @@ from anvil.rlgym.common import GymError, audit, emit, require, sha
 from anvil.rlgym.scoring import sandbox
 
 KNOWN_CASE_EXPECT = {"allowed": "pass", "disallowed": "fail", "missing_evidence": "blocked"}
+GRADER_KIND_RUNNER = "grader_kind"  # E-022 §4: a configuration graded by one grader kind (scoring/kinds.py)
 JUDGE_GATEWAY = None  # tests: a fake gateway factory for the rationale v3 judge (never the real network)
 
 
@@ -153,6 +154,19 @@ def create_from_studio(c, ws, actor, body):
                 "_blocks": body["blocks"],
                 "_expected_values_from": body.get("expected_values_from") or "case_reference",
             }
+    if (body.get("config") or {}).get("runner") == GRADER_KIND_RUNNER:
+        # E-022 §4: {runner: grader_kind, kind, params}, on the grader-kinds framework, with its own known cases.
+        from anvil.rlgym.scoring import kinds
+
+        cfg = body["config"]
+        require(
+            (body.get("framework") or {}).get("runtime_id") == "grader-kinds",
+            "VALIDATION_FAILED",
+            "a grader-kind configuration runs on the grader-kinds framework",
+            field="framework",
+        )
+        problems = kinds.problems({"kind": cfg.get("kind"), "config": cfg.get("params") or {}})
+        require(not problems, "VALIDATION_FAILED", "; ".join(problems), field="config")
     for field in (
         "id",
         "criterion",
@@ -424,13 +438,18 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
         if judged and case.get("judge_expect"):
             jl = lines.get(f"{graded}.rationale_judged") or {}
             agreement_rows.append(rationale_judge.judge_record_of(name, case["judge_expect"], jl))
-        out = sandbox.run(
-            fw,
-            row["config"],
-            case["evidence"],
-            case["reference"],
-            extra={"judgment_results": lines, "criterion": graded} if graded else None,
-        )
+        if fw["runtime_id"] == "grader-kinds":
+            from anvil.rlgym.scoring import rubric
+
+            out = rubric.known_case(c, ws, row, case)
+        else:
+            out = sandbox.run(
+                fw,
+                row["config"],
+                case["evidence"],
+                case["reference"],
+                extra={"judgment_results": lines, "criterion": graded} if graded else None,
+            )
         checks.append(
             {
                 "name": name,
@@ -480,7 +499,7 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
     c.execute(
         """INSERT INTO catalog.qualification_receipts(receipt_id,workspace_id,subject_kind,subject_id,subject_version,result,
              failure_class,mode,checks,receipt_sha256)
-           VALUES(%s,%s,'evaluator_configuration',%s,%s,%s,%s,'sandboxed_python_subprocess',%s,%s)
+           VALUES(%s,%s,'evaluator_configuration',%s,%s,%s,%s,%s,%s,%s)
            ON CONFLICT (receipt_id) DO NOTHING""",
         (
             receipt_id,
@@ -489,6 +508,8 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
             str(version),
             result,
             None if passed else "evaluator_defect",
+            # The mode says how the cases ran (the grader kinds engine runs in process, or in its plug-in).
+            "in_process_grader_kinds" if fw["runtime_id"] == "grader-kinds" else "sandboxed_python_subprocess",
             Jsonb(checks),
             sha(receipt_body),
         ),

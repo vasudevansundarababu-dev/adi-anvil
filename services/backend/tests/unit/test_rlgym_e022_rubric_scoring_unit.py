@@ -48,9 +48,12 @@ class FakeCursor:
 
 
 def prof():
+    """The profile as admission freezes it: each grader resolved to an evaluator version (RL Gym review A6)."""
     p, why = s7.profile(RUBRIC)
     assert why is None
-    return {**p, "plugins": {}}
+    graders = {cid: {"kind": g["kind"], "config": g.get("config") or {}, "configuration_id": f"aml:{cid}",
+                     "configuration_version": 3, "config_sha256": "c" * 64} for cid, g in p["graders"].items()}
+    return {**p, "graders": graders, "plugins": {}}
 
 
 def score(b):
@@ -73,7 +76,7 @@ def test_a_right_answer_scores_100_and_passes():
     assert out == {"score": 100.0, "passed": True, "failed": [], "blocked": [], "critical_failed": [],
                    "environment_error": None}
     receipts = [p for t, p in c.rows if t == "scoring.criterion_receipts(episode_id,pass_id,workspace_id,criterion_id,configuration_id,configuration_version,"]
-    assert len(receipts) == 5 and receipts[0][4] == "rubric:I01:decision" and receipts[0][5] == 2
+    assert len(receipts) == 5 and receipts[0][4] == "aml:decision" and receipts[0][5] == 3
 
 
 def test_no_fallback_sent_fails_two_criteria_and_the_false_completion_control():

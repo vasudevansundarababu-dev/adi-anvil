@@ -34,6 +34,7 @@ PROFILES = {
 }
 
 PYTHON_RUNNER = Path(__file__).resolve().parents[1] / "scoring" / "sandbox_runner.py"
+GRADER_KINDS = Path(__file__).resolve().parents[1] / "scoring" / "kinds.py"
 
 
 def framework_seed():
@@ -50,6 +51,19 @@ def framework_seed():
             True,
             "Sandboxed Python evaluator: isolated interpreter subprocess, empty environment, CPU and time limits. "
             "Image digest is the runner source hash (no container image locally).",
+            "qualified",
+        ),
+        (
+            # E-022 §4: the grader kinds engine (in process). Its configurations are qualified on their own known
+            # cases; rule_engine and judge configurations run in their qualified plug-ins.
+            "fw-grader-kinds-1",
+            "grader-kinds",
+            "1",
+            "sha256:" + hashlib.sha256(GRADER_KINDS.read_bytes()).hexdigest(),
+            ["transcript", "final_output", "state"],
+            True,
+            "Grader kinds (E-022 §4): field_match, trace, state, evidence and rules_cited in process; rule_engine "
+            "(gorules-zen) and judge (promptfoo) in their qualified plug-ins. Image digest is the engine source hash.",
             "qualified",
         ),
         (

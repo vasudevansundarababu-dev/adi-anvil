@@ -52,6 +52,10 @@ def world(tmp_path, monkeypatch):
     ws, run_id = str(uuid.uuid4()), f"run-{uuid.uuid4().int % 10**12:012d}"
     prof, why = s7.profile(RUBRIC)
     assert why is None
+    # As admission freezes it: each grader resolved to an evaluator version (RL Gym review A6).
+    prof = {**prof, "graders": {cid: {"kind": g["kind"], "config": g.get("config") or {}, "configuration_id": f"neutral:{cid}",
+                                      "configuration_version": 1, "config_sha256": "c" * 64}
+                                for cid, g in prof["graders"].items()}}
     task = {"task_id": "T1", "revision": 1, "case_selector": {"case_ids": ["C-1"]}, "scoring": {**prof, "plugins": {}},
             "end_state": True,  # as admission freezes it for a rubric with a state grader
             "task_import_id": str(uuid.uuid4()), "package_sha256": "p" * 64}
@@ -145,8 +149,8 @@ def test_a_rubric_run_scores_and_reads_back_in_every_view(world):
         assert results[2]["environment_error"] == "ledger fixture missing" and results[2]["score"] is None
         receipts = c.execute("SELECT * FROM scoring.criterion_receipts WHERE pass_id=%s ORDER BY episode_id, criterion_id",
                              (p["id"],)).fetchall()
-        assert {r["configuration_id"] for r in receipts} == {"rubric:T1:decision", "rubric:T1:routing",
-                                                            "rubric:T1:false_completion"}
+        assert {r["configuration_id"] for r in receipts} == {"neutral:decision", "neutral:routing",
+                                                            "neutral:false_completion"}
         # The views: these are the gap check (each must read a rubric run without code that assumes evaluator configs).
         stats = scoring.run_statistics(c, run_id, p["id"])
         assert stats is not None
