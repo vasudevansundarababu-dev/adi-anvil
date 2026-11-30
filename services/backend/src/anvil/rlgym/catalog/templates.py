@@ -85,6 +85,10 @@ def validate(c, ws, doc, allow_test=None):
     checks += _edge_case_checks(doc)
     checks += _policy_binding_checks(doc)
     checks += _file_checks(doc)
+    if doc.get("authoring_profile") is not None or doc.get("refuse") is not None:
+        # E-021 (A1): only for a template v2 document, so template v1 answers keep their checks.
+        bad = v2_problems(doc)
+        checks.append({"check": "template_v2_valid", "ok": not bad, "reason": "; ".join(bad[:8]) or None})
     checks.append(
         {
             "check": "runtime_supports_mode",
@@ -389,10 +393,41 @@ def sop_fill(current, sent):
     return None
 
 
+def v2_problems(doc):
+    """Why a template v2 document's authoring profile or refusals can't be stored (empty for template v1)."""
+    from anvil.rlgym.catalog import template_v2
+
+    return template_v2.profile_problems(doc.get(template_v2.PROFILE_FIELD)) + template_v2.refuse_problems(
+        doc.get(template_v2.REFUSE_FIELD)
+    )
+
+
+def v2_fill(c, ws, actor, existing, doc):
+    """E-021 (A1): the same verified document (spec_sha256 covers both) may complete the authoring profile and the
+    refusals of an activation stored before the RL Gym kept them; never replaced."""
+    from anvil.rlgym.catalog import template_v2
+
+    profile, refuse = doc.get(template_v2.PROFILE_FIELD), doc.get(template_v2.REFUSE_FIELD)
+    if existing.get("authoring_profile") is not None or profile is None:
+        return existing
+    row = c.execute(
+        """UPDATE catalog.template_activations SET authoring_profile=%s, refuse=%s WHERE workspace_id=%s AND template_id=%s
+           AND version=%s AND authoring_profile IS NULL RETURNING *""",
+        (Jsonb(profile), Jsonb(refuse) if refuse is not None else None, ws, doc["template_id"], int(doc["version"])),
+    ).fetchone()
+    if row:
+        audit(c, ws, actor, "template.v2_filled", f"{doc['template_id']}@{doc['version']}",
+              details={"profile_id": profile.get("profileId"), "refusals": len(refuse or [])})
+    return row or existing
+
+
 def activate(c, ws, actor, doc):
     """POST /templates/activations: store the exact template hash and its rules; record qualification in ADI Forge."""
     _required(doc)
     channel = activation_channel(doc)
+    # E-021 (A1): a template v2's authoring profile and refusals are checked before anything is stored.
+    bad = v2_problems(doc)
+    require(not bad, "VALIDATION_FAILED", "; ".join(bad[:8]), field="authoring_profile")
     for cr in doc.get("criteria") or []:
         require(
             cr.get("skill") in (None, *SKILLS),
@@ -414,6 +449,7 @@ def activate(c, ws, actor, doc):
     ).fetchone()
     if existing:
         check_existing(existing, doc, channel)
+        existing = v2_fill(c, ws, actor, existing, doc)
         # The same verified document (spec_sha256 covers `sop`) may complete a SOP the activation didn't keep yet;
         # never replaced.
         filled = sop_fill(existing.get("sop"), doc.get("sop"))
@@ -482,8 +518,9 @@ def activate(c, ws, actor, doc):
         """INSERT INTO catalog.template_activations(workspace_id,template_id,version,template_key,name,mode,spec_sha256,template_sha256,
              forge_template_id,forge_version,studio_release,default_bindings,workflow,case_dimensions,pass_mark,checks,state,state_reason,
              activated_at,activated_by,forge_template_version_hash,expected_values_from,failure_taxonomy,edge_cases,slice_lists,verifier_files,
-             policy_bindings,output_schema,channel,sop,execution_limits)
-           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+             policy_bindings,output_schema,channel,sop,execution_limits,authoring_profile,refuse)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+           RETURNING *""",
         (
             ws,
             doc["template_id"],
@@ -518,6 +555,9 @@ def activate(c, ws, actor, doc):
             Jsonb(doc.get("sop")) if isinstance(doc.get("sop"), dict) else None,
             # D-169: the template's execution limits (tool_calls, wall_seconds), when the document states them.
             Jsonb(stated_limits) if stated_limits else None,
+            # E-021 (A1): template v2's authoring profile and authority refusals (absent for template v1).
+            Jsonb(doc["authoring_profile"]) if doc.get("authoring_profile") is not None else None,
+            Jsonb(doc["refuse"]) if doc.get("refuse") is not None else None,
         ),
     ).fetchone()
     for cr in doc["criteria"]:

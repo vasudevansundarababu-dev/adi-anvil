@@ -13,6 +13,7 @@ from anvil.rlgym.catalog import templates
 from anvil.rlgym.common import GymError
 from anvil.rlgym.projects import service as projects
 from anvil.rlgym.runs import service as runs
+from export_source import export_source  # noqa: E402
 
 
 def test_the_channel_is_not_part_of_the_content_hash():
@@ -62,7 +63,7 @@ def test_the_export_gate():
     assert projects.test_channel_export_problem({"channel": "test"}, {"test_only": True}) is None
     assert "test_only" in projects.test_channel_export_problem({"channel": "test"}, {})
     assert projects.test_channel_export_problem({"channel": None}, {}) is None
-    assert "test_channel_export_problem(" in inspect.getsource(projects.receive_export)
+    assert "test_channel_export_problem(" in export_source()
 
 
 def test_never_leaderboard_and_labelled():

@@ -13,12 +13,13 @@ from anvil.rlgym.projects import service as projects
 from anvil.rlgym.results import leaderboard, report, skills
 from anvil.rlgym.runs import service as runs
 from anvil.rlgym.suites import service as suites
+from export_source import export_source  # noqa: E402
 
 
 def test_the_field_and_the_column():
     sql = (Path(__file__).resolve().parents[2] / "migrations/069_rlgym_test_only.sql").read_text()
     assert "ADD COLUMN test_only boolean NOT NULL DEFAULT false" in sql
-    src = inspect.getsource(projects.receive_export)
+    src = export_source()
     assert 'body.get("test_only")' in src and "SET test_only=true" in src
     assert "test_only must be true or false" in src
 

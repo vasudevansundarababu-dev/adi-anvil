@@ -98,17 +98,12 @@ def _text(v):
 
 
 def _visible(content):
-    """Drop fields marked private: {"field": {"visibility": "private_reference", ...}} or a `private` dict."""
+    """Drop fields marked private by their own declaration ({"field": {"visibility": "private_reference", ...}}).
+    Nothing is dropped by its name (RL Gym review D1.3): a v2 task's agent part is built from the template's declared
+    visibility (template_v2.join), and a private or undeclared field there blocks the task instead."""
     if not isinstance(content, dict):
         return content
-    out = {}
-    for k, v in content.items():
-        if k in ("private", "hidden", "key", "expected", "expected_outcome"):
-            continue
-        if isinstance(v, dict) and v.get("visibility") in PRIVATE:
-            continue
-        out[k] = v
-    return out
+    return {k: v for k, v in content.items() if not (isinstance(v, dict) and v.get("visibility") in PRIVATE)}
 
 
 def _lines_fields(content, skip=()):
@@ -145,6 +140,15 @@ def _render_rules(c):
     if not isinstance(c, dict):
         return _lines_fields(c)
     lines = []
+    if c.get("documents"):
+        # A v2 task (template_v2.join): the documents of its pinned library revision, without naming a tool.
+        lines.append("Policy documents in force:")
+        for d in c["documents"]:
+            if isinstance(d, dict):
+                lines.append(
+                    f"- {_text(d.get('title'))} (document {_text(d.get('document_id'))}, "
+                    f"version {_text(d.get('document_version'))})"
+                )
     if c.get("policyLibrary") or c.get("library"):
         lines.append("The policy library in force (read its rules with policy.read):")
         for d in c.get("policyLibrary") or c.get("library") or []:
@@ -160,7 +164,7 @@ def _render_rules(c):
             title = _text(r.get("title") or r.get("summary"))
             lines.append(f"- Rule {rid}" + (f" v{ver}" if ver else "") + (f": {title}" if title else ""))
     lines += clause_lines(c.get("policyBindings"))
-    return lines + _lines_fields(c, skip=("policyLibrary", "library", "rules", "policyBindings"))
+    return lines + _lines_fields(c, skip=("policyLibrary", "library", "rules", "policyBindings", "documents"))
 
 
 def _render_sop(c):
@@ -205,9 +209,11 @@ def _render_procedure(c):
         lines += ["", "Decision points (step → rule → conditional SOP → what to record):"]
         for p in points:
             if isinstance(p, dict):
+                rule = p.get("rule_id") or p.get("rule")
+                sop = p.get("sop_id") or p.get("sop")
                 lines.append(
-                    f"- {_text(p.get('step'))} → {_text(p.get('rule'))} → {_text(p.get('sop')) or '—'} → "
-                    f"record: {_text(p.get('record'))}"
+                    f"- {_text(p.get('step'))} → {_text(rule) or '—'} → {_text(sop) or '—'} → "
+                    f"record: {value_text(p.get('record')) or '—'}"
                 )
     return lines
 
@@ -237,15 +243,28 @@ RENDER = {
 }
 
 
+def value_text(v):
+    """A field's value as text: strings as they are, a list of plain values joined, anything else as sorted JSON."""
+    if isinstance(v, list) and all(isinstance(x, (str, int, float)) and not isinstance(x, bool) for x in v):
+        return ", ".join(_text(x) for x in v if _text(x))
+    return _text(v)
+
+
 def render(sections):
     """The agent's text for a listed payload: each agent-visible section under its own title, in the template's order.
-    Private kinds and private sections are never rendered."""
+    Private kinds and private sections are never rendered. A v2 task's section (template_v2.join) carries its declared
+    fields as an ordered `fields` list of {label, value}, then any built-in content (SOPs, decision points, documents)."""
     parts = []
     for s in _listed(sections):
         if s["kind"] in PRIVATE_KINDS or s.get("visibility") in PRIVATE:
             continue
+        body = [
+            f"{_text(f.get('label'))}: {value_text(f.get('value'))}"
+            for f in s.get("fields") or []
+            if isinstance(f, dict) and value_text(f.get("value"))
+        ]
         content = _visible(s.get("content"))
-        body = RENDER.get(s["kind"], _lines_fields)(content)
+        body += RENDER.get(s["kind"], _lines_fields)(content) if content is not None else []
         if body:
             parts.append(f"## {_text(s.get('title')) or s['kind'].capitalize()}\n" + "\n".join(body))
     return "\n\n".join(parts)

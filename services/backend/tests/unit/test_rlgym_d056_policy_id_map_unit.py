@@ -7,6 +7,7 @@ import hashlib
 import inspect
 
 from anvil.rlgym.runs import instructions, policy_ids, worker
+from export_source import export_source  # noqa: E402
 
 DOC = "54e00852-42c6-4f43-a7b9-732cf7fd0882"
 ENV = "golden-kyc-openenv@12"
@@ -194,6 +195,6 @@ def test_import_keeps_the_map_and_the_manifest_freezes_it():
 
     assert (
         '_attach_map(c, ws, import_id, body["export_id"], task.get("policy_id_map"))'
-        in inspect.getsource(projects.receive_export)
+        in export_source()
     )
     assert '"policy_id_map": t["captured_policy_id_map"]' in inspect.getsource(runs._manifest)

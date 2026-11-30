@@ -107,8 +107,8 @@ def world(tmp_path, monkeypatch):
                 (f"{run_id}-e{n:04d}", run_id, ws, task["task_import_id"], case_id, n))
     with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as c:
         c.execute("SELECT set_config('rlgym.workspace', %s, false)", (ws,))
-        assert task_keys.store(c, ws, task, [{"case_id": "C-1", "key": KEY}],
-                               {"environment_version": "engine-env@1"}) == []
+        assert task_keys.store(c, ws, task["task_id"], task["revision"], "engine-env@1",
+                               [{"case_id": "C-1", "key": KEY}]) == []
         c.commit()
     return ws, run_id, manifest
 

@@ -35,7 +35,8 @@ def project(ws):  # noqa: F811
             (ws, pid, "t" * 64))
         pkg = uuid.uuid4().hex + uuid.uuid4().hex
         owner.execute("""INSERT INTO projects.task_payloads(package_sha256,workspace_id,part,content,content_sha256)
-                         VALUES(%s,%s,'private',%s,%s)""", (pkg, ws, Jsonb({"rubric": RUBRIC}), "r" * 64))
+                         VALUES(%s,%s,'private',%s,%s)""",
+                      (pkg, ws, Jsonb({"schema": "rlgym.task-private.v2", "rubric": RUBRIC}), "r" * 64))
         owner.execute(
             """INSERT INTO projects.task_imports(id,workspace_id,project_id,export_id,task_id,revision,title,package_ref,
                package_sha256,case_selector,actor_payload,private_payload,state)

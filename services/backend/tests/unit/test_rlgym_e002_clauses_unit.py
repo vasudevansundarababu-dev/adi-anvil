@@ -712,4 +712,4 @@ def test_import_stores_and_checks_the_export_clauses():
 
     src = inspect.getsource(projects)
     assert 'policy_clauses = task.get("policy_clauses") or None' in src
-    assert "clauses.problems(policy_clauses)" in src and "CLAUSE_INVALID%%" in src
+    assert "clauses.problems(policy_clauses)" in src and "NOT LIKE 'CLAUSE\\_%%'" in src

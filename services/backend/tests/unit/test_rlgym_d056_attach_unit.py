@@ -12,6 +12,7 @@ from anvil.rlgym.results import episodes, report
 from anvil.rlgym.runs import policy_ids
 from anvil.rlgym.runs import service as runs
 from anvil.rlgym.suites import service as suites
+from export_source import export_source  # noqa: E402
 
 MAP = {"environment_version": "golden-kyc-openenv@12", "map": {"doc": ["KYC-01"]}, "policies": {}}
 
@@ -86,7 +87,7 @@ def test_the_newest_map_is_read_newest_first():
 
 
 def test_import_counts_map_attached_instead_of_unchanged_and_never_writes_the_column():
-    src = inspect.getsource(projects.receive_export)
+    src = export_source()
     assert 'counts["map_attached"] += 1' in src
     assert (
         'if _attach_map(c, ws, same_rev["id"], body["export_id"], task.get("policy_id_map")):'

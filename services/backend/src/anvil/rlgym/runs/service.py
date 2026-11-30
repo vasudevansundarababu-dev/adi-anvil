@@ -321,12 +321,10 @@ def admission_check(ctx, body):
                 "SELECT content FROM projects.task_payloads WHERE workspace_id=%s AND package_sha256=%s AND part='private'",
                 (ctx.ws, t["package_sha256"]),
             ).fetchone()
-            from anvil.rlgym.runs import sections as by_kind
+            from anvil.rlgym.projects import task_keys
 
-            # E-021: the rubric by kind (keyed S7 as before, or the listed rubric section).
-            s7_section = by_kind.find(
-                (((private or {}).get("content") or {}).get("authored") or {}).get("sections") or {}, "rubric"
-            )
+            # E-021 / E-022: the rubric (a v2 task's own, or KYC's S7 read from its keyed sections exactly as before).
+            s7_section = task_keys.rubric_of((private or {}).get("content"))
             if s7_section is None:
                 continue
             prof, why = s7.profile(s7_section)

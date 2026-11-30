@@ -276,32 +276,19 @@ def suite_template_problem(c, ws, project, sv):
 
 def receive_export(c, ws, actor, project_id, body):
     """POST /projects/{project_id}/exports (client adi-forge). Idempotent by export hash; tasks deduplicated by
-    package hash. Every package is fetched from the ADI Forge stub and checked against its hash before import."""
+    package hash. Every package is fetched from the ADI Forge stub and checked against its hash before import.
+    E-021 / E-022: an `rlgym.project-export.v2` body (a template v2 project's tasks as verified envelopes) is received
+    by export_v2, through the same template, project and receipt steps."""
+    from anvil.rlgym.projects import export_v2
+
+    if export_v2.is_v2(body):
+        return export_v2.receive(c, ws, actor, project_id, body)
     require(
         body.get("schema") == "rlgym.project-export.v1",
         "VALIDATION_FAILED",
         "schema must be rlgym.project-export.v1",
     )
-    require(
-        body.get("project_id") == project_id,
-        "VALIDATION_FAILED",
-        "project_id in body and path differ",
-        field="project_id",
-    )
-    # Authoring's test-only marker (Project.testOnly → export `test_only`).
-    require(
-        body.get("test_only") in (None, True, False),
-        "VALIDATION_FAILED",
-        "test_only must be true or false",
-        field="test_only",
-    )
-    for field in ("project_name", "template", "export_id", "tasks", "export_sha256"):
-        require(
-            body.get(field) not in (None, ""),
-            "VALIDATION_FAILED",
-            f"{field} is required",
-            field=field,
-        )
+    check_export_fields(body, project_id)
     expected = sha({k: v for k, v in body.items() if k != "export_sha256"})
     require(
         body["export_sha256"] == expected,
@@ -310,98 +297,12 @@ def receive_export(c, ws, actor, project_id, body):
         expected=expected,
         got=body["export_sha256"],
     )
-    same = c.execute(
-        "SELECT receipt FROM projects.project_exports WHERE workspace_id=%s AND project_id=%s AND export_sha256=%s",
-        (ws, project_id, body["export_sha256"]),
-    ).fetchone()
-    if same:
-        return {**same["receipt"], "replayed": True}
-    clash = c.execute(
-        "SELECT 1 FROM projects.project_exports WHERE workspace_id=%s AND project_id=%s AND export_id=%s",
-        (ws, project_id, body["export_id"]),
-    ).fetchone()
-    require(
-        not clash,
-        "IDEMPOTENCY_CONFLICT",
-        f"Export {body['export_id']} was already received with different content",
-    )
+    replayed = replayed_export(c, ws, project_id, body)
+    if replayed:
+        return replayed
     t = body["template"]
-    activation = c.execute(
-        "SELECT * FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version=%s",
-        (ws, t["id"], int(t["version"])),
-    ).fetchone()
-    if not activation or activation["state"] != "active":
-        raise GymError(
-            "TEMPLATE_NOT_ACTIVE",
-            f"Template {t['id']} v{t['version']} is not active in this workspace",
-        )
-    why = test_channel_export_problem(activation, body)
-    if why:
-        raise GymError("TEMPLATE_TEST_CHANNEL", why)
-    require(
-        template_hash_matches(activation, t),
-        "HASH_MISMATCH",
-        "The export's template fingerprint differs from the activated Studio release",
-        activated=activation["spec_sha256"],
-        activated_forge_version_hash=activation.get("forge_template_version_hash"),
-        exported=t.get("spec_sha256"),
-    )
-    project = c.execute(
-        "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR UPDATE",
-        (ws, project_id),
-    ).fetchone()
-    moved = None
-    if project:
-        # D-189: the same use case carries forward. A later active version of the same template moves the project
-        # (recorded append-only); a different template, or an earlier version, is refused.
-        why = template_move_problem(project, t)
-        require(not why, "VALIDATION_FAILED", why)
-        if int(t["version"]) > project["template_version"]:
-            moved = move_project(c, ws, actor, project, activation, t, body["export_id"])
-    else:
-        mode = (body.get("project_config") or {}).get("mode", activation["mode"])
-        c.execute(
-            """INSERT INTO projects.projects(workspace_id,project_id,name,template_id,template_version,spec_sha256,forge_template_id,
-                 forge_version,mode,config,state) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'blocked')""",
-            (
-                ws,
-                project_id,
-                body["project_name"],
-                t["id"],
-                int(t["version"]),
-                activation["spec_sha256"],
-                t["forge_template_id"],
-                int(t["forge_version"]),
-                mode,
-                Jsonb(body.get("project_config") or {}),
-            ),
-        )
-    if body.get("test_only") is True:
-        # Sticky: a test-only project stays labelled TEST (a later export can't silently unlabel it).
-        marked = c.execute(
-            "UPDATE projects.projects SET test_only=true WHERE workspace_id=%s AND project_id=%s AND NOT test_only RETURNING project_id",
-            (ws, project_id),
-        ).fetchone()
-        if marked:
-            audit(
-                c,
-                ws,
-                actor,
-                "project.test_only",
-                project_id,
-                "Authoring marked the project test-only",
-            )
-    if not project:
-        # After the test_only mark, so a test-only project's first rules can resolve Studio's test channel.
-        _initial_rules(c, ws, project_id, activation)
-        audit(
-            c,
-            ws,
-            actor,
-            "project.created",
-            project_id,
-            details={"template": f"{t['id']}@{t['version']}"},
-        )
+    activation = active_template(c, ws, body, t)
+    moved = project_for_export(c, ws, actor, project_id, body, activation, t)
     # Verify every package first; nothing is imported from a partially valid export.
     packages, mismatched = {}, []
     for task in body["tasks"]:
@@ -478,19 +379,6 @@ def receive_export(c, ws, actor, project_id, body):
         if no_instructions:
             state, reason = "blocked", f"TASK_NO_INSTRUCTIONS: {no_instructions}"
             blocked.append({"task_id": task["task_id"], "reason": "TASK_NO_INSTRUCTIONS"})
-        # E-020 / E-021 (stage 5): the task's own cases, hidden keys and rubric (private part, listed sections). Their
-        # case IDs go into the selector; each key is stored for the grader only; a bad rubric or key blocks the task.
-        from anvil.rlgym.projects import task_keys
-
-        selector = task["case_selector"]
-        own_cases, own_rubric, key_problems = task_keys.read(package["private"])
-        if own_cases:
-            selector = {**selector, "case_ids": [cs["case_id"] for cs in own_cases]}
-            if not key_problems:
-                key_problems = task_keys.store(c, ws, task, own_cases, task_keys.pins_of(body, task))
-        if key_problems:
-            state, reason = "blocked", "TASK_CASES_INVALID: " + "; ".join(key_problems[:5])
-            blocked.append({"task_id": task["task_id"], "reason": "TASK_CASES_INVALID"})
         # E-002: the export's selected clause versions (approved-task-export.v1 policy_clauses, optional). An invalid
         # clause blocks the task here, so a run never meets it.
         policy_clauses = task.get("policy_clauses") or None
@@ -514,7 +402,7 @@ def receive_export(c, ws, actor, project_id, body):
                 task.get("title") or task["task_id"],
                 task["package_ref"],
                 task["package_sha256"],
-                Jsonb(selector),
+                Jsonb(task["case_selector"]),
                 f"rlgym-pkg://{task['package_sha256']}/actor",
                 f"rlgym-pkg://{task['package_sha256']}/private",
                 state,
@@ -551,6 +439,144 @@ def receive_export(c, ws, actor, project_id, body):
             counts["superseding"] += 1
         else:
             counts["new"] += 1
+    return finish_export(c, ws, actor, project_id, body, counts, blocked, bindable, moved)
+
+
+def check_export_fields(body, project_id):
+    """The fields every export version carries: the path's project, test_only, and the required parts."""
+    require(
+        body.get("project_id") == project_id,
+        "VALIDATION_FAILED",
+        "project_id in body and path differ",
+        field="project_id",
+    )
+    # Authoring's test-only marker (Project.testOnly → export `test_only`).
+    require(
+        body.get("test_only") in (None, True, False),
+        "VALIDATION_FAILED",
+        "test_only must be true or false",
+        field="test_only",
+    )
+    for field in ("project_name", "template", "export_id", "tasks", "export_sha256"):
+        require(
+            body.get(field) not in (None, ""),
+            "VALIDATION_FAILED",
+            f"{field} is required",
+            field=field,
+        )
+
+
+def replayed_export(c, ws, project_id, body):
+    """The stored receipt (marked replayed) when this exact export was received before; IDEMPOTENCY_CONFLICT when its
+    export_id came with other content; None for a new export."""
+    same = c.execute(
+        "SELECT receipt FROM projects.project_exports WHERE workspace_id=%s AND project_id=%s AND export_sha256=%s",
+        (ws, project_id, body["export_sha256"]),
+    ).fetchone()
+    if same:
+        return {**same["receipt"], "replayed": True}
+    clash = c.execute(
+        "SELECT 1 FROM projects.project_exports WHERE workspace_id=%s AND project_id=%s AND export_id=%s",
+        (ws, project_id, body["export_id"]),
+    ).fetchone()
+    require(
+        not clash,
+        "IDEMPOTENCY_CONFLICT",
+        f"Export {body['export_id']} was already received with different content",
+    )
+    return None
+
+
+def active_template(c, ws, body, t):
+    """The activation an export names: active in this workspace, on a channel the export may use, with the export's
+    fingerprint. Raises otherwise; nothing is imported."""
+    activation = c.execute(
+        "SELECT * FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version=%s",
+        (ws, t["id"], int(t["version"])),
+    ).fetchone()
+    if not activation or activation["state"] != "active":
+        raise GymError(
+            "TEMPLATE_NOT_ACTIVE",
+            f"Template {t['id']} v{t['version']} is not active in this workspace",
+        )
+    why = test_channel_export_problem(activation, body)
+    if why:
+        raise GymError("TEMPLATE_TEST_CHANNEL", why)
+    require(
+        template_hash_matches(activation, t),
+        "HASH_MISMATCH",
+        "The export's template fingerprint differs from the activated Studio release",
+        activated=activation["spec_sha256"],
+        activated_forge_version_hash=activation.get("forge_template_version_hash"),
+        exported=t.get("spec_sha256"),
+    )
+    return activation
+
+
+def project_for_export(c, ws, actor, project_id, body, activation, t):
+    """Create the project on its first export, or move it to a later active version of the same template (D-189);
+    mark it test-only when the export says so. Returns the move record (None when nothing moved)."""
+    project = c.execute(
+        "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR UPDATE",
+        (ws, project_id),
+    ).fetchone()
+    moved = None
+    if project:
+        # D-189: the same use case carries forward. A later active version of the same template moves the project
+        # (recorded append-only); a different template, or an earlier version, is refused.
+        why = template_move_problem(project, t)
+        require(not why, "VALIDATION_FAILED", why)
+        if int(t["version"]) > project["template_version"]:
+            moved = move_project(c, ws, actor, project, activation, t, body["export_id"])
+    else:
+        mode = (body.get("project_config") or {}).get("mode", activation["mode"])
+        c.execute(
+            """INSERT INTO projects.projects(workspace_id,project_id,name,template_id,template_version,spec_sha256,forge_template_id,
+                 forge_version,mode,config,state) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'blocked')""",
+            (
+                ws,
+                project_id,
+                body["project_name"],
+                t["id"],
+                int(t["version"]),
+                activation["spec_sha256"],
+                t["forge_template_id"],
+                int(t["forge_version"]),
+                mode,
+                Jsonb(body.get("project_config") or {}),
+            ),
+        )
+    if body.get("test_only") is True:
+        # Sticky: a test-only project stays labelled TEST (a later export can't silently unlabel it).
+        marked = c.execute(
+            "UPDATE projects.projects SET test_only=true WHERE workspace_id=%s AND project_id=%s AND NOT test_only RETURNING project_id",
+            (ws, project_id),
+        ).fetchone()
+        if marked:
+            audit(
+                c,
+                ws,
+                actor,
+                "project.test_only",
+                project_id,
+                "Authoring marked the project test-only",
+            )
+    if not project:
+        # After the test_only mark, so a test-only project's first rules can resolve Studio's test channel.
+        _initial_rules(c, ws, project_id, activation)
+        audit(
+            c,
+            ws,
+            actor,
+            "project.created",
+            project_id,
+            details={"template": f"{t['id']}@{t['version']}"},
+        )
+    return moved
+
+
+def finish_export(c, ws, actor, project_id, body, counts, blocked, bindable, moved):
+    """After an export's tasks are stored: project state, the default suite, the receipt, events, audit."""
     from anvil.rlgym.common import Actor
     from anvil.rlgym.suites import service as suites
 
@@ -638,6 +664,7 @@ def receive_export(c, ws, actor, project_id, body):
 
     sme.on_export(c, ws, project_id, [t.get("sme_batch_id") for t in body["tasks"]])
     return receipt
+
 
 
 def _initial_rules(c, ws, project_id, activation):
@@ -969,11 +996,14 @@ def refresh_state(c, ws, pid):
             + "; ".join(r for r in reasons if r.startswith(("B1", "B2", "B3"))),
         )
     )
+    # Only the binding moves a task between ready and blocked. A task blocked for its own content stays blocked: that
+    # revision can never run, whatever the binding. Every content reason starts with its code, TASK_… (no instructions;
+    # E-022's sections, cases, keys, rubric) or CLAUSE_…; a binding reason never does.
     flipped = c.execute(
-        """UPDATE projects.task_imports SET state=%s, state_reason=%s WHERE workspace_id=%s AND project_id=%s
+        r"""UPDATE projects.task_imports SET state=%s, state_reason=%s WHERE workspace_id=%s AND project_id=%s
            AND state IN ('ready','blocked') AND state<>%s
-           AND coalesce(state_reason,'') NOT LIKE 'TASK_NO_INSTRUCTIONS%%'
-           AND coalesce(state_reason,'') NOT LIKE 'CLAUSE_INVALID%%' RETURNING task_id""",
+           AND coalesce(state_reason,'') NOT LIKE 'TASK\_%%'
+           AND coalesce(state_reason,'') NOT LIKE 'CLAUSE\_%%' RETURNING task_id""",
         (task_state, task_reason, ws, pid, task_state),
     ).fetchall()
     if flipped:
@@ -1316,7 +1346,7 @@ def rubric_criteria(c, ws, pid):
     """{criterion_id: {grader kinds}} named by the rubrics of the project's current tasks, ready or blocked (a task may
     be blocked until its criteria are bound, so binding can't wait for it to be ready). E-020: the criteria and critical
     controls a task's own rubric declares. Empty for KYC projects (their criteria are the template's)."""
-    from anvil.rlgym.runs import sections as by_kind
+    from anvil.rlgym.projects import task_keys
     from anvil.rlgym.scoring import s7
 
     out = {}
@@ -1326,9 +1356,7 @@ def rubric_criteria(c, ws, pid):
            WHERE t.workspace_id=%s AND t.project_id=%s AND t.state IN ('ready','blocked')""",
         (ws, pid),
     ).fetchall():
-        private = row["content"] or {}
-        rubric = private.get("rubric") if isinstance(private.get("rubric"), dict) else by_kind.find(
-            by_kind.sections_of(private), "rubric")
+        rubric = task_keys.rubric_of(row["content"] or {})
         if not s7.is_declared(rubric):
             continue
         for item in [*(rubric.get("criteria") or []), *(rubric.get("critical_failures") or [])]:

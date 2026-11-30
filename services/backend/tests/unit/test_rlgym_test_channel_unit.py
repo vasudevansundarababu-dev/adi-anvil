@@ -9,6 +9,7 @@ from anvil.rlgym.catalog import registry
 from anvil.rlgym.results import report
 from anvil.rlgym.runs import service as runs
 from anvil.rlgym.suites import service as suites
+from export_source import export_source  # noqa: E402
 
 TEST_V = {"id": "kyc-judgment-openenv-test@1", "channel": "test", "state": "registered"}
 REAL_V = {"id": "kyc-judgment-openenv@1", "state": "qualified"}
@@ -124,7 +125,7 @@ def test_a_project_rule_follows_its_projects_test_only_flag():
 def test_a_new_project_is_marked_test_only_before_its_first_rules_resolve():
     from anvil.rlgym.projects import service as projects
 
-    src = inspect.getsource(projects.receive_export)
+    src = export_source()
     assert src.index("SET test_only=true") < src.index(
         "_initial_rules(c, ws, project_id, activation)"
     )
@@ -135,6 +136,6 @@ def test_a_new_project_is_marked_test_only_before_its_first_rules_resolve():
 def test_project_created_is_audited_once_for_every_new_project():
     from anvil.rlgym.projects import service as projects
 
-    src = inspect.getsource(projects.receive_export)
+    src = export_source()
     created = src.index('"project.created"')
     assert src.rindex("if not project:", 0, created) > src.index('"project.test_only"')

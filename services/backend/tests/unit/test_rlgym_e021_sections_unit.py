@@ -11,7 +11,7 @@ from anvil.rlgym.verification import reference
 LISTED = [
     {"key": "role", "title": "The agent's role", "kind": "task", "content": {"text": "Act as a Level 2 investigator."}},
     {"key": "scenario", "title": "Scenario", "kind": "task", "level": "task",
-     "content": {"text": "Investigate an escalated funds-movement pattern.", "key": {"decision": "route_h02"}}},
+     "content": {"text": "Investigate an escalated funds-movement pattern."}},
     {"key": "tools", "title": "Inputs and systems", "kind": "tools",
      "content": {"text": "Investigation case manager, posted ledger and reversals, routing queues with receipts.",
                  "tools": [{"operation_id": "case.accept", "description": "accept or link a case"},
@@ -51,9 +51,11 @@ def test_listed_sections_render_under_the_templates_titles_in_its_order():
     assert "Step 4 → ESC-02 → ROUTE-FALLBACK → record: H02 receipt" in text
 
 
-def test_cases_rubric_keys_and_private_sections_never_reach_the_agent():
+def test_cases_rubric_and_private_sections_never_reach_the_agent():
+    # A key inside an agent section is kept out by the template join (template_v2.join blocks the task), never dropped
+    # by its name here (RL Gym review D1.3).
     text = instructions.build({"sections": LISTED})["text"]
-    for hidden in ("I01-01", "H02 accepted", "c1", "route_h02", "SECRET", "Test cases", "Rubric"):
+    for hidden in ("I01-01", "H02 accepted", "c1", "SECRET", "Test cases", "Rubric"):
         assert hidden not in text
 
 

@@ -130,6 +130,37 @@ def forge_package(task):
     return r.content
 
 
+# contracts-e022 §0.3: every owner app serves an envelope by its hash. The RL Gym reads Studio's and Authoring's with its
+# own key; the caller verifies what comes back (nothing is trusted from the transport).
+CONTENT_OWNERS = {
+    "studio": (studio_url, "REGISTRY_UNAVAILABLE", "Studio"),
+    "authoring": (forge_url, "FORGE_UNAVAILABLE", "ADI Forge"),
+}
+
+
+def content_by_hash(owner, sha256, timeout=15):
+    """GET {owner}/api/v1/content/by-hash/{sha256}: the envelope, as JSON. NOT_FOUND when the owner has none; the
+    owner's unavailability code when it doesn't answer (the caller then refuses, never guesses)."""
+    if owner not in CONTENT_OWNERS:
+        raise GymError("VALIDATION_FAILED", f"unknown content owner {owner!r}")
+    if not (isinstance(sha256, str) and len(sha256) == 64 and all(ch in "0123456789abcdef" for ch in sha256)):
+        raise GymError("VALIDATION_FAILED", "a content sha256 is 64 lower-case hex characters")
+    root, unavailable, name = CONTENT_OWNERS[owner]
+    try:
+        with httpx.Client(timeout=timeout, trust_env=False) as client:
+            r = client.get(f"{root()}/api/v1/content/by-hash/{sha256}", headers=_headers())
+    except httpx.HTTPError as exc:
+        raise GymError(unavailable, f"{name} is not answering; try again", {"cause": type(exc).__name__}) from None
+    if r.status_code == 404:
+        raise GymError("NOT_FOUND", f"{name} has no content with sha256 {sha256[:12]}")
+    if r.status_code >= 400:
+        raise GymError(unavailable, f"{name} answered {r.status_code} for content {sha256[:12]}")
+    try:
+        return r.json()
+    except ValueError:
+        raise GymError(unavailable, f"{name} answered content {sha256[:12]} with something that isn't JSON") from None
+
+
 DESTINATIONS = {
     # topic → (destination base, path)
     "inbox_item.send": ("studio", "/api/v1/inbox-items"),

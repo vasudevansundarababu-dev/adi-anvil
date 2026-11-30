@@ -1,14 +1,11 @@
-"""E-020 / E-021 (stage 5): a task's own cases, hidden keys and rubric, received with Authoring's per-project export.
+"""E-020 / E-022: a task's own keys and rubric (Authoring's rlgym.project-export.v2, received by export_v2).
 
-The export's private part (never the actor part) may carry listed sections of kind `cases` and `rubric`:
-- `cases`: {"cases": [{"case_id", "fixture": {...}, "key": {...}}]}. The case IDs go into the task's case selector (so
-  a suite runs exactly them); each key is stored as the grader's reference, scoped to the task revision and the pinned
-  environment version, behind the same row-level isolation and final-row trigger as Studio's references. The agent
-  never sees a key: it isn't in the actor part, and the runner never loads references.
-- `rubric`: the declared scale and a grader per criterion; checked here, frozen at admission.
-
-Pins (the export's `pins`, per task or for the whole export): environment_version (required for cases), and the
-template, library revision, profile and dataset versions, kept as sent.
+- Keys: each case's `expected` is stored as the grader's reference in scoring.case_references, scoped to the task
+  revision and the environment version the task pins (`<environment version>|task:<id>@r<rev>`), behind the same
+  row-level isolation and final-row trigger as Studio's references. The agent never sees a key: it isn't in the agent's
+  part, the runner never loads references, and the engine is never sent one.
+- The rubric: in the task's private part (`rubric`), read by admission (the scoring profile and its graders) and by the
+  project's evaluator rules; KYC's S7 is read from its keyed sections exactly as before.
 """
 
 from psycopg.types.json import Jsonb
@@ -16,7 +13,8 @@ from psycopg.types.json import Jsonb
 from anvil.rlgym.common import sha
 from anvil.rlgym.runs import sections as by_kind
 
-KEY_FIELDS = ("key", "expected", "expected_outcome")
+# The private part a v2 task is stored with (export_v2.private_part).
+PRIVATE_V2 = "rlgym.task-private.v2"
 
 
 def scope(environment_version_id, task_id, revision):
@@ -48,69 +46,27 @@ def reference_row(c, ws, manifest, episode):
     ).fetchone()
 
 
-def _key_of(case):
-    for f in KEY_FIELDS:
-        if isinstance(case.get(f), dict):
-            return case[f]
-    return None
+def is_v2(private):
+    return isinstance(private, dict) and private.get("schema") == PRIVATE_V2
 
 
-def read(private):
-    """(cases [{case_id, fixture, key}], rubric content or None, problems) from a private payload."""
-    secs = by_kind.sections_of(private)
-    if not by_kind.is_listed(secs):
-        return [], None, []
-    problems = []
-    content = by_kind.find(secs, "cases") or {}
-    cases = []
-    for cs in (content.get("cases") if isinstance(content, dict) else content) or []:
-        if not isinstance(cs, dict) or not cs.get("case_id"):
-            problems.append("a case has no case_id")
-            continue
-        key = _key_of(cs)
-        if key is None:
-            problems.append(f"case {cs['case_id']} has no hidden key")
-        cases.append({"case_id": str(cs["case_id"]), "fixture": cs.get("fixture"), "key": key})
-    ids = [c["case_id"] for c in cases]
-    dup = sorted({i for i in ids if ids.count(i) > 1})
-    if dup:
-        problems.append("duplicate case ids: " + ", ".join(dup))
-    rubric = by_kind.find(secs, "rubric")
-    if cases and not isinstance(rubric, dict):
-        problems.append("the task has cases but no rubric")
-    if isinstance(rubric, dict):
-        from anvil.rlgym.scoring import kinds, s7
-
-        prof, why = s7.profile(rubric)
-        if why:
-            problems.append(f"rubric: {why}")
-        elif prof.get("source") == "rubric":
-            missing = sorted(set(prof["weights"]) - set(prof["graders"]))
-            if missing:
-                problems.append("rubric: no grader for " + ", ".join(missing))
-            # The rubric names each grader's kind (contracts-e022 §9); its parameters are the RL Gym evaluator
-            # version admission binds, so only the kind is checked here.
-            problems += [f"rubric {cid}: unknown grader kind {g.get('kind')!r}" for cid, g in prof["graders"].items()
-                         if g.get("kind") not in kinds.KINDS]
-    return cases, rubric, problems
+def rubric_of(private):
+    """A task's rubric from its private part: a v2 task's own rubric, else the rubric-kind section of its keyed
+    sections (KYC's S7, read exactly as before)."""
+    if is_v2(private):
+        return private.get("rubric")
+    return by_kind.find(((private or {}).get("authored") or {}).get("sections") or {}, "rubric")
 
 
-def pins_of(body, task):
-    return {**((body or {}).get("pins") or {}), **((task or {}).get("pins") or {})}
-
-
-def store(c, ws, task, cases, pins):
-    """Store each case's key under the task-scoped scope. The same key again is a no-op; a different key for the same
-    task revision and case is refused (a correction is a new task revision)."""
-    env = pins.get("environment_version")
-    if not env:
-        return ["the export pins no environment_version for the task's cases"]
-    where = scope(env, task["task_id"], task["revision"])
+def store(c, ws, task_id, revision, environment_version_id, cases):
+    """Store each case's key (`{case_id, case_ref, key}`) under the task-scoped scope. The same key again is a no-op; a
+    different key for the same task revision and case is refused (a correction is a new task revision). Returns the
+    problems (empty when every key is stored or already there)."""
+    where = scope(environment_version_id, task_id, revision)
     problems = []
     for cs in cases:
-        reference = {"source": "authoring", "task_id": task["task_id"], "revision": int(task["revision"]),
-                     "case_id": cs["case_id"], **({"fixture": cs["fixture"]} if cs.get("fixture") else {}),
-                     "key": cs["key"], **cs["key"]}
+        reference = {"source": "authoring", "task_id": task_id, "revision": int(revision), "case_id": cs["case_id"],
+                     **({"case_ref": cs["case_ref"]} if cs.get("case_ref") else {}), "key": cs["key"], **cs["key"]}
         digest = sha(reference)
         have = c.execute(
             "SELECT reference_sha256 FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s AND case_id=%s",
@@ -118,7 +74,7 @@ def store(c, ws, task, cases, pins):
         ).fetchone()
         if have:
             if have["reference_sha256"].strip() != digest:
-                problems.append(f"case {cs['case_id']}: a different key is already stored for r{task['revision']}")
+                problems.append(f"case {cs['case_id']}: a different key is already stored for r{int(revision)}")
             continue
         c.execute(
             "INSERT INTO scoring.case_references(workspace_id,environment_version_id,case_id,reference,reference_sha256) VALUES(%s,%s,%s,%s,%s)",

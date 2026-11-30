@@ -16,6 +16,7 @@ from anvil.rlgym.common import Actor
 from anvil.rlgym.projects import service as projects
 from anvil.rlgym.runs import service as runs
 from anvil.rlgym.suites import service as suites
+from export_source import calls_in_order, export_source  # noqa: E402
 
 T0 = datetime(2026, 11, 28, 17, 36, tzinfo=timezone.utc)
 PROJECT = {
@@ -143,7 +144,14 @@ def test_an_earlier_version_is_refused():
 
 
 def test_receive_export_moves_only_through_the_check_and_the_move():
-    src = inspect.getsource(projects.receive_export)
+    import inspect
+
+    from anvil.rlgym.projects import export_v2
+
+    # Both export versions check the activation before they create or move the project.
+    for receive in (projects.receive_export, export_v2.receive):
+        assert calls_in_order(inspect.getsource(receive), "active_template(", "project_for_export(")
+    src = export_source()
     assert "why = template_move_problem(project, t)" in src
     assert 'move_project(c, ws, actor, project, activation, t, body["export_id"])' in src
     # The activation was already checked active, on the right channel and with the right fingerprint.
