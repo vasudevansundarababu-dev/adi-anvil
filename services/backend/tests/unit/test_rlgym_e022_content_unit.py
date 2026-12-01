@@ -125,3 +125,47 @@ def test_keys_never_go_to_the_engine():
 def test_the_subject_comes_from_the_case_and_kyc_cases_have_none():
     assert content.subject_line(CASE) == "Under review: cases INV-101"
     assert content.subject_line({"collections": {}}) is None and content.subject_line(None) is None
+
+
+def test_content_reads_by_hash_name_the_owner_and_the_rl_gyms_service_identity(monkeypatch):
+    """contracts-e022 §0.3: each owner serves GET /api/v1/content/by-hash/{sha256}; Studio's reads take a service
+    identity (X-Actor-Kind service). A 404 is NOT_FOUND, a 409 HASH_MISMATCH, anything else the owner's unavailability."""
+    import httpx
+    import pytest
+
+    from anvil.rlgym import integrations
+    from anvil.rlgym.common import GymError
+
+    seen, answer = [], {"status": 200}
+
+    class Client:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url, headers=None):
+            seen.append((url, headers))
+            return httpx.Response(answer["status"], json={"id": "x"})
+
+    monkeypatch.setattr(integrations.httpx, "Client", Client)
+    monkeypatch.setenv("RLGYM_STUDIO_URL", "http://127.0.0.1:8211")
+    monkeypatch.setenv("RLGYM_FORGE_URL", "http://127.0.0.1:8212")
+    h = "c" * 64
+    assert integrations.content_by_hash("studio", h) == {"id": "x"}
+    url, headers = seen[-1]
+    assert url == f"http://127.0.0.1:8211/api/v1/content/by-hash/{h}"
+    assert headers["X-Actor-Kind"] == "service" and headers["Authorization"].startswith("Bearer ")
+    integrations.content_by_hash("authoring", h)
+    assert seen[-1][0] == f"http://127.0.0.1:8212/api/v1/content/by-hash/{h}" and "X-Actor-Kind" not in seen[-1][1]
+    for status, code in ((404, "NOT_FOUND"), (409, "HASH_MISMATCH"), (503, "REGISTRY_UNAVAILABLE")):
+        answer["status"] = status
+        with pytest.raises(GymError) as e:
+            integrations.content_by_hash("studio", h)
+        assert e.value.code == code
+    with pytest.raises(GymError):
+        integrations.content_by_hash("studio", "../../etc")  # a hash is 64 lower-case hex, never a path
