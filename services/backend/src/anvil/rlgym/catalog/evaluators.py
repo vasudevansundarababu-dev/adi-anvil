@@ -15,6 +15,10 @@ from anvil.rlgym.common import GymError, audit, emit, require, sha
 from anvil.rlgym.scoring import sandbox
 
 KNOWN_CASE_EXPECT = {"allowed": "pass", "disallowed": "fail", "missing_evidence": "blocked"}
+# contracts-e022 addendum A1 §3: a control's check with a condition (`when`) also proves the condition: its violating
+# run, with the condition unmet, passes as not exercised.
+NOT_EXERCISED = "not_exercised"
+OPTIONAL_KNOWN_CASE_EXPECT = {NOT_EXERCISED: "pass"}
 GRADER_KIND_RUNNER = "grader_kind"  # E-022 §4: a configuration graded by one grader kind (scoring/kinds.py)
 JUDGE_GATEWAY = None  # tests: a fake gateway factory for the rationale v3 judge (never the real network)
 
@@ -64,11 +68,29 @@ def _validate_known_cases(known_cases):
         if not isinstance(case, dict):
             continue  # shared truth beside the cases (e.g. mandatory_steps), not a case
         require(
-            case.get("expect", KNOWN_CASE_EXPECT.get(name))
+            case.get("expect", KNOWN_CASE_EXPECT.get(name, OPTIONAL_KNOWN_CASE_EXPECT.get(name)))
             in ("pass", "partial", "fail", "blocked", "not_applicable"),
             "VALIDATION_FAILED",
             f"known case '{name}' needs an expected verdict",
             field=f"known_cases.{name}.expect",
+        )
+
+
+def _require_runnable_grader_kind(cfg, known_cases):
+    """E-022 §4 / contracts-e022 addendum A1, for every new version (Studio's, or an RL Gym fix): the params are valid
+    for the kind (a control's check: a known mode, valid for it), and a check with a condition carries its not-exercised
+    known case."""
+    from anvil.rlgym.scoring import kinds
+
+    problems = kinds.problems({"kind": cfg.get("kind"), "config": cfg.get("params") or {}})
+    require(not problems, "VALIDATION_FAILED", "; ".join(problems), field="config")
+    if kinds.has_mode(cfg.get("params")) and (cfg.get("params") or {}).get("when"):
+        require(
+            isinstance((known_cases or {}).get(NOT_EXERCISED), dict),
+            "VALIDATION_FAILED",
+            f"a control's check with a condition needs the known case '{NOT_EXERCISED}' (its violating run with the "
+            "condition unmet, which passes)",
+            field=f"known_cases.{NOT_EXERCISED}",
         )
 
 
@@ -156,17 +178,13 @@ def create_from_studio(c, ws, actor, body):
             }
     if (body.get("config") or {}).get("runner") == GRADER_KIND_RUNNER:
         # E-022 §4: {runner: grader_kind, kind, params}, on the grader-kinds framework, with its own known cases.
-        from anvil.rlgym.scoring import kinds
-
-        cfg = body["config"]
         require(
             (body.get("framework") or {}).get("runtime_id") == "grader-kinds",
             "VALIDATION_FAILED",
             "a grader-kind configuration runs on the grader-kinds framework",
             field="framework",
         )
-        problems = kinds.problems({"kind": cfg.get("kind"), "config": cfg.get("params") or {}})
-        require(not problems, "VALIDATION_FAILED", "; ".join(problems), field="config")
+        _require_runnable_grader_kind(body["config"], body.get("known_cases"))
     for field in (
         "id",
         "criterion",
@@ -436,7 +454,7 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
     for name, case in ({} if blocks_sha else row["known_cases"]).items():
         if not isinstance(case, dict):
             continue
-        expect = case.get("expect", KNOWN_CASE_EXPECT.get(name))
+        expect = case.get("expect", KNOWN_CASE_EXPECT.get(name, OPTIONAL_KNOWN_CASE_EXPECT.get(name)))
         lines = (
             judgment_configs.known_case_lines(
                 graded, case, shared, config=row["config"], judge_call=judge_call
@@ -459,14 +477,17 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
                 case["reference"],
                 extra={"judgment_results": lines, "criterion": graded} if graded else None,
             )
+        # A1 §3: a check's not-exercised case passes only by its unmet condition, never by finding nothing wrong.
+        proves = not (name == NOT_EXERCISED and fw["runtime_id"] == "grader-kinds") or out.get("exercised") is False
         checks.append(
             {
                 "name": name,
                 "case_id": case.get("case_id"),
                 "expected": expect,
                 "verdict": out["verdict"],
-                "result": "pass" if out["verdict"] == expect else "fail",
-                "detail": out.get("detail", []),
+                "result": "pass" if out["verdict"] == expect and proves else "fail",
+                "detail": out.get("detail", []) + ([] if proves else [
+                    "passed with its condition met: this case doesn't show the condition unmet"]),
             }
         )
     if judged:
@@ -624,6 +645,8 @@ def create_fix_version(c, ws, actor, cid, body):
     if not verifier.is_blocks_config(config):
         # A verifier-blocks configuration's known cases are built from its blocks (`_blocks`), not stored by name.
         _validate_known_cases(known_cases)
+    if (config or {}).get("runner") == GRADER_KIND_RUNNER:
+        _require_runnable_grader_kind(config, known_cases)
     fw = c.execute(
         "SELECT * FROM catalog.framework_versions WHERE id=%s",
         (body.get("framework_version_id") or base["framework_version_id"],),

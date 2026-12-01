@@ -1344,7 +1344,8 @@ def remove_override(c, ws, actor, short_id):
 
 def _rubric_items(c, ws, pid):
     """[(task_id, revision, item)] for every criterion and critical control the rubrics of the project's current tasks
-    (ready or blocked) declare: item = {criterion_id, text, kind, control}."""
+    (ready or blocked) declare: item = {criterion_id, text, kind, control, check}. `check` is a critical control's check
+    as its rubric carries it (contracts-e022 addendum A1), else None."""
     from anvil.rlgym.projects import task_keys
     from anvil.rlgym.scoring import s7
 
@@ -1362,52 +1363,98 @@ def _rubric_items(c, ws, pid):
                               *((x, True) for x in rubric.get("critical_failures") or [])]:
             cid = isinstance(item, dict) and (item.get("criterion_id") or item.get("id"))
             if cid:
+                check = item.get("check") if control and isinstance(item.get("check"), dict) else None
                 out.append((row["task_id"], row["revision"], {"criterion_id": cid, "text": item.get("text") or cid,
                                                                "kind": (item.get("grader") or {}).get("kind"),
-                                                               "control": control, "task_title": row["title"]}))
+                                                               "control": control, "task_title": row["title"],
+                                                               "check": check}))
     return out
+
+
+def _check_key(check):
+    """One check's identity for comparing rubrics (A1 §3): its kind and the JCS hash of its params; None for no check."""
+    from anvil.rlgym.scoring import kinds as grader_kinds
+
+    return None if check is None else (check.get("kind"), grader_kinds.params_sha256(check.get("params")))
+
+
+def check_fit(criterion, check, kind, criterion_id, params):
+    """Why a grader-kind configuration version can't grade a rubric criterion or control (None when it can). A1 §2/§3:
+    a control with a check is graded only by a configuration of the check's kind and criterion whose params are the
+    check's (JCS hash); a configuration with a mode (a control's check) grades nothing else."""
+    from anvil.rlgym.catalog import template_v2
+    from anvil.rlgym.scoring import kinds as grader_kinds
+
+    if check is None:
+        return "it is a control's check configuration" if grader_kinds.has_mode(params) else None
+    want = template_v2.check_criterion(criterion, check)
+    have_sha, want_sha = grader_kinds.params_sha256(params), grader_kinds.params_sha256(check.get("params"))
+    if kind != check.get("kind") or criterion_id != want or have_sha != want_sha:
+        return (f"it doesn't grade {criterion}'s check (kind {kind} vs {check.get('kind')}, criterion {criterion_id} vs "
+                f"{want}, params {have_sha[:12]}… vs {want_sha[:12]}…)")
+    return None
 
 
 def rubric_bindings(c, ws, pid):
     """E-020 / RL Gym review A6, for the project's evaluator rules: every criterion and critical control the project's
     task rubrics name, with its grader kind, the tasks that name it, its binding (the rule, and the evaluator version it
     binds now) and the grader-kind configurations of the same kind an Admin may bind it to. Empty for KYC projects."""
-    from anvil.rlgym.catalog import evaluators
+    from anvil.rlgym.catalog import evaluators, template_v2
 
     named = {}
     for task_id, revision, item in _rubric_items(c, ws, pid):
         row = named.setdefault(item["criterion_id"], {"criterion_id": item["criterion_id"], "text": item["text"],
-                                                       "control": item["control"], "kinds": set(), "tasks": set()})
+                                                       "control": item["control"], "kinds": set(), "tasks": set(),
+                                                       "checks": {}})
         row["kinds"].add(item["kind"])
         row["tasks"].add(f"{item['task_title'] or task_id} r{revision}")
+        row["checks"][_check_key(item["check"])] = item["check"]
     if not named:
         return []
     rules = {r["criterion_id"]: r for r in _current_eval_rules(c, ws, pid)}
     kinds = sorted({k for r in named.values() for k in r["kinds"] if k})
-    configs = {}
-    for cfg in c.execute(
-        """SELECT id, version, state, config->>'kind' AS kind FROM catalog.evaluator_configurations
+    versions = c.execute(
+        """SELECT id, version, state, criterion_id, config->>'kind' AS kind, config->'params' AS params
+           FROM catalog.evaluator_configurations
            WHERE workspace_id=%s AND config->>'runner'=%s AND config->>'kind' = ANY(%s) ORDER BY id, version""",
         (ws, evaluators.GRADER_KIND_RUNNER, kinds),
-    ).fetchall():
-        entry = configs.setdefault(cfg["id"], {"configuration_id": cfg["id"], "kind": cfg["kind"], "versions": []})
-        entry["versions"].append({"version": cfg["version"], "state": cfg["state"]})
+    ).fetchall()
     out = []
     for cid in sorted(named):
         row = named[cid]
         rule = rules.get(cid)
+        kind = next(iter(row["kinds"])) if len(row["kinds"]) == 1 else None
+        one_check = len(row["checks"]) == 1
+        check = next(iter(row["checks"].values())) if one_check else None
         pick = why = None
         if rule:
             pick, _, why = selection.resolve_evaluator(c, ws, rule)
-        kind = next(iter(row["kinds"])) if len(row["kinds"]) == 1 else None
+            if pick and one_check and (unfit := check_fit(cid, check, (pick["config"] or {}).get("kind"),
+                                                          pick.get("criterion_id"), (pick["config"] or {}).get("params"))):
+                pick, why = None, f"{pick['id']} v{pick['version']}: {unfit}"
+        # A1 §3: the picker offers a control only configurations whose kind, criterion and params match its check, and
+        # a criterion or a control without a check only configurations without a mode.
+        configs = {}
+        for v in versions:
+            if v["kind"] == kind and one_check and not check_fit(cid, check, v["kind"], v["criterion_id"], v["params"]):
+                entry = configs.setdefault(v["id"], {"configuration_id": v["id"], "kind": v["kind"], "versions": []})
+                entry["versions"].append({"version": v["version"], "state": v["state"]})
+        conflict = None
+        if not kind:
+            conflict = "The tasks' rubrics name it with different grader kinds; one evaluator version can't grade both"
+        elif not one_check:
+            conflict = "The tasks' rubrics carry different checks for it; one evaluator version can't grade both"
         out.append({
             "criterion_id": cid,
             "text": row["text"],
             "control": row["control"],
             "kinds": sorted(k for k in row["kinds"] if k),
             "tasks": sorted(row["tasks"]),
-            "conflict": None if kind else "The tasks' rubrics name it with different grader kinds; one evaluator "
-                                          "version can't grade both",
+            "conflict": conflict,
+            # A1: the check it is graded by (its summary is the plain words the SME read), and the criterion it names.
+            **({"check": {"kind": check.get("kind"), "criterion": template_v2.check_criterion(cid, check),
+                          "summary": check.get("summary"),
+                          "params_sha256": _check_key(check)[1]}} if check is not None else {}),
             "rule": rule and {"configuration_id": rule["configuration_id"], "kind": rule["kind"],
                               "pinned_version": rule["pinned_version"],
                               "label": rule_label(rule) + (f" · v{rule['pinned_version']}" if rule["kind"] == "pinned" else "")},
@@ -1416,7 +1463,7 @@ def rubric_bindings(c, ws, pid):
             "reason": None if pick else (why if rule else "Not bound yet: an Admin binds it to a qualified version"),
             "candidates": [
                 {**cfg, "qualified": max((v["version"] for v in cfg["versions"] if v["state"] == "qualified"), default=None)}
-                for cfg in configs.values() if cfg["kind"] == kind
+                for cfg in configs.values()
             ],
         })
     return out
@@ -1429,6 +1476,15 @@ def rubric_criteria(c, ws, pid):
     out = {}
     for _, _, item in _rubric_items(c, ws, pid):
         out.setdefault(item["criterion_id"], set()).add(item["kind"])
+    return out
+
+
+def rubric_checks(c, ws, pid):
+    """{criterion_id: {check key: check}} named by the rubrics of the project's current tasks (A1): one entry keyed
+    None for a criterion or a control without a check."""
+    out = {}
+    for _, _, item in _rubric_items(c, ws, pid):
+        out.setdefault(item["criterion_id"], {})[_check_key(item["check"])] = item["check"]
     return out
 
 
@@ -1460,6 +1516,14 @@ def _bind_rubric_criterion(c, ws, actor, pid, criterion, body, current, reason):
     want = next(iter(kinds_named))
     require(cfg.get("runner") == evaluators.GRADER_KIND_RUNNER and cfg.get("kind") == want, "BINDING_INCOMPATIBLE",
             f"{criterion} is graded by kind {want}; {pick['id']} v{pick['version']} is not a {want} configuration")
+    # A1 §2/§3: a control with a check binds only a configuration that grades exactly that check; a configuration with
+    # a mode binds nothing else.
+    checks_named = rubric_checks(c, ws, pid).get(criterion) or {None: None}
+    require(len(checks_named) == 1, "BINDING_INCOMPATIBLE",
+            f"The tasks' rubrics carry different checks for {criterion}; one evaluator version can't grade both")
+    unfit = check_fit(criterion, next(iter(checks_named.values())), cfg.get("kind"), pick.get("criterion_id"),
+                      cfg.get("params"))
+    require(unfit is None, "BINDING_INCOMPATIBLE", f"{pick['id']} v{pick['version']} can't be bound to {criterion}: {unfit}")
     note = (f"{criterion} → {configuration_id} {rule_label(rule)}"
             f"{' v' + str(rule['pinned_version']) if kind == 'pinned' else ''} · v{pick['version']} · by {actor.name} · {reason}")
     if current:

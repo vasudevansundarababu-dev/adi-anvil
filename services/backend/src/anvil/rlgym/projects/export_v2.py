@@ -279,7 +279,8 @@ def _rubric_problems(rubric, profile):
     missing = sorted(set(prof["weights"]) - set(prof["graders"]))
     if missing:
         out.append("no grader kind for " + ", ".join(missing))
-    return out + template_v2.rubric_within_scale(rubric, profile)
+    # A1: a control the template gives a check carries it untouched, with its grader {kind, criterion}.
+    return out + template_v2.rubric_within_scale(rubric, profile) + template_v2.rubric_check_problems(rubric, profile)
 
 
 def private_part(p, bound, engine_cases):

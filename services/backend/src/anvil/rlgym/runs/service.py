@@ -333,7 +333,7 @@ def admission_check(ctx, body):
                 continue
             prof, why = s7.profile(s7_section)
             if prof and prof.get("source") == "rubric":
-                prof, why = _resolve_rubric_graders(ctx, project, prof)
+                prof, why = _resolve_rubric_graders(ctx, project, prof, activation)
                 # The runner snapshots the end state for graders that read it (state, rule_engine); a neutral flag,
                 # so the worker never reads grading configuration.
                 if prof and {g["kind"] for g in prof["graders"].values()} & {"state", "rule_engine"}:
@@ -996,14 +996,18 @@ def _next_id(c):
     return "run-" + f"{c.execute('SELECT nextval(%s) n', ('runs.run_number',)).fetchone()['n']:04d}"
 
 
-def _resolve_rubric_graders(ctx, project, prof):
+def _resolve_rubric_graders(ctx, project, prof, activation=None):
     """E-022 §3/§4 (RL Gym review A6; contracts-e022 draft 3 §9): each criterion and critical control of a task's rubric
     is graded by an RL Gym evaluator version (a grader-kind configuration, qualified on its own known cases), never by a
     configuration written into the rubric. The rubric names only the kind; the project's evaluator rule for the
     criterion (an Admin's binding: latest qualified, or pinned) selects the version, as for template criteria. The kind
     must match. Plug-in kinds are pinned to the plug-in version qualified now.
+    contracts-e022 addendum A1: a critical control whose rubric carries a check (its template's, as written) is graded
+    only by a configuration of the check's kind and criterion whose params are the check's (JCS hash), and the rubric's
+    check must still be the activation template's; a mode configuration grades nothing else. A check that reads the
+    template's refused operations is frozen with them (the activation's `refuse`).
     → (profile with frozen graders, None) or (None, reason)."""
-    from anvil.rlgym.catalog import evaluators, selection
+    from anvil.rlgym.catalog import evaluators, selection, template_v2
     from anvil.rlgym.plugins import service as plugins
     from anvil.rlgym.scoring import kinds as grader_kinds
 
@@ -1011,6 +1015,19 @@ def _resolve_rubric_graders(ctx, project, prof):
     missing = sorted(set(prof["weights"]) - set(prof["graders"]))
     if missing:
         bad.append("no grader for " + ", ".join(missing))
+    checks = prof.get("checks") or {}
+    template_checks = template_v2.template_checks((activation or {}).get(template_v2.PROFILE_FIELD))
+    for cid in sorted(set(checks) | set(template_checks)):
+        mine, theirs = checks.get(cid), template_checks.get(cid)
+        if theirs is None:
+            bad.append(f"{cid}: the rubric carries a check its template doesn't declare")
+        elif mine is None or mine.get("kind") != theirs.get("kind") or grader_kinds.params_sha256(
+                mine.get("params")) != grader_kinds.params_sha256(theirs.get("params")):
+            bad.append(f"{cid}: the rubric's check isn't its template's as written (template "
+                       f"{grader_kinds.params_sha256(theirs.get('params'))[:12]}…, rubric "
+                       f"{grader_kinds.params_sha256((mine or {}).get('params'))[:12] if mine else 'none'}…)")
+    refused = [r["operation_id"] for r in (activation or {}).get(template_v2.REFUSE_FIELD) or []
+               if isinstance(r, dict) and r.get("operation_id")]
     for cid, g in sorted(prof["graders"].items()):
         row = ctx.c.execute(
             """SELECT configuration_id, kind, pinned_version FROM projects.evaluator_selection_rules
@@ -1033,13 +1050,37 @@ def _resolve_rubric_graders(ctx, project, prof):
         if g.get("kind") and g["kind"] != cfg.get("kind"):
             bad.append(f"{cid}: the rubric names {g['kind']}, {label} grades with {cfg.get('kind')}")
             continue
+        params = cfg.get("params") or {}
+        check = checks.get(cid)
+        if check is not None:
+            # A1 §3: what is graded is exactly the check the rubric carries: same kind, criterion and params (JCS).
+            want_criterion = template_v2.check_criterion(cid, check)
+            have, want = grader_kinds.params_sha256(params), grader_kinds.params_sha256(check.get("params"))
+            if g.get("criterion") != want_criterion:
+                bad.append(f"{cid}: the rubric's grader names criterion {g.get('criterion')!r}; its check's is "
+                           f"{want_criterion}")
+                continue
+            if cfg.get("kind") != check.get("kind") or pick.get("criterion_id") != want_criterion or have != want:
+                bad.append(f"{cid}: {label} doesn't grade the rubric's check (kind {cfg.get('kind')} vs "
+                           f"{check.get('kind')}, criterion {pick.get('criterion_id')} vs {want_criterion}, params "
+                           f"{have[:12]}… vs {want[:12]}…)")
+                continue
+        elif grader_kinds.has_mode(params):
+            bad.append(f"{cid}: {label} is a control's check configuration; {cid} carries no check")
+            continue
         graders[cid] = {
             "kind": cfg["kind"],
-            "config": cfg.get("params") or {},
+            "config": params,
             "configuration_id": pick["id"],
             "configuration_version": pick["version"],
             "config_sha256": pick["config_sha256"],
         }
+        if params.get("operations_from") == "refuse":
+            # A1 §2: the activation's refused operations, frozen with the grader (the check names no list of its own).
+            if not refused:
+                bad.append(f"{cid}: its check reads the template's refused operations, and the template refuses none")
+                continue
+            graders[cid]["context"] = {"refuse": refused}
         plugin_id = grader_kinds.PLUGIN_KINDS.get(cfg["kind"])
         if plugin_id:
             bound = plugins.resolve(ctx.c, {"id": plugin_id})

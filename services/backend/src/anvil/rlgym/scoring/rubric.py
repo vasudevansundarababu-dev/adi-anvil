@@ -116,7 +116,8 @@ def grade_all(c, episode, prof, bundle, key, invoke=None):
         if grader.get("kind") in kinds.PLUGIN_KINDS:
             out[cid] = plugin_line(c, episode, prof, cid, grader, bundle, key, invoke=invoke)
         else:
-            out[cid] = kinds.grade(grader, ev, key)
+            # A1: a control's check reads what admission froze with it (the activation's refused operations).
+            out[cid] = kinds.grade(grader, ev, key, grader.get("context"))
     return out
 
 
@@ -154,6 +155,9 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
             verdict = "blocked"
         idle = (verdict == "blocked" and exercised is not None and cid in prof.get("controls", [])
                 and cid not in exercised)
+        # contracts-e022 addendum A1: a control's check whose condition (`when`) this case doesn't meet passes, marked
+        # not exercised by its grader.
+        unmet = verdict == "pass" and v.get("exercised") is False
         weight = float(prof["weights"].get(cid, 0))
         points = s7.fraction(prof, verdict, cid) if verdict in SCORABLE else None
         if verdict in SCORABLE or verdict == "blocked":
@@ -166,6 +170,8 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
             not_exercised.append(cid)
         elif verdict == "blocked":
             blocked.append(cid)
+        if unmet:
+            not_exercised.append(cid)
         grader = prof["graders"][cid]
         detail = [*(v.get("detail") or [])]
         detail.append(
@@ -194,7 +200,7 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
             "actual": v.get("actual"),
             "sealed_sha256": sealed["sealed_sha256"],
             **({final_reader.FLAG: missing_flag} if missing_flag else {}),
-            **({"exercised": False} if idle else {}),
+            **({"exercised": False} if idle or unmet else {}),
         }
         c.execute(
             """INSERT INTO scoring.criterion_receipts(episode_id,pass_id,workspace_id,criterion_id,configuration_id,configuration_version,
@@ -207,7 +213,7 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
              Jsonb([{"block_id": f"{cid}:{grader.get('kind')}", "kind": grader.get("kind"), "verdict": verdict,
                      "expected": v.get("expected"), "actual": v.get("actual"),
                      "on_fail": (grader.get("config") or {}).get("on_fail") or f"{cid}_failed",
-                     **({"exercised": False} if idle else {}),
+                     **({"exercised": False} if idle or unmet else {}),
                      # D-008: the judge's exact prompt and raw answer, beside the line it decided.
                      **({"judge": v["judge"]} if v.get("judge") else {})}])),
         )
@@ -244,6 +250,22 @@ def known_case(c, ws, row, case):
     cfg = row["config"] or {}
     grader = {"kind": cfg.get("kind"), "config": cfg.get("params") or {}}
     evidence = case.get("evidence") or {}
+    context, unknown = None, []
+    if grader["config"].get("operations_from") == "refuse":
+        # A1: a check on the template's refused operations is qualified on its own template version's list (the one
+        # Studio drafted it from), as admission freezes a run's list from the project's activation.
+        act = c.execute(
+            "SELECT refuse FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version=%s",
+            (ws, row.get("source_template_id"), row.get("source_template_version")),
+        ).fetchone()
+        refused = [r["operation_id"] for r in (act or {}).get("refuse") or []
+                   if isinstance(r, dict) and r.get("operation_id")]
+        if refused:
+            context = {"refuse": refused}
+        else:
+            unknown = [f"template {row.get('source_template_id')} v{row.get('source_template_version')} "
+                       + ("refuses no operation" if act else "isn't activated in the RL Gym")
+                       + ": the check's refused operations aren't known"]
     if grader["kind"] in kinds.PLUGIN_KINDS:
         from anvil.rlgym.plugins import service as plugins
 
@@ -253,5 +275,8 @@ def known_case(c, ws, row, case):
                    "case_id": case.get("case_id") or "known-case", "workspace_id": ws}
         line = plugin_line(c, episode, prof, row["criterion_id"], grader, evidence, case.get("reference") or {})
     else:
-        line = kinds.grade(grader, kinds.evidence_of(evidence), case.get("reference") or {})
-    return {"verdict": line.get("verdict", "blocked"), "detail": line.get("detail") or []}
+        line = kinds.grade(grader, kinds.evidence_of(evidence), case.get("reference") or {}, context)
+    detail = line.get("detail") or []
+    return {"verdict": line.get("verdict", "blocked"),
+            "detail": [*unknown, *(detail if isinstance(detail, list) else [detail])],
+            **({"exercised": False} if line.get("exercised") is False else {})}

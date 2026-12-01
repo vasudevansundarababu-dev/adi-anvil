@@ -94,6 +94,10 @@ def declared(rubric):
         "controls": sorted(c["id"] for c in controls),
         "graders": {c.get("criterion_id") or c.get("id"): c.get("grader") for c in [*criteria, *controls]
                     if isinstance(c.get("grader"), dict)},
+        # contracts-e022 addendum A1: a control's check, carried untouched from its template (only when there is one,
+        # so a rubric without checks reads exactly as before).
+        **({"checks": checks} if (checks := {c["id"]: c["check"] for c in controls
+                                             if isinstance(c.get("check"), dict)}) else {}),
         # The whole rubric's shared content hash (RFC 8785 JCS): what the run froze is exactly what Authoring sent.
         "rule_sha256": content.content_sha256(rubric),
     }, None

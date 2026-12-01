@@ -242,6 +242,87 @@ def rubric_within_scale(rubric, profile):
     return out
 
 
+CHECK_KEYS = {"kind", "params", "summary"}  # A1 §1: summary is the plain words the SME reads, not part of the evaluator
+
+
+def template_checks(profile):
+    """{control id: check} for the template's critical failures that carry a check (contracts-e022 addendum A1)."""
+    s = (profile or {}).get("declaredScale") or {}
+    out = {}
+    for i, x in enumerate(s.get("criticalFailures") or [], 1):
+        if isinstance(x, dict) and x.get("check") is not None:
+            out[x.get("id") or f"CF{i}"] = x["check"]
+    return out
+
+
+def check_criterion(control_id, check):
+    """A1 §3: a control's configuration criterion, <kind>-<control id in lower case> (e.g. trace-cf1)."""
+    return f"{check.get('kind')}-{str(control_id).lower()}"
+
+
+def check_problems(profile, refuse):
+    """Why the template's control checks can't be run (A1, checked at activation): each check is {kind, params,
+    summary?}; its kind is one of the template's grader kinds; its params carry a known mode and are valid for it; at
+    most 8 KB as JCS; operations_from "refuse" needs the template's refused operations."""
+    from anvil.rlgym.runs import content
+    from anvil.rlgym.scoring import kinds
+
+    allowed = grader_kinds(profile)
+    out = []
+    for cid, check in template_checks(profile).items():
+        if not isinstance(check, dict) or not {"kind", "params"} <= set(check) or set(check) - CHECK_KEYS:
+            out.append(f"critical failure {cid}: its check is {{kind, params, summary?}}")
+            continue
+        kind, params = check.get("kind"), check.get("params")
+        if allowed is not None and kind not in allowed:
+            out.append(f"critical failure {cid}: its check's kind {kind!r} is not one of the template's grader kinds")
+        if not kinds.has_mode(params):
+            out.append(f"critical failure {cid}: its check's params name no mode (A1: must_not_attempt, requires_before, "
+                       "must_not)")
+            continue
+        out += [f"critical failure {cid}: {p}" for p in kinds.mode_problems(kind, params)]
+        try:
+            size = len(content.canonical(params).encode("utf-8"))
+        except content.CanonicalError as exc:
+            out.append(f"critical failure {cid}: its check's params can't be canonicalized ({exc})")
+            continue
+        if size > kinds.CHECK_PARAMS_MAX_BYTES:
+            out.append(f"critical failure {cid}: its check's params are {size} bytes; at most "
+                       f"{kinds.CHECK_PARAMS_MAX_BYTES} (JCS)")
+        if params.get("operations_from") == "refuse" and not [r for r in refuse or [] if isinstance(r, dict)
+                                                              and r.get("operation_id")]:
+            out.append(f"critical failure {cid}: its check reads the template's refused operations, and the template "
+                       "refuses none")
+    return out
+
+
+def rubric_check_problems(rubric, profile):
+    """Why a task's rubric doesn't carry its template's control checks (A1 §4): each template control with a check has a
+    rubric critical_failures entry carrying the same check (JCS-identical {kind, params}) and grader {kind, criterion}
+    with the check's kind and <kind>-<control id lower>; no other entry carries a check (Authoring copies checks from
+    the template, never writes one)."""
+    from anvil.rlgym.scoring import kinds
+
+    entries = {c.get("id"): c for c in (rubric or {}).get("critical_failures") or [] if isinstance(c, dict)}
+    declared = template_checks(profile)
+    out = [f"critical failure {cid}: the rubric carries a check its template doesn't declare"
+           for cid, c in entries.items() if c.get("check") is not None and cid not in declared]
+    for cid, check in declared.items():
+        got = entries.get(cid)
+        if got is None:
+            continue  # leaving a template control out is rubric_within_scale's
+        mine = got.get("check")
+        if not isinstance(mine, dict) or mine.get("kind") != check.get("kind") or kinds.params_sha256(
+                mine.get("params")) != kinds.params_sha256(check.get("params")):
+            out.append(f"critical failure {cid}: the rubric doesn't carry its template's check as written")
+            continue
+        grader = got.get("grader") or {}
+        if grader.get("kind") != check.get("kind") or grader.get("criterion") != check_criterion(cid, check):
+            out.append(f"critical failure {cid}: its grader must be {{kind: {check.get('kind')}, criterion: "
+                       f"{check_criterion(cid, check)}}}")
+    return out
+
+
 def grader_kinds(profile):
     """The grader kinds the template allows a criterion to name, or None when it doesn't restrict them."""
     gk = (profile or {}).get("graderKinds")

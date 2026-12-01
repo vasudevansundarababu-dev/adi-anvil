@@ -232,6 +232,8 @@ def rubric_view(prof, rubric, receipts, bundle, score, reset=None):
         ln = line(item["criterion_id"])
         if ln.get("kind") != "trace" or not isinstance(ln.get("actual"), list):
             continue
+        if kinds.has_mode((graders.get(item["criterion_id"]) or {}).get("config")):
+            continue  # A1: a control's check lists what it found (attempted operations), not an expected sequence
         key = content_mod.canonical(ln.get("expected"))
         if key in seen:
             seen[key]["read_by"].append(item["criterion_id"])

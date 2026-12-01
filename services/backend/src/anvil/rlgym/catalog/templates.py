@@ -428,6 +428,9 @@ def v2_problems(doc):
 
     profile = doc.get(template_v2.PROFILE_FIELD)
     out = template_v2.profile_problems(profile) + template_v2.refuse_problems(doc.get(template_v2.REFUSE_FIELD))
+    if isinstance(profile, dict):
+        # A1: each critical failure's check must be one the RL Gym can run (refused here, named, never ignored).
+        out += template_v2.check_problems(profile, doc.get(template_v2.REFUSE_FIELD))
     contract = profile.get("outputContract") if isinstance(profile, dict) else None
     if contract is not None and doc.get("output_schema") is not None and doc["output_schema"] != contract:
         out.append(

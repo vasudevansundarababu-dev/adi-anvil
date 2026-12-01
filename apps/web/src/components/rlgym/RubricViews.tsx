@@ -527,6 +527,11 @@ export function RubricCriteria({
                     <td style={{ textAlign: 'left' }}>
                       {r.text} {r.control && <Badge state="draft" label="critical control" />}
                       <small>{r.criterion_id}</small>
+                      {r.check && (
+                        <small>
+                          Check ({r.check.criterion}): {r.check.summary ?? 'as its template states it'}
+                        </small>
+                      )}
                     </td>
                     <td>{r.kinds.join(', ') || '—'}</td>
                     <td>
@@ -554,10 +559,19 @@ export function RubricCriteria({
                     <tr>
                       <td colSpan={5} style={{ textAlign: 'left' }}>
                         {r.candidates.length === 0 ? (
-                          <p>
-                            No {r.kinds[0]} configuration yet. Create one and qualify it on its known cases under{' '}
-                            <Link href="/gym/admin/evaluators">Admin → Evaluators</Link>, then bind it here.
-                          </p>
+                          r.check ? (
+                            <p>
+                              No configuration grades this control&rsquo;s check ({r.check.criterion}) yet: only one
+                              whose kind, criterion and parameters are the check&rsquo;s can be bound. Studio&rsquo;s RL
+                              Gym link drafts it; create it and qualify it on its known cases under{' '}
+                              <Link href="/gym/admin/evaluators">Admin → Evaluators</Link>, then bind it here.
+                            </p>
+                          ) : (
+                            <p>
+                              No {r.kinds[0]} configuration yet. Create one and qualify it on its known cases under{' '}
+                              <Link href="/gym/admin/evaluators">Admin → Evaluators</Link>, then bind it here.
+                            </p>
+                          )
                         ) : (
                           <div className="grid3">
                             <label>
