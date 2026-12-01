@@ -436,3 +436,29 @@ def test_admission_refuses_a_shared_engine_run_with_a_task_that_brings_no_conten
     _, problems = service.content_environment(None, {**version, "accepts_library": {"project_id": "prj_x"}}, [v2], [v2])
     assert problems == ["the environment loads one project's library (its accepts_library names a project): tasks "
                         "that pin their own revision need it without one"]
+
+
+def test_admission_checks_a_shared_engines_image_as_content_at_reset(monkeypatch):
+    """The rehearsal's first UC2 run (run-0259, 1 Dec 2026) was refused on one item: admission's image check read the
+    shared engine's recipe as a baked image ("The studio-openenv recipe is incomplete"), while the worker, the suite's
+    image check and qualification already read it as content-at-reset. Admission now asks the same question: do the
+    run's tasks bring their own content, and does the version's record name the spec it loads at reset?"""
+    from anvil.rlgym.runs import service as runs
+
+    asked = []
+    monkeypatch.setattr(content, "accepts",
+                        lambda v: asked.append(v["id"]) or ({"environment_spec": {"id": "spec"}}, None))
+    env = {"version": {"id": ENV["id"]}}
+    v2 = [{"task_id": "t", "private_v2": {"pins": {}}}]
+    assert runs.image_at_reset(env, v2) is True and asked == [ENV["id"]]
+    with pytest.raises(GymError, match="incomplete"):
+        openenv.recipe(ENV)  # the baked rule admission applied before
+    assert openenv.recipe(ENV, runs.image_at_reset(env, v2))["image_ref"] == "test-engine:1"
+    # A KYC run (no task brings its own content) reads nothing more, and the baked rule stands.
+    asked.clear()
+    assert runs.image_at_reset(env, [{"task_id": "k"}]) is False and asked == []
+    assert runs.image_at_reset(None, v2) is False and asked == []
+    # A record that names no spec, or can't be read, is checked as a baked image (the content check names why).
+    for answer in ((None, "Studio is not answering"), ({}, None)):
+        monkeypatch.setattr(content, "accepts", lambda v, a=answer: a)
+        assert runs.image_at_reset(env, v2) is False

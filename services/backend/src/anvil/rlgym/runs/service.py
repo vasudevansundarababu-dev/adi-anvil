@@ -430,7 +430,7 @@ def admission_check(ctx, body):
             detail, found = docker_detail, None
             if ok_docker:
                 try:
-                    found = openenv.check_image(env_row, openenv.recipe(env_row))
+                    found = openenv.check_image(env_row, openenv.recipe(env_row, image_at_reset(env, tasks)))
                     detail = f"Studio-built {env_row['image_recipe']['image_ref']} · {found[:19]}"
                 except GymError as exc:
                     detail = exc.message
@@ -1060,6 +1060,18 @@ def catalog_cases(version, tasks):
     if not sampling.needs_catalog(tasks):
         return []
     return integrations.registry_get(f"/versions/{version['id']}/cases", base=version.get("registry"))["cases"]
+
+
+def image_at_reset(env, tasks):
+    """Whether admission checks the bound Studio-built image as a content-at-reset engine (its recipe then needs no
+    baked environment or fixtures, G6): when the run's tasks bring their own content (the v2 form) and the version's
+    record names the spec it loads at reset (accepts_content). Asked only for such runs, so a KYC run (baked image, no
+    v2 task) reads nothing more and is checked exactly as before. A record that can't be read checks it as baked
+    (admission's content check names the unreadable record)."""
+    if not env or not any(t.get("private_v2") for t in tasks or []):
+        return False
+    accepted, _unreadable = content.accepts(env["version"])
+    return bool((accepted or {}).get("environment_spec"))
 
 
 def content_environment(c, version, tasks, own_library):
