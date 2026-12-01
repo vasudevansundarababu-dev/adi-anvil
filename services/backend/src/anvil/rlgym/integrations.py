@@ -133,9 +133,10 @@ def forge_package(task):
 # contracts-e022 §0.3: every owner app serves an envelope by its hash. The RL Gym reads Studio's and Authoring's with its
 # own key; the caller verifies what comes back (nothing is trusted from the transport).
 CONTENT_OWNERS = {
-    # Studio's content reads take a service identity (Studio, 30 Nov: "X-Actor-Kind service"), beside the RL Gym's key.
-    "studio": (studio_url, "REGISTRY_UNAVAILABLE", "Studio", {"X-Actor-Kind": "service", "X-Actor-Id": "rlgym"}),
-    "authoring": (forge_url, "FORGE_UNAVAILABLE", "ADI Forge", {}),
+    # Both owners' content reads take the RL Gym's key alone, as Studio's registry does (Studio, 30 Nov: "don't add any
+    # header"; its content routes take the registry's Bearer key from its stage 6 build).
+    "studio": (studio_url, "REGISTRY_UNAVAILABLE", "Studio"),
+    "authoring": (forge_url, "FORGE_UNAVAILABLE", "ADI Forge"),
 }
 
 
@@ -146,10 +147,10 @@ def content_by_hash(owner, sha256, timeout=15):
         raise GymError("VALIDATION_FAILED", f"unknown content owner {owner!r}")
     if not (isinstance(sha256, str) and len(sha256) == 64 and all(ch in "0123456789abcdef" for ch in sha256)):
         raise GymError("VALIDATION_FAILED", "a content sha256 is 64 lower-case hex characters")
-    root, unavailable, name, identity = CONTENT_OWNERS[owner]
+    root, unavailable, name = CONTENT_OWNERS[owner]
     try:
         with httpx.Client(timeout=timeout, trust_env=False) as client:
-            r = client.get(f"{root()}/api/v1/content/by-hash/{sha256}", headers=_headers(identity))
+            r = client.get(f"{root()}/api/v1/content/by-hash/{sha256}", headers=_headers())
     except httpx.HTTPError as exc:
         raise GymError(unavailable, f"{name} is not answering; try again", {"cause": type(exc).__name__}) from None
     if r.status_code == 404:
