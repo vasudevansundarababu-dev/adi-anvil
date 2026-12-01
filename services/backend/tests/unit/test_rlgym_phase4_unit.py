@@ -63,6 +63,8 @@ def test_family_table_carries_catalog_v2_fields_for_viewers_only(monkeypatch):
     monkeypatch.setattr(cases, "_sv_env", lambda c, ws, sv: ({}, {"id": "kyc@3"}))
     monkeypatch.setattr(cases, "_env_key", lambda c, env: "kyc")
     monkeypatch.setattr(suites, "edge_counts", lambda env: {})
+    # A KYC suite: its tasks take catalog cases (E-020 / E-022: only a suite of tasks with their own cases skips it).
+    monkeypatch.setattr(cases, "_suite_tasks", lambda c, sv: [])
     eng = cases.edge_catalog(None, "ws", "sv", actor=SimpleNamespace(profile="rl_engineer"))
     var = eng["families"][0]["variants"][0]
     assert var["status"] == "waiting_for_sme" and var["variant_revision"] == 0

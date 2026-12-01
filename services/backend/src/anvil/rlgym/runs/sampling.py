@@ -72,6 +72,14 @@ def _sampled_tasks(tasks):
     return None if tasks is None else [t for t in tasks if not task_case_ids(t)]
 
 
+def needs_catalog(tasks):
+    """Whether any case is sampled from the environment's case catalog: without tasks (every case eligible) or when a
+    task takes catalog cases (KYC). Not when every task brings its own cases (E-020 / E-022): those never touch the
+    catalog, and their environment may have none (Studio's shared engine: its registry's case routes answer 422)."""
+    rest = _sampled_tasks(tasks)
+    return rest is None or bool(rest)
+
+
 def select_cases(plan, cells, cases, tasks=None):
     """Pick cases for every cell of the plan. Edge-case minimums are filled first (they count toward their stratum
     cell); then each stratum × completeness cell up to its (possibly lowered) quota, never more than exists.

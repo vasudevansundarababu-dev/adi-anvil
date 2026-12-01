@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { GymApiError, HELD_VERSIONS, at, send, short, when, wsBase } from './api';
 import { Badge, Env, Failure, Hash, Loading, Tabs, useData, useGym, useClientList, ClientRows } from './ui';
 import { CasesPanel, EdgeFamilies, SafetyTable } from './Cases';
+import { perTaskSuite } from './suiteCases';
 import { EnvironmentSummary } from './Environment';
 import { ReferencePanel } from './Reference';
 
@@ -534,7 +535,8 @@ type Act = (method: 'POST' | 'PATCH', url: string, body: unknown, message?: stri
 function LibraryPin({ data, draft, act, path }: { data: any; draft: boolean; act: Act; path: string }) {
   const lib = data.library;
   const [choice, setChoice] = useState('');
-  if (!lib || (!lib.accepts && !lib.pinned)) return null;
+  if (!lib || (!lib.accepts && !lib.pinned && !lib.own?.length)) return null;
+  if (lib.own?.length) return <OwnLibraries lib={lib} draft={draft} act={act} path={path} />;
   const revisions: any[] = lib.revisions ?? [];
   return (
     <section className="card" aria-label="Policy library revision">
@@ -596,6 +598,51 @@ function LibraryPin({ data, draft, act, path }: { data: any; draft: boolean; act
       )}
       {!draft && (
         <small>A saved version can&rsquo;t change. To pin another revision, click New draft.</small>
+      )}
+    </section>
+  );
+}
+
+// E-022: the suite's tasks each pin their own library revision (two projects of one template each bring their bank's),
+// sent with every episode's content. The suite pins none; a suite pin left from before is a conflict to remove.
+function OwnLibraries({ lib, draft, act, path }: { lib: any; draft: boolean; act: Act; path: string }) {
+  return (
+    <section className="card" aria-label="Policy library revision">
+      <div className="between">
+        <strong>Policy library revision</strong>
+        <Env ok={!lib.problem} label="Pinned by each task" />
+      </div>
+      <p>
+        <small>
+          Each task brings its own library revision, and every episode resets with its task&rsquo;s revision. The suite
+          pins none.
+        </small>
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>Task</th>
+            <th>Library revision</th>
+          </tr>
+        </thead>
+        <tbody>
+          {lib.own.map((o: any) => (
+            <tr key={`${o.task_id}:${o.revision}`}>
+              <td style={{ textAlign: 'left' }}>
+                <code>{String(o.task_id).slice(0, 8)}</code> r{o.revision}
+              </td>
+              <td style={{ textAlign: 'left' }}>
+                {o.label} <Hash value={o.sha256} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {lib.problem && <p className="no">{lib.problem}</p>}
+      {draft && lib.pinned && (
+        <button onClick={() => act('PATCH', path, { library_revision: null }, 'Library revision unpinned.')}>
+          Unpin the suite&rsquo;s revision
+        </button>
       )}
     </section>
   );
@@ -1019,7 +1066,7 @@ function DataPlan({
           </tbody>
         </table>
       )}
-      <CasesPanel path={path} plan={plan} prompts={data.ts?.prompts?.length ?? 0} />
+      <CasesPanel path={path} plan={plan} prompts={data.ts?.prompts?.length ?? 0} perTask={perTaskSuite(data)} />
       <EdgeFamilies
         path={path}
         draft={draft}

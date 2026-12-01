@@ -178,10 +178,38 @@ def library_pin(c, sv_id):
     ).fetchone()
 
 
+def own_library_pins(c, sv_id):
+    """E-022: the suite's tasks that pin their own library revision (Authoring's v2 export), each with its pin
+    ({id, version, sha256}), read from the task's private part as admission reads it. Only the pin leaves here."""
+    from anvil.rlgym.projects import task_keys
+
+    out = []
+    for r in c.execute(
+        """SELECT t.task_id, t.revision, p.content FROM suites.suite_tasks s
+           JOIN projects.task_imports t ON t.id=s.task_import_id
+           JOIN projects.task_payloads p ON p.workspace_id=t.workspace_id AND p.package_sha256=t.package_sha256
+             AND p.part='private'
+           WHERE s.suite_version_id=%s ORDER BY t.task_id, t.revision""",
+        (sv_id,),
+    ).fetchall():
+        private = r["content"] if isinstance(r["content"], dict) else {}
+        pin = (private.get("pins") or {}).get("library_revision") if task_keys.is_v2(private) else None
+        if isinstance(pin, dict) and pin.get("sha256"):
+            out.append({"task_id": r["task_id"], "revision": r["revision"],
+                        "pin": {k: pin.get(k) for k in ("id", "version", "sha256")}})
+    return out
+
+
+OWN_LIBRARY_PINNED = "The suite pins a library revision, but its tasks each pin their own; remove the suite's pin"
+
+
 def library_state(c, ws, sv, with_revisions=False):
     """For the suite page and the checklist: whether the bound environment loads its library at run time, the pin, and
     why the pin can't be used (None when it can, or when nothing is needed). `with_revisions` also lists the revisions
-    Studio approves for runs (the picker)."""
+    Studio approves for runs (the picker).
+    E-022: when the suite's tasks pin their own library revision (`own`), each is sent with its episodes' content: the
+    suite pins none, Studio's list of revisions per environment version doesn't apply, and the environment must take
+    a library per episode (accepts_library without a project), as admission decides."""
     from anvil.rlgym.runs import library_pin as lp
 
     pin = library_pin(c, sv["id"])
@@ -194,6 +222,22 @@ def library_state(c, ws, sv, with_revisions=False):
         "problem": None,
         "revisions": None,
     }
+    own = own_library_pins(c, sv["id"])
+    if own:
+        out["own"] = [
+            {"task_id": o["task_id"], "revision": o["revision"], **o["pin"],
+             "label": f"Revision {o['pin']['version']} · {lp.short(o['pin']['sha256'])}"}
+            for o in own
+        ]
+        if pin:
+            out["problem"] = OWN_LIBRARY_PINNED
+        elif env and not accepts:
+            out["problem"] = ("The tasks pin their own library revision, but the environment loads none at reset (no "
+                              "accepts_library)")
+        elif (accepts or {}).get("project_id"):
+            out["problem"] = ("The environment loads one project's library (its accepts_library names a project): tasks "
+                              "that pin their own revision need it without one")
+        return out
     if not accepts and not pin:
         return out
     if pin and not accepts:
@@ -231,6 +275,12 @@ def _set_library_pin(c, ws, actor, sv, body_pin):
     c.execute("DELETE FROM suites.suite_library_pins WHERE suite_version_id=%s", (sv["id"],))
     if body_pin is None:
         return
+    require(
+        not own_library_pins(c, sv["id"]),
+        "VALIDATION_FAILED",
+        "The suite's tasks each pin their own library revision, sent with their episodes; the suite pins none",
+        field="library_revision",
+    )
     rid = (body_pin or {}).get("revision_id") if isinstance(body_pin, dict) else None
     require(rid, "VALIDATION_FAILED", "Choose a library revision", field="library_revision")
     env = _bound_env(c, ws, sv["project_id"], sv["id"])
@@ -625,7 +675,17 @@ def checklist(c, ws, sv):
     )
     # E-012: only when the environment loads its library at run time, or a pin exists (other suites: as before).
     lib = library_state(c, ws, sv)
-    if lib["accepts"] or lib["pinned"]:
+    if lib.get("own"):
+        # E-022: each task pins its own revision (admission's "Library revision pinned by each task").
+        items.append(
+            {
+                "key": "library_revision",
+                "ok": lib["problem"] is None,
+                "label": "Library revision pinned by each task",
+                "detail": lib["problem"],
+            }
+        )
+    elif lib["accepts"] or lib["pinned"]:
         items.append(
             {
                 "key": "library_revision",

@@ -564,9 +564,7 @@ def admission_check(ctx, body):
         ).fetchall()
         selected, unmatched, short = [], [], []
         if env and plan:
-            case_list = integrations.registry_get(
-                f"/versions/{env['version']['id']}/cases", base=env["version"].get("registry")
-            )["cases"]
+            case_list = catalog_cases(env["version"], resolved.get("tasks") or None)
             # D-059: with untagged cases on, each selected untagged case needs a reference answer from Studio's
             # scorer; one without is excluded (and counted in the manifest) and the selection made again.
             from anvil.rlgym.suites import cases as suite_cases
@@ -650,9 +648,7 @@ def admission_check(ctx, body):
                 "library_revision",
                 not lib_blocked,
                 "Library revision pinned by each task",
-                "The suite pins a library revision, but its tasks each pin their own; remove the suite's pin"
-                if lib_blocked
-                else None,
+                suites.OWN_LIBRARY_PINNED if lib_blocked else None,
             )
         elif env:
             lib = suites.library_state(ctx.c, ctx.ws, sv)
@@ -1055,6 +1051,15 @@ def _resolve_rubric_graders(ctx, project, prof):
         return None, "; ".join(bad)
     return {**prof, "graders": graders, "plugins": pins}, None
 
+
+
+def catalog_cases(version, tasks):
+    """The environment version's case catalog, which the data plan samples from; [] when every task brings its own
+    cases (E-020 / E-022): those are never matched against a catalog, and a shared engine's registry serves none (its
+    case routes answer 422: a content-at-reset version's cases come per task, by hash)."""
+    if not sampling.needs_catalog(tasks):
+        return []
+    return integrations.registry_get(f"/versions/{version['id']}/cases", base=version.get("registry"))["cases"]
 
 
 def content_environment(c, version, tasks, own_library):

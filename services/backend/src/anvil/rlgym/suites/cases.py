@@ -30,6 +30,14 @@ def _sv_env(c, ws, sv_id):
     return sv, env
 
 
+def _suite_tasks(c, sv_id):
+    return c.execute(
+        """SELECT t.id, t.task_id, t.revision, t.case_selector FROM suites.suite_tasks s
+           JOIN projects.task_imports t ON t.id=s.task_import_id WHERE s.suite_version_id=%s ORDER BY t.task_id""",
+        (sv_id,),
+    ).fetchall()
+
+
 def _rows(env):
     from anvil.rlgym.suites import service as suites
 
@@ -135,11 +143,7 @@ def case_set(c, ws, sv_id):
     cells = c.execute(
         "SELECT * FROM suites.data_plan_cells WHERE suite_version_id=%s ORDER BY cell_key", (sv_id,)
     ).fetchall()
-    tasks = c.execute(
-        """SELECT t.id, t.task_id, t.revision, t.case_selector FROM suites.suite_tasks s
-           JOIN projects.task_imports t ON t.id=s.task_import_id WHERE s.suite_version_id=%s ORDER BY t.task_id""",
-        (sv_id,),
-    ).fetchall()
+    tasks = _suite_tasks(c, sv_id)
     # The same checked selection admission makes (D-059: untagged cases need a reference answer).
     project = c.execute(
         "SELECT test_only FROM projects.projects WHERE workspace_id=%s AND project_id=%s",
@@ -149,7 +153,8 @@ def case_set(c, ws, sv_id):
     selected, counts, short, excluded = sampling.select_checked(
         plan,
         cells,
-        _rows(env),
+        # E-020 / E-022: tasks that bring their own cases never touch the catalog (a shared engine has none).
+        _rows(env) if sampling.needs_catalog(tasks or None) else [],
         tasks or None,
         reference_checker(c, ws, env["id"], env.get("registry")),
         gradable_for=gradable_checker(
@@ -320,10 +325,15 @@ def _env_key(c, env_id):
 def edge_catalog(c, ws, sv_id, actor=None):
     """Studio's edge-case catalog for the bound environment, grouped by family, with how many cases of each variant the
     bound version has (counted from its cases, D-038)."""
+    from anvil.rlgym.runs import sampling
     from anvil.rlgym.suites import service as suites
 
     _, env = _sv_env(c, ws, sv_id)
     key = _env_key(c, env["id"])
+    if not sampling.needs_catalog(_suite_tasks(c, sv_id) or None):
+        # E-020 / E-022: every task brings its own cases, so nothing is sampled and no edge-case minimum applies (a
+        # shared engine's registry has no case catalog to read).
+        return {"environment": env["id"], "environment_key": key, "revision": None, "families": [], "per_task": True}
     cat = integrations.registry_get(f"/environments/{key}/edge-case-catalog")
     counts = suites.edge_counts(env) or {}
     families = []

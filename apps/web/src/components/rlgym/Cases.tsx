@@ -69,7 +69,8 @@ function CaseTable({ rows, onView }: { rows: any[]; onView: (id: string) => void
         </thead>
         <tbody>
           {list_cases.visible.map((r: any) => (
-            <tr key={r.case_id}>
+            // E-020: two tasks may each bring a case with the same id, so a row is its task's and its case's.
+            <tr key={`${r.task?.task_id ?? ''}:${r.task?.revision ?? ''}:${r.case_id}`}>
               <td style={{ textAlign: 'left' }}>
                 <code>{r.case_id}</code>
               </td>
@@ -82,9 +83,17 @@ function CaseTable({ rows, onView }: { rows: any[]; onView: (id: string) => void
               <td>{r.task ? `${r.task.task_id.slice(0, 8)} r${r.task.revision}` : '—'}</td>
               {outcomes && <td style={{ textAlign: 'left' }}>{outcomeText(r.expected_outcome)}</td>}
               <td>
-                <button aria-label={`View ${r.case_id}`} title="View the case" onClick={() => onView(r.case_id)}>
-                  👁
-                </button>
+                {r.case_ref ? (
+                  // E-022: a task's own case is Studio's dataset case, pinned by hash; its records, change and key are
+                  // on the task's page, not in the environment's catalog.
+                  <small title={`Studio dataset case ${r.case_ref.dataset_alias}.${r.case_ref.case_id} v${r.case_ref.dataset_version}`}>
+                    task&rsquo;s own case
+                  </small>
+                ) : (
+                  <button aria-label={`View ${r.case_id}`} title="View the case" onClick={() => onView(r.case_id)}>
+                    👁
+                  </button>
+                )}
               </td>
             </tr>
           ))}
@@ -97,7 +106,18 @@ function CaseTable({ rows, onView }: { rows: any[]; onView: (id: string) => void
   );
 }
 
-export function CasesPanel({ path, plan, prompts }: { path: string; plan: any; prompts: number }) {
+export function CasesPanel({
+  path,
+  plan,
+  prompts,
+  perTask = false,
+}: {
+  path: string;
+  plan: any;
+  prompts: number;
+  // E-020 / E-022: every task brings its own cases, so the environment's catalog isn't sampled (a shared engine has none).
+  perTask?: boolean;
+}) {
   const set = useData<any>(`${path}/case-set`);
   const [show, setShow] = useState<'' | 'set' | 'all'>('');
   const [open, setOpen] = useState<string | null>(null);
@@ -139,14 +159,16 @@ export function CasesPanel({ path, plan, prompts }: { path: string; plan: any; p
         <button onClick={() => setShow(show === 'set' ? '' : 'set')} disabled={!cs}>
           👁 View case set
         </button>
-        <button
-          onClick={() => {
-            setShow(show === 'all' ? '' : 'all');
-            if (!all) browse(urlPage - 1);
-          }}
-        >
-          Browse all cases
-        </button>
+        {!perTask && (
+          <button
+            onClick={() => {
+              setShow(show === 'all' ? '' : 'all');
+              if (!all) browse(urlPage - 1);
+            }}
+          >
+            Browse all cases
+          </button>
+        )}
         <small>Plan: seed {plan.sampling_seed}</small>
       </div>
       {show === 'set' && cs && <CaseTable rows={cs.cases} onView={setOpen} />}
@@ -276,6 +298,17 @@ export function EdgeFamilies({
     } catch (e) {
       setFailure(e as GymApiError);
     }
+  }
+  // E-020 / E-022: when every task brings its own cases, nothing is sampled, so no edge-case minimum applies.
+  if (cat.data?.per_task) {
+    return (
+      <section className="card">
+        <h4>Edge cases (at least N each)</h4>
+        <p>
+          <small>Every task brings its own cases, so the suite runs exactly those: no edge-case minimums apply.</small>
+        </p>
+      </section>
+    );
   }
   return (
     <section className="card">
