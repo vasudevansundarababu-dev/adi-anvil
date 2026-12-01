@@ -130,3 +130,56 @@ def test_the_library_is_pinned_by_each_task_and_a_suite_pin_is_refused(suite, mo
                                                                                "accepts_library": _acc or {}})
             assert says in suites.library_state(c, w, sv)["problem"]
         c.rollback()
+
+
+# The summary Studio's registry mirrors for a shared-engine version (aml-uc2-test-env@4, 1 Dec 2026): not a catalog
+# (`total`, top-level `edge_cases`, no `cases` and no `dimensions`).
+STUDIO_SUMMARY = {"total": 0, "edge_cases": {"india_case": 3, "urgent_referral": 1}, "completeness": {},
+                  "application_type": {}}
+
+
+def test_an_export_bound_to_a_shared_engine_makes_its_default_suite_without_reading_a_catalog(ws, owner, monkeypatch):  # noqa: F811
+    """The rehearsal's UC2 India re-export (1 Dec, request 7ced6ffb…) answered 500: the export makes the project's default
+    suite, and its plan was sized from the bound version's case catalog. A shared engine's mirrored summary has no
+    `cases`, so the size read `catalog["cases"]` raised KeyError, rolling the whole export back. Now a suite whose every
+    task brings its own cases reads no catalog (no sizing, no cells, no edge counts), and the suite page and a data plan
+    edit read none either. The registry's case routes raise here (Studio answers 422): reading them is the defect."""
+    key = f"it-e022-engine-{uuid.uuid4().hex[:8]}"
+    vid = f"{key}@1"
+    with psycopg.connect(__import__("os").environ["MIGRATION_DATABASE_URL"], autocommit=True) as o:
+        o.execute(
+            """INSERT INTO catalog.environment_versions(id,contract_id,version,spec_sha256,image_digest,seed_ref,seed_sha256,
+                 seed_family,runtime_profile,tools,image_recipe,state,state_seq,registry,case_catalog)
+               VALUES(%s,%s,1,%s,%s,'test-cases@1',%s,'test','openenv',2,%s,'qualified',1,'http://127.0.0.1:65530',%s)""",
+            (vid, key, "d" * 64, "sha256:" + "7" * 64, "c" * 64, Jsonb({"kind": "studio-openenv", "image_ref": "engine:1"}),
+             Jsonb(STUDIO_SUMMARY)))
+    t = activate(ws, bindings=[{"alias": "engine", "contract_id": key, "rule": {"kind": "latest"}}])
+    pid = "prj_" + uuid.uuid4().hex[:12]
+    _no_catalog(monkeypatch)
+    with app(ws) as c:
+        got = projects.receive_export(c, ws, FORGE, pid, export(pid, t, [task_entry(owner, pid, "india", "Asia/Kolkata",
+                                                                                     "Next Bank India")]))
+        c.commit()
+    assert got["new"] == 1
+    with app(ws) as c:
+        rule = c.execute("""SELECT resolved_version_id FROM projects.selection_rules WHERE workspace_id=%s AND project_id=%s
+                            AND valid_to IS NULL""", (ws, pid)).fetchone()
+        assert rule["resolved_version_id"] == vid
+        sv = c.execute("""SELECT v.* FROM suites.suite_versions v JOIN suites.suites s USING (workspace_id, project_id, suite_id)
+                          WHERE v.workspace_id=%s AND v.project_id=%s AND s.is_default ORDER BY v.created_at DESC LIMIT 1""",
+                       (ws, pid)).fetchone()
+        assert sv and sv["planned_on_env_version"] == vid
+        assert suites.per_task(c, sv["id"]) is True
+        plan = c.execute("SELECT * FROM suites.data_plans WHERE suite_version_id=%s", (sv["id"],)).fetchone()
+        assert plan["sample_size"] == suites.DEFAULT_PLAN["sample_size"]  # nothing sized it
+        assert c.execute("SELECT count(*) n FROM suites.data_plan_cells WHERE suite_version_id=%s",
+                         (sv["id"],)).fetchone()["n"] == 0
+        # The suite page and a data plan edit read no catalog either; "suggest a mix" refuses (nothing to mix).
+        view = suites.view(c, ws, str(sv["id"]))
+        assert view["edge_catalog"] == []
+        if sv["state"] == "draft":
+            suites.patch(c, ws, ADMIN, str(sv["id"]), {"data_plan": {"sample_size": 5}})
+        with pytest.raises(GymError) as e:
+            suites.suggest_mix(c, ws, str(sv["id"]))
+        assert e.value.code == "VALIDATION_FAILED"
+

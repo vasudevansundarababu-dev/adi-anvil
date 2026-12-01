@@ -63,16 +63,16 @@ def app(w):
     return c
 
 
-def activate(w, template_id="tpl-neutral", version=2, profile=PROFILE):
+def activate(w, template_id="tpl-neutral", version=2, profile=PROFILE, bindings=()):
     spec = uuid.uuid4().hex + uuid.uuid4().hex
     with psycopg.connect(os.environ["MIGRATION_DATABASE_URL"], autocommit=True) as owner:
         owner.execute(
             """INSERT INTO catalog.template_activations(workspace_id,template_id,version,template_key,name,mode,spec_sha256,
                  template_sha256,forge_template_id,forge_version,default_bindings,workflow,case_dimensions,pass_mark,checks,
                  state,activated_at,activated_by,authoring_profile,refuse)
-               VALUES(%s,%s,%s,'neutral','Neutral investigation','single_agent',%s,%s,'tpl-neutral',%s,'[]',
+               VALUES(%s,%s,%s,'neutral','Neutral investigation','single_agent',%s,%s,'tpl-neutral',%s,%s,
                  '{"nodes":[],"edges":[]}','{}',75,'{}','active',now(),'test',%s,%s)""",
-            (w, template_id, version, spec, spec, version, Jsonb(profile) if profile else None,
+            (w, template_id, version, spec, spec, version, Jsonb(list(bindings)), Jsonb(profile) if profile else None,
              Jsonb([{"operation_id": "rating.change", "reason": "Level 2 may not change a risk rating"}])),
         )
     return {"id": template_id, "version": version, "spec_sha256": spec, "forge_template_id": "tpl-neutral",

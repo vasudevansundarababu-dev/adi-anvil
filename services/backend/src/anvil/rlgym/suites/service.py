@@ -890,6 +890,17 @@ def _write_ts(
         )
 
 
+def per_task(c, sv_id):
+    """E-020 / E-022: every task of the suite version brings its own cases, so nothing is sampled from the environment's
+    case catalog. Studio's shared engine has none (its registry's case routes answer 422) and its mirrored summary is
+    not a catalog (`total`, not `cases`), so such a suite never reads one: no plan sizing, no cells, no edge counts."""
+    from anvil.rlgym.runs import sampling
+    from anvil.rlgym.suites.cases import _suite_tasks
+
+    tasks = _suite_tasks(c, sv_id)
+    return bool(tasks) and not sampling.needs_catalog(tasks)
+
+
 def _catalog_for(c, ws, pid, sv_id):
     env = _bound_env(c, ws, pid, sv_id)
     if env:
@@ -897,7 +908,7 @@ def _catalog_for(c, ws, pid, sv_id):
             "UPDATE suites.suite_versions SET planned_on_env_version=%s WHERE id=%s AND state='draft'",
             (env["id"], sv_id),
         )
-    return env, with_edges(env)
+    return env, (None if per_task(c, sv_id) else with_edges(env))
 
 
 # D-038: edge-case tags come from the bound environment version's own cases. A version's case rows never change, so
@@ -951,6 +962,16 @@ def with_edges(env):
     return {**cat, "dimensions": dims, "_rows": _ROWS.get(env["id"]) or []}
 
 
+def sized_to_catalog(plan, catalog):
+    """A default plan lowered to the catalog's case count when the catalog has fewer cases (then it uses what exists).
+    Only a catalog that states its count as a number sizes anything: Studio's shared-engine summary states `total`, not
+    `cases` (1 Dec 2026: a size read as `catalog["cases"]` after `.get("cases", 0)` raised KeyError)."""
+    have = (catalog or {}).get("cases")
+    if isinstance(have, int) and not isinstance(have, bool) and have < plan["sample_size"]:
+        return {**plan, "sample_size": have, "missing_policy": "use_available"}
+    return plan
+
+
 def create_suite(c, ws, actor, pid, name, from_default=True, is_default=False):
     project = _project(c, ws, pid)
     suite_id = SLUG.sub("-", name.lower()).strip("-")[:60]
@@ -984,12 +1005,8 @@ def create_suite(c, ws, actor, pid, name, from_default=True, is_default=False):
         plan, ts = None, None
     env, catalog = _catalog_for(c, ws, pid, sv_id)
     plan_body = DEFAULT_PLAN if not plan else {k: plan[k] for k in DEFAULT_PLAN}
-    if not plan and env and catalog and catalog.get("cases", 0) < plan_body["sample_size"]:
-        plan_body = {
-            **plan_body,
-            "sample_size": catalog["cases"],
-            "missing_policy": "use_available",
-        }
+    if not plan and env:
+        plan_body = sized_to_catalog(plan_body, catalog)
     edges = _edge_cases(c, ws, pid)
     if not plan and edges:
         # 2.12: the default plan counts cases per S4 edge-case tag at the template's minimum. A short tag shows in the
@@ -1670,7 +1687,11 @@ def suggest_bindings(c, ws, sv_id):
 def suggest_mix(c, ws, sv_id):
     sv = _sv(c, ws, sv_id)
     _, catalog = _catalog_for(c, ws, sv["project_id"], sv_id)
-    require(catalog, "VALIDATION_FAILED", "The bound environment version has no case catalog")
+    require(
+        catalog and isinstance(catalog.get("dimensions"), dict),
+        "VALIDATION_FAILED",
+        "The bound environment version has no case catalog (or every task brings its own cases)",
+    )
     dims = catalog["dimensions"]
     total = sum(dims["completeness"].values()) or 1
     representative = {k: round(100 * v / total) for k, v in dims["completeness"].items()}
@@ -1790,8 +1811,10 @@ def view(c, ws, sv_id):
         "SELECT id, case_catalog, registry FROM catalog.environment_versions WHERE id=%s",
         (sv["planned_on_env_version"],),
     ).fetchone()
-    cat = with_edges(env) or {}
-    edges = edge_counts(env) or {}
+    # E-020 / E-022: a suite whose every task brings its own cases reads no case catalog (see per_task).
+    own = per_task(c, sv_id)
+    cat = {} if own else with_edges(env) or {}
+    edges = {} if own else edge_counts(env) or {}
     from anvil.rlgym.runs.sampling import task_case_ids
 
     unmatched = [
