@@ -312,9 +312,14 @@ class OpenEnvSession:
             # environment with its own library) or library_revision_incompatible (409: a bulletin names a rule the
             # revision lacks). A refused reset changes nothing in the environment.
             reason = (err.get("details") or {}).get("reason") or err.get("code")
+            if self.content and (out.get("status") or 0) >= 500:
+                # Studio's stage 6 design (G3): content problems are always a 4xx, so a 5xx is the engine's own failure:
+                # an infrastructure error, retried within the run's retries, never charged to the content.
+                raise RuntimeError(f"environment reset failed: the engine answered HTTP {out.get('status')}")
             if self.content:
-                # contracts-e022 draft 3 §11: the engine refuses content it can't load (a part that doesn't match its
-                # hash, a malformed part, a library and a pin at once): an environment error, never retried.
+                # contracts-e022 draft 3 §11 / G3: the engine refuses content it can't load (hash_mismatch,
+                # entity_mismatch, profile_part_missing, case_invalid, library_incompatible, engine_mismatch): an
+                # environment error, never retried.
                 raise GymError(
                     "CONTENT_BLOCKED",
                     f"Blocked: the environment refused the episode's content "

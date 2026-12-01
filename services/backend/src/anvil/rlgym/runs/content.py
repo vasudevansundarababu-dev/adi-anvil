@@ -19,6 +19,7 @@ agreed rename in draft 2 is one edit (as runs/library_pin.py does for the librar
 import hashlib
 import json
 import math
+import re
 
 from anvil.rlgym.common import GymError
 
@@ -353,6 +354,26 @@ def accepts(version):
     return rec.get(ACCEPTS) or None, None
 
 
+def _format(text):
+    """("adi.utility.policy-library", 1, 2) from "adi.utility.policy-library.v1.2", else None."""
+    m = re.match(r"^(.*)\.v(\d+)\.(\d+)$", str(text or ""))
+    return (m.group(1), int(m.group(2)), int(m.group(3))) if m else None
+
+
+def library_problem(body, rule):
+    """Why the engine would refuse a library revision (Studio's stage 6 design, G5), or None: its format must be the
+    spec's `input.library.format` or an earlier minor of the same major (v1.1 under v1.2), and its fact catalog the
+    spec's `fact_catalog_version`. `rule` None: the spec names no library, so the engine serves none."""
+    if not isinstance(rule, dict) or not rule.get("format"):
+        return "the environment spec names no input.library, so the engine serves no library"
+    want, have = _format(rule["format"]), _format((body or {}).get("schema_version"))
+    if not want or not have or have[:2] != want[:2] or have[2] > want[2]:
+        return f"its format {(body or {}).get('schema_version')!r} isn't {rule['format']!r} or an earlier minor of it"
+    if rule.get("fact_catalog_version") and (body or {}).get("fact_catalog") != rule["fact_catalog_version"]:
+        return f"its fact catalog {(body or {}).get('fact_catalog')!r} isn't {rule['fact_catalog_version']!r}"
+    return None
+
+
 def canonical_model(env):
     """(id, version) of the canonical model an envelope pins, or None."""
     return next(
@@ -387,13 +408,23 @@ def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None, e
     for (tid, rev), private in sorted(own.items()):
         pins = private.get("pins") or {}
         entry = {"profiles": [], "cases": {}}
-        for p in pins.get("profiles") or []:
-            entry["profiles"].append(pin("profile", p))
+        # contracts-e022 draft 3 §11: the reset carries the task's bound profile (the bank the engine makes), only it.
+        bound = private.get("bound_profile")
+        if isinstance(bound, dict) and bound.get("sha256"):
+            entry["profiles"].append({k: bound.get(k) for k in ("content_type", "id", "version", "sha256")})
+        elif pins.get("profiles"):
+            problems.append(f"task {tid}: it binds none of its pinned profiles, so no bank can be sent at reset")
         if pins.get("library_revision"):
             entry["library_revision"] = pin("library_revision", pins["library_revision"])
         for p in [*entry["profiles"], *([entry["library_revision"]] if entry.get("library_revision") else [])]:
-            if get(c, p["content_type"], p["sha256"], ws) is None:
+            stored = get(c, p["content_type"], p["sha256"], ws)
+            if stored is None:
                 problems.append(f"task {tid}: its {p['content_type']} {p['id']} v{p['version']} is not in the content store")
+            elif p["content_type"] == "library_revision" and environment_spec:
+                why = library_problem(stored.get("body"), ((environment_spec.get("body") or {}).get("input") or {}).get(
+                    "library"))
+                if why:
+                    problems.append(f"task {tid}: library {p['id']} v{p['version']}: {why}")
         part["tasks"][task_key(tid, rev)] = entry
         engine[(tid, rev)] = {cs["case_id"]: cs for cs in private.get("cases") or [] if isinstance(cs, dict)}
     for case in selected or []:

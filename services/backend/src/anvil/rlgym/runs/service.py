@@ -701,6 +701,18 @@ def admission_check(ctx, body):
                     )
                 except GymError as exc:
                     env_problems.append(f"environment spec: {exc.message}")
+                if spec_env:
+                    # Studio's stage 6 design (G1): one shared engine; the spec names the engine image it runs on, which
+                    # must be the image the RL Gym starts (else every reset is refused as engine_mismatch).
+                    want = ((spec_env.get("body") or {}).get("deployment") or {}).get("image_digest")
+                    have = env["version"].get("image_digest")
+                    if not want:
+                        env_problems.append("the environment spec names no deployment.image_digest")
+                    elif want != have:
+                        env_problems.append(
+                            f"the spec runs on engine image {want}, but the version's image is {have}: the engine "
+                            "would refuse every reset"
+                        )
             if own_library and not unreadable:
                 takes = library_pin.accepts(env["version"])
                 if not takes:

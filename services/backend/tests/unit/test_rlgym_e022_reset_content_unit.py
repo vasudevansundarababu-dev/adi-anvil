@@ -233,10 +233,10 @@ def _store(monkeypatch, *envelopes):
 
 INDIA = envelope({"entity": "bank-india", "time_zone": "Asia/Kolkata"}, "profile", 1, "prj_a.india")
 US = envelope({"entity": "bank-us", "time_zone": "America/New_York"}, "profile", 1, "prj_b.us")
-LIB_IN = envelope({"format": "adi.utility.policy-library.v1.2", "sops": [{"sop_id": "ESC-01", "text": "India"}]},
-                  "library_revision", 2, "plx-india")
-LIB_US = envelope({"format": "adi.utility.policy-library.v1.2", "sops": [{"sop_id": "ESC-01", "text": "US"}]},
-                  "library_revision", 2, "plx-us")
+LIB_IN = envelope({"schema_version": "adi.utility.policy-library.v1.2", "fact_catalog": "aml.facts@1",
+                   "sops": [{"sop_id": "ESC-01", "text": "India"}]}, "library_revision", 2, "plx-india")
+LIB_US = envelope({"schema_version": "adi.utility.policy-library.v1.2", "fact_catalog": "aml.facts@1",
+                   "sops": [{"sop_id": "ESC-01", "text": "US"}]}, "library_revision", 2, "plx-us")
 CASE_IN = envelope(CASE, "dataset_case", 1, "aml.C-01")
 CASE_US = envelope({**CASE, "variant": "us"}, "dataset_case", 1, "aml.C-01-us")
 SPEC = envelope({"tools": ["records.read", "route.send"]}, "environment_spec", 2, "env")
@@ -309,7 +309,7 @@ def test_the_tasks_library_revision_is_sent_as_a_content_part_and_its_echo_check
 
 
 def _private(tid, profile, library, *cases):
-    return {"schema": "rlgym.task-private.v2",
+    return {"schema": "rlgym.task-private.v2", "bound_profile": content.ref(profile),
             "pins": {"profiles": [{"id": profile["id"], "version": int(profile["version"]), "sha256": profile["sha256"]}],
                      "library_revision": {"id": library["id"], "version": int(library["version"]),
                                           "sha256": library["sha256"]},
@@ -422,7 +422,9 @@ def test_admission_freezes_the_environment_spec_and_checks_each_cases_canonical_
     from anvil.rlgym.runs import sampling
 
     model = [{"content_type": "canonical_model", "id": "banking-canonical", "version": "2", "sha256": "m" * 64}]
-    spec = {**envelope({"deployment": {"engine_id": "shared"}}, "environment_spec", 2, "aml-uc2-env"), "pins": model}
+    spec = {**envelope({"deployment": {"engine_id": "shared"}, "input": {"library": {
+        "format": "adi.utility.policy-library.v1.2", "fact_catalog_version": "aml.facts@1"}}},
+        "environment_spec", 2, "aml-uc2-env"), "pins": model}
     same = {**envelope(CASE, "dataset_case", 1, "aml.C-01"), "owner_app": "studio", "pins": model}
     older = {**envelope({**CASE, "v": 1}, "dataset_case", 1, "aml.C-02"), "owner_app": "studio",
              "pins": [{**model[0], "version": "1"}]}
@@ -467,3 +469,50 @@ def test_a_flat_receipt_names_its_id():
     ack = {"observation": {"output": {"receipt_status": "accepted", "acknowledgement_id": "A-9"}}}
     assert kinds.receipt_shown(ack) == {"status": "accepted", "id": "A-9"}
     assert kinds.receipt_shown({"observation": {"output": {"status": "completed"}}}) is None
+
+
+def test_the_library_rule_is_the_engines_same_major_earlier_minor_same_fact_catalog():
+    """Studio's stage 6 design (G5): v1.1 under v1.2 (v1.2 only adds optional sops[]); another major, a later minor or
+    another fact catalog would be refused at every reset, so admission refuses the run first."""
+    rule = {"format": "adi.utility.policy-library.v1.2", "fact_catalog_version": "aml.facts@1"}
+
+    def lib(fmt, catalog="aml.facts@1"):
+        return {"schema_version": fmt, "fact_catalog": catalog}
+
+    assert content.library_problem(lib("adi.utility.policy-library.v1.2"), rule) is None
+    assert content.library_problem(lib("adi.utility.policy-library.v1.1"), rule) is None
+    assert "earlier minor" in content.library_problem(lib("adi.utility.policy-library.v1.3"), rule)
+    assert "earlier minor" in content.library_problem(lib("adi.utility.policy-library.v2.0"), rule)
+    assert "earlier minor" in content.library_problem(lib("other.library.v1.1"), rule)
+    assert "fact catalog 'kyc.facts@1'" in content.library_problem(lib("adi.utility.policy-library.v1.2",
+                                                                       "kyc.facts@1"), rule)
+    assert "names no input.library" in content.library_problem(lib("adi.utility.policy-library.v1.2"), None)
+
+
+def test_only_the_tasks_bound_profile_is_sent_and_a_task_binding_none_is_named(monkeypatch):
+    from anvil.rlgym.runs import sampling
+
+    _store(monkeypatch, INDIA, US, LIB_IN)
+    monkeypatch.setattr(content, "put", lambda c, env, workspace_id=None, fetched_by="rlgym": content.ref(env))
+    case_env = {**envelope(CASE, "dataset_case", 1, "aml.C-01"), "owner_app": "studio"}
+    private = _private("T-IN", INDIA, LIB_IN, _engine_case("C-01", case_env))
+    private["pins"]["profiles"].append({"id": US["id"], "version": 1, "sha256": US["sha256"]})  # two pinned, one bound
+    task = {"task_id": "T-IN", "revision": 1, "case_selector": {"case_ids": ["C-01"]}, "private_v2": private}
+    pairs, _ = sampling.own_pairs([task])
+    part, problems = content.freeze(None, "ws", [task], pairs, fetcher=lambda o, sha: case_env)
+    assert problems == [] and part["tasks"]["T-IN@r1"]["profiles"] == [content.ref(INDIA)]
+    unbound = {**task, "private_v2": {**private, "bound_profile": None}}
+    _, problems = content.freeze(None, "ws", [unbound], pairs, fetcher=lambda o, sha: case_env)
+    assert problems == ["task T-IN: it binds none of its pinned profiles, so no bank can be sent at reset"]
+
+
+def test_a_5xx_at_a_content_reset_is_the_engines_own_failure_and_is_retried():
+    class Down(ContentEngine):
+        def call(self, method, path, body=None):
+            if path == "/reset":
+                return {"status": 503, "body": {"code": "UNAVAILABLE"}}
+            return super().call(method, path, body)
+
+    with pytest.raises(RuntimeError) as e:
+        run(Down(), episode_content())
+    assert "HTTP 503" in str(e.value) and not isinstance(e.value, GymError)
