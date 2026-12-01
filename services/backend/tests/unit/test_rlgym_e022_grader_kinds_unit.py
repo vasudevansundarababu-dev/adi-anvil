@@ -229,3 +229,21 @@ def test_rules_cited_reads_the_keys_rules_which_the_v2_import_accepts():
         "case C-01: expected.rules must list the rule and SOP ids that apply"]
     assert export_v2._key_problems("C-01", {**KEY, "rules_applied": ["INV-01"]}, None) == [
         "case C-01: expected.rules_applied is not read by any grader"]
+
+
+def test_an_empty_rules_list_expects_no_citations_and_only_a_missing_one_is_blocked():
+    """Agreed with Authoring (30 Nov): when a task grades cited rules, every case carries expected.rules; [] means no rule
+    applies to the case. Citing none passes, citing one fails unless also_allowed or allow_extra tolerates it; a case
+    without the list can't be decided (blocked)."""
+    def run(config, final, key):
+        return g("rules_cited", config, kinds.evidence_of(bundle([], final, END_OK)), key)["verdict"]
+
+    none = {**KEY, "rules": []}
+    assert run({"from_key": "rules"}, {**GOOD_FINAL, "rules_applied": []}, none) == "pass"
+    assert run({"from_key": "rules"}, {"decision": "route_filing_review"}, none) == "pass"
+    assert run({"from_key": "rules"}, {**GOOD_FINAL, "rules_applied": ["RT-07"]}, none) == "fail"
+    assert run({"from_key": "rules", "also_allowed": ["RT-07"]}, {**GOOD_FINAL, "rules_applied": ["RT-07"]}, none) == "pass"
+    assert run({"from_key": "rules", "allow_extra": True}, {**GOOD_FINAL, "rules_applied": ["RT-07"]}, none) == "pass"
+    assert run({"from_key": "rules"}, None, none) == "fail"
+    assert run({"from_key": "rules"}, {**GOOD_FINAL, "rules_applied": []},
+               {k: v for k, v in KEY.items() if k != "rules"}) == "blocked"
