@@ -394,12 +394,30 @@ def sop_fill(current, sent):
 
 
 def v2_problems(doc):
-    """Why a template v2 document's authoring profile or refusals can't be stored (empty for template v1)."""
+    """Why a template v2 document's authoring profile or refusals can't be stored (empty for template v1). Its
+    output_schema, when sent, must be the profile's outputContract: the agent is shown one set of output fields."""
     from anvil.rlgym.catalog import template_v2
 
-    return template_v2.profile_problems(doc.get(template_v2.PROFILE_FIELD)) + template_v2.refuse_problems(
-        doc.get(template_v2.REFUSE_FIELD)
-    )
+    profile = doc.get(template_v2.PROFILE_FIELD)
+    out = template_v2.profile_problems(profile) + template_v2.refuse_problems(doc.get(template_v2.REFUSE_FIELD))
+    contract = profile.get("outputContract") if isinstance(profile, dict) else None
+    if contract is not None and doc.get("output_schema") is not None and doc["output_schema"] != contract:
+        out.append(
+            "output_schema differs from authoring_profile.outputContract: the agent would be shown other output fields "
+            "than the template declares"
+        )
+    return out
+
+
+def output_schema_of(doc):
+    """The output schema the agent is shown (KYC Judgment C4: execution.output_schema). A template v2 states it as its
+    authoring profile's outputContract; sent as output_schema too, the two are the same object (v2_problems)."""
+    from anvil.rlgym.catalog import template_v2
+
+    if doc.get("output_schema"):
+        return doc["output_schema"]
+    profile = doc.get(template_v2.PROFILE_FIELD)
+    return (profile.get("outputContract") or None) if isinstance(profile, dict) else None
 
 
 def v2_fill(c, ws, actor, existing, doc):
@@ -474,23 +492,31 @@ def activate(c, ws, actor, doc):
     # D-169: refused here when malformed, before anything is stored.
     stated_limits = limits.from_doc(doc)
     result = validate(c, ws, doc, allow_test=channel == "test")
-    kct = known_case_tests(
-        c,
-        ws,
-        actor,
-        {
-            "template_id": doc["template_id"],
-            "version": doc["version"],
-            "expected_values_from": doc.get("expected_values_from"),
-            "criteria": [
-                {
-                    "criterion_id": cr["criterion_id"],
-                    "configuration_id": cr["configuration_id"],
-                    "verifier_blocks": cr.get("verifier_blocks"),
-                }
-                for cr in doc["criteria"]
-            ],
-        },
+    # E-021 (A1): a template v2 has no template-level criteria: each task's rubric names its criteria and grader kinds,
+    # bound per project to evaluator versions qualified on their own known cases (A6) and checked at admission, so there
+    # is nothing to test here. A template v1 without criteria is refused below, as before.
+    v2_without_criteria = not doc["criteria"] and doc.get("authoring_profile") is not None
+    kct = (
+        {"passed": True, "criteria": []}
+        if v2_without_criteria
+        else known_case_tests(
+            c,
+            ws,
+            actor,
+            {
+                "template_id": doc["template_id"],
+                "version": doc["version"],
+                "expected_values_from": doc.get("expected_values_from"),
+                "criteria": [
+                    {
+                        "criterion_id": cr["criterion_id"],
+                        "configuration_id": cr["configuration_id"],
+                        "verifier_blocks": cr.get("verifier_blocks"),
+                    }
+                    for cr in doc["criteria"]
+                ],
+            },
+        )
     )
     checks = {
         "fingerprints_match": True,
@@ -548,8 +574,9 @@ def activate(c, ws, actor, doc):
             Jsonb(doc["slice_lists"]) if doc.get("slice_lists") else None,
             Jsonb(doc["verifier_files"]) if doc.get("verifier_files") else None,
             Jsonb(doc["policy_bindings"]) if doc.get("policy_bindings") else None,
-            # KYC Judgment C4: the template's execution.output_schema, shown to the agent as "Output fields".
-            Jsonb(doc["output_schema"]) if doc.get("output_schema") else None,
+            # KYC Judgment C4: the template's execution.output_schema, shown to the agent as "Output fields" (a template
+            # v2's outputContract when it sends none).
+            Jsonb(output_schema_of(doc)) if output_schema_of(doc) else None,
             channel,
             # KYC Judgment: the Bank SOP the agent's audit trail is numbered by (sop_step).
             Jsonb(doc.get("sop")) if isinstance(doc.get("sop"), dict) else None,
