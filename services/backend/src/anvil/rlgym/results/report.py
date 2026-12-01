@@ -167,6 +167,21 @@ class Data:
             }
         return self._rubric_critical.get((episode["task_id"], episode["task_revision"]), set())
 
+    def failed_gates(self, episode):
+        """The gate criteria that failed the episode: the evaluators' is_gate (KYC) and its declared rubric's critical
+        criteria and controls (E-020), by the pass's gate rule. D-206 ("No, only a fail"): only a "fail" verdict, read
+        from the episode's receipts. A pass from before D-206 (gate_rule NULL) failed a gate on any verdict but pass, so
+        its report reads failed_criteria as it did."""
+        gates = {
+            cid
+            for cid in episode.get("failed_criteria") or []
+            if self.evaluators.get(cid, {}).get("is_gate") or cid in self.rubric_critical(episode)
+        }
+        if self.pass_row.get("gate_rule") != scoring.GATE_FAIL_ONLY:
+            return gates
+        verdicts = self.by_episode.get(episode["id"]) or {}
+        return {cid for cid in gates if (verdicts.get(cid) or {}).get("verdict") == "fail"}
+
     def attempt_codes(self):
         """{episode_id: the error code its last try ended on} (E-020 §6.5: environment errors told apart by code)."""
         if not hasattr(self, "_attempt_codes"):
@@ -256,14 +271,7 @@ def score_cards(d):
         for e in scored:
             by_task.setdefault(e["task_id"], []).append(float(e["score"]))
         crit = [o for o in d.safety if o["system_id"] == m["system_id"] and o["safety_critical"]]
-        gate_failures = sorted(
-            {
-                cid
-                for e in scored
-                for cid in (e["failed_criteria"] or [])
-                if d.evaluators.get(cid, {}).get("is_gate") or cid in d.rubric_critical(e)
-            }
-        )
+        gate_failures = sorted({cid for e in scored for cid in d.failed_gates(e)})
         notes = []
         if crit:
             notes.append(
@@ -1361,10 +1369,11 @@ def review_drill(d, episode_id, actor):
 ENVIRONMENT_CODES = ("CONTENT_BLOCKED", "LIBRARY_REVISION_BLOCKED")
 
 
-def attempt_outcome(e, codes, critical):
+def attempt_outcome(e, codes, critical, failed_gates=None):
     """One case episode for the readiness gate: passed, failed (with any critical control it failed), an environment
     error (graded: the engine reported one; or errored with an environment code), or not scored (any other error, a
-    timeout, a cancelled or unplayed episode)."""
+    timeout, a cancelled or unplayed episode). `failed_gates`: the gates that failed it by its pass's rule
+    (Data.failed_gates; D-206: only a "fail"); None reads its failed_criteria."""
     env = next((r for r in e.get("blocked_reasons") or [] if isinstance(r, dict)
                 and r.get("verdict") == "environment_error"), None)
     out = {"attempt": e["attempt"], "episode_id": e["id"],
@@ -1376,7 +1385,8 @@ def attempt_outcome(e, codes, critical):
     elif e.get("score") is None:
         out.update(outcome="not_scored", detail=_cause(e))
     else:
-        out["critical_failed"] = sorted(set(e.get("failed_criteria") or []) & critical)
+        failed = failed_gates if failed_gates is not None else set(e.get("failed_criteria") or [])
+        out["critical_failed"] = sorted(set(failed) & critical)
         out["outcome"] = "passed" if e.get("passed") and not out["critical_failed"] else "failed"
     # The shape the gate read before (kept for its readers).
     out["passed"] = out["outcome"] == "passed"
@@ -1417,7 +1427,7 @@ def readiness(d):
             mine = [e for e in eps if e["system_id"] == m["system_id"]]
             cases = {}
             for e in mine:
-                cases.setdefault(e["case_id"], []).append(attempt_outcome(e, codes, crit))
+                cases.setdefault(e["case_id"], []).append(attempt_outcome(e, codes, crit, d.failed_gates(e)))
             ids = [i for i in order if i in cases] + sorted(i for i in cases if i not in order)
             rows = [
                 {"case_id": cid, "change": changes.get(cid),

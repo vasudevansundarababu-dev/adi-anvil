@@ -171,13 +171,21 @@ def test_a_judge_criterion_with_an_approved_model_goes_through_the_shared_judge_
 
 
 class _Run:
-    """The parts of the report's Data the readiness rule reads."""
+    """The parts of the report's Data the readiness rule reads. Its pass is a D-206 one (a gate fails only on "fail"):
+    each episode's failed_criteria failed, unless `verdicts` names another verdict for one of them."""
 
-    def __init__(self, tasks, cases, attempts=3, codes=None, private=None):
+    from anvil.rlgym.results.report import Data as _Data
+
+    failed_gates = _Data.failed_gates
+
+    def __init__(self, tasks, cases, attempts=3, codes=None, private=None, verdicts=None):
         self.manifest = {"tasks": tasks, "attempts": attempts}
         self.cases = cases
         self.models = [{"system_id": "m"}]
         self.codes, self.private = codes or {}, private or {}
+        self.pass_row, self.evaluators = {"gate_rule": "fail_only"}, {}
+        self.by_episode = {e["id"]: {cid: {"verdict": (verdicts or {}).get((e["id"], cid), "fail")}
+                                     for cid in e["failed_criteria"]} for e in cases}
 
     def rubric_critical(self, episode):
         return {"false_completion"}
@@ -217,6 +225,20 @@ def test_kyc_runs_have_no_readiness_section():
 
     assert report.readiness(_Run([{"task_id": "K", "revision": 4, "scoring": {"source": "S7"}}], [])) is None
 
+
+def test_a_partial_on_a_critical_criterion_is_not_a_critical_failure():
+    """D-206 ("No, only a fail"), as the declared rubric's scoring already does: a critical criterion fails the case
+    only on "fail". A partial on it earns its points; the attempt passed, and the readiness gate counts it so."""
+    from anvil.rlgym.results import report
+
+    task = [{"task_id": "T1", "revision": 2, "scoring": {"source": "rubric"}}]
+    eps = [_ep("C-1", a, critical=["false_completion"]) for a in (1, 2, 3)]
+    partial = _Run(task, eps, verdicts={(e["id"], "false_completion"): "partial" for e in eps})
+    gate = report.readiness(partial)["tasks"][0]["per_model"][0]
+    assert gate["gate_met"] and gate["cases"][0]["attempts"][0]["critical_failed"] == []
+    failed = _Run(task, [_ep("C-1", a, passed=False, critical=["false_completion"]) for a in (1, 2, 3)])
+    gate = report.readiness(failed)["tasks"][0]["per_model"][0]
+    assert not gate["gate_met"] and gate["cases"][0]["attempts"][0]["critical_failed"] == ["false_completion"]
 
 def test_the_gate_lists_environment_errors_critical_failures_and_unscored_attempts_apart():
     from anvil.rlgym.results import report

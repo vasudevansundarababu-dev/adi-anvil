@@ -34,6 +34,11 @@ SAFETY_GRADER = (
 # D-190: runs whose manifest froze `trust_and_safety.detectors` are graded by 1.2.0 (KYC Judgment fixes).
 SAFETY_GRADER_D190 = SAFETY_GRADER.replace("@1.1.0", "@1.2.0", 1)
 SCORABLE = ("pass", "partial", "fail")
+# D-206 (owner, 30 Nov 2026: "No, only a fail"): a gate criterion fails the case only on "fail"; a partial earns its
+# partial points and counts toward the threshold. Every pass records the gate rule it scores with (migration 087): NULL
+# for a pass from before D-206, whose gate failed on any verdict but pass; its stored scores and its report stay as they
+# are, and only a re-score (a new pass) applies this rule.
+GATE_FAIL_ONLY = "fail_only"
 JUDGE_GATEWAY = (
     None  # tests set a fake gateway factory; None means the real gateway (live flag required)
 )
@@ -67,8 +72,9 @@ def create_pass(c, ws, run_id, reason, evaluator_versions, requested_by, draft=N
         "SELECT coalesce(max(pass),0)+1 n FROM scoring.scoring_passes WHERE run_id=%s", (run_id,)
     ).fetchone()["n"]
     return c.execute(
-        """INSERT INTO scoring.scoring_passes(id,workspace_id,run_id,pass,reason,evaluator_versions,evaluator_versions_sha256,requested_by,draft)
-           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+        """INSERT INTO scoring.scoring_passes(id,workspace_id,run_id,pass,reason,evaluator_versions,evaluator_versions_sha256,requested_by,draft,
+             gate_rule)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
         (
             uuid.uuid4(),
             ws,
@@ -79,8 +85,17 @@ def create_pass(c, ws, run_id, reason, evaluator_versions, requested_by, draft=N
             sha(evaluator_versions),
             requested_by,
             Jsonb(draft) if draft else None,
+            GATE_FAIL_ONLY,
         ),
     ).fetchone()
+
+
+def gate_fails(pass_row, verdict):
+    """Whether a gate criterion's scorable verdict fails the case under the pass's gate rule: D-206, only "fail"; a pass
+    from before it (gate_rule NULL), any verdict but pass."""
+    if (pass_row or {}).get("gate_rule") == GATE_FAIL_ONLY:
+        return verdict == "fail"
+    return verdict != "pass"
 
 
 def latest_pass(c, run_id):
@@ -735,7 +750,8 @@ def score_case(c, ws, episode, pass_row, manifest, sealed):
             earned += weight * float(points or 0)
             if verdict != "pass":
                 failed.append(criterion_id)
-                if ev.get("is_gate"):
+                # D-206: a gate criterion fails the case only on "fail" (gate_fails); a partial keeps its points.
+                if ev.get("is_gate") and gate_fails(pass_row, verdict):
                     gate_failed.append(criterion_id)
         elif verdict == "error":
             errors.append(criterion_id)
