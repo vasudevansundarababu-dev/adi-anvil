@@ -16,6 +16,11 @@ from psycopg.rows import dict_row
 from anvil.rlgym.common import GymError
 from anvil.rlgym.runs import content
 
+# No owner app is ever reached from these tests: each fakes the content, registry and package reads it needs, and an
+# unfaked one fails against this closed loopback port instead of reading a running Studio or Authoring (1 Dec 2026: two
+# unfaked reads by id and version reached the local Authoring and got 404s).
+NO_OWNER = "http://127.0.0.1:9"
+
 
 def _guard():
     if os.environ.get("E021_DB") != "1":
@@ -24,6 +29,8 @@ def _guard():
         u = urlsplit(os.environ.get(name, ""))
         if u.port in (None, 5542) or not (u.path or "").endswith("_local"):
             pytest.exit(f"{name} must point at a disposable database, never the stack's (port {u.port})", 3)
+    for name in ("RLGYM_STUDIO_URL", "RLGYM_FORGE_URL"):
+        os.environ[name] = NO_OWNER
 
 
 @pytest.fixture
@@ -110,3 +117,15 @@ def test_a_body_that_no_longer_matches_its_pin_is_refused_on_read(two_workspaces
     with app(a) as c, pytest.raises(GymError) as e:
         content.get(c, "dataset_case", good["sha256"], a)
     assert e.value.code == "HASH_MISMATCH"
+
+
+def test_no_owner_app_is_reachable_from_these_tests():
+    """An unfaked read fails here, against a closed port: it never reaches a running Studio or Authoring."""
+    _guard()
+    from anvil.rlgym import integrations
+
+    assert integrations.studio_url() == integrations.forge_url() == NO_OWNER
+    for owner, code in (("studio", "REGISTRY_UNAVAILABLE"), ("authoring", "FORGE_UNAVAILABLE")):
+        with pytest.raises(GymError) as e:
+            integrations.content_by_identity(owner, "profile", "it-anyone", "1", timeout=2)
+        assert e.value.code == code
