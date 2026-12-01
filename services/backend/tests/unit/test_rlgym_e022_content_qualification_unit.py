@@ -462,3 +462,23 @@ def test_admission_checks_a_shared_engines_image_as_content_at_reset(monkeypatch
     for answer in ((None, "Studio is not answering"), ({}, None)):
         monkeypatch.setattr(content, "accepts", lambda v, a=answer: a)
         assert runs.image_at_reset(env, v2) is False
+
+
+def test_a_run_that_passed_admission_resolves_the_shared_engines_image_by_the_same_rule(monkeypatch):
+    """run-0260 (1 Dec 2026) passed admission, then was refused at run start: "Environment image built locally: The
+    studio-openenv recipe is incomplete". Resolving the image for the manifest read the recipe as a baked image. It now
+    uses admission's rule; a KYC run (no task with its own content) and a non-Studio image are resolved as before."""
+    from anvil.rlgym.runs import images
+    from anvil.rlgym.runs import service as runs
+
+    calls = []
+    monkeypatch.setattr(openenv, "resolve", lambda c, vid, env, at_reset=False: calls.append((vid, at_reset)) or "img")
+    monkeypatch.setattr(images, "build", lambda c, vid: calls.append((vid, "built")) or "built")
+    monkeypatch.setattr(content, "accepts", lambda v: ({"environment_spec": {"id": "spec"}}, None))
+    r = {"env": {"version": {"id": ENV["id"]}}, "env_row": ENV, "tasks": [{"task_id": "t", "private_v2": {"pins": {}}}]}
+    assert runs.run_image(None, r) == "img" and calls == [(ENV["id"], True)]
+    calls.clear()
+    assert runs.run_image(None, {**r, "tasks": [{"task_id": "k"}]}) == "img" and calls == [(ENV["id"], False)]
+    calls.clear()
+    assert runs.run_image(None, {**r, "env_row": {"id": ENV["id"], "image_recipe": None}}) == "built"
+    assert calls == [(ENV["id"], "built")]

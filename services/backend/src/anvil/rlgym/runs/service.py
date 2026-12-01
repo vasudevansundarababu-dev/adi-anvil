@@ -1074,6 +1074,16 @@ def image_at_reset(env, tasks):
     return bool((accepted or {}).get("environment_spec"))
 
 
+def run_image(c, resolved):
+    """The image a run that passed admission freezes in its manifest: a Studio-built image, resolved with the same
+    content-at-reset rule as admission's image item (G6: a shared engine bakes no environment or fixtures; run-0260,
+    1 Dec 2026, was refused here after admission passed), else the RL Gym's own build."""
+    vid = resolved["env"]["version"]["id"]
+    if openenv.is_openenv(resolved.get("env_row")):
+        return openenv.resolve(c, vid, resolved["env_row"], image_at_reset(resolved["env"], resolved.get("tasks")))
+    return images.build(c, vid)
+
+
 def content_environment(c, version, tasks, own_library):
     """(the environment spec envelope or None, problems) for a run whose tasks bring their own content (contracts-e022
     draft 3 §14): the bound version must load content at reset (accepts_content names its spec, fetched by hash and
@@ -1509,12 +1519,7 @@ def start(ctx, body):
     if check["passed"] and not r["image"]:
         # The image is built now (from the Studio recipe, no network) so the frozen manifest names the exact image.
         try:
-            vid = r["env"]["version"]["id"]
-            r["image"] = (
-                openenv.resolve(ctx.c, vid, r["env_row"])
-                if openenv.is_openenv(r.get("env_row"))
-                else images.build(ctx.c, vid)
-            )
+            r["image"] = run_image(ctx.c, r)
         except GymError as exc:
             check["items"].append(
                 {
