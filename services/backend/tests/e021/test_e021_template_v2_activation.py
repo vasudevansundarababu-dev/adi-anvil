@@ -59,3 +59,25 @@ def test_a_v1_template_without_criteria_is_refused_as_before(ws):  # noqa: F811
     with app(ws) as c, pytest.raises(GymError) as e:
         templates.activate(c, ws, STUDIO, doc(v2=False))
     assert e.value.code == "VALIDATION_FAILED" and "No criteria given" in e.value.message
+
+
+def test_a_binding_kind_a_project_rule_cant_hold_is_refused_at_activation(ws):  # noqa: F811
+    """A project created from the template stores each binding's kind in its selection rules, which hold pinned,
+    same_data or latest. latest_qualified (the evaluator rules' word) would fail the project's first export, so the
+    activation is refused first, and /templates/validate says the same."""
+    def binding(**rule):
+        return [{"alias": "aml", "contract_id": "aml-engine", "rule": rule}]
+
+    for rule, says in (({"kind": "latest_qualified"}, "is not one of pinned, same_data, latest"),
+                       ({"kind": "pinned"}, "names its pinned_version_id"),
+                       ({"kind": "same_data"}, "names its seed_family")):
+        for call in (templates.activate, templates.validate):
+            with app(ws) as c, pytest.raises(GymError) as e:
+                call(c, ws, STUDIO, doc(bindings=binding(**rule))) if call is templates.activate else \
+                    call(c, ws, doc(bindings=binding(**rule)))
+            assert e.value.code == "VALIDATION_FAILED" and says in e.value.message
+    # latest is accepted (nothing of the contract is released here, so the activation is stored blocked, not refused).
+    with app(ws) as c:
+        row, _ = templates.activate(c, ws, STUDIO, doc(bindings=binding(kind="latest")))
+        c.commit()
+    assert row["state"] == "blocked" and row["default_bindings"][0]["rule"] == {"kind": "latest"}

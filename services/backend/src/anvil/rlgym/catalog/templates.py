@@ -39,6 +39,34 @@ def _required(doc):
         "Unknown mode",
         field="mode",
     )
+    for b in doc["bindings"]:
+        require(
+            binding_problem(b) is None,
+            "VALIDATION_FAILED",
+            binding_problem(b) or "",
+            field="bindings",
+        )
+
+
+# The kinds a project's environment selection rule can hold (projects.selection_rules' check), which a project created
+# from the template stores as they are. latest_qualified is the evaluator rules' vocabulary, not this one: selection
+# would read it as latest, and the project's first export would then fail on the check.
+ENVIRONMENT_RULE_KINDS = ("pinned", "same_data", "latest")
+
+
+def binding_problem(b):
+    """Why an activation's environment binding can't become a project selection rule, or None."""
+    if not isinstance(b, dict) or not b.get("alias") or not b.get("contract_id") or not isinstance(b.get("rule"), dict):
+        return "each binding is {alias, contract_id, rule}"
+    rule = b["rule"]
+    if rule.get("kind") not in ENVIRONMENT_RULE_KINDS:
+        return (f"binding {b['alias']}: rule kind {rule.get('kind')!r} is not one of "
+                f"{', '.join(ENVIRONMENT_RULE_KINDS)} (latest_qualified names an evaluator rule)")
+    if rule["kind"] == "pinned" and not rule.get("pinned_version_id"):
+        return f"binding {b['alias']}: a pinned rule names its pinned_version_id"
+    if rule["kind"] == "same_data" and not rule.get("seed_family"):
+        return f"binding {b['alias']}: a same_data rule names its seed_family"
+    return None
 
 
 def validate(c, ws, doc, allow_test=None):
