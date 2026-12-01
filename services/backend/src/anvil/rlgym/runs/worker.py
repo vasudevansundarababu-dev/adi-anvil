@@ -293,13 +293,15 @@ def prepare_runs(ws):
                     why = startable(env, run["manifest"])
                     if why:
                         raise GymError("CONFLICT", why)
-                    image = openenv.resolve(c, vid, env)
+                    # E-022: a run that sends content at reset (frozen at admission) starts Studio's shared engine.
+                    at_reset = content.content_at_reset(run["manifest"])
+                    image = openenv.resolve(c, vid, env, at_reset)
                     # E-017: each lane starts its own instance when a slot is free (start_lanes); here the image is
                     # checked once for the run, so a bad image still fails the run before anything starts.
                     container = (
                         None
                         if laned
-                        else openenv.start_instance(run["id"], env, image["local_image_id"])[0]
+                        else openenv.start_instance(run["id"], env, image["local_image_id"], at_reset)[0]
                     )
                 else:
                     image = images.build(c, vid)
@@ -407,8 +409,9 @@ def _start_lane_instance(c, ws, lane):
         why = startable(env, manifest)
         if why:
             raise GymError("CONFLICT", why)
-        image = openenv.resolve(c, vid, env)
-        container, _ready = openenv.start_instance(label, env, image["local_image_id"])
+        at_reset = content.content_at_reset(manifest)
+        image = openenv.resolve(c, vid, env, at_reset)
+        container, _ready = openenv.start_instance(label, env, image["local_image_id"], at_reset)
     else:
         image = images.build(c, vid)
         container = images.start_instance(label, image["local_image_id"])
@@ -636,7 +639,7 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
     elif on_openenv:
         session = openenv.OpenEnvSession(
             instance["container"],
-            openenv.recipe(instance["env"]),
+            openenv.recipe(instance["env"], content.content_at_reset(m)),
             deadline,
             library_revision=library_pin.with_library(pinned_lib, m.get("judgment")),
         )

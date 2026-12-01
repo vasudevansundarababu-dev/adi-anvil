@@ -428,9 +428,58 @@ def _qualify_stub(base, episode):
     return checks, failure_class
 
 
+def _qualification_content(v):
+    """(content, None) for a content-at-reset version (its record's accepts_content; Studio's stage 6 G6): the spec,
+    case and profile it is qualified with, fetched by hash from Studio and verified. (None, None) for a baked image.
+    (None, (checks, failure_class)) when it can't be qualified with content: the version names content that can't be
+    used (an environment defect, needing a new version) or the record or Studio's content API can't be reached
+    (infrastructure, retried; an Admin may re-qualify)."""
+    from anvil.rlgym.common import system_scope
+    from anvil.rlgym.runs import content, openenv
+
+    def failed(error, failure_class, **evidence):
+        return None, (
+            [
+                {
+                    "name": "qualification_content",
+                    "result": "fail",
+                    "evidence": {"error": error, **evidence},
+                    "likely_cause": openenv.CONTENT_LIKELY_CAUSE["qualification_content"]
+                    if failure_class == "environment_defect"
+                    else "Studio's registry record or content API can't be reached",
+                }
+            ],
+            failure_class,
+        )
+
+    accepted, unreadable = content.accepts(v)
+    if unreadable:
+        # Never guessed: a shared engine qualified as a baked image would fail as a defect that re-qualifying can't clear.
+        return failed(f"the version's registry record can't be read: {unreadable}", "infrastructure")
+    if not accepted:
+        return None, None
+    try:
+        with system_scope() as c:
+            qual = content.qualification(
+                accepted,
+                v,
+                lambda content_type, ref: content.fetch(
+                    c, "studio", content_type, ref, None, fetched_by="qualification"
+                ),
+            )
+    except GymError as exc:
+        return failed(
+            exc.message,
+            "infrastructure" if exc.code == "REGISTRY_UNAVAILABLE" else "environment_defect",
+            **({"details": exc.details} if exc.details else {}),
+        )
+    return qual, None
+
+
 def qualify(version_id, requested_by="registry", attempt=1):
     """Run the six checks in a disposable episode of the version: the Studio stub's environment simulator, or for a
-    `studio-openenv` version Studio's own image in a local no-network container (receipt mode `openenv_http`).
+    `studio-openenv` version Studio's own image in a local no-network container (receipt mode `openenv_http`). A
+    content-at-reset version (Studio's shared engine) is qualified with the content its record names (G6).
     Infrastructure failures retry once."""
     from anvil.rlgym.common import system_scope
 
@@ -454,7 +503,8 @@ def qualify(version_id, requested_by="registry", attempt=1):
         with system_scope() as c:
             fill_schema(c, version_id)
         try:
-            checks, failure_class = openenv.qualify(v)
+            qual, refused = _qualification_content(v)
+            checks, failure_class = refused or openenv.qualify(v, qualification=qual)
         except (RuntimeError, OSError, subprocess.TimeoutExpired, KeyError, TypeError) as exc:
             failure_class = "infrastructure"
             checks.append(

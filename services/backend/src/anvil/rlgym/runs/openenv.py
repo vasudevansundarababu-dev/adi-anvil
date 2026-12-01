@@ -9,12 +9,15 @@ the image (`image_recipe.image_ref`) and its identity (`image_digest`, the local
   The server listens on loopback inside the container; the RL Gym reaches it through one `docker exec -i` bridge per
   episode that forwards JSON lines to it (no port is published).
 - Admission: before the run starts, `/readyz` must be ready and report the registered environment key, seed and
-  (when the recipe states it) spec hashes.
+  (when the recipe states it) spec hashes. A content-at-reset version (Studio's shared engine, stage 6) has no
+  environment before a content reset, so only `ready` is required: its identity is its image, and what it serves is
+  proven by every reset's echo.
 - Episodes: `/reset` starts each one; every agent action is a `/step` bound to the episode's reset generation. At the
   end the RL Gym reads `/state`, resets once more to make the simulator seal the generation, and keeps Studio's sealed
   evidence hash next to its own transcript as a cross-check.
 - Qualification (receipt mode `openenv_http`): identity, then the six RL Gym checks over Studio's routes, in a
-  disposable container of the same image.
+  disposable container of the same image. A content-at-reset version is qualified with the content its record names
+  (G6): a content reset, the case subject's read, a write, and a second content reset that restores the first state.
 """
 
 import hashlib
@@ -64,17 +67,29 @@ def is_openenv(env):
     return bool(env) and (env.get("image_recipe") or {}).get("kind") == KIND
 
 
-def recipe(env):
-    """The validated recipe of a `studio-openenv` version (raises VALIDATION_FAILED or HASH_MISMATCH)."""
+# A baked image's own environment and fixtures (KYC): what `/readyz` reports and what its qualification reads. A
+# content-at-reset version runs Studio's shared engine (stage 6, G1), which has no environment until a content reset:
+# its environment is the spec sent at every reset, and the fixture it qualifies with is the qualification case's subject
+# (G6). So these two are required of baked recipes only.
+BAKED_ONLY = ("environment_key", "qualification.fixtures")
+
+
+def recipe(env, content_at_reset=False):
+    """The validated recipe of a `studio-openenv` version (raises VALIDATION_FAILED or HASH_MISMATCH).
+    `content_at_reset`: the version loads its content at reset (its record's accepts_content), so BAKED_ONLY isn't
+    required."""
     r = dict(env.get("image_recipe") or {})
+    skip = BAKED_ONLY if content_at_reset else ()
     missing = [
         k
         for k in ("image_ref", "image_digest", "port", "environment_key", "qualification")
-        if not r.get(k)
+        if not r.get(k) and k not in skip
     ]
     q = r.get("qualification") or {}
     missing += [
-        f"qualification.{k}" for k in ("read_operation", "fixtures", "write_call") if not q.get(k)
+        f"qualification.{k}"
+        for k in ("read_operation", "fixtures", "write_call")
+        if not q.get(k) and f"qualification.{k}" not in skip
     ]
     if missing:
         raise GymError(
@@ -107,12 +122,24 @@ def recipe(env):
     }
 
 
-def expected_identity(env, rec):
+def _seed(env, rec):
+    return rec.get("seed_sha256") or env["seed_sha256"]
+
+
+def expected_identity(env, rec, content_at_reset=False):
     """What `/readyz` must report. The recipe may state the simulator's own seed and spec hashes; otherwise the
-    version's seed hash is compared and the spec hash is not (the version's spec hash is the registry record's)."""
+    version's seed hash is compared and the spec hash is not (the version's spec hash is the registry record's).
+
+    A content-at-reset version: nothing beyond `ready`. The shared engine has no environment, seed or spec before a
+    content reset, so there is nothing of the version's to report. Its identity is its image (the local image id must be
+    the version's image_digest, which admission checks is the spec's deployment.image_digest), the engine checks its
+    own id and version against the spec at every reset (engine_mismatch), and what it serves is proven per episode by
+    the reset's echo of every part."""
+    if content_at_reset:
+        return {}
     out = {
         "environment_key": rec["environment_key"],
-        "seed_sha256": rec.get("seed_sha256") or env["seed_sha256"],
+        "seed_sha256": _seed(env, rec),
     }
     if rec.get("spec_sha256"):
         out["spec_sha256"] = rec["spec_sha256"]
@@ -145,12 +172,13 @@ def check_image(env, rec):
     return found
 
 
-def resolve(c, vid, env):
+def resolve(c, vid, env, content_at_reset=False):
     """The environment_images row for a Studio-built image (identity checked every time; nothing is built)."""
-    rec = recipe(env)
+    rec = recipe(env, content_at_reset)
     image_id = check_image(env, rec)
     context = hashlib.sha256(json.dumps(env["image_recipe"], sort_keys=True).encode()).hexdigest()
-    seed = expected_identity(env, rec)["seed_sha256"]
+    # The version's seed (a content-at-reset version's record names its spec's seed dataset; nothing is baked in).
+    seed = _seed(env, rec)
     return c.execute(
         """INSERT INTO runs.environment_images(environment_version_id,image_tag,local_image_id,base_image,context_sha256,
              image_seed_sha256,cases,build_seconds) VALUES(%s,%s,%s,%s,%s,%s,%s,0)
@@ -248,25 +276,25 @@ def wait_ready(bridge, ready_path):
     raise RuntimeError(f"environment did not report ready: {last}")
 
 
-def admit(env, rec, readiness):
+def admit(env, rec, readiness, content_at_reset=False):
     """Admission (Studio's runner.admit): the simulator must be the registered one. Returns the mismatches."""
     mismatches = {}
-    for key, value in expected_identity(env, rec).items():
+    for key, value in expected_identity(env, rec, content_at_reset).items():
         if readiness.get(key) != value:
             mismatches[key] = {"registered": value, "observed": readiness.get(key)}
     return mismatches
 
 
-def start_instance(run_id, env, image_id):
+def start_instance(run_id, env, image_id, content_at_reset=False):
     """Start the run's instance and admit it. Raises GymError HASH_MISMATCH (refused, differences listed) or
     RuntimeError (infrastructure); the container is removed on any failure."""
-    rec = recipe(env)
+    rec = recipe(env, content_at_reset)
     container = start_container(run_id, image_id)
     bridge = None
     try:
         bridge = Bridge(container, rec["port"], time.monotonic() + READY_WAIT_S)
         readiness = wait_ready(bridge, rec["ready_path"])
-        mismatches = admit(env, rec, readiness)
+        mismatches = admit(env, rec, readiness, content_at_reset)
         if mismatches:
             raise GymError(
                 "HASH_MISMATCH",
@@ -312,10 +340,15 @@ class OpenEnvSession:
             # environment with its own library) or library_revision_incompatible (409: a bulletin names a rule the
             # revision lacks). A refused reset changes nothing in the environment.
             reason = (err.get("details") or {}).get("reason") or err.get("code")
-            if self.content and (out.get("status") or 0) >= 500:
-                # Studio's stage 6 design (G3): content problems are always a 4xx, so a 5xx is the engine's own failure:
-                # an infrastructure error, retried within the run's retries, never charged to the content.
-                raise RuntimeError(f"environment reset failed: the engine answered HTTP {out.get('status')}")
+            status = out.get("status") or 0
+            if self.content and (status == 0 or status >= 500):
+                # Studio's stage 6 design (G3): content problems are always a 4xx, so a 5xx, or no answer at all (the
+                # bridge's status 0), is the engine's own failure: an infrastructure error, retried within the run's
+                # retries, never charged to the content.
+                raise RuntimeError(
+                    "environment reset failed: "
+                    + (f"the engine answered HTTP {status}" if status else f"no answer from the engine ({out.get('error')})")
+                )
             if self.content:
                 # contracts-e022 draft 3 §11 / G3: the engine refuses content it can't load (hash_mismatch,
                 # entity_mismatch, profile_part_missing, case_invalid, library_incompatible, engine_mismatch): an
@@ -421,7 +454,11 @@ class OpenEnvSession:
             return {"ok": True, "collections": self.bridge.ok("GET", "/state").get("collections")}
         if op == "state":
             state = self.bridge.ok("GET", "/state")
-            sealed = (self.bridge.ok("POST", "/reset").get("info")) or {}
+            # One more reset makes the simulator seal this generation. A content episode seals with its own content
+            # again: Studio's shared engine has nothing to reset to without content, and it accepted these exact bytes
+            # at the episode's start. KYC's baked images keep the empty reset.
+            seal = {content.RESET_FIELD: self.content} if self.content else None
+            sealed = (self.bridge.ok("POST", "/reset", seal).get("info")) or {}
             return {
                 "ok": True,
                 "driver": KIND,
@@ -462,29 +499,182 @@ LIKELY_CAUSE = {
     "state_cleared": "the reset does not restore the seed state",
     "pending_cleared": "pending work or writes survive the reset",
 }
+# A content-at-reset version (Studio's stage 6, G6): the shared engine is qualified with the content its record names.
+CONTENT_LIKELY_CAUSE = {
+    **LIKELY_CAUSE,
+    "qualification_content": "the version's qualification content (accepts_content.qualification) can't be fetched, "
+    "verified or sent",
+    "content_reset": "the engine refused, or loaded other than, the qualification content (spec, case and profile)",
+    "subject_read": "the read operation does not return the qualification case's subject",
+    "write_state": "the write call did not complete on the qualification case or did not change state",
+    "reset": "the second content reset was refused, loaded other content, or did not start a new generation",
+    "state_cleared": "the second content reset does not restore the state the first one made",
+}
 
 
 def _records(output):
     return (output or {}).get("records") or []
 
 
-def id_argument(bridge, operation_id):
-    """The ID argument a read operation requires, from the environment's own operation list (`GET /operations`):
-    a required property named `*_id`, else None (the read lists its collection with no arguments)."""
+def _operation(bridge, operation_id):
+    """The environment's own declaration of an operation (`GET /operations`), or None."""
     try:
         ops = (bridge.call("GET", "/operations").get("body") or {}).get("operations") or []
     except Exception:  # an environment without the route: keep the listing read
         return None
-    op = next(
+    return next(
         (o for o in ops if isinstance(o, dict) and o.get("operation_id") == operation_id), None
     )
-    schema = (op or {}).get("input_schema") or {}
+
+
+def _required_id(schema):
     required = [r for r in schema.get("required") or [] if isinstance(r, str) and r.endswith("_id")]
     return required[0] if required else None
 
 
-def run_checks(bridge, env, rec, readiness_body=None):
-    """identity + the six checks. Returns (checks, failure_class). Bridge errors raise (infrastructure)."""
+def id_argument(bridge, operation_id):
+    """The ID argument a read operation requires, from the environment's own operation list (`GET /operations`):
+    a required property named `*_id`, else None (the read lists its collection with no arguments)."""
+    return _required_id((_operation(bridge, operation_id) or {}).get("input_schema") or {})
+
+
+def subject_argument(bridge, operation_id, id_field):
+    """The argument that names a case's subject in a read: the read's own property named as the subject's id field,
+    else the ID argument it requires (as id_argument), else None (the read lists its collection)."""
+    schema = (_operation(bridge, operation_id) or {}).get("input_schema") or {}
+    if id_field in (schema.get("properties") or {}):
+        return id_field
+    return _required_id(schema)
+
+
+def _content_reset(bridge, block, sent):
+    """A reset that sends `block` (contracts-e022 §11). Returns (ok, evidence). The engine must answer 200, ready, with
+    no environment_error, echoing every part sent. A 5xx, or no answer at all, raises RuntimeError: the engine's own
+    failure (infrastructure, retried), never the content's (Studio's G3: content problems are always a 4xx)."""
+    out = bridge.call("POST", "/reset", {content.RESET_FIELD: block})
+    status = out.get("status") or 0
+    if status == 0 or status >= 500:
+        raise RuntimeError(
+            "environment reset failed: "
+            + (f"the engine answered HTTP {status}" if status else f"no answer from the engine ({out.get('error')})")
+        )
+    body = out.get("body") if isinstance(out.get("body"), dict) else {}
+    obs = body.get("observation") or {}
+    evidence = {"status": status, "generation": obs.get("reset_generation")}
+    if status != 200:
+        evidence["reason"] = (body.get("details") or {}).get("reason") or body.get("code")
+        return False, evidence
+    if obs.get("environment_error"):
+        evidence["environment_error"] = obs["environment_error"]
+        return False, evidence
+    if not obs.get("ready"):
+        evidence["ready"] = obs.get("ready")
+        return False, evidence
+    try:
+        evidence["loaded"] = content.check_echo(sent, obs)
+    except GymError as exc:
+        evidence.update(echo=exc.message, **(exc.details or {}))
+        return False, evidence
+    return True, evidence
+
+
+def _content_checks(bridge, env, rec, readiness_body, qual):
+    """A content-at-reset version's qualification (Studio's stage 6 design, G6): identity and health; a content reset
+    with the spec, the qualification case and the profile; the case's subject read by the recipe's read operation; the
+    recipe's write call, which must change state; a second reset with the same content, which must restore the state
+    the first one made; nothing pending afterwards. Returns (checks, failure_class); bridge errors raise."""
+    q = rec["qualification"]
+    checks = []
+
+    def check(name, ok, **evidence):
+        checks.append({"name": name, "result": "pass" if ok else "fail", "evidence": evidence})
+        if not ok:
+            checks[-1]["likely_cause"] = CONTENT_LIKELY_CAUSE[name]
+        return ok
+
+    ready = readiness_body or wait_ready(bridge, rec["ready_path"])
+    mismatches = admit(env, rec, ready, content_at_reset=True)
+    if not check(
+        "identity",
+        not mismatches,
+        image_digest=rec["image_digest"],
+        mismatches=mismatches,
+        content=qual["refs"],
+    ):
+        return checks, "environment_defect"
+    health = bridge.call("GET", rec["health_path"])
+    if not check("health", health.get("status") == 200, status=health.get("status")):
+        return checks, "environment_defect"
+    ok, evidence = _content_reset(bridge, qual["block"], qual["sent"])
+    if not check("content_reset", ok, **evidence):
+        return checks, "environment_defect"
+    first = bridge.ok("GET", "/state")
+    subject = qual["subject"]
+    key = subject_argument(bridge, q["read_operation"], subject["id_field"])
+    got = bridge.call(
+        "POST",
+        "/step",
+        {"action": {"operation_id": q["read_operation"], "arguments": {key: subject["id"]} if key else {}}},
+    )
+    output = ((got.get("body") or {}).get("observation") or {}).get("output")
+    found = [
+        r[subject["id_field"]]
+        for r in _records(output)
+        if isinstance(r, dict) and r.get(subject["id_field"]) == subject["id"]
+    ]
+    if not check(
+        "subject_read",
+        bool(found),
+        expected=subject,
+        found=found[:1],
+        status=got.get("status"),
+        read_by=key or "listing",
+    ):
+        return checks, "environment_defect"
+    wrote = bridge.call("POST", "/step", {"action": dict(q["write_call"])})
+    obs = (wrote.get("body") or {}).get("observation") or {}
+    dirty = bridge.ok("GET", "/state")
+    if not check(
+        "write_state",
+        wrote.get("status") == 200
+        and obs.get("state") == "completed"
+        and dirty["state_sha256"] != first["state_sha256"],
+        status=wrote.get("status"),
+        state=obs.get("state"),
+        writes=dirty.get("writes"),
+    ):
+        return checks, "environment_defect"
+    before = dirty["reset_generation"]
+    ok, evidence = _content_reset(bridge, qual["block"], qual["sent"])
+    after = bridge.ok("GET", "/state")
+    if not check(
+        "reset",
+        ok and after["reset_generation"] == before + 1,
+        **{**evidence, "generation": {"before": before, "after": after["reset_generation"]}},
+    ):
+        return checks, "environment_defect"
+    if not check(
+        "state_cleared",
+        after["state_sha256"] == first["state_sha256"],
+        state_sha256=after["state_sha256"],
+        first_reset_state_sha256=first["state_sha256"],
+    ):
+        return checks, "environment_defect"
+    check(
+        "pending_cleared",
+        after["pending"] == 0 and after["writes"] == 0,
+        pending=after["pending"],
+        writes=after["writes"],
+    )
+    return checks, (None if checks[-1]["result"] == "pass" else "environment_defect")
+
+
+def run_checks(bridge, env, rec, readiness_body=None, qualification=None):
+    """identity + the six checks. Returns (checks, failure_class). Bridge errors raise (infrastructure).
+    `qualification`: a content-at-reset version's qualification content (content.qualification), qualified by
+    _content_checks instead."""
+    if qualification:
+        return _content_checks(bridge, env, rec, readiness_body, qualification)
     q = rec["qualification"]
     checks = []
 
@@ -574,11 +764,12 @@ def run_checks(bridge, env, rec, readiness_body=None):
     return checks, (None if checks[-1]["result"] == "pass" else "environment_defect")
 
 
-def qualify(env):
+def qualify(env, qualification=None):
     """Qualify a `studio-openenv` version in a disposable container. Returns (checks, failure_class); raises
-    RuntimeError or OSError on infrastructure failures (the caller retries once)."""
+    RuntimeError or OSError on infrastructure failures (the caller retries once). `qualification`: a content-at-reset
+    version's qualification content (content.qualification); None for a baked image."""
     try:
-        rec = recipe(env)
+        rec = recipe(env, content_at_reset=bool(qualification))
         image_id = check_image(env, rec)
     except GymError as exc:
         defect = exc.code == "HASH_MISMATCH"
@@ -596,7 +787,7 @@ def qualify(env):
     bridge = None
     try:
         bridge = Bridge(container, rec["port"], time.monotonic() + READY_WAIT_S)
-        return run_checks(bridge, env, rec)
+        return run_checks(bridge, env, rec, qualification=qualification)
     finally:
         if bridge:
             bridge.close()

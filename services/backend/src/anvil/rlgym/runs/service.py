@@ -682,49 +682,7 @@ def admission_check(ctx, body):
                 for t in v2_tasks
                 if export_v2.environment_version_id(t["private_v2"]["pins"]) != env["version"]["id"]
             ]
-            # contracts-e022 draft 3 §14: the environment loads content at reset (accepts_content names its spec, fetched
-            # by hash and verified now) and, when the tasks pin their own library, takes it per episode (accepts_library
-            # without a project).
-            accepted, unreadable = content.accepts(env["version"])
-            spec_env, env_problems = None, []
-            if unreadable:
-                env_problems.append(f"the environment's registry record can't be read: {unreadable}")
-            elif not (accepted or {}).get("environment_spec"):
-                env_problems.append(
-                    f"{env['version']['id']} doesn't load content at reset (no accepts_content): tasks that bring their "
-                    "own content can't run on it"
-                )
-            else:
-                try:
-                    spec_env = content.fetch(
-                        ctx.c, "studio", "environment_spec", accepted["environment_spec"], None, fetched_by="admission"
-                    )
-                except GymError as exc:
-                    env_problems.append(f"environment spec: {exc.message}")
-                if spec_env:
-                    # Studio's stage 6 design (G1): one shared engine; the spec names the engine image it runs on, which
-                    # must be the image the RL Gym starts (else every reset is refused as engine_mismatch).
-                    want = ((spec_env.get("body") or {}).get("deployment") or {}).get("image_digest")
-                    have = env["version"].get("image_digest")
-                    if not want:
-                        env_problems.append("the environment spec names no deployment.image_digest")
-                    elif want != have:
-                        env_problems.append(
-                            f"the spec runs on engine image {want}, but the version's image is {have}: the engine "
-                            "would refuse every reset"
-                        )
-            if own_library and not unreadable:
-                takes = library_pin.accepts(env["version"])
-                if not takes:
-                    env_problems.append(
-                        "the tasks pin their own library revision, but the environment loads none at reset (no "
-                        "accepts_library)"
-                    )
-                elif takes.get("project_id"):
-                    env_problems.append(
-                        "the environment loads one project's library (its accepts_library names a project): tasks that "
-                        "pin their own revision need it without one"
-                    )
+            spec_env, env_problems = content_environment(ctx.c, env["version"], resolved.get("tasks"), own_library)
             ops = (env_row or {}).get("operations")
             frozen, why = content.freeze(
                 ctx.c,
@@ -1096,6 +1054,64 @@ def _resolve_rubric_graders(ctx, project, prof):
     if bad:
         return None, "; ".join(bad)
     return {**prof, "graders": graders, "plugins": pins}, None
+
+
+
+def content_environment(c, version, tasks, own_library):
+    """(the environment spec envelope or None, problems) for a run whose tasks bring their own content (contracts-e022
+    draft 3 §14): the bound version must load content at reset (accepts_content names its spec, fetched by hash and
+    verified now) on the spec's engine image; every task must bring its own content; and when tasks pin their own
+    library, the version must take it per episode (accepts_library without a project)."""
+    accepted, unreadable = content.accepts(version)
+    spec_env, problems = None, []
+    if unreadable:
+        problems.append(f"the environment's registry record can't be read: {unreadable}")
+    elif not (accepted or {}).get("environment_spec"):
+        problems.append(
+            f"{version['id']} doesn't load content at reset (no accepts_content): tasks that bring their own content "
+            "can't run on it"
+        )
+    else:
+        # Studio's shared engine has no environment of its own: every episode resets with its task's content, so a task
+        # that brings none (not exported in the v2 form) can't run beside them.
+        bare = [t for t in tasks or [] if not t.get("private_v2")]
+        if bare:
+            problems.append(
+                f"{version['id']} loads every episode's content at reset, but "
+                + ", ".join(f"{t['task_id'][:8]} r{t['revision']}" for t in bare[:3])
+                + (" …" if len(bare) > 3 else "")
+                + " bring none (only tasks exported in the v2 form do)"
+            )
+        try:
+            spec_env = content.fetch(
+                c, "studio", "environment_spec", accepted["environment_spec"], None, fetched_by="admission"
+            )
+        except GymError as exc:
+            problems.append(f"environment spec: {exc.message}")
+        if spec_env:
+            # Studio's stage 6 design (G1): one shared engine; the spec names the engine image it runs on, which must be
+            # the image the RL Gym starts (else every reset is refused as engine_mismatch).
+            want = ((spec_env.get("body") or {}).get("deployment") or {}).get("image_digest")
+            have = version.get("image_digest")
+            if not want:
+                problems.append("the environment spec names no deployment.image_digest")
+            elif want != have:
+                problems.append(
+                    f"the spec runs on engine image {want}, but the version's image is {have}: the engine would refuse "
+                    "every reset"
+                )
+    if own_library and not unreadable:
+        takes = library_pin.accepts(version)
+        if not takes:
+            problems.append(
+                "the tasks pin their own library revision, but the environment loads none at reset (no accepts_library)"
+            )
+        elif takes.get("project_id"):
+            problems.append(
+                "the environment loads one project's library (its accepts_library names a project): tasks that pin "
+                "their own revision need it without one"
+            )
+    return spec_env, problems
 
 
 def _manifest(run_id, check):

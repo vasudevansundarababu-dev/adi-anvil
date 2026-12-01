@@ -324,8 +324,9 @@ def task_key(task_id, revision):
 
 def pin(content_type, ref):
     """A content pin from an exported reference ({id, version, sha256}) or a case_ref (dataset_case: id
-    `<dataset alias>.<case id>`, version the dataset version)."""
-    if content_type == "dataset_case":
+    `<dataset alias>.<case id>`, version the dataset version). A dataset case named by a plain reference (a version
+    record's qualification case, Studio's G6) is pinned as given."""
+    if content_type == "dataset_case" and "dataset_alias" in ref:
         return {
             "content_type": "dataset_case",
             "id": f"{ref['dataset_alias']}.{ref['case_id']}",
@@ -352,6 +353,86 @@ def accepts(version):
     except GymError as exc:
         return None, exc.message
     return rec.get(ACCEPTS) or None, None
+
+
+def content_at_reset(manifest):
+    """Whether a run sends its content at reset: its manifest froze the version's spec at admission (accepts_content),
+    so it runs Studio's shared engine. False for every run without content (KYC's baked images)."""
+    return bool(((manifest or {}).get("content") or {}).get("environment_spec"))
+
+
+# Studio's stage 6 design (G6, agreed 30 Nov): a content-at-reset version's record names the content the RL Gym
+# qualifies it with: `accepts_content.qualification {case {id, version, sha256}, profile {id, version, sha256}}`, a
+# published dataset case of its dataset and a TEST profile, both Studio's and served by hash. Studio's own qualification
+# and Try it use the same pair.
+QUALIFICATION = "qualification"
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _ref_problem(name, ref):
+    if not isinstance(ref, dict):
+        return f"{name} is missing"
+    missing = [k for k in ("id", "version") if ref.get(k) in (None, "")]
+    if missing or not _SHA.match(str(ref.get("sha256") or "")):
+        return f"{name} needs an id, a version and a sha256 (64 lower-case hex)"
+    return None
+
+
+def qualification(accepted, version, load):
+    """What a content-at-reset version is qualified with (Studio's G6): its spec and its qualification case and profile,
+    each loaded by `load(content_type, ref)` (fetched by hash from Studio and verified: type, body schema, approval,
+    owner, id and version), checked as admission checks a run's content, and the reset that sends them: the spec, the
+    case and the profile, nothing else (no library, script, refusals or clock; the case's own clock stays).
+    Returns {"block", "sent", "subject", "refs"}. Raises GymError: content the version names that can't be used, or
+    the owner's unavailability (REGISTRY_UNAVAILABLE)."""
+    accepted = accepted or {}
+    q = accepted.get(QUALIFICATION)
+    problems = [
+        p
+        for p in (
+            _ref_problem("accepts_content.environment_spec", accepted.get("environment_spec")),
+            _ref_problem("accepts_content.qualification.case", (q or {}).get("case") if isinstance(q, dict) else None),
+            _ref_problem(
+                "accepts_content.qualification.profile", (q or {}).get("profile") if isinstance(q, dict) else None
+            ),
+        )
+        if p
+    ]
+    if problems:
+        raise GymError("VALIDATION_FAILED", "The version can't be qualified with content: " + "; ".join(problems))
+    spec = load("environment_spec", accepted["environment_spec"])
+    case = load("dataset_case", q["case"])
+    profile = load("profile", q["profile"])
+    # G1: the spec names the engine image it runs on, which must be the version's (else the engine refuses every
+    # reset as engine_mismatch).
+    want = ((spec.get("body") or {}).get("deployment") or {}).get("image_digest")
+    if want != version.get("image_digest"):
+        raise GymError(
+            "VALIDATION_FAILED",
+            f"The spec runs on engine image {want}, but the version's image is {version.get('image_digest')}",
+        )
+    # contracts-e022 §4: the case's data must be on the spec's canonical model version.
+    model = canonical_model(spec)
+    if model is None or canonical_model(case) != model:
+        have = canonical_model(case)
+        raise GymError(
+            "VALIDATION_FAILED",
+            f"The qualification case is on {'@'.join(have) if have else 'no canonical model'}, the spec on "
+            f"{'@'.join(model) if model else 'none'}",
+        )
+    body = case.get("body") if isinstance(case.get("body"), dict) else {}
+    subject = body.get("subject") if isinstance(body.get("subject"), dict) else {}
+    if subject_line(body) is None or not subject.get("id_field"):
+        raise GymError(
+            "VALIDATION_FAILED", "The qualification case names no subject {collection, id_field, id} to read"
+        )
+    block, sent = reset_content(spec, case, [profile])
+    return {
+        "block": block,
+        "sent": sent,
+        "subject": {k: subject.get(k) for k in ("collection", "id_field", "id")},
+        "refs": {"environment_spec": ref(spec), "case": ref(case), "profile": ref(profile)},
+    }
 
 
 def _format(text):

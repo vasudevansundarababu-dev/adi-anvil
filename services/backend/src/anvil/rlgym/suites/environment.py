@@ -81,7 +81,9 @@ def _image_here(env):
     if not openenv.is_openenv(env):
         return True  # bridge images are built from the recipe at admission, as today
     try:
-        return bool(openenv.local_image_id(openenv.recipe(env)["image_ref"]))
+        # Only the image's presence is asked here, so a baked image's own environment and fixtures aren't required:
+        # Studio's shared engine (content at reset) has none, and a baked image's are checked when it starts.
+        return bool(openenv.local_image_id(openenv.recipe(env, content_at_reset=True)["image_ref"]))
     except Exception:
         return False
 
