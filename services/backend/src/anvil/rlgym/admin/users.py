@@ -99,6 +99,29 @@ def framework_seed():
     ]
 
 
+def ensure_frameworks(c, by="platform-admin:migrate"):
+    """Add the framework engines the code runs itself (`framework_seed()` rows installed locally: the sandboxed Python
+    runner and the grader-kinds engine) that the database lacks; never change a row that is there. `migrate` runs it,
+    so an engine added to the code after a database was set up reaches that database on its next deploy (grader-kinds
+    1 came with E-022, after the local stack's one-time setup seed, and its configurations were refused as "not
+    installed"). The not-installed placeholders stay the setup seed's (`seed()`, which also refreshes the installed
+    engines' source digests). → the ids added."""
+    added = []
+    for fid, runtime, version, digest, evidence, installed, note, state in framework_seed():
+        if not installed:
+            continue
+        row = c.execute(
+            """INSERT INTO catalog.framework_versions(id,runtime_id,version,image_digest,evidence_types,installed_locally,
+                 install_note,state,state_changed_by,state_changed_at,created_by)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,now(),%s)
+               ON CONFLICT DO NOTHING RETURNING id""",
+            (fid, runtime, version, digest, evidence, installed, note, state, by, by),
+        ).fetchone()
+        if row:
+            added.append(fid)
+    return added
+
+
 def seed():
     """Idempotent local seed: two workspaces, members from the Keycloak identities, framework versions."""
     ids = json.loads((ROOT / ".local/demo-identities.json").read_text())

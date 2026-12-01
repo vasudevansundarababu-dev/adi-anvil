@@ -39,6 +39,13 @@ def migrate():
         from alembic.config import Config
 
         command.upgrade(Config(str(ROOT / "services/backend/alembic.ini")), "head")
+        # The framework engines the code runs itself, when the database lacks one (never changing a row that is there).
+        from anvil.rlgym.admin.users import ensure_frameworks
+
+        added = ensure_frameworks(c)
+        print(
+            f"Framework engines in the code: {'added ' + ', '.join(added) if added else 'none missing'}."
+        )
         c.execute("SET search_path TO anvil_checkpoints")
         PostgresSaver(c).setup()
         c.execute(

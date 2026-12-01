@@ -10,7 +10,7 @@ import pytest
 from psycopg.rows import dict_row
 from test_e021_content_store import _guard
 
-from anvil.rlgym.admin.users import framework_seed
+from anvil.rlgym.admin.users import ensure_frameworks
 from anvil.rlgym.catalog import evaluators
 from anvil.rlgym.common import Actor, Ctx, GymError
 from anvil.rlgym.runs import service as runs
@@ -25,11 +25,8 @@ def ws():
     with psycopg.connect(os.environ["MIGRATION_DATABASE_URL"], autocommit=True) as owner:
         owner.execute("INSERT INTO admin.workspaces(id,slug,name,tier) VALUES(%s,%s,'E-021 graders','dev')",
                       (w, "it-e021-" + w[:8]))
-        for fid, runtime, version, digest, evidence, installed, note, state in framework_seed():
-            owner.execute(
-                """INSERT INTO catalog.framework_versions(id,runtime_id,version,image_digest,evidence_types,installed_locally,
-                     install_note,state,created_by) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'test') ON CONFLICT (id) DO NOTHING""",
-                (fid, runtime, version, digest, evidence, installed, note, state))
+        # The framework engines the code runs (the grader-kinds engine among them), added as `migrate` adds them.
+        ensure_frameworks(owner, by="test")
     return w
 
 
