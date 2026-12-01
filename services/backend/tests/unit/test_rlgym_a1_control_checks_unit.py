@@ -65,18 +65,27 @@ def test_a_check_the_rl_gym_cant_run_is_refused_at_activation_with_its_reason():
     def why(check, refuse=REFUSE):
         return templates.v2_problems(doc(profile(CF1=check), refuse))
 
-    assert any("CF1: its check is {kind, params, summary?}" in w for w in why({**CF1, "label": "x"}))
-    assert any("'evidence' is not one of the template's grader kinds" in w
-               for w in why({"kind": "evidence", "params": {"mode": "must_not", "field": "x", "must_not_be_empty": True}}))
-    assert any("state has no mode 'must_not'" in w
-               for w in why({"kind": "state", "params": {"mode": "must_not", "field": "x", "must_not_be_empty": True}}))
-    assert any("params name no mode" in w for w in why({"kind": "trace", "params": {"from_key": "events"}}))
-    assert any("trace has no mode 'forbid'" in w for w in why({"kind": "trace", "params": {"mode": "forbid"}}))
+    assert any("CF1: its check is {kind, params, summary}, with no other keys" in w for w in why({**CF1, "label": "x"}))
+    # A1 §1: the summary is required, 1–300 characters (Authoring's intake is as strict).
+    no_summary = {k: v for k, v in CF1.items() if k != "summary"}
+    assert any("its check is {kind, params, summary}" in w for w in why(no_summary))
+    for summary in ("", "   ", "x" * 301, 7):
+        assert why({**CF1, "summary": summary}) == [
+            "critical failure CF1: its check's summary is 1–300 characters of plain words"]
+    assert why({**CF1, "summary": "x" * 300}) == []
+    words = {"summary": "Plain words."}
+    assert any("'evidence' is not one of the template's grader kinds" in w for w in why(
+        {"kind": "evidence", "params": {"mode": "must_not", "field": "x", "must_not_be_empty": True}, **words}))
+    assert any("state has no mode 'must_not'" in w for w in why(
+        {"kind": "state", "params": {"mode": "must_not", "field": "x", "must_not_be_empty": True}, **words}))
+    assert any("params name no mode" in w for w in why({"kind": "trace", "params": {"from_key": "events"}, **words}))
+    assert any("trace has no mode 'forbid'" in w for w in why({"kind": "trace", "params": {"mode": "forbid"}, **words}))
     both = {"kind": "field_match", "params": {"mode": "must_not", "field": "owners", "must_not_equal": ["a"],
-                                              "must_not_be_empty": True}}
+                                              "must_not_be_empty": True}, **words}
     assert why(both) and all("CF1" in w for w in why(both))
     assert any("the template refuses none" in w for w in why(CF1, refuse=[]))
-    big = {"kind": "trace", "params": {"mode": "must_not_attempt", "operations": [f"op.{i:05d}" for i in range(900)]}}
+    big = {"kind": "trace", "params": {"mode": "must_not_attempt", "operations": [f"op.{i:05d}" for i in range(900)]},
+           **words}
     assert len(json.dumps(big["params"])) > kinds.CHECK_PARAMS_MAX_BYTES
     assert any("at most 8192 (JCS)" in w for w in why(big))
 
@@ -107,6 +116,21 @@ def test_a_rubric_whose_check_or_grader_differs_from_its_template_is_refused():
     # Key order and spacing don't matter (JCS); the summary isn't part of what is compared.
     reordered = {"summary": "other words", "params": dict(reversed(list(CF1["params"].items()))), "kind": "trace"}
     assert template_v2.rubric_check_problems(rubric_for(prof, CF1={"check": reordered}), prof) == []
+
+
+def test_the_declared_scales_copy_of_a_check_is_its_templates_too():
+    prof = profile(CF1=CF1, CF2=CF2)
+    r = rubric_for(prof)
+    r["declared_scale"] = {"critical_failures": [{"id": "CF1", "text": "Control CF1", "check": copy.deepcopy(CF1)},
+                                                 {"id": "CF2", "text": "Control CF2"}]}
+    assert template_v2.rubric_check_problems(r, prof) == []
+    r["declared_scale"]["critical_failures"][1]["check"] = {**CF1, "summary": "a copy under the wrong control"}
+    assert template_v2.rubric_check_problems(r, prof) == ["declared scale CF2: its check isn't its template's as written"]
+    plain = profile(CF1=CF1, CF2=None)
+    r2 = rubric_for(plain)
+    r2["declared_scale"] = {"critical_failures": [{"id": "CF2", "text": "Control CF2", "check": CF2}]}
+    assert template_v2.rubric_check_problems(r2, plain) == [
+        "declared scale CF2: carries a check its template doesn't declare"]
 
 
 def test_a_rubric_check_its_template_doesnt_declare_is_refused():

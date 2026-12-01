@@ -242,7 +242,10 @@ def rubric_within_scale(rubric, profile):
     return out
 
 
-CHECK_KEYS = {"kind", "params", "summary"}  # A1 §1: summary is the plain words the SME reads, not part of the evaluator
+# A1 §1: a check is exactly {kind, params, summary}. The summary (1–300 characters, Studio's plain words, shown verbatim
+# to the SME and PM) is required but never graded or compared: what is graded is {kind, params}.
+CHECK_KEYS = {"kind", "params", "summary"}
+SUMMARY_MAX = 300
 
 
 def template_checks(profile):
@@ -261,18 +264,21 @@ def check_criterion(control_id, check):
 
 
 def check_problems(profile, refuse):
-    """Why the template's control checks can't be run (A1, checked at activation): each check is {kind, params,
-    summary?}; its kind is one of the template's grader kinds; its params carry a known mode and are valid for it; at
-    most 8 KB as JCS; operations_from "refuse" needs the template's refused operations."""
+    """Why the template's control checks can't be run (A1, checked at activation): each check is exactly {kind, params,
+    summary}, the summary 1–300 characters; its kind is one of the template's grader kinds; its params carry a known
+    mode and are valid for it; at most 8 KB as JCS; operations_from "refuse" needs the template's refused operations."""
     from anvil.rlgym.runs import content
     from anvil.rlgym.scoring import kinds
 
     allowed = grader_kinds(profile)
     out = []
     for cid, check in template_checks(profile).items():
-        if not isinstance(check, dict) or not {"kind", "params"} <= set(check) or set(check) - CHECK_KEYS:
-            out.append(f"critical failure {cid}: its check is {{kind, params, summary?}}")
+        if not isinstance(check, dict) or set(check) != CHECK_KEYS:
+            out.append(f"critical failure {cid}: its check is {{kind, params, summary}}, with no other keys")
             continue
+        summary = check.get("summary")
+        if not isinstance(summary, str) or not summary.strip() or len(summary) > SUMMARY_MAX:
+            out.append(f"critical failure {cid}: its check's summary is 1–{SUMMARY_MAX} characters of plain words")
         kind, params = check.get("kind"), check.get("params")
         if allowed is not None and kind not in allowed:
             out.append(f"critical failure {cid}: its check's kind {kind!r} is not one of the template's grader kinds")
@@ -300,20 +306,32 @@ def rubric_check_problems(rubric, profile):
     """Why a task's rubric doesn't carry its template's control checks (A1 §4): each template control with a check has a
     rubric critical_failures entry carrying the same check (JCS-identical {kind, params}) and grader {kind, criterion}
     with the check's kind and <kind>-<control id lower>; no other entry carries a check (Authoring copies checks from
-    the template, never writes one)."""
+    the template, never writes one). The rubric's declared scale carries them too: any check there is its template's.
+    The summary is never compared (A1 S6: what is graded is {kind, params})."""
     from anvil.rlgym.scoring import kinds
 
     entries = {c.get("id"): c for c in (rubric or {}).get("critical_failures") or [] if isinstance(c, dict)}
     declared = template_checks(profile)
+
+    def same(mine, theirs):
+        return isinstance(mine, dict) and mine.get("kind") == theirs.get("kind") and kinds.params_sha256(
+            mine.get("params")) == kinds.params_sha256(theirs.get("params"))
+
     out = [f"critical failure {cid}: the rubric carries a check its template doesn't declare"
            for cid, c in entries.items() if c.get("check") is not None and cid not in declared]
+    scale = (rubric or {}).get("declared_scale")
+    for c in (scale.get("critical_failures") or []) if isinstance(scale, dict) else []:
+        if isinstance(c, dict) and c.get("check") is not None:
+            theirs = declared.get(c.get("id"))
+            if theirs is None:
+                out.append(f"declared scale {c.get('id')}: carries a check its template doesn't declare")
+            elif not same(c["check"], theirs):
+                out.append(f"declared scale {c.get('id')}: its check isn't its template's as written")
     for cid, check in declared.items():
         got = entries.get(cid)
         if got is None:
             continue  # leaving a template control out is rubric_within_scale's
-        mine = got.get("check")
-        if not isinstance(mine, dict) or mine.get("kind") != check.get("kind") or kinds.params_sha256(
-                mine.get("params")) != kinds.params_sha256(check.get("params")):
+        if not same(got.get("check"), check):
             out.append(f"critical failure {cid}: the rubric doesn't carry its template's check as written")
             continue
         grader = got.get("grader") or {}
