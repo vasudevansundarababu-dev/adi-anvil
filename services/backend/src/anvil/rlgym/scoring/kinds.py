@@ -337,9 +337,15 @@ def _ids_by_fields(value, fields, out):
 def evidence(config, ev, key):
     """Every record the output cites (`cite_fields`) was returned to the agent by a successful tool call; and, with
     `from_key`, the key's decisive records are cited. What counts as a record id: the configuration's `id_fields`
-    when it names them, else any value under a key `id`, `*_id` or `*_ids` in a returned record (documented default)."""
+    when it names them, else any value under a key `id`, `*_id` or `*_ids` in a returned record (documented default).
+    A configuration that reads the key's decisive records is blocked on a case whose key names none, as every kind is
+    when the key lacks what it reads: it can't decide, and it never passes without its check."""
+    reads_key = bool(config.get("from_key")) or "expected" in config
+    want = _expected(config, key, "evidence_ids") if reads_key else MISSING
+    if reads_key and want is MISSING:
+        return _line("blocked", None, None, f"the case key names no decisive records ({config.get('from_key')})")
     if not isinstance(ev.get("final"), dict):
-        return _line("fail", None, None, "no final answer")
+        return _line("fail", None if want is MISSING else sorted(_set(want)), None, "no final answer")
     cited = set()
     for f in config.get("cite_fields") or ["evidence_ids"]:
         cited |= _set(resolve(ev["final"], f))
@@ -351,7 +357,6 @@ def evidence(config, ev, key):
     else:
         returned = set(ev.get("returned_ids") or ())
     invented = sorted(cited - returned)
-    want = _expected(config, key, "evidence_ids") if (config.get("from_key") or "expected" in config) else MISSING
     missing = sorted(_set(want) - cited) if want is not MISSING else []
     lines = [f"cited {len(cited)} record(s)"]
     if invented:

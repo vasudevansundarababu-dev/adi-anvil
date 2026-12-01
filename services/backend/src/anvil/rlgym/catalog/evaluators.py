@@ -198,6 +198,15 @@ def create_from_studio(c, ws, actor, body):
     if not blocks_config:
         _validate_known_cases(body["known_cases"])
     fw = _framework(c, body["framework"]["runtime_id"], body["framework"]["version"])
+    if (body.get("config") or {}).get("runner") == GRADER_KIND_RUNNER:
+        # A grader-kind configuration reads one of the framework's evidence types (fw-grader-kinds-1: transcript,
+        # final_output, state); its versions keep it, so a misspelt one is refused here, never stored.
+        require(
+            body["evidence_type"] in (fw.get("evidence_types") or []),
+            "VALIDATION_FAILED",
+            f"evidence_type {body['evidence_type']!r} is not one of {', '.join(fw.get('evidence_types') or [])}",
+            field="evidence_type",
+        )
     require(
         fw["state"] not in ("deprecated", "revoked"),
         "VALIDATION_FAILED",

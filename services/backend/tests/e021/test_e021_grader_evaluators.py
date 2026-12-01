@@ -152,3 +152,18 @@ def test_admission_binds_each_criterion_through_the_projects_rule_to_a_qualified
         assert why is None and prof["graders"]["routing"]["configuration_version"] == row["version"]
         prof, why = runs._resolve_rubric_graders(ctx, project, _prof({"kind": "state"}))
         assert prof is None and "grades with trace" in why
+
+
+def test_a_grader_kind_configuration_reads_one_of_its_frameworks_evidence_types(ws):
+    """Studio's question (30 Nov): field_match, evidence and rules_cited read final_output; trace, transcript; state,
+    state. A misspelt type would stay with every version (versions keep it), so it is refused at creation."""
+    with app(ws) as c:
+        with pytest.raises(GymError) as e:
+            evaluators.create_from_studio(c, ws, STUDIO, {**body("decision", "field_match", {"field": "decision"}),
+                                                          "evidence_type": "final-output"})
+        assert e.value.code == "VALIDATION_FAILED" and "transcript, final_output, state" in e.value.message
+        c.rollback()
+        c.execute("SELECT set_config('rlgym.workspace', %s, false)", (ws,))
+        row, created = evaluators.create_from_studio(
+            c, ws, STUDIO, {**body("decision", "field_match", {"field": "decision"}), "evidence_type": "final_output"})
+        assert created and row["evidence_type"] == "final_output"

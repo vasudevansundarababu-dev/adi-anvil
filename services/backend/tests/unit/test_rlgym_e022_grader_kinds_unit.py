@@ -199,3 +199,33 @@ def test_rule_labels_read_environment_and_evaluator_pins():
     # An evaluator rule pins a configuration version number (this raised KeyError before 30 Nov).
     assert rule_label({"kind": "pinned", "configuration_id": "aml:routing", "pinned_version": 3}) == "Pinned · v3"
     assert rule_label({"kind": "latest_qualified", "configuration_id": "aml:routing"}) == "Latest qualified"
+
+
+# Studio's question (30 Nov): the evidence kind's "can't decide" case.
+def test_evidence_set_to_read_the_keys_decisive_records_is_blocked_when_the_key_names_none():
+    no_ids = {k: v for k, v in KEY.items() if k != "evidence_ids"}
+    line = g("evidence", {"cite_fields": ["evidence_ids"], "from_key": "evidence_ids"}, key=no_ids)
+    assert line["verdict"] == "blocked" and "names no decisive records" in line["detail"][0]
+    # Without the key part it never passes, even with no final answer (can't decide comes first, as for every kind).
+    empty = kinds.evidence_of(bundle([LEDGER], None, END_OK))
+    assert g("evidence", {"from_key": "evidence_ids"}, empty, key=no_ids)["verdict"] == "blocked"
+    # A configuration that checks only for invented citations never reads the key, so it can't be blocked by it: no
+    # final answer is the model's failure.
+    assert g("evidence", {"cite_fields": ["evidence_ids"]}, key=no_ids)["verdict"] == "pass"
+    assert g("evidence", {"cite_fields": ["evidence_ids"]}, empty, key=no_ids)["verdict"] == "fail"
+    # Decisive records stated in the configuration need no key.
+    assert g("evidence", {"expected": ["TX1"]}, key=no_ids)["verdict"] == "pass"
+
+
+def test_rules_cited_reads_the_keys_rules_which_the_v2_import_accepts():
+    from anvil.rlgym.projects import export_v2
+
+    assert g("rules_cited", {"from_key": "rules"})["verdict"] == "pass"
+    assert g("rules_cited", {"from_key": "rules"}, key={k: v for k, v in KEY.items() if k != "rules"})["verdict"] == "blocked"
+    assert export_v2._key_problems("C-01", KEY, None) == []
+    assert export_v2._key_problems("C-01", {**KEY, "rules": "INV-01"}, None) == [
+        "case C-01: expected.rules must list the rule and SOP ids that apply"]
+    assert export_v2._key_problems("C-01", {**KEY, "rules": ["INV-01", ""]}, None) == [
+        "case C-01: expected.rules must list the rule and SOP ids that apply"]
+    assert export_v2._key_problems("C-01", {**KEY, "rules_applied": ["INV-01"]}, None) == [
+        "case C-01: expected.rules_applied is not read by any grader"]

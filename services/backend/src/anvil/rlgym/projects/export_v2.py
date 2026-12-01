@@ -39,7 +39,9 @@ ACTOR_V2 = "rlgym.task-actor.v2"
 OWNER = "authoring"
 SHA = re.compile(r"^[0-9a-f]{64}$")
 CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
-KEY_PARTS = ("decision", "evidence_ids", "state", "events", "critical_controls")
+# contracts-e022 §8's key parts, each read by a grader kind; `rules` (the rule and SOP ids that apply to the case, read by
+# rules_cited) is the RL Gym's proposed addition to §8 (30 Nov).
+KEY_PARTS = ("decision", "evidence_ids", "state", "events", "critical_controls", "rules")
 
 
 def is_v2(body):
@@ -196,6 +198,9 @@ def _key_problems(cid, key, decisions):
     ev = key.get("evidence_ids")
     if ev is not None and not (isinstance(ev, list) and all(isinstance(x, str) and x for x in ev)):
         out.append(f"case {cid}: expected.evidence_ids must list record ids")
+    rules = key.get("rules")
+    if rules is not None and not (isinstance(rules, list) and all(isinstance(x, str) and x for x in rules)):
+        out.append(f"case {cid}: expected.rules must list the rule and SOP ids that apply")
     for st in key.get("state") or []:
         if not (isinstance(st, dict) and isinstance(st.get("collection"), str) and isinstance(st.get("match"), dict)
                 and isinstance(st.get("fields"), dict)):
