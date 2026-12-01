@@ -108,7 +108,7 @@ def plugin_line(c, episode, prof, criterion_id, grader, bundle, key, invoke=None
             **({"judge": judge_records[block["id"]]} if block["id"] in judge_records else {})}
 
 
-def grade_all(c, episode, prof, bundle, key, invoke=None):
+def grade_all(c, episode, prof, bundle, key, invoke=None, episode_context=None):
     """{criterion_id: line} for every criterion and critical control of the task's rubric."""
     ev = kinds.evidence_of(bundle)
     out = {}
@@ -116,9 +116,25 @@ def grade_all(c, episode, prof, bundle, key, invoke=None):
         if grader.get("kind") in kinds.PLUGIN_KINDS:
             out[cid] = plugin_line(c, episode, prof, cid, grader, bundle, key, invoke=invoke)
         else:
-            # A1: a control's check reads what admission froze with it (the activation's refused operations).
-            out[cid] = kinds.grade(grader, ev, key, grader.get("context"))
+            # A1: a control's check reads what admission froze with it (the activation's refused operations) and what
+            # this episode's case gave the agent (its subject).
+            out[cid] = kinds.grade(grader, ev, key, {**(grader.get("context") or {}), **(episode_context or {})})
     return out
+
+
+def episode_context(c, ws, manifest, episode, prof):
+    """What the checks that read the case's subject need (A1 draft 5 §2.6): the subject as the episode's reset sent it,
+    from the run's pinned case content; `subject_unreadable` (blocking those checks) when it can't be read. Empty when
+    no check reads it, so nothing else is loaded."""
+    from anvil.rlgym.runs import content
+
+    if not any(kinds.reads_subject((g or {}).get("config")) for g in (prof.get("graders") or {}).values()):
+        return {}
+    try:
+        subject = content.case_subject(c, ws, manifest or {}, episode)
+    except GymError as exc:
+        return {"subject_unreadable": exc.message}
+    return {"subject": subject} if subject else {}
 
 
 def environment_error(bundle):
@@ -138,7 +154,8 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
     lines = (
         {cid: {"verdict": "blocked", "detail": [f"environment error: {env_err}"]} for cid in prof["graders"]}
         if env_err
-        else grade_all(c, episode, prof, bundle, key, invoke=invoke)
+        else grade_all(c, episode, prof, bundle, key, invoke=invoke,
+                       episode_context=episode_context(c, ws, manifest, episode, prof))
     )
     counted, failed, blocked, earned = {}, [], [], 0.0
     # Authoring (30 Nov): a case's key lists the critical controls it is built to exercise (`critical_controls`
@@ -251,6 +268,9 @@ def known_case(c, ws, row, case):
     grader = {"kind": cfg.get("kind"), "config": cfg.get("params") or {}}
     evidence = case.get("evidence") or {}
     context, unknown = None, []
+    if kinds.reads_subject(grader["config"]) and isinstance(case.get("subject"), dict):
+        # A1 draft 5 §2.6: a known case of a check that reads the subject carries its own (the worked example's case's).
+        context = {"subject": case["subject"]}
     if grader["config"].get("operations_from") == "refuse":
         # A1: a check on the template's refused operations is qualified on its own template version's list (the one
         # Studio drafted it from), as admission freezes a run's list from the project's activation.
@@ -261,7 +281,7 @@ def known_case(c, ws, row, case):
         refused = [r["operation_id"] for r in (act or {}).get("refuse") or []
                    if isinstance(r, dict) and r.get("operation_id")]
         if refused:
-            context = {"refuse": refused}
+            context = {**(context or {}), "refuse": refused}
         else:
             unknown = [f"template {row.get('source_template_id')} v{row.get('source_template_version')} "
                        + ("refuses no operation" if act else "isn't activated in the RL Gym")

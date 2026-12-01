@@ -263,8 +263,8 @@ def rubric_view(prof, rubric, receipts, bundle, score, reset=None):
     states = []
     for item in [*criteria, *controls]:
         ln = line(item["criterion_id"])
-        if ln.get("kind") != "state":
-            continue
+        if ln.get("kind") != "state" or kinds.has_mode((graders.get(item["criterion_id"]) or {}).get("config")):
+            continue  # A1 draft 5: a claim check's line says what confirmed the claim, not an expected state
         found = ln.get("actual") if isinstance(ln.get("actual"), list) else []
         for i, want in enumerate(ln.get("expected") or []):
             if not isinstance(want, dict):

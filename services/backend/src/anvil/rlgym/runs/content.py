@@ -613,6 +613,25 @@ def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None, e
     return part, problems
 
 
+def case_subject(c, ws, manifest, episode):
+    """The subject {collection, id_field?, id} of the case an episode ran, as its reset sent it (contracts-e022 §4; A1
+    draft 5 §2.6): read from the run's pinned case envelope, re-verified by hash. None when the run pins no content for
+    the episode's task (KYC) or the case names no subject. Raises GymError (CONTENT_BLOCKED) when a pinned case can't be
+    read."""
+    part = manifest.get("content") or {}
+    task = (part.get("tasks") or {}).get(task_key(episode["task_id"], episode["task_revision"])) if part else None
+    if task is None:
+        return None
+    p = ((task.get("cases") or {}).get(episode["case_id"]) or {}).get("case")
+    if not p:
+        raise GymError("CONTENT_BLOCKED", f"no content is pinned for case {episode['case_id']}")
+    env = get(c, p["content_type"], p["sha256"], ws, p.get("id"), p.get("version"))
+    if env is None:
+        raise GymError("CONTENT_BLOCKED", f"pinned case {p.get('id')} v{p.get('version')} is not in the content store")
+    s = (env.get("body") or {}).get("subject") if isinstance(env.get("body"), dict) else None
+    return s if isinstance(s, dict) and s.get("id") not in (None, "") else None
+
+
 def load_episode(c, ws, manifest, episode):
     """(block, sent) for one episode's reset, every envelope loaded from the store and re-verified against its pin.
     The task's part is found by the episode's task and revision, the case's by the episode's case id within it.

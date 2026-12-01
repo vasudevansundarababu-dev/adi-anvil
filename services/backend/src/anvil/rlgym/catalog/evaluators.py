@@ -92,6 +92,20 @@ def _require_runnable_grader_kind(cfg, known_cases):
             "condition unmet, which passes)",
             field=f"known_cases.{NOT_EXERCISED}",
         )
+    params = cfg.get("params") or {}
+    if params.get("mode") == "must_not_claim_unless" and kinds.reads_subject(params):
+        # A1 draft 5 §2.6: a claim check that picks its record by the case's subject is qualified on cases that name
+        # one (the worked example's case's), as each run reads its own case's.
+        for name in ("allowed", "disallowed", NOT_EXERCISED):
+            case = (known_cases or {}).get(name)
+            if isinstance(case, dict):
+                require(
+                    isinstance(case.get("subject"), dict) and case["subject"].get("id") not in (None, ""),
+                    "VALIDATION_FAILED",
+                    f"known case '{name}' names no subject {{collection, id_field, id}}: this check picks its record by "
+                    "the case's subject",
+                    field=f"known_cases.{name}.subject",
+                )
 
 
 def _event(c, ws, kind, row, extra=None):
