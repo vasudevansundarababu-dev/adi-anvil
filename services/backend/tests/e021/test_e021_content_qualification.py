@@ -94,3 +94,46 @@ def test_a_content_at_reset_version_is_qualified_with_the_content_its_record_nam
     # A second qualification reads the stored envelopes (re-verified) and fetches nothing again.
     served.clear()
     assert registry.qualify(vid)["result"] == "qualified" and served == []
+
+
+def test_a_version_released_again_with_its_spec_unchanged_is_qualified_with_its_own_pins(version, monkeypatch):
+    """The rehearsal's aml-uc2-test-env@3 (1 Dec 2026): Studio released the version again with the same spec body, as
+    spec version 2. By hash Studio serves the first envelope of that body (v1), so the RL Gym reads v2 by its id and
+    version (contracts-e022 §0.3), qualifies with it and keeps it beside v1. It was refused before: "environment_spec
+    pinned as … v2 is … v1 by its hash"."""
+    vid, engine, served, (spec, case, profile) = version
+    assert registry.qualify(vid)["result"] == "qualified"
+    again = {**spec, "version": "2"}  # the same body, so the same hash
+    key = vid.split("@")[0]
+    vid2 = f"{key}@2"
+    v = {"id": vid2, "contract_id": key, "version": 2, "spec_sha256": "d" * 64, "image_digest": shared.DIGEST,
+         "seed_ref": "test-cases@1", "seed_sha256": "c" * 64, "seed_family": "test", "runtime_profile": "openenv",
+         "tools": 2, "operations": shared.OPERATIONS, "image_recipe": shared._recipe()}
+    with _owner() as c:
+        assert registry._upsert_version(c, v, 2, "registered", "http://127.0.0.1:65530") == []
+    pins = {"environment_spec": {k: again[k] for k in ("id", "version", "sha256")},
+            "qualification": {"case": {k: case[k] for k in ("id", "version", "sha256")},
+                              "profile": {k: profile[k] for k in ("id", "version", "sha256")}}}
+    records = {vid: {"id": vid, "accepts_content": registry.registry_get("")["accepts_content"]},
+               vid2: {"id": vid2, "accepts_content": pins}}
+
+    def record(path, **kw):
+        return records[path.rsplit("/", 1)[-1]]
+
+    monkeypatch.setattr(integrations, "registry_get", record)
+    monkeypatch.setattr(registry, "registry_get", record)
+    by_identity = []
+    monkeypatch.setattr(integrations, "content_by_identity",
+                        lambda owner, t, cid, ver: by_identity.append((owner, t, cid, ver)) or again)
+    served.clear()
+    out = registry.qualify(vid2)
+    assert out["result"] == "qualified" and out["failure_class"] is None
+    assert out["checks"][0]["evidence"]["content"]["environment_spec"] == content.ref(again)
+    assert served == [("studio", spec["sha256"])]  # by hash: Studio served v1's envelope
+    assert by_identity == [("studio", "environment_spec", spec["id"], "2")]
+    with _owner() as c:
+        kept = c.execute("SELECT content_id, version FROM catalog.content_identities WHERE sha256=%s",
+                         (spec["sha256"],)).fetchall()
+    assert kept == [{"content_id": spec["id"], "version": "2"}]
+    # The episode resets sent v2 as pinned.
+    assert engine.resets[-1]["content"]["environment_spec"]["version"] == "2"

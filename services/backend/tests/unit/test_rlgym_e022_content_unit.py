@@ -169,3 +169,50 @@ def test_content_reads_by_hash_take_the_rl_gyms_key_alone(monkeypatch):
         assert e.value.code == code
     with pytest.raises(GymError):
         integrations.content_by_hash("studio", "../../etc")  # a hash is 64 lower-case hex, never a path
+
+
+def test_content_reads_by_id_and_version_encode_both_as_path_segments(monkeypatch):
+    """contracts-e022 §0.3: GET /api/v1/content/{type}/{id}/versions/{version}, the read that answers which envelope a
+    pinned identity is when one body is published under several (1 Dec 2026). The id and version are encoded whole, so
+    neither can become a path of its own; the answers map as by hash."""
+    import httpx
+    import pytest
+
+    from anvil.rlgym import integrations
+    from anvil.rlgym.common import GymError
+
+    seen, answer = [], {"status": 200}
+
+    class Client:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url, headers=None):
+            seen.append((url, headers))
+            return httpx.Response(answer["status"], json={"id": "x"})
+
+    monkeypatch.setattr(integrations.httpx, "Client", Client)
+    monkeypatch.setenv("RLGYM_STUDIO_URL", "http://127.0.0.1:8211")
+    monkeypatch.setenv("RLGYM_FORGE_URL", "http://127.0.0.1:8212")
+    assert integrations.content_by_identity("studio", "environment_spec", "aml-uc2-test-env", 3) == {"id": "x"}
+    url, headers = seen[-1]
+    assert url == "http://127.0.0.1:8211/api/v1/content/environment_spec/aml-uc2-test-env/versions/3"
+    assert set(headers) == {"Authorization"} and headers["Authorization"].startswith("Bearer ")
+    integrations.content_by_identity("authoring", "profile", "../../a b/c", "1/2")
+    assert seen[-1][0] == "http://127.0.0.1:8212/api/v1/content/profile/..%2F..%2Fa%20b%2Fc/versions/1%2F2"
+    for status, code in ((404, "NOT_FOUND"), (409, "HASH_MISMATCH"), (503, "REGISTRY_UNAVAILABLE")):
+        answer["status"] = status
+        with pytest.raises(GymError) as e:
+            integrations.content_by_identity("studio", "dataset_case", "ds.R-1", "4")
+        assert e.value.code == code
+    for bad in (("studio", "../x", "id", "1"), ("studio", "profile", "", "1"), ("studio", "profile", "id", "v" * 41),
+                ("nobody", "profile", "id", "1")):
+        with pytest.raises(GymError) as e:
+            integrations.content_by_identity(*bad)
+        assert e.value.code == "VALIDATION_FAILED"

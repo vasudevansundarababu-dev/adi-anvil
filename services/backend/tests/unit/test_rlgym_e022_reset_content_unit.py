@@ -228,8 +228,17 @@ def test_the_live_agent_is_told_the_case_subject_and_kyc_keeps_its_application_l
 
 
 def _store(monkeypatch, *envelopes):
+    """The content store, in memory: an envelope by its hash, and only under the pinned identity when one is asked."""
     store = {(e["content_type"], e["sha256"]): e for e in envelopes}
-    monkeypatch.setattr(content, "get", lambda c, t, sha, ws=None: store.get((t, sha)))
+
+    def get(c, t, sha, ws=None, content_id=None, version=None):
+        e = store.get((t, sha))
+        if e is not None and content_id is not None and (str(e["id"]), str(e["version"])) != (str(content_id),
+                                                                                              str(version)):
+            return None
+        return e
+
+    monkeypatch.setattr(content, "get", get)
 
 
 INDIA = envelope({"entity": "bank-india", "time_zone": "Asia/Kolkata"}, "profile", 1, "prj_a.india")

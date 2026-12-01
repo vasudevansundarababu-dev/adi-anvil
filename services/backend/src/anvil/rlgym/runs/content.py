@@ -259,53 +259,111 @@ def subject_line(case_body):
 # --- the store (catalog.content_items, migration 084) ----------------------------------------------------------
 
 
+def _identity(env):
+    return env["content_type"], str(env["id"]), str(env["version"])
+
+
 def put(c, env, workspace_id=None, fetched_by="rlgym"):
-    """Store a verified envelope (idempotent: the same hash in the same scope is stored once). `workspace_id` None:
-    shared content (Studio's). Returns its pin."""
+    """Store a verified envelope (idempotent). `workspace_id` None: shared content (Studio's). The first envelope of a
+    body (its hash) in a scope is stored in content_items. One body may be published under several identities (Studio:
+    "an environment released again unchanged", two datasets with the same case), so another identity of a stored body
+    is stored beside it, in content_identities (migration 088), never instead of it. Returns its pin."""
     from psycopg.types.json import Jsonb
 
-    c.execute(
+    row = (env["sha256"], workspace_id, env["content_type"], str(env["id"]), str(env["version"]), env["owner_app"],
+           env["body_schema"], Jsonb(env), fetched_by)
+    first = c.execute(
         """INSERT INTO catalog.content_items(sha256,workspace_id,content_type,content_id,version,owner_app,body_schema,
-             envelope,fetched_by) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
-        (env["sha256"], workspace_id, env["content_type"], str(env["id"]), str(env["version"]), env["owner_app"],
-         env["body_schema"], Jsonb(env), fetched_by),
-    )
+             envelope,fetched_by) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING sha256""",
+        row,
+    ).fetchone()
+    if first is None:
+        held = c.execute(
+            """SELECT content_type, content_id, version FROM catalog.content_items
+               WHERE sha256=%s AND workspace_id IS NOT DISTINCT FROM %s""",
+            (env["sha256"], workspace_id),
+        ).fetchone()
+        if held and (held["content_type"], held["content_id"], held["version"]) != _identity(env):
+            c.execute(
+                """INSERT INTO catalog.content_identities(sha256,workspace_id,content_type,content_id,version,owner_app,
+                     body_schema,envelope,fetched_by) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+                row,
+            )
     return ref(env)
 
 
-def get(c, content_type, sha256, workspace_id=None):
-    """A stored envelope by hash (shared, or the workspace's own), re-verified before use; None when not stored."""
-    row = c.execute(
-        """SELECT envelope FROM catalog.content_items WHERE sha256=%s AND content_type=%s
-             AND (workspace_id IS NULL OR workspace_id=%s) ORDER BY workspace_id NULLS LAST LIMIT 1""",
-        (sha256, content_type, workspace_id),
-    ).fetchone()
+def get(c, content_type, sha256, workspace_id=None, content_id=None, version=None):
+    """A stored envelope by hash (shared, or the workspace's own), re-verified before use; None when not stored. With
+    `content_id` and `version` (a pin's identity): only the envelope stored under exactly that identity, the first of
+    its body or another one (content_identities), so a pin is always loaded, and sent at reset, as pinned."""
+    if content_id is None:
+        row = c.execute(
+            """SELECT envelope FROM catalog.content_items WHERE sha256=%s AND content_type=%s
+                 AND (workspace_id IS NULL OR workspace_id=%s) ORDER BY workspace_id NULLS LAST LIMIT 1""",
+            (sha256, content_type, workspace_id),
+        ).fetchone()
+    else:
+        where = """sha256=%s AND content_type=%s AND content_id=%s AND version=%s
+                   AND (workspace_id IS NULL OR workspace_id=%s)"""
+        args = (sha256, content_type, str(content_id), str(version), workspace_id)
+        row = c.execute(
+            f"""SELECT envelope FROM (
+                  SELECT envelope, workspace_id, 0 AS n FROM catalog.content_items WHERE {where}
+                  UNION ALL
+                  SELECT envelope, workspace_id, 1 AS n FROM catalog.content_identities WHERE {where}) s
+                ORDER BY workspace_id NULLS LAST, n LIMIT 1""",
+            args + args,
+        ).fetchone()
     if not row:
         return None
     # Re-hashed on every read: the store is append-only, and a body is used only if it still matches its pin.
     return verify(row["envelope"], content_type, sha256, require_approved=False)
 
 
-def fetch(c, owner, content_type, ref, workspace_id=None, fetched_by="rlgym", fetcher=None):
-    """A pinned envelope: from the store when it is there, else fetched by hash from its owner (`fetcher`, default the
-    owner's content API), verified (type, body schema, approval, JCS hash) and checked against the pin's id and version
-    and owner, then stored. `ref` is an exported pin ({id, version, sha256}) or a case_ref. Studio's content is stored
-    shared (`workspace_id` None), Authoring's in its workspace. Raises GymError; nothing unverified is ever used."""
-    p = pin(content_type, ref)
-    env = get(c, content_type, p["sha256"], workspace_id)
-    if env is None:
-        from anvil.rlgym import integrations
+def _owned(env, owner, content_type, p):
+    if env.get("owner_app") != owner:
+        raise GymError("VALIDATION_FAILED", f"{content_type} {p['id']} is {env.get('owner_app')}'s, not {owner}'s")
 
-        got = (fetcher or integrations.content_by_hash)(owner, p["sha256"])
-        env = verify(got, content_type, p["sha256"])
-        if env.get("owner_app") != owner:
-            raise GymError("VALIDATION_FAILED", f"{content_type} {p['id']} is {env.get('owner_app')}'s, not {owner}'s")
-        put(c, env, workspace_id=workspace_id, fetched_by=fetched_by)
-    if str(env.get("id")) != p["id"] or str(env.get("version")) != p["version"]:
-        raise GymError(
-            "HASH_MISMATCH",
-            f"{content_type} pinned as {p['id']} v{p['version']} is {env.get('id')} v{env.get('version')} by its hash",
-        )
+
+def fetch(c, owner, content_type, ref, workspace_id=None, fetched_by="rlgym", fetcher=None, identity_fetcher=None):
+    """A pinned envelope: from the store when it is there under the pinned identity, else fetched from its owner,
+    verified (type, body schema, approval, JCS hash, owner) and checked against the pin's id and version, then stored.
+    The owner is read by hash (`fetcher`, default its content API). One body may be published under several identities
+    and by hash the owner serves one of them, so when that one isn't the pinned identity the owner is read by id and
+    version (`identity_fetcher`, contracts-e022 §0.3), and that envelope must carry the pinned hash. `ref` is an exported
+    pin ({id, version, sha256}) or a case_ref. Studio's content is stored shared (`workspace_id` None), Authoring's in
+    its workspace. Raises GymError; nothing unverified is ever used."""
+    p = pin(content_type, ref)
+    env = get(c, content_type, p["sha256"], workspace_id, p["id"], p["version"])
+    if env is not None:
+        return env
+    from anvil.rlgym import integrations
+
+    got = (fetcher or integrations.content_by_hash)(owner, p["sha256"])
+    env = verify(got, content_type, p["sha256"])
+    _owned(env, owner, content_type, p)
+    if (str(env.get("id")), str(env.get("version"))) != (p["id"], p["version"]):
+        by_hash = f"{env.get('id')} v{env.get('version')}"
+        got = (identity_fetcher or integrations.content_by_identity)(owner, content_type, p["id"], p["version"])
+        try:
+            env = verify(got, content_type, p["sha256"])
+        except GymError as exc:
+            if exc.code != "HASH_MISMATCH":
+                raise
+            raise GymError(
+                "HASH_MISMATCH",
+                f"{content_type} pinned as {p['id']} v{p['version']} with sha256 {p['sha256'][:12]}: by hash the owner "
+                f"serves {by_hash}, and its {p['id']} v{p['version']} has another hash",
+                exc.details,
+            ) from None
+        _owned(env, owner, content_type, p)
+        if (str(env.get("id")), str(env.get("version"))) != (p["id"], p["version"]):
+            raise GymError(
+                "HASH_MISMATCH",
+                f"{content_type} pinned as {p['id']} v{p['version']}: the owner's read by id and version answered "
+                f"{env.get('id')} v{env.get('version')}",
+            )
+    put(c, env, workspace_id=workspace_id, fetched_by=fetched_by)
     return env
 
 
@@ -506,7 +564,7 @@ def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None, e
         if pins.get("library_revision"):
             entry["library_revision"] = pin("library_revision", pins["library_revision"])
         for p in [*entry["profiles"], *([entry["library_revision"]] if entry.get("library_revision") else [])]:
-            stored = get(c, p["content_type"], p["sha256"], ws)
+            stored = get(c, p["content_type"], p["sha256"], ws, p["id"], p["version"])
             if stored is None:
                 problems.append(f"task {tid}: its {p['content_type']} {p['id']} v{p['version']} is not in the content store")
             elif p["content_type"] == "library_revision" and environment_spec:
@@ -576,7 +634,7 @@ def load_episode(c, ws, manifest, episode):
     task, case = task or {}, case or {}
 
     def load(p):
-        env = get(c, p["content_type"], p["sha256"], ws)
+        env = get(c, p["content_type"], p["sha256"], ws, p.get("id"), p.get("version"))
         if env is None:
             raise GymError(
                 "CONTENT_BLOCKED",

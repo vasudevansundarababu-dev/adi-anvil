@@ -87,7 +87,7 @@ def envelope(content_type, cid, version, body, owner="authoring", state="approve
 
 
 class Owner:
-    """Authoring's content API: envelopes by hash (every call recorded)."""
+    """Authoring's content API: envelopes by hash, and by id and version (contracts-e022 §0.3); every call recorded."""
 
     def __init__(self):
         self.served, self.calls = {}, []
@@ -102,11 +102,19 @@ class Owner:
             raise GymError("NOT_FOUND", "no such content")
         return copy.deepcopy(self.served[sha256])
 
+    def by_identity(self, owner, content_type, content_id, version):
+        self.calls.append((owner, content_type, content_id, str(version)))
+        for env in self.served.values():
+            if (env["content_type"], str(env["id"]), str(env["version"])) == (content_type, content_id, str(version)):
+                return copy.deepcopy(env)
+        raise GymError("NOT_FOUND", "no such content")
+
 
 @pytest.fixture
 def owner(monkeypatch):
     o = Owner()
     monkeypatch.setattr(integrations, "content_by_hash", o)
+    monkeypatch.setattr(integrations, "content_by_identity", o.by_identity)
     return o
 
 
@@ -281,12 +289,14 @@ def test_an_export_is_refused_whole_and_nothing_is_imported(ws, owner):
     refused(export(pid, t, [unapproved]), "CONFLICT", "is not approved")
     mixed = {**entry, "rubric": envelope("rubric", "someone-else.rubric", 1, RUBRIC)}
     refused(export(pid, t, [mixed]), "VALIDATION_FAILED", "its cases and rubric must be")
-    # Authoring serves the pinned profile's hash as another profile: never used.
+    # Authoring serves the pinned profile's hash as another profile, and the pinned profile itself (read by its id and
+    # version) has another hash: never used.
     other = envelope("profile", f"{pid}.us", 1, {"entity": "x", "time_zone": "UTC"})
     swapped = {**entry, "pins": {**entry["pins"], "profiles": [{**entry["pins"]["profiles"][0],
                                                                 "sha256": other["sha256"]}]}}
     owner.served[other["sha256"]] = other
-    refused(export(pid, t, [swapped]), "HASH_MISMATCH", "is prj_")
+    refused(export(pid, t, [swapped]), "HASH_MISMATCH", f"by hash the owner serves {pid}.us v1, and its {pid}.india v1 "
+                                                        "has another hash")
     missing = {**entry, "pins": {**entry["pins"], "library_revision": {"id": "plx-x", "version": 1, "sha256": "e" * 64}}}
     refused(export(pid, t, [missing]), "NOT_FOUND", "no such content")
 
