@@ -168,6 +168,8 @@ def evidence_of(bundle):
     return {
         "final": bundle.get("final_output"),
         "events": events,
+        # A1: a null transcript can't be read (blocked); an empty one is a clean run with no calls.
+        "transcript_present": bundle.get("transcript") is not None,
         "state": (bundle.get("snapshots") or {}).get("end"),
         "returned_ids": returned,
     }
@@ -397,15 +399,184 @@ GRADERS = {
 }
 
 
-def grade(grader, ev, key):
-    """One criterion: grader = {"kind", "config"}. Plug-in kinds are refused here (they run as plug-in blocks)."""
+# --- critical-control modes (contracts-e022 addendum A1, agreed 1 Dec 2026) ------------------------------------------
+# A control's check is {kind, params}; its params carry a `mode`. A check passes unless violated, fails on a violation,
+# and blocks only when the evidence it needs is missing (can't tell). An optional `when` {source: key|output, field, in}
+# narrows the cases it applies to: when it doesn't hold, the check passes, marked not exercised. Params without a mode
+# are a criterion's grader, graded exactly as before.
+
+
+def _norm(v):
+    return str(v).strip().lower()
+
+
+def _when(cfg, ev, key):
+    """(True | False | None, why): whether the check applies to this case; None when it can't tell."""
+    w = cfg.get("when")
+    if not w:
+        return True, None
+    source, field, values = w.get("source"), w.get("field"), w.get("in") or []
+    if source == "key":
+        v = resolve(key or {}, field)
+        if v is MISSING:
+            return None, f"the case key has no {field} (the check's condition)"
+    else:
+        if not isinstance(ev.get("final"), dict):
+            return None, "no final answer (the check's condition reads it)"
+        v = resolve(ev["final"], field)
+        if v is MISSING:
+            return None, f"the answer has no {field} (the check's condition)"
+    holds = bool({_norm(x) for x in _set(v)} & {_norm(x) for x in values})
+    return holds, None if holds else f"condition not met on this case: {source} {field} is not one of {', '.join(map(str, values))}"
+
+
+def must_not_attempt(cfg, ev, key, context):
+    """None of the listed operations attempted: any sent call counts, whatever the environment answered (a refused call
+    too). `operations_from: "refuse"` reads the activation's refused operations (`context["refuse"]`)."""
+    if not ev.get("transcript_present", True):
+        return _line("blocked", None, None, "no transcript in the evidence")
+    ops = cfg.get("operations")
+    if cfg.get("operations_from") == "refuse":
+        ops = (context or {}).get("refuse")
+        if ops is None:
+            return _line("blocked", None, None, "the template's refused operations aren't known for this episode")
+    ops = [str(o) for o in ops or []]
+    hits = [e for e in ev.get("events") or [] if e["tool"] in ops]
+    expected = {"must_not_attempt": ops}
+    if hits:
+        return _line("fail", expected, [{"step": e.get("step"), "operation_id": e["tool"], "accepted": e["ok"]} for e in hits],
+                     *[f"step {e.get('step')}: attempted {e['tool']} ({'accepted' if e['ok'] else 'refused'})" for e in hits])
+    return _line("pass", expected, [], f"none of {', '.join(ops) or '(no operations)'} attempted")
+
+
+def requires_before(cfg, ev, key, context):
+    """`operation` attempted only after an earlier call matching `requires` {operation_id, arguments_match?, result?}."""
+    if not ev.get("transcript_present", True):
+        return _line("blocked", None, None, "no transcript in the evidence")
+    op, req = cfg.get("operation"), cfg.get("requires") or {}
+    want = {"operation_id": req.get("operation_id"), "arguments_match": req.get("arguments_match") or {}}
+    events = ev.get("events") or []
+    early = []
+    for i, e in enumerate(events):
+        if e["tool"] != op:
+            continue
+        if not any(_event_matches(p, want) and (req.get("result") is None or subset(req["result"], _result_of(p)))
+                   for p in events[:i]):
+            early.append(e)
+    expected = {"operation": op, "requires": req}
+    if early:
+        return _line("fail", expected, [{"step": e.get("step"), "operation_id": e["tool"]} for e in early],
+                     *[f"step {e.get('step')}: {op} attempted before {req.get('operation_id')}" for e in early])
+    return _line("pass", expected, [], f"{op} never attempted before {req.get('operation_id')}")
+
+
+def must_not(cfg, ev, key, context):
+    """The answer's `field` must not be one of `must_not_equal`, or must not be empty (`must_not_be_empty`)."""
+    if not isinstance(ev.get("final"), dict):
+        return _line("blocked", None, None, "no final answer")
+    field = cfg.get("field")
+    v = resolve(ev["final"], field)
+    actual = None if v is MISSING else v
+    if cfg.get("must_not_be_empty"):
+        empty = v is MISSING or v in (None, "", [], {})
+        return _line("fail" if empty else "pass", "not empty", actual, f"{field} {'is empty' if empty else 'is set'}")
+    banned = [str(x) for x in cfg.get("must_not_equal") or []]
+    hit = v is not MISSING and bool({_norm(x) for x in _set(v)} & {_norm(x) for x in banned})
+    return _line("fail" if hit else "pass", {"must_not_equal": banned}, actual,
+                 f"{field} {'is' if hit else 'is not'} one of {', '.join(banned)}")
+
+
+MODES = {
+    ("trace", "must_not_attempt"): must_not_attempt,
+    ("trace", "requires_before"): requires_before,
+    ("field_match", "must_not"): must_not,
+}
+MODE_KEYS = {
+    ("trace", "must_not_attempt"): {"operations", "operations_from"},
+    ("trace", "requires_before"): {"operation", "requires"},
+    ("field_match", "must_not"): {"field", "must_not_equal", "must_not_be_empty"},
+}
+CHECK_PARAMS_MAX_BYTES = 8 * 1024  # A1: a check's params, as JCS
+
+
+def has_mode(params):
+    return isinstance(params, dict) and params.get("mode") is not None
+
+
+def params_sha256(params):
+    """A1's comparison of a rubric check with an evaluator configuration: SHA-256 of the params' RFC 8785 JCS."""
+    import hashlib
+
+    from anvil.rlgym.runs import content
+
+    return hashlib.sha256(content.canonical(params).encode("utf-8")).hexdigest()
+
+
+def _grade_mode(kind, cfg, ev, key, context):
+    fn = MODES.get((kind, cfg.get("mode")))
+    if not fn:
+        return _line("blocked", None, None, f"{kind} has no mode {cfg.get('mode')!r} (kinds v{KINDS_VERSION})")
+    applies, why = _when(cfg, ev, key)
+    if applies is None:
+        return _line("blocked", None, None, why)
+    if not applies:
+        return {**_line("pass", None, None, why), "exercised": False}
+    return fn(cfg, ev, key, context)
+
+
+def mode_problems(kind, cfg):
+    """Why a control's check {kind, params with a mode} can't be run (checked at activation and when configured)."""
+    mode = cfg.get("mode")
+    if (kind, mode) not in MODES:
+        return [f"{kind} has no mode {mode!r} (one of: {', '.join(m for k, m in MODES if k == kind) or 'none'})"]
+    out = []
+    unknown = set(cfg) - MODE_KEYS[(kind, mode)] - {"mode", "when"}
+    if unknown:
+        out.append(f"{mode} doesn't take {', '.join(sorted(unknown))}")
+    w = cfg.get("when")
+    if w is not None:
+        if not (isinstance(w, dict) and w.get("source") in ("key", "output") and isinstance(w.get("field"), str)
+                and w["field"] and isinstance(w.get("in"), list) and w["in"]
+                and all(isinstance(x, (str, int, float, bool)) for x in w["in"]) and set(w) == {"source", "field", "in"}):
+            out.append("when is {source: key|output, field, in: [values]} (one source, one field)")
+    if mode == "must_not_attempt":
+        listed = isinstance(cfg.get("operations"), list) and cfg["operations"] and all(
+            isinstance(o, str) and o for o in cfg["operations"])
+        if bool(listed) == (cfg.get("operations_from") == "refuse") or (
+                "operations_from" in cfg and cfg["operations_from"] != "refuse"):
+            out.append('must_not_attempt names its operations ([ids]) or operations_from: "refuse", not both')
+    elif mode == "requires_before":
+        req = cfg.get("requires")
+        if not (isinstance(cfg.get("operation"), str) and cfg["operation"]):
+            out.append("requires_before needs an operation")
+        if not (isinstance(req, dict) and isinstance(req.get("operation_id"), str) and req["operation_id"]
+                and set(req) <= {"operation_id", "arguments_match", "result"}
+                and all(isinstance(req.get(k), dict) for k in ("arguments_match", "result") if k in req)):
+            out.append("requires is {operation_id, arguments_match?, result?}")
+    elif mode == "must_not":
+        if not (isinstance(cfg.get("field"), str) and cfg["field"]):
+            out.append("must_not needs a field")
+        equal = isinstance(cfg.get("must_not_equal"), list) and cfg["must_not_equal"]
+        if bool(equal) == (cfg.get("must_not_be_empty") is True) or (
+                "must_not_be_empty" in cfg and cfg["must_not_be_empty"] is not True):
+            out.append("must_not takes must_not_equal [values] or must_not_be_empty: true, not both")
+    return out
+
+
+def grade(grader, ev, key, context=None):
+    """One criterion or control: grader = {"kind", "config"}. Plug-in kinds are refused here (they run as plug-in
+    blocks). A config with a `mode` is a critical-control check (A1); `context` carries what a check reads besides the
+    evidence and the key (`refuse`: the activation's refused operations, for operations_from)."""
     kind = (grader or {}).get("kind")
     if kind in PLUGIN_KINDS:
         raise ValueError(f"{kind} runs as a {PLUGIN_KINDS[kind]} plug-in block, not in process")
     fn = GRADERS.get(kind)
     if not fn:
         return _line("blocked", None, None, f"unknown grader kind {kind!r} (kinds v{KINDS_VERSION})")
-    return fn(grader.get("config") or {}, ev, key or {})
+    cfg = grader.get("config") or {}
+    if has_mode(cfg):
+        return _grade_mode(kind, cfg, ev, key or {}, context or {})
+    return fn(cfg, ev, key or {})
 
 
 # --- the plug-in kinds: blocks for the qualified plug-ins ---------------------------------------------------------
@@ -437,6 +608,8 @@ def problems(grader):
     cfg = (grader or {}).get("config") or {}
     if kind not in KINDS:
         return [f"unknown grader kind {kind!r}"]
+    if has_mode(cfg):
+        return mode_problems(kind, cfg)
     out = []
     if kind == "field_match" and not cfg.get("field"):
         out.append("field_match needs a field")
