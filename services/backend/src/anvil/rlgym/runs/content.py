@@ -436,9 +436,10 @@ def qualification(accepted, version, load):
 
 
 def _format(text):
-    """("adi.utility.policy-library", 1, 2) from "adi.utility.policy-library.v1.2", else None."""
-    m = re.match(r"^(.*)\.v(\d+)\.(\d+)$", str(text or ""))
-    return (m.group(1), int(m.group(2)), int(m.group(3))) if m else None
+    """("adi.utility.policy-library", 1, 2) from "adi.utility.policy-library.v1.2", else None. A format without a minor
+    ("…policy-library.v1") is minor 0 (Studio's stage 6 G5, confirmed 30 Nov)."""
+    m = re.match(r"^(.*)\.v(\d+)(?:\.(\d+))?$", str(text or ""))
+    return (m.group(1), int(m.group(2)), int(m.group(3) or 0)) if m else None
 
 
 def library_problem(body, rule):
@@ -485,6 +486,8 @@ def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None, e
         if spec_model is None:
             problems.append(f"the environment spec {environment_spec.get('id')} v{environment_spec.get('version')} pins "
                             "no canonical model, so its cases' data can't be checked against it")
+    # contracts-e022 §3: the spec's profile_map makes the episode's bank from the profile sent at reset.
+    makes_bank = bool(((environment_spec or {}).get("body") or {}).get("profile_map"))
     engine = {}
     for (tid, rev), private in sorted(own.items()):
         pins = private.get("pins") or {}
@@ -495,6 +498,11 @@ def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None, e
             entry["profiles"].append({k: bound.get(k) for k in ("content_type", "id", "version", "sha256")})
         elif pins.get("profiles"):
             problems.append(f"task {tid}: it binds none of its pinned profiles, so no bank can be sent at reset")
+        elif makes_bank:
+            # Studio's G2 (confirmed 30 Nov): with a profile_map the engine needs exactly one profile and refuses a reset
+            # without one (profile_part_missing), so every episode of this task would be blocked.
+            problems.append(f"task {tid}: the environment makes its bank from a profile (its spec has a profile_map), "
+                            "but the task binds none")
         if pins.get("library_revision"):
             entry["library_revision"] = pin("library_revision", pins["library_revision"])
         for p in [*entry["profiles"], *([entry["library_revision"]] if entry.get("library_revision") else [])]:

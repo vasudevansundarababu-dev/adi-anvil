@@ -489,6 +489,50 @@ def test_the_library_rule_is_the_engines_same_major_earlier_minor_same_fact_cata
     assert "names no input.library" in content.library_problem(lib("adi.utility.policy-library.v1.2"), None)
 
 
+def test_a_library_format_without_a_minor_is_minor_0():
+    """Studio's G5 (confirmed 30 Nov): "adi.utility.policy-library.v1" counts as minor 0, as the spec's format or the
+    revision's."""
+    rule = {"format": "adi.utility.policy-library.v1.2", "fact_catalog_version": "aml.facts@1"}
+
+    def lib(fmt):
+        return {"schema_version": fmt, "fact_catalog": "aml.facts@1"}
+
+    assert content.library_problem(lib("adi.utility.policy-library.v1"), rule) is None
+    v1 = {**rule, "format": "adi.utility.policy-library.v1"}
+    assert content.library_problem(lib("adi.utility.policy-library.v1"), v1) is None
+    assert content.library_problem(lib("adi.utility.policy-library.v1.0"), v1) is None
+    assert "earlier minor" in content.library_problem(lib("adi.utility.policy-library.v1.1"), v1)
+    assert "earlier minor" in content.library_problem(lib("adi.utility.policy-library.v2"), rule)
+    assert "earlier minor" in content.library_problem(lib("adi.utility.policy-library.vX"), rule)
+
+
+def test_a_task_binding_no_profile_is_refused_where_the_spec_makes_the_bank_from_one(monkeypatch):
+    """Studio's G2 (confirmed 30 Nov): with a profile_map the engine needs exactly one profile and refuses a reset
+    without one (profile_part_missing), so admission names the task instead of letting every episode be blocked."""
+    from anvil.rlgym.runs import sampling
+
+    model = [{"content_type": "canonical_model", "id": "banking-canonical", "version": "2", "sha256": "m" * 64}]
+    case_env = {**envelope(CASE, "dataset_case", 1, "aml.C-01"), "owner_app": "studio", "pins": model}
+    _store(monkeypatch, LIB_IN)
+    monkeypatch.setattr(content, "put", lambda c, env, workspace_id=None, fetched_by="rlgym": content.ref(env))
+    private = _private("T-IN", INDIA, LIB_IN, _engine_case("C-01", case_env))
+    private = {**private, "bound_profile": None, "pins": {k: v for k, v in private["pins"].items() if k != "profiles"}}
+    task = {"task_id": "T-IN", "revision": 1, "case_selector": {"case_ids": ["C-01"]}, "private_v2": private}
+    pairs, _ = sampling.own_pairs([task])
+
+    def spec(body):
+        return {**envelope(body, "environment_spec", 2, "aml-uc2-env"), "pins": model}
+
+    library = {"input": {"library": {"format": "adi.utility.policy-library.v1.2", "fact_catalog_version": "aml.facts@1"}}}
+    banked = spec({**library, "profile_map": {"bank_entity": {"rows": ".", "fields": {"entity": "entity"}}}})
+    part, problems = content.freeze(None, "ws", [task], pairs, fetcher=lambda o, sha: case_env, environment_spec=banked)
+    assert problems == ["task T-IN: the environment makes its bank from a profile (its spec has a profile_map), but "
+                        "the task binds none"]
+    assert part["tasks"]["T-IN@r1"]["profiles"] == []
+    # Without a profile_map the engine makes no bank from a profile, so a task without one is fine.
+    _, problems = content.freeze(None, "ws", [task], pairs, fetcher=lambda o, sha: case_env, environment_spec=spec(library))
+    assert problems == []
+
 def test_only_the_tasks_bound_profile_is_sent_and_a_task_binding_none_is_named(monkeypatch):
     from anvil.rlgym.runs import sampling
 
