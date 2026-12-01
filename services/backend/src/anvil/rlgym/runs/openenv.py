@@ -383,7 +383,8 @@ class OpenEnvSession:
             return {
                 **({"library_revision": served} if served else {}),
                 # E-022: what the engine says it loaded (sha256 per part), checked by the worker against what it sent.
-                **({content.ECHO_FIELD: obs.get(content.ECHO_FIELD)} if self.content else {}),
+                # Studio's engine puts the echo at the top of its /reset answer, beside `observation` (app.py reset()).
+                **({content.ECHO_FIELD: out.get(content.ECHO_FIELD)} if self.content else {}),
                 # contracts-e022 draft 3 §11: a broken fixture found while loading (an entity mismatch, a profile_map
                 # path the profile lacks) is reported on the reset itself.
                 **({"environment_error": obs["environment_error"]} if obs.get("environment_error") else {}),
@@ -571,7 +572,8 @@ def _content_reset(bridge, block, sent):
         evidence["ready"] = obs.get("ready")
         return False, evidence
     try:
-        evidence["loaded"] = content.check_echo(sent, obs)
+        # The echo is at the top of the /reset answer, beside `observation` (Studio's engine, app.py reset()).
+        evidence["loaded"] = content.check_echo(sent, {content.ECHO_FIELD: body.get(content.ECHO_FIELD)})
     except GymError as exc:
         evidence.update(echo=exc.message, **(exc.details or {}))
         return False, evidence

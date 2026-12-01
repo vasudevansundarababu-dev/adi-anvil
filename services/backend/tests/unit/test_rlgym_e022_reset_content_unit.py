@@ -64,12 +64,13 @@ class ContentEngine:
                     loaded[f"{name}_sha256"] = content.content_sha256(c[name])
             if self.echo_tamper:
                 loaded[f"{self.echo_tamper}_sha256"] = "f" * 64
-            # contracts-e022 draft 2 §11: the engine echoes `content` (a sha256 per part, plus its own counts).
+            # Studio's engine (app.py reset()): the echo of what it loaded (a sha256 per part, plus its own counts) is
+            # at the top of the /reset answer, beside `observation`; a reset-time environment error is in the observation.
             obs = {"ready": True, "reset_generation": self.gen, "episode_id": f"ep-{self.gen}",
-                   **({"content": {**loaded, "scripted_calls": len(self.script)}} if c else {}),
                    **({"environment_error": self.reset_error} if self.reset_error else {})}
-            return {"status": 200, "body": {"observation": obs, "info": {"sealed_generation": self.gen - 1,
-                                                                          "sealed_sha256": "e" * 64}}}
+            return {"status": 200, "body": {"observation": obs,
+                                            **({"content": {**loaded, "scripted_calls": len(self.script)}} if c else {}),
+                                            "info": {"sealed_generation": self.gen - 1, "sealed_sha256": "e" * 64}}}
         if path == "/operations":
             return {"status": 200, "body": {"operations": OPERATIONS}}
         if path == "/state":

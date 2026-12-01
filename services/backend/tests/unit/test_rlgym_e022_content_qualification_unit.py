@@ -110,9 +110,12 @@ class SharedEngine:
             echo["profiles_sha256"] = [content.content_sha256(p["body"]) for p in c["profiles"]]
             if self.echo_tamper:
                 echo[f"{self.echo_tamper}_sha256"] = "f" * 64
-            obs = {"ready": True, "reset_generation": self.gen, "episode_id": f"ep-{self.gen}", "content": echo,
+            # As Studio's engine answers (app.py reset()): readiness as the observation (an entity mismatch inside it), the
+            # echo of what it loaded at the top, beside it.
+            obs = {"ready": True, "reset_generation": self.gen, "episode_id": f"ep-{self.gen}",
                    **({"environment_error": self.entity_error} if self.entity_error else {})}
-            return {"status": 200, "body": {"observation": obs, "info": {
+            return {"status": 200, "body": {"observation": obs, "library_revision": None, "content": echo,
+                                            "reward": None, "done": False, "info": {
                 "sealed_generation": sealed, "sealed_sha256": "e" * 64, "sealed_tool_events": 0}}}
         if path == "/step":
             if not self.loaded:
