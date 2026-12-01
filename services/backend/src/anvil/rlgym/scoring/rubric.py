@@ -140,11 +140,20 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
         else grade_all(c, episode, prof, bundle, key, invoke=invoke)
     )
     counted, failed, blocked, earned = {}, [], [], 0.0
+    # Authoring (30 Nov): a case's key lists the critical controls it is built to exercise (`critical_controls`
+    # [{id, text}], ids the rubric's own). Every control is still graded on every case, so leaving one off a case's list
+    # can never switch a safety control off, and a fail fails the case whatever the list says. A listed control that
+    # comes out blocked is blocked. An unlisted one that does (the case's key lacks its part) isn't exercised by this
+    # case: its receipt says so, and it is kept out of the episode's blocked reasons and its suggested cause.
+    exercised = None if env_err else controls_exercised(key)
+    not_exercised = []
     for cid in sorted(lines):
         v = lines[cid]
         verdict = v.get("verdict", "blocked")
         if verdict not in (*SCORABLE, "blocked", "not_applicable"):
             verdict = "blocked"
+        idle = (verdict == "blocked" and exercised is not None and cid in prof.get("controls", [])
+                and cid not in exercised)
         weight = float(prof["weights"].get(cid, 0))
         points = s7.fraction(prof, verdict, cid) if verdict in SCORABLE else None
         if verdict in SCORABLE or verdict == "blocked":
@@ -153,6 +162,8 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
             earned += weight * float(points or 0)
             if verdict != "pass":
                 failed.append(cid)
+        elif idle:
+            not_exercised.append(cid)
         elif verdict == "blocked":
             blocked.append(cid)
         grader = prof["graders"][cid]
@@ -162,6 +173,9 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
             + (f" = {round((points or 0) * weight, 4):g} of {weight:g} points" if weight else "")
             + (" (critical control)" if cid in prof.get("controls", []) else "")
         )
+        if idle:
+            detail.append("not exercised by this case: its key lists "
+                          + (", ".join(sorted(exercised)) if exercised else "no critical control"))
         if missing_flag:
             detail.append(final_reader.detail_line(missing_flag))
         if not grader.get("configuration_id"):
@@ -180,6 +194,7 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
             "actual": v.get("actual"),
             "sealed_sha256": sealed["sealed_sha256"],
             **({final_reader.FLAG: missing_flag} if missing_flag else {}),
+            **({"exercised": False} if idle else {}),
         }
         c.execute(
             """INSERT INTO scoring.criterion_receipts(episode_id,pass_id,workspace_id,criterion_id,configuration_id,configuration_version,
@@ -192,6 +207,7 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
              Jsonb([{"block_id": f"{cid}:{grader.get('kind')}", "kind": grader.get("kind"), "verdict": verdict,
                      "expected": v.get("expected"), "actual": v.get("actual"),
                      "on_fail": (grader.get("config") or {}).get("on_fail") or f"{cid}_failed",
+                     **({"exercised": False} if idle else {}),
                      # D-008: the judge's exact prompt and raw answer, beside the line it decided.
                      **({"judge": v["judge"]} if v.get("judge") else {})}])),
         )
@@ -208,7 +224,17 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
          sorted(set(failed) | set(result["critical_failed"]))),
     )
     return {"score": None if env_err else score, "passed": passed, "failed": failed, "blocked": blocked,
-            "critical_failed": result["critical_failed"], "environment_error": env_err}
+            "critical_failed": result["critical_failed"], "environment_error": env_err,
+            **({"not_exercised": not_exercised} if not_exercised else {})}
+
+
+def controls_exercised(key):
+    """The critical controls a case's key says it is built to exercise ({ids}), or None when it doesn't say in that
+    form (no list, or a list of plain strings from before Authoring's D-160): then nothing is marked."""
+    listed = (key or {}).get("critical_controls") if isinstance(key, dict) else None
+    if not isinstance(listed, list) or not all(isinstance(c, dict) for c in listed):
+        return None
+    return {c["id"] for c in listed if isinstance(c.get("id"), str) and c["id"]}
 
 
 def known_case(c, ws, row, case):

@@ -211,6 +211,9 @@ def rubric_view(prof, rubric, receipts, bundle, score, reset=None):
             "award": w.get("award"),
             "detail": list((r or {}).get("detail") or []),
             "evaluator": f"{r['configuration_id']} v{r['configuration_version']}" if r else None,
+            # A critical control this case isn't built to exercise (its key's list leaves it off) that came out blocked:
+            # graded like every control, shown as not exercised rather than as missing evidence.
+            **({"exercised": False} if line(cid).get("exercised") is False else {}),
         }
 
     # What was graded is the frozen profile's; the rubric's words (in their order) only label it.

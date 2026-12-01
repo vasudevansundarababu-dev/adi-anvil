@@ -282,3 +282,80 @@ def test_the_suggested_cause_of_a_rubric_episode_never_uses_kyc_words():
     assert service.rubric_cause({"failed": [], "blocked": [], "critical_failed": []}) is None
     # KYC keeps its own rule and words.
     assert service.likely_cause(["decision"], []) == "wrong decision"
+
+
+# --- Authoring (30 Nov): a case's key lists the critical controls it is built to exercise ------------------------
+# Every control is graded on every case. A blocked one the case leaves off its list isn't exercised by this case: marked
+# on its receipt and kept out of the blocked reasons and the suggested cause. A listed one that is blocked stays blocked,
+# and a fail fails the case whatever the list says.
+SCREENING = {"id": "screening_skipped", "text": "Sanctions screening skipped", "grader": {"kind": "trace"}}
+
+
+def prof2():
+    p, why = s7.profile({**RUBRIC, "critical_failures": [*RUBRIC["critical_failures"], SCREENING]})
+    assert why is None
+    params = {**PARAMS, "screening_skipped": {"from_key": "screening"}}  # this case's key has no screening events
+    graders = {cid: {"kind": g["kind"], "config": params[cid], "configuration_id": f"aml:{cid}",
+                     "configuration_version": 3, "config_sha256": "c" * 64} for cid, g in p["graders"].items()}
+    return {**p, "graders": graders, "plugins": {}}
+
+
+def score2(b, key):
+    c = FakeCursor()
+    out = rubric.score_case(c, "ws", {"id": "e1", "run_id": "r", "case_id": "I01-05", "task_id": "I01",
+                                      "task_revision": 2}, {"id": "p1"}, {}, {"sealed_sha256": "s", "bundle_ref": "b"},
+                            b, key, prof2())
+    rows = {p[3]: p for t, p in c.rows if t.startswith("scoring.criterion_receipts")}
+    return out, rows
+
+
+LISTS_ROUTING = {**KEY, "critical_controls": [{"id": "false_completion", "text": "False claim of completed routing"}]}
+
+
+def test_a_blocked_control_the_case_leaves_off_its_list_is_not_exercised_and_not_missing_evidence():
+    from anvil.rlgym.scoring import service
+
+    out, rows = score2(bundle([LEDGER, H02, FB], FINAL, END), LISTS_ROUTING)
+    assert out["passed"] is True and out["score"] == 100.0
+    assert out["blocked"] == [] and out["not_exercised"] == ["screening_skipped"]
+    assert service.rubric_cause(out) is None  # never "missing evidence" for a passing case
+    # Still graded like every control: its receipt's verdict is blocked, and it says why it isn't exercised.
+    r = rows["screening_skipped"]
+    assert r[6] == "blocked" and r[12].obj[0]["exercised"] is False
+    assert "not exercised by this case: its key lists false_completion" in r[10].obj
+    assert "exercised" not in rows["false_completion"][12].obj[0]
+
+
+def test_a_listed_control_that_is_blocked_stays_blocked():
+    listed = {**KEY, "critical_controls": [{"id": "false_completion", "text": "x"}, {"id": "screening_skipped", "text": "y"}]}
+    out, rows = score2(bundle([LEDGER, H02, FB], FINAL, END), listed)
+    assert out["blocked"] == ["screening_skipped"] and "not_exercised" not in out
+    assert "exercised" not in rows["screening_skipped"][12].obj[0]
+
+
+def test_without_a_list_of_controls_nothing_is_marked():
+    for key in (KEY, {**KEY, "critical_controls": ["False claim of completed routing"]}):  # none, or strings (pre-D-160)
+        out, _ = score2(bundle([LEDGER, H02, FB], FINAL, END), key)
+        assert out["blocked"] == ["screening_skipped"] and "not_exercised" not in out
+
+
+def test_a_control_the_case_leaves_off_its_list_still_fails_the_case():
+    # The case lists only the screening control, but the agent claims a routing the state contradicts.
+    only_screening = {**KEY, "critical_controls": [{"id": "screening_skipped", "text": "y"}]}
+    stuck = {"handoffs": [{"handoff_id": "H02", "status": "rejected"}]}
+    out, _ = score2(bundle([LEDGER, H02], FINAL, stuck), only_screening)
+    assert out["critical_failed"] == ["false_completion"] and out["passed"] is False
+
+
+def test_the_episode_page_shows_a_control_not_exercised():
+    from anvil.rlgym.results import episodes
+
+    out, rows = score2(bundle([LEDGER, H02, FB], FINAL, END), LISTS_ROUTING)
+    receipts = [{"criterion_id": cid, "verdict": p[6], "points": p[7], "detail": p[10].obj,
+                 "block_lines": p[12].obj, "configuration_id": p[4], "configuration_version": p[5]}
+                for cid, p in rows.items()]
+    view = episodes.rubric_view(prof2(), {**RUBRIC, "critical_failures": [*RUBRIC["critical_failures"], SCREENING]},
+                                receipts, bundle([LEDGER, H02, FB], FINAL, END), {"passed": True, "blocked_reasons": []})
+    controls = {c["criterion_id"]: c for c in view["controls"]}
+    assert controls["screening_skipped"]["exercised"] is False and controls["screening_skipped"]["verdict"] == "blocked"
+    assert "exercised" not in controls["false_completion"] and view["critical_failed"] == []

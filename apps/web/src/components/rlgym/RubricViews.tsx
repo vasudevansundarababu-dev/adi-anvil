@@ -245,7 +245,14 @@ export function EpisodeRubric({ r }: { r: any }) {
                 {c.verdict === 'pass' ? '✓' : c.verdict === 'fail' ? '✕' : '–'}
               </i>
               <span>
-                {c.text} {c.verdict !== 'pass' && <Badge state={verdictState(c.verdict)} label={c.verdict} />}
+                {c.text}{' '}
+                {/* Authoring's case key lists the controls a case is built to exercise; one it leaves off that came out
+                    blocked is graded like every control, and shown as not exercised rather than as missing evidence. */}
+                {c.exercised === false ? (
+                  <Badge state="draft" label="not exercised by this case" />
+                ) : (
+                  c.verdict !== 'pass' && <Badge state={verdictState(c.verdict)} label={c.verdict} />
+                )}
                 <small>
                   <ShowMore text={c.detail.join('; ')} limit={240} />
                 </small>
