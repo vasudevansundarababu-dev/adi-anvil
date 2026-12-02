@@ -13,8 +13,7 @@ agent. The kinds `cases` and `rubric` are private by kind, whatever they say.
 
 import json
 
-KINDS_VERSION = 1
-KINDS = (
+KINDS_V1 = (
     "task",
     "facts",
     "inputs",
@@ -31,6 +30,11 @@ KINDS = (
     "profile",
     "provenance",
 )
+# contracts-e022 addendum A2 §1 (owner's approval, 1 Dec): kinds v2 adds two project-level built-ins, filled from the
+# task's pinned library revision. A template names its vocabulary (`sectionKinds`); a listed payload may carry any.
+KINDS = KINDS_V1 + ("regulations", "table")
+KINDS_VERSION = 2
+SECTION_KINDS = {"adi.section-kinds.v1": KINDS_V1, "adi.section-kinds.v2": KINDS}
 PRIVATE_KINDS = ("cases", "rubric")
 PRIVATE = ("private_reference", "private_rubric", "private")
 
@@ -234,12 +238,50 @@ def _render_handoffs(c):
     return lines
 
 
+def _render_regulations(c):
+    """A2 R5 (a): the regulations in force, from the task's pinned library revision, listed; the agent reads each one's
+    text from the environment, which serves the same revision."""
+    lines = ["Regulations in force:"] if isinstance(c, dict) and c.get("regulations") else []
+    for r in (c or {}).get("regulations") or [] if isinstance(c, dict) else []:
+        if isinstance(r, dict):
+            lines.append(f"- {_text(r.get('title'))} (regulation {_text(r.get('regulation_id'))}"
+                         + (f", {_text(r.get('jurisdiction'))}" if _text(r.get("jurisdiction")) else "")
+                         + (f", version {_text(r.get('version'))}" if _text(r.get("version")) else "") + ")")
+    return lines
+
+
+def _render_table(c):
+    """A2 R5 (a): a table of the task's pinned library revision, named; the agent reads its rows from the
+    environment."""
+    t = (c or {}).get("table") if isinstance(c, dict) else None
+    if not isinstance(t, dict):
+        return []
+    return [f"Table {_text(t.get('title')) or _text(t.get('table_key'))} (table {_text(t.get('table_key'))}"
+            + (f", version {_text(t.get('version'))}" if _text(t.get("version")) else "") + ")"]
+
+
+def citation_line(c):
+    """A2 R6: one cited rule as the agent reads it (only the sub-fields it may see arrive): the rule and version, where
+    it is, then its words; the author's notes only when a template makes them agent-visible. Never the text hash."""
+    if not isinstance(c, dict):
+        return _text(c)
+    head = f"Rule {_text(c.get('ruleId'))}" + (f" v{_text(c.get('ruleVersion'))}" if _text(c.get("ruleVersion")) else "")
+    head += f" ({_text(c.get('locator'))})" if _text(c.get("locator")) else ""
+    head += f': "{_text(c.get("quote"))}"' if _text(c.get("quote")) else ""
+    for key, label in (("appliesTo", "Applies to"), ("rationale", "Why"), ("exception", "Exception")):
+        if _text(c.get(key)):
+            head += f". {label}: {_text(c.get(key))}"
+    return head
+
+
 RENDER = {
     "tools": _render_tools,
     "rules": _render_rules,
     "sop": _render_sop,
     "procedure": _render_procedure,
     "handoffs": _render_handoffs,
+    "regulations": _render_regulations,
+    "table": _render_table,
 }
 
 
@@ -258,11 +300,16 @@ def render(sections):
     for s in _listed(sections):
         if s["kind"] in PRIVATE_KINDS or s.get("visibility") in PRIVATE:
             continue
-        body = [
-            f"{_text(f.get('label'))}: {value_text(f.get('value'))}"
-            for f in s.get("fields") or []
-            if isinstance(f, dict) and value_text(f.get("value"))
-        ]
+        body = []
+        for f in s.get("fields") or []:
+            if not isinstance(f, dict) or not value_text(f.get("value")):
+                continue
+            if f.get("type") == "policy_citation" and isinstance(f.get("value"), list):
+                # A2 R6: each cited rule on its own line, never one JSON line.
+                body.append(f"{_text(f.get('label'))}:")
+                body += [f"- {citation_line(c)}" for c in f["value"]]
+            else:
+                body.append(f"{_text(f.get('label'))}: {value_text(f.get('value'))}")
         content = _visible(s.get("content"))
         body += RENDER.get(s["kind"], _lines_fields)(content) if content is not None else []
         if body:

@@ -31,13 +31,24 @@ SCALE_KINDS = ("all_or_zero", "anchored")
 # Project-level kinds with a built-in Authoring screen, whose content reaches the agent by its own path (the bound
 # profile, the library revision's documents and SOPs) or never (the environment binding, the rubric defaults). Every
 # other project-level section's agent-visible values travel in the task body's `project_sections` (Authoring, 30 Nov).
-BUILT_IN_PROJECT = ("inputs", "profile", "rules", "sop", "rubric")
+BUILT_IN_PROJECT = ("inputs", "profile", "rules", "sop", "rubric", "regulations", "table")
+# A2 §1: the profile's vocabulary of section kinds (absent: v1, as every template before A2).
+KINDS_FIELD = "sectionKinds"
+# A2 §1: the two kinds v2 adds are project-level built-ins, filled from the pinned library revision.
+LIBRARY_KINDS = ("regulations", "table")
+# A2 R6: a policy_citation item's sub-fields the agent sees by default; a template's `itemFields` may change any.
+CITATION = "policy_citation"
+CITATION_AGENT_DEFAULT = ("ruleId", "ruleVersion", "locator", "quote")
+# A2 §UC1 form: a field the agent answers (its answer form), never content a task carries.
+OUTPUT_ROLE = "output"
 KEY = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # A bound profile's parts every agent is shown, whatever the template declares (agreed with Authoring, 30 Nov): its name
 # and its entity. Every other part follows the template's declared visibility.
 PROFILE_ALWAYS = (("name", "Profile"), ("entity", "Entity"))
 # The policy-library formats a v2 task's pinned revision may have (v1.2 adds `sops[]`, contracts-e022 §5).
-LIBRARY_FORMATS = ("adi.utility.policy-library.v1.1", "adi.utility.policy-library.v1.2")
+LIBRARY_FORMATS = ("adi.utility.policy-library.v1.1", "adi.utility.policy-library.v1.2",
+                   # A2 §3: v1.3 adds optional regulations[], tables[] and rules[].versions[].implements_regulation.
+                   "adi.utility.policy-library.v1.3")
 
 
 def _num(x):
@@ -61,6 +72,13 @@ def profile_problems(profile):
     secs = profile.get("sections")
     if not isinstance(secs, list) or not secs:
         return out + [f"{PROFILE_FIELD}.sections must list the template's sections"]
+    vocabulary = profile.get(KINDS_FIELD) or "adi.section-kinds.v1"
+    known = by_kind.SECTION_KINDS.get(vocabulary)
+    if known is None:
+        out.append(f"{PROFILE_FIELD}.{KINDS_FIELD} {vocabulary!r} is not one the RL Gym reads "
+                   f"({', '.join(sorted(by_kind.SECTION_KINDS))})")
+        known = by_kind.KINDS  # refused once, by its vocabulary; each section is then checked against every kind
+    regulations = 0
     keys = []
     for s in secs:
         if not isinstance(s, dict):
@@ -73,13 +91,24 @@ def profile_problems(profile):
         keys.append(k)
         if not isinstance(s.get("title"), str) or not s["title"].strip():
             out.append(f"section {k} has no title")
-        if s.get("kind") not in by_kind.KINDS:
-            out.append(f"section {k} has unknown kind {s.get('kind')!r} (kinds v{by_kind.KINDS_VERSION})")
+        if s.get("kind") not in known:
+            out.append(f"section {k} has unknown kind {s.get('kind')!r} ({vocabulary})" if s.get("kind") not in
+                       by_kind.KINDS else f"section {k} is a {s.get('kind')} section, which {vocabulary} doesn't have "
+                       f"(declare adi.section-kinds.v2)")
         if s.get("level") not in LEVELS:
             out.append(f"section {k} has level {s.get('level')!r}; it must be one of {', '.join(LEVELS)}")
         if s.get("content") is not None and s.get("level") != "template":
             out.append(f"section {k}: only a template-level section carries content")
-        out += _field_problems(k, s.get("fields"))
+        if s.get("kind") in LIBRARY_KINDS:
+            # A2 §1: project-level built-ins whose content is the pinned library revision's, never the template's.
+            if s.get("level") != "project":
+                out.append(f"section {k}: a {s['kind']} section is project level")
+            regulations += s["kind"] == "regulations"
+            if s["kind"] == "table" and not _fields(s):
+                out.append(f"section {k}: a table declares its columns as fields (at least one)")
+        # A table's fields are its columns (the rows are the library revision's, served by the environment): they
+        # carry no visibility of their own.
+        out += _field_problems(k, s.get("fields"), columns=s.get("kind") == "table")
         if s.get("level") == "template" and _fields(s) and isinstance(s.get("content"), dict):
             undeclared = sorted(set(s["content"]) - {f.get("key") for f in _fields(s)})
             if undeclared:
@@ -87,6 +116,8 @@ def profile_problems(profile):
     dup = sorted({x for x in keys if keys.count(x) > 1})
     if dup:
         out.append("repeated section keys: " + ", ".join(dup))
+    if regulations > 1:
+        out.append("a template has at most one regulations section")
     title = profile.get("titleField")
     if title is not None:
         sk, _, fk = str(title).partition(".")
@@ -110,7 +141,7 @@ def _fields(section):
     return [x for x in f if isinstance(x, dict)] if isinstance(f, list) else []
 
 
-def _field_problems(key, fields):
+def _field_problems(key, fields, columns=False):
     if fields is None:
         return []
     if not isinstance(fields, list):
@@ -121,7 +152,7 @@ def _field_problems(key, fields):
             out.append(f"section {key}: a field has no key")
             continue
         names.append(f["key"])
-        if f.get("visibility") not in VISIBILITIES:
+        if not columns and f.get("visibility") not in VISIBILITIES:
             out.append(f"field {key}.{f['key']} has visibility {f.get('visibility')!r}; one of {', '.join(VISIBILITIES)}")
     dup = sorted({x for x in names if names.count(x) > 1})
     if dup:
@@ -372,12 +403,16 @@ def _ordered(section, values, visible_only=True):
             continue
         v = values.get(f["key"]) if isinstance(values, dict) else None
         if v not in (None, "", [], {}):
-            out.append({"label": f.get("label") or f["key"], "value": v})
+            out.append({"label": f.get("label") or f["key"], "value": v,
+                        # A2 R6: the renderer writes each cited rule as a line.
+                        **({"type": CITATION} if f.get("type") == CITATION else {})})
     return out
 
 
-def _task_field_problems(section, values):
-    """A task's own section content: only fields the template declares, each agent-visible."""
+def _task_field_problems(section, values, library=None):
+    """A task's own section content: only fields the template declares, each agent-visible. Never a value for a field
+    the agent answers (A2 R7: role output). A cited rule (policy_citation) carries only the sub-fields the agent may see
+    and names a rule version of the pinned library revision (A2 R6)."""
     key = section["key"]
     if not isinstance(values, dict):
         return [f"section {key} is not an object of fields"]
@@ -389,6 +424,44 @@ def _task_field_problems(section, values):
             out.append(f"field {key}.{name} is not declared by the template")
         elif f.get("visibility") != AGENT:
             out.append(f"field {key}.{name} is {f.get('visibility')} in the template; it can't be in the agent's part")
+        elif f.get("role") == OUTPUT_ROLE and values[name] not in (None, "", [], {}):
+            # Its value would be an answer shown to the agent (say an SME's expected one): blocked, never shown.
+            out.append(f"field {key}.{name} is an answer-form field (role output); a task never carries its value")
+        elif f.get("type") == CITATION:
+            out += _citation_problems(f"{key}.{name}", f, values[name], library)
+    return out
+
+
+def _citation_agent_fields(field):
+    """The sub-fields of a cited rule the agent may see: the defaults, changed by the field's declared itemFields."""
+    shown = set(CITATION_AGENT_DEFAULT)
+    for item in field.get("itemFields") or [] if isinstance(field.get("itemFields"), list) else []:
+        if isinstance(item, dict) and item.get("key"):
+            (shown.add if item.get("visibility") == AGENT else shown.discard)(item["key"])
+    return shown
+
+
+def _citation_problems(where, field, items, library):
+    """A2 R6: each cited rule carries only sub-fields the agent may see (else the task is blocked: never shown, never
+    dropped in silence) and names a rule version in the pinned library revision. The revision's hash fixes each
+    version's text, so the text hash isn't re-checked here (Authoring checks it at approval)."""
+    if items in (None, "", []):
+        return []
+    if not isinstance(items, list):
+        return [f"field {where} is a {CITATION} field; its value is a list of cited rules"]
+    shown = _citation_agent_fields(field)
+    versions = {(str(r.get("rule_id")), str(v.get("version"))) for r in (library or {}).get("rules") or []
+                if isinstance(r, dict) for v in r.get("versions") or [] if isinstance(v, dict)}
+    out = []
+    for i, c in enumerate(items, 1):
+        if not isinstance(c, dict) or c.get("ruleId") in (None, "") or c.get("ruleVersion") in (None, ""):
+            out.append(f"field {where}: cited rule {i} names no ruleId and ruleVersion")
+            continue
+        hidden = sorted(set(c) - shown)
+        if hidden:
+            out.append(f"field {where}: cited rule {i} carries {', '.join(hidden)}, which the agent may not see")
+        if (str(c["ruleId"]), str(c["ruleVersion"])) not in versions:
+            out.append(f"field {where}: rule {c['ruleId']} v{c['ruleVersion']} is not in the pinned library revision")
     return out
 
 
@@ -492,7 +565,7 @@ def join(profile, task_body, library=None, bound_profile=None):
         if s.get("kind") in by_kind.PRIVATE_KINDS:
             problems.append(f"section {key} is a {s['kind']} section; it can't be in the agent's part")
             continue
-        problems += _task_field_problems(s, values)
+        problems += _task_field_problems(s, values, library)
     project_values, project_problems = _project_sections(by_key, task.get("project_sections"))
     problems += project_problems
     sops, sop_problems = _sops(task, library)
@@ -534,6 +607,24 @@ def join(profile, task_body, library=None, bound_profile=None):
                 if docs:
                     entry["content"] = {"documents": [{k: d.get(k) for k in ("title", "document_id", "document_version")}
                                                       for d in docs]}
+            elif kind == "regulations":
+                # A2 R1/R5 (a): listed from the pinned revision; the environment serves each one's text.
+                regs = [r for r in (library or {}).get("regulations") or [] if isinstance(r, dict)]
+                if not regs:
+                    problems.append(f"the template's regulations section {s['key']} has no regulations in the pinned "
+                                    "library revision")
+                else:
+                    entry["content"] = {"regulations": [{k: r.get(k) for k in
+                                                         ("regulation_id", "title", "jurisdiction", "version")}
+                                                        for r in regs]}
+            elif kind == "table":
+                # A2 R1/R5 (a): named from the pinned revision; the environment serves its rows.
+                t = next((t for t in (library or {}).get("tables") or [] if isinstance(t, dict)
+                          and t.get("table_key") == s["key"]), None)
+                if t is None:
+                    problems.append(f"the template's table {s['key']} is not in the pinned library revision")
+                else:
+                    entry["content"] = {"table": {k: t.get(k) for k in ("table_key", "title", "version")}}
             elif kind not in BUILT_IN_PROJECT:
                 if s["key"] in project_values:
                     entry["fields"] = _ordered(s, project_values[s["key"]])
