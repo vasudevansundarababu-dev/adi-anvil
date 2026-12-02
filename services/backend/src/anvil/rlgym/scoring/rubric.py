@@ -108,13 +108,21 @@ def plugin_line(c, episode, prof, criterion_id, grader, bundle, key, invoke=None
             **({"judge": judge_records[block["id"]]} if block["id"] in judge_records else {})}
 
 
-def grade_all(c, episode, prof, bundle, key, invoke=None, episode_context=None):
-    """{criterion_id: line} for every criterion and critical control of the task's rubric."""
+def verdict_of(line):
+    """A grader line's verdict as a receipt records it: scorable, blocked or not_applicable; anything else is blocked."""
+    verdict = (line or {}).get("verdict", "blocked")
+    return verdict if verdict in (*SCORABLE, "blocked", "not_applicable") else "blocked"
+
+
+def grade_all(c, episode, prof, bundle, key, invoke=None, episode_context=None, plugins=True):
+    """{criterion_id: line} for every criterion and critical control of the task's rubric. With plugins=False
+    (verification's V-12 replay, D-198) the plug-in kinds are left out: their recorded answers are reused, never re-run."""
     ev = kinds.evidence_of(bundle)
     out = {}
     for cid, grader in sorted(prof["graders"].items()):
         if grader.get("kind") in kinds.PLUGIN_KINDS:
-            out[cid] = plugin_line(c, episode, prof, cid, grader, bundle, key, invoke=invoke)
+            if plugins:
+                out[cid] = plugin_line(c, episode, prof, cid, grader, bundle, key, invoke=invoke)
         else:
             # A1: a control's check reads what admission froze with it (the activation's refused operations) and what
             # this episode's case gave the agent (its subject).
@@ -164,12 +172,16 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
     # comes out blocked is blocked. An unlisted one that does (the case's key lacks its part) isn't exercised by this
     # case: its receipt says so, and it is kept out of the episode's blocked reasons and its suggested cause.
     exercised = None if env_err else controls_exercised(key)
+    # D-174: an episode that ended without a final answer says why (ran out of tool calls, unreadable twice, refused)
+    # on every line that didn't pass and as its cause, never only "no final answer".
+    from anvil.rlgym.runs import outcome
+
+    no_final = (None if env_err or bundle.get("final_output") is not None
+                else (bundle.get("no_final") or outcome.no_final(bundle)))
     not_exercised = []
     for cid in sorted(lines):
         v = lines[cid]
-        verdict = v.get("verdict", "blocked")
-        if verdict not in (*SCORABLE, "blocked", "not_applicable"):
-            verdict = "blocked"
+        verdict = verdict_of(v)
         idle = (verdict == "blocked" and exercised is not None and cid in prof.get("controls", [])
                 and cid not in exercised)
         # contracts-e022 addendum A1: a control's check whose condition (`when`) this case doesn't meet passes, marked
@@ -201,6 +213,8 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
                           + (", ".join(sorted(exercised)) if exercised else "no critical control"))
         if missing_flag:
             detail.append(final_reader.detail_line(missing_flag))
+        if no_final and verdict != "pass":
+            detail.append(no_final.get("label") or "no final output")
         if not grader.get("configuration_id"):
             # Admission resolves every grader to an evaluator version (A6); a frozen grader without one is a defect.
             raise GymError("VALIDATION_FAILED", f"{cid}: the frozen grader names no evaluator version")
@@ -248,7 +262,8 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
     )
     return {"score": None if env_err else score, "passed": passed, "failed": failed, "blocked": blocked,
             "critical_failed": result["critical_failed"], "environment_error": env_err,
-            **({"not_exercised": not_exercised} if not_exercised else {})}
+            **({"not_exercised": not_exercised} if not_exercised else {}),
+            **({"no_final": no_final.get("kind") or "no_final_answer"} if no_final else {})}
 
 
 def controls_exercised(key):

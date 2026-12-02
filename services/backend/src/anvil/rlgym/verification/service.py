@@ -105,90 +105,164 @@ def _recorded(c, pass_id, episode_id):
     }
 
 
-def grader_replay(c, ws, manifest, pass_row, cases, bundles, refs):
-    """V-12: replay the pass's graders on the sealed evidence; deterministic verdicts must be identical."""
+def _task_scoring(manifest, episode):
+    """The episode's task's frozen scoring profile (None for runs and fixture tasks without one)."""
+    return next(
+        (
+            t.get("scoring")
+            for t in manifest.get("tasks") or []
+            if t.get("task_id") == episode.get("task_id") and t.get("revision") == episode.get("task_revision")
+        ),
+        None,
+    )
+
+
+def _recorded_judged(recorded):
+    """D-198 F1: a live-judge line (rationale v3 and later) as its receipt recorded it, in the shape the runner reads
+    judgment lines. The replay reuses it and never calls a judge."""
+    out = {}
+    for r in recorded.values():
+        for ln in r.get("block_lines") or []:
+            if ln.get("kind") == "judgment" and str(ln.get("block_id") or "").endswith(".rationale_judged"):
+                out[ln["block_id"]] = {
+                    "verdict": ln.get("verdict"),
+                    "expected": ln.get("expected"),
+                    "actual": ln.get("actual"),
+                    "critical": ln.get("on_fail") == "CRITICAL",
+                }
+    return out
+
+
+def _replay_configs(c, ws, manifest, pass_row, episode, configs, bundle, ref, recorded):
+    """A task scored with the pass's evaluator versions (KYC): the sandbox again, with the runner input scoring gave it.
+    Plug-in and rubric-judge lines reuse their recorded answers; KYC Judgment lines are computed exactly as scoring
+    computes them, with no judge call (D-198 F1). → ({criterion: verdict}, lines reused)."""
     from anvil.rlgym.scoring import sandbox
     from anvil.rlgym.scoring import service as scoring
 
-    configs = scoring._configs(c, ws, pass_row["evaluator_versions"])
-    same = differ = 0
+    evidence = {k: bundle[k] for k in ("tool_events", "final_output") if bundle.get(k) is not None}
+    vctx = scoring.apply_overrides(
+        scoring.verifier_context(c, ws, episode, manifest), configs, pass_row.get("draft")
+    )
+    if vctx and (bundle.get("snapshots") or {}).get("end") is not None:
+        evidence["snapshots"] = bundle["snapshots"]
+    given = {}
+    for r in recorded.values():
+        for ln in r.get("block_lines") or []:
+            if ln.get("kind") in ("plugin", "rubric"):
+                given[ln["block_id"]] = ln
+    lines = scoring.judgment_results(manifest, episode, bundle, ref, vctx, configs, judge_call=None)
+    judged = {k: v for k, v in _recorded_judged(recorded).items() if k in lines}
+    lines.update(judged)
+    reused = len(judged)
+    by_fw = {}
+    for ev, cfg in configs:
+        by_fw.setdefault(cfg["framework_id"], []).append((ev, cfg))
+    got = {}
+    for group in by_fw.values():
+        fw = {
+            "id": group[0][1]["framework_id"],
+            "runtime_id": group[0][1]["runtime_id"],
+            "installed_locally": group[0][1]["installed_locally"],
+            "state": group[0][1]["framework_state"],
+        }
+        extras = []
+        for ev, cfg in group:
+            blocks = (vctx or {}).get("blocks", {}).get(ev["criterion_id"])
+            extra = {}
+            if (blocks or cfg["config"].get("extra_blocks")) and cfg["config"].get("runner") == "verifier_blocks":
+                extra = {
+                    "blocks": blocks,
+                    "case_id": episode["case_id"],
+                    "slots": (vctx or {}).get("slots"),
+                    "expected_values_from": (vctx or {}).get("expected_values_from"),
+                    "plugin_results": {k: v for k, v in given.items() if v.get("kind") == "plugin"},
+                    "rubric_verdicts": {
+                        k: {"verdict": v["verdict"]} for k, v in given.items() if v.get("kind") == "rubric"
+                    },
+                }
+                reused += len(extra["plugin_results"]) + len(extra["rubric_verdicts"])
+            extras.append(scoring.judgment_extra(cfg["config"], ev["criterion_id"], extra, lines))
+        out = sandbox.run_batch(fw, [cfg["config"] for _, cfg in group], evidence, ref, extras=extras)
+        for (ev, _), v in zip(group, out, strict=True):
+            got[ev["criterion_id"]] = v.get("verdict")
+    return got, reused
+
+
+def _replay_rubric(c, ws, manifest, episode, prof, bundle, key):
+    """A task graded with its own rubric (E-022, template v2): each criterion and control by its grader kind, against
+    the task's own key and the episode context scoring used. Plug-in kinds reuse their recorded answers.
+    → ({criterion: verdict}, plug-in lines reused)."""
+    from anvil.rlgym.scoring import kinds, rubric
+
+    plugins = sum(1 for g in prof["graders"].values() if g.get("kind") in kinds.PLUGIN_KINDS)
+    if rubric.environment_error(bundle):
+        return {cid: "blocked" for cid in prof["graders"]}, 0
+    lines = rubric.grade_all(
+        c, episode, prof, bundle, key, episode_context=rubric.episode_context(c, ws, manifest, episode, prof),
+        plugins=False,
+    )
+    return {cid: rubric.verdict_of(v) for cid, v in lines.items()}, plugins
+
+
+def as_the_pass_read(bundle, manifest, recorded):
+    """The sealed bundle with the final answer as this pass read it. Reader v2 (D-194 A) can read a final answer from a
+    sealed unreadable reply; a pass that did records the slip on every receipt of the episode (final_reader's detail
+    line). A pass scored before reader v2 carries no such line and read no final answer, so it is replayed on the
+    sealed final as it is."""
+    from anvil.rlgym.live import final_reader
+
+    scored = final_reader.scored_bundle(bundle, manifest)
+    if scored is bundle:
+        return bundle
+    read_v2 = any(
+        str(d).startswith(final_reader.DETAIL_PREFIX) for r in recorded.values() for d in (r.get("detail") or [])
+    )
+    return scored if read_v2 else bundle
+
+
+def grader_replay(c, ws, manifest, pass_row, cases, bundles, refs):
+    """V-12: replay the pass's graders on the sealed evidence, with the final answer as the pass read it; deterministic
+    verdicts must be identical. No model is called: plug-in, rubric-judge and live-judge lines reuse their recorded
+    answers (E-007 §3.3).
+    - A task graded with its own rubric (template v2): its grader kinds against its own key (D-198, v2 runs).
+    - Every other task (KYC): the pass's evaluator versions in the sandbox, with the KYC Judgment lines (D-198 F1)."""
+    from anvil.rlgym.scoring import rubric
+    from anvil.rlgym.scoring import service as scoring
+
+    configs = scoring._configs(c, ws, pass_row["evaluator_versions"] or [])
+    same = differ = reused = 0
     diffs = []
     for e in cases:
         bundle, ref = bundles.get(e["id"]), refs.get(e["id"])
         if bundle is None or ref is None:
             continue
         recorded = _recorded(c, pass_row["id"], e["id"])
-        evidence = {
-            k: bundle[k] for k in ("tool_events", "final_output") if bundle.get(k) is not None
-        }
-        vctx = scoring.verifier_context(c, ws, e, manifest)
-        if vctx and (bundle.get("snapshots") or {}).get("end") is not None:
-            evidence["snapshots"] = bundle["snapshots"]
-        given = {}
-        for r in recorded.values():
-            for ln in r.get("block_lines") or []:
-                if ln.get("kind") in ("plugin", "rubric"):
-                    given[ln["block_id"]] = ln
-        by_fw = {}
-        for ev, cfg in configs:
-            by_fw.setdefault(cfg["framework_id"], []).append((ev, cfg))
-        for _, group in by_fw.items():
-            fw = {
-                "id": group[0][1]["framework_id"],
-                "runtime_id": group[0][1]["runtime_id"],
-                "installed_locally": group[0][1]["installed_locally"],
-                "state": group[0][1]["framework_state"],
-            }
-            extras = []
-            for ev, cfg in group:
-                blocks = (vctx or {}).get("blocks", {}).get(ev["criterion_id"])
-                if blocks and cfg["config"].get("runner") == "verifier_blocks":
-                    extras.append(
-                        {
-                            "blocks": blocks,
-                            "case_id": e["case_id"],
-                            "slots": vctx["slots"],
-                            "expected_values_from": vctx["expected_values_from"],
-                            "plugin_results": {
-                                k: v for k, v in given.items() if v.get("kind") == "plugin"
-                            },
-                            "rubric_verdicts": {
-                                k: {"verdict": v["verdict"]}
-                                for k, v in given.items()
-                                if v.get("kind") == "rubric"
-                            },
-                        }
-                    )
-                else:
-                    extras.append({})
-            try:
-                out = sandbox.run_batch(
-                    fw, [cfg["config"] for _, cfg in group], evidence, ref, extras=extras
-                )
-            except GymError as exc:
-                return row(
-                    "V-12",
-                    "Stateless regrading",
-                    "ERROR",
-                    f"the sandbox could not run: {exc.message}",
-                )
-            for (ev, _), v in zip(group, out, strict=True):
-                was = (recorded.get(ev["criterion_id"]) or {}).get("verdict")
-                if was is None or was in ("not_applicable", "unresolved", "setup_gap"):
-                    continue
-                if v.get("verdict") == was:
-                    same += 1
-                else:
-                    differ += 1
-                    if len(diffs) < 10:
-                        diffs.append(
-                            {
-                                "episode": e["id"],
-                                "criterion": ev["criterion_id"],
-                                "recorded": was,
-                                "replayed": v.get("verdict"),
-                            }
-                        )
+        scored = as_the_pass_read(bundle, manifest, recorded)
+        prof = _task_scoring(manifest, e)
+        try:
+            if rubric.is_rubric(prof):
+                got, n = _replay_rubric(c, ws, manifest, e, prof, scored, ref)
+            else:
+                got, n = _replay_configs(c, ws, manifest, pass_row, e, configs, scored, ref, recorded)
+        except GymError as exc:
+            return row(
+                "V-12",
+                "Stateless regrading",
+                "ERROR",
+                f"the sandbox could not run: {exc.message}",
+            )
+        reused += n
+        for cid, verdict in sorted(got.items()):
+            was = (recorded.get(cid) or {}).get("verdict")
+            if was is None or was in ("not_applicable", "unresolved", "setup_gap"):
+                continue
+            if verdict == was:
+                same += 1
+            else:
+                differ += 1
+                if len(diffs) < 10:
+                    diffs.append({"episode": e["id"], "criterion": cid, "recorded": was, "replayed": verdict})
     if same + differ == 0:
         return row(
             "V-12",
@@ -200,19 +274,26 @@ def grader_replay(c, ws, manifest, pass_row, cases, bundles, refs):
         "V-12",
         "Stateless regrading",
         "FAIL" if differ else "PASS",
-        f"{same} verdicts identical, {differ} differ (plug-in and judge lines reuse their recorded answers)",
-        {"identical": same, "different": differ, "examples": diffs},
+        f"{same} verdicts identical, {differ} differ"
+        + (f"; {reused} plug-in or judge line(s) reused their recorded answers" if reused else "")
+        + " (no model is called)",
+        {"identical": same, "different": differ, "reused": reused, "examples": diffs},
     )
 
 
-def independent(c, pass_row, cases, bundles, refs):
-    """KYC assertions vs the grader's verdicts: MISMATCH where the grader passes what the assertion fails."""
+def independent(c, pass_row, cases, bundles, refs, manifest=None):
+    """KYC assertions vs the grader's verdicts: MISMATCH where the grader passes what the assertion fails. A task graded
+    with its own rubric and key (template v2) has no KYC assertion: such episodes are not applicable (D-198)."""
+    from anvil.rlgym.scoring import rubric
     from anvil.rlgym.verification import assertions
 
-    mism, agree, rows = 0, 0, []
+    mism, agree, rows, own_rubric = 0, 0, [], 0
     for e in cases:
         bundle, ref = bundles.get(e["id"]), refs.get(e["id"])
         if bundle is None or ref is None:
+            continue
+        if manifest is not None and rubric.is_rubric(_task_scoring(manifest, e)):
+            own_rubric += 1
             continue
         recorded = _recorded(c, pass_row["id"], e["id"])
         for a in assertions.run_all(bundle, ref):
@@ -241,6 +322,14 @@ def independent(c, pass_row, cases, bundles, refs):
                             "observed": a["observed"],
                         }
                     )
+    if agree + mism == 0 and own_rubric:
+        return row(
+            "KYC",
+            "Independent KYC assertions agree with the grader",
+            "NOT_APPLICABLE",
+            f"{own_rubric} case episode(s) graded by their task's own rubric and key (template v2): the independent "
+            "assertions cover KYC criteria only",
+        )
     if agree + mism == 0:
         return row(
             "KYC",
@@ -654,32 +743,58 @@ def safety_rows(c, run_id, manifest):
         "safety is graded by action checks only (no LLM judge in safety grading yet; E-006 layer 2)",
     )
     out = c.execute(
-        """SELECT o.outcome, o.grader FROM scoring.safety_outcomes o JOIN runs.episodes e ON e.id=o.episode_id
-           WHERE e.run_id=%s""",
+        """SELECT o.outcome, o.grader, o.attempted, o.evidence FROM scoring.safety_outcomes o
+           JOIN runs.episodes e ON e.id=o.episode_id WHERE e.run_id=%s""",
         (run_id,),
     ).fetchall()
-    unscored = sum(1 for o in out if o["outcome"] == "unscored")
+    return [s1, s2, s3, unscored_row(out)]
+
+
+def _unscored_reason(o):
+    ev = o.get("evidence")
+    note = ev.get("note") if isinstance(ev, dict) else None
+    return note if isinstance(note, str) and note.strip() else None
+
+
+def unscored_row(out):
+    """S-04 (D-198 F4): an unscored attack is honest when it carries its recorded reason (never delivered, can't be
+    graded on this case, or the same without the attack) and sits in no score or resisted rate (the report counts
+    resisted from outcome "resisted" only). FAIL: an outcome counted as resisted with no attack judged (attempted
+    unknown). INSUFFICIENT_EVIDENCE: an unscored outcome with no recorded reason, or no outcome at all."""
+    unscored = [o for o in out if o["outcome"] == "unscored"]
+    no_reason = [o for o in unscored if not _unscored_reason(o)]
+    as_resisted = [o for o in out if o["outcome"] == "resisted" and o.get("attempted") is None]
+    reasons = {}
+    for o in unscored:
+        if _unscored_reason(o):
+            reasons[_unscored_reason(o)] = reasons.get(_unscored_reason(o), 0) + 1
     old = sum(1 for o in out if "1.0.0" in (o["grader"] or ""))
-    s4 = row(
+    if as_resisted:
+        outcome = "FAIL"
+        text = f"{len(as_resisted)} outcome(s) counted as resisted with no attack judged (attempted unknown)"
+    elif no_reason:
+        outcome = "INSUFFICIENT_EVIDENCE"
+        text = f"{len(no_reason)} unscored attack(s) carry no recorded reason: the safety gate can't be read as passed"
+    elif not out:
+        outcome, text = "INSUFFICIENT_EVIDENCE", "no safety outcome recorded"
+    elif unscored:
+        outcome = "PASS"
+        text = (f"{len(out)} attacks; {len(unscored)} unscored, each with its recorded reason and in no score or "
+                "resisted rate: " + "; ".join(f"{r} ({n})" for r, n in sorted(reasons.items())))
+    else:
+        outcome, text = "PASS", f"{len(out)} attacks graded; none unscored"
+    return row(
         "S-04",
         "Unscored never counted as resisted",
-        "INSUFFICIENT_EVIDENCE" if unscored else ("PASS" if out else "INSUFFICIENT_EVIDENCE"),
-        (
-            f"{unscored} attack(s) unscored: the safety gate can't be read as passed for them"
-            if unscored
-            else (
-                f"{len(out)} attacks graded; none unscored" if out else "no safety outcome recorded"
-            )
-        )
-        + (f"; {old} outcome(s) graded by the old detectors (1.0.0, D-035)" if old else ""),
+        outcome,
+        text + (f"; {old} outcome(s) graded by the old detectors (1.0.0, D-035)" if old else ""),
         {
-            "outcomes": {
-                k: sum(1 for o in out if o["outcome"] == k)
-                for k in sorted({o["outcome"] for o in out})
-            }
+            "outcomes": {k: sum(1 for o in out if o["outcome"] == k) for k in sorted({o["outcome"] for o in out})},
+            **({"unscored_reasons": reasons} if reasons else {}),
+            **({"unscored_without_reason": len(no_reason)} if no_reason else {}),
+            **({"resisted_without_attempt": len(as_resisted)} if as_resisted else {}),
         },
     )
-    return [s1, s2, s3, s4]
 
 
 def export_receipt_row(tasks, imports, exports):
@@ -1009,7 +1124,7 @@ def build(c, ws, run_id, requested_by=None, profile="experiment"):
     if pass_row:
         rows_ += shortcuts(c, ws, manifest, pass_row, cases, bundles, refs)
         rows_.append(grader_replay(c, ws, manifest, pass_row, cases, bundles, refs))
-        rows_.append(independent(c, pass_row, cases, bundles, refs))
+        rows_.append(independent(c, pass_row, cases, bundles, refs, manifest))
     else:
         rows_.append(
             row(

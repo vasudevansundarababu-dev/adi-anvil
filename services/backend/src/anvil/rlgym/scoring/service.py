@@ -193,6 +193,9 @@ def rubric_cause(result):
         return "environment defect"
     if result.get("critical_failed"):
         return "critical control failed"
+    # D-174: an episode without a final answer says why (the same causes as KYC's), not only that criteria failed.
+    if result.get("no_final") and (result.get("failed") or result.get("blocked")):
+        return NO_FINAL_CAUSES.get(result["no_final"], "no final answer")
     if result.get("failed"):
         return "criteria failed"
     return "missing evidence" if result.get("blocked") else None
