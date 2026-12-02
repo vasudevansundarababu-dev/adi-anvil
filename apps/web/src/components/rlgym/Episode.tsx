@@ -354,8 +354,7 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
             </div>
             <details className="card">
               <summary>Timeline ({v.timeline.length} steps)</summary>
-              <div className="table-wrap">
-                <ClientRows rows={v.timeline} name={'timeline'} text={(x: any) => JSON.stringify(x)} placeholder="Search the timeline">
+                <ClientRows rows={v.timeline} name={'timeline'} text={(x: any) => JSON.stringify(x)} placeholder="Search the timeline" wrap="table-wrap">
                   {(vis1: any[]) => (
                     <table>
                       <thead>
@@ -388,7 +387,6 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                     </table>
                   )}
                 </ClientRows>
-              </div>
               <small>
                 {v.timeline.length} tool calls · {v.timings?.wall_ms ?? '—'} ms · tokens{' '}
                 {v.tokens.in}/{v.tokens.out}
@@ -398,8 +396,7 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
             </details>
             <section className="card">
               <h4>Final output</h4>
-              <div className="table-wrap">
-                <ClientRows rows={v.output.fields} name={'fields'} text={(x: any) => JSON.stringify(x)} placeholder="Search fields">
+                <ClientRows rows={v.output.fields} name={'fields'} text={(x: any) => JSON.stringify(x)} placeholder="Search fields" wrap="table-wrap">
                   {(vis2: any[]) => (
                     <table>
                       <thead>
@@ -423,7 +420,6 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                     </table>
                   )}
                 </ClientRows>
-              </div>
               <small>{v.output.expected_note}</small>
             </section>
           </section>

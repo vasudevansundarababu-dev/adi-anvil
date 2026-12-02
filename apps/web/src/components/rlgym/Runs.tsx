@@ -8,7 +8,7 @@ import Episode from './Episode';
 import Report from './Report';
 import Sme from './Sme';
 import { PolicyMapSummary } from './PolicyMap';
-import { Badge, Failure, Hash, Loading, Search, Tabs, useData, useGym, useClientList, PAGE_SIZE, useUrlPage } from './ui';
+import { Badge, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useClientList, PAGE_SIZE, useUrlPage } from './ui';
 import { HowScored, ScoredBy } from './Scoring';
 import { Verification } from './Verification';
 import { PageHelp } from './help';
@@ -593,9 +593,9 @@ function NewRun() {
             {check.per_model.length === 0 ? (
               <p>Pick at least one model.</p>
             ) : (
+              <>
+              {list_permodel.toolbar('Search models')}
               <div className="table-wrap">
-                <>
-                {list_permodel.search('Search models')}
                 <table>
                   <thead>
                     <tr>
@@ -620,10 +620,10 @@ function NewRun() {
                     ))}
                   </tbody>
                 </table>
-                {list_permodel.empty}
-                {list_permodel.pager}
-              </>
               </div>
+              {list_permodel.empty}
+              {list_permodel.pager}
+              </>
             )}
             <small>
               Episodes = (cases + safety prompts) × models × attempts. The controlled mock spends
@@ -733,9 +733,9 @@ function Compare() {
                 <small>episodes that pass in one run only</small>
               </section>
             </div>
+            <>
+            {list_cmpcrit.toolbar('Search criteria')}
             <div className="table-wrap">
-              <>
-              {list_cmpcrit.search('Search criteria')}
               <table>
                 <thead>
                   <tr>
@@ -760,10 +760,10 @@ function Compare() {
                   ))}
                 </tbody>
               </table>
-              {list_cmpcrit.empty}
-              {list_cmpcrit.pager}
-            </>
             </div>
+            {list_cmpcrit.empty}
+            {list_cmpcrit.pager}
+            </>
           </>
         )}
       </main>
@@ -1019,7 +1019,7 @@ function Overview({ r }: { r: any }) {
           <>
             <h4>Live spend</h4>
             <>
-            {list_spend.search('Search models')}
+            {list_spend.toolbar('Search models')}
             <table className="blocks">
               <thead>
                 <tr>
@@ -1224,9 +1224,9 @@ function Overview({ r }: { r: any }) {
       {r.statistics.by_stratum.length > 0 && (
         <details className="card">
           <summary>Results by stratum ({r.statistics.by_stratum.length})</summary>
+          <>
+          {list_strata.toolbar('Search strata')}
           <div className="table-wrap">
-            <>
-            {list_strata.search('Search strata')}
             <table>
               <thead>
                 <tr>
@@ -1254,18 +1254,18 @@ function Overview({ r }: { r: any }) {
                 ))}
               </tbody>
             </table>
-            {list_strata.empty}
-            {list_strata.pager}
-          </>
           </div>
+          {list_strata.empty}
+          {list_strata.pager}
+          </>
         </details>
       )}
       {r.statistics.systems.length > 0 && (
         <section className="card">
           <h3>Cost</h3>
+          <>
+          {list_cost.toolbar('Search models')}
           <div className="table-wrap">
-            <>
-            {list_cost.search('Search models')}
             <table>
               <thead>
                 <tr>
@@ -1284,10 +1284,10 @@ function Overview({ r }: { r: any }) {
                 ))}
               </tbody>
             </table>
-            {list_cost.empty}
-            {list_cost.pager}
-          </>
           </div>
+          {list_cost.empty}
+          {list_cost.pager}
+          </>
           <small>
             Total {usd(r.cost_so_far_usd)} of {usd(Number(r.budget_usd))} cap. Scoring passes:{' '}
             {r.passes.map((p: any) => `${p.pass} (${p.reason})`).join(', ')}.
@@ -1445,18 +1445,17 @@ function Episodes({ id, r }: { id: string; r: any }) {
                 </tbody>
               </table>
             </div>
-            <div className="row pager" role="navigation" aria-label="Pages">
-              <button disabled={page <= 1} onClick={() => setPage(page - 1)}>
-                Previous
-              </button>
-              <small>
-                Showing {list.data.total ? (page - 1) * PAGE_SIZE + 1 : 0}–{Math.min(list.data.total, page * PAGE_SIZE)} of{' '}
-                {list.data.total} episodes
-              </small>
-              <button disabled={page * PAGE_SIZE >= list.data.total} onClick={() => setPage(page + 1)}>
-                Next
-              </button>
-            </div>
+            {/* D-197: the shared pager (3a.5), server-paged. */}
+            <Pager
+              page={{
+                number: page,
+                pages: Math.max(1, Math.ceil(list.data.total / PAGE_SIZE)),
+                total: list.data.total,
+                per_page: PAGE_SIZE,
+              }}
+              onPage={setPage}
+              noun="episodes"
+            />
             <small>
               Open an episode to see what the model did, step by step, and its answer beside the
               expected one.

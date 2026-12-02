@@ -93,7 +93,7 @@ export default function Home() {
           <small>{b.note}</small>
         </p>
       )}
-      {list.search('Search models')}
+      {list.toolbar('Search models')}
       <div className="table-wrap scroll">
         <table>
           <thead>

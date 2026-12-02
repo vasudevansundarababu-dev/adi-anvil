@@ -56,8 +56,7 @@ export function EnvironmentSummary({
                 chosen. Pinning marks this suite &ldquo;Experiment: not leaderboard-eligible&rdquo;. Changing the
                 project&rsquo;s own rule stays a two-person override. Not checked yet: {o?.not_checked}.
               </small>
-              <div className="table-wrap">
-                <ClientRows rows={o?.versions ?? []} name={'versions'} text={(x: any) => JSON.stringify(x)} placeholder="Search versions">
+                <ClientRows rows={o?.versions ?? []} name={'versions'} text={(x: any) => JSON.stringify(x)} placeholder="Search versions" wrap="table-wrap">
                   {(vis9: any[]) => (
                     <table>
                       <thead>
@@ -113,7 +112,6 @@ export function EnvironmentSummary({
                     </table>
                   )}
                 </ClientRows>
-              </div>
               {draft && (
                 <div className="row">
                   <input

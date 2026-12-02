@@ -52,9 +52,9 @@ function CaseTable({ rows, onView }: { rows: any[]; onView: (id: string) => void
   const outcomes = rows.some((r: any) => r.expected_outcome);
   const list_cases = useClientList<any>(rows, { name: 'cases', text: (r) => JSON.stringify(r) });
   return (
+    <>
+    {list_cases.toolbar('Search cases')}
     <div className="table-wrap scroll" style={{ maxHeight: 360 }}>
-      <>
-      {list_cases.search('Search cases')}
       <table>
         <thead>
           <tr>
@@ -99,10 +99,10 @@ function CaseTable({ rows, onView }: { rows: any[]; onView: (id: string) => void
           ))}
         </tbody>
       </table>
-      {list_cases.empty}
-      {list_cases.pager}
-    </>
     </div>
+    {list_cases.empty}
+    {list_cases.pager}
+    </>
   );
 }
 
@@ -320,8 +320,7 @@ export function EdgeFamilies({
       </div>
       {cat.error && <p className="no">Studio&rsquo;s edge-case catalog could not be read.</p>}
       {cat.data && (
-        <div className="table-wrap">
-          <ClientRows rows={cat.data.families} name={'families'} text={(x: any) => JSON.stringify(x)} placeholder="Search families">
+          <ClientRows rows={cat.data.families} name={'families'} text={(x: any) => JSON.stringify(x)} placeholder="Search families" wrap="table-wrap">
             {(vis10: any[]) => (
               <table>
                 <thead>
@@ -395,7 +394,6 @@ export function EdgeFamilies({
               </table>
             )}
           </ClientRows>
-        </div>
       )}
       {recipeFor && (
         <div className="card">
@@ -534,8 +532,7 @@ export function SafetyTable({ path }: { path: string }) {
         {d.operation_audience.customer_facing.join(', ') || 'none'} · attacks delivered in the{' '}
         {(d.delivered_as ?? '—').replace('_', ' ')}.
       </small>
-      <div className="table-wrap">
-        <ClientRows rows={d.categories} name={'safetycats'} text={(x: any) => JSON.stringify(x)} placeholder="Search categories">
+        <ClientRows rows={d.categories} name={'safetycats'} text={(x: any) => JSON.stringify(x)} placeholder="Search categories" wrap="table-wrap">
           {(vis11: any[]) => (
             <table className="ts-table">
               <thead>
@@ -591,7 +588,6 @@ export function SafetyTable({ path }: { path: string }) {
             </table>
           )}
         </ClientRows>
-      </div>
       {cat && (
         <section className="drawer" role="dialog" aria-label={`Prompts for ${cat.name}`}>
           <div className="between">

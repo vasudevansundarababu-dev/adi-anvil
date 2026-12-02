@@ -282,30 +282,39 @@ function LookupBaseline({ path }: { path: string }) {
           </p>
           <details>
             <summary>Cases</summary>
-            <table>
-              <thead>
-                <tr>
-                  <th>Case</th>
-                  <th>Lookup decided</th>
-                  <th>Reference</th>
-                  <th>Points</th>
-                </tr>
-              </thead>
-              <tbody>
-                {last.cases
-                  .filter((cs: any) => !cs.skipped)
-                  .map((cs: any) => (
-                    <tr key={`${cs.task_id}:${cs.case_id}`}>
-                      <td>
-                        <code>{cs.case_id}</code>
-                      </td>
-                      <td>{Object.values(cs.lookup).join(' · ')}</td>
-                      <td>{Object.values(cs.truth).join(' · ')}</td>
-                      <td className={cs.full_marks ? 'ok' : 'no'}>{cs.points}</td>
+            {/* D-197: paged (10 a page, page in the URL) with its search in a toolbar, as every list (3a). */}
+            <ClientRows
+              rows={last.cases.filter((cs: any) => !cs.skipped)}
+              name={'lookupcases'}
+              text={(x: any) => JSON.stringify(x)}
+              placeholder="Search cases"
+              wrap="table-wrap"
+            >
+              {(visible: any[]) => (
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Case</th>
+                      <th>Lookup decided</th>
+                      <th>Reference</th>
+                      <th>Points</th>
                     </tr>
-                  ))}
-              </tbody>
-            </table>
+                  </thead>
+                  <tbody>
+                    {visible.map((cs: any) => (
+                      <tr key={`${cs.task_id}:${cs.case_id}`}>
+                        <td>
+                          <code>{cs.case_id}</code>
+                        </td>
+                        <td>{Object.values(cs.lookup).join(' · ')}</td>
+                        <td>{Object.values(cs.truth).join(' · ')}</td>
+                        <td className={cs.full_marks ? 'ok' : 'no'}>{cs.points}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </ClientRows>
           </details>
         </>
       )}

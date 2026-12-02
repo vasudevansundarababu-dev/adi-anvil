@@ -447,9 +447,9 @@ function RunsTab({ project }: { project: string }) {
   return (
     <Loading data={data} error={error}>
       {() => (
+        <>
+        {list_pruns.toolbar('Search runs')}
         <div className="table-wrap">
-          <>
-          {list_pruns.search('Search runs')}
           <table>
             <thead>
               <tr>
@@ -491,10 +491,10 @@ function RunsTab({ project }: { project: string }) {
               ))}
             </tbody>
           </table>
-          {list_pruns.empty}
-          {list_pruns.pager}
-        </>
         </div>
+        {list_pruns.empty}
+        {list_pruns.pager}
+        </>
       )}
     </Loading>
   );
@@ -507,9 +507,9 @@ function ExportsTab({ project }: { project: string }) {
   return (
     <Loading data={data} error={error}>
       {() => (
+        <>
+        {list_exports.toolbar('Search exports')}
         <div className="table-wrap">
-          <>
-          {list_exports.search('Search exports')}
           <table>
             <thead>
               <tr>
@@ -562,10 +562,10 @@ function ExportsTab({ project }: { project: string }) {
               ))}
             </tbody>
           </table>
-          {list_exports.empty}
-          {list_exports.pager}
-        </>
         </div>
+        {list_exports.empty}
+        {list_exports.pager}
+        </>
       )}
     </Loading>
   );
@@ -679,9 +679,9 @@ function SelectionRules({
               Configurations are bound per run by rule, like environments (D20). Latest qualified: a
               new version starts a new leaderboard cohort. Pinned: its own leaderboard group.
             </small>
+            <>
+            {list_criteria.toolbar('Search criteria')}
             <div className="table-wrap scroll" style={{ maxHeight: 300 }}>
-              <>
-              {list_criteria.search('Search criteria')}
               <table>
                 <thead>
                   <tr>
@@ -719,10 +719,10 @@ function SelectionRules({
                   ))}
                 </tbody>
               </table>
-              {list_criteria.empty}
-              {list_criteria.pager}
-            </>
             </div>
+            {list_criteria.empty}
+            {list_criteria.pager}
+            </>
             {view.data.evaluator_history.length > 0 && (
               <details>
                 <summary>
@@ -746,9 +746,9 @@ function SelectionRules({
           )}
           <section className="card">
             <h4>Overrides</h4>
+            <>
+            {list_overrides.toolbar('Search overrides')}
             <div className="table-wrap">
-              <>
-              {list_overrides.search('Search overrides')}
               <table>
                 <thead>
                   <tr>
@@ -818,10 +818,10 @@ function SelectionRules({
                   ))}
                 </tbody>
               </table>
-              {list_overrides.empty}
-              {list_overrides.pager}
-            </>
             </div>
+            {list_overrides.empty}
+            {list_overrides.pager}
+            </>
           </section>
           <section className="card">
             <h4>Request a rule change</h4>

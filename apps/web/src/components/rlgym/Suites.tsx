@@ -36,9 +36,9 @@ export function SuitesTab({ project }: { project: string }) {
             A suite always covers all ready tasks of the project. Two runs are comparable only on
             the same suite version.
           </small>
+          <>
+          {list_suites.toolbar('Search suites')}
           <div className="table-wrap">
-            <>
-            {list_suites.search('Search suites')}
             <table>
               <thead>
                 <tr>
@@ -158,10 +158,10 @@ export function SuitesTab({ project }: { project: string }) {
                 })}
               </tbody>
             </table>
-            {list_suites.empty}
-            {list_suites.pager}
-          </>
           </div>
+          {list_suites.empty}
+          {list_suites.pager}
+          </>
           <div className="row">
             <input
               aria-label="New suite name"

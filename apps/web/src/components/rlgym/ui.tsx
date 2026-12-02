@@ -196,9 +196,12 @@ export function useListQuery(filters: string[] = []) {
 export function Pager({
   page,
   onPage,
+  noun,
 }: {
   page?: { number: number; pages: number; total: number; per_page: number } | null;
   onPage: (n: number) => void;
+  // What the list holds, read after the count ("Showing 1–10 of 120 episodes"). Optional.
+  noun?: string;
 }) {
   if (!page) return null;
   // UI standard 3a: "Showing 1–10 of 283" with Previous / Next under the table.
@@ -211,6 +214,7 @@ export function Pager({
       </button>
       <small>
         Showing {first}–{last} of {page.total}
+        {noun ? ` ${noun}` : ''}
       </small>
       <button disabled={page.number >= page.pages} onClick={() => onPage(page.number + 1)}>
         Next
@@ -250,12 +254,13 @@ export function useClientList<T>(
     name,
     text,
     perPage = PAGE_SIZE,
-    alwaysSearch = false,
+    alwaysSearch = true,
   }: {
     name: string;
     text: (row: T) => string;
     perPage?: number;
-    // D-197: show the search box even while the list holds 10 rows or fewer (a list that can grow, in a toolbar).
+    // D-197 (owner, 29 Nov; every list 2 Dec): the search box shows at all times, in the list's toolbar, not only once
+    // the list holds more than 10 rows (UI-STANDARD 3a.2). `false` keeps the old rule for a list that can't grow.
     alwaysSearch?: boolean;
   },
 ) {
@@ -293,16 +298,25 @@ export function useClientList<T>(
     setPageState(n);
     write(q, n);
   };
+  const search = (placeholder: string) =>
+    alwaysSearch || all.length > 10 || q ? (
+      <Search value={q} onChange={setSearch} placeholder={placeholder} />
+    ) : null;
   return {
     visible,
     total: all.length,
     matched: matched.length,
     q,
     searchable: alwaysSearch || all.length > 10 || !!q,
-    search: (placeholder: string) =>
-      alwaysSearch || all.length > 10 || q ? (
-        <Search value={q} onChange={setSearch} placeholder={placeholder} />
-      ) : null,
+    // The bare search box, for a toolbar that also holds filters or the primary action.
+    search,
+    // UI standard 3a (D-197): the list's one toolbar above its table, search at the left, then filters or an action.
+    toolbar: (placeholder: string, extra?: React.ReactNode) => (
+      <div className="toolbar">
+        {search(placeholder)}
+        {extra}
+      </div>
+    ),
     // D-197: a filter outside the list (a dropdown) goes back to page 1 when it changes.
     setPage,
     setSearch,
@@ -327,6 +341,8 @@ export function ClientRows<T>({
   text,
   placeholder,
   perPage = PAGE_SIZE,
+  wrap,
+  tools,
   children,
 }: {
   rows: readonly T[] | null | undefined;
@@ -334,13 +350,17 @@ export function ClientRows<T>({
   text: (row: T) => string;
   placeholder?: string;
   perPage?: number;
+  // D-197: the class of the box the rows sit in ("table-wrap"); the toolbar is above it, the pager under it.
+  wrap?: string;
+  // D-197: the list's filters and primary action, in the same toolbar after the search.
+  tools?: React.ReactNode;
   children: (visible: T[]) => React.ReactNode;
 }) {
   const list = useClientList<T>(rows, { name, text, perPage });
   return (
     <>
-      {placeholder ? list.search(placeholder) : null}
-      {children(list.visible)}
+      {placeholder ? list.toolbar(placeholder, tools) : tools ? <div className="toolbar">{tools}</div> : null}
+      {wrap ? <div className={wrap}>{children(list.visible)}</div> : children(list.visible)}
       {list.empty}
       {list.pager}
     </>

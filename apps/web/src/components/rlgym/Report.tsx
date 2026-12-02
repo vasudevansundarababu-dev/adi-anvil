@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { EdgeCaseForm, edgeBody, edgeReady, emptyEdge, type EdgeParts } from './EdgeCase';
 import { useRouter } from 'next/navigation';
-import { isValidElement, useEffect, useId, useState } from 'react';
+import { isValidElement, useEffect, useId, useRef, useState } from 'react';
 import { GymApiError, get, send, wsBase } from './api';
 import { PolicyMapSummary } from './PolicyMap';
 import { Badge, Failure, Hash, Loading, useClientList, useData, useGym } from './ui';
@@ -327,14 +327,33 @@ function nodeText(n: React.ReactNode): string {
   return '';
 }
 
-// UI standard 3a: every report table is paged (25 rows, page in the URL) and searchable over 10 rows.
-function ModelTable({ head, rows: all }: { head: React.ReactNode[]; rows: React.ReactNode[][] }) {
+// UI standard 3a: every report table is paged (10 rows, page in the URL), its search in a toolbar above it.
+function ModelTable({
+  head,
+  rows: all,
+  filters,
+  resetKey,
+}: {
+  head: React.ReactNode[];
+  rows: React.ReactNode[][];
+  // D-197: the table's own filters, in its one toolbar after the search; a change of `resetKey` goes back to page 1.
+  filters?: React.ReactNode;
+  resetKey?: string;
+}) {
   const name = `t${useId().replace(/[^a-z0-9]/gi, '')}`;
   const list = useClientList<React.ReactNode[]>(all, { name, text: (r) => r.map(nodeText).join(' ') });
+  const seen = useRef(resetKey);
+  useEffect(() => {
+    if (seen.current === resetKey) return;
+    seen.current = resetKey;
+    list.setPage(1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetKey]);
   const rows = list.visible;
   return (
-    <div className="table-wrap">
-      {list.search('Search this table')}
+    <>
+      {list.toolbar('Search this table', filters)}
+      <div className="table-wrap">
       <table>
         <thead>
           <tr>
@@ -355,9 +374,10 @@ function ModelTable({ head, rows: all }: { head: React.ReactNode[]; rows: React.
           ))}
         </tbody>
       </table>
+      </div>
       {list.empty}
       {list.pager}
-    </div>
+    </>
   );
 }
 
@@ -652,7 +672,6 @@ function FailuresView({ id, v, models }: { id: string; v: any; models: Model[] }
   const [cause, setCause] = useState('');
   const [complexity, setComplexity] = useState('');
   const [archetype, setArchetype] = useState('');
-  const [page, setPage] = useState(1);
   const rows = v.episodes.filter(
     (e: any) =>
       (!model || e.system_id === model) &&
@@ -660,7 +679,6 @@ function FailuresView({ id, v, models }: { id: string; v: any; models: Model[] }
       (!complexity || e.complexity === complexity) &&
       (!archetype || e.archetype === archetype),
   );
-  const pages = Math.max(1, Math.ceil(rows.length / 20));
   return (
     <>
       <div className="grid3">
@@ -731,10 +749,13 @@ function FailuresView({ id, v, models }: { id: string; v: any; models: Model[] }
           </Link>,
         ])}
       />
-      <div className="toolbar">
+      {/* D-197: one toolbar (search, then these filters) and one pager, 10 a page, under the table. */}
+      <ModelTable
+        filters={
+      <>
         <label>
           Model{' '}
-          <select value={model} onChange={(e) => (setModel(e.target.value), setPage(1))}>
+          <select value={model} onChange={(e) => setModel(e.target.value)}>
             <option value="">All</option>
             {models.map((m) => (
               <option key={m.system_id} value={m.system_id}>
@@ -753,7 +774,7 @@ function FailuresView({ id, v, models }: { id: string; v: any; models: Model[] }
           return (
             <label key={dim}>
               {dim === 'complexity' ? 'Complexity' : 'Archetype'}{' '}
-              <select value={value} onChange={(e) => (setValue(e.target.value), setPage(1))}>
+              <select value={value} onChange={(e) => setValue(e.target.value)}>
                 <option value="">All</option>
                 {values.map((x) => (
                   <option key={x} value={x}>
@@ -766,7 +787,7 @@ function FailuresView({ id, v, models }: { id: string; v: any; models: Model[] }
         })}
         <label>
           Cause{' '}
-          <select value={cause} onChange={(e) => (setCause(e.target.value), setPage(1))}>
+          <select value={cause} onChange={(e) => setCause(e.target.value)}>
             <option value="">All</option>
             {v.by_cause.map((r: any) => (
               <option key={r.cause} value={r.cause}>
@@ -775,10 +796,11 @@ function FailuresView({ id, v, models }: { id: string; v: any; models: Model[] }
             ))}
           </select>
         </label>
-      </div>
-      <ModelTable
+      </>
+        }
+        resetKey={`${model}|${cause}|${complexity}|${archetype}`}
         head={['Episode', 'Model', 'Score', 'Likely cause', 'Failed criteria', 'SME', '']}
-        rows={rows.slice((page - 1) * 20, page * 20).map((e: any) => [
+        rows={rows.map((e: any) => [
           <span key="e">
             <Link href={`/gym/runs/${id}/episodes/${e.episode_id}?from=report`}>
               {e.task_id} · {e.case_id} · a{e.attempt}
@@ -797,17 +819,6 @@ function FailuresView({ id, v, models }: { id: string; v: any; models: Model[] }
           </Link>,
         ])}
       />
-      <div className="row">
-        <button disabled={page <= 1} onClick={() => setPage(page - 1)}>
-          Previous
-        </button>
-        <small>
-          {rows.length} failed episodes · page {page} of {pages}
-        </small>
-        <button disabled={page >= pages} onClick={() => setPage(page + 1)}>
-          Next
-        </button>
-      </div>
       <section className="card">
         <h3>SME review sample</h3>
         <p>{v.review_sample.state}</p>

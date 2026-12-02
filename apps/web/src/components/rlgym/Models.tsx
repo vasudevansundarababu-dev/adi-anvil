@@ -96,7 +96,6 @@ function ModelList({ kind }: { kind: 'open_weight' | 'frontier' }) {
           New model
         </button>
       </div>
-      <Pager page={list.data?.page} onPage={lq.setPage} />
       {list.data && !list.data.live_enabled && (
         <small>
           Live provider calls are off locally. Models on a real provider are recorded and show “Live
@@ -198,6 +197,7 @@ function ModelList({ kind }: { kind: 'open_weight' | 'frontier' }) {
           </div>
         )}
       </Loading>
+      <Pager page={list.data?.page} onPage={lq.setPage} />
       {form && <ModelForm initial={form} close={() => setForm(null)} done={list.reload} />}
     </>
   );
@@ -759,20 +759,22 @@ function ModelSets() {
   const list_sets = useClientList<any>(sets.data?.items, { name: 'sets', text: (r) => `${r.name ?? ''}` });
   return (
     <>
-      <div className="toolbar">
-        <small>
-          Named, versioned line-ups of model versions. Editing a set creates a new version; runs
-          keep the version they used.
-        </small>
-        <button className="primary" onClick={() => setOpen(true)}>
-          New model set
-        </button>
-      </div>
+      {list_sets.toolbar(
+        'Search model sets',
+        <>
+          <small>
+            Named, versioned line-ups of model versions. Editing a set creates a new version; runs
+            keep the version they used.
+          </small>
+          <button className="primary" onClick={() => setOpen(true)}>
+            New model set
+          </button>
+        </>,
+      )}
       <Loading data={sets.data} error={sets.error}>
         {() => (
+          <>
           <div className="table-wrap">
-            <>
-            {list_sets.search('Search model sets')}
             <table>
               <thead>
                 <tr>
@@ -821,10 +823,10 @@ function ModelSets() {
                 ))}
               </tbody>
             </table>
-            {list_sets.empty}
-            {list_sets.pager}
-          </>
           </div>
+          {list_sets.empty}
+          {list_sets.pager}
+          </>
         )}
       </Loading>
       {open && (
@@ -921,6 +923,7 @@ export function Keys() {
   return (
     <>
       <div className="toolbar">
+        <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search keys" />
         <small>
           The workspace key store: each key is entered once, kept in the encrypted local store and
           never shown again (last four characters only).
@@ -930,10 +933,6 @@ export function Keys() {
           Add key
         </button>
       </div>
-      <div className="toolbar">
-        <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search keys" />
-      </div>
-      <Pager page={data?.page} onPage={lq.setPage} />
       <Loading data={data} error={error}>
         {() => (
           <div className="table-wrap">
@@ -1025,6 +1024,7 @@ export function Keys() {
           </div>
         )}
       </Loading>
+      <Pager page={data?.page} onPage={lq.setPage} />
       {form && (
         <section className="card">
           <h4>{form.rotate ? `Rotate ${form.rotate.name}` : 'Add key'}</h4>

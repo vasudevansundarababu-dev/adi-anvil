@@ -53,7 +53,14 @@ export default function Sme({ runId }: { runId: string }) {
               </h3>
               <small>Batches go to Authoring project {d.project_id}; SMEs decide there.</small>
               {!d.can_send && <p>SME review is available when the run is completed.</p>}
-              <div className="toolbar">
+                <ClientRows
+                  rows={rows}
+                  name={'smerows'}
+                  text={(x: any) => JSON.stringify(x)}
+                  placeholder="Search episodes"
+                  wrap="table-wrap"
+                  tools={
+                    <>
                 <label className="row">
                   <input
                     type="checkbox"
@@ -77,9 +84,9 @@ export default function Sme({ runId }: { runId: string }) {
                 >
                   Send {picked.length} to SME review
                 </button>
-              </div>
-              <div className="table-wrap">
-                <ClientRows rows={rows} name={'smerows'} text={(x: any) => JSON.stringify(x)} placeholder="Search episodes">
+                    </>
+                  }
+                >
                   {(vis3: any[]) => (
                     <table>
                       <thead>
@@ -130,7 +137,6 @@ export default function Sme({ runId }: { runId: string }) {
                     </table>
                   )}
                 </ClientRows>
-              </div>
               <Failure error={failure} />
             </section>
             <div>
@@ -183,8 +189,7 @@ export default function Sme({ runId }: { runId: string }) {
                       ))}
                     </div>
                   )}
-                  <div className="table-wrap">
-                    <ClientRows rows={b.items} name={`batch_${b.id}`} text={(x: any) => JSON.stringify(x)} placeholder="Search this batch">
+                    <ClientRows rows={b.items} name={`batch_${b.id}`} text={(x: any) => JSON.stringify(x)} placeholder="Search this batch" wrap="table-wrap">
                       {(vis4: any[]) => (
                         <table>
                           <thead>
@@ -230,7 +235,6 @@ export default function Sme({ runId }: { runId: string }) {
                         </table>
                       )}
                     </ClientRows>
-                  </div>
                 </section>
               ))}
               <small>

@@ -277,9 +277,9 @@ export function RunDrafts({ run }: { run: any }) {
             Draft pass {cmp.draft_pass} vs reported pass {cmp.base_pass}: {cmp.changed} verdict(s) changed ·{' '}
             <small>{cmp.note}</small>
           </p>
+          <>
+          {list_cmprows.toolbar('Search rows')}
           <div className="table-wrap scroll" style={{ maxHeight: 360 }}>
-            <>
-            {list_cmprows.search('Search rows')}
             <table>
               <thead>
                 <tr>
@@ -306,10 +306,10 @@ export function RunDrafts({ run }: { run: any }) {
                 ))}
               </tbody>
             </table>
-            {list_cmprows.empty}
-            {list_cmprows.pager}
-          </>
           </div>
+          {list_cmprows.empty}
+          {list_cmprows.pager}
+          </>
         </>
       )}
     </details>

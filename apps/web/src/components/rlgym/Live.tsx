@@ -115,7 +115,6 @@ export default function LiveApprovals() {
                 </select>
               </label>
             </div>
-            <Pager page={data.page} onPage={lq.setPage} />
             <table className="blocks">
               <thead>
                 <tr>
@@ -207,6 +206,7 @@ export default function LiveApprovals() {
             {data.items.length === 0 && (
               <small>No live approvals. Runs use the controlled mock.</small>
             )}
+            <Pager page={data.page} onPage={lq.setPage} />
             {admin && (
               <section className="card">
                 <h4>Record a live approval</h4>

@@ -181,7 +181,6 @@ function Environments() {
           Read-only copy of Studio&apos;s environment list. You cannot add, withdraw or delete here.
         </small>
       </div>
-      <Pager page={data?.page} onPage={lq.setPage} />
       <Loading data={data} error={error}>
         {() => (
           <div className="table-wrap">
@@ -253,6 +252,7 @@ function Environments() {
           </div>
         )}
       </Loading>
+      <Pager page={data?.page} onPage={lq.setPage} />
     </>
   );
 }
@@ -1299,7 +1299,6 @@ function Templates() {
         </label>
         <small>Read-only: templates change only in Studio.</small>
       </div>
-      <Pager page={data?.page} onPage={lq.setPage} />
       <Loading data={data} error={error}>
         {() => (
           <div className="table-wrap">
@@ -1366,6 +1365,7 @@ function Templates() {
           </div>
         )}
       </Loading>
+      <Pager page={data?.page} onPage={lq.setPage} />
     </>
   );
 }
@@ -1438,9 +1438,9 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
             </section>
             <section className="card">
               <h4>Criteria and evaluators · pass at {data.pass_mark}</h4>
+              <>
+              {list_tcrit.toolbar('Search criteria')}
               <div className="table-wrap scroll" style={{ maxHeight: 320 }}>
-                <>
-                {list_tcrit.search('Search criteria')}
                 <table>
                   <thead>
                     <tr>
@@ -1466,10 +1466,10 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
                     ))}
                   </tbody>
                 </table>
-                {list_tcrit.empty}
-                {list_tcrit.pager}
-              </>
               </div>
+              {list_tcrit.empty}
+              {list_tcrit.pager}
+              </>
             </section>
             <section className="card">
               <h4>Case dimensions</h4>

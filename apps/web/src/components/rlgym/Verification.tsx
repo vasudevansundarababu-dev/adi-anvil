@@ -121,8 +121,7 @@ export function Verification({ runId }: { runId: string }) {
                     <small>Shadow mode: the candidate is shown for information; it gates nothing.</small>
                   </details>
                 )}
-                <div className="table-wrap">
-                  <ClientRows rows={r.checks} name={'checks'} text={(x: any) => JSON.stringify(x)} placeholder="Search checks">
+                  <ClientRows rows={r.checks} name={'checks'} text={(x: any) => JSON.stringify(x)} placeholder="Search checks" wrap="table-wrap">
                     {(vis5: any[]) => (
                       <table>
                         <thead>
@@ -158,15 +157,13 @@ export function Verification({ runId }: { runId: string }) {
                       </table>
                     )}
                   </ClientRows>
-                </div>
                 <details>
                   <summary>Regression fixtures</summary>
                 <small>
                   Synthetic KYC episodes the independent assertions must judge correctly. Their
                   expected outcomes await an SME.
                 </small>
-                <div className="table-wrap">
-                  <ClientRows rows={r.fixtures ?? []} name={'fixtures'} text={(x: any) => JSON.stringify(x)} placeholder="Search fixtures">
+                  <ClientRows rows={r.fixtures ?? []} name={'fixtures'} text={(x: any) => JSON.stringify(x)} placeholder="Search fixtures" wrap="table-wrap">
                     {(vis6: any[]) => (
                       <table>
                         <thead>
@@ -202,7 +199,6 @@ export function Verification({ runId }: { runId: string }) {
                       </table>
                     )}
                   </ClientRows>
-                </div>
                 </details>
               </>
             )}
