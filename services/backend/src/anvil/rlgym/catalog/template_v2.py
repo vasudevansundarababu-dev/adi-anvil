@@ -290,8 +290,86 @@ def template_checks(profile):
 
 
 def check_criterion(control_id, check):
-    """A1 §3: a control's configuration criterion, <kind>-<control id in lower case> (e.g. trace-cf1)."""
+    """A1 §3: a control's configuration criterion, <kind>-<control id in lower case> (e.g. trace-cf1). D-220: a
+    criterion's check names its configuration the same way (field_match-c1)."""
     return f"{check.get('kind')}-{str(control_id).lower()}"
+
+
+def template_criterion_checks(profile):
+    """D-220 (owner, 2 Dec): {criterion id: check} for the criteria the template gives a check of their own,
+    `declaredScale.criterionChecks` [{id, check {kind, params, summary}}]. Like a control's (A1), the check is graded
+    only by a configuration of its kind and criterion (<kind>-<id lower>) whose params are the check's (JCS)."""
+    s = (profile or {}).get("declaredScale") or {}
+    entries = s.get("criterionChecks") if isinstance(s, dict) else None
+    out = {}
+    for x in entries if isinstance(entries, list) else []:
+        if isinstance(x, dict) and isinstance(x.get("id"), str) and x["id"] and x.get("check") is not None:
+            out[x["id"]] = x["check"]
+    return out
+
+
+def criterion_check_problems(profile):
+    """Why the template's criterion checks can't be run (D-220, checked at activation): criterionChecks is a list of
+    exactly {id, check}, each id once and none a critical failure's; each check is exactly {kind, params, summary} like
+    A1's, its kind an in-process kind the template allows, its params with no mode (modes are the controls' checks)
+    and valid for the kind, at most 8 KB as JCS."""
+    from anvil.rlgym.runs import content
+    from anvil.rlgym.scoring import kinds
+
+    s = (profile or {}).get("declaredScale") or {}
+    out = []
+    if isinstance(s, dict) and "criterion_checks" in s:
+        # Refused, never ignored: a check the RL Gym didn't read would leave its criterion ungraded by it.
+        out.append("declaredScale.criterion_checks: the template profile states criterion checks as criterionChecks "
+                   "(camelCase); criterion_checks is the task rubric's spelling")
+    if not isinstance(s, dict) or "criterionChecks" not in s:
+        return out
+    entries = s.get("criterionChecks")
+    if not isinstance(entries, list):
+        return out + ["declaredScale.criterionChecks is a list of {id, check}"]
+    allowed = grader_kinds(profile)
+    controls = set(template_checks(profile)) | {c["id"] for c in template_scale(profile)["critical_failures"]}
+    seen = set()
+    for i, x in enumerate(entries):
+        if not isinstance(x, dict) or set(x) != {"id", "check"}:
+            out.append(f"criterionChecks[{i}] is exactly {{id, check}}")
+            continue
+        cid, check = x.get("id"), x.get("check")
+        if not isinstance(cid, str) or not cid:
+            out.append(f"criterionChecks[{i}] needs a criterion id")
+            continue
+        if cid in seen:
+            out.append(f"criterion {cid}: its check is declared twice")
+        seen.add(cid)
+        if cid in controls:
+            out.append(f"criterion {cid}: {cid} is a critical failure; its check goes on the critical failure")
+        if not isinstance(check, dict) or set(check) != CHECK_KEYS:
+            out.append(f"criterion {cid}: its check is {{kind, params, summary}}, with no other keys")
+            continue
+        summary = check.get("summary")
+        if not isinstance(summary, str) or not summary.strip() or len(summary) > SUMMARY_MAX:
+            out.append(f"criterion {cid}: its check's summary is 1–{SUMMARY_MAX} characters of plain words")
+        kind, params = check.get("kind"), check.get("params")
+        if kind not in kinds.IN_PROCESS:
+            out.append(f"criterion {cid}: its check's kind {kind!r} is not one the RL Gym grades in process "
+                       f"({', '.join(kinds.IN_PROCESS)})")
+            continue
+        if allowed is not None and kind not in allowed:
+            out.append(f"criterion {cid}: its check's kind {kind!r} is not one of the template's grader kinds")
+        if not isinstance(params, dict) or kinds.has_mode(params):
+            out.append(f"criterion {cid}: its check's params are an object with no mode (modes are the critical "
+                       "failures' checks)")
+            continue
+        out += [f"criterion {cid}: {p}" for p in kinds.problems({"kind": kind, "config": params})]
+        try:
+            size = len(content.canonical(params).encode("utf-8"))
+        except content.CanonicalError as exc:
+            out.append(f"criterion {cid}: its check's params can't be canonicalized ({exc})")
+            continue
+        if size > kinds.CHECK_PARAMS_MAX_BYTES:
+            out.append(f"criterion {cid}: its check's params are {size} bytes; at most "
+                       f"{kinds.CHECK_PARAMS_MAX_BYTES} (JCS)")
+    return out
 
 
 def check_problems(profile, refuse):
@@ -369,6 +447,55 @@ def rubric_check_problems(rubric, profile):
         if grader.get("kind") != check.get("kind") or grader.get("criterion") != check_criterion(cid, check):
             out.append(f"critical failure {cid}: its grader must be {{kind: {check.get('kind')}, criterion: "
                        f"{check_criterion(cid, check)}}}")
+    return out + rubric_criterion_check_problems(rubric, profile)
+
+
+def rubric_criterion_checks(rubric):
+    """The copies of criterion checks a task's rubric carries (D-220), {criterion id: [check, …]}: on the criterion
+    itself (`check`) or in its declared scale (`criterion_checks` [{id, check}]). Authoring needn't copy them; the
+    template's are what is graded. Only an object is a copy (as for a control's check, A1)."""
+    out = {}
+    for c in (rubric or {}).get("criteria") or []:
+        if isinstance(c, dict) and isinstance(c.get("check"), dict):
+            out.setdefault(c.get("criterion_id"), []).append(c["check"])
+    scale = (rubric or {}).get("declared_scale")
+    listed = scale.get("criterion_checks") if isinstance(scale, dict) else None
+    for c in listed if isinstance(listed, list) else []:
+        if isinstance(c, dict) and isinstance(c.get("check"), dict):
+            out.setdefault(c.get("id"), []).append(c["check"])
+    return out
+
+
+def same_check(mine, theirs):
+    """A1 S6: two checks are the same when their {kind, params} are (params by JCS hash); the summary isn't compared."""
+    from anvil.rlgym.scoring import kinds
+
+    return isinstance(mine, dict) and isinstance(theirs, dict) and mine.get("kind") == theirs.get("kind") and \
+        kinds.params_sha256(mine.get("params")) == kinds.params_sha256(theirs.get("params"))
+
+
+def rubric_criterion_check_problems(rubric, profile):
+    """Why a task's rubric doesn't follow its template's criterion checks (D-220): each criterion the template checks
+    is in the rubric, with grader {kind, criterion: <kind>-<id lower>} (field_match-c1); a copy of a check in the rubric
+    is its template's as written; a criterion the template doesn't check carries none."""
+    declared = template_criterion_checks(profile)
+    criteria = {c.get("criterion_id"): c for c in (rubric or {}).get("criteria") or [] if isinstance(c, dict)}
+    out = []
+    for cid, copies in sorted(rubric_criterion_checks(rubric).items(), key=lambda kv: str(kv[0])):
+        theirs = declared.get(cid)
+        if theirs is None:
+            out.append(f"criterion {cid}: the rubric carries a check its template doesn't declare")
+        elif not all(same_check(m, theirs) for m in copies):
+            out.append(f"criterion {cid}: the rubric's copy of its check isn't its template's as written")
+    for cid, check in sorted(declared.items()):
+        got = criteria.get(cid)
+        if got is None:
+            out.append(f"criterion {cid}: the template checks it, and the rubric has no criterion {cid}")
+            continue
+        grader = got.get("grader") or {}
+        if grader.get("kind") != check.get("kind") or grader.get("criterion") != check_criterion(cid, check):
+            out.append(f"criterion {cid}: its grader must be {{kind: {check.get('kind')}, criterion: "
+                       f"{check_criterion(cid, check)}}}")
     return out
 
 
@@ -376,6 +503,13 @@ def grader_kinds(profile):
     """The grader kinds the template allows a criterion to name, or None when it doesn't restrict them."""
     gk = (profile or {}).get("graderKinds")
     return set(gk) if isinstance(gk, list) else None
+
+
+def output_fields(profile):
+    """The output contract's field names (its properties), or None when it states none."""
+    contract = (profile or {}).get("outputContract")
+    props = contract.get("properties") if isinstance(contract, dict) else None
+    return set(props) if isinstance(props, dict) else None
 
 
 def decision_values(profile):

@@ -333,7 +333,7 @@ def admission_check(ctx, body):
                 continue
             prof, why = s7.profile(s7_section)
             if prof and prof.get("source") == "rubric":
-                prof, why = _resolve_rubric_graders(ctx, project, prof, activation)
+                prof, why = _resolve_rubric_graders(ctx, project, prof, activation, rubric=s7_section)
                 # The runner snapshots the end state for graders that read it (state, rule_engine); a neutral flag,
                 # so the worker never reads grading configuration.
                 if prof and {g["kind"] for g in prof["graders"].values()} & {"state", "rule_engine"}:
@@ -996,7 +996,7 @@ def _next_id(c):
     return "run-" + f"{c.execute('SELECT nextval(%s) n', ('runs.run_number',)).fetchone()['n']:04d}"
 
 
-def _resolve_rubric_graders(ctx, project, prof, activation=None):
+def _resolve_rubric_graders(ctx, project, prof, activation=None, rubric=None):
     """E-022 §3/§4 (RL Gym review A6; contracts-e022 draft 3 §9): each criterion and critical control of a task's rubric
     is graded by an RL Gym evaluator version (a grader-kind configuration, qualified on its own known cases), never by a
     configuration written into the rubric. The rubric names only the kind; the project's evaluator rule for the
@@ -1006,6 +1006,10 @@ def _resolve_rubric_graders(ctx, project, prof, activation=None):
     only by a configuration of the check's kind and criterion whose params are the check's (JCS hash), and the rubric's
     check must still be the activation template's; a mode configuration grades nothing else. A check that reads the
     template's refused operations is frozen with them (the activation's `refuse`).
+    D-220 (owner, 2 Dec): a criterion the activation template gives a check (declaredScale.criterionChecks, e.g. UC1's
+    C1) is graded the same way, by the template's check: the rubric's grader names its criterion (field_match-c1), any
+    copy of the check in the `rubric` is the template's as written, and the bound configuration's kind, criterion and
+    params (JCS) are the check's. A configuration made for a criterion's check grades no other criterion.
     → (profile with frozen graders, None) or (None, reason)."""
     from anvil.rlgym.catalog import evaluators, selection, template_v2
     from anvil.rlgym.plugins import service as plugins
@@ -1028,6 +1032,23 @@ def _resolve_rubric_graders(ctx, project, prof, activation=None):
                        f"{grader_kinds.params_sha256((mine or {}).get('params'))[:12] if mine else 'none'}…)")
     refused = [r["operation_id"] for r in (activation or {}).get(template_v2.REFUSE_FIELD) or []
                if isinstance(r, dict) and r.get("operation_id")]
+    # D-220: the criteria the template checks are graded by its checks, as the controls are by theirs.
+    criterion_checks = template_v2.template_criterion_checks((activation or {}).get(template_v2.PROFILE_FIELD))
+    graded_checks = dict(checks)
+    for cid, theirs in sorted(criterion_checks.items()):
+        if cid not in prof["weights"] or cid in (prof.get("controls") or []):
+            bad.append(f"{cid}: the template checks this criterion, and the rubric has no criterion {cid}")
+            continue
+        copies = template_v2.rubric_criterion_checks(rubric).get(cid) or []
+        if not all(template_v2.same_check(m, theirs) for m in copies):
+            bad.append(f"{cid}: the rubric's copy of its check isn't its template's as written (template "
+                       f"{grader_kinds.params_sha256(theirs.get('params'))[:12]}…)")
+            continue
+        graded_checks[cid] = theirs
+    stray = sorted(c for c in template_v2.rubric_criterion_checks(rubric) if c not in criterion_checks)
+    if stray:
+        bad.append(f"{', '.join(map(str, stray))}: the rubric carries a criterion check its template doesn't declare")
+    reserved = {template_v2.check_criterion(cid, chk): cid for cid, chk in criterion_checks.items()}
     for cid, g in sorted(prof["graders"].items()):
         row = ctx.c.execute(
             """SELECT configuration_id, kind, pinned_version FROM projects.evaluator_selection_rules
@@ -1051,7 +1072,13 @@ def _resolve_rubric_graders(ctx, project, prof, activation=None):
             bad.append(f"{cid}: the rubric names {g['kind']}, {label} grades with {cfg.get('kind')}")
             continue
         params = cfg.get("params") or {}
-        check = checks.get(cid)
+        check = graded_checks.get(cid)
+        if check is None and reserved.get(pick.get("criterion_id")) not in (None, cid):
+            # D-220: a criterion check's configuration grades only that criterion (as a mode configuration grades only
+            # its control).
+            bad.append(f"{cid}: {label} is {reserved[pick['criterion_id']]}'s check configuration; {cid} carries no "
+                       "check")
+            continue
         if check is not None:
             # A1 §3: what is graded is exactly the check the rubric carries: same kind, criterion and params (JCS).
             want_criterion = template_v2.check_criterion(cid, check)

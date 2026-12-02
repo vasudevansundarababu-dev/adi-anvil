@@ -1342,13 +1342,39 @@ def remove_override(c, ws, actor, short_id):
     return c.execute("SELECT * FROM projects.rule_overrides WHERE id=%s", (row["id"],)).fetchone()
 
 
+def _project_criterion_checks(c, ws, pid):
+    """D-220: {criterion id: check} the project's template version gives its criteria (declaredScale.criterionChecks
+    of its activation); {} when it gives none (KYC, and every template before D-220)."""
+    from anvil.rlgym.catalog import template_v2
+
+    row = c.execute(
+        f"""SELECT a.{template_v2.PROFILE_FIELD} AS profile FROM projects.projects p
+              JOIN catalog.template_activations a ON a.workspace_id=p.workspace_id AND a.template_id=p.template_id
+               AND a.version=p.template_version
+            WHERE p.workspace_id=%s AND p.project_id=%s""",
+        (ws, pid),
+    ).fetchone()
+    return template_v2.template_criterion_checks((row or {}).get("profile"))
+
+
+def _criterion_check_owners(c, ws, pid):
+    """D-220: {<kind>-<id lower>: criterion id}, the configuration criterion of each of the template's criterion checks
+    (field_match-c1 → C1); such a configuration grades only its own criterion."""
+    from anvil.rlgym.catalog import template_v2
+
+    return {template_v2.check_criterion(cid, chk): cid for cid, chk in _project_criterion_checks(c, ws, pid).items()
+            if isinstance(chk, dict)}
+
+
 def _rubric_items(c, ws, pid):
     """[(task_id, revision, item)] for every criterion and critical control the rubrics of the project's current tasks
     (ready or blocked) declare: item = {criterion_id, text, kind, control, check}. `check` is a critical control's check
-    as its rubric carries it (contracts-e022 addendum A1), else None."""
+    as its rubric carries it (contracts-e022 addendum A1), or a criterion's check as its template declares it (D-220:
+    the template's is what is graded), else None."""
     from anvil.rlgym.projects import task_keys
     from anvil.rlgym.scoring import s7
 
+    criterion_checks = _project_criterion_checks(c, ws, pid)
     out = []
     for row in c.execute(
         """SELECT t.task_id, t.revision, t.title, p.content FROM projects.task_imports t JOIN projects.task_payloads p
@@ -1363,7 +1389,10 @@ def _rubric_items(c, ws, pid):
                               *((x, True) for x in rubric.get("critical_failures") or [])]:
             cid = isinstance(item, dict) and (item.get("criterion_id") or item.get("id"))
             if cid:
-                check = item.get("check") if control and isinstance(item.get("check"), dict) else None
+                if control:
+                    check = item.get("check") if isinstance(item.get("check"), dict) else None
+                else:
+                    check = criterion_checks.get(cid) if isinstance(criterion_checks.get(cid), dict) else None
                 out.append((row["task_id"], row["revision"], {"criterion_id": cid, "text": item.get("text") or cid,
                                                                "kind": (item.get("grader") or {}).get("kind"),
                                                                "control": control, "task_title": row["title"],
@@ -1378,15 +1407,20 @@ def _check_key(check):
     return None if check is None else (check.get("kind"), grader_kinds.params_sha256(check.get("params")))
 
 
-def check_fit(criterion, check, kind, criterion_id, params):
+def check_fit(criterion, check, kind, criterion_id, params, reserved=None):
     """Why a grader-kind configuration version can't grade a rubric criterion or control (None when it can). A1 §2/§3:
     a control with a check is graded only by a configuration of the check's kind and criterion whose params are the
-    check's (JCS hash); a configuration with a mode (a control's check) grades nothing else."""
+    check's (JCS hash); a configuration with a mode (a control's check) grades nothing else. D-220: the same for a
+    criterion with a check; `reserved` {<kind>-<id lower>: criterion id} names the configurations made for the
+    template's criterion checks, which grade no other criterion."""
     from anvil.rlgym.catalog import template_v2
     from anvil.rlgym.scoring import kinds as grader_kinds
 
     if check is None:
-        return "it is a control's check configuration" if grader_kinds.has_mode(params) else None
+        if grader_kinds.has_mode(params):
+            return "it is a control's check configuration"
+        owner = (reserved or {}).get(criterion_id)
+        return f"it is {owner}'s check configuration" if owner not in (None, criterion) else None
     want = template_v2.check_criterion(criterion, check)
     have_sha, want_sha = grader_kinds.params_sha256(params), grader_kinds.params_sha256(check.get("params"))
     if kind != check.get("kind") or criterion_id != want or have_sha != want_sha:
@@ -1412,6 +1446,7 @@ def rubric_bindings(c, ws, pid):
     if not named:
         return []
     rules = {r["criterion_id"]: r for r in _current_eval_rules(c, ws, pid)}
+    reserved = _criterion_check_owners(c, ws, pid)
     kinds = sorted({k for r in named.values() for k in r["kinds"] if k})
     versions = c.execute(
         """SELECT id, version, state, criterion_id, config->>'kind' AS kind, config->'params' AS params
@@ -1430,13 +1465,16 @@ def rubric_bindings(c, ws, pid):
         if rule:
             pick, _, why = selection.resolve_evaluator(c, ws, rule)
             if pick and one_check and (unfit := check_fit(cid, check, (pick["config"] or {}).get("kind"),
-                                                          pick.get("criterion_id"), (pick["config"] or {}).get("params"))):
+                                                          pick.get("criterion_id"), (pick["config"] or {}).get("params"),
+                                                          reserved)):
                 pick, why = None, f"{pick['id']} v{pick['version']}: {unfit}"
         # A1 §3: the picker offers a control only configurations whose kind, criterion and params match its check, and
-        # a criterion or a control without a check only configurations without a mode.
+        # a criterion or a control without a check only configurations without a mode (D-220: and not made for another
+        # criterion's check).
         configs = {}
         for v in versions:
-            if v["kind"] == kind and one_check and not check_fit(cid, check, v["kind"], v["criterion_id"], v["params"]):
+            if v["kind"] == kind and one_check and not check_fit(cid, check, v["kind"], v["criterion_id"], v["params"],
+                                                                 reserved):
                 entry = configs.setdefault(v["id"], {"configuration_id": v["id"], "kind": v["kind"], "versions": []})
                 entry["versions"].append({"version": v["version"], "state": v["state"]})
         conflict = None
@@ -1522,7 +1560,7 @@ def _bind_rubric_criterion(c, ws, actor, pid, criterion, body, current, reason):
     require(len(checks_named) == 1, "BINDING_INCOMPATIBLE",
             f"The tasks' rubrics carry different checks for {criterion}; one evaluator version can't grade both")
     unfit = check_fit(criterion, next(iter(checks_named.values())), cfg.get("kind"), pick.get("criterion_id"),
-                      cfg.get("params"))
+                      cfg.get("params"), _criterion_check_owners(c, ws, pid))
     require(unfit is None, "BINDING_INCOMPATIBLE", f"{pick['id']} v{pick['version']} can't be bound to {criterion}: {unfit}")
     note = (f"{criterion} → {configuration_id} {rule_label(rule)}"
             f"{' v' + str(rule['pinned_version']) if kind == 'pinned' else ''} · v{pick['version']} · by {actor.name} · {reason}")

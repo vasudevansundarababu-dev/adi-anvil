@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { GymApiError, get, send, startAction, when, wsBase } from './api';
 import { Badge, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery, useClientList } from './ui';
 import { PageHelp } from './help';
+import { numberProblem } from './modelForm';
 
 const STATUS_TONE: Record<string, string> = {
   Ready: 'ready',
@@ -289,6 +290,12 @@ function ModelForm({
   }, [defaults.data, provider]);
   async function save() {
     setFailure(null);
+    // D-221: a number the API would refuse is named here and nothing is sent.
+    const problem = numberProblem({ temperature, maxTokens, timeout, maxObs, rpm, spend });
+    if (problem) {
+      setFailure(new GymApiError({ code: 'VALIDATION_FAILED', status: 0, message: problem }));
+      return;
+    }
     setSaving(true);
     const body = {
       kind,
@@ -345,7 +352,9 @@ function ModelForm({
       done();
       close();
     } catch (e) {
-      console.error('[rlgym] model save failed:', e);
+      // D-221: the API's refusal is shown in the form (D-052), so it isn't also a console error; only an unexpected
+      // failure (no API answer) is noted for debugging.
+      if (!(e instanceof GymApiError)) console.warn('[rlgym] model save failed:', e);
       setFailure(
         e instanceof GymApiError
           ? e

@@ -579,6 +579,8 @@ def routes():
                     "receipts": receipts,
                     "history": history,
                     "used_by": used,
+                    "source_template_name": evaluators.source_template_name(
+                        ctx.c, ctx.ws, row.get("source_template_id"), row.get("source_template_version")),
                 },
                 request,
             )

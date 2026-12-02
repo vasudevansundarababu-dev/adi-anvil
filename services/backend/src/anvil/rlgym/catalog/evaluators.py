@@ -914,11 +914,25 @@ def framework_state(c, ws, actor, fid, target, reason):
     }
 
 
+def source_template_name(c, ws, template_id, version):
+    """D-219: the title of a configuration's own source template version, as its activation names it (None when that
+    version isn't activated in this workspace)."""
+    row = c.execute(
+        "SELECT name FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version=%s",
+        (ws, template_id, version),
+    ).fetchone()
+    return row["name"] if row else None
+
+
 def list_configurations(c, ws, q=None, state=None):
+    # D-219: each configuration names its own source template version (its activation's title), never a fixed one.
     sql = """SELECT e.*, f.runtime_id, f.version AS framework_version,
-               r.checks AS known_case_checks, r.result AS known_case_result, r.issued_at AS known_case_at
+               r.checks AS known_case_checks, r.result AS known_case_result, r.issued_at AS known_case_at,
+               a.name AS source_template_name
              FROM catalog.evaluator_configurations e JOIN catalog.framework_versions f ON f.id=e.framework_version_id
              LEFT JOIN catalog.qualification_receipts r ON r.receipt_id=e.known_case_receipt_id
+             LEFT JOIN catalog.template_activations a ON a.workspace_id=e.workspace_id
+               AND a.template_id=e.source_template_id AND a.version=e.source_template_version
              WHERE e.workspace_id=%s"""
     params = [ws]
     if q:

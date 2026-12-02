@@ -9,6 +9,7 @@ import { GymApiError, get, send, short, startAction, when, wsBase } from './api'
 import { Keys, Models } from './Models';
 import { PageHelp } from './help';
 import { labelOf } from './RLGym';
+import { templateTitle } from './templateTitle';
 import { Badge, Env, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery, useClientList, ClientRows } from './ui';
 
 export default function Admin({ parts }: { parts: string[] }) {
@@ -785,7 +786,10 @@ function ConfigurationsTab() {
                         <td>
                           <small>{knownCases(e)}</small>
                         </td>
-                        <td>Golden KYC V{e.source_template_version}</td>
+                        <td>
+                          {templateTitle(e)}
+                          <small>{e.source_template_id}</small>
+                        </td>
                         <td>
                           {e.used_by.map((p: any) => p.name).join(', ') ||
                             (e.replaced_by_version ? `replaced by v${e.replaced_by_version}` : '—')}
@@ -1157,7 +1161,7 @@ function EvaluatorPage({ cid, version }: { cid: string; version: string }) {
                 <dt>Created from</dt>
                 <dd>
                   {data.created_by === 'studio'
-                    ? `Studio S7 binding · ${data.source_template_key} V${data.source_template_version} · via A-06 · ${when(data.created_at)}`
+                    ? `Studio S7 binding · ${templateTitle(data)} (${data.source_template_id}) · via A-06 · ${when(data.created_at)}`
                     : `Fix version created by the RL Gym · fix of v${data.fix_of_version} · ${data.fix_reason}`}
                 </dd>
                 <dt>Used by</dt>

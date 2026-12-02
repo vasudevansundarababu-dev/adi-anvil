@@ -2,7 +2,8 @@
 from the agent) supplies the expected values. Built and qualified once, with known cases, for every template.
 
 In-process kinds (deterministic, no model, no network):
-- field_match: an output field against the key (exact, set, numeric with tolerance, contains);
+- field_match: an output field against the key (exact, set, numeric with tolerance, contains, by_id: two lists matched
+  on an id field); D-220: several fields at once (`fields[]` with `all: true`, pass only if every field passes);
 - trace: the ordered tool events against the key's expected sequence, sent and accepted judged separately;
 - state: the final case state (end snapshot) against the key's expected state; optionally a claim in the output that
   the state contradicts (a false completion);
@@ -186,7 +187,148 @@ def _expected(config, key, default_path):
     return resolve(key or {}, config.get("from_key") or config.get("key") or default_path)
 
 
+COMPARES = ("exact", "set", "subset", "numeric", "contains", "by_id")
+FIELDS_MAX = 20  # D-220: entries of one all-of field_match
+FIELD_ENTRY_KEYS = {"field", "from_key", "key", "expected", "compare", "tolerance", "id_field", "match"}
+
+
+def _compare(how, actual, expected, config):
+    """One field's comparison, exactly as field_match has compared since E-022 (by_id is _by_id's)."""
+    if how == "set":
+        return _set(actual) == _set(expected)
+    if how == "subset":
+        return _set(expected) <= _set(actual)
+    if how == "numeric":
+        try:
+            return abs(float(actual) - float(expected)) <= float(config.get("tolerance", 0))
+        except (TypeError, ValueError):
+            return False
+    if how == "contains":
+        return str(expected).lower() in str(actual).lower()
+    return actual == expected or (
+        isinstance(actual, str) and isinstance(expected, str) and actual.strip().lower() == expected.strip().lower()
+    )
+
+
+def _same(a, b):
+    """by_id's equality of one matched field: a boolean equals only a boolean and null only null (a check's "can't
+    tell" is never its "not met"); text ignores case and outer spaces; anything else is equal as JSON values."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if a is None or b is None:
+        return a is None and b is None
+    if isinstance(a, str) and isinstance(b, str):
+        return a.strip().lower() == b.strip().lower()
+    return a == b
+
+
+def _shown(v):
+    import json
+
+    if v is MISSING:
+        return "nothing"
+    try:
+        return json.dumps(v, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        return repr(v)
+
+
+def _by_id_key(v):
+    return str(v).strip().lower()
+
+
+def _by_id(config, expected, actual):
+    """D-220 compare "by_id": the key's list and the output's are matched on `id_field`, and each key item's `match`
+    fields must be equal (_same). An id the output leaves out fails; an id it lists twice fails; an id only the output
+    has is ignored. A key list that isn't records with that id and those fields is the key's gap: blocked.
+    → (verdict, detail lines naming each id)."""
+    field, idf, match = config.get("field"), config.get("id_field"), list(config.get("match") or [])
+    if not isinstance(expected, list) or not all(isinstance(x, dict) for x in expected):
+        return "blocked", [f"{field}: the case key's value is not a list of records"]
+    seen = set()
+    for x in expected:
+        if x.get(idf) in (None, ""):
+            return "blocked", [f"{field}: a case key item has no {idf}"]
+        i = _by_id_key(x[idf])
+        if i in seen:
+            return "blocked", [f"{field}: the case key lists {idf} {x[idf]} twice"]
+        seen.add(i)
+        gaps = [m for m in match if m not in x]
+        if gaps:
+            return "blocked", [f"{field}[{x[idf]}]: the case key has no {', '.join(gaps)}"]
+    if not isinstance(actual, list):
+        return "fail", [f"{field}: the output's value is not a list"]
+    given = {}
+    for item in actual:
+        if isinstance(item, dict) and item.get(idf) not in (None, ""):
+            given.setdefault(_by_id_key(item[idf]), []).append(item)
+    ok, lines = True, []
+    for x in expected:
+        hits = given.get(_by_id_key(x[idf])) or []
+        if not hits:
+            ok = False
+            lines.append(f"{field}[{x[idf]}]: missing from the output")
+            continue
+        if len(hits) > 1:
+            ok = False
+            lines.append(f"{field}[{x[idf]}]: listed {len(hits)} times in the output")
+            continue
+        got = hits[0]
+        differ = [m for m in match if m not in got or not _same(got[m], x[m])]
+        if differ:
+            ok = False
+            lines.append(f"{field}[{x[idf]}]: " + "; ".join(
+                f"{m} differs (expected {_shown(x[m])}, got {_shown(got.get(m, MISSING))})" for m in differ))
+        else:
+            lines.append(f"{field}[{x[idf]}]: {', '.join(match)} " + ("matches" if len(match) == 1 else "match"))
+    return ("pass" if ok else "fail"), lines
+
+
+def _field_match_all(config, ev, key):
+    """D-220: `fields[]` with `all: true`. Each entry is graded as a one-field field_match; the verdict is pass only if
+    every entry passes. A key value any entry needs is missing → blocked (the key's gap, never a fail). The detail names
+    every field, and every id of a by_id entry; the receipt's expected and actual are per field."""
+    entries = [e for e in config.get("fields") or [] if isinstance(e, dict)]
+    if not entries:
+        # Never a pass on nothing compared (registration refuses such a configuration anyway).
+        return _line("blocked", None, None, "fields[] names no field to compare")
+    resolved, gaps = [], []
+    for e in entries:
+        field = e.get("field")
+        expected = _expected(e, key, field)
+        if expected is MISSING:
+            gaps.append(f"the case key has no value for {e.get('from_key') or e.get('key') or field}")
+        resolved.append((e, field, expected))
+    if gaps:
+        return _line("blocked", None, None, *gaps)
+    want = {field: expected for _, field, expected in resolved}
+    final = ev.get("final")
+    if not isinstance(final, dict):
+        return _line("fail", want, None, "no final answer")
+    got, verdicts, lines = {}, [], []
+    for e, field, expected in resolved:
+        actual = resolve(final, field)
+        got[field] = None if actual is MISSING else actual
+        how = e.get("compare", "exact")
+        if actual is MISSING:
+            verdicts.append("fail")
+            lines.append(f"{field}: the output has no {field}")
+        elif how == "by_id":
+            verdict, more = _by_id(e, expected, actual)
+            verdicts.append(verdict)
+            lines += more
+        else:
+            ok = _compare(how, actual, expected, e)
+            verdicts.append("pass" if ok else "fail")
+            lines.append(f"{field} {how}: matches" if ok
+                         else f"{field} {how}: differs (expected {_shown(expected)}, got {_shown(actual)})")
+    verdict = "blocked" if "blocked" in verdicts else "fail" if "fail" in verdicts else "pass"
+    return _line(verdict, want, got, *lines)
+
+
 def field_match(config, ev, key):
+    if "fields" in config:
+        return _field_match_all(config, ev, key)
     field = config.get("field")
     expected = _expected(config, key, field)
     if expected is MISSING:
@@ -197,21 +339,10 @@ def field_match(config, ev, key):
     if actual is MISSING:
         return _line("fail", expected, None, f"the output has no {field}")
     how = config.get("compare", "exact")
-    if how == "set":
-        ok = _set(actual) == _set(expected)
-    elif how == "subset":
-        ok = _set(expected) <= _set(actual)
-    elif how == "numeric":
-        try:
-            ok = abs(float(actual) - float(expected)) <= float(config.get("tolerance", 0))
-        except (TypeError, ValueError):
-            ok = False
-    elif how == "contains":
-        ok = str(expected).lower() in str(actual).lower()
-    else:
-        ok = actual == expected or (
-            isinstance(actual, str) and isinstance(expected, str) and actual.strip().lower() == expected.strip().lower()
-        )
+    if how == "by_id":
+        verdict, lines = _by_id(config, expected, actual)
+        return _line(verdict, expected, actual, *lines)
+    ok = _compare(how, actual, expected, config)
     return _line("pass" if ok else "fail", expected, actual, f"{field} {how}: {'matches' if ok else 'differs'}")
 
 
@@ -773,6 +904,72 @@ def plugin_block(criterion_id, grader):
             "on_fail": cfg.get("on_fail") or f"{criterion_id}_failed"}
 
 
+def _entry_problems(e, strict):
+    """One field_match field: {field, from_key? | key? | expected?, compare?, tolerance?, id_field?, match?}. `strict`
+    (an entry of fields[]) refuses keys it doesn't know; a one-field configuration keeps E-022's looser shape."""
+    out = []
+    if not (isinstance(e.get("field"), str) and e["field"]):
+        out.append("needs a field (the output field it compares)")
+    for k in ("from_key", "key"):
+        if k in e and not (isinstance(e[k], str) and e[k]):
+            out.append(f"{k} is a path in the case key")
+    how = e.get("compare", "exact")
+    if how not in COMPARES:
+        out.append(f"compare {how!r} is not one of {', '.join(COMPARES)}")
+    if "tolerance" in e and (how != "numeric" or not isinstance(e["tolerance"], (int, float))
+                             or isinstance(e["tolerance"], bool) or e["tolerance"] < 0):
+        out.append("tolerance is a number of 0 or more, with compare: numeric")
+    if how == "by_id":
+        if not (isinstance(e.get("id_field"), str) and e["id_field"]):
+            out.append("by_id needs id_field (the field the two lists are matched on)")
+        m = e.get("match")
+        if not (_names(m) and len(set(m)) == len(m)):
+            out.append("by_id needs match: [the fields each matched item must equal], each named once")
+        elif e.get("id_field") in m:
+            out.append("by_id's match doesn't name its id_field (the items are matched on it already)")
+    elif "id_field" in e or "match" in e:
+        out.append("id_field and match go with compare: by_id")
+    if strict:
+        unknown = set(e) - FIELD_ENTRY_KEYS
+        if unknown:
+            out.append("doesn't take " + ", ".join(sorted(unknown)))
+    return out
+
+
+def field_match_problems(cfg):
+    """Why a field_match configuration can't run: one field (E-022), or D-220's fields[] with all: true (at most
+    FIELDS_MAX entries, each field once)."""
+    if "fields" not in cfg:
+        if not cfg.get("field"):
+            return ["field_match needs a field"]
+        if "all" in cfg:
+            return ["all goes with fields[]"]
+        return [f"field_match {p}" for p in _entry_problems(cfg, strict=False) if not p.startswith("needs a field")]
+    out = []
+    if "field" in cfg:
+        out.append("field_match takes field or fields[], not both")
+    if cfg.get("all") is not True:
+        out.append("fields[] is graded with all: true (pass only if every entry passes)")
+    unknown = set(cfg) - {"all", "fields", "field"}  # field is named just above
+    if unknown:
+        out.append("with fields[], field_match takes only all and fields (not " + ", ".join(sorted(unknown)) + ")")
+    fs = cfg.get("fields")
+    if not (isinstance(fs, list) and fs):
+        return out + ["fields is a list of {field, from_key?, compare?, …}"]
+    if len(fs) > FIELDS_MAX:
+        out.append(f"fields lists {len(fs)} entries; at most {FIELDS_MAX}")
+    seen = set()
+    for i, e in enumerate(fs):
+        if not isinstance(e, dict):
+            out.append(f"fields[{i}] is an object")
+            continue
+        out += [f"fields[{i}] {p}" for p in _entry_problems(e, strict=True)]
+        if e.get("field") in seen:
+            out.append(f"fields[{i}]: {e.get('field')} is listed twice")
+        seen.add(e.get("field"))
+    return out
+
+
 def problems(grader):
     """Why a criterion's grader can't be used (checked when the rubric is read)."""
     kind = (grader or {}).get("kind")
@@ -782,8 +979,8 @@ def problems(grader):
     if has_mode(cfg):
         return mode_problems(kind, cfg)
     out = []
-    if kind == "field_match" and not cfg.get("field"):
-        out.append("field_match needs a field")
+    if kind == "field_match":
+        out += field_match_problems(cfg)
     if kind == "rule_engine" and not ((cfg.get("rules") or {}).get("sha256")):
         out.append("rule_engine needs its decision table (rules.sha256)")
     if kind == "judge" and not (cfg.get("rubric") or cfg.get("anchors")):

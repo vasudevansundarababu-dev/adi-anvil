@@ -40,8 +40,9 @@ OWNER = "authoring"
 SHA = re.compile(r"^[0-9a-f]{64}$")
 CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 # contracts-e022 §8's key parts, each read by a grader kind; `rules` (the rule and SOP ids that apply to the case, read by
-# rules_cited) is the RL Gym's proposed addition to §8 (30 Nov).
-KEY_PARTS = ("decision", "evidence_ids", "state", "events", "critical_controls", "rules")
+# rules_cited) is the RL Gym's proposed addition to §8 (30 Nov). D-220 (owner, 2 Dec): `outputs` {output field: value},
+# the output fields a configuration compares (field_match from_key outputs.<field>, e.g. UC1's trigger checks).
+KEY_PARTS = ("decision", "evidence_ids", "state", "events", "critical_controls", "rules", "outputs")
 
 
 def is_v2(body):
@@ -186,10 +187,17 @@ def _script_problems(cid, script):
     return out
 
 
-def _key_problems(cid, key, decisions):
+def _key_problems(cid, key, decisions, fields=None):
     if not isinstance(key, dict) or not key:
         return [f"case {cid} has no expected outcome"]
     out = [f"case {cid}: expected.{k} is not read by any grader" for k in sorted(set(key) - set(KEY_PARTS))]
+    if "outputs" in key:
+        outs = key["outputs"]
+        if not isinstance(outs, dict) or not outs:
+            out.append(f"case {cid}: expected.outputs is {{output field: value}}, the fields a configuration compares")
+        elif fields is not None:
+            out += [f"case {cid}: expected.outputs.{k} is not a field of the output contract"
+                    for k in sorted(set(outs) - fields)]
     if "decision" in key:
         if not isinstance(key["decision"], str) or not key["decision"]:
             out.append(f"case {cid}: expected.decision must be a value")
@@ -223,6 +231,7 @@ def _cases(body, pins, bound, profile):
     if not isinstance(cases, list) or not cases:
         return [], [], ["the task has no cases"]
     decisions = template_v2.decision_values(profile)
+    fields = template_v2.output_fields(profile)
     engine, keys, problems, seen = [], [], [], {}
     for cs in cases:
         cid = cs.get("case_id") if isinstance(cs, dict) else None
@@ -243,7 +252,8 @@ def _cases(body, pins, bound, profile):
             problems.append(f"case {cid}: case_ref is from dataset {ref['dataset_alias']}, not the task's "
                             f"{pins['dataset']['alias']}")
         clock, why = _clock(cs, bound)
-        problems += why + _script_problems(cid, cs.get("script")) + _key_problems(cid, cs.get("expected"), decisions)
+        problems += why + _script_problems(cid, cs.get("script")) + _key_problems(cid, cs.get("expected"), decisions,
+                                                                                   fields)
         engine.append({"case_id": cid, "case_ref": ref,
                        **{k: cs[k] for k in ("change", "variant") if isinstance(cs.get(k), str) and cs[k]},
                        **({"clock": clock} if clock else {}),

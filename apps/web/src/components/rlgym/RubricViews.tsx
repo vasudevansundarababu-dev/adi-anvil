@@ -561,7 +561,8 @@ export function RubricCriteria({
                         {r.candidates.length === 0 ? (
                           r.check ? (
                             <p>
-                              No configuration grades this control&rsquo;s check ({r.check.criterion}) yet: only one
+                              No configuration grades this {r.control ? 'control' : 'criterion'}&rsquo;s check (
+                              {r.check.criterion}) yet: only one
                               whose kind, criterion and parameters are the check&rsquo;s can be bound. Studio&rsquo;s RL
                               Gym link drafts it; create it and qualify it on its known cases under{' '}
                               <Link href="/gym/admin/evaluators">Admin → Evaluators</Link>, then bind it here.
