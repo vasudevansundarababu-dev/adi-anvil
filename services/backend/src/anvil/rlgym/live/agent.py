@@ -489,6 +489,13 @@ def live_agent(
                 ),
                 "request_id": getattr(out, "request_id", None),
                 "latency_ms": int((time.monotonic() - started) * 1000),
+                # A reasoning model's chain of thought (gateway.split_thinking): kept with its turn, never parsed as the
+                # action and never sent back to the model (`raw` is the answer the action was read from).
+                **(
+                    {"reasoning": out.reasoning, "reasoning_source": getattr(out, "reasoning_source", None)}
+                    if getattr(out, "reasoning", None)
+                    else {}
+                ),
             }
             if getattr(out, "retries", ()):
                 # D-058: the connection never opened on the first try; retried once before this answer.

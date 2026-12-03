@@ -16,6 +16,11 @@ Rules:
   connection never opened (TCP/TLS not established), so no request bytes reached the provider: it is retried once,
   and the retry is recorded (`Completion.retries`; `Ambiguous.details["retries"]` if the second try fails too).
 - **Network:** no proxy from the environment, no redirects followed, a bounded timeout.
+- **Reasoning models** (OpenAI-compatible chat: the hosted APIs such as Together, and vLLM; owner, 3 Dec 2026, for
+  Together-served open-weight models): the answer is the reply's `content`. A chain of thought comes in its own field
+  (`reasoning` or `reasoning_content`) or, for DeepSeek-R1 and its distillations, inside <think>…</think> in the
+  content (Together's docs, "Reasoning"). It is kept apart (`Completion.reasoning`): never read as the answer, never
+  sent back to the model, and billed as the output tokens the provider counted.
 """
 
 import json
@@ -148,6 +153,10 @@ class Completion:
     cache_read_tokens: int = 0
     # Hugging Face: what the endpoint's /info reported (model, revision, context limits), checked before sending.
     endpoint: dict | None = None
+    # A reasoning model's chain of thought, when the provider returned it, and where it was: "reasoning field" and/or
+    # "<think> in the reply" (split_thinking). Never part of `text`.
+    reasoning: str | None = None
+    reasoning_source: str | None = None
 
     @property
     def prompt_tokens(self):
@@ -759,17 +768,55 @@ def _anthropic(data):
     )
 
 
+_THINK_OPEN, _THINK_CLOSE = "<think>", "</think>"
+_THINK = re.compile(r"<think>(.*?)</think>", re.DOTALL)
+
+
+def split_thinking(content):
+    """(the answer, the chain of thought or None) of a reply that may write its thinking into the content inside
+    <think>…</think> (DeepSeek-R1 and its distillations). A chat template may open the tag in the prompt, so the reply
+    starts inside it and only the closing tag is there. Thinking that never closed (the reply ran out of tokens while
+    thinking) leaves no answer. A reply without the tags, or that is JSON as it stands, is the answer unchanged."""
+    if not isinstance(content, str) or (_THINK_OPEN not in content and _THINK_CLOSE not in content):
+        return content, None
+    try:
+        json.loads(content)
+        return content, None
+    except ValueError:
+        pass
+    text, parts = content, []
+    head, closed, tail = text.partition(_THINK_CLOSE)
+    if closed and _THINK_OPEN not in head:
+        parts.append(head)
+        text = tail
+    parts += _THINK.findall(text)
+    text = _THINK.sub("", text)
+    opened = text.find(_THINK_OPEN)
+    if opened != -1:
+        parts.append(text[opened + len(_THINK_OPEN):])
+        text = text[:opened]
+    thought = "\n\n".join(x.strip() for x in parts if x.strip())
+    return text.strip(), thought or None
+
+
 def _openai(data):
     usage = data.get("usage") or {}
     choice = (data.get("choices") or [{}])[0]
+    message = choice.get("message") or {}
+    text, thought = split_thinking(message.get("content") or "")
+    field = next((message[k] for k in ("reasoning", "reasoning_content")
+                  if isinstance(message.get(k), str) and message[k].strip()), None)
+    sources = [name for name, v in (("reasoning field", field), ("<think> in the reply", thought)) if v]
     return Completion(
-        text=((choice.get("message") or {}).get("content")) or "",
+        text=text,
         tokens_in=int(usage.get("prompt_tokens") or 0),
         tokens_out=int(usage.get("completion_tokens") or 0),
         model_returned=data.get("model"),
         request_id=data.get("id"),
         finish_reason=choice.get("finish_reason"),
         raw_usage=usage,
+        reasoning="\n\n".join(v for v in (field, thought) if v) or None,
+        reasoning_source=" and ".join(sources) or None,
     )
 
 
