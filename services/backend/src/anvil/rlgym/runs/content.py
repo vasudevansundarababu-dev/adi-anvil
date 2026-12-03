@@ -213,16 +213,48 @@ def reset_content(
 
 
 KEY_FIELDS = ("expected", "key", "critical_controls")
+# Studio v6 §2: a v2 script is an object of objects; none of its members anywhere is named like a key part.
+SCRIPT_KEY_MEMBERS = frozenset({*KEY_FIELDS, "keys", "answer"})
+
+
+def script_operations(script):
+    """The operations a case's script scripts: v1 [{operation_id, call_n, returns}], or v2 (Studio v6 §2)
+    {script_version: 2, scripts: [{operation, …}]}."""
+    if isinstance(script, dict):
+        steps, name = script.get("scripts"), "operation"
+    else:
+        steps, name = script, "operation_id"
+    return [s.get(name) for s in steps if isinstance(s, dict)] if isinstance(steps, list) else []
+
+
+def key_member(value):
+    """The first member named like a key part anywhere in a value (a v2 script), else None."""
+    todo = [value]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, dict):
+            hit = sorted(SCRIPT_KEY_MEMBERS & set(v))
+            if hit:
+                return hit[0]
+            todo.extend(v.values())
+        elif isinstance(v, list):
+            todo.extend(v)
+    return None
 
 
 def _no_keys(content):
     """The engine never receives a key: a case body or script that carries `expected`/`key` is refused here (a defect
-    upstream), not stripped."""
+    upstream), not stripped. A v2 script is read through, member by member."""
     case_body = ((content.get("case") or {}).get("body")) or {}
     for f in KEY_FIELDS:
         if isinstance(case_body, dict) and f in case_body:
             raise GymError("VALIDATION_FAILED", f"the case sent at reset carries {f!r}; keys never go to the engine")
-    for step in content.get("script") or []:
+    script = content.get("script")
+    if isinstance(script, dict):
+        if key_member(script):
+            raise GymError("VALIDATION_FAILED", "the case script carries a key field; keys never go to the engine")
+        return
+    for step in script or []:
         if isinstance(step, dict) and any(f in step for f in KEY_FIELDS):
             raise GymError("VALIDATION_FAILED", "the case script carries a key field; keys never go to the engine")
 
@@ -599,10 +631,9 @@ def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None, e
             have = canonical_model(env)
             problems.append(f"task {tid} case {cid}: the dataset case is on "
                             f"{'@'.join(have) if have else 'no canonical model'}, the environment on {'@'.join(spec_model)}")
-        for s in cs.get("script") or []:
-            if operations is not None and s.get("operation_id") not in operations:
-                problems.append(f"task {tid} case {cid}: scripted operation {s.get('operation_id')} is not one the "
-                                "environment offers")
+        for op in script_operations(cs.get("script")):
+            if operations is not None and op not in operations:
+                problems.append(f"task {tid} case {cid}: scripted operation {op} is not one the environment offers")
         part["tasks"][task_key(*key)]["cases"][cid] = {
             "case": ref(env), **{k: cs[k] for k in ("script", "clock") if cs.get(k)}}
     if refuse:

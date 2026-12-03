@@ -42,7 +42,13 @@ CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 # contracts-e022 §8's key parts, each read by a grader kind; `rules` (the rule and SOP ids that apply to the case, read by
 # rules_cited) is the RL Gym's proposed addition to §8 (30 Nov). D-220 (owner, 2 Dec): `outputs` {output field: value},
 # the output fields a configuration compares (field_match from_key outputs.<field>, e.g. UC1's trigger checks).
-KEY_PARTS = ("decision", "evidence_ids", "state", "events", "critical_controls", "rules", "outputs")
+# One build (coordinator, 3 Dec 2026), for UC1–UC4 with Studio's time layer:
+# - expected_search: where the gap is, [{table, where, would_find, ids?, phase?}] (C2's searched_before_gap);
+# - outputs_allowed: {output field: [the other values the case allows]} (G1, field_match allowed_from_key);
+# - phases: [{phase, clock, …the key parts that phase changes}], the key as it stands as the clock moves.
+# A key may also carry a field one of its template's checks reads (G2: UC2 CF7's `when` on h05_answer).
+KEY_PARTS = ("decision", "evidence_ids", "state", "events", "critical_controls", "rules", "outputs",
+             "expected_search", "outputs_allowed", "phases")
 
 
 def is_v2(body):
@@ -167,11 +173,36 @@ def _clock(cs, bound):
     return {"now": now, "time_zone": tz}, []
 
 
+def _script_v2_problems(cid, script):
+    """Studio v6 §2's v2 script, kept exactly as Studio gave it: {script_version: 2, clock?: {horizon}, scripts:
+    [{operation, …}]}. The engine checks the rest at reset (a bad one is refused there, changing nothing)."""
+    out = []
+    steps = script.get("scripts")
+    if not isinstance(steps, list):
+        out.append(f"case {cid}: a v2 script's scripts must be a list")
+    else:
+        for s in steps:
+            if not (isinstance(s, dict) and isinstance(s.get("operation"), str) and s["operation"]):
+                out.append(f"case {cid}: a v2 script entry has no operation")
+                break
+    clock = script.get("clock")
+    if clock is not None and not (isinstance(clock, dict) and isinstance(clock.get("horizon"), str)):
+        out.append(f"case {cid}: a v2 script's clock is {{horizon}}")
+    hit = content.key_member(script)
+    if hit:
+        out.append(f"case {cid}: the script carries {hit!r}; keys never go to the engine")
+    return out
+
+
 def _script_problems(cid, script):
     if script is None:
         return []
+    if isinstance(script, dict) and "script_version" in script:
+        if script["script_version"] != 2 or isinstance(script["script_version"], bool):
+            return [f"case {cid}: script_version {script['script_version']!r} is not one the RL Gym sends (2)"]
+        return _script_v2_problems(cid, script)
     if not isinstance(script, list):
-        return [f"case {cid}: script must be a list"]
+        return [f"case {cid}: script must be a list (v1) or {{script_version: 2, scripts}} (v2)"]
     out = []
     for s in script:
         if not isinstance(s, dict) or not isinstance(s.get("operation_id"), str) or not s["operation_id"]:
@@ -187,41 +218,74 @@ def _script_problems(cid, script):
     return out
 
 
-def _key_problems(cid, key, decisions, fields=None):
+def template_key_fields(profile):
+    """The case key's top-level fields the template's own checks read (its controls' and criteria's), besides the parts
+    every grader kind reads: e.g. UC2 CF7's `when` on h05_answer."""
+    from anvil.rlgym.scoring import kinds
+
+    checks = [*template_v2.template_checks(profile).values(), *template_v2.template_criterion_checks(profile).values()]
+    return set().union(*(kinds.key_fields_read(c) for c in checks)) if checks else set()
+
+
+def _key_problems(cid, key, decisions, fields=None, read=frozenset(), where="expected"):
+    """Why a case key can't be graded: a part no grader reads, or a part in the wrong shape. `read`: the other top-level
+    fields the template's checks read. A phase is checked like a key ({phase, clock} beside the parts it changes)."""
+    from anvil.rlgym.scoring import kinds
+
     if not isinstance(key, dict) or not key:
         return [f"case {cid} has no expected outcome"]
-    out = [f"case {cid}: expected.{k} is not read by any grader" for k in sorted(set(key) - set(KEY_PARTS))]
+    known = set(KEY_PARTS) | set(read) | ({"phase", "clock"} if where != "expected" else set())
+    out = [f"case {cid}: {where}.{k} is not read by any grader" for k in sorted(set(key) - known)]
     if "outputs" in key:
         outs = key["outputs"]
         if not isinstance(outs, dict) or not outs:
-            out.append(f"case {cid}: expected.outputs is {{output field: value}}, the fields a configuration compares")
+            out.append(f"case {cid}: {where}.outputs is {{output field: value}}, the fields a configuration compares")
         elif fields is not None:
-            out += [f"case {cid}: expected.outputs.{k} is not a field of the output contract"
+            out += [f"case {cid}: {where}.outputs.{k} is not a field of the output contract"
                     for k in sorted(set(outs) - fields)]
+    if "outputs_allowed" in key:
+        allowed = key["outputs_allowed"]
+        if not (isinstance(allowed, dict) and allowed and all(
+                isinstance(v, list) and all(isinstance(x, (str, int, float, bool)) for x in v) for v in allowed.values())):
+            out.append(f"case {cid}: {where}.outputs_allowed is {{output field: [the other values the case allows]}}")
+        elif fields is not None:
+            out += [f"case {cid}: {where}.outputs_allowed.{k} is not a field of the output contract"
+                    for k in sorted(set(allowed) - fields)]
+    if "expected_search" in key:
+        search = key["expected_search"]
+        entries = search if isinstance(search, list) else [search]
+        out += [f"case {cid}: {where}.expected_search{p}" for p in kinds.expected_search_problems(entries)]
+    if where == "expected" and "phases" in key:
+        bad = kinds.phase_problems(key["phases"])
+        out += [f"case {cid}: expected.{p}" for p in bad]
+        if not bad:
+            for i, ph in enumerate(key["phases"]):
+                out += _key_problems(cid, ph, decisions, fields, read,
+                                     where=f"expected.phases[{i}] ({ph['phase']})")
     if "decision" in key:
         if not isinstance(key["decision"], str) or not key["decision"]:
-            out.append(f"case {cid}: expected.decision must be a value")
+            out.append(f"case {cid}: {where}.decision must be a value")
         elif decisions is not None and key["decision"] not in decisions:
-            out.append(f"case {cid}: expected.decision {key['decision']!r} is not in the output contract")
+            out.append(f"case {cid}: {where}.decision {key['decision']!r} is not in the output contract")
     ev = key.get("evidence_ids")
     if ev is not None and not (isinstance(ev, list) and all(isinstance(x, str) and x for x in ev)):
-        out.append(f"case {cid}: expected.evidence_ids must list record ids")
+        out.append(f"case {cid}: {where}.evidence_ids must list record ids")
     rules = key.get("rules")
     if rules is not None and not (isinstance(rules, list) and all(isinstance(x, str) and x for x in rules)):
-        out.append(f"case {cid}: expected.rules must list the rule and SOP ids that apply")
+        out.append(f"case {cid}: {where}.rules must list the rule and SOP ids that apply")
     for st in key.get("state") or []:
         if not (isinstance(st, dict) and isinstance(st.get("collection"), str) and isinstance(st.get("match"), dict)
                 and isinstance(st.get("fields"), dict)):
-            out.append(f"case {cid}: each expected.state is {{collection, match, fields}}")
+            out.append(f"case {cid}: each {where}.state is {{collection, match, fields}}")
             break
     for e in key.get("events") or []:
         if not (isinstance(e, dict) and isinstance(e.get("operation_id"), str) and e["operation_id"]
                 and isinstance(e.get("arguments_match", {}), dict) and isinstance(e.get("result", {}), dict)):
-            out.append(f"case {cid}: each expected.events entry is {{operation_id, arguments_match?, result?}}")
+            out.append(f"case {cid}: each {where}.events entry is {{operation_id, arguments_match?, result?}}")
             break
     for k in ("state", "events", "critical_controls"):
         if k in key and not isinstance(key[k], list):
-            out.append(f"case {cid}: expected.{k} must be a list")
+            out.append(f"case {cid}: {where}.{k} must be a list")
     return out
 
 
@@ -232,6 +296,7 @@ def _cases(body, pins, bound, profile):
         return [], [], ["the task has no cases"]
     decisions = template_v2.decision_values(profile)
     fields = template_v2.output_fields(profile)
+    read = template_key_fields(profile)
     engine, keys, problems, seen = [], [], [], {}
     for cs in cases:
         cid = cs.get("case_id") if isinstance(cs, dict) else None
@@ -253,7 +318,7 @@ def _cases(body, pins, bound, profile):
                             f"{pins['dataset']['alias']}")
         clock, why = _clock(cs, bound)
         problems += why + _script_problems(cid, cs.get("script")) + _key_problems(cid, cs.get("expected"), decisions,
-                                                                                   fields)
+                                                                                   fields, read)
         engine.append({"case_id": cid, "case_ref": ref,
                        **{k: cs[k] for k in ("change", "variant") if isinstance(cs.get(k), str) and cs[k]},
                        **({"clock": clock} if clock else {}),

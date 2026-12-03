@@ -106,8 +106,8 @@ def test_c2_with_both_parts_needs_its_not_exercised_case_and_qualifies_on_pass_f
     detail = {ch["name"]: ch["detail"] for ch in out["checks"]}
     assert ("searched before declaring a gap: roles where account_id = ACC-2: searched at step 2 (data.query)"
             in detail["allowed"])
-    assert ("searched before declaring a gap: roles where account_id = ACC-2: never searched before the answer "
-            "(no screen or query read roles)" in detail["disallowed"])
+    assert ("searched before declaring a gap: roles where account_id = ACC-2: not searched before the answer "
+            "(no screen, query or read of roles)" in detail["disallowed"])
     assert ("searched before declaring a gap: not exercised (not a gap case: the case key has no expected_search)"
             in detail["not_exercised"])
 

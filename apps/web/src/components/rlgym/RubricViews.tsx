@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { Fragment, useState } from 'react';
 import { GymApiError, send, wsBase } from './api';
+import { scriptLines } from './caseScript';
 import { Badge, ClientRows, Env, Failure, Hash, ShowMore, useGym } from './ui';
 
 // E-020 / E-022: the screens for tasks graded by their own rubric (the UX review's mocks 02–04 made real, 30 Nov). Every
@@ -772,11 +773,7 @@ export function TaskV2({ project, v2 }: { project: string; v2: any }) {
                     <small>{c.clock ? `${c.clock.now} ${c.clock.time_zone}` : '—'}</small>
                   </td>
                   <td style={{ textAlign: 'left' }}>
-                    <small>
-                      {(c.script ?? [])
-                        .map((s: any) => `${s.operation_id} call ${s.call_n} → ${answered(null, s.returns)}`)
-                        .join('; ') || '—'}
-                    </small>
+                    <small>{scriptLines(c.script).join('; ') || '—'}</small>
                   </td>
                   <td style={{ textAlign: 'left' }}>
                     {c.key ? (

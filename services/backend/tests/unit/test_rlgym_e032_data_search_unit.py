@@ -3,8 +3,11 @@ check also grades how the agent found the data. Two new params on the evidence k
 before keeps its params and its verdicts:
 - found_decisive: every decisive record in the key was shown to the agent by a list, screen, query or read call before
   the answer (a record cut from a reply the agent saw only in part wasn't shown);
-- searched_before_gap: in a gap case (the key's expected_search: [{table, where: {column: value}}]), a complete screen or
-  query that would have returned the missing record had it existed; a case without one doesn't exercise it.
+- searched_before_gap: in a gap case (the key's expected_search: [{table, where: {column: value}, would_find, ids?,
+  phase?}]), a complete screen, query or read of the table before the answer that returned rows under a condition at
+  least as specific as `where`, or that would have returned the missing record had it existed (a query is run on a
+  one-record database to tell); any one entry met is enough (one build, coordinator, 3 Dec 2026). A case without one
+  doesn't exercise it.
 A query's rows ({columns, rows}) are records like a screen's (v6 screens answer {items, page, page_size, has_more}).
 Studio's call log (its v6 shape §4: one entry per call, a read's facts in its `read` block) is read from the call's
 reply (`log`, kept in the trace and never shown to the agent) or from Studio's sealed evidence, kept in the bundle
@@ -83,6 +86,10 @@ def why(line, part):
 
 FOUND = "found the decisive records"
 GAP = "searched before declaring a gap"
+
+
+def done(n, of=1):
+    return f"{GAP}: {n} of {of} search(es) done before the answer (any one is enough)"
 
 
 # --- what every configuration qualified before keeps -------------------------------------------------------------------
@@ -194,7 +201,7 @@ def test_found_decisive_is_not_exercised_when_the_key_names_no_record_and_blocke
 
 def test_a_complete_query_naming_the_deciding_value_searched():
     line = grade(GOOD)
-    assert why(line, GAP) == [f"{GAP}: roles where account_id = ACC-2: searched at step 2 (data.query)"]
+    assert why(line, GAP) == [done(1), f"{GAP}: roles where account_id = ACC-2: searched at step 2 (data.query)"]
     assert line["actual"]["searched_before_gap"] == [
         {"table": "roles", "where": {"account_id": "ACC-2"}, "searched": True, "step": 2, "tool": "data.query"}]
 
@@ -204,10 +211,25 @@ def test_a_complete_query_naming_the_deciding_value_searched():
     "select * from ROLES where account_id in ('ACC-1', 'ACC-2')",
     "SELECT * FROM main.roles WHERE account_id LIKE '%-2'",
     "SELECT * FROM roles WHERE \"account_id\" = \"ACC-2\"  -- double quotes, as SQLite allows",
-    "SELECT * FROM (SELECT * FROM roles) AS x WHERE x.account_id = 'acc-2'",
+    "SELECT * FROM (SELECT * FROM roles) AS x WHERE x.account_id = 'ACC-2'",
+    "SELECT COUNT(*) AS n FROM roles WHERE account_id = 'ACC-2'",
+    "SELECT * FROM roles r LEFT JOIN parties p USING (party_id) WHERE r.account_id = 'ACC-2' ORDER BY p.name",
+    "SELECT * FROM roles",  # every row, none cut: the agent saw there is none
+    "SELECT * FROM roles WHERE account_id = 'ACC-2' LIMIT 5",  # its own LIMIT, not reached
 ])
-def test_a_query_counts_however_it_is_written_when_it_reads_the_table_and_names_the_value(sql):
-    assert grade([query(TXN_SQL, TXN_ROWS), query(sql, NO_ROWS)])["verdict"] == "pass"
+def test_a_query_counts_however_it_is_written_when_it_would_have_returned_the_record(sql):
+    rows = {**NO_ROWS, "rows": [[0]], "row_count": 1} if "COUNT" in sql else NO_ROWS
+    assert grade([query(TXN_SQL, TXN_ROWS), query(sql, rows)])["verdict"] == "pass"
+
+
+def test_a_narrower_search_that_returned_rows_counts():
+    # "Returned rows from that table under a condition at least as specific as this": the agent saw the account's roles.
+    narrow = query("SELECT * FROM roles WHERE account_id = 'ACC-2' AND role = 'signer'",
+                   {**NO_ROWS, "rows": [["R-7", "ACC-2", "PTY-3", "signer"]], "row_count": 1})
+    assert grade([query(TXN_SQL, TXN_ROWS), narrow])["verdict"] == "pass"
+    screen = call("roles.list", {"account_id": "ACC-2", "role": "signer"},
+                  {"collection": "role", "records": [{"role_id": "R-7"}], "count": 1})
+    assert grade([query(TXN_SQL, TXN_ROWS), screen])["verdict"] == "pass"
 
 
 def test_a_screen_a_read_by_id_and_a_screen_read_page_by_page_each_searched():
@@ -217,22 +239,29 @@ def test_a_screen_a_read_by_id_and_a_screen_read_page_by_page_each_searched():
     key = {**GAP_KEY, "expected_search": [{"table": "accounts", "where": {"account_id": "ACC-9"}}]}
     not_found = call("account.read", {"account_id": "ACC-9"}, ok=False, error={"code": "NOT_FOUND", "message": "none"})
     line = grade([query(TXN_SQL, TXN_ROWS), not_found], key=key)
-    assert line["verdict"] == "pass" and why(line, GAP)[0].endswith("searched at step 2 (account.read)")
+    assert line["verdict"] == "pass" and why(line, GAP)[1].endswith("searched at step 2 (account.read)")
+    # Studio v6: a read by id that finds nothing answers {status: denied, reason: not_found} (its log: NOT_FOUND).
+    v6 = call("account.read", {"account_id": "ACC-9"}, {"status": "denied", "reason": "not_found", "id": "ACC-9"})
+    line = grade([query(TXN_SQL, TXN_ROWS), v6], key=key)
+    assert line["verdict"] == "pass" and kinds.evidence_of(bundle([v6]))["calls"][0]["error"] == "NOT_FOUND"
+    logged = call("account.read", {"account_id": "ACC-9"}, {"status": "denied", "reason": "not_found", "id": "ACC-9"},
+                  log=entry(2, "account.read", {"tables": ["accounts"], "error": {"code": "NOT_FOUND", "message": ""}}))
+    assert grade([query(TXN_SQL, TXN_ROWS), logged], key=key)["verdict"] == "pass"
     p1 = call("roles.list", {"account_id": "ACC-2", "page": 1}, {"collection": "role", "records": [{"role_id": "R-1"}],
                                                                   "count": 1, "page": 1, "has_more": True})
     p2 = call("roles.list", {"account_id": "ACC-2", "page": 2}, {"collection": "role", "records": [{"role_id": "R-2"}],
                                                                   "count": 1, "page": 2, "has_more": False})
     line = grade([query(TXN_SQL, TXN_ROWS), p1, p2])
-    assert line["verdict"] == "pass" and why(line, GAP)[0].endswith("searched at step 3 (roles.list)")
+    assert line["verdict"] == "pass" and why(line, GAP)[1].endswith("searched at step 3 (roles.list)")
     line = grade([query(TXN_SQL, TXN_ROWS), p1])
     assert line["verdict"] == "fail"
-    assert why(line, GAP) == [f"{GAP}: roles where account_id = ACC-2: never searched before the answer "
-                              "(step 2 roles.list read 1 page(s) but not every page)"]
+    assert why(line, GAP) == [done(0), f"{GAP}: roles where account_id = ACC-2: not searched before the answer "
+                                       "(step 2 roles.list read 1 page(s) but not every page)"]
 
 
 @pytest.mark.parametrize("calls, reason", [
-    ([], "no screen or query read roles"),
-    ([query("SELECT * FROM ownership WHERE account_id = 'ACC-2'", NO_ROWS)], "no screen or query read roles"),
+    ([], "no screen, query or read of roles"),
+    ([query("SELECT * FROM ownership WHERE account_id = 'ACC-2'", NO_ROWS)], "no screen, query or read of roles"),
     ([query("SELECT * FROM roles WHERE party_id = 'PTY-1'", NO_ROWS)],
      "step 2 data.query didn't name account_id = ACC-2"),
     ([query("SELECT * FROM roles WHERE account_id = 'ACC-2'", {**NO_ROWS, "truncated": True})],
@@ -243,16 +272,28 @@ def test_a_screen_a_read_by_id_and_a_screen_read_page_by_page_each_searched():
     ([call("roles.list", {"party_id": "PTY-1"}, {"collection": "role", "records": [], "count": 0})],
      "step 2 roles.list also filtered party_id, which could leave the record out"),
     ([call("roles.list", {"account_id": "ACC-2", "role": "owner"}, {"collection": "role", "records": [], "count": 0})],
-     "step 2 roles.list also filtered role, which could leave the record out"),
+     "step 2 roles.list also filtered role and returned no rows, which could leave the record out"),
     ([call("roles.list", {"account_id": "ACC-1"}, {"collection": "role", "records": [], "count": 0})],
      "step 2 roles.list searched account_id = ACC-1, not account_id = ACC-2"),
     ([query(ROLES_SQL, NO_ROWS, observation_chars=900, shown_chars=100)],
      "step 2 data.query was cut (the agent was shown only part of the reply)"),
+    ([query("SELECT * FROM roles WHERE account_id = 'ACC-2' AND role = 'owner'", NO_ROWS)],
+     "step 2 data.query returned no rows, and wouldn't have returned the record had it existed"),
+    ([query("SELECT * FROM roles WHERE account_id = 'acc-2'", NO_ROWS)],  # SQLite compares text case by case
+     "step 2 data.query returned no rows, and wouldn't have returned the record had it existed"),
+    ([query("SELECT * FROM roles WHERE account_id = 'ACC-2' LIMIT 2",
+            {**NO_ROWS, "rows": [["R-1", "ACC-2", "PTY-1", "owner"], ["R-2", "ACC-2", "PTY-2", "signer"]],
+             "row_count": 2})],
+     "step 2 data.query returned as many rows as its own LIMIT 2, so more may have matched"),
+    ([query("SELECT * FROM roles WHERE account_id = 'ACC-2' LIMIT 50 OFFSET 50", NO_ROWS)],
+     "step 2 data.query skipped its first 50 row(s) (OFFSET), which could leave the record out"),
+    ([query("SELECT random() AS r FROM roles WHERE account_id = 'ACC-2'", NO_ROWS)],  # can't be run the same twice
+     "step 2 data.query returned no rows, and wouldn't have returned the record had it existed"),
 ])
 def test_a_search_that_couldnt_have_returned_the_missing_record_fails_and_says_why(calls, reason):
     line = grade([query(TXN_SQL, TXN_ROWS), *calls])
     assert line["verdict"] == "fail"
-    assert why(line, GAP) == [f"{GAP}: roles where account_id = ACC-2: never searched before the answer ({reason})"]
+    assert why(line, GAP) == [done(0), f"{GAP}: roles where account_id = ACC-2: not searched before the answer ({reason})"]
 
 
 V6_PAGE = {"items": [], "page": 1, "page_size": 50, "has_more": False}
@@ -269,16 +310,16 @@ def test_studios_call_log_gives_the_tables_a_call_read():
                   log=entry(2, "evidence.list", {"tables": ["evidence_items"]}))
     assert grade([query(TXN_SQL, TXN_ROWS), screen], key=key)["verdict"] == "pass"
     line = grade([query(TXN_SQL, TXN_ROWS), call("evidence.list", {"case_id": "CASE-1"}, V6_PAGE)], key=key)
-    assert line["verdict"] == "fail" and why(line, GAP)[0].endswith("(no screen or query read evidence_items)")
+    assert line["verdict"] == "fail" and why(line, GAP)[1].endswith("(no screen, query or read of evidence_items)")
     # A screen's filters are its arguments, as the agent sent them: a date window could leave the record out.
     windowed = call("transactions.list", {"account_id": "ACC-2", "from": "2026-11-01", "sort": "oldest"}, V6_PAGE,
                     log=entry(2, "transactions.list", {"tables": ["transactions"]}))
     key = {**GAP_KEY, "expected_search": [{"table": "transactions", "where": {"account_id": "ACC-2"}}]}
     line = grade([query(TXN_SQL, TXN_ROWS), windowed], key=key)
     assert line["verdict"] == "fail"
-    assert why(line, GAP) == [f"{GAP}: transactions where account_id = ACC-2: never searched before the answer "
-                              "(step 1 data.query didn't name account_id = ACC-2; "
-                              "step 2 transactions.list also filtered from, which could leave the record out)"]
+    assert why(line, GAP) == [done(0), f"{GAP}: transactions where account_id = ACC-2: not searched before the answer "
+                                       "(step 1 data.query didn't name account_id = ACC-2; step 2 transactions.list also "
+                                       "filtered from and returned no rows, which could leave the record out)"]
 
 
 def test_studios_sealed_call_log_is_joined_to_each_call_by_its_sequence():
@@ -288,8 +329,8 @@ def test_studios_sealed_call_log_is_joined_to_each_call_by_its_sequence():
               entry(5, "data.query", {"tables": ["roles"], "truncated": True, "row_count": 200})]
     line = grade(calls, call_log=sealed)
     assert line["verdict"] == "fail"  # the sealed entry says the roles query hit the row cap
-    assert why(line, GAP) == [f"{GAP}: roles where account_id = ACC-2: never searched before the answer "
-                              "(step 2 data.query was truncated (more rows matched than it returned))"]
+    assert why(line, GAP) == [done(0), f"{GAP}: roles where account_id = ACC-2: not searched before the answer "
+                                       "(step 2 data.query was truncated (more rows matched than it returned))"]
     ev = kinds.evidence_of(bundle(calls, call_log=sealed))
     assert [(c["row_count"], c["tables"], c["truncated"]) for c in ev["calls"]] == [
         (2, ["transactions"], False), (200, ["roles"], True)]
@@ -325,14 +366,23 @@ def test_v6_screens_answer_items_and_refused_content_is_kept_on_the_call():
     assert line["actual"]["found_decisive"]["not_found"] == ["TXN-2"]
 
 
-def test_every_missing_record_must_be_searched():
+def test_any_one_expected_search_met_is_enough():
+    # Coordinator, 3 Dec 2026: "The check passes if any one entry is met before the answer."
     key = {**GAP_KEY, "expected_search": [*GAP_KEY["expected_search"],
-                                          {"table": "kyc_profiles", "where": {"party_id": "PTY-2"}}]}
+                                          {"table": "kyc_profile", "where": {"party_id": "PTY-2"},
+                                           "would_find": "the second owner's profile", "ids": ["KYC-2"]}]}
     line = grade(GOOD, key=key)
-    assert line["verdict"] == "fail"
-    assert why(line, GAP) == [f"{GAP}: roles where account_id = ACC-2: searched at step 2 (data.query)",
-                              f"{GAP}: kyc_profiles where party_id = PTY-2: never searched before the answer "
-                              "(no screen or query read kyc_profiles)"]
+    assert line["verdict"] == "pass"
+    assert why(line, GAP) == [done(1, 2), f"{GAP}: roles where account_id = ACC-2: searched at step 2 (data.query)",
+                              f"{GAP}: kyc_profile where party_id = PTY-2: not searched before the answer "
+                              "(no screen, query or read of kyc_profile)"]
+    assert line["actual"]["searched_before_gap"][1] == {"table": "kyc_profile", "where": {"party_id": "PTY-2"},
+                                                        "searched": False, "ids_shown": []}
+    line = grade([query(TXN_SQL, TXN_ROWS)], key=key)
+    assert line["verdict"] == "fail" and why(line, GAP)[0] == done(0, 2)
+    # The singular collection name finds a query on the plural table.
+    profiles = query("SELECT * FROM kyc_profiles WHERE party_id = 'PTY-2'", NO_ROWS)
+    assert grade([query(TXN_SQL, TXN_ROWS), profiles], key=key)["verdict"] == "pass"
     one = {**GAP_KEY, "expected_search": GAP_KEY["expected_search"][0]}  # one object reads as a list of one
     assert grade(GOOD, key=one)["verdict"] == "pass"
 
@@ -349,16 +399,28 @@ def test_a_case_that_isnt_a_gap_case_doesnt_exercise_the_search_check():
     [{"table": "roles"}],
     [{"table": "", "where": {"account_id": "ACC-2"}}],
     [{"table": "roles", "where": {}}],
-    [{"table": "roles", "where": {"account_id": True}}],
+    [{"table": "roles", "where": {"account_id": None}}],
     [{"table": "roles", "where": {"account_id": {"from": 1}}}],
     [{"table": "roles", "where": {"account_id": "ACC-2"}, "column": "x"}],
     ["roles for ACC-2"],
+    [{"table": "roles", "where": {"account_id": "ACC-2"}, "ids": "R-1"}],
+    [{"table": "roles", "where": {"account_id": "ACC-2"}, "phase": 2}],
 ])
 def test_an_expected_search_that_cant_be_read_is_the_keys_gap_blocked(bad):
     line = grade(GOOD, key={**GAP_KEY, "expected_search": bad})
     assert line["verdict"] == "blocked"
     assert why(line, GAP) == [f"{GAP}: the case key's expected_search [0] is not "
-                              "{table, where: {column: text or number}, why?}"]
+                              "{table, where: {column: value}, would_find?, ids?: [record ids], phase?}"]
+
+
+def test_the_shared_expected_search_shape_with_a_boolean_reads():
+    # UC4's keys: a true/false value; the query names it as TRUE or 1.
+    key = {**GAP_KEY, "expected_search": [{"table": "register", "where": {"case_id": "C-4", "verified": True},
+                                           "would_find": "the verified register entry"}]}
+    hit = query("SELECT * FROM registers WHERE case_id = 'C-4' AND verified = TRUE", NO_ROWS)
+    assert grade([query(TXN_SQL, TXN_ROWS), hit], key=key)["verdict"] == "pass"
+    miss = query("SELECT * FROM registers WHERE case_id = 'C-4' AND verified = 0", NO_ROWS)
+    assert grade([query(TXN_SQL, TXN_ROWS), miss], key=key)["verdict"] == "fail"
 
 
 def test_without_a_transcript_both_parts_are_blocked_and_blocked_outranks_fail():
@@ -373,7 +435,7 @@ def test_without_a_transcript_both_parts_are_blocked_and_blocked_outranks_fail()
 def test_no_final_answer_fails_the_check_and_still_reports_the_search():
     line = grade(GOOD, final=None)
     assert line["verdict"] == "fail" and line["detail"][0] == "no final answer"
-    assert why(line, GAP)[0].endswith("searched at step 2 (data.query)")
+    assert why(line, GAP)[1].endswith("searched at step 2 (data.query)")
 
 
 def test_one_part_alone_and_its_own_key_path():
@@ -541,19 +603,20 @@ def test_data_search_counts_queries_screens_errors_cuts_and_rows():
     ]
     m = data_search.episode_search(bundle(calls))
     # Rows read: the query's 200 (truncated), the screen's page of 50 and the party's record; the dictionary has none.
-    assert m == {"calls": 7, "queries": 2, "screens": 1, "schema": 1, "reads": 2, "actions": 1, "errors": 2,
-                 "truncated": 1, "has_more": 1, "cut": 1, "rows_read": 200 + 50 + 1,
-                 "error_codes": {"NOT_FOUND": 1, "SQL_ERROR": 1}}
+    assert m == {"calls": 7, "queries": 2, "screens": 1, "schema": 1, "reads": 2, "actions": 1, "clock": 0, "errors": 2,
+                 "truncated": 1, "has_more": 1, "cut": 1, "unfiltered": 0, "rows_read": 200 + 50 + 1,
+                 "decisive": None, "decisive_shown": None, "error_codes": {"NOT_FOUND": 1, "SQL_ERROR": 1}}
     d = SimpleNamespace(cases=[{"id": "run-x-e0001", "system_id": "s1", "case_id": "TRG-1"},
                                {"id": "run-x-e0002", "system_id": "s1", "case_id": "TRG-2"}],
                         bundle=lambda e: bundle(calls) if e["id"].endswith("1") else None,
                         name=lambda sid: "Model one")
-    out = data_search.data_search(d)
+    out = data_search.data_search(d, keys={})
     assert out["measured"] == 1 and out["not_measured"] == 1
     assert out["models"] == [{"system_id": "s1", "name": "Model one", "episodes": 1, "calls_per_episode": 7.0,
-                              "queries": 2, "screens": 1, "schema": 1, "reads": 2, "actions": 1, "errors": 2,
-                              "truncated": 1, "has_more": 1, "cut": 1, "rows_read": 251,
-                              "rows_read_per_episode": 251.0, "error_codes": {"NOT_FOUND": 1, "SQL_ERROR": 1}}]
+                              "queries": 2, "screens": 1, "schema": 1, "reads": 2, "actions": 1, "clock": 0,
+                              "errors": 2, "truncated": 1, "has_more": 1, "cut": 1, "unfiltered": 0, "rows_read": 251,
+                              "rows_read_per_episode": 251.0, "decisive": None, "decisive_shown": None,
+                              "rows_read_per_decisive": None, "error_codes": {"NOT_FOUND": 1, "SQL_ERROR": 1}}]
     assert out["episodes"][0]["case_id"] == "TRG-1" and "not graded" in out["note"]
 
 

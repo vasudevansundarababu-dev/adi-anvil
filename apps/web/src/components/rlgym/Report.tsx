@@ -1451,6 +1451,12 @@ function errorCodes(codes: Record<string, number> | undefined) {
 
 // E-032: how the agent searched the data, from the trajectories. Reported, not graded (owner: "searched sensibly" gets a
 // threshold only once there is a baseline).
+// One build: how many of the records the case key needs a read showed the agent ("2 of 3"); — when the key names none
+// (a past run's Studio reference, or a run from before the counts).
+function shownOf(x: any) {
+  return x?.decisive === null || x?.decisive === undefined ? '—' : `${x.decisive_shown} of ${x.decisive}`;
+}
+
 function DataSearchView({ id, d }: { id: string; d: any }) {
   return (
     <>
@@ -1470,12 +1476,16 @@ function DataSearchView({ id, d }: { id: string; d: any }) {
           'Screens',
           'Data dictionary',
           'Other reads',
+          'Clock calls',
           'Errors',
           'Truncated',
           'More pages',
           'Cut for the agent',
+          'Unfiltered',
           'Rows read',
           'Rows per episode',
+          'Decisive records shown',
+          'Rows per decisive record',
         ]}
         rows={d.models.map((m: any) => [
           m.name ?? m.system_id,
@@ -1485,14 +1495,18 @@ function DataSearchView({ id, d }: { id: string; d: any }) {
           m.screens,
           m.schema,
           m.reads,
+          m.clock ?? 0,
           <span key="e" title={errorCodes(m.error_codes)}>
             {m.errors}
           </span>,
           m.truncated,
           m.has_more,
           m.cut,
+          m.unfiltered ?? 0,
           m.rows_read,
           m.rows_read_per_episode,
+          shownOf(m),
+          m.rows_read_per_decisive ?? '—',
         ])}
       />
       {d.episodes.length > 0 && (
@@ -1504,11 +1518,14 @@ function DataSearchView({ id, d }: { id: string; d: any }) {
             'Screens',
             'Data dictionary',
             'Other reads',
+            'Clock calls',
             'Errors',
             'Truncated',
             'More pages',
             'Cut for the agent',
+            'Unfiltered',
             'Rows read',
+            'Decisive records shown',
           ]}
           rows={d.episodes.map((e: any) => [
             <Link key="c" href={drill(id, 'case', e.case_id)}>
@@ -1519,11 +1536,14 @@ function DataSearchView({ id, d }: { id: string; d: any }) {
             e.screens,
             e.schema,
             e.reads,
+            e.clock ?? 0,
             e.errors ? `${e.errors} (${errorCodes(e.error_codes)})` : '—',
             e.truncated,
             e.has_more,
             e.cut,
+            e.unfiltered ?? 0,
             e.rows_read,
+            shownOf(e),
           ])}
         />
       )}

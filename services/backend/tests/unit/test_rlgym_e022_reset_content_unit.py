@@ -570,3 +570,46 @@ def test_a_5xx_at_a_content_reset_is_the_engines_own_failure_and_is_retried():
     with pytest.raises(RuntimeError) as e:
         run(Down(), episode_content())
     assert "HTTP 503" in str(e.value) and not isinstance(e.value, GymError)
+
+
+# --- one build (owner, 3 Dec 2026; Studio v6 §2): a case's v2 script ----------------------------------------------------
+
+SCRIPT_V2 = {"script_version": 2, "clock": {"horizon": "2026-11-14T18:00:00-05:00"},
+             "scripts": [{"operation": "route.send", "match": {"route": "primary"},
+                          "calls": [{"reply": "timeout", "outcome": "unknown",
+                                     "then": [{"after": {"hours": 36}, "outcome": "accepted"}]}],
+                          "otherwise": "rejected", "note": "the primary route answers late"}]}
+
+
+def test_a_v2_script_is_frozen_and_sent_exactly_as_given_and_its_operations_are_checked(monkeypatch):
+    from anvil.rlgym.runs import sampling
+
+    case_env = envelope(CASE, "dataset_case", 1, "aml.C-01")
+    case_env["owner_app"] = "studio"
+    _store(monkeypatch, INDIA, LIB_IN)
+    monkeypatch.setattr(content, "put", lambda c, env, workspace_id=None, fetched_by="rlgym": content.ref(env))
+    task = {"task_id": "T-IN", "revision": 1, "case_selector": {"case_ids": ["C-01"]},
+            "private_v2": _private("T-IN", INDIA, LIB_IN, _engine_case("C-01", case_env, script=SCRIPT_V2))}
+    pairs, _ = sampling.own_pairs([task])
+    part, problems = content.freeze(None, "ws", [task], pairs, operations={"records.read", "route.send"},
+                                    fetcher=lambda owner, sha: case_env)
+    assert problems == [] and part["tasks"]["T-IN@r1"]["cases"]["C-01"]["script"] == SCRIPT_V2
+    _, problems = content.freeze(None, "ws", [task], pairs, operations={"records.read"},
+                                 fetcher=lambda owner, sha: case_env)
+    assert problems == ["task T-IN case C-01: scripted operation route.send is not one the environment offers"]
+    block, sent = content.reset_content(case=case_env, script=SCRIPT_V2)
+    assert block["script"] == SCRIPT_V2 and sent["script"] == content.content_sha256(SCRIPT_V2)
+    assert content.script_operations(SCRIPT_V2) == ["route.send"]
+    assert content.script_operations(SCRIPT) == [s["operation_id"] for s in SCRIPT]
+    assert content.script_operations(None) == [] and content.script_operations({"script_version": 2}) == []
+
+
+@pytest.mark.parametrize("member", ["answer", "expected", "key", "keys", "critical_controls"])
+def test_a_v2_script_holding_a_key_member_anywhere_is_never_sent(member):
+    case_env = envelope(CASE, "dataset_case", 1, "aml.C-01")
+    deep = {**SCRIPT_V2, "scripts": [{**SCRIPT_V2["scripts"][0],
+                                      "calls": [{"outcome": "accepted", "then": [{"outcome": "x", member: "y"}]}]}]}
+    with pytest.raises(GymError) as e:
+        content.reset_content(case=case_env, script=deep)
+    assert "carries a key field" in e.value.message
+    assert content.key_member(deep) == member and content.key_member(SCRIPT_V2) is None

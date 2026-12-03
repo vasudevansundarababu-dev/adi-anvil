@@ -349,6 +349,54 @@ def test_a_v1_export_is_received_as_before(ws, owner, monkeypatch):
         assert imp["complexity"] == "standard" and owner.calls == []
 
 
+SCRIPT_V2 = {"script_version": 2, "clock": {"horizon": "2026-11-14T18:00:00+05:30"},
+             "scripts": [{"operation": "route.send", "match": {"route": "H02"},
+                          "calls": [{"reply": "timeout", "outcome": "unknown",
+                                     "then": [{"after": {"hours": 36}, "outcome": "accepted"}]}],
+                          "otherwise": "rejected"}]}
+ONE_BUILD_KEY = {
+    "decision": "escalate", "evidence_ids": ["EV-1"], "outputs": {"decision": "escalate"},
+    "outputs_allowed": {"decision": ["close"]},
+    "expected_search": [{"table": "evidence_item", "where": {"case_id": "C-01"}, "would_find": "the late reply",
+                         "phase": "after_update"}],
+    "phases": [{"phase": "at_opening", "clock": "2026-11-12T09:30:00+05:30"},
+               {"phase": "after_update", "clock": "2026-11-13T09:30:00+05:30", "evidence_ids": ["EV-1", "EV-2"]}]}
+
+
+def test_a_one_build_key_and_a_v2_script_import_as_given(ws, owner):
+    # One build (coordinator, 3 Dec 2026): expected_search, outputs_allowed and phases are key parts; Studio v6's v2
+    # script is kept exactly as Authoring exported it. Anything else in a key is still refused.
+    t = activate(ws)
+    pid, bad_pid = "prj_" + uuid.uuid4().hex[:12], "prj_" + uuid.uuid4().hex[:12]
+    cases = [case("C-01", script=SCRIPT_V2, expected=ONE_BUILD_KEY), case("C-02")]
+    with app(ws) as c:
+        receipt = projects.receive_export(c, ws, FORGE, pid, export(pid, t, [
+            task_entry(owner, pid, "india", "Asia/Kolkata", "Next Bank India", cases=cases)]))
+        c.commit()
+        assert receipt["blocked"] == []
+        imp = rows(c, "SELECT * FROM projects.task_imports WHERE workspace_id=%s AND project_id=%s", ws, pid)[0]
+        assert imp["state"] == "ready"
+        scope = task_keys.scope("aml-engine@1", imp["task_id"], imp["revision"])
+        ref = rows(c, "SELECT reference FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s "
+                      "AND case_id='C-01'", ws, scope)[0]["reference"]
+        assert ref["phases"] == ONE_BUILD_KEY["phases"] and ref["expected_search"] == ONE_BUILD_KEY["expected_search"]
+        assert ref["outputs_allowed"] == {"decision": ["close"]}
+        private = {p["part"]: p["content"] for p in rows(
+            c, "SELECT part, content FROM projects.task_payloads WHERE workspace_id=%s AND package_sha256=%s",
+            ws, imp["package_sha256"])}["private"]
+        assert private["cases"][0]["script"] == SCRIPT_V2 and "phases" not in json.dumps(private["cases"])
+        keyed = case("C-01", script={**SCRIPT_V2, "scripts": [{**SCRIPT_V2["scripts"][0], "answer": "accepted"}]},
+                     expected={"decision": "escalate", "time_layer": {"phases": []}})
+        receipt = projects.receive_export(c, ws, FORGE, bad_pid, export(bad_pid, t, [
+            task_entry(owner, bad_pid, "india", "Asia/Kolkata", "Next Bank India", cases=[keyed])]))
+        c.commit()
+        why = rows(c, "SELECT state_reason FROM projects.task_imports WHERE workspace_id=%s AND project_id=%s",
+                   ws, bad_pid)[0]["state_reason"]
+        assert {b["reason"] for b in receipt["blocked"]} == {"TASK_CASES_INVALID"}
+        assert "case C-01: expected.time_layer is not read by any grader" in why
+        assert "case C-01: the script carries 'answer'; keys never go to the engine" in why
+
+
 ADMIN = Actor("admin-1-test", "person", "Admin One", "admin", True)
 ENGINEER = Actor("rl-eng-test", "person", "RL Engineer", "rl_engineer", False)
 
