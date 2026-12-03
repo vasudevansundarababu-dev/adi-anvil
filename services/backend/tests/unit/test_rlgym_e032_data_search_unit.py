@@ -605,7 +605,11 @@ def test_data_search_counts_queries_screens_errors_cuts_and_rows():
     # Rows read: the query's 200 (truncated), the screen's page of 50 and the party's record; the dictionary has none.
     assert m == {"calls": 7, "queries": 2, "screens": 1, "schema": 1, "reads": 2, "actions": 1, "clock": 0, "errors": 2,
                  "truncated": 1, "has_more": 1, "cut": 1, "unfiltered": 0, "rows_read": 200 + 50 + 1,
-                 "decisive": None, "decisive_shown": None, "error_codes": {"NOT_FOUND": 1, "SQL_ERROR": 1}}
+                 "decisive": None, "decisive_shown": None,
+                 # Query breadth: an older image's call log doesn't say what a read matched, so it's unknown (the
+                 # query, the screen and the party read), never taken from the rows returned.
+                 "rows_matched": None, "rows_matched_unknown": 3, "broad": None, "breadth_known": 0, "broad_unknown": 1,
+                 "rows_matched_per_decisive": None, "error_codes": {"NOT_FOUND": 1, "SQL_ERROR": 1}}
     d = SimpleNamespace(cases=[{"id": "run-x-e0001", "system_id": "s1", "case_id": "TRG-1"},
                                {"id": "run-x-e0002", "system_id": "s1", "case_id": "TRG-2"}],
                         bundle=lambda e: bundle(calls) if e["id"].endswith("1") else None,
@@ -616,7 +620,9 @@ def test_data_search_counts_queries_screens_errors_cuts_and_rows():
                               "queries": 2, "screens": 1, "schema": 1, "reads": 2, "actions": 1, "clock": 0,
                               "errors": 2, "truncated": 1, "has_more": 1, "cut": 1, "unfiltered": 0, "rows_read": 251,
                               "rows_read_per_episode": 251.0, "decisive": None, "decisive_shown": None,
-                              "rows_read_per_decisive": None, "error_codes": {"NOT_FOUND": 1, "SQL_ERROR": 1}}]
+                              "rows_read_per_decisive": None, "rows_matched": None, "rows_matched_unknown": 3,
+                              "rows_matched_per_decisive": None, "broad": None, "breadth_known": 0, "broad_unknown": 1,
+                              "error_codes": {"NOT_FOUND": 1, "SQL_ERROR": 1}}]
     assert out["episodes"][0]["case_id"] == "TRG-1" and "not graded" in out["note"]
 
 

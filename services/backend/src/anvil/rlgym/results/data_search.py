@@ -10,11 +10,22 @@ whole-table queries"):
 - rows needed: the case key's decisive records (its evidence_ids, in the phase the answer came in), how many of them the
   agent was shown, and the rows read per decisive record. Counts only: no id or key value is shown.
 
+Query breadth (owner, 3 Dec 2026: "If it gets all the data then its agent fault"; coordinator: reported, not graded, no
+threshold, a null is unknown and never inferred), from Studio's call log `rows_matched` (the rows a call's SQL or
+filters matched in all, past a query's row cap and across a screen's pages; the agent never sees it):
+- rows matched: what the successful reads matched, each read once (its operation, SQL and filters, never its page:
+  every page of a screen reports the same total); with the reads whose rows matched is unknown counted beside it;
+- broad queries: the successful queries that matched more rows than they returned (cut at the row cap), with the
+  queries whose breadth is unknown counted beside them;
+- rows matched per decisive record, over episodes whose reads all say what they matched (an episode that read
+  nothing matched 0).
+
 From the sealed trajectories (scoring/kinds.py calls_of) and the case keys, read-only: a drill-down of the run report,
 so it applies to past runs and never changes a stored report revision, a score or a pass.
 """
 
 import collections
+import json
 
 from anvil.rlgym.scoring import kinds
 
@@ -46,6 +57,41 @@ def decisive_of(key, ev):
     return set(ids)
 
 
+def _read_key(c):
+    """One read, for breadth: its operation, SQL and filters, never its page (every page of a screen reports the rows its
+    filters match in all; paging through them doesn't widen the search)."""
+    return c["tool"], c["sql"], json.dumps(c["filters"], sort_keys=True, default=str)
+
+
+def breadth(calls):
+    """How broad the successful reads were (never inferred: a read whose call log gives no rows_matched is unknown).
+    rows_matched: the rows they matched, each read once (0 when nothing was read; None when no read says);
+    rows_matched_unknown: the reads that don't say. broad: the queries that matched more rows than they returned (None
+    when queries were made and the breadth of none is known); breadth_known and broad_unknown: the queries whose
+    breadth is known, and isn't."""
+    matched, broad, known, unknown = {}, 0, 0, 0
+    for c in calls:
+        if not (c["read"] and c["error"] is None and c["kind"] not in ("schema", "clock")):
+            continue
+        k, n = _read_key(c), c["rows_matched"]
+        had = matched.get(k)
+        matched[k] = n if had is None else had if n is None else max(had, n)
+        if c["kind"] == "query":
+            if n is None or c["row_count"] is None:
+                unknown += 1
+            else:
+                known += 1
+                broad += n > c["row_count"]
+    values = [v for v in matched.values() if v is not None]
+    return {
+        "rows_matched": sum(values) if values or not matched else None,
+        "rows_matched_unknown": len(matched) - len(values),
+        "broad": broad if known or not unknown else None,
+        "breadth_known": known,
+        "broad_unknown": unknown,
+    }
+
+
 def episode_search(bundle, key=None):
     """One episode's calls, counted. rows_read: the rows (records) the successful list, screen, query and read calls
     returned (before any cut at the agent's observation limit); the data dictionary's tables aren't rows. With the case
@@ -70,7 +116,11 @@ def episode_search(bundle, key=None):
     decisive = decisive_of(key, ev)
     needed = {"decisive": None, "decisive_shown": None} if decisive is None else {
         "decisive": len(decisive), "decisive_shown": len(decisive & shown)}
-    return {"calls": len(calls), **out, **needed, "error_codes": dict(sorted(codes.items()))}
+    wide = breadth(calls)
+    wide["rows_matched_per_decisive"] = (
+        round(wide["rows_matched"] / len(decisive), 1)
+        if decisive and wide["rows_matched"] is not None and not wide["rows_matched_unknown"] else None)
+    return {"calls": len(calls), **out, **needed, **wide, "error_codes": dict(sorted(codes.items()))}
 
 
 def summarize(rows):
@@ -86,6 +136,11 @@ def summarize(rows):
             codes.update(r["error_codes"])
         known = [r for r in rs if r.get("decisive") is not None]
         decisive = sum(r["decisive"] for r in known)
+        said = [r for r in rs if r.get("rows_matched") is not None]
+        whole = [r for r in known if r.get("rows_matched") is not None and not r.get("rows_matched_unknown")]
+        whole_decisive = sum(r["decisive"] for r in whole)
+        breadth_known = sum(r.get("breadth_known") or 0 for r in rs)
+        broad_unknown = sum(r.get("broad_unknown") or 0 for r in rs)
         out[sid] = {
             "episodes": len(rs),
             "calls_per_episode": round(sum(r["calls"] for r in rs) / len(rs), 1),
@@ -94,6 +149,14 @@ def summarize(rows):
             "decisive": decisive if known else None,
             "decisive_shown": sum(r["decisive_shown"] for r in known) if known else None,
             "rows_read_per_decisive": round(sum(r["rows_read"] for r in known) / decisive, 1) if decisive else None,
+            "rows_matched": sum(r["rows_matched"] for r in said) if said else None,
+            "rows_matched_unknown": sum(r.get("rows_matched_unknown") or 0 for r in rs),
+            "rows_matched_per_decisive": (round(sum(r["rows_matched"] for r in whole) / whole_decisive, 1)
+                                          if whole_decisive else None),
+            "broad": (sum(r["broad"] for r in rs if r.get("broad") is not None)
+                      if breadth_known or not broad_unknown else None),
+            "breadth_known": breadth_known,
+            "broad_unknown": broad_unknown,
             "error_codes": dict(sorted(codes.items())),
         }
     return out
@@ -117,7 +180,11 @@ def data_search(d, keys=None):
             "truncated replies hit the query's row cap; has_more replies had another page; cut replies were longer "
             "than the agent was shown; unfiltered searches read a whole table (a query without WHERE, a screen without "
             "a filter); rows read are the rows the successful reads returned; decisive records are the ones the case "
-            "key needs, and shown counts those a read showed the agent."
+            "key needs, and shown counts those a read showed the agent. Rows matched (query breadth, from the "
+            "environment's call log, never shown to the agent) are the rows the reads' SQL or filters matched in all, "
+            "each read once; broad queries matched more rows than they returned; rows matched per decisive record count "
+            "the episodes whose reads all say. Unknown means the call log doesn't say (older environments, or a count "
+            "the engine's time limit cut); it is never estimated."
         ),
         "models": [{"system_id": sid, "name": d.name(sid), **vals} for sid, vals in summarize(rows).items()],
         "episodes": episodes,

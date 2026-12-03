@@ -246,7 +246,8 @@ def evidence_of(bundle):
 # Owner, 3 Dec 2026: "Grader should grade how they get data." The agent searches the bank's data with filtered list
 # screens and a read-only SQL tool (data.query). What each call read comes from Studio's call log, one entry per call
 # (Studio's banking-tools v6 shape, §4): {sequence, operation_id, clock_now, state, arguments_sha256, output_sha256,
-# read: {returned_ids, row_count, truncated, page, has_more, tables, error, denied_ids}}; a write has no `read` block.
+# read: {returned_ids, row_count, rows_matched, truncated, page, has_more, tables, error, denied}}; a write has no
+# `read` block.
 # The entry is read from the call's reply (`log`: kept in the trace for the graders, never shown to the agent), else from
 # Studio's sealed call log, kept in the bundle (`call_log`), by the reply's `sequence`. Without an entry (older images),
 # the same is read off the reply and the call's arguments (in the transcript, as the agent sent them).
@@ -414,7 +415,8 @@ def _shown_replies(bundle, n):
 
 def calls_of(bundle, events, entries):
     """Every tool call as a search, in order: {step, tool, kind (query | screen | schema | read | action | clock), read,
-    ok, error, sql, tables, filters, ids, shown_ids, denied, row_count, truncated, has_more, page, cut, clock}.
+    ok, error, sql, tables, filters, ids, shown_ids, denied, row_count, rows_matched, truncated, has_more, page, cut,
+    clock}.
     - ids: the record ids in the reply (`id`, `*_id`, `*_ids`; a query's rows read as records; never the ids a refusal
       names: _visible) and the call log's returned_ids;
     - shown_ids: the ids the agent was shown: all of them, unless the reply was cut at the agent's observation limit;
@@ -424,6 +426,9 @@ def calls_of(bundle, events, entries):
       agent saw that it exists); a refused read by id is a failed call (DENIED) and returns nothing.
     - cut: the reply was longer than the agent was shown; truncated (a query's row cap) and has_more (a screen's next
       page) are the environment's own.
+    - rows_matched (the owner's query breadth, 3 Dec 2026): the rows the call's SQL or filters matched in all, past a
+      query's row cap and across a screen's pages, from Studio's call log only (the agent never sees it). None when
+      the log doesn't say (older images; a count the engine's time limit cut): never inferred from the rows returned.
     - clock: the simulated time the call was answered at (the reply's `clock_now`, else the call log's); None without
       the time layer."""
     bundle = bundle or {}
@@ -463,6 +468,7 @@ def calls_of(bundle, events, entries):
             "shown_ids": {x for x in ids if json.dumps(aliases.get(x, x)) in text} if cut else set(ids),
             "denied": denied,
             "row_count": _rows_in(reply, got),
+            "rows_matched": _count(got.get("rows_matched")),
             "truncated": _flag("truncated", got, reply),
             "has_more": _flag("has_more", got, reply),
             "page": _count(got.get("page"), reply.get("page") if isinstance(reply, dict) else None),

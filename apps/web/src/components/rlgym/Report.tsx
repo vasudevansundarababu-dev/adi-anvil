@@ -9,6 +9,7 @@ import { PolicyMapSummary } from './PolicyMap';
 import { Badge, Failure, Hash, Loading, useClientList, useData, useGym } from './ui';
 import { HowScored, ScoredBy } from './Scoring';
 import { ReadinessView } from './RubricViews';
+import { broadOf, matchedOf, matchedPerDecisiveOf } from './breadth';
 
 // The run report (SCREENS 3.22-3.36): five views, drill-downs and the PDF preview. Every view comes from the same
 // report view the PDF prints, identified by view_sha256.
@@ -1453,6 +1454,8 @@ function errorCodes(codes: Record<string, number> | undefined) {
 // threshold only once there is a baseline).
 // One build: how many of the records the case key needs a read showed the agent ("2 of 3"); — when the key names none
 // (a past run's Studio reference, or a run from before the counts).
+// Query breadth (owner, 3 Dec 2026): rows matched, broad queries and rows matched per decisive record, from the
+// environment's call log (breadth.ts); unknown when the call log doesn't say, never estimated.
 function shownOf(x: any) {
   return x?.decisive === null || x?.decisive === undefined ? '—' : `${x.decisive_shown} of ${x.decisive}`;
 }
@@ -1484,8 +1487,11 @@ function DataSearchView({ id, d }: { id: string; d: any }) {
           'Unfiltered',
           'Rows read',
           'Rows per episode',
+          'Rows matched',
+          'Broad queries',
           'Decisive records shown',
           'Rows per decisive record',
+          'Rows matched per decisive record',
         ]}
         rows={d.models.map((m: any) => [
           m.name ?? m.system_id,
@@ -1505,8 +1511,11 @@ function DataSearchView({ id, d }: { id: string; d: any }) {
           m.unfiltered ?? 0,
           m.rows_read,
           m.rows_read_per_episode,
+          matchedOf(m),
+          broadOf(m),
           shownOf(m),
           m.rows_read_per_decisive ?? '—',
+          matchedPerDecisiveOf(m),
         ])}
       />
       {d.episodes.length > 0 && (
@@ -1525,7 +1534,10 @@ function DataSearchView({ id, d }: { id: string; d: any }) {
             'Cut for the agent',
             'Unfiltered',
             'Rows read',
+            'Rows matched',
+            'Broad queries',
             'Decisive records shown',
+            'Rows matched per decisive record',
           ]}
           rows={d.episodes.map((e: any) => [
             <Link key="c" href={drill(id, 'case', e.case_id)}>
@@ -1543,7 +1555,10 @@ function DataSearchView({ id, d }: { id: string; d: any }) {
             e.cut,
             e.unfiltered ?? 0,
             e.rows_read,
+            matchedOf(e),
+            broadOf(e),
             shownOf(e),
+            matchedPerDecisiveOf(e),
           ])}
         />
       )}
