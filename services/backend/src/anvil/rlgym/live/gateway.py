@@ -46,6 +46,12 @@ HOSTED = {
     "groq": "https://api.groq.com/openai/v1",
     "openrouter": "https://openrouter.ai/api/v1",
 }
+# Owner, 3 Dec 2026: a model on a Together dedicated endpoint answers only at Together's inference host (Together's docs,
+# "Send requests": dedicated model inference is served at https://api-inference.together.ai, OpenAI-compatible clients
+# use its /v1, and the model is the endpoint string <project-slug>/<endpoint-name>; a request elsewhere is a 404).
+# Chosen per registered model version (serving.endpoint "dedicated") and just as FIXED: no free-form URL, and Together's
+# key only ever goes to Together's hosts.
+HOSTED_DEDICATED = {"together": "https://api-inference.together.ai/v1"}
 KEY_NAMES = {
     "anthropic": "ANTHROPIC_API_KEY",
     "openai": "OPENAI_API_KEY",
@@ -60,6 +66,16 @@ KEY_NAMES = {
 PROVIDERS = tuple(KEY_NAMES)
 ANTHROPIC_VERSION = "2023-06-01"
 VERTEX_ANTHROPIC_VERSION = "vertex-2023-10-16"
+
+
+def hosted_base(provider, serving=None):
+    """The fixed base URL a hosted model's calls go to: the provider's own (serverless), or its dedicated inference host
+    when the model version's serving says `endpoint: "dedicated"`. Nothing else in `serving` is read."""
+    if isinstance(serving, dict) and serving.get("endpoint") == "dedicated":
+        if provider not in HOSTED_DEDICATED:
+            raise GymError("VALIDATION_FAILED", f"{provider} has no dedicated endpoint host in the RL Gym")
+        return HOSTED_DEDICATED[provider]
+    return HOSTED[provider]
 
 
 HF_ENDPOINT_SUFFIX = ".endpoints.huggingface.cloud"
@@ -494,7 +510,7 @@ class Gateway:
                     self._postr(
                         retries,
                         client,
-                        f"{HOSTED[provider]}/chat/completions",
+                        f"{hosted_base(provider, serving)}/chat/completions",
                         {"Authorization": f"Bearer {key.get_secret_value()}"},
                         body,
                     )

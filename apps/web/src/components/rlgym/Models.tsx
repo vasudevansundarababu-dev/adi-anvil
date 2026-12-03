@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { GymApiError, get, send, startAction, when, wsBase } from './api';
 import { Badge, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery, useClientList } from './ui';
 import { PageHelp } from './help';
-import { numberProblem } from './modelForm';
+import { hostedServing, numberProblem } from './modelForm';
 
 const STATUS_TONE: Record<string, string> = {
   Ready: 'ready',
@@ -146,7 +146,7 @@ function ModelList({ kind }: { kind: 'open_weight' | 'frontier' }) {
                     </td>
                     <td>
                       {kind === 'open_weight'
-                        ? m.latest.serving.mode
+                        ? `${m.latest.serving.mode}${m.latest.serving.endpoint === 'dedicated' ? ' · dedicated endpoint' : ''}`
                         : `${m.latest.limits.rpm} rpm · $${m.latest.limits.spend_per_episode_usd} / episode`}
                     </td>
                     <td>
@@ -242,6 +242,10 @@ function ModelForm({
   const [engine, setEngine] = useState<string>(initial.serving?.engine ?? 'tgi');
   const [namespace, setNamespace] = useState(initial.serving?.namespace ?? '');
   const [endpointName, setEndpointName] = useState(initial.serving?.endpoint_name ?? '');
+  // Owner, 3 Dec 2026: a Together model is served serverless or on a dedicated endpoint (Together's own fixed host).
+  const [endpointKind, setEndpointKind] = useState<string>(
+    initial.serving?.endpoint === 'dedicated' ? 'dedicated' : 'serverless',
+  );
   const [limitsNote, setLimitsNote] = useState<string | null>(null);
   const [temperature, setTemperature] = useState(
     initial.params?.temperature == null ? '' : String(initial.params.temperature),
@@ -312,7 +316,7 @@ function ModelForm({
                 ? { engine, namespace: namespace.trim(), endpoint_name: endpointName.trim() }
                 : {}),
             }
-          : undefined,
+          : hostedServing(provider, endpointKind),
       params: {
         // Empty: no temperature is sent (some models, e.g. Haiku 5.5, reject sampling parameters).
         temperature: temperature.trim() === '' ? undefined : Number(temperature),
@@ -411,9 +415,31 @@ function ModelForm({
           <input
             value={modelId}
             onChange={(e) => setModelId(e.target.value)}
-            placeholder={provider === 'mock' ? 'mock/diligent-v1' : ''}
+            placeholder={
+              provider === 'mock'
+                ? 'mock/diligent-v1'
+                : provider === 'together' && endpointKind === 'dedicated'
+                  ? 'your-project-slug/endpoint-name'
+                  : ''
+            }
           />
         </label>
+        {kind === 'open_weight' && provider === 'together' && (
+          <label>
+            Together endpoint
+            <select value={endpointKind} onChange={(e) => setEndpointKind(e.target.value)}>
+              <option value="serverless">Serverless (api.together.xyz)</option>
+              <option value="dedicated">Dedicated endpoint (api-inference.together.ai)</option>
+            </select>
+            {endpointKind === 'dedicated' && (
+              <small>
+                The model ID is the endpoint string, &lt;project-slug&gt;/&lt;endpoint-name&gt;, as Together&rsquo;s
+                deploy output prints it. The workspace&rsquo;s Together key must belong to that project. A dedicated
+                endpoint bills per minute per running replica, so its approval carries an hourly price.
+              </small>
+            )}
+          </label>
+        )}
         {kind === 'open_weight' && provider === 'huggingface' && (
           <label>
             Revision (pinned commit hash)

@@ -23,6 +23,9 @@ PROVIDERS = {"huggingface", "openai", "google", "anthropic", "mistral", "vertex"
 FRONTIER = {"openai", "google", "anthropic", "mistral", "vertex"}
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 SLUG = re.compile(r"[^a-z0-9.-]+")
+# A Together dedicated endpoint's model ID: its endpoint string <project-slug>/<endpoint-name>, with ":<adapter id>" after
+# it for an adapter attached to the deployment (Together's docs, "Send requests").
+DEDICATED_MODEL = re.compile(r"^[^/\s]+/[^/\s]+$")
 
 
 def live_enabled():
@@ -326,9 +329,38 @@ def _num(params, name, minimum, required=False, exclusive=False):
 CACHING_PROVIDERS = ("anthropic", "vertex")
 
 
-def hosted_serving(provider):
-    """A hosted API model's serving: the provider's fixed base URL (never one from the request)."""
-    return {"mode": "hosted_api", "provider": provider}
+def hosted_serving(provider, serving=None, model_id=None):
+    """A hosted API model's serving: the provider's fixed base URL (never one from the request). Owner, 3 Dec 2026: a
+    Together model on a dedicated endpoint records `endpoint: "dedicated"`, so its calls go to Together's fixed dedicated
+    inference host (live/gateway.py HOSTED_DEDICATED), and its model ID is the endpoint string. Recorded only for a
+    dedicated endpoint, so a serverless model keeps its config hash (D-052). Nothing else in `serving` is kept."""
+    from anvil.rlgym.live.gateway import HOSTED_DEDICATED
+
+    s = serving if isinstance(serving, dict) else {}
+    endpoint = s.get("endpoint") or "serverless"
+    require(
+        endpoint in ("serverless", "dedicated"),
+        "VALIDATION_FAILED",
+        "The endpoint is serverless or dedicated",
+        field="serving.endpoint",
+    )
+    out = {"mode": "hosted_api", "provider": provider}
+    if endpoint == "dedicated":
+        require(
+            provider in HOSTED_DEDICATED,
+            "VALIDATION_FAILED",
+            "Dedicated endpoints are registered for Together only",
+            field="serving.endpoint",
+        )
+        require(
+            DEDICATED_MODEL.match(model_id or ""),
+            "VALIDATION_FAILED",
+            "A dedicated endpoint's model ID is its endpoint string, <project-slug>/<endpoint-name>, as Together's "
+            "deploy output prints it (not the model's ml_ ID)",
+            field="model_id",
+        )
+        out["endpoint"] = "dedicated"
+    return out
 
 
 def hf_serving(serving):
@@ -459,7 +491,7 @@ def _validate(ctx, body):
         "hf_revision": body.get("hf_revision"),
         "serving": hf_serving(body.get("serving"))
         if provider == "huggingface"
-        else hosted_serving(provider)
+        else hosted_serving(provider, body.get("serving"), model_id)
         if provider in HOSTED
         else body.get("serving")
         or ({"mode": "controlled_mock"} if provider == "mock" else {"mode": "provider_api"}),
