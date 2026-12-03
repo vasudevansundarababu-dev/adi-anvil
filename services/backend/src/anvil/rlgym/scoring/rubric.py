@@ -314,4 +314,6 @@ def known_case(c, ws, row, case):
     detail = line.get("detail") or []
     return {"verdict": line.get("verdict", "blocked"),
             "detail": [*unknown, *(detail if isinstance(detail, list) else [detail])],
-            **({"exercised": False} if line.get("exercised") is False else {})}
+            **({"exercised": False} if line.get("exercised") is False else {}),
+            # E-032: the parts of an evidence check that this case didn't exercise (e.g. not a gap case).
+            **({"not_exercised": list(line["not_exercised"])} if line.get("not_exercised") else {})}

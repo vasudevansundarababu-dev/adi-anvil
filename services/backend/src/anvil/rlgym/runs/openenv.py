@@ -475,7 +475,8 @@ class OpenEnvSession:
 
     def _evidence(self, generation):
         """Studio's sealed evidence for the episode just sealed (GET /evidence/{generation}): the scenario events that
-        fired and the notices published, the source of record for bulletins. None when the image doesn't serve it."""
+        fired and the notices published, the source of record for bulletins, and (E-032) the call log, one entry per
+        call. None when the image doesn't serve it."""
         if generation is None:
             return None
         try:
@@ -483,7 +484,7 @@ class OpenEnvSession:
         except RuntimeError:
             return None
         src = body.get("evidence") if isinstance(body.get("evidence"), dict) else body
-        return {k: src.get(k) for k in ("scenario_events_fired", "notices_published") if k in src}
+        return {k: src.get(k) for k in ("scenario_events_fired", "notices_published", "call_log") if k in src}
 
     def close(self):
         self.bridge.close()

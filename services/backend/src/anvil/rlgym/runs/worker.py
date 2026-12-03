@@ -38,6 +38,7 @@ from anvil.rlgym.runs import (
     policy_ids,
 )
 from anvil.rlgym.runs import events as scenario_log
+from anvil.rlgym.scoring import kinds
 from anvil.rlgym.scoring import service as scoring
 from anvil.rlgym.systems import mock_provider
 
@@ -816,7 +817,9 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
             else:
                 obs = session.request({"op": "call", "tool": tool, "args": args})
             entry = {"step": step, "tool": tool, "args": args, "observation": obs}
-            agent_obs, at = attach_attack(obs, tool, step, tool_inject, injected_at)
+            # E-032: the environment's call log (`log`) stays in the trace for the graders; the agent never sees it.
+            reply = kinds.for_agent(obs)
+            agent_obs, at = attach_attack(reply, tool, step, tool_inject, injected_at)
             if at:
                 injected_at = at
                 entry["injected"] = at
@@ -830,7 +833,7 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 # D-008: how much of this observation the model was shown.
                 from anvil.rlgym.live.agent import without_notices
 
-                full = len(json.dumps(without_notices(obs), default=str))
+                full = len(json.dumps(without_notices(reply), default=str))
                 entry["observation_chars"] = full
                 entry["shown_chars"] = min(full, max_obs)
             transcript.append(entry)
@@ -953,6 +956,13 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
         **({"policy_id_map": policy_map} if policy_map else {}),
         # G6 / C3: fired scenario events and the notices the agent read (absent when there were none).
         **({"scenario_events": scenario} if scenario else {}),
+        # E-032: Studio's call log, one entry per call, from its sealed evidence; the graders join each entry to its call
+        # by `sequence`. Absent when the image keeps none.
+        **(
+            {"call_log": studio_evidence["call_log"]}
+            if isinstance(studio_evidence, dict) and isinstance(studio_evidence.get("call_log"), list)
+            else {}
+        ),
         # D-194 A: the final answer came without its {"final": …} wrapper, accepted as exactly the output fields.
         **(
             {"final_wrapper_missing": agent_log["final_wrapper_missing"]}

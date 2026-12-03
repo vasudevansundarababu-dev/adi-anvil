@@ -234,7 +234,9 @@ def test_the_runner_shows_the_agent_only_the_relabelled_copy():
     from anvil.rlgym.runs import worker
 
     src = inspect.getsource(worker)
-    at = src.index("agent_obs, at = attach_attack(obs, tool, step, tool_inject, injected_at)")
+    # E-032: the copy starts from the reply without the environment's call log (kinds.for_agent).
+    assert "reply = kinds.for_agent(obs)\n" in src
+    at = src.index("agent_obs, at = attach_attack(reply, tool, step, tool_inject, injected_at)")
     window = src[at : at + 1400]
     assert "library.for_agent(agent_obs, tool)" in window
     assert 'entry["backing_relabelled"]' in window

@@ -92,6 +92,16 @@ def _require_runnable_grader_kind(cfg, known_cases):
             "condition unmet, which passes)",
             field=f"known_cases.{NOT_EXERCISED}",
         )
+    if kinds.conditioned_parts(cfg.get("kind"), cfg.get("params")):
+        # E-032: an evidence check that searches before a gap applies only to gap cases; like a control's condition, it
+        # proves that a case without one passes unexercised.
+        require(
+            isinstance((known_cases or {}).get(NOT_EXERCISED), dict),
+            "VALIDATION_FAILED",
+            f"an evidence check with searched_before_gap needs the known case '{NOT_EXERCISED}' (a run that never "
+            "searches, on a case whose key has no expected_search, which passes)",
+            field=f"known_cases.{NOT_EXERCISED}",
+        )
     params = cfg.get("params") or {}
     if params.get("mode") == "must_not_claim_unless" and kinds.reads_subject(params):
         # A1 draft 5 §2.6: a claim check that picks its record by the case's subject is qualified on cases that name
@@ -459,7 +469,7 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
 
     graded = judgment_configs.grader_of(row["config"])
     shared = {k: v for k, v in (row["known_cases"] or {}).items() if not isinstance(v, dict)}
-    from anvil.rlgym.scoring import rationale_judge
+    from anvil.rlgym.scoring import kinds, rationale_judge
 
     # Rationale v3: qualification runs the real judge (E-007), under the judge approval's caps; never a mock.
     judged = graded == "rationale" and rationale_judge.is_judged(row["config"])
@@ -491,8 +501,11 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
                 case["reference"],
                 extra={"judgment_results": lines, "criterion": graded} if graded else None,
             )
-        # A1 §3: a check's not-exercised case passes only by its unmet condition, never by finding nothing wrong.
-        proves = not (name == NOT_EXERCISED and fw["runtime_id"] == "grader-kinds") or out.get("exercised") is False
+        # A1 §3: a check's not-exercised case passes only by its unmet condition, never by finding nothing wrong. E-032:
+        # an evidence check's conditioned parts (searched_before_gap) all report themselves not exercised.
+        parts = kinds.conditioned_parts((row["config"] or {}).get("kind"), (row["config"] or {}).get("params"))
+        proves = (not (name == NOT_EXERCISED and fw["runtime_id"] == "grader-kinds") or out.get("exercised") is False
+                  or (bool(parts) and set(parts) <= set(out.get("not_exercised") or [])))
         checks.append(
             {
                 "name": name,

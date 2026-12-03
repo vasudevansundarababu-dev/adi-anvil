@@ -549,6 +549,7 @@ function AgentView({ id, v, models }: { id: string; v: any; models: Model[] }) {
             <h3>Capability comparison</h3>
             <Link href={drill(id, 'axes')}>Inspect axes, weights and coverage</Link>
             <Link href={drill(id, 'tool_calling')}>Tool calling</Link>
+            <Link href={drill(id, 'data_search')}>Data search</Link>
             <Link href={drill(id, 'skills')}>Skills</Link>
           </div>
           {v.capabilities.map((a: any) => (
@@ -946,6 +947,7 @@ function Drill({ id, kind, keyName }: { id: string; kind: string; keyName: strin
     policy: 'Policy findings and document evidence',
     risk: 'Risk and escalation summary',
     tool_calling: 'Tool calling (from the trajectories)',
+    data_search: 'Data search (from the trajectories; reported, not graded)',
     skills: 'Skill profile',
   };
   return (
@@ -983,6 +985,7 @@ function Drill({ id, kind, keyName }: { id: string; kind: string; keyName: strin
               />
             )}
             {kind === 'skills' && <SkillsView id={id} d={d} />}
+            {kind === 'data_search' && <DataSearchView id={id} d={d} />}
             {kind === 'tool_calling' && (
               <>
                 <p>{d.note}</p>
@@ -1438,6 +1441,93 @@ function PdfPreview({ id }: { id: string }) {
         </>
       )}
     </section>
+  );
+}
+
+function errorCodes(codes: Record<string, number> | undefined) {
+  const parts = Object.entries(codes ?? {}).map(([code, n]) => `${code} ×${n}`);
+  return parts.length ? parts.join(', ') : '—';
+}
+
+// E-032: how the agent searched the data, from the trajectories. Reported, not graded (owner: "searched sensibly" gets a
+// threshold only once there is a baseline).
+function DataSearchView({ id, d }: { id: string; d: any }) {
+  return (
+    <>
+      <p>{d.note}</p>
+      <p>
+        <small>
+          {d.measured} case episodes measured
+          {d.not_measured ? ` · ${d.not_measured} without sealed evidence` : ''}
+        </small>
+      </p>
+      <ModelTable
+        head={[
+          'Model',
+          'Episodes',
+          'Calls per episode',
+          'Queries',
+          'Screens',
+          'Data dictionary',
+          'Other reads',
+          'Errors',
+          'Truncated',
+          'More pages',
+          'Cut for the agent',
+          'Rows read',
+          'Rows per episode',
+        ]}
+        rows={d.models.map((m: any) => [
+          m.name ?? m.system_id,
+          m.episodes,
+          m.calls_per_episode,
+          m.queries,
+          m.screens,
+          m.schema,
+          m.reads,
+          <span key="e" title={errorCodes(m.error_codes)}>
+            {m.errors}
+          </span>,
+          m.truncated,
+          m.has_more,
+          m.cut,
+          m.rows_read,
+          m.rows_read_per_episode,
+        ])}
+      />
+      {d.episodes.length > 0 && (
+        <ModelTable
+          head={[
+            'Case',
+            'Model',
+            'Queries',
+            'Screens',
+            'Data dictionary',
+            'Other reads',
+            'Errors',
+            'Truncated',
+            'More pages',
+            'Cut for the agent',
+            'Rows read',
+          ]}
+          rows={d.episodes.map((e: any) => [
+            <Link key="c" href={drill(id, 'case', e.case_id)}>
+              {e.case_id}
+            </Link>,
+            e.model,
+            e.queries,
+            e.screens,
+            e.schema,
+            e.reads,
+            e.errors ? `${e.errors} (${errorCodes(e.error_codes)})` : '—',
+            e.truncated,
+            e.has_more,
+            e.cut,
+            e.rows_read,
+          ])}
+        />
+      )}
+    </>
   );
 }
 

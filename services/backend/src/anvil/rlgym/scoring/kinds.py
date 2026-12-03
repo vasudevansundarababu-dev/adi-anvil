@@ -8,7 +8,10 @@ In-process kinds (deterministic, no model, no network):
 - state: the final case state (end snapshot) against the key's expected state; optionally a claim in the output that
   the state contradicts (a false completion);
 - evidence: every record the output cites was really returned to the agent (nothing invented), and the key's decisive
-  records are cited;
+  records are cited; E-032 (owner, 3 Dec 2026: "Grader should grade how they get data"), each when its param is set:
+  every decisive record was shown to the agent by a list, screen, query or read call before the answer
+  (`found_decisive`), and in a gap case the agent searched where the missing record would be before the answer
+  (`searched_before_gap`, read from the key's `expected_search`);
 - rules_cited: the rules and SOPs the output cites against the ones the key says apply.
 
 Plug-in kinds (run in the scoring sandbox by the qualified verifier plug-ins, like today's verifier blocks):
@@ -20,6 +23,7 @@ Every grader returns {"verdict": pass | fail | blocked, "expected", "actual", "d
 grader couldn't decide (the key or the evidence it needs is missing); it is never a pass.
 """
 
+import json
 import re
 
 KINDS_VERSION = 1
@@ -129,8 +133,28 @@ def receipt_shown(event):
     return None
 
 
+def table_rows(value):
+    """E-032: a query reply's rows as records ({columns: [names], rows: [[values]]} → [{name: value}]); None when the
+    value isn't such a table. A row that is already an object is kept as it is."""
+    if not isinstance(value, dict):
+        return None
+    cols, rows = value.get("columns"), value.get("rows")
+    if not (isinstance(cols, list) and cols and all(isinstance(c, str) for c in cols) and isinstance(rows, list)):
+        return None
+    return [dict(zip(cols, r)) if isinstance(r, list) else r for r in rows]
+
+
+def _without_rows(value):
+    return {k: v for k, v in value.items() if k not in ("columns", "rows")}
+
+
 def _ids_in(value, out):
     if isinstance(value, dict):
+        rows = table_rows(value)
+        if rows is not None:
+            # E-032: a query's rows are records; their id columns are ids the agent was given, as a screen's are.
+            _ids_in(rows, out)
+            value = _without_rows(value)
         for k, v in value.items():
             if isinstance(v, str) and (k == "id" or k.endswith("_id") or k.endswith("_ids")):
                 out.add(v)
@@ -148,10 +172,11 @@ def evidence_of(bundle):
     """What the graders read: the final output, the tool events in order (with receipts), the end state and the IDs of
     every record the environment returned to the agent."""
     bundle = bundle or {}
-    events = []
+    events, entries = [], []
     for t in bundle.get("transcript") or []:
         if isinstance(t, dict) and t.get("tool"):
             obs = t.get("observation") or {}
+            entries.append(t)
             events.append(
                 {
                     "step": t.get("step"),
@@ -175,7 +200,322 @@ def evidence_of(bundle):
         # A1 draft 5: the start snapshot, so a claim is confirmed only by a record the episode produced.
         "state_start": (bundle.get("snapshots") or {}).get("start"),
         "returned_ids": returned,
+        # E-032: each call as a search: what it read, the ids it returned and showed the agent, cut or failed.
+        "calls": calls_of(bundle, events, entries),
     }
+
+
+# --- E-032: how the agent got the data ---------------------------------------------------------------------------------
+# Owner, 3 Dec 2026: "Grader should grade how they get data." The agent searches the bank's data with filtered list
+# screens and a read-only SQL tool (data.query). What each call read comes from Studio's call log, one entry per call
+# (Studio's banking-tools v6 shape, §4): {sequence, operation_id, clock_now, state, arguments_sha256, output_sha256,
+# read: {returned_ids, row_count, truncated, page, has_more, tables, error, denied_ids}}; a write has no `read` block.
+# The entry is read from the call's reply (`log`: kept in the trace for the graders, never shown to the agent), else from
+# Studio's sealed call log, kept in the bundle (`call_log`), by the reply's `sequence`. Without an entry (older images),
+# the same is read off the reply and the call's arguments (in the transcript, as the agent sent them).
+
+CALL_LOG = "log"
+SEALED_CALL_LOG = "call_log"
+SQL_OPERATION = "data.query"
+SCHEMA_OPERATION = "data.schema"
+# A screen's arguments that page or sort its rows, or say why it was called: never a filter.
+NOT_FILTERS = frozenset({"page", "page_size", "per_page", "sort", "order", "order_by", "limit", "offset", "cursor",
+                         "purpose"})
+# A read by id that finds nothing has searched: its answer is "there is none".
+SEARCHED_ERRORS = frozenset({"NOT_FOUND"})
+# An operation's verb that reads (when the environment's log doesn't give the operation's effect).
+READ_VERBS = frozenset({"read", "list", "get", "check", "search", "query", "schema", "lookup", "view", "find", "fetch"})
+
+
+def for_agent(obs):
+    """What the agent is shown of a reply: all of it but the call log, which stays in the trace."""
+    if isinstance(obs, dict) and CALL_LOG in obs:
+        return {k: v for k, v in obs.items() if k != CALL_LOG}
+    return obs
+
+
+def _sealed_log(bundle):
+    """Studio's sealed call log (the bundle's `call_log`), by sequence."""
+    out = {}
+    for x in bundle.get(SEALED_CALL_LOG) or []:
+        seq = x.get("sequence") if isinstance(x, dict) else None
+        if isinstance(seq, int) and not isinstance(seq, bool):
+            out.setdefault(seq, x)
+    return out
+
+
+def log_of(obs, sealed=None):
+    """A call's entry in Studio's call log: on its reply (`log`), else the sealed log's entry with the reply's
+    `sequence`; {} when there is none (older images)."""
+    if isinstance(obs.get(CALL_LOG), dict):
+        return obs[CALL_LOG]
+    seq = obs.get("sequence")
+    return (sealed or {}).get(seq, {}) if isinstance(seq, int) and not isinstance(seq, bool) else {}
+
+
+def _read_of(log):
+    """The entry's `read` block (what a read returned); {} for a write, or without an entry."""
+    return log.get("read") if isinstance(log.get("read"), dict) else {}
+
+
+def is_read(tool, log=None):
+    """A list, screen, query or read call. With Studio's call log: a call whose entry has a `read` block (a write that
+    completed has none; a call refused before it ran is judged as if it had no entry). Without an entry (older images):
+    the operation's verb (read, list, get, check, search, query, schema, …)."""
+    if isinstance(log, dict) and log:
+        if isinstance(log.get("read"), dict):
+            return True
+        if log.get("state") == "completed":
+            return False
+    return str(tool).rsplit(".", 1)[-1].lower() in READ_VERBS
+
+
+def _error_of(obs, log, ok):
+    """A call's error code: the call log's (read.error), else the reply's {code} or text; DENIED when the environment
+    refused it on access (the entry's state, or the reply's status, is denied); None when it succeeded."""
+    for err in (_read_of(log).get("error"), log.get("error"), obs.get("error")):
+        if isinstance(err, dict) and (err.get("code") or err.get("message")):
+            return str(err.get("code") or err.get("message"))[:120]
+        if isinstance(err, str) and err.strip():
+            return err.strip()[:120]
+    out = obs.get("output")
+    if log.get("state") == "denied" or (isinstance(out, dict) and out.get("status") == "denied"):
+        return "DENIED"
+    if ok:
+        return None
+    return "blocked" if obs.get("blocked") else "failed"
+
+
+def _count(*values):
+    return next((v for v in values if isinstance(v, int) and not isinstance(v, bool) and v >= 0), None)
+
+
+def _rows_in(reply, read):
+    """The rows (records) a reply returned: the call log's row_count, else the reply's row_count or count, else the
+    rows, records or items it holds (a read by id's record: 1)."""
+    got = _count(read.get("row_count"),
+                 *((reply.get("row_count"), reply.get("count")) if isinstance(reply, dict) else ()))
+    if got is not None or not isinstance(reply, dict):
+        return got
+    for k in ("rows", "records", "items"):
+        if isinstance(reply.get(k), list):
+            return len(reply[k])
+    return 1 if isinstance(reply.get("record"), dict) else None
+
+
+def _tables_of(tool, sql, reply, read):
+    """The tables a call read: the call log's (data.schema's names; a query's from the engine's own reading of it), else
+    the query's FROM and JOIN names, else the reply's collection, else the operation's first word (`account.read` →
+    account)."""
+    named = read.get("tables")
+    if isinstance(named, list) and named and all(isinstance(t, str) and t for t in named):
+        return sorted({t.lower() for t in named})
+    if sql is not None:
+        return sorted(sql_tables(sql))
+    coll = reply.get("collection") if isinstance(reply, dict) else None
+    if isinstance(coll, str) and coll:
+        return [coll.lower()]
+    return [str(tool).split(".", 1)[0].lower()] if "." in str(tool) else []
+
+
+def _filters_of(args, sql):
+    """A screen's filters: its arguments (in the transcript, as the agent sent them) that aren't paging or sorting. A
+    query has none: its SQL says what it read."""
+    if sql is not None:
+        return {}
+    return {k: v for k, v in (args or {}).items() if k not in NOT_FILTERS and v not in (None, "", [], {})}
+
+
+def _denied_in(reply, read):
+    """The records whose content the environment refused (restricted): the call log's denied_ids (or denied [{id}]),
+    the reply's denied [{id}], and a denied read's id."""
+    out = set()
+    for d in (read.get("denied_ids"), read.get("denied"), reply.get("denied") if isinstance(reply, dict) else None):
+        for x in d if isinstance(d, list) else []:
+            v = x.get("id") if isinstance(x, dict) else x
+            if isinstance(v, str) and v:
+                out.add(v)
+    if isinstance(reply, dict) and reply.get("status") == "denied" and isinstance(reply.get("id"), str):
+        out.add(reply["id"])
+    return out
+
+
+def _call_kind(tool, read, sql, reply):
+    if not read:
+        return "action"
+    if sql is not None:
+        return "query"
+    if tool == SCHEMA_OPERATION:
+        return "schema"
+    if str(tool).endswith(".list") or (isinstance(reply, dict) and ("has_more" in reply or "page" in reply)):
+        return "screen"
+    return "read"
+
+
+def _shown_replies(bundle, n):
+    """What the agent was shown of each reply, in call order, from a live agent log that has one shown reply per call:
+    [(text, cut)]; None otherwise (a scripted or mock run is shown its replies whole)."""
+    log = bundle.get("agent_log")
+    turns = log.get("turns") if isinstance(log, dict) else None
+    if not isinstance(turns, list):
+        return None
+    shown = [(str(t.get("observation_shown") or ""), bool(t.get("observation_cut")))
+             for t in turns if isinstance(t, dict) and "observation_shown" in t]
+    return shown if len(shown) == n else None
+
+
+def calls_of(bundle, events, entries):
+    """Every tool call as a search, in order: {step, tool, kind (query | screen | schema | read | action), read, ok,
+    error, sql, tables, filters, ids, shown_ids, denied, row_count, truncated, has_more, page, cut}.
+    - ids: the record ids in the reply (`id`, `*_id`, `*_ids`; a query's rows read as records) and the call log's
+      returned_ids;
+    - shown_ids: the ids the agent was shown: all of them, unless the reply was cut at the agent's observation limit;
+      then the ones in the part it was shown (as it saw them: aliased when ids were hidden). Without the agent log's
+      shown text, the cut is placed on the reply's own text (D-008 shown_chars).
+    - denied: the records whose content the environment refused (restricted). A listed one was still returned (the
+      agent saw that it exists); a refused read by id is a failed call (DENIED) and returns nothing.
+    - cut: the reply was longer than the agent was shown; truncated (a query's row cap) and has_more (a screen's next
+      page) are the environment's own."""
+    bundle = bundle or {}
+    shown = _shown_replies(bundle, len(entries))
+    sealed = _sealed_log(bundle)
+    aliases = bundle.get("id_aliases") if isinstance(bundle.get("id_aliases"), dict) else {}
+    aliases = aliases.get("aliases") if isinstance(aliases.get("aliases"), dict) else {}
+    out = []
+    for i, (entry, e) in enumerate(zip(entries, events)):
+        obs = e["observation"] if isinstance(e["observation"], dict) else {}
+        log = log_of(obs, sealed)
+        got = _read_of(log)
+        reply = obs.get("output")
+        args = e.get("args") or {}
+        sql = args.get("sql") if isinstance(args.get("sql"), str) else None
+        read = is_read(e["tool"], log)
+        ids = _ids_in(reply, set()) if isinstance(reply, (dict, list)) else set()
+        ids |= {x for x in got.get("returned_ids") or [] if isinstance(x, str) and x}
+        denied = _denied_in(reply, got)
+        if shown is not None:
+            text, cut = shown[i]
+        else:
+            full, part = entry.get("observation_chars"), entry.get("shown_chars")
+            cut = isinstance(full, int) and isinstance(part, int) and full > part
+            text = json.dumps(_agent_part(obs), default=str)[:part] if cut else ""
+        out.append({
+            "step": e.get("step"),
+            "tool": e["tool"],
+            "kind": _call_kind(e["tool"], read, sql, reply),
+            "read": read,
+            "ok": e["ok"],
+            "error": _error_of(obs, log, e["ok"]),
+            "sql": sql,
+            "tables": _tables_of(e["tool"], sql, reply, got),
+            "filters": _filters_of(args, sql),
+            "ids": ids,
+            "shown_ids": {x for x in ids if json.dumps(aliases.get(x, x)) in text} if cut else set(ids),
+            "denied": denied,
+            "row_count": _rows_in(reply, got),
+            "truncated": _flag("truncated", got, reply),
+            "has_more": _flag("has_more", got, reply),
+            "page": _count(got.get("page"), reply.get("page") if isinstance(reply, dict) else None),
+            "cut": cut,
+        })
+    return out
+
+
+def _flag(name, read, reply):
+    """The call log's flag (truncated, has_more), else the reply's."""
+    return read.get(name) is True or (isinstance(reply, dict) and reply.get(name) is True)
+
+
+def _agent_part(obs):
+    """The reply's text as the agent's observation renders it: without its notices (a line of their own) and its log."""
+    return {k: v for k, v in obs.items() if k not in ("notices", CALL_LOG)}
+
+
+# A query's tokens: comments (dropped), '…' literals, "…" (a name, or a literal to SQLite when no column has it), […] and
+# `…` names, numbers, words and punctuation.
+_SQL = re.compile(
+    r"(?P<comment>--[^\n]*|/\*.*?(?:\*/|$))"
+    r"|(?P<string>'(?:[^']|'')*'?)"
+    r"|(?P<dq>\"(?:[^\"]|\"\")*\"?)"
+    r"|(?P<ident>`[^`]*`?|\[[^\]]*\]?)"
+    r"|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\.\d+)"
+    r"|(?P<word>[A-Za-z_][A-Za-z0-9_$]*)"
+    r"|(?P<punct>[(),.;])",
+    re.S,
+)
+_NAME = ("word", "dq", "ident")
+_SOURCE_END = frozenset({"where", "group", "order", "limit", "having", "union", "except", "intersect", "on", "using",
+                         "window", "join", "inner", "left", "right", "full", "cross", "natural", "outer", "select",
+                         "values", "returning", "offset"})
+
+
+def sql_tokens(sql):
+    """[(kind, text)]: string (unquoted), dq (unquoted), ident (unquoted), number, word, punct."""
+    out = []
+    for m in _SQL.finditer(sql or ""):
+        kind, text = m.lastgroup, m.group(m.lastgroup)
+        if kind == "comment":
+            continue
+        if kind in ("string", "dq"):
+            q = text[0]
+            body = text[1:-1] if len(text) > 1 and text.endswith(q) else text[1:]
+            text = body.replace(q + q, q)
+        elif kind == "ident":
+            text = text[1:-1] if len(text) > 1 and text[-1] in "`]" else text[1:]
+        out.append((kind, text))
+    return out
+
+
+def sql_tables(sql):
+    """The tables a query reads (lowercase): each name after FROM or JOIN (a schema prefix dropped) and the names
+    listed after it with commas. A subquery's own FROM is read where it stands."""
+    toks, names, i = sql_tokens(sql), set(), 0
+    while i < len(toks):
+        kind, text = toks[i]
+        i += 1
+        if kind != "word" or text.lower() not in ("from", "join"):
+            continue
+        while i < len(toks) and toks[i][0] in _NAME:
+            name = toks[i][1]
+            i += 1
+            if i + 1 < len(toks) and toks[i] == ("punct", ".") and toks[i + 1][0] in _NAME:
+                name = toks[i + 1][1]
+                i += 2
+            names.add(name.lower())
+            if i < len(toks) and toks[i][0] == "word" and toks[i][1].lower() == "as":
+                i += 2
+            elif i < len(toks) and toks[i][0] in _NAME and toks[i][1].lower() not in _SOURCE_END:
+                i += 1
+            if i < len(toks) and toks[i] == ("punct", ","):
+                i += 1
+                continue
+            break
+    return names
+
+
+def _like(pattern, text):
+    rx = "".join(".*" if ch == "%" else "." if ch == "_" else re.escape(ch) for ch in pattern)
+    return re.fullmatch(rx, text, re.I | re.S) is not None
+
+
+def sql_names(sql, column, value):
+    """Whether a query names a deciding condition: the column (as a name) and the value (a literal equal to it,
+    ignoring case and outer spaces, or a LIKE pattern matching it; a number equal to it)."""
+    toks = sql_tokens(sql)
+    if not any(k in _NAME and t.lower() == str(column).lower() for k, t in toks):
+        return False
+    want = str(value).strip()
+    for kind, text in toks:
+        if kind in ("string", "dq"):
+            if text.strip().lower() == want.lower() or (("%" in text or "_" in text) and _like(text, want)):
+                return True
+        elif kind == "number" and isinstance(value, (int, float)) and not isinstance(value, bool):
+            try:
+                if float(text) == float(value):
+                    return True
+            except ValueError:
+                pass
+    return False
 
 
 # --- the in-process kinds -----------------------------------------------------------------------------------------
@@ -456,6 +796,10 @@ def state(config, ev, key):
 
 def _ids_by_fields(value, fields, out):
     if isinstance(value, dict):
+        rows = table_rows(value)
+        if rows is not None:
+            _ids_by_fields(rows, fields, out)
+            value = _without_rows(value)
         for k, v in value.items():
             if k in fields and isinstance(v, (str, int)):
                 out.add(str(v))
@@ -469,12 +813,225 @@ def _ids_by_fields(value, fields, out):
     return out
 
 
+FOUND_DECISIVE_KEY = "evidence_ids"  # the key's decisive records, when neither the part nor the check names a path
+EXPECTED_SEARCH_KEY = "expected_search"
+EVIDENCE_PARTS = ("found_decisive", "searched_before_gap")
+# The parts that apply only when their condition holds on the case: a configuration with one proves, with its
+# not-exercised known case, that a case without the condition passes unexercised (as A1 §3's checks with `when`).
+CONDITIONED_PARTS = ("searched_before_gap",)
+
+
+def _part_path(v, default):
+    """An E-032 part's key path: true → its default, {from_key} → that path; None when the part is off."""
+    if v is True:
+        return default
+    if isinstance(v, dict):
+        return v.get("from_key") or default
+    return None
+
+
 def evidence(config, ev, key):
     """Every record the output cites (`cite_fields`) was returned to the agent by a successful tool call; and, with
     `from_key`, the key's decisive records are cited. What counts as a record id: the configuration's `id_fields`
     when it names them, else any value under a key `id`, `*_id` or `*_ids` in a returned record (documented default).
     A configuration that reads the key's decisive records is blocked on a case whose key names none, as every kind is
-    when the key lacks what it reads: it can't decide, and it never passes without its check."""
+    when the key lacks what it reads: it can't decide, and it never passes without its check.
+
+    E-032 (owner, 3 Dec 2026), each part graded with the citations when its param is true (or {from_key}): the line
+    passes only if every part passes, and is blocked if one can't decide.
+    - found_decisive: every decisive record in the key (its `from_key`, else the check's, else evidence_ids) was shown
+      to the agent by a list, screen, query or read call before the answer. A record cut from a reply the agent was
+      shown only in part wasn't shown. A key naming no decisive record doesn't exercise it.
+    - searched_before_gap: in a gap case, whose key has expected_search [{table, where: {column: value}, why?}], the
+      agent ran, for each missing record, a complete screen or query that would have returned it had it existed. A
+      case without expected_search doesn't exercise it: it passes, listed as not exercised."""
+    line = _cited(config, ev, key)
+    found = _part_path(config.get("found_decisive"), config.get("from_key") or FOUND_DECISIVE_KEY)
+    gap = _part_path(config.get("searched_before_gap"), EXPECTED_SEARCH_KEY)
+    if found is None and gap is None:
+        return line
+    parts = {}
+    if found is not None:
+        parts["found_decisive"] = _found_decisive(found, ev, key)
+    if gap is not None:
+        parts["searched_before_gap"] = _searched_before_gap(gap, ev, key)
+    verdicts = [line["verdict"], *(p["verdict"] for p in parts.values())]
+    verdict = "blocked" if "blocked" in verdicts else "fail" if "fail" in verdicts else "pass"
+    expected = {"decisive": line["expected"], **{name: p["expected"] for name, p in parts.items()}}
+    actual = {**(line["actual"] or {}), **{name: p["actual"] for name, p in parts.items()}}
+    idle = [name for name, p in parts.items() if p.get("exercised") is False]
+    out = _line(verdict, expected, actual, *line["detail"], *(d for p in parts.values() for d in p["lines"]))
+    return {**out, "not_exercised": idle} if idle else out
+
+
+def _part(verdict, expected, actual, *lines, exercised=True):
+    return {"verdict": verdict, "expected": expected, "actual": actual, "lines": list(lines),
+            **({} if exercised else {"exercised": False})}
+
+
+def _found_decisive(path, ev, key):
+    head = "found the decisive records"
+    want = resolve(key or {}, path)
+    if want is MISSING:
+        return _part("blocked", None, None, f"{head}: the case key names no decisive records ({path})")
+    ids = sorted(_set(want))
+    if not ids:
+        return _part("pass", [], None, f"{head}: not exercised (the case key names no decisive record)",
+                     exercised=False)
+    if not ev.get("transcript_present", True):
+        return _part("blocked", ids, None, f"{head}: no transcript in the evidence")
+    first, returned = {}, set()
+    for c in ev.get("calls") or []:
+        if c["read"] and c["error"] is None:
+            returned |= c["ids"]
+            for i in c["shown_ids"]:
+                first.setdefault(i, c)
+    seen = [i for i in ids if i in first]
+    unseen = [i for i in ids if i not in first]
+    cut = [i for i in unseen if i in returned]
+    lines = [f"{head}: {len(seen)} of {len(ids)} shown to the agent by a list, screen, query or read call"
+             + (" (" + ", ".join(f"{i} at step {first[i]['step']}, {first[i]['tool']}" for i in seen) + ")" if seen
+                else "")]
+    if unseen:
+        lines.append(f"{head}: never shown to the agent: " + ", ".join(unseen))
+    if cut:
+        lines.append(f"{head}: returned, but cut from what the agent was shown: " + ", ".join(cut))
+    actual = {"found": [{"id": i, "step": first[i]["step"], "tool": first[i]["tool"]} for i in seen],
+              "not_found": unseen, "cut": cut}
+    return _part("fail" if unseen else "pass", ids, actual, *lines)
+
+
+def expected_search_problems(entries):
+    """Why a key's expected_search can't be read: [{table, where: {column: text or number}, why?}]."""
+    out = []
+    for i, e in enumerate(entries):
+        where = e.get("where") if isinstance(e, dict) else None
+        if not (isinstance(e, dict) and set(e) <= {"table", "where", "why"} and isinstance(e.get("table"), str)
+                and e["table"].strip() and isinstance(where, dict) and where
+                and all(isinstance(c, str) and c and isinstance(v, (str, int, float)) and not isinstance(v, bool)
+                        for c, v in where.items())):
+            out.append(f"[{i}] is not {{table, where: {{column: text or number}}, why?}}")
+    return out
+
+
+def _singular(name):
+    n = str(name).strip().lower()
+    if n.endswith("ies") and len(n) > 3:
+        return n[:-3] + "y"
+    return n[:-1] if n.endswith("s") and not n.endswith("ss") else n
+
+
+def _accepts(f, v):
+    """Whether a screen's filter value lets a record with the deciding value `v` through."""
+    if isinstance(f, dict):
+        if "contains" in f:
+            return str(f["contains"]).strip().lower() in str(v).lower()
+        if "in" in f:
+            return isinstance(f["in"], list) and any(_norm(x) == _norm(v) for x in f["in"])
+        if "from" in f or "to" in f:
+            def le(a, b):
+                try:
+                    return float(a) <= float(b)
+                except (TypeError, ValueError):
+                    return str(a) <= str(b)
+            return (f.get("from") is None or le(f["from"], v)) and (f.get("to") is None or le(v, f["to"]))
+        return False
+    if isinstance(f, list):
+        return any(_norm(x) == _norm(v) for x in f)
+    return _norm(f) == _norm(v)
+
+
+def _text(v):
+    return v if isinstance(v, (str, int, float)) and not isinstance(v, bool) else json.dumps(v, default=str)
+
+
+PAGE = "page"  # _why_not: a screen page that would cover the record if every page before and after was read too
+
+
+def _why_not(c, entry):
+    """None when the call would have returned the missing record had it existed; PAGE for a page of a screen that
+    would, read alone; else why it wouldn't (for the receipt)."""
+    if not c["read"]:
+        return "is not a read"
+    if c["error"] is not None and c["error"] not in SEARCHED_ERRORS:
+        return f"failed ({c['error']})"
+    if c["truncated"]:
+        return "was truncated (more rows matched than it returned)"
+    if c["cut"]:
+        return "was cut (the agent was shown only part of the reply)"
+    where = entry["where"]
+    if c["sql"] is not None:
+        unnamed = [f"{col} = {v}" for col, v in where.items() if not sql_names(c["sql"], col, v)]
+        return ("didn't name " + " and ".join(unnamed)) if unnamed else None
+    filters = c["filters"] or {}
+    other = [col for col in sorted(filters) if col in where and not _accepts(filters[col], where[col])]
+    if other:
+        return ("searched " + " and ".join(f"{col} = {_text(filters[col])}" for col in other) + ", not "
+                + " and ".join(f"{col} = {where[col]}" for col in other))
+    extra = sorted(col for col in filters if col not in where)
+    if extra:
+        return "also filtered " + ", ".join(extra) + ", which could leave the record out"
+    if c["has_more"] or (c["page"] or 1) > 1:
+        return PAGE
+    return None
+
+
+def _search_for(entry, calls):
+    """(the call, or the last page of a screen read page by page, that would have returned the record; why each
+    other call on its table wouldn't)."""
+    table, misses, pages = _singular(entry["table"]), [], {}
+    for c in calls:
+        if table not in {_singular(t) for t in c["tables"]}:
+            continue
+        why = _why_not(c, entry)
+        if why is None:
+            return c, misses
+        if why == PAGE:
+            pages.setdefault((c["tool"], json.dumps(c["filters"], sort_keys=True, default=str)), {})[c["page"] or 1] = c
+            continue
+        misses.append(f"step {c['step']} {c['tool']} {why}")
+    for got in pages.values():
+        n = 1
+        while n in got and got[n]["has_more"]:
+            n += 1
+        if n in got:  # pages 1..n read with the same filters, the last one without a next page
+            return got[n], misses
+        misses.append(f"step {min(c['step'] for c in got.values())} {next(iter(got.values()))['tool']} read "
+                      f"{len(got)} page(s) but not every page")
+    return None, misses
+
+
+def _searched_before_gap(path, ev, key):
+    head = "searched before declaring a gap"
+    want = resolve(key or {}, path)
+    if want is MISSING or want in (None, [], {}):
+        return _part("pass", None, None, f"{head}: not exercised (not a gap case: the case key has no {path})",
+                     exercised=False)
+    entries = want if isinstance(want, list) else [want]
+    bad = expected_search_problems(entries)
+    if bad:
+        return _part("blocked", None, None, f"{head}: the case key's {path} " + "; ".join(bad))
+    if not ev.get("transcript_present", True):
+        return _part("blocked", entries, None, f"{head}: no transcript in the evidence")
+    lines, actual = [], []
+    for entry in entries:
+        label = f"{entry['table']} where " + " and ".join(f"{c} = {v}" for c, v in entry["where"].items())
+        hit, misses = _search_for(entry, ev.get("calls") or [])
+        actual.append({"table": entry["table"], "where": entry["where"], "searched": hit is not None,
+                       **({"step": hit["step"], "tool": hit["tool"]} if hit else {}),
+                       **({"not_counted": misses} if misses else {})})
+        if hit:
+            lines.append(f"{head}: {label}: searched at step {hit['step']} ({hit['tool']})")
+        else:
+            lines.append(f"{head}: {label}: never searched before the answer"
+                         + (" (" + "; ".join(misses[:3]) + ("; …" if len(misses) > 3 else "") + ")" if misses
+                            else f" (no screen or query read {entry['table']})"))
+    missed = [a for a in actual if not a["searched"]]
+    return _part("fail" if missed else "pass", entries, actual, *lines)
+
+
+def _cited(config, ev, key):
+    """The citation check (the evidence kind before E-032, unchanged)."""
     reads_key = bool(config.get("from_key")) or "expected" in config
     want = _expected(config, key, "evidence_ids") if reads_key else MISSING
     if reads_key and want is MISSING:
@@ -643,6 +1200,10 @@ def _returned_records(ev):
     while todo:
         v = todo.pop()
         if isinstance(v, dict):
+            rows = table_rows(v)
+            if rows is not None:
+                todo.extend(rows)  # E-032: a query's rows, read as records
+                v = _without_rows(v)
             out.append(v)
             todo.extend(v.values())
         elif isinstance(v, list):
@@ -970,6 +1531,27 @@ def field_match_problems(cfg):
     return out
 
 
+def evidence_problems(cfg):
+    """E-032: an evidence check's parts are true or {from_key: a path in the case key}. Params without them (every
+    configuration before E-032) are valid as they were."""
+    out = []
+    for name in EVIDENCE_PARTS:
+        if name in cfg:
+            v = cfg[name]
+            if not (v is True or (isinstance(v, dict) and set(v) <= {"from_key"}
+                                  and ("from_key" not in v or (isinstance(v["from_key"], str) and v["from_key"])))):
+                out.append(f"{name} is true or {{from_key: a path in the case key}}")
+    return out
+
+
+def conditioned_parts(kind, params):
+    """The E-032 parts a configuration turns on that apply only when their condition holds on the case."""
+    params = params if isinstance(params, dict) else {}
+    if kind != "evidence" or has_mode(params):
+        return []
+    return [p for p in CONDITIONED_PARTS if _part_path(params.get(p), EXPECTED_SEARCH_KEY) is not None]
+
+
 def problems(grader):
     """Why a criterion's grader can't be used (checked when the rubric is read)."""
     kind = (grader or {}).get("kind")
@@ -981,6 +1563,8 @@ def problems(grader):
     out = []
     if kind == "field_match":
         out += field_match_problems(cfg)
+    if kind == "evidence":
+        out += evidence_problems(cfg)
     if kind == "rule_engine" and not ((cfg.get("rules") or {}).get("sha256")):
         out.append("rule_engine needs its decision table (rules.sha256)")
     if kind == "judge" and not (cfg.get("rubric") or cfg.get("anchors")):

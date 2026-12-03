@@ -1581,6 +1581,11 @@ def drill(c, ws, run_id, kind, key, actor):
         from anvil.rlgym.results import tool_metrics
 
         body = tool_metrics.tool_calling(d)
+    elif kind == "data_search":
+        # E-032: how the agent searched the data, reported and not graded; read-only, like tool calling.
+        from anvil.rlgym.results import data_search
+
+        body = data_search.data_search(d)
     else:
         raise GymError("VALIDATION_FAILED", "Unknown drill-down")
     return {"header": header(d), "kind": kind, "key": key, "drill": body}
