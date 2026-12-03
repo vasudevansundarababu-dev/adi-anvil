@@ -1394,6 +1394,24 @@ def attempt_outcome(e, codes, critical, failed_gates=None):
     return out
 
 
+def by_variant(rows):
+    """E-023: one task's case rows summed per variation, in the order the variations first appear (Authoring's)."""
+    out = {}
+    for r in rows:
+        v = out.setdefault(r.get("variant"), {"variant": r.get("variant"), "case_count": 0,
+                                               "cases_passing_all_attempts": 0, "scores": [], "critical_failures": 0,
+                                               "environment_errors": 0})
+        v["case_count"] += 1
+        v["cases_passing_all_attempts"] += bool(r["passed_all"])
+        for x in r["attempts"]:
+            if x["score"] is not None:
+                v["scores"].append(x["score"])
+            v["critical_failures"] += bool(x["critical_failed"])
+            v["environment_errors"] += x["outcome"] == "environment_error"
+    return [{**{k: x for k, x in v.items() if k != "scores"},
+             "average": round(sum(v["scores"]) / len(v["scores"]), 2) if v["scores"] else None} for v in out.values()]
+
+
 def readiness(d):
     """E-020 §6.6 (UC1 §10 "Readiness before inviting bank SMEs"; the owner's "three runs" are a run's attempts: "repeats
     exist in the RL Gym; the gate is a report rule"): per task graded by its own rubric and per model, the gate is met
@@ -1417,6 +1435,9 @@ def readiness(d):
         task_id, revision = t.get("task_id"), t.get("revision")
         private, title = d.task_part(t)
         changes = {cs.get("case_id"): cs.get("change") for cs in private.get("cases") or [] if isinstance(cs, dict)}
+        # E-023: each case's variation (a job task's queue mixes them), shown only when the cases name one.
+        variants = {cs.get("case_id"): cs["variant"] for cs in private.get("cases") or []
+                    if isinstance(cs, dict) and isinstance(cs.get("variant"), str) and cs["variant"]}
         words = {c.get("id"): c.get("text") for c in (task_keys.rubric_of(private) or {}).get("critical_failures") or []
                  if isinstance(c, dict)}
         eps = [e for e in d.cases if (e["task_id"], e["task_revision"]) == (task_id, revision)]
@@ -1430,7 +1451,7 @@ def readiness(d):
                 cases.setdefault(e["case_id"], []).append(attempt_outcome(e, codes, crit, d.failed_gates(e)))
             ids = [i for i in order if i in cases] + sorted(i for i in cases if i not in order)
             rows = [
-                {"case_id": cid, "change": changes.get(cid),
+                {"case_id": cid, "change": changes.get(cid), **({"variant": variants[cid]} if cid in variants else {}),
                  "attempts": sorted(cases[cid], key=lambda x: x["attempt"]),
                  "passed_all": len(cases[cid]) == attempts and all(x["outcome"] == "passed" for x in cases[cid])}
                 for cid in ids
@@ -1458,6 +1479,7 @@ def readiness(d):
                 "not_scored": len(unscored),
                 "not_scored_list": unscored,
                 "gate_met": bool(rows) and not env_list and not crit_list and passed_all == len(rows),
+                **({"by_variant": by_variant(rows)} if variants else {}),
             }
             per_model.append(cell)
             totals[m["system_id"]].append(cell)

@@ -939,6 +939,8 @@ def _uses(r):
             "required_edges": plan["required_edges"],
             "seed": plan["sampling_seed"],
             **({"untagged_cases": True} if plan.get("untagged_cases") else {}),
+            # E-023: only when the suite runs some of its tasks' own cases (a pilot).
+            **({"own_cases": plan["own_cases"]} if plan.get("own_cases") else {}),
         },
         "trust_and_safety": f"{len(r.get('prompts') or [])} approved prompts"
         if r.get("prompts")
@@ -1299,6 +1301,8 @@ def _manifest(run_id, check):
             ),
             # Cases skipped because their reference can't be graded (recorded only when there are any).
             **({"skipped_awaiting": r["skipped_awaiting"]} if r.get("skipped_awaiting") else {}),
+            # E-023: the pilot's selection of the tasks' own cases (recorded only when the plan sets one).
+            **({"own_cases": r["plan"]["own_cases"]} if r["plan"].get("own_cases") else {}),
         },
         "trust_and_safety": {
             "enabled": bool(r["prompts"]),

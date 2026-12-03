@@ -7,6 +7,7 @@ import { GymApiError, HELD_VERSIONS, at, send, short, when, wsBase } from './api
 import { Badge, Env, Failure, Hash, Loading, Tabs, useData, useGym, useClientList, ClientRows } from './ui';
 import { CasesPanel, EdgeFamilies, SafetyTable } from './Cases';
 import { perTaskSuite } from './suiteCases';
+import { type OwnMode, PER_VARIANT_MAX, ownModeOf, ownSelection, ownSelectionLabel } from './ownCases';
 import { EnvironmentSummary } from './Environment';
 import { ReferencePanel } from './Reference';
 
@@ -819,6 +820,12 @@ function DataPlan({
   const [seed, setSeed] = useState(String(plan.sampling_seed));
   // D-059: each task also takes the untagged cases of its application type (off by default).
   const [untagged, setUntagged] = useState<boolean>(Boolean(plan.untagged_cases));
+  // E-023: tasks that bring their own cases run every one of them, or only some for a pilot (the plan's `own_cases`).
+  const ownTasks: string[] = Object.keys(data.tasks?.own_cases ?? {});
+  const [ownMode, setOwnMode] = useState<OwnMode>(ownModeOf(plan.own_cases));
+  const [perVariant, setPerVariant] = useState<string>(String(plan.own_cases?.per_variant ?? 10));
+  const [ownIds, setOwnIds] = useState<string>((plan.own_cases?.case_ids ?? []).join('\n'));
+  const own = ownSelection(ownMode, perVariant, ownIds);
   const [mix, setMix] = useState<any>(null);
   // E-005 §3: split by one or two properties; the seed is a named case set.
   const [split1, setSplit1] = useState<string>((plan.stratify_by ?? ['application_type'])[0]);
@@ -866,6 +873,7 @@ function DataPlan({
       stratify_by: [split1, ...(split2 && split2 !== split1 ? [split2] : [])],
       case_set_name: setName.trim() || null,
       untagged_cases: untagged,
+      ...(ownTasks.length ? { own_cases: own.value } : {}),
     };
     return act(
       'PATCH',
@@ -1066,6 +1074,106 @@ function DataPlan({
           </tbody>
         </table>
       )}
+      {ownTasks.length > 0 && (
+        <section className="card">
+          <h4>Own cases</h4>
+          <small>
+            {ownTasks.length === 1 ? 'This task brings' : `Each of these ${ownTasks.length} tasks brings`} its own cases
+            (its queue), each graded by its own keys. A run takes every one of them per model and attempt, or, for a pilot,
+            only some. Saved: {ownSelectionLabel(plan.own_cases)}.
+          </small>
+          <div className="row">
+            <label>
+              <input
+                type="radio"
+                name="own_cases"
+                checked={ownMode === 'all'}
+                onChange={() => setOwnMode('all')}
+                disabled={!draft}
+              />{' '}
+              Every case
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="own_cases"
+                checked={ownMode === 'per_variant'}
+                onChange={() => setOwnMode('per_variant')}
+                disabled={!draft}
+              />{' '}
+              The first{' '}
+              <input
+                type="number"
+                min={1}
+                max={PER_VARIANT_MAX}
+                value={perVariant}
+                onChange={(e) => setPerVariant(e.target.value)}
+                disabled={!draft || ownMode !== 'per_variant'}
+                style={{ width: 80 }}
+                aria-label="Cases per variation"
+              />{' '}
+              of each variation
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="own_cases"
+                checked={ownMode === 'case_ids'}
+                onChange={() => setOwnMode('case_ids')}
+                disabled={!draft}
+              />{' '}
+              Listed case ids
+            </label>
+          </div>
+          {ownMode === 'case_ids' && (
+            <textarea
+              rows={4}
+              value={ownIds}
+              onChange={(e) => setOwnIds(e.target.value)}
+              placeholder="Task case ids, one per line or separated by commas"
+              disabled={!draft}
+              aria-label="Case ids"
+            />
+          )}
+          {draft && own.problem && <small className="no">{own.problem}</small>}
+          <ClientRows
+            rows={ownTasks}
+            name="own_cases"
+            text={(id: string) => id}
+            placeholder="Search tasks"
+            wrap="table-wrap"
+          >
+            {(shown: string[]) => (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Task</th>
+                    <th>Cases it brings</th>
+                    <th>Variations</th>
+                    <th>The saved plan runs</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((id) => (
+                    <tr key={id}>
+                      <td style={{ textAlign: 'left' }}>
+                        <code>{id}</code>
+                      </td>
+                      <td>{data.tasks.own_cases[id].length}</td>
+                      <td>{data.tasks.own_variations?.[id] ?? <small>none named</small>}</td>
+                      <td>{data.tasks.own_selected?.[id] ?? data.tasks.own_cases[id].length}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </ClientRows>
+          <small>
+            The first N of each variation follows Authoring&apos;s order. Apply the data plan to save the change; the
+            suite&apos;s checklist checks the selection against the tasks before the suite is saved.
+          </small>
+        </section>
+      )}
       <CasesPanel path={path} plan={plan} prompts={data.ts?.prompts?.length ?? 0} perTask={perTaskSuite(data)} />
       <EdgeFamilies
         path={path}
@@ -1077,7 +1185,11 @@ function DataPlan({
       />
       {draft && (
         <div className="row">
-          <button className="primary" disabled={total !== 100} onClick={() => applyPlan()}>
+          <button
+            className="primary"
+            disabled={total !== 100 || Boolean(ownTasks.length && own.problem)}
+            onClick={() => applyPlan()}
+          >
             Apply data plan
           </button>
           <button

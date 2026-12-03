@@ -28,13 +28,119 @@ def task_case_ids(task):
     return [i for i in ids if isinstance(i, str) and i] if isinstance(ids, list) else []
 
 
-def own_cases(task):
+# E-023 (owner, 2 Dec 2026: "a task is the job and the cases are the queue"): a suite's data plan may run only some of
+# its tasks' own cases, for a pilot. The selection is `own_cases`, one of:
+# - {"per_variant": n}: the first n cases of each variation, in Authoring's order, so each variation's document case
+#   comes first;
+# - {"case_ids": [...]}: the listed task case ids, ignoring case.
+# Without it (null; every plan saved before) a task runs every case it brings.
+OWN_PER_VARIANT_MAX = 1000
+OWN_CASE_IDS_MAX = 2000
+
+
+def own_selection(plan):
+    """The plan's own-case selection ({"per_variant": n} or {"case_ids": [...]}), or None for every case."""
+    sel = (plan or {}).get("own_cases")
+    return sel if isinstance(sel, dict) and sel else None
+
+
+def own_selection_shape_problem(sel):
+    """Why an own-case selection isn't one the RL Gym reads (None when it is, or when it's absent)."""
+    if sel is None:
+        return None
+    if not isinstance(sel, dict) or len(sel) != 1 or not ({"per_variant", "case_ids"} & set(sel)):
+        return 'Own cases is every case (null), {"per_variant": n} or {"case_ids": [...]}'
+    if "per_variant" in sel:
+        n = sel["per_variant"]
+        if not (isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= OWN_PER_VARIANT_MAX):
+            return f"Cases per variation is a whole number from 1 to {OWN_PER_VARIANT_MAX}"
+        return None
+    ids = sel["case_ids"]
+    if not (isinstance(ids, list) and 1 <= len(ids) <= OWN_CASE_IDS_MAX
+            and all(isinstance(i, str) and i.strip() for i in ids)):
+        return f"Case ids are a list of 1 to {OWN_CASE_IDS_MAX} task case ids"
+    if len({i.strip().lower() for i in ids}) != len(ids):
+        return "Each case id is listed once (ignoring case)"
+    return None
+
+
+def case_variants(task):
+    """{case id: variation} of a task's own cases: Authoring's `variant`, copied to the selector at import since E-023.
+    It is {} for a task imported before, or whose cases name no variation."""
+    v = ((task or {}).get("case_selector") or {}).get("case_variants")
+    return {k: x for k, x in v.items() if isinstance(x, str) and x} if isinstance(v, dict) else {}
+
+
+def chosen_case_ids(task, plan=None):
+    """The task's own case ids a run takes under the plan's selection, in Authoring's order. Cases that name no variation
+    count as one variation."""
+    ids = task_case_ids(task)
+    sel = own_selection(plan)
+    if not sel:
+        return ids
+    if "case_ids" in sel:
+        wanted = {str(i).strip().lower() for i in sel.get("case_ids") or []}
+        return [i for i in ids if i.lower() in wanted]
+    n, variants, seen, out = sel.get("per_variant") or 0, case_variants(task), {}, []
+    for i in ids:
+        v = variants.get(i)
+        if seen.get(v, 0) < n:
+            out.append(i)
+            seen[v] = seen.get(v, 0) + 1
+    return out
+
+
+def own_selection_label(plan):
+    """The selection in words, for the suite's checklist and the run's data plan."""
+    sel = own_selection(plan)
+    if not sel:
+        return "every case each task brings"
+    if "per_variant" in sel:
+        n = sel.get("per_variant")
+        return f"the first {n} case{'s' if n != 1 else ''} of each variation"
+    n = len(sel.get("case_ids") or [])
+    return f"{n} listed case{'s' if n != 1 else ''}"
+
+
+def own_selection_problems(plan, tasks):
+    """Why the plan's own-case selection can't run on the suite's tasks, checked before the suite is saved:
+    - case ids that no task brings;
+    - N per variation on a task whose cases name no variation;
+    - a selection that takes no case."""
+    sel = own_selection(plan)
+    if not sel:
+        return []
+    shape = own_selection_shape_problem(sel)
+    if shape:
+        return [shape]
+    mine = [t for t in tasks or [] if task_case_ids(t)]
+    if not mine:
+        return ["Own cases applies to tasks that bring their own cases, and this suite has none"]
+    out = []
+    if "case_ids" in sel:
+        have = {i.lower() for t in mine for i in task_case_ids(t)}
+        unknown = [i for i in sel["case_ids"] if i.strip().lower() not in have]
+        if unknown:
+            more = f" (and {len(unknown) - 10} more)" if len(unknown) > 10 else ""
+            out.append("No task of this suite brings case " + ", ".join(unknown[:10]) + more)
+    else:
+        bare = sorted(t["task_id"] for t in mine if not case_variants(t))
+        if bare:
+            out.append("Cases per variation needs each case's variation, and these tasks' cases name none: "
+                       + ", ".join(bare) + " (import them again from Authoring)")
+    if not out and not any(chosen_case_ids(t, plan) for t in mine):
+        out.append("The selection takes no case")
+    return out
+
+
+def own_cases(task, plan=None):
     """The cases a task brings itself, in Authoring's order: [{"case_id", "case_ref"}]. `case_ref` names the Studio
     dataset case the engine loads for it ({dataset_alias, dataset_version, case_id, sha256}); the task's case id and
-    the dataset's case id are separate, and only the task's is the episode's."""
+    the dataset's case id are separate, and only the task's is the episode's. With the plan's own-case selection
+    (E-023), only the cases it takes."""
     refs = ((task or {}).get("case_selector") or {}).get("case_refs")
     refs = refs if isinstance(refs, dict) else {}
-    return [{"case_id": i, "case_ref": refs.get(i)} for i in task_case_ids(task)]
+    return [{"case_id": i, "case_ref": refs.get(i)} for i in chosen_case_ids(task, plan)]
 
 
 def per_task(tasks):
@@ -46,14 +152,14 @@ def per_task(tasks):
 OWN = "own_task"
 
 
-def own_pairs(tasks):
+def own_pairs(tasks, plan=None):
     """Each task's own cases as (task, case) pairs: one selected case per pair, in task order and then the task's own
     order. Never matched against the environment's case list (the case_ref names the dataset case, checked by hash at
     admission) and never merged across tasks: two tasks may each list a case "C-01", each with its own key.
-    Returns (pairs, per-task counts)."""
+    E-023: only the cases the plan's own-case selection takes. Returns (pairs, per-task counts)."""
     pairs, counts = [], {}
     for t in sorted((t for t in tasks or [] if task_case_ids(t)), key=lambda t: t["task_id"]):
-        mine = own_cases(t)
+        mine = own_cases(t, plan)
         counts[f"task:{t['task_id']}"] = len(mine)
         pairs += [
             {
@@ -88,7 +194,7 @@ def select_cases(plan, cells, cases, tasks=None):
     E-022: tasks that bring their own cases add exactly their (task, case) pairs, before the sampled cases; the data
     plan's cells apply only to the sampled ones.
     Returns (selected cases in a stable order, per-cell picks, short cells)."""
-    pairs, pair_counts = own_pairs(tasks)
+    pairs, pair_counts = own_pairs(tasks, plan)
     if pairs:
         rest = _sampled_tasks(tasks)
         if not rest:
@@ -170,7 +276,7 @@ def select_checked(plan, cells, cases, tasks, references_for, gradable_for=None,
     (optional) returns the ids whose reference can be graded: any selected case (tagged or not) that can't (awaiting
     the SME, or the PM in a real project) is skipped the same way and its id appended to `skipped`. Each case is asked
     about once per check. Returns (selected, per-cell picks, short cells, excluded case ids in the order found)."""
-    pairs, pair_counts = own_pairs(tasks)
+    pairs, pair_counts = own_pairs(tasks, plan)
     if pairs:
         # E-022: a task's own cases are graded with the task's own keys (Authoring's), so Studio's scorer is never
         # asked about them; only the sampled cases of the other tasks (if any) are checked below.

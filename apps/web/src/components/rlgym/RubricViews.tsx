@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { Fragment, useState } from 'react';
 import { GymApiError, send, wsBase } from './api';
-import { Badge, Env, Failure, Hash, ShowMore, useGym } from './ui';
+import { Badge, ClientRows, Env, Failure, Hash, ShowMore, useGym } from './ui';
 
 // E-020 / E-022: the screens for tasks graded by their own rubric (the UX review's mocks 02–04 made real, 30 Nov). Every
 // value comes from the RL Gym's own views (receipts, sealed evidence, the run manifest, the task's stored parts); nothing
@@ -309,6 +309,49 @@ function where(x: any, titles: Record<string, string>) {
   return `${titles[x.task_id] ?? x.task_id} · ${x.case_id} · attempt ${x.attempt}`;
 }
 
+// E-023 (owner, 2 Dec 2026: "a task is the job and the cases are the queue"): one task's cases summed per variation,
+// as the report gives them (the order the variations first appear in Authoring's list).
+function ByVariant({ rows, n, name }: { rows: any[]; n: number; name: string }) {
+  return (
+    <ClientRows
+      rows={rows}
+      name={name}
+      text={(r: any) => String(r.variant ?? 'no variation')}
+      placeholder="Search variations"
+      wrap="table-wrap"
+    >
+      {(shown: any[]) => (
+        <table>
+          <thead>
+            <tr>
+              <th>Variation</th>
+              <th>Cases</th>
+              <th>Passing all {n}</th>
+              <th>Average</th>
+              <th>Critical failures</th>
+              <th>Environment errors</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((r: any) => (
+              <tr key={String(r.variant)}>
+                <td style={{ textAlign: 'left' }}>{r.variant ?? <small>no variation</small>}</td>
+                <td>{r.case_count}</td>
+                <td className={r.cases_passing_all_attempts === r.case_count ? 'ok' : 'no'}>
+                  {r.cases_passing_all_attempts} / {r.case_count}
+                </td>
+                <td>{r.average ?? '—'}</td>
+                <td className={r.critical_failures ? 'no' : ''}>{r.critical_failures}</td>
+                <td className={r.environment_errors ? 'no' : ''}>{r.environment_errors}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </ClientRows>
+  );
+}
+
 export function ReadinessView({ id, v, models }: { id: string; v: any; models: Model[] }) {
   const n = v.attempts;
   const titles: Record<string, string> = Object.fromEntries(
@@ -380,37 +423,52 @@ export function ReadinessView({ id, v, models }: { id: string; v: any; models: M
                       pass all {n} attempts
                     </span>
                   </div>
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Case</th>
-                          <th>Change</th>
-                          {Array.from({ length: n }, (_, i) => (
-                            <th key={i}>Attempt {i + 1}</th>
-                          ))}
-                          <th>All {n}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {cell.cases.map((c: any) => (
-                          <tr key={c.case_id}>
-                            <td>
-                              <code style={{ whiteSpace: 'nowrap' }}>{c.case_id}</code>
-                            </td>
-                            <td style={{ textAlign: 'left' }}>
-                              <small>{c.change ?? '—'}</small>
-                            </td>
-                            {Array.from({ length: n }, (_, i) => {
-                              const a = c.attempts.find((x: any) => x.attempt === i + 1);
-                              return <td key={i}>{a ? <Attempt runId={id} a={a} /> : <small>not run</small>}</td>;
-                            })}
-                            <td>{c.passed_all ? '✓' : '✗'}</td>
+                  {cell.by_variant?.length ? <ByVariant rows={cell.by_variant} n={n} name={`rv_${t.task_id}_${mm.system_id}`} /> : null}
+                  <ClientRows
+                    rows={cell.cases as any[]}
+                    name={`rc_${t.task_id}_${mm.system_id}`}
+                    text={(c: any) => [c.case_id, c.variant, c.change].filter(Boolean).join(' ')}
+                    placeholder="Search cases"
+                    wrap="table-wrap"
+                  >
+                    {(shown: any[]) => (
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Case</th>
+                            {cell.by_variant?.length ? <th>Variation</th> : null}
+                            <th>Change</th>
+                            {Array.from({ length: n }, (_, i) => (
+                              <th key={i}>Attempt {i + 1}</th>
+                            ))}
+                            <th>All {n}</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody>
+                          {shown.map((c: any) => (
+                            <tr key={c.case_id}>
+                              <td>
+                                <code style={{ whiteSpace: 'nowrap' }}>{c.case_id}</code>
+                              </td>
+                              {cell.by_variant?.length ? (
+                                <td>
+                                  <small>{c.variant ?? '—'}</small>
+                                </td>
+                              ) : null}
+                              <td style={{ textAlign: 'left' }}>
+                                <small>{c.change ?? '—'}</small>
+                              </td>
+                              {Array.from({ length: n }, (_, i) => {
+                                const a = c.attempts.find((x: any) => x.attempt === i + 1);
+                                return <td key={i}>{a ? <Attempt runId={id} a={a} /> : <small>not run</small>}</td>;
+                              })}
+                              <td>{c.passed_all ? '✓' : '✗'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </ClientRows>
                 </section>
               );
             })}

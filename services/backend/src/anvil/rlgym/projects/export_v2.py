@@ -320,8 +320,12 @@ def _check(project_id, p, profile):
     actor = {"schema": ACTOR_V2, "sections": sections, "task": body}
     no_text = instructions.problem(actor)
     problems["TASK_NO_INSTRUCTIONS"] = [no_text] if no_text else []
+    # E-023: each case's variation (Authoring's `variant`) too, so a suite can run the first N of each variation. It is
+    # never sent to the engine or shown to the agent.
+    variants = {e["case_id"]: e["variant"] for e in engine if isinstance(e.get("variant"), str) and e["variant"]}
     selector = {"case_ids": [k["case_id"] for k in keys],
-                "case_refs": {k["case_id"]: k["case_ref"] for k in keys if isinstance(k["case_ref"], dict)}}
+                "case_refs": {k["case_id"]: k["case_ref"] for k in keys if isinstance(k["case_ref"], dict)},
+                **({"case_variants": variants} if variants else {})}
     return actor, private_part(p, bound, engine), selector, keys, {k: v for k, v in problems.items() if v}
 
 

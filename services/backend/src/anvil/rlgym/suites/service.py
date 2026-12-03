@@ -26,6 +26,9 @@ DEFAULT_PLAN = {
     "case_set_name": None,
     # D-059: each task also takes the untagged cases of its application type. Off by default.
     "untagged_cases": False,
+    # E-023: only some of the tasks' own cases (a pilot): {"per_variant": n} or {"case_ids": [...]}. None runs every
+    # case a task brings (runs/sampling.py).
+    "own_cases": None,
 }
 # E-005 §3: the properties a sample can be split by (one or two). application_type is the default and keeps the
 # original cells; the others are read from the bound environment's case rows.
@@ -367,6 +370,10 @@ def validate_plan(plan):
         "A case set name has 1 to 80 characters",
         field="case_set_name",
     )
+    from anvil.rlgym.runs.sampling import own_selection_shape_problem
+
+    why = own_selection_shape_problem(plan.get("own_cases"))
+    require(why is None, "VALIDATION_FAILED", why or "", field="own_cases")
 
 
 def case_value(case, prop):
@@ -519,7 +526,8 @@ def _write_plan(c, ws, sv_id, plan, catalog, source="manual", ai=None):
     c.execute("DELETE FROM suites.data_plans WHERE suite_version_id=%s", (sv_id,))
     c.execute(
         """INSERT INTO suites.data_plans(suite_version_id,workspace_id,sample_size,stratify_by,completeness_quotas,required_edges,sampling_seed,
-             missing_policy,source,ai_suggested,case_set_name,untagged_cases) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+             missing_policy,source,ai_suggested,case_set_name,untagged_cases,own_cases)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (
             sv_id,
             ws,
@@ -533,6 +541,7 @@ def _write_plan(c, ws, sv_id, plan, catalog, source="manual", ai=None):
             Jsonb(ai) if ai else None,
             (plan.get("case_set_name") or "").strip() or None,
             bool(plan.get("untagged_cases")),
+            Jsonb(plan["own_cases"]) if plan.get("own_cases") else None,
         ),
     )
     for cell in compute_cells(plan, catalog, _task_types(c, sv_id)):
@@ -646,6 +655,23 @@ def checklist(c, ws, sv):
                         ),
                     }
                 )
+        # E-023: an own-case selection must name cases the suite's tasks bring, and take at least one.
+        if plan.get("own_cases"):
+            from anvil.rlgym.runs.sampling import own_selection_label, own_selection_problems
+
+            why = own_selection_problems(plan, c.execute(
+                """SELECT t.task_id, t.revision, t.case_selector FROM suites.suite_tasks s
+                   JOIN projects.task_imports t ON t.id=s.task_import_id WHERE s.suite_version_id=%s ORDER BY t.task_id""",
+                (sv["id"],),
+            ).fetchall())
+            items.append(
+                {
+                    "key": "own_cases",
+                    "ok": not why,
+                    "label": f"Own cases: {own_selection_label(plan)}",
+                    "detail": "; ".join(why) or None,
+                }
+            )
     else:
         items.append(
             {"key": "data_plan", "ok": False, "label": "A data plan is set", "detail": None}
@@ -1137,6 +1163,9 @@ def plan_content(plan):
     }
     if plan.get("untagged_cases"):
         out["untagged_cases"] = True
+    # E-023: likewise the own-case selection, hashed in only when set.
+    if plan.get("own_cases"):
+        out["own_cases"] = plan["own_cases"]
     return out
 
 
@@ -1815,7 +1844,7 @@ def view(c, ws, sv_id):
     own = per_task(c, sv_id)
     cat = {} if own else with_edges(env) or {}
     edges = {} if own else edge_counts(env) or {}
-    from anvil.rlgym.runs.sampling import task_case_ids
+    from anvil.rlgym.runs.sampling import case_variants, chosen_case_ids, task_case_ids
 
     unmatched = [
         t["task_id"]
@@ -1873,6 +1902,11 @@ def view(c, ws, sv_id):
             "unmatched": unmatched,
             # E-020: the cases each task brings itself (none for KYC tasks, which take cases by application type).
             "own_cases": {t["task_id"]: task_case_ids(t) for t in tasks if task_case_ids(t)},
+            # E-023: how many variations each task's own cases name, and how many cases the plan's own-case selection
+            # takes from each task (all of them without one).
+            "own_variations": {t["task_id"]: len(set(case_variants(t).values())) for t in tasks
+                               if task_case_ids(t) and case_variants(t)},
+            "own_selected": {t["task_id"]: len(chosen_case_ids(t, plan)) for t in tasks if task_case_ids(t)},
             "by_application_type": {
                 k: sum(1 for t in tasks if k in _sel_types(t["case_selector"]))
                 for k in sorted(set().union(*(_sel_types(t["case_selector"]) for t in tasks)))
