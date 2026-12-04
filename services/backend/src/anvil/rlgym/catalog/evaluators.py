@@ -6,6 +6,7 @@ verdict vocabulary), qualified by known-case tests. A version never changes; dep
 own decisions, impact report first, and Studio is told by event.
 """
 
+import copy
 import datetime as dt
 
 from psycopg.types.json import Jsonb
@@ -649,6 +650,35 @@ def fix_known_cases(config, base, sent):
     return {**(base or {}), **rule, **sent}
 
 
+def copied_known_cases(base, sent):
+    """Known cases sent with a fix may name a base version's case to copy, `{"copy_of": <name>, "expect": <verdict>}`
+    (owner, 3 Dec 2026: the Fix version form adds cases, not_exercised included). The copy is made here, so a case's
+    evidence and reference never pass through the browser: the detail page shows only names and expectations. Without
+    `expect`, the new name's own expectation applies (not_exercised: pass), else the copied case's."""
+    require(isinstance(sent, dict), "VALIDATION_FAILED", "known_cases must be an object", field="known_cases")
+    out = {}
+    for name, case in sent.items():
+        if not (isinstance(case, dict) and "copy_of" in case):
+            out[name] = case
+            continue
+        src = (base or {}).get(case["copy_of"])
+        require(
+            isinstance(src, dict),
+            "VALIDATION_FAILED",
+            f"known case '{name}': copy_of '{case['copy_of']}' is not a known case of the version being fixed",
+            field=f"known_cases.{name}.copy_of",
+        )
+        require(
+            set(case) <= {"copy_of", "expect"},
+            "VALIDATION_FAILED",
+            f"known case '{name}': a copied case takes only copy_of and expect",
+            field=f"known_cases.{name}",
+        )
+        expect = case.get("expect") or KNOWN_CASE_EXPECT.get(name) or OPTIONAL_KNOWN_CASE_EXPECT.get(name)
+        out[name] = {**copy.deepcopy(src), **({"expect": expect} if expect else {})}
+    return out
+
+
 def create_fix_version(c, ws, actor, cid, body):
     """POST /evaluators/{id}/versions: the RL Gym's own fix (D20). No Studio inbox item unless the S7 criterion changes."""
     actor.require_person()
@@ -668,7 +698,9 @@ def create_fix_version(c, ws, actor, cid, body):
         judgment.d184_of(config)  # D-184: an unknown fix name is refused, never silently ignored
     except ValueError as exc:
         require(False, "VALIDATION_FAILED", str(exc), field="config")
-    known_cases = fix_known_cases(config, base["known_cases"], body.get("known_cases") or {})
+    known_cases = fix_known_cases(
+        config, base["known_cases"], copied_known_cases(base["known_cases"], body.get("known_cases") or {})
+    )
     if not verifier.is_blocks_config(config):
         # A verifier-blocks configuration's known cases are built from its blocks (`_blocks`), not stored by name.
         _validate_known_cases(known_cases)

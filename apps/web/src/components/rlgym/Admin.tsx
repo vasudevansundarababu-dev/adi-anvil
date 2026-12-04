@@ -10,6 +10,7 @@ import { Keys, Models } from './Models';
 import { PageHelp } from './help';
 import { labelOf } from './RLGym';
 import { templateTitle } from './templateTitle';
+import { NOT_EXERCISED, VERDICTS, fixCaseProblems, fixKnownCases, needsNotExercised, type FixCaseRow } from './fixCases';
 import { Badge, Env, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery, useClientList, ClientRows } from './ui';
 
 export default function Admin({ parts }: { parts: string[] }) {
@@ -1040,6 +1041,98 @@ function ImpactDialog({
   );
 }
 
+// The Fix version form's known cases (owner, 3 Dec 2026): the version's own are kept; a case is added as a server-side
+// copy of one of them under a new name with its expected verdict (fixCases.ts). Only names and expectations are shown.
+function FixKnownCases({
+  base,
+  version,
+  rows,
+  setRows,
+  needed,
+}: {
+  base: Record<string, { case_id?: string; expect?: string }>;
+  version: number;
+  rows: FixCaseRow[];
+  setRows: (r: FixCaseRow[]) => void;
+  needed: boolean;
+}) {
+  const names = Object.keys(base);
+  const missing = needed && !names.includes(NOT_EXERCISED) && !rows.some((r) => r.name.trim() === NOT_EXERCISED);
+  const set = (i: number, part: Partial<FixCaseRow>) =>
+    setRows(rows.map((r, j) => (j === i ? { ...r, ...part } : r)));
+  const problems = fixCaseProblems(rows, names);
+  return (
+    <fieldset className="card">
+      <legend>Known cases</legend>
+      <small>
+        Kept from v{version}:{' '}
+        {names.map((n) => `${n} → ${base[n]?.expect ?? '—'}`).join(', ') || 'none'}. An added case is a copy of
+        one of them, made by the RL Gym, under a new name with its expected verdict.
+      </small>
+      {missing && (
+        <div className="banner">
+          This configuration needs a known case named <code>{NOT_EXERCISED}</code>: a run on a case where the
+          condition doesn&apos;t apply (for searched_before_gap, a key without expected_search), which passes.{' '}
+          <button
+            onClick={() =>
+              setRows([
+                ...rows,
+                { name: NOT_EXERCISED, copyOf: names.includes('allowed') ? 'allowed' : names[0] ?? '', expect: 'pass' },
+              ])
+            }
+          >
+            Add {NOT_EXERCISED}
+          </button>
+        </div>
+      )}
+      {rows.map((r, i) => (
+        <div className="row" key={i}>
+          <label>
+            Name
+            <input
+              value={r.name}
+              list="fix-case-names"
+              onChange={(e) => set(i, { name: e.target.value })}
+              aria-label={`Known case ${i + 1} name`}
+            />
+          </label>
+          <label>
+            Copy of
+            <select value={r.copyOf} onChange={(e) => set(i, { copyOf: e.target.value })}>
+              <option value="">Choose…</option>
+              {names.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Expect
+            <select value={r.expect} onChange={(e) => set(i, { expect: e.target.value })}>
+              {VERDICTS.map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button onClick={() => setRows(rows.filter((_, j) => j !== i))}>Remove</button>
+        </div>
+      ))}
+      <datalist id="fix-case-names">
+        <option value={NOT_EXERCISED} />
+      </datalist>
+      <button onClick={() => setRows([...rows, { name: '', copyOf: '', expect: 'pass' }])}>
+        Add a known case
+      </button>
+      {problems.map((p) => (
+        <small key={p}>{p}</small>
+      ))}
+    </fieldset>
+  );
+}
+
 function EvaluatorPage({ cid, version }: { cid: string; version: string }) {
   const { ws, say, refreshTodo } = useGym();
   const path = `${wsBase(ws)}/catalog/evaluators/${encodeURIComponent(cid)}/versions/${version}`;
@@ -1048,6 +1141,7 @@ function EvaluatorPage({ cid, version }: { cid: string; version: string }) {
   const [fixOpen, setFixOpen] = useState(false);
   const [config, setConfig] = useState('');
   const [fixReason, setFixReason] = useState('');
+  const [caseRows, setCaseRows] = useState<FixCaseRow[]>([]);
   const [failure, setFailure] = useState<GymApiError | null>(null);
   const after = () => {
     reload();
@@ -1072,6 +1166,7 @@ function EvaluatorPage({ cid, version }: { cid: string; version: string }) {
         fix_of: Number(version),
         config: config.trim() ? JSON.parse(config) : undefined,
         reason: fixReason,
+        known_cases: fixKnownCases(caseRows),
         source:
           data?.suggested_fix && fixReason === data.suggested_fix.reason
             ? data.suggested_fix.source
@@ -1245,7 +1340,21 @@ function EvaluatorPage({ cid, version }: { cid: string; version: string }) {
                       aria-label="Fix reason"
                     />
                   </label>
-                  <button className="primary" disabled={!fixReason.trim()} onClick={fix}>
+                  <FixKnownCases
+                    base={data.known_cases ?? {}}
+                    version={data.version}
+                    rows={caseRows}
+                    setRows={setCaseRows}
+                    needed={needsNotExercised(config, data.config)}
+                  />
+                  <button
+                    className="primary"
+                    disabled={
+                      !fixReason.trim() ||
+                      fixCaseProblems(caseRows, Object.keys(data.known_cases ?? {})).length > 0
+                    }
+                    onClick={fix}
+                  >
                     Create fix version
                   </button>
                 </section>
