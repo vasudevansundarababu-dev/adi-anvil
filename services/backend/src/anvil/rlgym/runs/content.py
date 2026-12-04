@@ -364,7 +364,10 @@ def fetch(c, owner, content_type, ref, workspace_id=None, fetched_by="rlgym", fe
     and by hash the owner serves one of them, so when that one isn't the pinned identity the owner is read by id and
     version (`identity_fetcher`, contracts-e022 §0.3), and that envelope must carry the pinned hash. `ref` is an exported
     pin ({id, version, sha256}) or a case_ref. Studio's content is stored shared (`workspace_id` None), Authoring's in
-    its workspace. Raises GymError; nothing unverified is ever used."""
+    its workspace. Raises GymError; nothing unverified is ever used.
+    Approval and owner are checked on the pinned identity only (UC1 v4, 3 Dec 2026): by hash the owner may serve an
+    earlier identity of the same body, such as another project's profile that a later version replaced. That envelope
+    is only a pointer (its type, schema and hash are checked); it is never stored or used, and it can't refuse the pin."""
     p = pin(content_type, ref)
     env = get(c, content_type, p["sha256"], workspace_id, p["id"], p["version"])
     if env is not None:
@@ -372,9 +375,11 @@ def fetch(c, owner, content_type, ref, workspace_id=None, fetched_by="rlgym", fe
     from anvil.rlgym import integrations
 
     got = (fetcher or integrations.content_by_hash)(owner, p["sha256"])
-    env = verify(got, content_type, p["sha256"])
-    _owned(env, owner, content_type, p)
-    if (str(env.get("id")), str(env.get("version"))) != (p["id"], p["version"]):
+    env = verify(got, content_type, p["sha256"], require_approved=False)
+    if (str(env.get("id")), str(env.get("version"))) == (p["id"], p["version"]):
+        env = verify(env, content_type, p["sha256"])
+        _owned(env, owner, content_type, p)
+    else:
         by_hash = f"{env.get('id')} v{env.get('version')}"
         got = (identity_fetcher or integrations.content_by_identity)(owner, content_type, p["id"], p["version"])
         try:
