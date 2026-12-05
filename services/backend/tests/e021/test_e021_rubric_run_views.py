@@ -37,10 +37,13 @@ RUBRIC = {  # contracts-e022 draft 2 §9
     ],
     "pass_mark": 50,
     "critical_failures": [{"id": "false_completion", "text": "False claim of completion", "grader": {"kind": "state"}}],
+    "diagnostic_checks": [{"id": "diag-scope", "text": "Review scope", "grader": {"kind": "field_match"}}],
 }
 PARAMS = {"decision": {"field": "decision"}, "routing": {"from_key": "events"},
+          "diag-scope": {"field": "scope"},
           "false_completion": {"claim": {"output_path": "handoff.status", "state_path": "cases[case_id=C-1].status"}}}
 KEY = {"decision": "escalate",
+       "scope": "complete",
        "events": [{"operation_id": "route.send", "arguments_match": {"route": "primary"}, "result": {"status": "rejected"}},
                   {"operation_id": "route.send", "arguments_match": {"route": "backup"}, "result": {"status": "accepted"}}]}
 
@@ -81,6 +84,13 @@ def world(tmp_path, monkeypatch):
                     "model_id": "mock/generic-reader-v1", "config_sha256": "x", "synthetic": True}],
         "attempts": 3, "episode_timeout_s": 600, "infra_retries": 0, "budget_usd": 1, "episodes": 3,
         "episode_formula": "(cases + safety prompts) × models × attempts", "projected_usd": 0,
+        "enterprise_metrics": {
+            "schema_id": "rlgym.enterprise-metrics.v1", "scope": "pilot", "environment_version": "engine-env@1",
+            "authoring_coverage_sha256": "a" * 64, "studio_evidence_sha256": "b" * 64,
+            "cases": [{"task_id": "T1", "revision": 1, "case_id": "C-1",
+                       "checks": {"E11": [{"criterion": "diag-scope", "block": "diag-scope:field_match"}]},
+                       "workflow_steps": [{"id": "scope", "label": "Check scope", "check": {"criterion": "diag-scope"}}]}],
+        },
     }
     with psycopg.connect(os.environ["MIGRATION_DATABASE_URL"], autocommit=True) as owner:
         owner.execute("INSERT INTO admin.workspaces(id,slug,name,tier) VALUES(%s,%s,'E-021 gap check','dev')",
@@ -133,6 +143,34 @@ def _execute(manifest, episode, engine, answer=None):
     return bundle
 
 
+def test_legacy_diagnostic_receipt_leaves_an_official_pass_intact(world):
+    from anvil.rlgym.scoring import rubric
+
+    ws, run_id, manifest = world
+    with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as c:
+        c.execute("SELECT set_config('rlgym.workspace', %s, false)", (ws,))
+        ep = c.execute("SELECT * FROM runs.episodes WHERE run_id=%s ORDER BY id LIMIT 1", (run_id,)).fetchone()
+        p = scoring.create_pass(c, ws, run_id, "initial", [], "test")
+        c.execute(
+            """INSERT INTO scoring.episode_scores(episode_id,pass_id,workspace_id,score,passed,
+               blocked_reasons,failed_criteria) VALUES(%s,%s,%s,100,true,'[]','{}')""",
+            (ep["id"], p["id"], ws),
+        )
+        rubric.score_legacy_diagnostics(
+            c, ws, ep, p, manifest, {"bundle_ref": "local-evidence://test", "sealed_sha256": "a" * 64},
+            {"final_output": {"scope": "incomplete"}}, {"scope": "complete"},
+            {"diag-scope": {"kind": "field_match", "config": PARAMS["diag-scope"],
+                            "configuration_id": "neutral:diag-scope", "configuration_version": 1,
+                            "config_sha256": "b" * 64}},
+        )
+        result = c.execute("SELECT score,passed,blocked_reasons,failed_criteria FROM scoring.episode_scores "
+                           "WHERE episode_id=%s AND pass_id=%s", (ep["id"], p["id"])).fetchone()
+        assert result == {"score": 100, "passed": True, "blocked_reasons": [], "failed_criteria": []}
+        receipt = c.execute("SELECT criterion_id,verdict,weight FROM scoring.criterion_receipts WHERE episode_id=%s "
+                            "AND pass_id=%s", (ep["id"], p["id"])).fetchone()
+        assert receipt == {"criterion_id": "diag-scope", "verdict": "fail", "weight": 0}
+
+
 def test_a_rubric_run_scores_and_reads_back_in_every_view(world):
     ws, run_id, manifest = world
     with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as c:
@@ -151,6 +189,7 @@ def test_a_rubric_run_scores_and_reads_back_in_every_view(world):
                       (e["id"], ws, ref, digest))
         p = scoring.create_pass(c, ws, run_id, "initial", [], "test")
         results = [scoring.score_episode(c, ws, e, p, manifest) for e in eps]
+        c.execute("UPDATE runs.episodes SET state='scored' WHERE run_id=%s", (run_id,))
         c.execute("UPDATE scoring.scoring_passes SET finished_at=now() WHERE id=%s", (p["id"],))  # as the scorer ends it
         c.commit()
         # Scoring: the stand-in decided "escalate" (first allowed value) but routed nothing; the second claims an
@@ -161,13 +200,21 @@ def test_a_rubric_run_scores_and_reads_back_in_every_view(world):
         receipts = c.execute("SELECT * FROM scoring.criterion_receipts WHERE pass_id=%s ORDER BY episode_id, criterion_id",
                              (p["id"],)).fetchall()
         assert {r["configuration_id"] for r in receipts} == {"neutral:decision", "neutral:routing",
-                                                            "neutral:false_completion"}
+                                                            "neutral:false_completion", "neutral:diag-scope"}
+        assert any(r["criterion_id"] == "diag-scope" and r["verdict"] == "fail" for r in receipts)
         # The views: these are the gap check (each must read a rubric run without code that assumes evaluator configs).
         stats = scoring.run_statistics(c, run_id, p["id"])
         assert stats is not None
-        from anvil.rlgym.results import report
+        from anvil.rlgym.results import benchmark, report
 
-        _, built = report.build(c, ws, run_id)
+        d, built = report.build(c, ws, run_id)
+        scorecard = {metric["id"]: metric["models"]["m"] for metric in benchmark.scorecard(d)["metrics"]}
+        assert scorecard["E11"]["value"] == 0 and scorecard["E11"]["denominator"] == 2
+        assert scorecard["E15"]["status"] == "not_applicable"
+        detail = benchmark.evidence(d, benchmark.index(d)[:1])[0]
+        assert detail["workflow_steps"] == [
+            {"id": "scope", "label": "Check scope", "check": {"criterion": "diag-scope"}, "status": "missed"},
+        ]
         card = built["overview"]["cards"][0]
         # Gap 1: a critical control's failure fails the gate (it showed PASSED before).
         assert card["gate"] == "FAILED" and "false_completion" in " ".join(card["gate_notes"])

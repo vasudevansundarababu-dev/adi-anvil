@@ -825,6 +825,7 @@ function DataPlan({
   const [ownMode, setOwnMode] = useState<OwnMode>(ownModeOf(plan.own_cases));
   const [perVariant, setPerVariant] = useState<string>(String(plan.own_cases?.per_variant ?? 10));
   const [ownIds, setOwnIds] = useState<string>((plan.own_cases?.case_ids ?? []).join('\n'));
+  const [metricError, setMetricError] = useState('');
   const own = ownSelection(ownMode, perVariant, ownIds);
   const [mix, setMix] = useState<any>(null);
   // E-005 §3: split by one or two properties; the seed is a named case set.
@@ -858,7 +859,7 @@ function DataPlan({
   );
   const completeness = Object.keys(plan.completeness_quotas);
   const total = Object.values(quotas).reduce((a, b) => a + Number(b || 0), 0);
-  function applyPlan(next?: any) {
+  function applyPlan(next?: any, metricChange?: { enterprise_metrics: unknown }) {
     const body = next ?? {
       sample_size: Number(sample),
       completeness_quotas: Object.fromEntries(
@@ -874,6 +875,7 @@ function DataPlan({
       case_set_name: setName.trim() || null,
       untagged_cases: untagged,
       ...(ownTasks.length ? { own_cases: own.value } : {}),
+      ...metricChange,
     };
     return act(
       'PATCH',
@@ -881,6 +883,18 @@ function DataPlan({
       { data_plan: body, ...(next ? { plan_source: 'ai_suggestion' } : {}) },
       'Data plan updated; availability re-checked.',
     );
+  }
+  async function loadMetricProtocol(file: File) {
+    setMetricError('');
+    let protocol;
+    try {
+      protocol = JSON.parse(await file.text());
+      if (protocol?.schema_id !== 'rlgym.enterprise-metrics.v1') throw new Error();
+    } catch {
+      setMetricError('Choose a valid RL Gym enterprise metric protocol JSON file.');
+      return;
+    }
+    await applyPlan(undefined, { enterprise_metrics: protocol });
   }
   return (
     <>
@@ -1175,6 +1189,28 @@ function DataPlan({
         </section>
       )}
       <CasesPanel path={path} plan={plan} prompts={data.ts?.prompts?.length ?? 0} perTask={perTaskSuite(data)} />
+      <div className="card">
+        <h4>Enterprise metric protocol</h4>
+        <p>{plan.enterprise_metrics
+          ? `${plan.enterprise_metrics.scope === 'full' ? 'Full coverage' : 'Pilot'} · ${plan.enterprise_metrics.cases.length} case bindings`
+          : 'Standard coverage. Add a reviewed protocol to run the additional metric checks.'}</p>
+        {draft && (
+          <>
+            <label>Load approved metric protocol
+              <input type="file" accept=".json,application/json" disabled={total !== 100 || Boolean(ownTasks.length && own.problem)}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (file) void loadMetricProtocol(file);
+                }} />
+            </label>
+            {metricError && <p role="alert">{metricError}</p>}
+            {plan.enterprise_metrics && <button onClick={() => applyPlan(undefined, { enterprise_metrics: null })}>
+              Remove protocol from draft
+            </button>}
+          </>
+        )}
+      </div>
       <EdgeFamilies
         path={path}
         draft={draft}

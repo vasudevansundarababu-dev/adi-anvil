@@ -259,6 +259,7 @@ def run(c, ws, sv_id, requested_by, body=None):
     report = {
         "suite_version_id": str(sv_id),
         "environment": env["id"],
+        **({"library_revision": pin} if pin else {}),
         "lookup": f"{env['id'].split('@')[0]} decision table (no model)",
         "evaluators": [f"{e['configuration_id']} v{e['version']}" for e in evaluators],
         "judge": f"{reference_run.MOCK_JUDGE} (no live call)",
@@ -285,7 +286,7 @@ def latest(c, ws, sv_id):
     r = c.execute(
         """SELECT * FROM verification.lookup_runs WHERE workspace_id=%s AND suite_version_id=%s
            AND coalesce(report->>'kind', 'lookup') NOT IN ('bulletin_blind', 'probe_invents_evidence')
-           ORDER BY created_at DESC LIMIT 1""",
+           ORDER BY created_at DESC, id DESC LIMIT 1""",
         (ws, sv_id),
     ).fetchone()
     return r and {"id": r["id"], "created_at": r["created_at"], **r["report"]}

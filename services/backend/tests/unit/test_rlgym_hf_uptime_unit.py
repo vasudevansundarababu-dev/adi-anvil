@@ -90,12 +90,14 @@ def wake_env(monkeypatch):
     monkeypatch.setattr(approvals, "reserve", lambda ws, a, worst, use, **k: (rec.setdefault("worst", worst) and 1) if rec["room"] else None)
     monkeypatch.setattr(worker, "manifest_of", lambda episode: {})
     monkeypatch.setattr(worker, "_lane_caps", lambda ws, m: [])
+    monkeypatch.setattr(worker, "_begin_live_dispatch",
+                        lambda c, episode, hold, seconds: rec["lease"].append((hold, seconds)))
     monkeypatch.setattr(approvals, "record_uptime",
                         lambda c, ws, a, seconds, **k: rec["uptime"].append((seconds, k)) or approvals.uptime_cost(a, seconds))
     return rec
 
 
-EP = {"id": "e1", "workspace_id": "ws", "run_id": "run-1", "system_id": "hf-gpt-oss"}
+EP = {"id": "e1", "workspace_id": "ws", "run_id": "run-1", "system_id": "hf-gpt-oss", "tries": 1}
 RUN = {"id": "run-1", "episode_timeout_s": 600}
 MODEL = {"live": {"approval_id": "la-hf", "serving": {"engine": "vllm", "endpoint_url": "https://x.endpoints.huggingface.cloud"}}}
 
@@ -106,6 +108,7 @@ def test_the_wake_is_metered_and_charged_to_the_run(wake_env):
     (seconds, k), = wake_env["uptime"]
     assert seconds == 140.0 and k["note"] == "endpoint wake" and k["run_id"] == "run-1" and k["episode_id"] == "e1"
     assert wake_env["worst"] == approvals.uptime_cost(HOURLY, 600)  # a full 10-minute wake, checked first
+    assert wake_env["lease"] == [(1, 1260)]
 
 
 def test_a_failed_wake_is_still_charged(wake_env):

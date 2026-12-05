@@ -1,5 +1,57 @@
 # Build status
 
+## RL Gym workflow evidence for UC1–UC4 and KYC — 5 December 2026
+
+The shared case report can display pinned SME workflow steps with an independent ordering check, paginated HTML drill-down and optional PDF appendix. Protocols can opt in to verified final-output completion. The runner seals the submission time, and the selected pass's official verdict and acceptance receipt qualify the measurement. Legacy S7 now supports optional private in-process diagnostic graders against existing approved reference fields. Their zero-weight receipts do not change the official grade.
+
+The owner authorized local build and deployment. Studio and Authoring are coordinating the release inputs in order UC1, UC2, UC3, UC4, KYC. The [build plan](docs/agent-team/runs/rlgym-runner-skills-20261205/workflow-reporting-build-plan.md) and [single Studio handoff](docs/runbooks/uc1-uc4-kyc-studio-handoff.md) document team dependencies and acceptance. The code is verified against deterministic fixtures. The five approved workflow releases still require qualification with the delivered evidence before model runs.
+
+## RL Gym UC1 enterprise metric calculators — 5 December 2026
+
+The owner authorized building the remaining 12 metric calculations before the next UC1 run. The `forge-v2-rlgym-onebuild` checkout based on `df11673` now calculates all 16 metrics with eligible inputs. The shared scoring-pass projection feeds the HTML and PDF. Migration 093 stores an optional suite metric protocol in the existing data plan. The protocol is included in the saved suite and frozen run hashes. Full protocol admission checks planned coverage, case cohorts, bound checks, repeats, safety detectors and the model ledger. The report shows realized coverage per model. Private deterministic diagnostic receipts leave the official pass score, gate decisions and failure attribution intact.
+
+Verification on the build checkout: `services/backend/.venv/bin/python -m pytest services/backend/tests/unit -q` passed 2,274 with three expected failures. A fixture produced all 16 measured cells. Fresh `python -m anvil.cli migrate` through 093 and `E017_DB=1 E021_DB=1 RLGYM_REPORT_PDF_TEST=1 … -m pytest services/backend/tests/e017 services/backend/tests/e021 -q` passed 124 tests with disposable PostgreSQL, separate application credentials and a real headless PDF render. `pnpm --filter @anvil/web check` and the production build passed. Source Ruff and diff validation passed. No paid runs or serving deployments were performed.
+
+Pending before launch: [reconcile Authoring and Studio's approved UC1 evidence and events](docs/runbooks/uc1-enterprise-metric-protocol.md), import the matched suite in the build, prove the new coverage against the actual releases without model spend, finish release QA, then deploy only on the owner's typed go. Serving remains `df11673`. The owner starts the approved eight-case pilot after release and separately authorizes paid full-run scope and budget.
+
+## RL Gym standard report, case search and skill handoff — 5 December 2026
+
+The owner approved automatic generation of the first 11 pages. The build checkout queues a standard PDF for a finalized pass in an additive, workspace-scoped jobs table (migration 092). The PDF is rendered separately from the run. Optional failed-only and explicit all-case appendices each use their own pinned job and revision. The HTML has a 16-metric visual scorecard and paged case analysis with model, outcome, skill, score and supported natural-text filters. Expanded evidence comes from the selected episode's verified trace. An initial-pass stale score on a runtime error is excluded without invalidating a legitimate later re-score.
+
+The shared report projection currently derives first-trial completion, repeat consistency, graded safety resistance, and recorded case-model cost per verified success when evidence is available. It also reports recorded execution wall duration separately. The other enterprise measures and intrinsic/harness experiments still require their qualifying inputs and protocol wiring. Those report cells explicitly show missing measurement evidence rather than simulated numbers.
+
+Verified on the build checkout: backend unit suite 2,266 passed and three expected failures; E-021 disposable PostgreSQL 85 passed; E-017 disposable PostgreSQL 38 passed with real automatic Chromium PDF generation through migration 092; web production build, TypeScript, Ruff on touched backend files and diff whitespace checks. Read-only replay of run-0275 corrected the verified cohort, returned nine unsuccessful model episodes and rendered the standard physical 11-page PDF. Synthetic PDF scale proof included all 1,000 selected cases and exactly 666 cases in the failed-only fixture.
+
+Updated all four workflow skills (design-template, build-environment, setup-project and author-task) in both installed Claude and Codex directories. The matched guidance uses a coverage sidecar, observable evidence and a batched Correct/Change/Exclude SME review. See docs/runbooks/rlgym-benchmark-reporting.md. Serving remains df11673. No paid inference or deployment. Product acceptance, serving smoke and the remaining metric protocols are pending.
+
+## RL Gym model skills scorecard — 5 December 2026
+
+The owner asked to fix capability scoring before the next run. Build branch `forge-v2-rlgym-onebuild` has uncommitted scorecard and P1 changes, based on `df11673`. Serving remains on `df11673`.
+
+- Declared rubrics now validate and preserve optional skill tags. New declared runs pin the scorecard version and any same-suite, same-policy lookup at admission.
+- Migration 091 adds the official skill profile to the scoring pass. The overview, Skills drill, model comparison and PDF use the stored scorecard for new declared runs. Each score shows distinct scored cases, eligible checks and availability. Unexercised checks, provider refusals and runtime failures are tracked separately. The task pass rule is unchanged.
+- Verified `services/backend/.venv/bin/python -m pytest services/backend/tests/unit -q` (2,263 passed, 3 expected failures), `python -m anvil.cli migrate` through 091 on disposable PostgreSQL and `E017_DB=1 python -m pytest services/backend/tests/e017 -q` (36 passed), and `pnpm --filter @anvil/web check`. The persistence test published another lookup after admission and verified that the pass used its original pinned lookup and counted distinct cases across repeated attempts.
+- `E021_DB=1 python -m pytest services/backend/tests/e021 -q` passed on disposable PostgreSQL (85 tests). `NEXT_TELEMETRY_DISABLED=1 pnpm --filter @anvil/web build`, Ruff on changed Python files and `git diff --check` passed. A serving browser smoke and live model validation remain pending.
+- UC1 still needs an Authoring-approved mapping, an observable Reasoning check, a same-policy UC1 lookup implementation and a suite with at least ten scored lookup misses per model to publish Reasoning and Decisioning. See `docs/agent-team/runs/rlgym-runner-skills-20261205/plan.md`. Release QA and owner deployment authorization remain pending. No paid run or serving change.
+
+## RL Gym P1 paid-attempt recovery — 5 December 2026
+
+Implemented in the separate `forge-v2-rlgym-onebuild` checkout based on `df11673`. Migration 090 records dispatch
+intent on the attempt and links the spend reservation. An attempt that may have reached a provider cannot replay.
+Only the current, unexpired lease can publish state or sealed evidence. Recovery replaces the affected lane's
+simulator before it can lease other cases. The serial runner stops remaining episodes if its shared simulator cannot
+be safely reused. Unresolved dispatched reservations are conservatively settled once. A verified pre-dispatch
+attempt can retry in a fresh lane instance when its retry budget allows.
+
+Local verification used the build checkout's locked Python environment and disposable PostgreSQL. Passed the migration
+through 090, `services/backend/.venv/bin/python -m pytest services/backend/tests/unit -q` (2,261 passed, 3 expected
+failures), and `E017_DB=1 .venv/bin/python -m pytest -q tests/e017` from the backend with disposable database URLs
+(35 passed). The new cases cover late success and failure, simulator replacement, a pre-dispatch retry and a late
+database write. Ruff on the changed Python files and `git diff --check` passed.
+
+The serving checkout has not been changed. Deployment QA, serving backup and migration, and live Together verification
+are pending. No live inference was used. The model skills scoring proposal remains separate.
+
 ## RL Gym v2: local run, stubs, projects, catalog, evaluators, models, all work packages 2.1–2.10 — 21–22 November 2026
 
 Branch `claude/rlgym-v2-8919f6` (worktree), local only; nothing pushed, deployed or emailed; no model called.

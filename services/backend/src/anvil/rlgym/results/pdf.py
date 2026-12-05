@@ -12,6 +12,7 @@ from functools import cache
 from html import escape
 
 from anvil.config import ROOT
+from anvil.rlgym.results.skills import LABELS
 
 # ADI Labs Forge branding (shared/BRANDING.md, work package 2.13): the full logo on page 1 (light background), and the
 # running header on every page (set by scripts/render-report-pdf.mjs).
@@ -63,6 +64,13 @@ def e(v):
 
 def pct(v):
     return "—" if v is None else f"{round(v * 100)}%"
+
+
+def _skill_cell(cell):
+    status = f"{cell['value']}%" if cell["measured"] else "Not measured"
+    sample = f"{cell['n']} cases · {cell['checks']} checks"
+    note = cell.get("note", "").removeprefix("not measured: ")
+    return f"{e(status)}<br><small>{e(sample)}{f' · {e(note)}' if note else ''}</small>"
 
 
 def table(head, rows):
@@ -233,8 +241,20 @@ def render(view, appendix):
                 for a in ov["capability_profile"]
             ],
         )
-        + "</section>"
     )
+    if (skill_card := ov.get("skill_scorecard")):
+        parts.append("<h3>Model skills</h3><p>" + e(skill_card["note"]) + "</p>")
+        parts.append(table(
+            ["Skill", *skill_card["models"].values()],
+            [
+                [
+                    e(label),
+                    *[_skill_cell(skill_card["profile"][model][skill]) for model in skill_card["models"]],
+                ]
+                for skill, label in LABELS.items()
+            ],
+        ))
+    parts.append("</section>")
     # 2 Task results
     parts.append("<section><h2>2 Task results</h2>")
     parts.append(

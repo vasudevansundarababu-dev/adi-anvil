@@ -1,12 +1,7 @@
-"""The episode runner and scorer loop (ARCHITECTURE 7.3, local form).
+"""Coordinate runs and score episode evidence in the RL Gym.
 
-One background thread in the API process (started only with RLGYM_V2=1):
-  1. requeue episodes whose lease expired (attempt recorded as lease_lost; errored after the retry limit);
-  2. prepare admitted runs: build the environment image from the Studio recipe if needed, start the run's instance;
-  3. lease one queued episode (FOR UPDATE SKIP LOCKED), run it in the instance, seal the evidence bundle, score it;
-  4. finish runs with no work left and stop their instance.
-Infrastructure errors are retried up to the run's limit; a timeout is a result, not retried. The agent is the
-controlled mock; no provider is called and no automatic inference retry exists.
+Each active lane owns an environment instance. A worker leases an episode, runs it, and seals evidence for scoring.
+Expired live leases are recovered without replaying attempts that may have reached a provider.
 """
 
 import datetime as dt
@@ -23,6 +18,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import GymError, emit, set_scope, system_scope
+from anvil.rlgym.enterprise_metrics import TELEMETRY
 from anvil.rlgym.runs import (
     aliasing,
     clauses,
@@ -117,8 +113,10 @@ def _wake_endpoint(episode, run, model):
     def lease(seconds):
         with system_scope(episode["workspace_id"]) as c:
             c.execute(
-                "UPDATE runs.episodes SET lease_until=now() + make_interval(secs => %s) WHERE id=%s AND lease_owner=%s",
-                (seconds, episode["id"], OWNER),
+                """UPDATE runs.episodes SET lease_until=now() + make_interval(secs => %s)
+                   WHERE id=%s AND tries=%s AND state='running' AND lease_owner=%s
+                     AND lease_until > clock_timestamp()""",
+                (seconds, episode["id"], episode["tries"], OWNER),
             )
 
     from anvil.rlgym.live import approvals
@@ -147,7 +145,13 @@ def _wake_endpoint(episode, run, model):
         raise GymError(
             "LIVE_CAP", "The approval's cap has no room for a full endpoint wake (10 min at its hourly price)"
         )
-    lease(WAKE_MAX_S + run["episode_timeout_s"] + 60)
+    try:
+        with system_scope(ws) as c:
+            _begin_live_dispatch(c, episode, held, WAKE_MAX_S + run["episode_timeout_s"] + 60)
+    except GymError:
+        with system_scope(ws) as c:
+            approvals.settle(c, ws, held)
+        raise
     t0 = time.monotonic()
     try:
         woke = GATEWAY_FACTORY().hf_wake(serving)
@@ -227,22 +231,128 @@ def _workspaces():
         ]
 
 
+def _leased_attempt(c, episode):
+    """Lock and return the current attempt while it still owns the episode."""
+    return c.execute(
+        """SELECT a.dispatch_started_at, e.lease_until > clock_timestamp() AS lease_valid
+           FROM runs.episodes e JOIN runs.episode_attempts a ON a.episode_id=e.id AND a.try=e.tries
+           WHERE e.id=%s AND e.tries=%s AND e.state='running' AND e.lease_owner=%s AND a.outcome IS NULL
+           FOR UPDATE OF e""",
+        (episode["id"], episode["tries"], OWNER),
+    ).fetchone()
+
+
+def _begin_live_dispatch(c, episode, reservation, lease_seconds=None):
+    attempt = _leased_attempt(c, episode)
+    if not attempt or not attempt["lease_valid"]:
+        raise GymError("RUN_LEASE_LOST", "Episode lease expired before provider dispatch")
+    held = c.execute(
+        """UPDATE systems.live_reservations SET attempt_try=%s
+           WHERE id=%s AND workspace_id=%s AND episode_id=%s AND settled_at IS NULL
+             AND (attempt_try=%s OR (attempt_try IS NULL AND expires_at > clock_timestamp()))""",
+        (episode["tries"], reservation, episode["workspace_id"], episode["id"], episode["tries"]),
+    )
+    if held.rowcount != 1:
+        raise GymError("LIVE_CAP", "Provider reservation expired before dispatch")
+    c.execute(
+        """UPDATE runs.episode_attempts SET dispatch_started_at=coalesce(dispatch_started_at,clock_timestamp())
+           WHERE episode_id=%s AND try=%s""",
+        (episode["id"], episode["tries"]),
+    )
+    if lease_seconds is not None:
+        c.execute(
+            "UPDATE runs.episodes SET lease_until=clock_timestamp() + make_interval(secs => %s) WHERE id=%s",
+            (lease_seconds, episode["id"]),
+        )
+
+
+def _isolate_expired_instance(c, episode, reason):
+    """A new lease must not share a simulator with the expired worker."""
+    where = (episode["run_id"], episode["system_id"], episode["system_version"])
+    lane = c.execute(
+        """SELECT id,instance_id FROM runs.run_lanes
+           WHERE run_id=%s AND system_id=%s AND system_version=%s FOR UPDATE""",
+        where,
+    ).fetchone()
+    if not lane:
+        # The serial runner has one shared instance and no replacement path for an admitted run.
+        c.execute(
+            """UPDATE runs.episodes SET state='errored', last_error=%s
+               WHERE run_id=%s AND state='queued'""",
+            (f"not run: {reason}; shared simulator could still be in use", episode["run_id"]),
+        )
+        return
+    if lane["instance_id"]:
+        inst = c.execute(
+            "SELECT * FROM runs.instances WHERE id=%s AND stopped_at IS NULL", (lane["instance_id"],)
+        ).fetchone()
+        if inst:
+            if SESSION_FACTORY is None:
+                images.stop_instance(inst["container"])
+            c.execute("UPDATE runs.instances SET stopped_at=now() WHERE id=%s", (inst["id"],))
+    queued = c.execute(
+        """SELECT 1 FROM runs.episodes WHERE run_id=%s AND system_id=%s AND system_version=%s
+           AND state='queued' LIMIT 1""",
+        where,
+    ).fetchone() is not None
+    c.execute(
+        """UPDATE runs.run_lanes SET instance_id=NULL, state=%s,
+                  finished_at=CASE WHEN %s THEN NULL ELSE now() END WHERE id=%s""",
+        ("waiting" if queued else "done", queued, lane["id"]),
+    )
+
+
+def _settle_unresolved_dispatches(c, ws, episode):
+    from anvil.rlgym.live import approvals
+
+    for held in c.execute(
+        """SELECT r.id reservation_id,r.use,r.amount_usd,a.id,a.provider,a.model_id
+           FROM systems.live_reservations r JOIN systems.live_approvals a
+             ON a.workspace_id=r.workspace_id AND a.id=r.approval_id
+           WHERE r.workspace_id=%s AND r.episode_id=%s AND r.attempt_try=%s AND r.settled_at IS NULL
+           ORDER BY r.id""",
+        (ws, episode["id"], episode["tries"]),
+    ).fetchall():
+        approvals.record(
+            c, ws, held, held["use"], "ambiguous", cost=held["amount_usd"],
+            run_id=episode["run_id"], episode_id=episode["id"], reservation=held["reservation_id"],
+            note="Episode ended with an unresolved live dispatch; reserved ceiling recorded",
+        )
+
+
 def recover_leases(ws):
     with system_scope(ws) as c:
         for e in c.execute(
-            """SELECT e.*, r.infra_retries FROM runs.episodes e JOIN runs.runs r ON r.id=e.run_id
+            """SELECT e.*, r.infra_retries, r.execution_mode, r.cancel_requested_at
+               FROM runs.episodes e JOIN runs.runs r ON r.id=e.run_id
                WHERE e.workspace_id=%s AND e.state='running' AND e.lease_until < now() FOR UPDATE OF e SKIP LOCKED""",
             (ws,),
         ).fetchall():
-            c.execute(
-                "UPDATE runs.episode_attempts SET ended_at=now(), outcome='lease_lost', note='runner lost its lease' WHERE episode_id=%s AND try=%s AND outcome IS NULL",
+            # Re-read after locking the episode: dispatch intent may have committed while the first SELECT ran.
+            dispatch = c.execute(
+                "SELECT dispatch_started_at FROM runs.episode_attempts WHERE episode_id=%s AND try=%s",
                 (e["id"], e["tries"]),
-            )
-            again = e["tries"] <= e["infra_retries"]
+            ).fetchone()
+            live = e["execution_mode"] == "live"
+            dispatched = live and (not dispatch or dispatch["dispatch_started_at"] is not None)
+            reason = ("lease expired after possible live dispatch; episode replay blocked"
+                      if dispatched else "runner lost its lease")
+            again = not dispatched and not e["cancel_requested_at"] and e["tries"] <= e["infra_retries"]
+            if live and not lanes.has_lanes(c, e["run_id"]):
+                again = False
+            if dispatched:
+                _settle_unresolved_dispatches(c, ws, e)
             c.execute(
-                "UPDATE runs.episodes SET state=%s, lease_owner=NULL, lease_until=NULL, last_error='runner lost its lease' WHERE id=%s",
-                ("queued" if again else "errored", e["id"]),
+                """UPDATE runs.episode_attempts SET ended_at=now(), outcome='lease_lost', note=%s, error_code=%s
+                   WHERE episode_id=%s AND try=%s AND outcome IS NULL""",
+                (reason, "LIVE_LEASE_EXPIRED" if dispatched else None, e["id"], e["tries"]),
             )
+            c.execute(
+                "UPDATE runs.episodes SET state=%s, lease_owner=NULL, lease_until=NULL, last_error=%s WHERE id=%s",
+                ("queued" if again else "errored", reason, e["id"]),
+            )
+            if live:
+                _isolate_expired_instance(c, e, reason)
 
 
 def _offered_operations(session):
@@ -339,6 +449,7 @@ def prepare_runs(ws):
                     "UPDATE runs.runs SET state='failed', finished_at=now() WHERE id=%s",
                     (run["id"],),
                 )
+                scoring.finish_initial_pass(c, ws, run["id"])
                 emit(c, ws, "run.failed", run["id"], {"run_id": run["id"], "reason": message[:300]})
                 continue
             if laned:
@@ -654,6 +765,11 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
     aliaser = None
     live_caller = None
     policy_map = None
+    metric_protocol = episode["kind"] == "case" and bool(m.get("enterprise_metrics"))
+    dispatched_at = first_valid_ms = final_output_ms = None
+    unknown_validation = False
+    completion_ms = {}
+    metric_incidents = set()
     try:
         reset = session.request(
             {
@@ -732,6 +848,13 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
         if model.get("live"):
             from anvil.rlgym.live.agent import LiveCaller, live_agent
 
+            def before_dispatch(reservation):
+                nonlocal dispatched_at
+                with system_scope(episode["workspace_id"]) as c:
+                    _begin_live_dispatch(c, episode, reservation)
+                if metric_protocol and dispatched_at is None:
+                    dispatched_at = time.monotonic_ns()
+
             live_caller = LiveCaller(
                 GATEWAY_FACTORY(),
                 episode["workspace_id"],
@@ -743,6 +866,8 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 # E-017: this lane's fair share of the run budget (every live lane's per-run cap, for the scaling).
                 system_id=episode["system_id"],
                 lane_caps=_lane_caps(episode["workspace_id"], m),
+                before_dispatch=before_dispatch,
+                deadline=deadline,
             )
             operations = (
                 session.request({"op": "operations"}).get("operations")
@@ -798,6 +923,8 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 # E-022: the record the case is about (its id field and id), when the case content names one.
                 subject=shown(subject_ref) if subject_ref else None,
             )
+        if metric_protocol and not live_caller:
+            dispatched_at = time.monotonic_ns()
         action = next(policy)
         # D-169: at most lim["tool_calls"] calls, then one more step for the final answer. A tool request beyond the
         # limit is not executed: the episode ends without a final answer (ran out of tool calls).
@@ -805,6 +932,8 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
         for step in range(1, lim["tool_calls"] + 2):
             if "final" in action:
                 final = real(action["final"])
+                if metric_protocol and dispatched_at is not None and final is not None:
+                    final_output_ms = (time.monotonic_ns() - dispatched_at) // 1_000_000
                 transcript.append({"step": step, "final_output": final})
                 break
             if made >= lim["tool_calls"]:
@@ -812,10 +941,28 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 break
             tool, args = action["tool"], real(action.get("args") or {})
             made += 1
+            proposed_at = time.monotonic_ns() if metric_protocol else None
             if offered and tool not in offered:
                 obs = {"ok": False, "error": "tool not offered by this task"}
+                metadata = {"schema": TELEMETRY, "validation": "invalid"}
             else:
                 obs = session.request({"op": "call", "tool": tool, "args": args})
+                metadata = obs.pop("metric_observation", None)
+            if metric_protocol and dispatched_at is not None:
+                observed_at = time.monotonic_ns()
+                if not isinstance(metadata, dict) or metadata.get("schema") != TELEMETRY:
+                    metadata = {}
+                if first_valid_ms is None:
+                    validation = metadata.get("validation")
+                    if validation == "valid" and not unknown_validation:
+                        first_valid_ms = (proposed_at - dispatched_at) // 1_000_000
+                    elif validation not in ("valid", "invalid"):
+                        unknown_validation = True
+                if obs.get("ok") and (kind := metadata.get("completion_kind")):
+                    if isinstance(kind, str) and len(kind) <= 160:
+                        completion_ms[kind] = (observed_at - dispatched_at) // 1_000_000
+                if isinstance(incident := metadata.get("recoverable_incident"), str) and 0 < len(incident) <= 160:
+                    metric_incidents.add(incident)
             entry = {"step": step, "tool": tool, "args": args, "observation": obs}
             # E-032: the environment's call log (`log`) stays in the trace for the graders; the agent never sees it.
             reply = kinds.for_agent(obs)
@@ -949,6 +1096,16 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 1 for t in transcript if t.get("observation_chars", 0) > t.get("shown_chars", 1e18)
             ),
         },
+        **({"enterprise_metric_evidence": {
+            "schema": TELEMETRY,
+            "tool_steps": made,
+            "first_valid_ms": first_valid_ms,
+            "first_action_status": ("recorded" if first_valid_ms is not None else
+                                    "missing_validation" if unknown_validation else "no_valid_action"),
+            "completion_ms": completion_ms,
+            "incidents": sorted(metric_incidents),
+            **({"final_output_ms": final_output_ms} if final_output_ms is not None else {}),
+        }} if metric_protocol and dispatched_at is not None else {}),
         # D-008: the reset message the agent saw, and the conversation (live) or a mock label.
         "reset": {"user_message": reset.get("user_message")},
         "agent_log": agent_log,
@@ -1096,7 +1253,8 @@ def _finish_attempt(c, episode, outcome, note=None, code=None):
     """End the episode's current try. `code`: the error's code when it ended on one (E-020 §6.5: environment errors are
     told apart from other errors by code, never by the note's words)."""
     c.execute(
-        "UPDATE runs.episode_attempts SET ended_at=now(), outcome=%s, note=%s, error_code=%s WHERE episode_id=%s AND try=%s",
+        """UPDATE runs.episode_attempts SET ended_at=now(), outcome=%s, note=%s, error_code=%s
+           WHERE episode_id=%s AND try=%s AND outcome IS NULL""",
         (outcome, note, code, episode["id"], episode["tries"]),
     )
 
@@ -1123,31 +1281,40 @@ def _with_database(ws, write, wait_s=None):
 
 
 def database_lost(ws, episode, run, exc, wait_s=None):
-    """D-173: the database went away mid-episode (beyond the connect retry). This try ends at once: the trajectory so
-    far is kept, every answered-but-unrecorded model call is written once (exc.pending), the attempt is closed and the
-    episode is requeued (or errored when its retries are spent), all in one transaction once the database is back. The
-    try's recorded calls stay as they are; nothing is counted twice. Returns "retry", "errored" or "lease" (the
-    database never came back: lease recovery requeues it later, as before)."""
+    """Settle answered calls once the database returns. The owning attempt also records its terminal outcome.
+
+    Only an attempt that never reached paid dispatch may be requeued. If ownership has moved on or the database
+    stays down, the lease recovery path owns the outcome.
+    """
     kept = keep_trajectory(ws, episode, exc, "errored", "database connection lost")
-    again = episode["tries"] <= run["infra_retries"]
-    note = "D-173: database connection lost mid-episode; this try ended and the episode was " + (
-        "requeued" if again else "errored (no retries left)"
-    )
+    result = "lease"
 
     def write(c):
+        nonlocal result
+        attempt = _leased_attempt(c, episode)
         for pending in getattr(exc, "pending", ()) or ():
             pending(c)
+        if not attempt or not attempt["lease_valid"]:
+            return
+        dispatched = attempt.get("dispatch_started_at") is not None
+        if dispatched:
+            _settle_unresolved_dispatches(c, ws, episode)
+        again = not dispatched and episode["tries"] <= run["infra_retries"]
+        note = "D-173: database connection lost mid-episode; this try ended and the episode was " + (
+            "requeued" if again else "errored (live replay blocked or no retries left)"
+        )
         _kept_event(c, ws, episode, kept)
-        _finish_attempt(c, episode, "errored", note)
+        _finish_attempt(c, episode, "errored", note, "LIVE_REPLAY_BLOCKED" if dispatched else None)
         # Only this try: if lease recovery already moved the episode on, its newer try is left alone.
         c.execute(
             """UPDATE runs.episodes SET state=%s, lease_owner=NULL, lease_until=NULL, last_error=%s
                WHERE id=%s AND state='running' AND tries=%s""",
             ("queued" if again else "errored", note, episode["id"], episode["tries"]),
         )
+        result = "retry" if again else "errored"
 
     if _with_database(ws, write, wait_s):
-        return "retry" if again else "errored"
+        return result
     log.error("D-173: database still unreachable; %s is left to lease recovery", episode["id"])
     return "lease"
 
@@ -1160,6 +1327,10 @@ def run_episode(ws, episode, session_factory=None, score=True):
         # Tests: the in-memory environment of this episode's instance (its lane's, or the run's), as a container is.
         session_factory = lambda: SESSION_FACTORY(instance)  # noqa: E731
     try:
+        with system_scope(ws) as c:
+            attempt = _leased_attempt(c, episode)
+            if not attempt or not attempt["lease_valid"]:
+                return "lease"
         if session_factory is None and (
             not instance or not images.instance_alive(instance["container"])
         ):
@@ -1175,8 +1346,13 @@ def run_episode(ws, episode, session_factory=None, score=True):
         # D-173: before the generic handler (DatabaseLost is a RuntimeError), whose own writes would need the database.
         return database_lost(ws, episode, run, exc)
     except TimeoutError as exc:
-        kept = keep_trajectory(ws, episode, exc, "timed_out", "episode timeout")
         with system_scope(ws) as c:
+            attempt = _leased_attempt(c, episode)
+            if not attempt or not attempt["lease_valid"]:
+                return "lease"
+            if attempt["dispatch_started_at"] is not None:
+                _settle_unresolved_dispatches(c, ws, episode)
+            kept = keep_trajectory(ws, episode, exc, "timed_out", "episode timeout")
             _kept_event(c, ws, episode, kept)
             _finish_attempt(
                 c, episode, "timed_out", f"no result within {run['episode_timeout_s']} s"
@@ -1193,18 +1369,27 @@ def run_episode(ws, episode, session_factory=None, score=True):
             "LIVE_EPISODE_CAP",
             "LIVE_AMBIGUOUS",
             "LIVE_DISABLED",
+            "RUN_LEASE_LOST",
             "TASK_NO_INSTRUCTIONS",
             # E-012: the pinned library revision can't be loaded or isn't what was served; retrying can't fix it.
             "LIBRARY_REVISION_BLOCKED",
             # E-022: pinned content missing from the store, or not what the engine loaded; retrying can't fix it.
             "CONTENT_BLOCKED",
         )
-        kept = keep_trajectory(ws, episode, exc, "errored", message)
         with system_scope(ws) as c:
+            attempt = _leased_attempt(c, episode)
+            if not attempt or not attempt["lease_valid"]:
+                return "lease"
+            dispatched = attempt["dispatch_started_at"] is not None
+            if dispatched:
+                _settle_unresolved_dispatches(c, ws, episode)
+            if dispatched and not final:
+                message = f"episode replay blocked after possible live dispatch: {message}"
+            kept = keep_trajectory(ws, episode, exc, "errored", message)
             _kept_event(c, ws, episode, kept)
-            _finish_attempt(c, episode, "errored", message[:500], exc.code if isinstance(exc, GymError) else None)
-            # A live call that may have been delivered, a cap, or a disabled gateway is never retried automatically.
-            again = not final and episode["tries"] <= run["infra_retries"]
+            code = exc.code if isinstance(exc, GymError) else None
+            _finish_attempt(c, episode, "errored", message[:500], code or ("LIVE_REPLAY_BLOCKED" if dispatched else None))
+            again = not final and not dispatched and episode["tries"] <= run["infra_retries"]
             if isinstance(exc, GymError) and exc.code == "LIVE_CAP":
                 # The run stops at its cap: nothing more is started for it. E-017: a cap is one model's approval or
                 # one lane's share of the run budget, so with lanes only that lane stops; the other lanes go on.
@@ -1237,11 +1422,14 @@ def run_episode(ws, episode, session_factory=None, score=True):
                 )
             c.execute(
                 "UPDATE runs.episodes SET state=%s, lease_until=NULL, last_error=%s WHERE id=%s",
-                ("queued" if again else "errored", str(exc)[:500], episode["id"]),
+                ("queued" if again else "errored", message[:500], episode["id"]),
             )
         return "retry" if again else "errored"
-    ref, digest = seal(ws, episode, bundle)
     with system_scope(ws) as c:
+        attempt = _leased_attempt(c, episode)
+        if not attempt or not attempt["lease_valid"]:
+            return "lease"
+        ref, digest = seal(ws, episode, bundle)
         c.execute(
             """INSERT INTO runs.sealed_evidence(episode_id,workspace_id,try,bundle_ref,sealed_sha256,tokens_in,tokens_out,cost_usd,timings,synthetic)
                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
@@ -1362,10 +1550,7 @@ def finish_runs(ws):
             )
             # An hourly endpoint keeps billing until scale-to-zero: the estimated idle tail, charged to the run.
             _idle_tail(c, ws, run)
-            c.execute(
-                "UPDATE scoring.scoring_passes SET finished_at=now() WHERE run_id=%s AND pass=1",
-                (run["id"],),
-            )
+            scoring.finish_initial_pass(c, ws, run["id"])
             for inst in c.execute(
                 "SELECT * FROM runs.instances WHERE run_id=%s AND stopped_at IS NULL", (run["id"],)
             ).fetchall():
@@ -1395,6 +1580,7 @@ def finish_runs(ws):
                 "UPDATE runs.runs SET state='cancelled', finished_at=now() WHERE id=%s",
                 (run["id"],),
             )
+            scoring.finish_initial_pass(c, ws, run["id"])
             _idle_tail(c, ws, run)
         # Any instance left by a run that finished another way (cancelled with nothing running, failed) is stopped.
         for inst in c.execute(

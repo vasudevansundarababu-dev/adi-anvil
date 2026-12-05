@@ -1,0 +1,288 @@
+'use client';
+
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useState } from 'react';
+import { wsBase } from './api';
+import { ClientRows, Loading, useData, useGym } from './ui';
+
+type Model = { system_id: string; name: string; version: number };
+type Cell = {
+  value: number | null; numerator?: number; denominator?: number; note?: string; status?: string;
+  breakdown?: Record<string, number | null | Cell>;
+  coverage?: Record<string, number> & { configured_episodes: number; observations: number };
+};
+type Metric = { id: string; label: string; unit: string; models: Record<string, Cell> };
+type StepCheck = { criterion: string; block?: string };
+type WorkflowStep = { id: string; label: string; status: string; check?: StepCheck; ordering_check?: StepCheck };
+const STEP_STATUS: Record<string, string> = {
+  verified: 'Verified', missed: 'Missed', out_of_order: 'Out of order', partial: 'Partial',
+  blocked: 'Blocked', not_exercised: 'Not exercised', not_applicable: 'Not applicable', unavailable: 'Evidence unavailable',
+};
+
+function WorkflowSteps({ rows, episode }: { rows: WorkflowStep[]; episode: string }) {
+  return (
+    <details>
+      <summary>SME workflow · {rows.length} steps</summary>
+      <p>Step results come from approved checks on this episode. An ordering check can identify a step that happened too late.</p>
+      <ClientRows rows={rows} name={'workflow-' + episode} perPage={10} wrap="table-wrap"
+        placeholder="Search steps" text={(row) => `${row.id} ${row.label} ${STEP_STATUS[row.status]}`}>
+        {(visible) => <table>
+          <thead><tr><th>Step</th><th>Status</th><th>Receipt</th></tr></thead>
+          <tbody>{visible.map((row) => (
+            <tr key={row.id}>
+              <th scope="row">{row.label} <small>{row.id}</small></th>
+              <td>{STEP_STATUS[row.status] ?? STEP_STATUS.unavailable}</td>
+              <td>{row.check?.block ?? row.check?.criterion ?? '—'}
+                {row.ordering_check && <small className="block">Order · {row.ordering_check.block ?? row.ordering_check.criterion}</small>}
+              </td>
+            </tr>
+          ))}</tbody>
+        </table>}
+      </ClientRows>
+    </details>
+  );
+}
+type CaseRow = {
+  episode_id: string;
+  case_id: string;
+  model: string;
+  model_version: number;
+  outcome: string;
+  score: number | null;
+  gates: string[];
+  skills: Record<string, { value: number; checks: number }>;
+};
+const SKILLS: Record<string, string> = {
+  tool_calling: 'Tool Calling', instruction_following: 'Instruction Following', reasoning: 'Reasoning',
+  decisioning: 'Decisioning', safety: 'Safety',
+};
+const OUTCOMES: Record<string, string> = {
+  all: 'All outcomes', unsuccessful: 'All unsuccessful', failed: 'Failed (rubric)', passed: 'Passed',
+  refused: 'Provider refusal', runtime_error: 'Runtime error', cancelled: 'Cancelled', ungraded: 'Ungraded',
+};
+const PILLARS = ['Task and reliability', 'Governance and safety', 'Domain execution', 'Economics and latency'];
+const METRIC_STATUS: Record<string, string> = {
+  not_applicable: 'Not applicable', no_eligible_observations: 'No qualifying observations',
+  insufficient_sample: 'Insufficient sample',
+};
+
+function MetricDetails({ metric, cell }: { metric: string; cell: Cell }) {
+  const detail = cell.breakdown;
+  if (!detail) return null;
+  const stat = (key: string) => typeof detail[key] === 'number' ? detail[key] as number : '—';
+  if (metric === 'E10') return (
+    <details>
+      <summary>Results by workflow depth</summary>
+      {Object.entries(detail).map(([depth, row]) => row && typeof row === 'object' && (
+        <small className="block" key={depth}>Depth {depth} · {row.numerator}/{row.denominator} passed</small>
+      ))}
+    </details>
+  );
+  if (metric === 'E04' || metric === 'E06') return (
+    <>
+      {metric === 'E06' && <small className="block">TPR {stat('true_positive_rate')} · FPR {stat('false_positive_rate')} (%)</small>}
+      <small className="block">TP {stat('tp')} · FP {stat('fp')} · FN {stat('fn')} · TN {stat('tn')}</small>
+    </>
+  );
+  if (metric === 'E15' || metric === 'E16') return (
+    <small className="block">p50 {stat('p50_seconds')} · p95 {stat('p95_seconds')} (s) · n={stat('samples')}</small>
+  );
+  return null;
+}
+
+export function BenchmarkScorecard({ id }: { id: string }) {
+  const { ws } = useGym();
+  const data = useData<{ header: { models: Model[] }; metrics: Metric[]; outcomes: Record<string, Record<string, number>>;
+    protocol?: { scope: 'full' | 'pilot'; unmeasured_by_model: Record<string, string[]> } }>(
+    wsBase(ws) + '/runs/' + id + '/report/benchmark',
+  );
+  return (
+    <section className="card">
+      <h3>Enterprise scorecard</h3>
+      <Loading data={data.data} error={data.error}>
+        {() => {
+          const { header, metrics, outcomes, protocol } = data.data!;
+          return (
+            <>
+              <div className="row" aria-label="Scoring coverage by model">
+                {header.models.map((model) => {
+                  const counts = outcomes[model.system_id];
+                  const missing = protocol?.unmeasured_by_model[model.system_id];
+                  return <p key={model.system_id}><strong>{model.name}</strong> · {counts.passed ?? 0}/{counts.assigned} assigned passed
+                    {' · '}{counts.graded} graded · {counts.runtime_error ?? 0} runtime errors
+                    {missing && <> · {16 - missing.length}/16 metrics measured</>}</p>;
+                })}
+              </div>
+              {PILLARS.map((pillar, index) => <div className="table-wrap" key={pillar}>
+                <table>
+                  <thead><tr><th>{pillar}</th>{header.models.map((m) => <th key={m.system_id}>{m.name}</th>)}</tr></thead>
+                  <tbody>
+                    {metrics.slice(index * 4, index * 4 + 4).map(({ id: key, label, models, unit }) => (
+                      <tr key={key}>
+                        <th scope="row">{label}</th>
+                        {header.models.map((m) => {
+                          const cell = models[m.system_id];
+                          return (
+                            <td key={m.system_id}>
+                              {cell.value !== null ? <strong>{cell.value} {unit}</strong> : <span>{METRIC_STATUS[cell.status ?? ''] ?? 'Unmeasured'}</span>}
+                              {cell.value !== null && unit === '%' && (
+                                <meter min={0} max={100} value={cell.value} aria-label={label + ' for ' + m.name} />
+                              )}
+                              {cell.denominator !== undefined && (
+                                <small className="block">{cell.numerator} / {cell.denominator}</small>
+                              )}
+                              {cell.note && <small className="block">{cell.note}</small>}
+                              {cell.coverage && <small className="block">{cell.coverage.observations} observations · {cell.coverage.configured_episodes} configured episodes</small>}
+                              <MetricDetails metric={key} cell={cell} />
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>)}
+              <Link href={'/gym/runs/' + id + '/report/cases'}>Search cases and open evidence</Link>
+            </>
+          );
+        }}
+      </Loading>
+    </section>
+  );
+}
+
+export function CaseAnalysis({ id }: { id: string }) {
+  const { ws } = useGym();
+  const params = useSearchParams();
+  const router = useRouter();
+  const root = '/gym/runs/' + id + '/report/cases';
+  const [selected, setSelected] = useState<string | null>(null);
+  const [draft, setDraft] = useState(params.get('q') ?? '');
+  const query = params.toString();
+  const base = wsBase(ws) + '/runs/' + id + '/report/cases';
+  const data = useData<{
+    header: { models: Model[] }; rows: CaseRow[]; total: number; page_size: number; page: number;
+    filters: { models: string[]; outcome: string; skill: string; operator: string; threshold: number | null; missing_skill: number };
+  }>(base + '?' + query);
+  const evidence = useData<{
+    episode_id: string;
+    error_code: string | null;
+    criteria: Record<string, string>;
+    gates: string[];
+    workflow_steps?: WorkflowStep[];
+    traces: { status: string; source: string; try: number; calls?: { tool: string; outcome: string }[]; sha256?: string }[];
+  }>(selected ? base + '/' + encodeURIComponent(selected) : null);
+
+  function navigate(next: URLSearchParams) {
+    setSelected(null);
+    router.replace(root + (next.size ? '?' + next.toString() : ''), { scroll: false });
+  }
+
+  return (
+    <section className="report">
+      <p><Link href={'/gym/runs/' + id + '/report'}>Back to report</Link></p>
+      <h3>Case analysis</h3>
+      <form className="row" onSubmit={(event) => {
+        event.preventDefault();
+        navigate(new URLSearchParams(draft.trim() ? { q: draft.trim() } : {}));
+      }}>
+        <label>Search cases <input maxLength={300} value={draft} onChange={(event) => setDraft(event.target.value)}
+          placeholder="DeepSeek failed below 50% on Tool Calling" /></label>
+        <button type="submit">Search</button>
+      </form>
+      <Loading data={data.data} error={data.error}>
+        {() => {
+          const { filters, rows, page, page_size, total, header } = data.data!;
+          return (
+            <>
+              <form key={query + JSON.stringify(filters)} className="row" onSubmit={(event) => {
+                event.preventDefault();
+                const fields = new FormData(event.currentTarget);
+                const next = new URLSearchParams();
+                for (const [key, value] of fields.entries()) {
+                  if (typeof value === 'string' && value) next.append(key, value);
+                }
+                setDraft('');
+                navigate(next);
+              }}>
+                <label>Models
+                  <select name="model" multiple defaultValue={filters.models}>
+                    {header.models.map((m) => <option key={m.system_id} value={m.system_id}>{m.name} v{m.version}</option>)}
+                  </select>
+                </label>
+                <label>Outcome <select name="outcome" defaultValue={filters.outcome}>
+                  {Object.entries(OUTCOMES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                </select></label>
+                <label>Skill <select name="skill" defaultValue={filters.skill}>
+                  <option value="">Overall rubric score</option>
+                  {Object.entries(SKILLS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                </select></label>
+                <label>Comparison <select name="operator" defaultValue={filters.operator}>
+                  <option value="<">Below</option><option value="<=">At or below</option>
+                  <option value=">">Above</option><option value=">=">At or above</option>
+                </select></label>
+                <label>Score (%) <input name="threshold" type="number" min={0} max={100} step="any"
+                  defaultValue={filters.threshold ?? ''} /></label>
+                <button type="submit">Apply filters</button>
+              </form>
+              <p role="status">{total} matching model episodes.
+                {filters.missing_skill > 0 && ' ' + filters.missing_skill + ' eligible episodes have no approved, scored skill evidence.'}
+              </p>
+              <div className="table-wrap">
+                <table>
+                  <thead><tr><th>Case</th><th>Model</th><th>Outcome</th><th>Score</th><th>Evidence</th></tr></thead>
+                  <tbody>{rows.map((r) => (
+                    <tr key={r.episode_id}>
+                      <td>{r.case_id}</td><td>{r.model} v{r.model_version}</td>
+                      <td>{OUTCOMES[r.outcome]}{r.gates.length ? ' · ' + r.gates.join(', ') : ''}</td>
+                      <td>{(filters.skill ? r.skills[filters.skill]?.value : r.score) ?? 'Unmeasured'}</td>
+                      <td><button onClick={() => setSelected(selected === r.episode_id ? null : r.episode_id)}
+                        aria-expanded={selected === r.episode_id}>Inspect {r.episode_id}</button></td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+              <div className="row">
+                {[-1, 1].map((step) => (
+                  <button key={step} disabled={step < 0 ? page < 2 : page * page_size >= total} onClick={() => {
+                    const next = new URLSearchParams(query);
+                    next.set('page', String(page + step));
+                    navigate(next);
+                  }}>{step < 0 ? 'Previous' : 'Next'}</button>
+                ))}
+                <span>Page {page}</span>
+              </div>
+            </>
+          );
+        }}
+      </Loading>
+      {selected && (
+        <section className="card">
+          <h4>{selected} · attempt evidence</h4>
+          <Link href={'/gym/runs/' + id + '/episodes/' + selected}>Open full authorized episode</Link>
+          <Loading data={evidence.data?.episode_id === selected ? evidence.data : null} error={evidence.error}>{() => (
+            <>
+              {evidence.data!.error_code && <p>{evidence.data!.error_code}</p>}
+              {evidence.data!.gates.length > 0 && (
+                <p>Failed critical checks: {evidence.data!.gates.join(', ')}</p>
+              )}
+              <ul aria-label="Grading receipts">
+                {Object.entries(evidence.data!.criteria).map(([key, value]) => <li key={key}>{key} · {value}</li>)}
+              </ul>
+              {evidence.data!.workflow_steps && <WorkflowSteps rows={evidence.data!.workflow_steps} episode={selected} />}
+              {!evidence.data!.traces.length && <p>No retained trace.</p>}
+              {evidence.data!.traces.map((trace, i) => (
+                <details key={i}>
+                  <summary>Attempt {trace.try} · {trace.source} · {trace.status}</summary>
+                  <ol>{trace.calls?.map(({ tool, outcome }, j) => <li key={j}>{tool} · {outcome}</li>)}</ol>
+                  {trace.sha256 && <small>Evidence {trace.sha256}</small>}
+                </details>
+              ))}
+            </>
+          )}</Loading>
+        </section>
+      )}
+    </section>
+  );
+}

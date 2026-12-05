@@ -107,6 +107,57 @@ def latest_pass(c, run_id):
     ).fetchone()
 
 
+def finish_pass(c, ws, run_id, pass_number, manifest):
+    """Close a pass and persist its official skill scorecard in the same transaction."""
+    frozen = manifest.get("skill_scoring")
+    skill_profile = None
+    if frozen:
+        from anvil.rlgym.results import skills
+
+        episodes = c.execute(
+            """SELECT id, task_id, task_revision, case_id, system_id, system_version, state, application_type
+               FROM runs.episodes WHERE workspace_id=%s AND run_id=%s AND kind='case'""",
+            (ws, run_id),
+        ).fetchall()
+        receipts = c.execute(
+            """SELECT r.episode_id, r.criterion_id, r.verdict, r.points, r.block_lines
+               FROM scoring.criterion_receipts r JOIN scoring.scoring_passes p ON p.id=r.pass_id
+               WHERE p.workspace_id=%s AND p.run_id=%s AND p.pass=%s""",
+            (ws, run_id, pass_number),
+        ).fetchall()
+        refused = {
+            row["episode_id"]
+            for row in c.execute(
+                """SELECT r.episode_id FROM scoring.refused_episodes r JOIN scoring.scoring_passes p ON p.id=r.pass_id
+                   WHERE p.workspace_id=%s AND p.run_id=%s AND p.pass=%s""",
+                (ws, run_id, pass_number),
+            ).fetchall()
+        }
+        baseline = None
+        if frozen["lookup_run"]:
+            row = c.execute(
+                """SELECT jsonb_build_object('cases', report->'cases') baseline FROM verification.lookup_runs
+                   WHERE workspace_id=%s AND suite_version_id=%s AND id=%s""",
+                (ws, manifest["suite"]["id"], frozen["lookup_run"]),
+            ).fetchone()
+            baseline = row and row["baseline"]
+        skill_profile = Jsonb(skills.score_pass(manifest, episodes, receipts, refused, baseline))
+    c.execute(
+        """UPDATE scoring.scoring_passes SET finished_at=clock_timestamp(), skill_profile=%s
+           WHERE workspace_id=%s AND run_id=%s AND pass=%s AND finished_at IS NULL""",
+        (skill_profile, ws, run_id, pass_number),
+    )
+    from anvil.rlgym.results import jobs
+
+    jobs.enqueue(c, ws, run_id, "rlgym:after-scoring")
+
+
+def finish_initial_pass(c, ws, run_id):
+    row = c.execute("SELECT manifest FROM runs.run_manifests WHERE run_id=%s", (run_id,)).fetchone()
+    if row:
+        finish_pass(c, ws, run_id, 1, row["manifest"])
+
+
 def apply_overrides(vctx, configs, draft=None):
     """E-004: the blocks a criterion runs with, after its configuration's `block_overrides` (a promoted grader) and a
     draft's overrides (a draft re-score): settings merged per block (judge, rubric, threshold...), `share_percent`
@@ -788,6 +839,8 @@ def score_case(c, ws, episode, pass_row, manifest, sealed):
            VALUES(%s,%s,%s,%s,%s,%s,%s)""",
         (episode["id"], pass_row["id"], ws, score, passed, Jsonb(reasons), failed),
     )
+    if graders := (task_prof or {}).get("diagnostic_graders"):
+        rubric.score_legacy_diagnostics(c, ws, episode, pass_row, manifest, sealed, bundle, ref_row["reference"], graders)
     return {"score": score, "passed": passed, "failed": failed, "blocked": blocked}
 
 

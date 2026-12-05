@@ -3,12 +3,16 @@
 A criterion's skill is the template's tag (C4), else the task's S7 tag, else E-011 §4's first-pass mapping for golden
 KYC v8, labelled provisional until the owner confirms it. Reasoning and decisioning count only on discriminating
 cases: those the suite version's G4 lookup run decided wrongly. With fewer than MIN_DISCRIMINATING such episodes per
-model the profile says "not measured", never a number. Read-only: a report drill-down, nothing written.
+model the profile says "not measured", never a number. Declared rubrics use approved tags and store the profile per pass.
 """
 
 import statistics
+from collections import Counter
 
-SKILLS = ("tool_calling", "instruction_following", "reasoning", "decisioning", "safety")
+from anvil.rlgym.scoring.s7 import MODEL_SKILLS as SKILLS
+
+PROFILE_VERSION = "declared-skills.v1"
+LABELS = dict(zip(SKILLS, ("Tool calling", "Instruction following", "Reasoning", "Decisioning", "Safety"), strict=True))
 DISCRIMINATING_ONLY = ("reasoning", "decisioning")
 MIN_DISCRIMINATING = 10
 # E-011 §4, first pass (owner confirmation pending, E-011 §6 Q1).
@@ -155,11 +159,149 @@ def instruction_following(d, versions):
     return out
 
 
+def freeze(c, ws, manifest):
+    """Bind a declared rubric run to a single same-suite and same-policy lookup, if needed and available."""
+    from anvil.rlgym.verification import lookup
+
+    rubrics = [
+        task["scoring"] for task in manifest["tasks"]
+        if (task.get("scoring") or {}).get("source") == "rubric"
+    ]
+    if not rubrics:
+        return None
+    tags = {skill for rubric in rubrics for skill in rubric.get("skills", {}).values()}
+    baseline = (
+        lookup.latest(c, ws, manifest["suite"]["id"]) if tags.intersection(DISCRIMINATING_ONLY) else None
+    )
+    if baseline and (
+        baseline.get("environment") != manifest["environment"]["version_id"]
+        or baseline.get("library_revision") != manifest.get("library_revision")
+    ):
+        baseline = None
+    return {"version": PROFILE_VERSION, "lookup_run": baseline and baseline["id"]}
+
+
+def score_pass(manifest, episodes, receipts, refused, baseline):
+    """Produce the scorecard from this pass's criterion receipts and the run's frozen inputs."""
+    from anvil.rlgym.scoring.service import SCORABLE
+
+    models = {f"{m['system_id']}@{m['version']}": m["name"] for m in manifest["models"]}
+    task_skills = {
+        (t["task_id"], t["revision"]): t["scoring"].get("skills", {})
+        for t in manifest["tasks"]
+        if (t.get("scoring") or {}).get("source") == "rubric"
+    }
+    criteria = {
+        f"{task_id} r{revision} · {cid}": {"skill": skill, "source": "approved task rubric"}
+        for (task_id, revision), tags in task_skills.items()
+        for cid, skill in tags.items()
+    }
+    tagged = {r["skill"] for r in criteria.values()}
+    eligible = {
+        (r["task_id"], r["case_id"])
+        for r in ((baseline or {}).get("cases") or [])
+        if r.get("decision_right") is False
+    }
+    discriminating = set() if baseline else None
+    by_episode, outcomes = {}, {key: Counter() for key in models}
+    rows, exclusions, tagged_receipts = [], {}, []
+    for episode in episodes:
+        key = f"{episode['system_id']}@{episode['system_version']}"
+        case = (episode["task_id"], episode["case_id"])
+        if discriminating is not None and case in eligible:
+            discriminating.add(case)
+        if episode["id"] in refused:
+            outcomes[key]["provider_refused"] += 1
+        elif episode["state"] in ("errored", "timed_out", "cancelled"):
+            outcomes[key][episode["state"]] += 1
+        else:
+            by_episode[episode["id"]] = (key, case, episode)
+
+    for receipt in receipts:
+        if receipt["episode_id"] not in by_episode:
+            continue
+        key, case, episode = by_episode[receipt["episode_id"]]
+        cid = receipt["criterion_id"]
+        skill = task_skills.get((case[0], episode["task_revision"]), {}).get(cid)
+        if not skill:
+            continue
+        tagged_receipts.append({
+            "criterion_id": f"{case[0]} r{episode['task_revision']} · {cid}",
+            "verdict": receipt["verdict"],
+        })
+        excluded = exclusions.setdefault((key, skill), Counter())
+        verdict = receipt["verdict"]
+        lines = receipt.get("block_lines") or []
+        if lines and all(line.get("exercised") is False for line in lines):
+            excluded["not_exercised"] += 1
+        elif verdict not in SCORABLE or receipt["points"] is None:
+            excluded["unscored"] += 1
+        elif skill in DISCRIMINATING_ONLY and (discriminating is None or case not in discriminating):
+            excluded["outside_lookup_sample"] += 1
+        else:
+            rows.append({
+                "system_id": key,
+                "case_id": case,
+                "skill": skill,
+                "application_type": episode["application_type"],
+                "fraction": float(receipt["points"]),
+            })
+
+    result = profile(rows, discriminating)
+    checks = Counter((r["system_id"], r["skill"]) for r in rows)
+    for model in models:
+        cells = result.setdefault(model, {})
+        for skill in SKILLS:
+            if skill not in cells:
+                if skill not in tagged:
+                    reason = "No approved rubric check is mapped to this skill."
+                elif skill in DISCRIMINATING_ONLY and discriminating is None:
+                    reason = "No lookup baseline was pinned at admission."
+                elif skill in DISCRIMINATING_ONLY:
+                    reason = f"0 of {MIN_DISCRIMINATING} eligible scored cases."
+                else:
+                    reason = "No applicable scored checks."
+                cells[skill] = {"value": None, "n": 0, "measured": False, "note": reason}
+            # n counts distinct task/case pairs. Each eligible receipt contributes one score to the mean.
+            cells[skill]["checks"] = checks[model, skill]
+            cells[skill]["excluded_checks"] = dict(exclusions.get((model, skill), {}))
+    return {
+        **manifest["skill_scoring"],
+        "models": models,
+        "criteria": criteria,
+        "criteria_outcomes": criteria_outcomes(tagged_receipts),
+        "discriminating_cases": None if discriminating is None else len(discriminating),
+        "profile": result,
+        "by_account_type": profile_by_type(rows, discriminating),
+        "excluded_episodes": {model: dict(counts) for model, counts in outcomes.items()},
+        "note": (
+            "Skill scores average eligible rubric checks. Reasoning and Decisioning each require at least "
+            f"{MIN_DISCRIMINATING} distinct scored cases per model that the pinned lookup got wrong."
+        ),
+    }
+
+
 def run_profile(d):
     """The skill profile of one run (report Data), keyed by "system_id@version"."""
     from anvil.rlgym.results import report
     from anvil.rlgym.scoring import service as scoring
     from anvil.rlgym.verification import lookup
+
+    if d.manifest.get("skill_scoring"):
+        stored = d.pass_row.get("skill_profile")
+        if not stored:
+            return {
+                "run_id": d.run["id"], "profile": {}, "by_account_type": {}, "models": {},
+                "refusals": {}, "note": "Skill scores appear when the scoring pass finishes.",
+            }
+        return {
+            **stored,
+            "run_id": d.run["id"],
+            "test_only": bool(d.manifest.get("test_only")),
+            "template": d.manifest["template"]["name"],
+            "refusals": report.refusals(d),
+            "instruction_following": instruction_following(d, {m["system_id"]: m["version"] for m in d.models}),
+        }
 
     tasks = {(t.get("task_id"), t.get("revision")): t for t in d.manifest.get("tasks") or []}
     versions = {m["system_id"]: m["version"] for m in d.models}

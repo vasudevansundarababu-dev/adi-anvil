@@ -2,6 +2,49 @@
 
 Local list until the owner logs them in the tracker. Newest first.
 
+## Historical report counts a score on an episode that ended in a runtime error (high, 5 Dec 2026)
+
+- **Evidence on serving df11673:** Kimi in run-0275 had 8 assigned episodes, 3 that ended scored, and 5 runtime errors. One errored episode kept a stored zero during the separately logged retry incident. The overview uses any numeric score, so it can display 4 scored, 1 pass, a 25% pass rate, and mean 43.75. The terminal scored cohort is 3 cases with 1 pass and mean 58.33. Operational success was 1/8.
+- **Impact:** A stale score can change the report denominator, average, and comparison. The runner fix prevents the observed recurrence. Historical report handling still needs a presentation fix.
+- **Acceptance:** Report 8 assigned, 3 graded, 1 pass, 2 rubric failures, 5 runtime errors, and one excluded stored score for Kimi. Show operational success and graded pass separately. Freeze the cohort definition for comparisons and use the same numbers in web, PDF and CSV. Preserve the existing score history and the original report revision.
+- **Status:** Reporting change proposed for owner review. No scoring or serving change from this audit.
+
+## Paid episode can be reassigned while its original attempt is still running (P1, 5 Dec 2026)
+
+- **Found on serving `df11673`:** run-0275 had two overlapping Kimi attempts on the same case. TRG-US-1064 overlapped
+  by 2.485 s and TRG-US-1118 by 163.171 s. The first TRG-US-1118 attempt sealed and scored before its replacement
+  marked the episode errored. Five Kimi episodes ended errored. Six ambiguous provider calls were conservatively
+  recorded at $3.221672; that is ledger exposure, not confirmation of Together billing.
+- **Cause:** `runs/worker.py` requeues an expired live lease when retries remain, without checking whether an inference
+  may already have been dispatched. Attempt completion can also update the shared episode state without proving that
+  it still owns the current attempt. Host sleep aligns with the connection failures and helps explain the expiry.
+- **Priority:** P1 and a release gate for another paid Together run. The race can duplicate paid work, let stale work
+  alter state or evidence, and leave an errored episode with a stored score.
+- **Next-build plan:** [Runner recovery and model skills scoring](../agent-team/runs/rlgym-runner-skills-20261205/plan.md).
+- **Status:** fix implemented in `forge-v2-rlgym-onebuild`, pending release review and owner deployment go.
+  Migration 090, all 35 disposable PostgreSQL E-017 tests and 2,261 backend unit tests passed (3 expected failures).
+  No deployment or provider call was made.
+
+## Rubric binding picker submits a retired selection after a grader-kind change (4 Dec 2026)
+
+- **Found on serving `df11673`:** after the UC1 V4 revision 8 import, C3 required `field_match` and C4 required
+  `state`. The Configuration picker displayed a compatible option, but **Save binding** submitted the prior `state`
+  configuration for C3 and the prior `trace` configuration for C4. The API correctly refused both with
+  `BINDING_INCOMPATIBLE`. Admin One confirmed both bindings worked after explicitly triggering the picker's change
+  event. With a single candidate, the picker offers no way to switch away and back.
+- **Cause:** `RubricCriteria` in `apps/web/src/components/rlgym/RubricViews.tsx` initializes the form with the
+  saved configuration even when it is absent from the current candidates. The native select displays its first
+  option while Save still reads the old configuration from form state.
+- **Next-build plan:** keep the saved configuration and rule when the configuration is still offered. Otherwise
+  initialize to the first qualified candidate and **Latest qualified**, clearing any old version pin. If no qualified
+  candidate is available, keep Save disabled until an eligible selection is available. Keep the API compatibility check.
+- **Acceptance:** on a disposable fixture, open Change for both kind transitions with a single compatible qualified
+  option, enter a reason, and save without operating the dropdown. Verify the visible option matches the submitted
+  configuration and both bindings resolve. Also cover a still-valid pinned rule and no qualified candidates. Run web
+  tests and type checking before release.
+- **Status:** queued for the next RL Gym build at the owner's request. Release requires the owner's typed go, a
+  backup and zero active runs. Include the binding smoke check with the normal post-deploy verification.
+
 ## D-018 Template validate replays a stale answer under the same Idempotency-Key (medium)
 
 - **Found:** 23 Nov 2026 by Studio. Release c92ad618 (Golden KYC v7) failed anvil_validate because two configurations

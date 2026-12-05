@@ -603,6 +603,7 @@ function NewRun() {
                       <th>Episodes</th>
                       <th>Spend per episode</th>
                       <th>Projected</th>
+                      {check.metric_coverage && <th>Planned metric coverage</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -616,6 +617,16 @@ function NewRun() {
                         </td>
                         <td>{usd(m.spend_per_episode_usd)}</td>
                         <td>{usd(m.projected_usd)}</td>
+                        {check.metric_coverage && <td>
+                          {(() => {
+                            const coverage: Record<string, number> = check.metric_coverage[m.system_id] ?? {};
+                            const ids = Object.keys(coverage).filter((key) => coverage[key] > 0).sort();
+                            return <details>
+                              <summary>{ids.length}/16 metrics</summary>
+                              <small>{ids.map((key) => `${key} (${coverage[key]})`).join(' · ')}</small>
+                            </details>;
+                          })()}
+                        </td>}
                       </tr>
                     ))}
                   </tbody>

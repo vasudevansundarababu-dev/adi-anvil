@@ -1,0 +1,117 @@
+"""Durable automatic summary and opt-in appendix jobs, isolated from the run workers."""
+
+import logging
+import os
+from uuid import uuid4
+
+from anvil.rlgym.common import Actor, GymError, all_workspaces, require, system_scope
+
+log = logging.getLogger(__name__)
+SCOPES = {"summary", "failed", "all"}
+
+
+def enqueue(c, ws, run_id, requested_by, export_scope="summary"):
+    require(export_scope in SCOPES, "VALIDATION_FAILED", "Unknown appendix scope")
+    row = c.execute(
+        """SELECT p.id FROM scoring.scoring_passes p JOIN runs.runs r ON r.id=p.run_id
+           WHERE p.workspace_id=%s AND p.run_id=%s AND r.state IN ('completed','failed','cancelled')
+               AND p.finished_at IS NOT NULL AND p.reason<>'draft' ORDER BY p.pass DESC LIMIT 1""",
+        (ws, run_id),
+    ).fetchone()
+    if not row:
+        return None
+    params = (ws, run_id, row["id"], export_scope)
+    c.execute(
+        """INSERT INTO results.report_jobs(id,workspace_id,run_id,pass_id,scope,requested_by)
+           VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+        (uuid4(), *params, requested_by),
+    )
+    return c.execute(
+        """SELECT * FROM results.report_jobs WHERE workspace_id=%s AND run_id=%s AND pass_id=%s AND scope=%s
+           AND state IN ('queued','running','done')""", params,
+    ).fetchone()
+
+
+def list_jobs(c, ws, run_id):
+    return c.execute(
+        """SELECT id, scope, state, revision, error, created_at FROM results.report_jobs
+           WHERE workspace_id=%s AND run_id=%s ORDER BY created_at DESC LIMIT 30""", (ws, run_id),
+    ).fetchall()
+
+
+def cancel(c, ws, run_id, job_id):
+    return c.execute(
+        """UPDATE results.report_jobs SET state='cancelled', finished_at=now()
+           WHERE workspace_id=%s AND run_id=%s AND id=%s AND scope<>'summary'
+             AND state IN ('queued','running') RETURNING id,state""", (ws, run_id, job_id),
+    ).fetchone()
+
+
+def process(ws):
+    from anvil.rlgym.results import service
+
+    with system_scope(ws) as c:
+        job = c.execute(
+            """UPDATE results.report_jobs SET state='running'
+               WHERE id=(SELECT id FROM results.report_jobs WHERE workspace_id=%s AND state='queued'
+                         ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *""", (ws,),
+        ).fetchone()
+    if not job:
+        return
+    job_id = job["id"]
+    try:
+        with system_scope(ws) as c:
+            def check_active(lock=False):
+                query = "SELECT state FROM results.report_jobs WHERE id=%s" + (" FOR UPDATE" if lock else "")
+                row = c.execute(query, (job_id,)).fetchone()
+                require(row and row["state"] == "running", "CONFLICT", "Report job was cancelled")
+
+            result = service.render_pdf(
+                c, ws, Actor(job["requested_by"], "service", "Report runner"), job["run_id"],
+                job["scope"], pass_id=job["pass_id"], before_publish=lambda: check_active(lock=True),
+                while_rendering=check_active,
+            )
+            c.execute(
+                "UPDATE results.report_jobs SET state='done', revision=%s, finished_at=now() WHERE id=%s",
+                (result["revision"], job_id),
+            )
+    except Exception as exc:
+        message = exc.message if isinstance(exc, GymError) else "The report could not be generated."
+        with system_scope(ws) as c:
+            failed = c.execute(
+                """UPDATE results.report_jobs SET state='failed', error=%s, finished_at=now()
+                   WHERE id=%s AND state='running' RETURNING id""", (message, job_id),
+            ).fetchone()
+        if failed:
+            log.exception("RL Gym report job %s failed", job_id)
+
+
+_started = False
+
+
+def _workspaces():
+    # Finished runs no longer appear in the runner's work list.
+    with system_scope() as c:
+        return [row["id"] for row in all_workspaces(c)]
+
+
+def tick():
+    for ws in _workspaces():
+        process(ws)
+
+
+def start():
+    global _started
+    from anvil.rlgym.runs import worker
+
+    if (_started or os.environ.get("RLGYM_V2") != "1" or worker.runner_mode() != "on"
+            or not worker.hold_coordinator_lock()):
+        return
+    _started = True
+    for ws in _workspaces():
+        with system_scope(ws) as c:
+            c.execute(
+                "UPDATE results.report_jobs SET state='queued' WHERE workspace_id=%s AND state='running'", (ws,),
+            )
+
+    worker._forever("rlgym-report-jobs", tick, 2.0)

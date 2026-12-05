@@ -233,6 +233,43 @@ def always_a_tool():
         yield {"tool": "policy.read", "args": {}}
 
 
+def test_runner_seals_only_explicit_validation_and_completion_on_its_own_clock(monkeypatch):
+    run_manifest = manifest()
+    run_manifest["manifest"]["enterprise_metrics"] = {"scope": "pilot"}
+    schema = "rlgym.metric-events.v1"
+    observations = [
+        {"ok": False, "metric_observation": {"schema": schema, "validation": "invalid",
+                                             "recoverable_incident": "synthetic-fault"}},
+        {"ok": True, "output": {"rows": []}, "metric_observation": {"schema": schema, "validation": "valid"}},
+        {"ok": True, "metric_observation": {"schema": schema, "validation": "valid", "completion_kind": "final"}},
+    ]
+
+    def policy():
+        for expected in observations:
+            seen = yield {"tool": "policy.read"}
+            assert "metric_observation" not in seen and seen["ok"] == expected["ok"]
+        yield {"final": {"decision": "recorded"}}
+
+    class MetricSession(Session):
+        def request(self, msg):
+            if msg["op"] == "call":
+                value = observations[self.calls].copy()
+                self.calls += 1
+                return value
+            return super().request(msg)
+
+    monkeypatch.setattr(worker.mock_provider, "agent", lambda *args, **kwargs: policy())
+    monotonic_samples = iter(range(0, 700_000_001, 100_000_000))
+    monkeypatch.setattr(worker.time, "monotonic_ns", lambda: next(monotonic_samples))
+    evidence = worker.execute(EPISODE, {"episode_timeout_s": 60}, run_manifest, None,
+                              {"assignment": "Review the application."}, session_factory=MetricSession)
+    assert evidence["enterprise_metric_evidence"] == {
+        "schema": schema, "first_valid_ms": 300, "completion_ms": {"final": 600},
+        "first_action_status": "recorded", "tool_steps": 3, "incidents": ["synthetic-fault"],
+        "final_output_ms": 700,
+    }
+
+
 def test_the_runner_stops_a_mock_at_the_templates_limit_and_records_it(monkeypatch):
     bundle, session = play(monkeypatch, {"limits": {"tool_calls": 5, "wall_seconds": None, "source": "template"}},
                            always_a_tool)

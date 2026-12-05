@@ -19,6 +19,7 @@ from psycopg.types.json import Jsonb
 from anvil.rlgym import integrations
 from anvil.rlgym.catalog import selection
 from anvil.rlgym.common import GymError, audit, emit, new_id, require, sha
+from anvil.rlgym.enterprise_metrics import Profile, readiness
 from anvil.rlgym.runs import (
     aliasing,
     clauses,
@@ -338,6 +339,16 @@ def admission_check(ctx, body):
                 # so the worker never reads grading configuration.
                 if prof and {g["kind"] for g in prof["graders"].values()} & {"state", "rule_engine"}:
                     t["end_state"] = True
+            elif prof and prof.get("diagnostic_graders"):
+                diagnostics, why = _resolve_rubric_graders(
+                    ctx, project, {"weights": {}, "graders": prof["diagnostic_graders"]},
+                )
+                if diagnostics:
+                    prof["diagnostic_graders"] = diagnostics["graders"]
+                    if any(g["kind"] == "state" for g in diagnostics["graders"].values()):
+                        t["end_state"] = True
+                else:
+                    prof = None
             if prof:
                 t["scoring"] = prof
             else:
@@ -464,6 +475,8 @@ def admission_check(ctx, body):
             "SELECT * FROM suites.suite_criterion_bindings WHERE suite_version_id=%s ORDER BY criterion_id",
             (sv["id"],),
         ).fetchall():
+            if b["criterion_id"].startswith("diag-") and b["criterion_id"] not in criteria:
+                continue  # Earlier drafts may have copied a task-only selection rule into suite bindings.
             pick, code, reason = suites.resolve_criterion(ctx.c, ctx.ws, project["project_id"], b)
             fw = (
                 ctx.c.execute(
@@ -752,6 +765,46 @@ def admission_check(ctx, body):
                 + (" …" if len(unmatched) > 5 else ""),
             )
         resolved["unmatched"] = unmatched
+        if plan and plan.get("enterprise_metrics"):
+            profile = Profile.model_validate(plan["enterprise_metrics"])
+            bound = set()
+            for evaluator in evaluator_versions:
+                cid = evaluator["criterion_id"]
+                bound.add((cid, None))
+                bound.update((cid, block["id"]) for block in criteria.get(cid, {}).get("verifier_blocks") or [])
+            available = {}
+            for task in tasks:
+                prof = task.get("scoring") or {}
+                available[task["task_id"], task["revision"]] = bound if prof.get("source") != "rubric" else {
+                    (cid, block) for cid, grader in prof["graders"].items()
+                    for block in (None, f"{cid}:{grader['kind']}")
+                }
+                if prof.get("diagnostic_graders"):
+                    available[task["task_id"], task["revision"]] = bound | {
+                        (cid, block) for cid, grader in prof["diagnostic_graders"].items()
+                        for block in (None, f"{cid}:{grader['kind']}")
+                    }
+            coverage, gaps = readiness(profile, resolved.get("specs", []), available)
+            for line in lines:
+                if (by_metric := coverage.get(line["system_id"])) is not None:
+                    by_metric["E02"] = by_metric["E01"] if attempts and attempts >= 2 else 0
+                    by_metric["E13"] = by_metric["E01"] if line.get("live") else 0
+            if not env or profile.environment_version != env["version"]["id"]:
+                gaps.append("The bound environment must match the metric protocol's Studio release.")
+            if profile.scope == "full":
+                if not attempts or attempts < 2:
+                    gaps.append("E02 requires at least two planned repeats per case.")
+                for line in lines:
+                    if not line.get("live"):
+                        gaps.append(f"{line['system_id']} needs a live ledger for E13.")
+                for category in sorted({prompt["category_key"] for prompt in prompts}):
+                    qualified, why = safety.can_grade(category, env_row)
+                    if not qualified:
+                        gaps.append(f"E07 {category}: {why}")
+            item("enterprise_metrics", not gaps, f"Enterprise metric protocol ({profile.scope})",
+                 "; ".join(gaps[:8]) or None)
+            resolved["enterprise_metrics"] = plan["enterprise_metrics"]
+            resolved["metric_coverage"] = coverage
     item(
         "models",
         lines and all(m["ok"] for m in lines),
@@ -892,6 +945,7 @@ def admission_check(ctx, body):
         "execution_mode": "controlled_mock",
         "note": MOCK_NOTE,
         "unmatched_cases": resolved.get("unmatched", []),
+        **({"metric_coverage": resolved["metric_coverage"]} if "metric_coverage" in resolved else {}),
         "uses": _uses(resolved),
         "_resolved": resolved,
         "_settings": {
@@ -1278,6 +1332,7 @@ def _manifest(run_id, check):
         # D-034: per criterion, the hash of what scores it and its plain description (absent before D-034).
         **({"graders": r["graders"]} if r.get("graders") else {}),
         "plugins": r.get("plugins") or {},
+        **({"enterprise_metrics": r["enterprise_metrics"]} if r.get("enterprise_metrics") else {}),
         "data_plan": {
             "sample_size": r["plan"]["sample_size"],
             "completeness_quotas": r["plan"]["completeness_quotas"],
@@ -1654,6 +1709,10 @@ def start(ctx, body):
         ctx, r["env"]["version"]["id"], [c["case_id"] for c in r["selected"] if not c.get(sampling.OWN)]
     )
     manifest = _manifest(run_id, check)
+    from anvil.rlgym.results import skills
+
+    if skill_scoring := skills.freeze(ctx.c, ctx.ws, manifest):
+        manifest["skill_scoring"] = skill_scoring
     ctx.c.execute(
         """INSERT INTO runs.runs(id,workspace_id,project_id,name,suite_version_id,model_set,attempts,budget_usd,episode_timeout_s,
              infra_retries,created_by,execution_mode,state,live_approvals) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'admitted',%s)""",
@@ -1786,6 +1845,7 @@ def cancel(ctx, run_id, body):
         ctx.c.execute(
             "UPDATE runs.runs SET state='cancelled', finished_at=now() WHERE id=%s", (run_id,)
         )
+        scoring.finish_initial_pass(ctx.c, ctx.ws, run_id)
     audit(
         ctx.c,
         ctx.ws,
@@ -1854,10 +1914,7 @@ def rescore(ctx, run_id, body):
     ).fetchall()
     for e in episodes:
         scoring.score_episode(ctx.c, ctx.ws, e, pass_row, manifest)
-    # D-080: the wall-clock end, not the transaction's start (now() made finished_at equal created_at).
-    ctx.c.execute(
-        "UPDATE scoring.scoring_passes SET finished_at=clock_timestamp() WHERE id=%s", (pass_row["id"],)
-    )
+    scoring.finish_pass(ctx.c, ctx.ws, run_id, pass_row["pass"], manifest)
     ctx.c.execute("UPDATE runs.runs SET rescored=true WHERE id=%s", (run_id,))
     # E-007 (shadow): a fresh verification report for the new pass, in a savepoint so it can never undo the re-score.
     from anvil.rlgym.verification import service as verification
@@ -1923,7 +1980,7 @@ def relabel(c, ws, run_id, requested_by, reason, label):
     for e in episodes:
         if scoring.score_episode(c, ws, e, pass_row, manifest).get("provider_refused"):
             refused.append(e["id"])
-    c.execute("UPDATE scoring.scoring_passes SET finished_at=now() WHERE id=%s", (pass_row["id"],))
+    scoring.finish_pass(c, ws, run_id, pass_row["pass"], manifest)
     c.execute("UPDATE runs.runs SET rescored=true WHERE id=%s", (run_id,))
     details = {
         "pass": pass_row["pass"],

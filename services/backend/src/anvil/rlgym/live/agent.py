@@ -130,10 +130,13 @@ class LiveCaller:
         metered_for_s=0.0,
         system_id=None,
         lane_caps=None,
+        before_dispatch=None,
+        deadline=None,
     ):
         self.gateway, self.ws, self.run_id, self.episode_id = gateway, ws, run_id, episode_id
         # E-017: the lane (model) and every live lane's per-run cap, for the fair share of the run budget.
         self.system_id, self.lane_caps = system_id, lane_caps
+        self.before_dispatch, self.deadline = before_dispatch, deadline
         self.model, self.live, self.use = model, model["live"], use
         self.params = self.live.get("params") or {}
         self.max_out = int(self.params.get("max_output_tokens") or 1024)
@@ -174,6 +177,24 @@ class LiveCaller:
             )
 
     def __call__(self, messages):
+        timeout_s = int(self.params.get("timeout_s") or 60)
+
+        def remaining():
+            return self.deadline - time.monotonic()
+
+        def call_timeout():
+            if self.deadline is None:
+                return timeout_s
+            seconds = min(timeout_s, int(remaining()))
+            if seconds <= 0:
+                raise TimeoutError("episode deadline reached before provider dispatch")
+            return seconds
+
+        def pace_sleep(seconds):
+            if self.deadline is not None and seconds >= remaining():
+                raise TimeoutError("episode deadline reached while waiting for provider pacing")
+            time.sleep(seconds)
+
         est_in = sum(len(m["content"]) for m in messages) // 3 + 50  # conservative token estimate
         with system_scope(self.ws) as c:
             a = self._approval(c)
@@ -182,8 +203,7 @@ class LiveCaller:
                 est_in,
                 self.max_out,
                 caching=bool(self.params.get("prompt_caching")),
-                timeout_s=int(self.params.get("timeout_s") or 60)
-                + (time.monotonic() - self._last),
+                timeout_s=call_timeout() + (time.monotonic() - self._last),
             )
             if self.episode_cap and self.cost + worst > self.episode_cap:
                 raise EpisodeCapReached(f"episode spend limit ${self.episode_cap} would be crossed")
@@ -192,7 +212,6 @@ class LiveCaller:
             provider_rpm = lanes.settings(c, self.ws)["provider_rpm"]
         # E-017: the call's ceiling is reserved under a row lock (approval caps, run budget, this lane's share) before
         # anything is sent; the reservation is released in the transaction that records the real cost.
-        timeout_s = int(self.params.get("timeout_s") or 60)
         held = approvals.reserve(
             self.ws,
             a,
@@ -211,26 +230,32 @@ class LiveCaller:
         provider = self.model["provider"]
         model_rpm = self.live.get("rpm")
         refusals = []  # E-017: 429 / overload answers paced and sent again (cost 0, in the ledger)
+
+        def dispatch():
+            seconds = call_timeout()
+            if self.before_dispatch:
+                self.before_dispatch(held)
+            return self.gateway.complete(
+                provider,
+                self.model["model_id"],
+                messages,
+                max_output_tokens=self.max_out,
+                temperature=self.params.get("temperature"),
+                timeout_s=seconds,
+                serving=self.live.get("serving"),
+                hf_revision=self.live.get("hf_revision"),
+                prompt_caching=bool(self.params.get("prompt_caching")),
+            )
+
         try:
             out = pacing.send(
                 provider,
                 pacing.rpm_for(provider, model_rpm, provider_rpm),
-                lambda: self.gateway.complete(
-                    provider,
-                    self.model["model_id"],
-                    messages,
-                    max_output_tokens=self.max_out,
-                    temperature=self.params.get("temperature"),
-                    timeout_s=timeout_s,
-                    serving=self.live.get("serving"),
-                    hf_revision=self.live.get("hf_revision"),
-                    # The model version's flag (part of its config hash): cache markers on the system prompt and the
-                    # latest turn (Anthropic and Claude on Vertex).
-                    prompt_caching=bool(self.params.get("prompt_caching")),
-                ),
+                dispatch,
                 model_key=f"model:{self.model.get('system_id')}",
                 model_rpm=model_rpm,
                 retries=refusals,
+                sleep=pace_sleep,
             )
         except Ambiguous as exc:
             with system_scope(self.ws) as c:
@@ -249,7 +274,7 @@ class LiveCaller:
                 )
             self.cost += worst
             raise
-        except GymError as exc:
+        except (GymError, TimeoutError) as exc:
             with system_scope(self.ws) as c:
                 self._record_retries(c, a, refusals)
                 approvals.record(
@@ -260,7 +285,7 @@ class LiveCaller:
                     "error",
                     run_id=self.run_id,
                     episode_id=self.episode_id,
-                    note=exc.message,
+                    note=exc.message if isinstance(exc, GymError) else str(exc),
                     reservation=held,
                 )
             raise

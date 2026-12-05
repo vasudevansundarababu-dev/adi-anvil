@@ -54,7 +54,6 @@ def test_no_component_writes_around_the_client():
 QUIET = {
     ("Runs.tsx", "admission-check"),  # recomputed as the form changes; not a click
     ("RLGym.tsx", "auth/logout"),  # the page navigates away
-    ("Report.tsx", "report/pdf"),  # renders on opening the preview, shows its own result
 }
 
 

@@ -427,6 +427,7 @@ class OpenEnvSession:
                     "pending": obs.get("pending"),
                     "sequence": obs.get("sequence"),
                     "done": bool((out.get("body") or {}).get("done")),
+                    **({"metric_observation": obs["metric_observation"]} if "metric_observation" in obs else {}),
                     # D-069: Studio 2.7.0's one-line notice on the call after a bulletin is published (absent
                     # otherwise, so an observation without one is exactly as before).
                     **({"notices": obs["notices"]} if obs.get("notices") else {}),
@@ -440,6 +441,7 @@ class OpenEnvSession:
                     "ok": False,
                     "error": err.get("code") or f"http_{status}",
                     "message": err.get("message"),
+                    **({"metric_observation": err["metric_observation"]} if "metric_observation" in err else {}),
                 }
             raise RuntimeError(
                 f"environment step failed: {status} {out.get('error') or out.get('body')}"

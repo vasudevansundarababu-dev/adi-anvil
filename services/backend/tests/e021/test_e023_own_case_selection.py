@@ -85,6 +85,24 @@ def _pairs(c, w, sv_id):
     return [(x["task"]["task_id"], x["case_id"]) for x in suite_cases.case_set(c, w, sv_id)["cases"]]
 
 
+def test_metric_protocol_survives_other_draft_edits_and_is_hashed(job_suite):
+    w, sv_id = job_suite["ws"], job_suite["sv"]
+    with app(w) as c:
+        env = c.execute("SELECT planned_on_env_version v FROM suites.suite_versions WHERE id=%s", (sv_id,)).fetchone()["v"]
+        original = suites._content(c, sv_id)
+        protocol = {
+            "schema_id": "rlgym.enterprise-metrics.v1", "scope": "pilot", "environment_version": env,
+            "authoring_coverage_sha256": "a" * 64, "studio_evidence_sha256": "b" * 64,
+            "cases": [{"task_id": job_suite["job"], "revision": 1, "case_id": "D-01", "depth": 3}],
+        }
+        suites.patch(c, w, ADMIN, sv_id, {"data_plan": {"enterprise_metrics": protocol}})
+        assert suites._content(c, sv_id)["plan"] == {**original["plan"], "enterprise_metrics": protocol}
+        suites.patch(c, w, ADMIN, sv_id, {"data_plan": {"sample_size": 6}})
+        assert suites.view(c, w, sv_id)["plan"]["enterprise_metrics"] == protocol
+        suites.patch(c, w, ADMIN, sv_id, {"data_plan": {"enterprise_metrics": None}})
+        assert "enterprise_metrics" not in suites._content(c, sv_id)["plan"]
+
+
 def test_the_import_keeps_each_cases_variation_on_the_selector_only(job_suite):
     with app(job_suite["ws"]) as c:
         rows = {r["task_id"]: r["case_selector"] for r in c.execute(

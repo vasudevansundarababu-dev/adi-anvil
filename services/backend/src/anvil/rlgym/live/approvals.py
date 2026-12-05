@@ -405,10 +405,10 @@ def max_cost(a, tokens_in, max_out, caching=False, timeout_s=None):
 
 
 def held(c, ws, aid=None, run_id=None, system_id=None):
-    """E-017: open reservations (not settled, not expired) for an approval, a run, or one lane of a run."""
+    """Open holds for an approval, run or lane. Dispatched holds remain reserved until settled."""
     sql = (
         "SELECT coalesce(sum(amount_usd),0) s FROM systems.live_reservations WHERE workspace_id=%s "
-        "AND settled_at IS NULL AND expires_at > clock_timestamp()"
+        "AND settled_at IS NULL AND (attempt_try IS NOT NULL OR expires_at > clock_timestamp())"
     )
     params = [ws]
     for col, v in (("approval_id", aid), ("run_id", run_id), ("system_id", system_id)):
@@ -526,12 +526,14 @@ def reserve(
 
 
 def settle(c, ws, reservation_id):
-    """Release a reservation in the transaction that records the call's real cost (or its failure)."""
-    if reservation_id is not None:
-        c.execute(
-            "UPDATE systems.live_reservations SET settled_at=clock_timestamp() WHERE workspace_id=%s AND id=%s AND settled_at IS NULL",
-            (ws, reservation_id),
-        )
+    """Release a hold once. A late settlement cannot add a second ledger entry."""
+    if reservation_id is None:
+        return True
+    return c.execute(
+        """UPDATE systems.live_reservations SET settled_at=clock_timestamp()
+           WHERE workspace_id=%s AND id=%s AND settled_at IS NULL""",
+        (ws, reservation_id),
+    ).rowcount == 1
 
 
 def record(
@@ -549,7 +551,8 @@ def record(
     reservation=None,
 ):
     # E-017: the line and the release of its reservation commit together (never a gap where neither counts).
-    settle(c, ws, reservation)
+    if not settle(c, ws, reservation):
+        return
     c.execute(
         """INSERT INTO systems.live_calls(workspace_id,approval_id,use,run_id,episode_id,provider,model_id,request_id,status,
              tokens_in,tokens_out,cost_usd,note,cache_write_tokens,cache_read_tokens)

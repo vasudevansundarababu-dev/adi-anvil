@@ -155,6 +155,36 @@ def environment_error(bundle):
     return err if err else None
 
 
+def score_legacy_diagnostics(c, ws, episode, pass_row, manifest, sealed, bundle, key, graders):
+    """Write zero-weight receipts using existing private references, outside the S7 verdict."""
+    prof = {"graders": graders}
+    context = episode_context(c, ws, manifest, episode, prof)
+    evidence = kinds.evidence_of(bundle)
+    env_error = environment_error(bundle)
+    for cid, grader in sorted(graders.items()):
+        try:
+            line = ({"verdict": "blocked"} if env_error else
+                    kinds.grade(grader, evidence, key, {**(grader.get("context") or {}), **context}))
+        except (ValueError, TypeError, KeyError, ArithmeticError):
+            line = {"verdict": "blocked"}
+        verdict = verdict_of(line)
+        block = {"block_id": f"{cid}:{grader['kind']}", "kind": grader["kind"], "verdict": verdict,
+                 **({"exercised": False} if line.get("exercised") is False else {})}
+        digest = sha({
+            "episode_id": episode["id"], "pass_id": str(pass_row["id"]), "block": block,
+            "sealed_sha256": sealed["sealed_sha256"], "config_sha256": grader["config_sha256"],
+        })
+        c.execute(
+            """INSERT INTO scoring.criterion_receipts(episode_id,pass_id,workspace_id,criterion_id,configuration_id,
+               configuration_version,verdict,points,weight,evidence_refs,detail,receipt_sha256,block_lines)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,0,%s,%s,%s,%s)""",
+            (episode["id"], pass_row["id"], ws, cid, grader["configuration_id"], grader["configuration_version"],
+             verdict, {"pass": 1, "fail": 0}.get(verdict),
+             Jsonb([f"{sealed['bundle_ref']}#transcript"]), Jsonb(["Reporting diagnostic"]),
+             digest, Jsonb([block])),
+        )
+
+
 def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, missing_flag=None, invoke=None):
     from anvil.rlgym.live import final_reader
 
@@ -179,6 +209,7 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
     no_final = (None if env_err or bundle.get("final_output") is not None
                 else (bundle.get("no_final") or outcome.no_final(bundle)))
     not_exercised = []
+    diagnostics = set(prof.get("diagnostics") or [])
     for cid in sorted(lines):
         v = lines[cid]
         verdict = verdict_of(v)
@@ -189,18 +220,19 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
         unmet = verdict == "pass" and v.get("exercised") is False
         weight = float(prof["weights"].get(cid, 0))
         points = s7.fraction(prof, verdict, cid) if verdict in SCORABLE else None
-        if verdict in SCORABLE or verdict == "blocked":
-            counted[cid] = verdict
-        if verdict in SCORABLE:
-            earned += weight * float(points or 0)
-            if verdict != "pass":
-                failed.append(cid)
-        elif idle:
-            not_exercised.append(cid)
-        elif verdict == "blocked":
-            blocked.append(cid)
-        if unmet:
-            not_exercised.append(cid)
+        if cid not in diagnostics:
+            if verdict in SCORABLE or verdict == "blocked":
+                counted[cid] = verdict
+            if verdict in SCORABLE:
+                earned += weight * float(points or 0)
+                if verdict != "pass":
+                    failed.append(cid)
+            elif idle:
+                not_exercised.append(cid)
+            elif verdict == "blocked":
+                blocked.append(cid)
+            if unmet:
+                not_exercised.append(cid)
         grader = prof["graders"][cid]
         detail = [*(v.get("detail") or [])]
         detail.append(

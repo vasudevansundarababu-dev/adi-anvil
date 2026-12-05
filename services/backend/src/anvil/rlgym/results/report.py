@@ -52,7 +52,7 @@ def _mean(values):
 class Data:
     """Everything one report view needs, loaded once."""
 
-    def __init__(self, c, ws, run_id):
+    def __init__(self, c, ws, run_id, pass_id=None):
         self.c, self.ws = c, ws
         self.run = c.execute(
             "SELECT * FROM runs.runs WHERE workspace_id=%s AND id=%s", (ws, run_id)
@@ -63,7 +63,12 @@ class Data:
         if not m:
             raise GymError("CONFLICT", "A refused run has no report")
         self.manifest, self.manifest_sha256 = m["manifest"], m["manifest_sha256"]
-        self.pass_row = scoring.latest_pass(c, run_id)
+        self.pass_row = scoring.latest_pass(c, run_id) if pass_id is None else c.execute(
+            "SELECT * FROM scoring.scoring_passes WHERE workspace_id=%s AND run_id=%s AND id=%s",
+            (ws, run_id, pass_id),
+        ).fetchone()
+        if not self.pass_row:
+            raise GymError("CONFLICT", "This run has no scoring pass")
         pid = self.pass_row["id"]
         self.models = [
             {"system_id": x["system_id"], "version": x["version"], "name": x["name"]}
@@ -72,7 +77,7 @@ class Data:
         self.episodes = c.execute(
             """SELECT e.*, s.score, s.passed, s.failed_criteria, s.blocked_reasons, o.outcome safety_outcome,
                       o.critical safety_critical, o.attempted, o.blocked safety_blocked, o.evidence safety_evidence,
-                      x.bundle_ref, x.sealed_sha256, coalesce(x.cost_usd,0) cost_usd,
+                      x.bundle_ref, x.sealed_sha256, x.timings, coalesce(x.cost_usd,0) cost_usd,
                       t.complexity, t.archetype
                FROM runs.episodes e
                LEFT JOIN projects.task_imports t ON t.id=e.task_import_id
@@ -87,9 +92,19 @@ class Data:
                WHERE e.run_id=%s AND r.pass_id=%s""",
             (run_id, pid),
         ).fetchall()
+        task_diagnostics = {
+            (task["task_id"], task["revision"]): set((task.get("scoring") or {}).get("diagnostics") or [])
+            for task in self.manifest["tasks"]
+        }
+        diagnostics = {e["id"]: task_diagnostics.get((e["task_id"], e["task_revision"]), set()) for e in self.episodes}
+        self.metric_receipts = {}
         self.by_episode = {}
         for r in self.receipts:
-            self.by_episode.setdefault(r["episode_id"], {})[r["criterion_id"]] = r
+            eid, cid = r["episode_id"], r["criterion_id"]
+            self.metric_receipts.setdefault(eid, {})[cid] = r
+            if cid not in diagnostics.get(eid, ()):
+                self.by_episode.setdefault(eid, {})[cid] = r
+        self.receipts = [r for r in self.receipts if r["criterion_id"] not in diagnostics.get(r["episode_id"], ())]
         self.evaluators = {e["criterion_id"]: e for e in self.pass_row["evaluator_versions"]}
         self.cases = [e for e in self.episodes if e["kind"] == "case"]
         # Provider-refused episodes of this pass (owner, 25 Nov: counted as failed; reported as a refusal rate).
@@ -215,10 +230,14 @@ class Data:
 
     def scored(self, system_id=None, episodes=None):
         rows = episodes if episodes is not None else self.cases
+        initial = getattr(self, "pass_row", {}).get("reason") == "initial"
         return [
             e
             for e in rows
-            if e["score"] is not None and (system_id is None or e["system_id"] == system_id)
+            if e["score"] is not None and (not initial or e.get("state", "scored") == "scored")
+            and not any(isinstance(r, dict) and r.get("verdict") == "environment_error"
+                        for r in e.get("blocked_reasons") or [])
+            and (system_id is None or e["system_id"] == system_id)
         ]
 
 
@@ -395,7 +414,7 @@ def partial_note(d):
             f"This run {'was cancelled' if d.run['state'] == 'cancelled' else d.run['state']}. Showing scoring pass "
             f"{number} ({kind}): {scored} of {total} episodes scored; the {len(unscored)} unscored "
             f"episode{'s are' if len(unscored) != 1 else ' is'} in no score or pass rate. "
-            "Not a completed run: no PDF or package."
+            "The PDF reports partial coverage. Packages require a completed run."
         ),
     }
 
@@ -555,6 +574,7 @@ def overview(d):
             for (tid, rev), per in sorted(by_task.items())
         ],
         "capability_profile": [{"capability": k, "per_model": v} for k, v in caps.items()],
+        **({"skill_scorecard": profile} if (profile := d.pass_row.get("skill_profile")) else {}),
         "observations": observations_cut(d),
         **(
             {"clauses": clause_outcomes(d)}
@@ -814,14 +834,15 @@ def failures(d):
     for m in d.models:
         mine = [e for e in d.episodes if e["system_id"] == m["system_id"] and e["kind"] == "case"]
         scored = d.scored(m["system_id"])
+        scored_ids = {e["id"] for e in scored}
         per_model.append(
             {
                 **m,
                 "failed": sum(1 for e in scored if not e["passed"]),
                 "scored": len(scored),
                 # D-074: an episode a re-score scored counts as scored, not also as errored or timed out.
-                "errored": sum(1 for e in mine if e["state"] == "errored" and e["score"] is None),
-                "timed_out": sum(1 for e in mine if e["state"] == "timed_out" and e["score"] is None),
+                "errored": sum(1 for e in mine if e["state"] == "errored" and e["id"] not in scored_ids),
+                "timed_out": sum(1 for e in mine if e["state"] == "timed_out" and e["id"] not in scored_ids),
                 # D-194 A: instruction-following misses: final answers sent without the {"final": …} wrapper.
                 "final_wrapper_missing": sum(
                     1 for e in mine if final_reader.in_receipts(d.by_episode.get(e["id"], {}).values())
@@ -1086,14 +1107,15 @@ def case_view(d, case_id, actor=None, audit_view=True):
         for e in mine:
             bundle = d.bundle(e) if e["bundle_ref"] else None
             final = (bundle or {}).get("final_output") or {}
+            score = e["score"] if d.scored(episodes=[e]) else None
             cards.append(
                 {
                     "episode_id": e["id"],
                     "attempt": e["attempt"],
                     "state": e["state"],
-                    "score": e["score"],
+                    "score": score,
                     "verdict": None
-                    if e["score"] is None
+                    if score is None
                     else "passed"
                     if e["passed"]
                     else "failed",
@@ -1380,9 +1402,9 @@ def attempt_outcome(e, codes, critical, failed_gates=None):
            "score": None if e.get("score") is None else float(e["score"]), "critical_failed": []}
     if env is not None:
         out.update(outcome="environment_error", detail=env.get("detail") or "environment error")
-    elif e.get("score") is None and codes.get(e["id"]) in ENVIRONMENT_CODES:
+    elif out["score"] is None and codes.get(e["id"]) in ENVIRONMENT_CODES:
         out.update(outcome="environment_error", detail=e.get("last_error") or codes[e["id"]])
-    elif e.get("score") is None:
+    elif out["score"] is None:
         out.update(outcome="not_scored", detail=_cause(e))
     else:
         failed = failed_gates if failed_gates is not None else set(e.get("failed_criteria") or [])

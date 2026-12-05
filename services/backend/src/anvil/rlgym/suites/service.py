@@ -10,9 +10,11 @@ import re
 import uuid
 
 from psycopg.types.json import Jsonb
+from pydantic import ValidationError
 
 from anvil.rlgym.catalog import inbox, selection
 from anvil.rlgym.common import GymError, audit, emit, require, sha
+from anvil.rlgym.enterprise_metrics import Profile
 from anvil.rlgym.suites import header, trust_safety
 
 SLUG = re.compile(r"[^a-z0-9-]+")
@@ -29,6 +31,7 @@ DEFAULT_PLAN = {
     # E-023: only some of the tasks' own cases (a pilot): {"per_variant": n} or {"case_ids": [...]}. None runs every
     # case a task brings (runs/sampling.py).
     "own_cases": None,
+    "enterprise_metrics": None,
 }
 # E-005 §3: the properties a sample can be split by (one or two). application_type is the default and keeps the
 # original cells; the others are read from the bound environment's case rows.
@@ -374,6 +377,14 @@ def validate_plan(plan):
 
     why = own_selection_shape_problem(plan.get("own_cases"))
     require(why is None, "VALIDATION_FAILED", why or "", field="own_cases")
+    if plan.get("enterprise_metrics") is not None:
+        try:
+            Profile.model_validate(plan["enterprise_metrics"])
+        except ValidationError:
+            raise GymError(
+                "VALIDATION_FAILED", "Invalid enterprise metric protocol. Check the v1 file shape and unique case/check references.",
+                {"field": "enterprise_metrics"},
+            ) from None
 
 
 def case_value(case, prop):
@@ -526,8 +537,8 @@ def _write_plan(c, ws, sv_id, plan, catalog, source="manual", ai=None):
     c.execute("DELETE FROM suites.data_plans WHERE suite_version_id=%s", (sv_id,))
     c.execute(
         """INSERT INTO suites.data_plans(suite_version_id,workspace_id,sample_size,stratify_by,completeness_quotas,required_edges,sampling_seed,
-             missing_policy,source,ai_suggested,case_set_name,untagged_cases,own_cases)
-           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+             missing_policy,source,ai_suggested,case_set_name,untagged_cases,own_cases,enterprise_metrics)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (
             sv_id,
             ws,
@@ -542,6 +553,7 @@ def _write_plan(c, ws, sv_id, plan, catalog, source="manual", ai=None):
             (plan.get("case_set_name") or "").strip() or None,
             bool(plan.get("untagged_cases")),
             Jsonb(plan["own_cases"]) if plan.get("own_cases") else None,
+            Jsonb(plan["enterprise_metrics"]) if plan.get("enterprise_metrics") else None,
         ),
     )
     for cell in compute_cells(plan, catalog, _task_types(c, sv_id)):
@@ -848,7 +860,13 @@ def _default_bindings(c, ws, pid, sv_id):
             (sv_id, ws, r["alias"]),
         )
     for r in c.execute(
-        "SELECT * FROM projects.evaluator_selection_rules WHERE workspace_id=%s AND project_id=%s AND valid_to IS NULL",
+        """SELECT e.* FROM projects.evaluator_selection_rules e
+           JOIN projects.projects p ON p.workspace_id=e.workspace_id AND p.project_id=e.project_id
+           WHERE e.workspace_id=%s AND e.project_id=%s AND e.valid_to IS NULL
+           AND (e.criterion_id NOT LIKE 'diag-%%' OR EXISTS (
+               SELECT 1 FROM catalog.template_criteria t WHERE t.workspace_id=p.workspace_id
+               AND t.template_id=p.template_id AND t.version=p.template_version AND t.criterion_id=e.criterion_id
+           ))""",
         (ws, pid),
     ).fetchall():
         c.execute(
@@ -1166,6 +1184,8 @@ def plan_content(plan):
     # E-023: likewise the own-case selection, hashed in only when set.
     if plan.get("own_cases"):
         out["own_cases"] = plan["own_cases"]
+    if plan.get("enterprise_metrics"):
+        out["enterprise_metrics"] = plan["enterprise_metrics"]
     return out
 
 

@@ -1,10 +1,12 @@
 """Report, drill-down, PDF, diagnosis and package routes (ARCHITECTURE 9.6 Results; SCREENS 3.22-3.36)."""
 
-from fastapi import APIRouter, Body, Request
+from uuid import UUID
+
+from fastapi import APIRouter, Body, Query, Request
 from fastapi.responses import Response
 
-from anvil.rlgym.common import idempotent, scope
-from anvil.rlgym.results import report, service
+from anvil.rlgym.common import idempotent, require, scope
+from anvil.rlgym.results import benchmark, jobs, report, service
 from anvil.rlgym.routes import W, ok
 
 
@@ -22,6 +24,52 @@ def routes():
     def drill(ws: str, run_id: str, request: Request, kind: str, key: str = ""):
         with scope(request, ws) as ctx:
             return ok(report.drill(ctx.c, ctx.ws, run_id, kind, key, ctx.actor), request)
+
+    @r.get(W + "/runs/{run_id}/report/benchmark")
+    def scorecard(ws: str, run_id: str, request: Request):
+        with scope(request, ws) as ctx:
+            d = report.Data(ctx.c, ctx.ws, run_id)
+            return ok({"header": report.header(d), **benchmark.scorecard(d)}, request)
+
+    @r.get(W + "/runs/{run_id}/report/cases")
+    def case_search(ws: str, run_id: str, request: Request, q: str = Query("", max_length=300),
+                    model: list[str] = Query(default=[]), outcome: str = "all", skill: str = "",
+                    operator: str = "<", threshold: float | None = None, page: int = Query(1, ge=1)):
+        with scope(request, ws) as ctx:
+            d = report.Data(ctx.c, ctx.ws, run_id)
+            rows, filters = benchmark.search(benchmark.index(d), d.models, q, model, outcome, skill, operator, threshold)
+            per_page = 10
+            return ok({"header": report.header(d), "rows": rows[(page-1)*per_page:page*per_page],
+                       "total": len(rows), "page": page, "page_size": per_page, "filters": filters}, request)
+
+    @r.get(W + "/runs/{run_id}/report/cases/{episode_id}")
+    def case_evidence(ws: str, run_id: str, episode_id: str, request: Request):
+        with scope(request, ws) as ctx:
+            d = report.Data(ctx.c, ctx.ws, run_id)
+            rows = [row for row in benchmark.index(d) if row["episode_id"] == episode_id]
+            require(rows, "NOT_FOUND", "Episode not found")
+            return ok(benchmark.evidence(d, rows)[0], request)
+
+    @r.get(W + "/runs/{run_id}/report/jobs")
+    def report_jobs(ws: str, run_id: str, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(jobs.list_jobs(ctx.c, ctx.ws, run_id), request)
+
+    @r.post(W + "/runs/{run_id}/report/jobs", status_code=202)
+    def report_job(ws: str, run_id: str, request: Request, body: dict = Body(default_factory=dict)):
+        with scope(request, ws) as ctx:
+            ctx.actor.require_person()
+            job = jobs.enqueue(ctx.c, ctx.ws, run_id, ctx.actor.id, body.get("scope") or "summary")
+            require(job, "CONFLICT", "The scoring pass is not finalized")
+            return ok({k: job[k] for k in ("id", "scope", "state", "revision")}, request, 202)
+
+    @r.post(W + "/runs/{run_id}/report/jobs/{job_id}/cancel")
+    def cancel_job(ws: str, run_id: str, job_id: UUID, request: Request):
+        with scope(request, ws) as ctx:
+            ctx.actor.require_person()
+            job = jobs.cancel(ctx.c, ctx.ws, run_id, job_id)
+            require(job, "CONFLICT", "No optional report job is available to cancel")
+            return ok(job, request)
 
     @r.get(W + "/runs/{run_id}/skill-compare")
     def skill_compare(
@@ -42,7 +90,9 @@ def routes():
         with scope(request, ws) as ctx:
             return ok(
                 idempotent(
-                    ctx, request, body, lambda: service.render_pdf(ctx.c, ctx.ws, ctx.actor, run_id)
+                    ctx, request, body, lambda: service.render_pdf(
+                        ctx.c, ctx.ws, ctx.actor, run_id, body.get("scope") or "summary"
+                    )
                 ),
                 request,
                 201,

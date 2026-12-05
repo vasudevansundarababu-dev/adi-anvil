@@ -37,6 +37,8 @@ class Conn:
 
         class R:
             def fetchone(self):
+                if "FOR UPDATE OF e" in sql:
+                    return {"dispatch_started_at": None, "lease_valid": True}
                 return APPROVAL
 
             def fetchall(self):

@@ -10,6 +10,7 @@ import { Badge, Failure, Hash, Loading, useClientList, useData, useGym } from '.
 import { HowScored, ScoredBy } from './Scoring';
 import { ReadinessView } from './RubricViews';
 import { broadOf, matchedOf, matchedPerDecisiveOf } from './breadth';
+import { BenchmarkScorecard, CaseAnalysis } from './BenchmarkReport';
 
 // The run report (SCREENS 3.22-3.36): five views, drill-downs and the PDF preview. Every view comes from the same
 // report view the PDF prints, identified by view_sha256.
@@ -33,6 +34,7 @@ function num(v?: number | null) {
 
 export default function Report({ id, rest }: { id: string; rest: string[] }) {
   if (rest[0] === 'pdf') return <PdfPreview id={id} />;
+  if (rest[0] === 'cases') return <CaseAnalysis key={id} id={id} />;
   if (rest[0] === 'drill')
     return <Drill id={id} kind={rest[1]} keyName={decodeURIComponent(rest[2] ?? '')} />;
   return <ReportView id={id} view={rest[0] ?? 'overview'} />;
@@ -116,7 +118,7 @@ function Frame({
             <Badge state="draft" label={`Re-scored · pass ${header.pass.number}`} />
           )}
         </p>
-        {header.ready && (
+        {header.available && (
           <Link className="primary" href={`/gym/runs/${id}/report/pdf`}>
             Export PDF
           </Link>
@@ -137,6 +139,7 @@ function Frame({
         </nav>
       )}
       {children}
+      <p><Link href={'/gym/runs/' + id + '/report/cases'}>Case analysis</Link></p>
       <small>{header.footer}</small>
     </section>
   );
@@ -155,7 +158,10 @@ function ReportView({ id, view }: { id: string; view: string }) {
         ) : (
           <Frame id={id} header={data.data.header} view={view}>
             {view === 'overview' && (
-              <OverviewView id={id} v={data.data.view} models={data.data.header.models} />
+              <>
+                <BenchmarkScorecard id={id} />
+                <OverviewView id={id} v={data.data.view} models={data.data.header.models} />
+              </>
             )}
             {view === 'tasks' && (
               <TasksView id={id} v={data.data.view} models={data.data.header.models} />
@@ -389,6 +395,24 @@ function OverviewView({ id, v, models }: { id: string; v: any; models: Model[] }
   return (
     <>
       <ScoreCards cards={v.cards} />
+      {v.skill_scorecard && (
+        <section className="card">
+          <div className="between">
+            <h3>Model skills</h3>
+            <Link href={drill(id, 'skills')}>Inspect criteria and compare runs</Link>
+          </div>
+          <p>{v.skill_scorecard.note}</p>
+          <ModelTable
+            head={['Skill', ...Object.values(v.skill_scorecard.models).map(String)]}
+            rows={Object.entries(SKILL_NAMES).map(([key, label]) => [
+              label,
+              ...Object.keys(v.skill_scorecard.models).map((model) =>
+                skillCell(v.skill_scorecard.profile[model][key]),
+              ),
+            ])}
+          />
+        </section>
+      )}
       {v.observations?.warning && (
         <p className="badge warn" role="status">
           {v.observations.warning}
@@ -1380,67 +1404,105 @@ function Review({ id, d }: { id: string; d: any }) {
 
 function PdfPreview({ id }: { id: string }) {
   const { ws, say } = useGym();
-  const [render, setRender] = useState<any>(null);
+  const [revision, setRevision] = useState<number | null>(null);
   const [failure, setFailure] = useState<GymApiError | null>(null);
-  const base = wsBase(ws);
+  const [details, setDetails] = useState(false);
+  const [appendix, setAppendix] = useState<'failed' | 'all'>('failed');
+  const base = wsBase(ws) + '/runs/' + id + '/report';
+  type Job = { id: string; scope: string; state: string; revision: number | null; error: string | null };
+  const jobList = useData<Job[]>(base + '/jobs');
+  const active = jobList.data?.some((job) => job.state === 'queued' || job.state === 'running');
   useEffect(() => {
-    let live = true;
-    send('POST', `${base}/runs/${id}/report/pdf`, {}, undefined, { quiet: true })
-      .then((r) => {
-        if (!live) return;
-        setRender(r);
-        say(`${r.label} ready: ${r.pages} pages.`);
-      })
-      .catch((e) => live && setFailure(e));
-    return () => {
-      live = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, id]);
-  const href = render ? `${base}/runs/${id}/report/pdf/${render.revision}` : '';
-  // The API never allows framing (X-Frame-Options: DENY), so the preview shows the downloaded bytes from a blob URL.
+    if (!active) return;
+    const timer = window.setInterval(jobList.reload, 2000);
+    return () => window.clearInterval(timer);
+  }, [active, jobList.reload]);
+
+  const summary = jobList.data?.find((job) => job.scope === 'summary' && job.state === 'done');
+  const shown = revision ?? summary?.revision;
+  const href = shown ? base + '/pdf/' + shown : '';
+  const count = useData<{ total: number }>(details
+    ? base + '/cases?outcome=' + (appendix === 'failed' ? 'unsuccessful' : 'all') : null);
   const [blob, setBlob] = useState<string | null>(null);
   useEffect(() => {
+    setBlob(null);
     if (!href) return;
+    const controller = new AbortController();
     let url: string | null = null;
-    fetch(href, { credentials: 'same-origin' })
-      .then((r) => r.blob())
-      .then((b) => {
-        url = URL.createObjectURL(b);
-        setBlob(url);
+    fetch(href, { credentials: 'same-origin', signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error('Could not open the PDF.');
+        return response.blob();
       })
-      .catch(() => setBlob(null));
+      .then((body) => {
+        if (controller.signal.aborted) return;
+        url = URL.createObjectURL(body);
+        setBlob(url);
+      }).catch(() => { if (!controller.signal.aborted) setBlob(null); });
     return () => {
+      controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
   }, [href]);
+
+  async function enqueue() {
+    setFailure(null);
+    try {
+      const job = await send('POST', base + '/jobs', { scope: details ? appendix : 'summary' });
+      if (job.revision) setRevision(job.revision);
+      jobList.reload();
+      say(job.state === 'done' ? 'Report is ready.' : 'Report queued.');
+    } catch (error) {
+      setFailure(error as GymApiError);
+    }
+  }
+
+  async function cancel(job: Job) {
+    try {
+      await send('POST', base + '/jobs/' + job.id + '/cancel', {});
+      jobList.reload();
+    } catch (error) {
+      setFailure(error as GymApiError);
+    }
+  }
+
   return (
     <section className="report">
       <div className="between">
-        <h3>{render ? `PDF preview · ${render.pages} pages (A4)` : 'Rendering the PDF…'}</h3>
+        <h3>Report exports</h3>
         <div className="row">
-          <Link href={`/gym/runs/${id}/report`}>Back to report</Link>
-          {render && (
-            <a className="primary" href={href} download={render.file_name}>
-              Download PDF
-            </a>
-          )}
+          <Link href={'/gym/runs/' + id + '/report'}>Back to report</Link>
+          {href && <a className="primary" href={href} download>Download PDF</a>}
         </div>
       </div>
-      <Failure error={failure} />
-      {render && (
-        <>
-          <small>
-            {render.label} · PDF <Hash value={render.pdf_sha256} /> · view{' '}
-            <Hash value={render.view_sha256} /> · {render.renderer}
-          </small>
-          {blob ? (
-            <iframe title="Report PDF" src={blob} className="pdf" />
-          ) : (
-            <p className="wait">Loading the preview…</p>
-          )}
-        </>
+      <p>The standard report contains 11 pages. The case appendix is optional.</p>
+      <label><input type="checkbox" checked={details} onChange={(event) => setDetails(event.target.checked)} />
+        Include detailed case analysis</label>
+      {details && (
+        <div className="row">
+          <label>Appendix scope
+            <select value={appendix} onChange={(event) => setAppendix(event.target.value as 'failed' | 'all')}>
+              <option value="failed">Failed cases only</option>
+              <option value="all">All cases</option>
+            </select>
+          </label>
+          {count.data && <small>{count.data.total} model episodes</small>}
+        </div>
       )}
+      <button onClick={enqueue}>{details ? 'Generate detailed PDF' : 'Generate standard PDF'}</button>
+      <Failure error={failure} />
+      <Failure error={jobList.error} />
+      <ul>{jobList.data?.slice(0, 10).map((job) => (
+        <li key={job.id}>
+          {job.scope === 'summary' ? 'Standard report' : job.scope === 'failed' ? 'Failed cases' : 'All cases'} · {job.state}
+          {job.error && ' · ' + job.error}
+          {job.revision && <button onClick={() => setRevision(job.revision)}>Preview revision {job.revision}</button>}
+          {job.scope !== 'summary' && (job.state === 'queued' || job.state === 'running') && (
+            <button onClick={() => cancel(job)}>Cancel export</button>
+          )}
+        </li>
+      ))}</ul>
+      {blob && <iframe title="Report PDF" src={blob} className="pdf" />}
     </section>
   );
 }
@@ -1576,6 +1638,19 @@ const SKILL_NAMES: Record<string, string> = {
 
 function skillCell(x: any) {
   if (!x) return '—';
+  if (x.checks !== undefined) {
+    return (
+      <span>
+        {x.measured ? x.value + '%' : 'Not measured'}
+        <small>{x.n} cases · {x.checks} checks</small>
+        {!x.measured && <small>{x.note.replace(/^not measured: /i, '')}</small>}
+        {x.excluded_checks?.not_exercised > 0 && (
+          <small>{x.excluded_checks.not_exercised} checks not exercised</small>
+        )}
+        {x.excluded_checks?.unscored > 0 && <small>{x.excluded_checks.unscored} checks unscored</small>}
+      </span>
+    );
+  }
   if (!x.measured) return <small title={x.note}>not measured ({x.n})</small>;
   return `${x.value}% (n ${x.n})`;
 }
@@ -1625,6 +1700,18 @@ function SkillsView({ id, d }: { id: string; d: any }) {
           ...skills.map((k) => skillCell(d.profile[m][k])),
         ])}
       />
+      {d.excluded_episodes && (
+        <ModelTable
+          head={['Model', 'Provider refusals', 'Runtime errors', 'Timed out', 'Cancelled']}
+          rows={Object.entries(d.excluded_episodes).map(([model, counts]: [string, any]) => [
+            d.models[model] ?? model,
+            counts.provider_refused ?? 0,
+            counts.errored ?? 0,
+            counts.timed_out ?? 0,
+            counts.cancelled ?? 0,
+          ])}
+        />
+      )}
       {/* D-194 A ("F: flag only"): instruction-following misses, counted and shown, with no score effect. */}
       {Object.values(d.instruction_following ?? {}).some((x: any) => x.final_wrapper_missing > 0) && (
         <ModelTable

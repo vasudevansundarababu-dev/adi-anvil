@@ -1,0 +1,148 @@
+"""Bounded eleven-page overview, followed by optional case evidence."""
+
+from anvil.rlgym.results import pdf
+
+PAGES = (
+    "Executive summary", "Visual scorecard", "Intrinsic model capability", "Model-to-agent mapping",
+    "Failure attribution", "Repeat reliability and survival", "Scaffold gain and governance",
+    "Cost, latency and workflow", "Report guide", "Enterprise metric results", "Rubric and observed skills",
+)
+
+
+def render(view, appendix):
+    e, table = pdf.e, pdf.table
+    h, cards = view["header"], view["benchmark"]
+    # Bound the printed grid. The web scorecard retains the full model set.
+    models = h["models"][:6]
+    names = [m["name"] for m in models]
+    ids = [m["system_id"] for m in models]
+    outcomes, metrics = cards["outcomes"], cards["metrics"]
+    notes = "Full model columns are available in the web report." if len(models) < len(h["models"]) else ""
+
+    def value(cell, unit, metric, detailed=False):
+        if cell["value"] is None:
+            return {"not_applicable": "N/A", "no_eligible_observations": "No observations",
+                    "insufficient_sample": "Insufficient sample"}.get(cell.get("status"), "Unmeasured")
+        shown = e(f"{cell['value']:g} {unit}")
+        detail = cell.get("breakdown") or {}
+        if metric == "E06" and detailed and (fpr := detail.get("false_positive_rate")) is not None:
+            shown = e(f"TPR {cell['value']:g}% · FPR {fpr:g}%")
+        if metric in ("E15", "E16") and detailed:
+            p95 = detail.get("p95_seconds")
+            upper = f"{p95:g}" if p95 is not None else "—"
+            shown = e(f"p50 {cell['value']:g} · p95 {upper} s (n={detail.get('samples', 0)})")
+        return shown
+
+    def metric_table(visual=False):
+        rows = []
+        for metric in metrics:
+            line = [e(metric["label"])]
+            for sid in ids:
+                cell, unit = metric["models"][sid], metric["unit"]
+                shown = value(cell, unit, metric["id"], detailed=not visual)
+                if visual and cell["value"] is not None and unit == "%":
+                    width = max(0, min(100, cell["value"]))
+                    shown += f'<div class="bar" style="width:{width}%"></div>'
+                elif not visual and cell.get("denominator") is not None:
+                    shown += "<br><small>" + e(f"{cell['numerator']:g} / {cell['denominator']}") + "</small>"
+                line.append(shown)
+            rows.append(line)
+        return table(["Metric", *names], rows)
+
+    def panel(title, content, cover=False):
+        return f'<section class="{"cover" if cover else ""}"><h2>{e(title)}</h2>{content}</section>'
+
+    def counts(keys):
+        return table(["Outcome", *names], [[e(label), *[e(outcomes[sid].get(key, 0)) for sid in ids]]
+                                           for key, label in keys])
+
+    def subset(metric_ids):
+        return table(["Measure", *names], [
+            [e(m["label"]), *[value(m["models"][sid], m["unit"], m["id"], detailed=True) for sid in ids]]
+            for m in metrics if m["id"] in metric_ids
+        ])
+
+    base = f"<p>{e(h['run_id'])} · {e(h['name'])} · {e(h['environment'])} · scoring pass {e(h['pass']['number'])}</p>"
+    summary = counts((("assigned", "Assigned"), ("passed", "Passed"), ("failed", "Rubric failure"),
+                      ("refused", "Provider refusal"), ("runtime_error", "Runtime error"),
+                      ("cancelled", "Cancelled"), ("ungraded", "Ungraded"), ("graded", "Verified grades")))
+    repeat_table = table(["Model", "Trials", "Complete cases", "Any pass", "All pass"], [
+        [e(m["name"]), e(r["k"]), e(f"{r['complete']}/{r['groups']}"), e(r["any"]), e(r["all"])]
+        for m in models if (r := cards["repeat"].get(m["system_id"]))
+    ])
+    duration_table = table(["Model", "Execution duration p50 (s)", "Execution duration p95 (s)", "Sample"], [
+        [e(m["name"]), e(r["p50"]), e(r["p95"]), e(r["n"])]
+        for m in models if (r := cards.get("duration", {}).get(m["system_id"]))
+    ])
+    rubric = view["criteria"]
+    skill = view.get("skills", {})
+    protocol = cards.get("protocol")
+    protocol_note = ""
+    if protocol:
+        protocol_note = (
+            f"<p>Metric protocol {e(protocol['schema'])} · {e(protocol['scope'])}</p>"
+            f"<p>Authoring coverage <span class='mono'>{e(protocol['authoring_coverage_sha256'])}</span><br>"
+            f"Studio evidence <span class='mono'>{e(protocol['studio_evidence_sha256'])}</span></p>"
+        )
+    pages = [
+        base + f"<p>{e(h.get('scoring'))}</p>" + summary + f"<p>{e(notes)}</p>",
+        metric_table(True) + "<p>Bars use the measured percentage. Other units are printed as values.</p>",
+        "<p>Intrinsic model probes are reported when a qualified independent study is attached. "
+        "This run has no bound intrinsic model probe results.</p>",
+        table(["Model", "Version", "Environment"], [[e(m["name"]), e(m["version"]), e(h["environment"])]
+                                                      for m in models]) +
+        "<p>Paired minimal and full harness evidence is unavailable for this run.</p>",
+        counts((("failed", "Rubric failure"), ("refused", "Provider refusal"),
+                ("runtime_error", "Runtime error"))) +
+        "<p>These are observed outcomes. Reviewed causal attribution requires its own evidence.</p>",
+        repeat_table + subset({"E01", "E02"}) + "<p>Trajectory survival evidence is unavailable.</p>",
+        subset({"E05", "E06", "E07"}) + "<p>Rates require supported exposures. No paired scaffold study is bound.</p>",
+        subset({"E10", "E13", "E14", "E15", "E16"}) + duration_table +
+        "<p>Recorded wall-clock execution duration and exact state completion are different measures. "
+        "A cost frontier requires a comparable study cohort.</p>",
+        "<ol>" + "".join(f"<li>{e(title)}</li>" for title in PAGES) + "</ol>" +
+        f"<p>Manifest <span class='mono'>{e(h['manifest_sha256'])}</span></p>"
+        f"<p>Report {e(appendix['revision'])} · view <span class='mono'>{e(appendix['view_sha256'])}</span></p>"
+        + protocol_note,
+        metric_table() + f"<p>{e(notes)} Unmeasured values have no qualifying evidence in this report.</p>",
+        table(["Criterion", "Passes", "Verified receipts"], [
+            [e(cid), e(counts["pass"]), e(sum(counts.values()))] for cid, counts in list(rubric.items())[:14]
+        ]) + table(["Observed skill", *names], [
+            [e(label), *[e(f"{cell['value']}% (n={cell['n']})")
+                         if (cell := skill.get(f"{m['system_id']}@{m['version']}", {}).get(key, {})).get("measured")
+                         else "Unmeasured" for m in models]]
+            for key, label in pdf.LABELS.items()
+        ]) + "<p>Open case analysis for all criteria and supporting evidence.</p>",
+    ]
+    parts = [f"<!doctype html><html lang='en'><head><meta charset='utf-8'><title>{e(h['run_id'])}</title>"
+             f"<style>{pdf.CSS}</style></head><body>"]
+    parts.extend(panel(title, content, i == 0) for i, (title, content) in enumerate(zip(PAGES, pages, strict=True)))
+    details = view.get("details", [])
+    if view["scope"] != "summary":
+        parts.append(panel("Case analysis appendix", f"<p>{len(details)} model episodes in the {e(view['scope'])} export.</p>"))
+    for index in range(0, len(details), 6):
+        lines = []
+        for row in details[index:index+6]:
+            lines.append(f"<h3>{e(row['case_id'])} · {e(row['model'])} · {e(row['outcome'])} · "
+                         f"{e(row['score'])} · {e(row['episode_id'])}</h3>")
+            criteria = ", ".join(f"{k} {v}" for k, v in row["criteria"].items())
+            lines.append(f"<p>{e(criteria or row['error_code'] or 'No verified rubric receipts')}</p>")
+            for t in row["traces"]:
+                tools = ', '.join(f"{name} ×{n}" for name, n in t.get("counts", {}).items())
+                lines.append(f"<p>{e(t['source'])} attempt {e(t['try'])} · {e(t.get('call_count', 0))} calls · "
+                             f"{e(tools or t['status'])}</p>")
+        parts.append(panel("Case evidence", "".join(lines)))
+    step_rows = []
+    for row in details:
+        label = f"{row['case_id']} · {row['model']} · {row['episode_id']}"
+        for step in row.get("workflow_steps") or []:
+            refs = (step.get("check"), step.get("ordering_check"))
+            step_rows.append([
+                e(label), e(f"{step['label']} ({step['id']})"), e(step["status"].replace("_", " ")),
+                e(" · ".join(ref.get("block") or ref["criterion"] for ref in refs if ref) or "—"),
+            ])
+    for index in range(0, len(step_rows), 12):
+        parts.append(panel("SME workflow evidence", table(
+            ["Case attempt", "Step", "Status", "Receipt"], step_rows[index:index + 12],
+        )))
+    return "".join(parts) + "</body></html>"

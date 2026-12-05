@@ -379,6 +379,15 @@ def receive_export(c, ws, actor, project_id, body):
         if no_instructions:
             state, reason = "blocked", f"TASK_NO_INSTRUCTIONS: {no_instructions}"
             blocked.append({"task_id": task["task_id"], "reason": "TASK_NO_INSTRUCTIONS"})
+        from anvil.rlgym.projects import task_keys
+        from anvil.rlgym.scoring import s7
+
+        rubric = task_keys.rubric_of(package["private"])
+        if isinstance(rubric, dict) and "diagnostic_checks" in rubric:
+            _, why = s7.profile(rubric)
+            if why:
+                state, reason = "blocked", f"TASK_RUBRIC_INVALID: {why}"
+                blocked.append({"task_id": task["task_id"], "reason": "TASK_RUBRIC_INVALID"})
         # E-002: the export's selected clause versions (approved-task-export.v1 policy_clauses, optional). An invalid
         # clause blocks the task here, so a run never meets it.
         policy_clauses = task.get("policy_clauses") or None
@@ -1383,10 +1392,12 @@ def _rubric_items(c, ws, pid):
         (ws, pid),
     ).fetchall():
         rubric = task_keys.rubric_of(row["content"] or {})
-        if not s7.is_declared(rubric):
+        if not isinstance(rubric, dict):
             continue
-        for item, control in [*((x, False) for x in rubric.get("criteria") or []),
-                              *((x, True) for x in rubric.get("critical_failures") or [])]:
+        diagnostics, _ = s7.diagnostic_rows(rubric)
+        official = [*((x, False) for x in rubric.get("criteria") or []),
+                    *((x, True) for x in rubric.get("critical_failures") or [])] if s7.is_declared(rubric) else []
+        for item, control in [*official, *((x, False) for x in diagnostics)]:
             cid = isinstance(item, dict) and (item.get("criterion_id") or item.get("id"))
             if cid:
                 if control:
