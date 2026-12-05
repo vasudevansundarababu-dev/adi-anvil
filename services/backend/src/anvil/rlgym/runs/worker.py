@@ -317,6 +317,7 @@ def _settle_unresolved_dispatches(c, ws, episode):
             c, ws, held, held["use"], "ambiguous", cost=held["amount_usd"],
             run_id=episode["run_id"], episode_id=episode["id"], reservation=held["reservation_id"],
             note="Episode ended with an unresolved live dispatch; reserved ceiling recorded",
+            episode_try=episode["tries"],
         )
 
 
@@ -766,6 +767,8 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
     live_caller = None
     policy_map = None
     metric_protocol = episode["kind"] == "case" and bool(m.get("enterprise_metrics"))
+    measure_efficiency = bool(m.get("efficiency_schema"))
+    tool_seconds = 0.0
     dispatched_at = first_valid_ms = final_output_ms = None
     unknown_validation = False
     completion_ms = {}
@@ -868,6 +871,7 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 lane_caps=_lane_caps(episode["workspace_id"], m),
                 before_dispatch=before_dispatch,
                 deadline=deadline,
+                episode_try=episode["tries"] if measure_efficiency else None,
             )
             operations = (
                 session.request({"op": "operations"}).get("operations")
@@ -946,7 +950,10 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 obs = {"ok": False, "error": "tool not offered by this task"}
                 metadata = {"schema": TELEMETRY, "validation": "invalid"}
             else:
+                tool_started = time.monotonic() if measure_efficiency else None
                 obs = session.request({"op": "call", "tool": tool, "args": args})
+                if tool_started is not None:
+                    tool_seconds += time.monotonic() - tool_started
                 metadata = obs.pop("metric_observation", None)
             if metric_protocol and dispatched_at is not None:
                 observed_at = time.monotonic_ns()
@@ -1091,6 +1098,13 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
         "timings": {
             "wall_ms": wall_ms,
             "steps": steps,
+            **({"efficiency": {
+                "tool_calls": len(events),
+                "tool_errors": sum(not event["ok"] for event in events),
+                "tool_ms": round(tool_seconds * 1000),
+                "model_turn_ms": sum(turn["latency_ms"] for turn in agent_log.get("turns", [])
+                                     if "latency_ms" in turn) if live_caller else None,
+            }} if measure_efficiency else {}),
             # D-008: steps whose observation was longer than the model was shown (live only).
             "observations_cut": sum(
                 1 for t in transcript if t.get("observation_chars", 0) > t.get("shown_chars", 1e18)

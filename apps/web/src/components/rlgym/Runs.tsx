@@ -13,6 +13,7 @@ import { HowScored, ScoredBy } from './Scoring';
 import { Verification } from './Verification';
 import { PageHelp } from './help';
 import { RunDrafts } from './Workbench';
+import { EfficiencyReport } from './Efficiency';
 
 // Runs (SCREENS 3.17-3.21): list, New run with the admission checklist, Compare, and the run page (Overview, Report,
 // Episodes, SME review). Only controlled mock agents run on this machine; every result says it is synthetic.
@@ -719,6 +720,12 @@ function Compare() {
           {pick(b, setB, 'Compared')}
         </div>
         {data && !data.comparable && <div className="banner">{data.message}</div>}
+        {data?.efficiency && (
+          <div className="grid2">
+            <EfficiencyReport data={data.efficiency.baseline} id="baseline" label="Baseline cost and effort" />
+            <EfficiencyReport data={data.efficiency.compared} id="compared" label="Compared cost and effort" />
+          </div>
+        )}
         {data?.comparable && (
           <>
             <div className="grid3">

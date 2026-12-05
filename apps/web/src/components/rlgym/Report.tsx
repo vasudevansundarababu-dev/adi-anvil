@@ -11,6 +11,7 @@ import { HowScored, ScoredBy } from './Scoring';
 import { ReadinessView } from './RubricViews';
 import { broadOf, matchedOf, matchedPerDecisiveOf } from './breadth';
 import { BenchmarkScorecard, CaseAnalysis } from './BenchmarkReport';
+import { EfficiencyReport } from './Efficiency';
 
 // The run report (SCREENS 3.22-3.36): five views, drill-downs and the PDF preview. Every view comes from the same
 // report view the PDF prints, identified by view_sha256.
@@ -395,6 +396,7 @@ function OverviewView({ id, v, models }: { id: string; v: any; models: Model[] }
   return (
     <>
       <ScoreCards cards={v.cards} />
+      {v.efficiency && <EfficiencyReport data={v.efficiency} id={id} />}
       {v.skill_scorecard && (
         <section className="card">
           <div className="between">

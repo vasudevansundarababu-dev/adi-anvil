@@ -132,11 +132,13 @@ class LiveCaller:
         lane_caps=None,
         before_dispatch=None,
         deadline=None,
+        episode_try=None,
     ):
         self.gateway, self.ws, self.run_id, self.episode_id = gateway, ws, run_id, episode_id
         # E-017: the lane (model) and every live lane's per-run cap, for the fair share of the run budget.
         self.system_id, self.lane_caps = system_id, lane_caps
         self.before_dispatch, self.deadline = before_dispatch, deadline
+        self.episode_try = episode_try
         self.model, self.live, self.use = model, model["live"], use
         self.params = self.live.get("params") or {}
         self.max_out = int(self.params.get("max_output_tokens") or 1024)
@@ -164,6 +166,9 @@ class LiveCaller:
     def _record_retries(self, c, a, retries):
         """D-058: each connect-timeout retry is in the call ledger, at its cost (none: no request bytes were sent)."""
         for r in retries or ():
+            usage = {"retry": True}
+            if r.get("reason") == "ConnectTimeout":
+                usage.update(input=0, output=0, cache_read=0, cache_write=0)
             approvals.record(
                 c,
                 self.ws,
@@ -174,6 +179,8 @@ class LiveCaller:
                 run_id=self.run_id,
                 episode_id=self.episode_id,
                 note=f"D-058 connect retry: {r.get('reason')}, {r.get('detail')}",
+                episode_try=self.episode_try,
+                report_usage=usage,
             )
 
     def __call__(self, messages):
@@ -271,6 +278,7 @@ class LiveCaller:
                     episode_id=self.episode_id,
                     note=exc.message,
                     reservation=held,
+                    episode_try=self.episode_try,
                 )
             self.cost += worst
             raise
@@ -287,6 +295,7 @@ class LiveCaller:
                     episode_id=self.episode_id,
                     note=exc.message if isinstance(exc, GymError) else str(exc),
                     reservation=held,
+                    episode_try=self.episode_try,
                 )
             raise
         now = time.monotonic()
@@ -306,6 +315,7 @@ class LiveCaller:
                 run_id=self.run_id,
                 episode_id=self.episode_id,
                 reservation=held,
+                episode_try=self.episode_try,
             )
 
         # The call was answered and is billed: it counts in this episode whatever happens to the ledger write.

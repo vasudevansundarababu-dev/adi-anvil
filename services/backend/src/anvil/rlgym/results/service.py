@@ -234,12 +234,16 @@ def render_pdf(c, ws, actor, run_id, export_scope="summary", *, pass_id=None, be
         "Export PDF is available after the scoring pass finishes",
     )
     c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"rlgym-pdf:{ws}:{run_id}",))
+    from anvil.rlgym.results import efficiency
+
     rows = benchmark.index(d)
     view = {
         "schema": "enterprise-report.v1", "scope": export_scope, "header": report.header(d),
         "benchmark": benchmark.scorecard(d, rows), "skills": (d.pass_row.get("skill_profile") or {}).get("profile", {}),
         "criteria": {},
     }
+    if cost_and_effort := efficiency.project(c, ws, run_id, d.manifest, d.pass_row, summary=True):
+        view["efficiency"] = cost_and_effort
     for row in rows:
         for cid, verdict in row["criteria"].items():
             counts = view["criteria"].setdefault(cid, {"pass": 0})
@@ -551,6 +555,8 @@ def send_inbox(c, ws, actor, episode_id, body):
 
 
 def create_package(c, ws, actor, body):
+    from anvil.rlgym.results import efficiency
+
     _writer(actor)
     run_ids = sorted(set(body.get("run_ids") or []))
     require(run_ids, "VALIDATION_FAILED", "Choose at least one completed run", field="run_ids")
@@ -586,6 +592,8 @@ def create_package(c, ws, actor, body):
                     "evaluator_versions_sha256": d.pass_row["evaluator_versions_sha256"],
                 },
                 "score_cards": view["overview"]["cards"],
+                **({"efficiency": efficiency.project(c, ws, run_id, d.manifest, d.pass_row)}
+                   if efficiency.enabled(d.manifest) else {}),
                 "report": {
                     "revision": rev["revision"],
                     "view_sha256": rev["view_sha256"],

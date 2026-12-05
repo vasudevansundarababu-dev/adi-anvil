@@ -1533,6 +1533,8 @@ def readiness(d):
 
 
 def build(c, ws, run_id):
+    from anvil.rlgym.results import efficiency
+
     d = Data(c, ws, run_id)
     view = {
         "header": header(d),
@@ -1545,6 +1547,8 @@ def build(c, ws, run_id):
     ready = readiness(d)
     if ready is not None:
         view["readiness"] = ready  # E-020 §6.6: only for runs of tasks graded by their own rubric
+    if cost_and_effort := efficiency.project(c, ws, run_id, d.manifest, d.pass_row, summary=True):
+        view["overview"]["efficiency"] = cost_and_effort
     # Plain JSON (Decimal → float, dates → ISO) so the stored view, its hash and the PDF see the same values.
     view = jsonable_encoder(view)
     return d, view

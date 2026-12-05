@@ -174,6 +174,7 @@ class Completion:
     reasoning: str | None = None
     reasoning_source: str | None = None
     stop_details: dict | None = None
+    report_usage: dict | None = None
 
     @property
     def prompt_tokens(self):
@@ -768,6 +769,17 @@ def _anthropic_body(model_id, system, turns, max_output_tokens, temperature, pro
     return body
 
 
+def _reported(usage, key):
+    value = usage.get(key) if isinstance(usage, dict) else None
+    return value if type(value) is int and value >= 0 else None
+
+
+def _report_usage(input_tokens, output_tokens, cache_read=None, cache_write=None, *, input_includes_cache=False):
+    if input_includes_cache and input_tokens is not None and cache_read is not None:
+        input_tokens = input_tokens - cache_read if cache_read <= input_tokens else None
+    return {"input": input_tokens, "output": output_tokens, "cache_read": cache_read, "cache_write": cache_write}
+
+
 def _anthropic(data):
     usage = data.get("usage") or {}
     stop_details = data.get("stop_details")
@@ -784,6 +796,9 @@ def _anthropic(data):
         cache_write_tokens=int(usage.get("cache_creation_input_tokens") or 0),
         cache_read_tokens=int(usage.get("cache_read_input_tokens") or 0),
         stop_details=stop_details if isinstance(stop_details, dict) else None,
+        report_usage=_report_usage(_reported(usage, "input_tokens"), _reported(usage, "output_tokens"),
+                                   _reported(usage, "cache_read_input_tokens"),
+                                   _reported(usage, "cache_creation_input_tokens")),
     )
 
 
@@ -836,6 +851,9 @@ def _openai(data):
         raw_usage=usage,
         reasoning="\n\n".join(v for v in (field, thought) if v) or None,
         reasoning_source=" and ".join(sources) or None,
+        report_usage=_report_usage(_reported(usage, "prompt_tokens"), _reported(usage, "completion_tokens"),
+                                   _reported(usage.get("prompt_tokens_details") or {}, "cached_tokens"),
+                                   input_includes_cache=True),
     )
 
 
@@ -859,6 +877,8 @@ def _gemini_body(system, turns, max_output_tokens, temperature):
 
 def _gemini(data):
     usage = data.get("usageMetadata") or {}
+    output_tokens = _reported(usage, "candidatesTokenCount")
+    thought_tokens = _reported(usage, "thoughtsTokenCount")
     cand = (data.get("candidates") or [{}])[0]
     return Completion(
         text="".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts") or []),
@@ -869,6 +889,9 @@ def _gemini(data):
         request_id=data.get("responseId"),
         finish_reason=cand.get("finishReason"),
         raw_usage=usage,
+        report_usage=_report_usage(_reported(usage, "promptTokenCount"),
+                                   output_tokens + (thought_tokens or 0) if output_tokens is not None else None,
+                                   _reported(usage, "cachedContentTokenCount"), input_includes_cache=True),
     )
 
 

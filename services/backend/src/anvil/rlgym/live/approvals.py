@@ -14,6 +14,8 @@ million tokens the approver verified, who approved, and when it expires. It is f
 import datetime as dt
 from decimal import Decimal
 
+from psycopg.types.json import Jsonb
+
 from anvil.rlgym.common import GymError, audit, new_id, require
 from anvil.rlgym.live.gateway import PROVIDERS
 
@@ -549,14 +551,17 @@ def record(
     episode_id=None,
     note=None,
     reservation=None,
+    episode_try=None,
+    report_usage=None,
 ):
     # E-017: the line and the release of its reservation commit together (never a gap where neither counts).
     if not settle(c, ws, reservation):
         return
+    usage = report_usage if report_usage is not None else getattr(completion, "report_usage", None)
     c.execute(
         """INSERT INTO systems.live_calls(workspace_id,approval_id,use,run_id,episode_id,provider,model_id,request_id,status,
-             tokens_in,tokens_out,cost_usd,note,cache_write_tokens,cache_read_tokens)
-           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+             tokens_in,tokens_out,cost_usd,note,cache_write_tokens,cache_read_tokens,episode_try,report_usage)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (
             ws,
             a["id"],
@@ -573,5 +578,7 @@ def record(
             (note or "")[:300] or None,
             int(getattr(completion, "cache_write_tokens", 0) or 0) if completion else 0,
             int(getattr(completion, "cache_read_tokens", 0) or 0) if completion else 0,
+            episode_try,
+            Jsonb(usage) if usage is not None else None,
         ),
     )

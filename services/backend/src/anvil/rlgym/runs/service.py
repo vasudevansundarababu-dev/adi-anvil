@@ -1262,11 +1262,14 @@ def content_environment(c, version, tasks, own_library):
 
 
 def _manifest(run_id, check):
+    from anvil.rlgym.results.efficiency import SCHEMA
+
     r, s = check["_resolved"], check["_settings"]
     env, sv, act = r["env"], r["sv"], r["activation"]
     image = r["image"]
     return {
         "schema": "rlgym.run-manifest.v1",
+        "efficiency_schema": SCHEMA,
         "run_id": run_id,
         "execution_mode": "live" if any(m.get("live") for m in r["models"]) else "controlled_mock",
         "synthetic": True,
@@ -2454,6 +2457,14 @@ def compare(ctx, baseline_id, compared_id):
     if not comparable:
         result["message"] = "These runs are not comparable. The differences are listed on the left."
         return result
+
+    from anvil.rlgym.results import efficiency
+
+    if efficiency.enabled(ma["manifest"]) and efficiency.enabled(mb["manifest"]):
+        result["efficiency"] = {
+            "baseline": efficiency.project(ctx.c, ctx.ws, baseline_id, ma["manifest"], pa, summary=True),
+            "compared": efficiency.project(ctx.c, ctx.ws, compared_id, mb["manifest"], pb, summary=True),
+        }
 
     def key(s):
         return (s["system_id"], s["task_id"], s["case_id"], s["attempt"])

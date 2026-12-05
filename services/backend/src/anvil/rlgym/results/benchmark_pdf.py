@@ -79,6 +79,18 @@ def render(view, appendix):
         [e(m["name"]), e(r["p50"]), e(r["p95"]), e(r["n"])]
         for m in models if (r := cards.get("duration", {}).get(m["system_id"]))
     ])
+    efficiency_table = ""
+    if effort := view.get("efficiency"):
+        def tokens(cell):
+            return e(f"{cell['value']:,}" if cell["value"] is not None else "Unknown")
+
+        efficiency_table = "<h3>Cost and effort</h3>" + table(
+            ["Model", "Input", "Output", "Cache read", "Cache write", "Case spend", "Per pass"],
+            [[e(m["name"]), *[tokens(m["tokens"][key]) for key in ("input", "output", "cache_read", "cache_write")],
+              e(f"${m['case_cost_usd']:.4f}"),
+              e(f"${m['cost_per_passed_case']:.4f}" if m["cost_per_passed_case"] is not None else "No passes")]
+             for m in effort["models"][:6]],
+        ) + "<p>Each model counts tokens with its own tokenizer. The web report has the full distributions.</p>"
     rubric = view["criteria"]
     skill = view.get("skills", {})
     protocol = cards.get("protocol")
@@ -102,7 +114,7 @@ def render(view, appendix):
         "<p>These are observed outcomes. Reviewed causal attribution requires its own evidence.</p>",
         repeat_table + subset({"E01", "E02"}) + "<p>Trajectory survival evidence is unavailable.</p>",
         subset({"E05", "E06", "E07"}) + "<p>Rates require supported exposures. No paired scaffold study is bound.</p>",
-        subset({"E10", "E13", "E14", "E15", "E16"}) + duration_table +
+        subset({"E10", "E13", "E14", "E15", "E16"}) + (efficiency_table or duration_table) +
         "<p>Recorded wall-clock execution duration and exact state completion are different measures. "
         "A cost frontier requires a comparable study cohort.</p>",
         "<ol>" + "".join(f"<li>{e(title)}</li>" for title in PAGES) + "</ol>" +

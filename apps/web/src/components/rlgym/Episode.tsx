@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { GymApiError, send, wsBase } from './api';
 import { PolicyMapRecord } from './PolicyMap';
 import { EpisodeRubric } from './RubricViews';
+import { EpisodeEfficiency } from './Efficiency';
 import { Badge, Failure, Hash, Loading, useData, useGym, ClientRows, ShowMore } from './ui';
 
 // Episode viewer (SCREENS 3.38): read-only, from the sealed evidence. Selecting a criterion highlights its nodes on the
@@ -67,6 +68,7 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
         return (
           <section className="viewer">
             <Link href={back.href}>← {back.label}</Link>
+            {v.efficiency && <EpisodeEfficiency data={v.efficiency} />}
             <small>
               {e.project_name} · {e.run_name} ({e.run_id}) · Episodes · {v.model} v
               {e.system_version} · attempt {e.attempt} · read-only

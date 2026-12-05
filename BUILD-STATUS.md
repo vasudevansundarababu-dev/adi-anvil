@@ -1,5 +1,11 @@
 # Build status
 
+## Cost and effort for new RL Gym runs — 5 December 2026
+
+New manifests opt in to the versioned efficiency projection. Migration 094 adds non-billing provider usage and attempt attribution to the append-only call ledger. Reports and PDF, episode details, comparable runs and export packages use recorded costs, usage, times and results from the selected scoring pass. Missing provider values remain unknown and prior runs do not opt in.
+
+Verified 2,284 unit tests with three expected failures, 128 isolated PostgreSQL tests through migration 094 including both eleven-page report variants, web typecheck/build, Ruff and diff checks with live providers disabled. The new UC1 eight-case review is a separate candidate. Studio rehearsed 16 independent ordinary trials and three safety controls without provider calls. Final Studio pins, approved coverage, exact grader receipts and full-scope no-spend qualification still gate the next benchmark.
+
 ## UC1 report coverage and scorer attribution — 5 December 2026
 
 The report shows the known grader kind and passed/scorable receipt counts. The scorecard separates rubric-graded submissions and provider refusals, exposes actual denominators and missing configuration, and lists missing metrics in preflight. The rubric picker selects a compatible configuration and clears obsolete pins. Official grading and stored run history stay intact.

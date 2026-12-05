@@ -299,6 +299,8 @@ def rubric_view(prof, rubric, receipts, bundle, score, reset=None):
 
 
 def view(c, ws, actor, episode_id):
+    from anvil.rlgym.results import efficiency
+
     e = _episode(c, ws, episode_id)
     m = e["manifest"]
     wf = _workflow(c, ws, m)
@@ -447,6 +449,9 @@ def view(c, ws, actor, episode_id):
         (episode_id,),
     ).fetchone()
     return {
+        **({"efficiency": efficiency.project(c, ws, e["run_id"], m, scoring.latest_pass(c, e["run_id"]),
+                                            episode_id=episode_id)}
+           if efficiency.enabled(m) else {}),
         "episode": {
             k: e[k]
             for k in (
