@@ -1,5 +1,13 @@
 # Build status
 
+## UC1 @6 recovery and routing diagnostics — 5 December 2026
+
+The local RL Gym build now supports case-scoped trace diagnostics for delivered-incident recovery with exact same-reset transfer read-back, an accepted prescribed route before every applicable disposition, and attempted escalation on routine cases. Admin bindings for these modes must pin their own qualified diagnostic configuration. Protocol preflight rejects case mismatches, and the diagnostic receipts carry zero official weight.
+
+Verified 2,289 unit tests (three expected failures), 89 isolated PostgreSQL integration tests through migration 094, and twelve @6 fixture projections plus nine mutation controls. All 16 scorecard metrics remain exercised by synthetic report controls. Complete @6 qualification still needs approved Authoring case scope and coverage, the exact qualified catalogue receipts, the protected reference replay and the pinned safety configuration. Serving remains at `2cf9a74`. No deployment, provider call or pilot start.
+
+See the [implementation, QA and handoff](docs/agent-team/runs/uc1-v6-trace-diagnostics-20261205/implementation-qa-handoff.md).
+
 ## Cost and effort for new RL Gym runs — 5 December 2026
 
 New manifests opt in to the versioned efficiency projection. Migration 094 adds non-billing provider usage and attempt attribution to the append-only call ledger. Reports and PDF, episode details, comparable runs and export packages use recorded costs, usage, times and results from the selected scoring pass. Missing provider values remain unknown and prior runs do not opt in.

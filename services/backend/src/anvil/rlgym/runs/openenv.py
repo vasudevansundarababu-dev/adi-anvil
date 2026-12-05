@@ -428,6 +428,9 @@ class OpenEnvSession:
                     "sequence": obs.get("sequence"),
                     "done": bool((out.get("body") or {}).get("done")),
                     **({"metric_observation": obs["metric_observation"]} if "metric_observation" in obs else {}),
+                    **({"studio_trace_identity": {"episode_id": obs.get("episode_id"),
+                                                  "reset_generation": obs.get("reset_generation")}}
+                       if "episode_id" in obs or "reset_generation" in obs else {}),
                     # D-069: Studio 2.7.0's one-line notice on the call after a bulletin is published (absent
                     # otherwise, so an observation without one is exactly as before).
                     **({"notices": obs["notices"]} if obs.get("notices") else {}),

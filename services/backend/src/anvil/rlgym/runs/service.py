@@ -341,7 +341,8 @@ def admission_check(ctx, body):
                     t["end_state"] = True
             elif prof and prof.get("diagnostic_graders"):
                 diagnostics, why = _resolve_rubric_graders(
-                    ctx, project, {"weights": {}, "graders": prof["diagnostic_graders"]},
+                    ctx, project, {"weights": {}, "graders": prof["diagnostic_graders"],
+                                   "diagnostics": list(prof["diagnostic_graders"])},
                 )
                 if diagnostics:
                     prof["diagnostic_graders"] = diagnostics["graders"]
@@ -773,13 +774,13 @@ def admission_check(ctx, body):
                 bound.add((cid, None))
                 bound.update((cid, block["id"]) for block in criteria.get(cid, {}).get("verifier_blocks") or [])
             available = {}
-            for task in tasks:
-                prof = task.get("scoring") or {}
-                available[task["task_id"], task["revision"]] = (
-                    grader_receipts(prof["graders"]) if prof.get("source") == "rubric" else bound
+            scoring_by_task = {(task["task_id"], task["revision"]): task.get("scoring") or {} for task in tasks}
+            for case in profile.cases:
+                prof = scoring_by_task.get((case.task_id, case.revision), {})
+                available[case.key] = (
+                    grader_receipts(prof["graders"], case.case_id) if prof.get("source") == "rubric"
+                    else bound | grader_receipts(prof.get("diagnostic_graders") or {}, case.case_id)
                 )
-                if prof.get("diagnostic_graders"):
-                    available[task["task_id"], task["revision"]] = bound | grader_receipts(prof["diagnostic_graders"])
             coverage, gaps = readiness(profile, resolved.get("specs", []), available)
             for line in lines:
                 if (by_metric := coverage.get(line["system_id"])) is not None:
@@ -1125,6 +1126,11 @@ def _resolve_rubric_graders(ctx, project, prof, activation=None, rubric=None):
             continue
         params = cfg.get("params") or {}
         check = graded_checks.get(cid)
+        if grader_kinds.diagnostic_trace(params) and (
+            cid not in prof.get("diagnostics", ()) or pick.get("criterion_id") != cid or rule["kind"] != "pinned"
+        ):
+            bad.append(f"{cid}: {label} requires a pinned binding to its own reporting-only diagnostic")
+            continue
         if check is None and reserved.get(pick.get("criterion_id")) not in (None, cid):
             # D-220: a criterion check's configuration grades only that criterion (as a mode configuration grades only
             # its control).
@@ -1144,7 +1150,7 @@ def _resolve_rubric_graders(ctx, project, prof, activation=None, rubric=None):
                            f"{check.get('kind')}, criterion {pick.get('criterion_id')} vs {want_criterion}, params "
                            f"{have[:12]}… vs {want[:12]}…)")
                 continue
-        elif grader_kinds.has_mode(params):
+        elif grader_kinds.has_mode(params) and not grader_kinds.diagnostic_trace(params):
             bad.append(f"{cid}: {label} is a control's check configuration; {cid} carries no check")
             continue
         graders[cid] = {

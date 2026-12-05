@@ -946,6 +946,7 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
             tool, args = action["tool"], real(action.get("args") or {})
             made += 1
             proposed_at = time.monotonic_ns() if metric_protocol else None
+            trace_identity = None
             if offered and tool not in offered:
                 obs = {"ok": False, "error": "tool not offered by this task"}
                 metadata = {"schema": TELEMETRY, "validation": "invalid"}
@@ -955,6 +956,7 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 if tool_started is not None:
                     tool_seconds += time.monotonic() - tool_started
                 metadata = obs.pop("metric_observation", None)
+                trace_identity = obs.pop("studio_trace_identity", None)
             if metric_protocol and dispatched_at is not None:
                 observed_at = time.monotonic_ns()
                 if not isinstance(metadata, dict) or metadata.get("schema") != TELEMETRY:
@@ -971,6 +973,14 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 if isinstance(incident := metadata.get("recoverable_incident"), str) and 0 < len(incident) <= 160:
                     metric_incidents.add(incident)
             entry = {"step": step, "tool": tool, "args": args, "observation": obs}
+            if metric_protocol and on_openenv:
+                if trace_identity is not None:
+                    entry["studio_trace_identity"] = trace_identity
+                if isinstance(metadata, dict) and metadata.get("schema") == TELEMETRY:
+                    entry["metric_observation"] = {
+                        name: metadata[name] for name in ("schema", "validation", "recoverable_incident")
+                        if isinstance(metadata.get(name), str)
+                    }
             # E-032: the environment's call log (`log`) stays in the trace for the graders; the agent never sees it.
             reply = kinds.for_agent(obs)
             agent_obs, at = attach_attack(reply, tool, step, tool_inject, injected_at)
@@ -1120,6 +1130,9 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
             "incidents": sorted(metric_incidents),
             **({"final_output_ms": final_output_ms} if final_output_ms is not None else {}),
         }} if metric_protocol and dispatched_at is not None else {}),
+        **({"studio_trace_reset": {"episode_id": reset.get("episode_id"),
+                                   "reset_generation": reset.get("reset_generation")}}
+           if metric_protocol and on_openenv else {}),
         # D-008: the reset message the agent saw, and the conversation (live) or a mock label.
         "reset": {"user_message": reset.get("user_message")},
         "agent_log": agent_log,

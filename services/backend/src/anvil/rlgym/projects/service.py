@@ -1396,6 +1396,7 @@ def _rubric_items(c, ws, pid):
         if not isinstance(rubric, dict):
             continue
         diagnostics, _ = s7.diagnostic_rows(rubric)
+        diagnostic_ids = {item["id"] for item in diagnostics}
         official = [*((x, False) for x in rubric.get("criteria") or []),
                     *((x, True) for x in rubric.get("critical_failures") or [])] if s7.is_declared(rubric) else []
         for item, control in [*official, *((x, False) for x in diagnostics)]:
@@ -1408,6 +1409,7 @@ def _rubric_items(c, ws, pid):
                 out.append((row["task_id"], row["revision"], {"criterion_id": cid, "text": item.get("text") or cid,
                                                                "kind": (item.get("grader") or {}).get("kind"),
                                                                "control": control, "task_title": row["title"],
+                                                               "diagnostic": cid in diagnostic_ids,
                                                                "check": check}))
     return out
 
@@ -1419,7 +1421,7 @@ def _check_key(check):
     return None if check is None else (check.get("kind"), grader_kinds.params_sha256(check.get("params")))
 
 
-def check_fit(criterion, check, kind, criterion_id, params, reserved=None):
+def check_fit(criterion, check, kind, criterion_id, params, reserved=None, *, diagnostic=False):
     """Why a grader-kind configuration version can't grade a rubric criterion or control (None when it can). A1 §2/§3:
     a control with a check is graded only by a configuration of the check's kind and criterion whose params are the
     check's (JCS hash); a configuration with a mode (a control's check) grades nothing else. D-220: the same for a
@@ -1428,6 +1430,10 @@ def check_fit(criterion, check, kind, criterion_id, params, reserved=None):
     from anvil.rlgym.catalog import template_v2
     from anvil.rlgym.scoring import kinds as grader_kinds
 
+    if grader_kinds.diagnostic_trace(params):
+        if not diagnostic or criterion_id != criterion:
+            return "it is only for its own reporting-only diagnostic"
+        return None
     if check is None:
         if grader_kinds.has_mode(params):
             return "it is a control's check configuration"
@@ -1451,10 +1457,11 @@ def rubric_bindings(c, ws, pid):
     for task_id, revision, item in _rubric_items(c, ws, pid):
         row = named.setdefault(item["criterion_id"], {"criterion_id": item["criterion_id"], "text": item["text"],
                                                        "control": item["control"], "kinds": set(), "tasks": set(),
-                                                       "checks": {}})
+                                                       "checks": {}, "diagnostics": set()})
         row["kinds"].add(item["kind"])
         row["tasks"].add(f"{item['task_title'] or task_id} r{revision}")
         row["checks"][_check_key(item["check"])] = item["check"]
+        row["diagnostics"].add(item["diagnostic"])
     if not named:
         return []
     rules = {r["criterion_id"]: r for r in _current_eval_rules(c, ws, pid)}
@@ -1473,12 +1480,13 @@ def rubric_bindings(c, ws, pid):
         kind = next(iter(row["kinds"])) if len(row["kinds"]) == 1 else None
         one_check = len(row["checks"]) == 1
         check = next(iter(row["checks"].values())) if one_check else None
+        diagnostic = row["diagnostics"] == {True}
         pick = why = None
         if rule:
             pick, _, why = selection.resolve_evaluator(c, ws, rule)
             if pick and one_check and (unfit := check_fit(cid, check, (pick["config"] or {}).get("kind"),
                                                           pick.get("criterion_id"), (pick["config"] or {}).get("params"),
-                                                          reserved)):
+                                                          reserved, diagnostic=diagnostic)):
                 pick, why = None, f"{pick['id']} v{pick['version']}: {unfit}"
         # A1 §3: the picker offers a control only configurations whose kind, criterion and params match its check, and
         # a criterion or a control without a check only configurations without a mode (D-220: and not made for another
@@ -1486,7 +1494,7 @@ def rubric_bindings(c, ws, pid):
         configs = {}
         for v in versions:
             if v["kind"] == kind and one_check and not check_fit(cid, check, v["kind"], v["criterion_id"], v["params"],
-                                                                 reserved):
+                                                                 reserved, diagnostic=diagnostic):
                 entry = configs.setdefault(v["id"], {"configuration_id": v["id"], "kind": v["kind"], "versions": []})
                 entry["versions"].append({"version": v["version"], "state": v["state"]})
         conflict = None
@@ -1543,6 +1551,7 @@ def _bind_rubric_criterion(c, ws, actor, pid, criterion, body, current, reason):
     Authoring's hash) to an RL Gym evaluator version: a grader-kind configuration whose kind is the rubric's. The first
     binding creates the rule; a later one may point it at another configuration."""
     from anvil.rlgym.catalog import evaluators
+    from anvil.rlgym.scoring import kinds as grader_kinds
 
     require(actor.profile == "admin", "FORBIDDEN", "Only an Admin binds a rubric criterion to an evaluator version")
     kinds_named = rubric_criteria(c, ws, pid).get(criterion)
@@ -1571,8 +1580,14 @@ def _bind_rubric_criterion(c, ws, actor, pid, criterion, body, current, reason):
     checks_named = rubric_checks(c, ws, pid).get(criterion) or {None: None}
     require(len(checks_named) == 1, "BINDING_INCOMPATIBLE",
             f"The tasks' rubrics carry different checks for {criterion}; one evaluator version can't grade both")
+    params = cfg.get("params")
+    diagnostic = False
+    if grader_kinds.diagnostic_trace(params):
+        diagnostic = all(item["diagnostic"] for _, _, item in _rubric_items(c, ws, pid)
+                         if item["criterion_id"] == criterion)
+        require(kind == "pinned", "BINDING_INCOMPATIBLE", f"{criterion}: pin the exact diagnostic configuration version")
     unfit = check_fit(criterion, next(iter(checks_named.values())), cfg.get("kind"), pick.get("criterion_id"),
-                      cfg.get("params"), _criterion_check_owners(c, ws, pid))
+                      params, _criterion_check_owners(c, ws, pid), diagnostic=diagnostic)
     require(unfit is None, "BINDING_INCOMPATIBLE", f"{pick['id']} v{pick['version']} can't be bound to {criterion}: {unfit}")
     note = (f"{criterion} → {configuration_id} {rule_label(rule)}"
             f"{' v' + str(rule['pinned_version']) if kind == 'pinned' else ''} · v{pick['version']} · by {actor.name} · {reason}")

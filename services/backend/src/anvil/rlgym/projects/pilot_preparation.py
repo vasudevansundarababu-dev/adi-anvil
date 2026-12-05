@@ -49,7 +49,9 @@ def _prepare(c, ws, project_id, activation, entries, profile, raw):
     require(scoring, "VALIDATION_FAILED", f"Bind the pilot rubric to qualified graders before Re-export. {reason}")
     specs = [{"system_id": "pilot", "kind": "standard", "attempt": 1, "task": ready[0],
               "case": {"case_id": case_id}} for case_id in case_ids]
-    _, gaps = readiness(profile, specs, {task_key: grader_receipts(scoring["graders"])})
+    _, gaps = readiness(profile, specs, {
+        case.key: grader_receipts(scoring["graders"], case.case_id) for case in profile.cases
+    })
     require(not gaps, "VALIDATION_FAILED", "The pilot metrics reference checks without matching grader receipts.")
 
     rules = suites._project_rules(c, ws, project_id)

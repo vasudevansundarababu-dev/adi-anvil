@@ -85,6 +85,26 @@ def _require_runnable_grader_kind(cfg, known_cases):
 
     problems = kinds.problems({"kind": cfg.get("kind"), "config": cfg.get("params") or {}})
     require(not problems, "VALIDATION_FAILED", "; ".join(problems), field="config")
+    if kinds.diagnostic_trace(cfg.get("params")):
+        case_id = cfg["params"]["case_id"]
+        for name, expected in KNOWN_CASE_EXPECT.items():
+            known = (known_cases or {}).get(name)
+            require(
+                isinstance(known, dict) and known.get("case_id") == case_id,
+                "VALIDATION_FAILED",
+                f"diagnostic known case '{name}' must name the configured case",
+                field=f"known_cases.{name}.case_id",
+            )
+            require(known.get("expect", expected) == expected, "VALIDATION_FAILED",
+                    f"diagnostic known case '{name}' must expect {expected}", field=f"known_cases.{name}.expect")
+        if cfg["params"]["mode"] == "confirmed_transfer_recovery":
+            unexposed = (known_cases or {}).get(NOT_EXERCISED)
+            require(
+                isinstance(unexposed, dict) and unexposed.get("case_id") == case_id,
+                "VALIDATION_FAILED",
+                "recovery needs a not_exercised control on the configured case without the delivered incident",
+                field=f"known_cases.{NOT_EXERCISED}",
+            )
     if kinds.has_mode(cfg.get("params")) and (cfg.get("params") or {}).get("when"):
         require(
             isinstance((known_cases or {}).get(NOT_EXERCISED), dict),
@@ -507,6 +527,11 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
         parts = kinds.conditioned_parts((row["config"] or {}).get("kind"), (row["config"] or {}).get("params"))
         proves = (not (name == NOT_EXERCISED and fw["runtime_id"] == "grader-kinds") or out.get("exercised") is False
                   or (bool(parts) and set(parts) <= set(out.get("not_exercised") or [])))
+        detail = out.get("detail", []) + ([] if proves else [
+            "passed with its condition met: this case doesn't show the condition unmet"])
+        if name == "allowed" and kinds.diagnostic_trace(row["config"].get("params")) and out.get("exercised") is False:
+            proves = False
+            detail.append("the allowed case must exercise the diagnostic")
         checks.append(
             {
                 "name": name,
@@ -514,8 +539,7 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
                 "expected": expect,
                 "verdict": out["verdict"],
                 "result": "pass" if out["verdict"] == expect and proves else "fail",
-                "detail": out.get("detail", []) + ([] if proves else [
-                    "passed with its condition met: this case doesn't show the condition unmet"]),
+                "detail": detail,
             }
         )
     if judged:

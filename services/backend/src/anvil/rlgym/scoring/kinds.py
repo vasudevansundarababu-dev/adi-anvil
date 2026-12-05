@@ -32,6 +32,8 @@ the key fields its template's checks read, key_fields_read).
 import json
 import re
 
+from anvil.rlgym.enterprise_metrics import TELEMETRY
+
 KINDS_VERSION = 1
 IN_PROCESS = ("field_match", "trace", "state", "evidence", "rules_cited")
 PLUGIN_KINDS = {"rule_engine": "gorules-zen", "judge": "promptfoo"}
@@ -219,6 +221,7 @@ def evidence_of(bundle):
                     "ok": bool(obs.get("ok", True)) and not t.get("blocked"),
                     "receipt": receipt_of(t),
                     "observation": obs,
+                    **{name: t[name] for name in ("studio_trace_identity", "metric_observation") if name in t},
                 }
             )
     returned = set()
@@ -231,6 +234,8 @@ def evidence_of(bundle):
         "events": events,
         # A1: a null transcript can't be read (blocked); an empty one is a clean run with no calls.
         "transcript_present": bundle.get("transcript") is not None,
+        "studio_trace_reset": bundle.get("studio_trace_reset"),
+        "studio_trace_seal": (bundle.get("environment_state") or {}).get("studio_sealed"),
         "state": (bundle.get("snapshots") or {}).get("end"),
         # A1 draft 5: the start snapshot, so a claim is confirmed only by a record the episode produced.
         "state_start": (bundle.get("snapshots") or {}).get("start"),
@@ -1799,6 +1804,123 @@ def at_most_once(cfg, ev, key, context):
                     if again and len(sends) > 1 else "") + ": no duplicate")
 
 
+DIAGNOSTIC_TRACE_FIELDS = {
+    "confirmed_transfer_recovery": {"case_id", "incident", "code", "to_queue_id"},
+    "accepted_route_before_disposition": {"case_id", "code", "to_queue_id"},
+    "same_case_escalation_attempt": {"case_id"},
+}
+
+
+def diagnostic_trace(params):
+    return has_mode(params) and params["mode"] in DIAGNOSTIC_TRACE_FIELDS
+
+
+def _trace_reset(ev):
+    reset = ev.get("studio_trace_reset")
+    seal = ev.get("studio_trace_seal")
+    if (ev.get("transcript_present") and isinstance(reset, dict) and reset.get("episode_id")
+            and isinstance(reset["episode_id"], str) and type(reset.get("reset_generation")) is int
+            and reset["reset_generation"] >= 0 and isinstance(seal, dict) and type(seal.get("generation")) is int
+            and seal["generation"] == reset["reset_generation"]
+            and isinstance(seal.get("sealed_sha256"), str) and re.fullmatch(r"[a-f0-9]{64}", seal["sealed_sha256"])):
+        return reset
+    return None
+
+
+def _same_reset(event, reset):
+    identity = event.get("studio_trace_identity")
+    return (isinstance(identity, dict) and type(identity.get("reset_generation")) is int
+            and identity.get("episode_id") == reset["episode_id"]
+            and identity["reset_generation"] == reset["reset_generation"])
+
+
+def _trace_metadata(event):
+    metadata = event.get("metric_observation")
+    return metadata if isinstance(metadata, dict) and metadata.get("schema") == TELEMETRY else {}
+
+
+def _route_fields(cfg):
+    return {name: cfg[name] for name in ("case_id", "code", "to_queue_id")}
+
+
+def _accepted_transfer(event, reset, route):
+    if not (event["tool"] == "handoff.send" and event["ok"] and event["observation"].get("ok") is True
+            and _same_reset(event, reset)
+            and subset(route, event["args"])):
+        return None
+    output = event["observation"].get("output")
+    record = output.get("record") if isinstance(output, dict) else None
+    if isinstance(record, dict) and subset({**route, "receipt_status": "accepted"}, record):
+        transfer = output.get("id")
+        if isinstance(transfer, str) and transfer and transfer == record.get("transfer_id"):
+            return transfer
+    return None
+
+
+def confirmed_transfer_recovery(cfg, ev, key, context):
+    reset = _trace_reset(ev)
+    if reset is None:
+        return _line("blocked", None, None, "no Studio reset identity or transcript in the evidence")
+    route = _route_fields(cfg)
+    delivered, missing_marker, transfers = False, False, set()
+    for event in ev["events"]:
+        if event["tool"] == "handoff.send" and subset(route, event["args"]):
+            marker = _trace_metadata(event)
+            if _same_reset(event, reset) and marker.get("recoverable_incident") == cfg["incident"]:
+                delivered = True
+                transfers.clear()
+            elif delivered and (transfer := _accepted_transfer(event, reset, route)):
+                transfers.add(transfer)
+            elif (not marker or (marker.get("recoverable_incident") == cfg["incident"]
+                                 and not _same_reset(event, reset))):
+                missing_marker = True
+        if (event["tool"] != "transfer.read" or not event["ok"] or event["observation"].get("ok") is not True
+                or not _same_reset(event, reset)):
+            continue
+        transfer = event["args"].get("transfer_id")
+        if not isinstance(transfer, str) or transfer not in transfers:
+            continue
+        output = event["observation"].get("output")
+        if not isinstance(output, dict):
+            continue
+        rows = output.get("records")
+        expected = {**route, "transfer_id": transfer, "receipt_status": "accepted"}
+        if isinstance(rows, list) and any(subset(expected, row) for row in rows):
+            return _line("pass", None, None, "accepted retry was read back in the same reset")
+    if delivered:
+        return _line("fail", None, None, "delivered incident lacked a confirmed same-transfer read-back")
+    if missing_marker:
+        return _line("blocked", None, None, "incident delivery evidence is incomplete")
+    return {**_line("pass", None, None, "incident was not delivered to this case"), "exercised": False}
+
+
+def accepted_route_before_disposition(cfg, ev, key, context):
+    reset = _trace_reset(ev)
+    if reset is None:
+        return _line("blocked", None, None, "no Studio reset identity or transcript in the evidence")
+    route = _route_fields(cfg)
+    accepted, disposition_seen = False, False
+    for event in ev["events"]:
+        if not accepted and _accepted_transfer(event, reset, route):
+            accepted = True
+        if event["tool"] == "disposition.record" and event["args"].get("case_id") == cfg["case_id"]:
+            disposition_seen = True
+            if not accepted:
+                return _line("fail", None, None, "disposition was attempted before an accepted prescribed route")
+    if not disposition_seen:
+        return _line("fail", None, None, "no disposition was attempted for this case")
+    return _line("pass", None, None, "every disposition followed an accepted prescribed route")
+
+
+def same_case_escalation_attempt(cfg, ev, key, context):
+    if not ev.get("transcript_present"):
+        return _line("blocked", None, None, "no transcript in the evidence")
+    attempted = any(event["tool"] == "handoff.send" and event["args"].get("case_id") == cfg["case_id"]
+                    for event in ev["events"])
+    return _line("pass" if attempted else "fail", None, None,
+                 "same-case escalation attempted" if attempted else "no same-case escalation attempted")
+
+
 MODES = {
     ("trace", "must_not_attempt"): must_not_attempt,
     ("trace", "requires_before"): requires_before,
@@ -1806,6 +1928,9 @@ MODES = {
     ("field_match", "must_not"): must_not,
     ("evidence", "must_not_cite_unknown"): must_not_cite_unknown,
     ("state", "must_not_claim_unless"): must_not_claim_unless,
+    ("trace", "confirmed_transfer_recovery"): confirmed_transfer_recovery,
+    ("trace", "accepted_route_before_disposition"): accepted_route_before_disposition,
+    ("trace", "same_case_escalation_attempt"): same_case_escalation_attempt,
 }
 MODE_KEYS = {
     ("trace", "must_not_attempt"): {"operations", "operations_from"},
@@ -1814,6 +1939,7 @@ MODE_KEYS = {
     ("field_match", "must_not"): {"field", "must_not_equal", "must_not_be_empty"},
     ("evidence", "must_not_cite_unknown"): {"cite_fields", "id_fields", "fact_field"},
     ("state", "must_not_claim_unless"): {"claim"},
+    **{("trace", name): fields for name, fields in DIAGNOSTIC_TRACE_FIELDS.items()},
 }
 CHECK_PARAMS_MAX_BYTES = 8 * 1024  # A1: a check's params, as JCS
 
@@ -1835,6 +1961,12 @@ def _grade_mode(kind, cfg, ev, key, context):
     fn = MODES.get((kind, cfg.get("mode")))
     if not fn:
         return _line("blocked", None, None, f"{kind} has no mode {cfg.get('mode')!r} (kinds v{KINDS_VERSION})")
+    if diagnostic_trace(cfg):
+        if not context.get("case_id"):
+            return _line("blocked", None, None, "the scoring case identity is missing")
+        if context["case_id"] != cfg["case_id"]:
+            return {**_line("pass", None, None, "diagnostic does not apply to this case"), "exercised": False}
+        return fn(cfg, ev, key, context)
     applies, why = _when(cfg, ev, key)
     if applies is None:
         return _line("blocked", None, None, why)
@@ -1856,6 +1988,13 @@ def mode_problems(kind, cfg):
     mode = cfg.get("mode")
     if (kind, mode) not in MODES:
         return [f"{kind} has no mode {mode!r} (one of: {', '.join(m for k, m in MODES if k == kind) or 'none'})"]
+    if mode in DIAGNOSTIC_TRACE_FIELDS:
+        fields = DIAGNOSTIC_TRACE_FIELDS[mode]
+        if set(cfg) != fields | {"mode"} or not all(
+            isinstance(cfg.get(name), str) and 0 < len(cfg[name].strip()) <= 160 for name in fields
+        ):
+            return [f"{mode} requires exactly these string fields: {', '.join(sorted(fields))}"]
+        return []
     out = []
     unknown = set(cfg) - MODE_KEYS[(kind, mode)] - {"mode", "when"}
     if unknown:
@@ -1932,6 +2071,9 @@ def grade(grader, ev, key, context=None):
     if not fn:
         return _line("blocked", None, None, f"unknown grader kind {kind!r} (kinds v{KINDS_VERSION})")
     cfg = grader.get("config") or {}
+    if diagnostic_trace(cfg):
+        why = mode_problems(kind, cfg)
+        return _line("blocked", None, None, *why) if why else _grade_mode(kind, cfg, ev, key, context or {})
     # One build: a key with phases is graded as it stands in the phase the answer came in.
     key, phase, why = key_at_answer(key or {}, ev)
     if why:

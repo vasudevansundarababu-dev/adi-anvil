@@ -147,7 +147,7 @@ def readiness(profile, specs, criteria_by_task):
             if missing:
                 problems.append(f"{sid} lacks planned opportunities for {', '.join(missing)}")
         for case in cases:
-            available = criteria_by_task.get((case.task_id, case.revision), set())
+            available = criteria_by_task.get(case.key, criteria_by_task.get((case.task_id, case.revision), set()))
             refs = [ref for group in case.checks.values() for ref in group]
             refs.extend(cohort.check for cohort in (*case.recoveries, case.clarification, case.escalation,
                                                     case.completion) if cohort)
@@ -161,8 +161,15 @@ def readiness(profile, specs, criteria_by_task):
     return details, list(dict.fromkeys(problems))
 
 
-def grader_receipts(graders):
-    return {(cid, block) for cid, grader in graders.items() for block in (None, f"{cid}:{grader['kind']}")}
+def grader_receipts(graders, case_id=None):
+    from anvil.rlgym.scoring import kinds
+
+    return {
+        (cid, block)
+        for cid, grader in graders.items()
+        if not kinds.diagnostic_trace(grader.get("config")) or grader["config"]["case_id"] == case_id
+        for block in (None, f"{cid}:{grader['kind']}")
+    }
 
 
 def measurement(numerator, denominator, scale=1, reason=None):

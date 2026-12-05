@@ -126,7 +126,8 @@ def grade_all(c, episode, prof, bundle, key, invoke=None, episode_context=None, 
         else:
             # A1: a control's check reads what admission froze with it (the activation's refused operations) and what
             # this episode's case gave the agent (its subject).
-            out[cid] = kinds.grade(grader, ev, key, {**(grader.get("context") or {}), **(episode_context or {})})
+            out[cid] = kinds.grade(grader, ev, key, {**(grader.get("context") or {}), **(episode_context or {}),
+                                                    "case_id": episode.get("case_id")})
     return out
 
 
@@ -314,10 +315,10 @@ def known_case(c, ws, row, case):
     cfg = row["config"] or {}
     grader = {"kind": cfg.get("kind"), "config": cfg.get("params") or {}}
     evidence = case.get("evidence") or {}
-    context, unknown = None, []
+    context, unknown = {"case_id": case.get("case_id")}, []
     if kinds.reads_subject(grader["config"]) and isinstance(case.get("subject"), dict):
         # A1 draft 5 §2.6: a known case of a check that reads the subject carries its own (the worked example's case's).
-        context = {"subject": case["subject"]}
+        context["subject"] = case["subject"]
     if grader["config"].get("operations_from") == "refuse":
         # A1: a check on the template's refused operations is qualified on its own template version's list (the one
         # Studio drafted it from), as admission freezes a run's list from the project's activation.
