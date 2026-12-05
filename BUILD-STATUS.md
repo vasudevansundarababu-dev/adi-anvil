@@ -1,5 +1,13 @@
 # Build status
 
+## UC1 report coverage and scorer attribution — 5 December 2026
+
+The report shows the known grader kind and passed/scorable receipt counts. The scorecard separates rubric-graded submissions and provider refusals, exposes actual denominators and missing configuration, and lists missing metrics in preflight. The rubric picker selects a compatible configuration and clears obsolete pins. Official grading and stored run history stay intact.
+
+The [16-metric UC1 qualification runbook](docs/runbooks/uc1-all-16-metric-qualification.md) assigns exact inputs and acceptance checks to Authoring, Studio and RL Gym. Run-0276 remains a partial-coverage historical pilot. Full admission still requires the matched approved successor and a no-spend fixture check.
+
+Verified 2,279 backend unit tests with three expected failures, the new focused rubric receipt test, 20 isolated PostgreSQL tests including real 11-page PDF generation, web typecheck and production build, Ruff and diff validation. No paid model call was made.
+
 ## RL Gym Anthropic refusal evidence — 5 December 2026
 
 The Anthropic adapter carries the provider's optional `stop_details` object into the matching sealed refusal turn, beside the response ID and stop reason. Responses without a details object still use the existing trace shape. The change leaves retry and scoring behavior intact. The run-0276 historical refusal category is still unknown.

@@ -621,9 +621,12 @@ function NewRun() {
                           {(() => {
                             const coverage: Record<string, number> = check.metric_coverage[m.system_id] ?? {};
                             const ids = Object.keys(coverage).filter((key) => coverage[key] > 0).sort();
+                            const missing = Array.from({ length: 16 }, (_, i) => 'E' + String(i + 1).padStart(2, '0'))
+                              .filter((key) => !(coverage[key] > 0));
                             return <details>
                               <summary>{ids.length}/16 metrics</summary>
                               <small>{ids.map((key) => `${key} (${coverage[key]})`).join(' · ')}</small>
+                              {missing.length > 0 && <small className="block">Missing coverage: {missing.join(', ')}</small>}
                             </details>;
                           })()}
                         </td>}

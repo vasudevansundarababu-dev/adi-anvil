@@ -534,12 +534,16 @@ export function RubricCriteria({
   const [failure, setFailure] = useState<GymApiError | null>(null);
   function start(r: any) {
     const first = r.candidates.find((c: any) => c.qualified) ?? r.candidates[0];
+    const existing = r.candidates.find((c: any) => c.configuration_id === r.rule?.configuration_id);
+    const retainPin = r.rule?.kind === 'pinned' && existing?.versions?.some(
+      (v: any) => v.state === 'qualified' && v.version === r.rule.pinned_version,
+    );
     setFailure(null);
     setOpen(r.criterion_id);
     setForm({
-      configuration_id: r.rule?.configuration_id ?? first?.configuration_id ?? '',
-      kind: r.rule?.kind ?? 'latest_qualified',
-      pinned_version: r.rule?.pinned_version ?? '',
+      configuration_id: existing?.configuration_id ?? first?.configuration_id ?? '',
+      kind: retainPin ? 'pinned' : 'latest_qualified',
+      pinned_version: retainPin ? r.rule.pinned_version : '',
       reason: '',
     });
   }
@@ -638,7 +642,9 @@ export function RubricCriteria({
                               Configuration
                               <select
                                 value={form.configuration_id}
-                                onChange={(e) => setForm({ ...form, configuration_id: e.target.value, pinned_version: '' })}
+                                onChange={(e) => setForm({
+                                  ...form, configuration_id: e.target.value, kind: 'latest_qualified', pinned_version: '',
+                                })}
                               >
                                 {r.candidates.map((c: any) => (
                                   <option key={c.configuration_id} value={c.configuration_id}>
@@ -684,7 +690,7 @@ export function RubricCriteria({
                           {r.candidates.length > 0 && (
                             <button
                               className="primary"
-                              disabled={!form.configuration_id || !form.reason.trim()}
+                              disabled={!cfg?.qualified || !form.reason.trim()}
                               onClick={() => save(r)}
                             >
                               Save binding

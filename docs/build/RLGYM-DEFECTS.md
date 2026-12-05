@@ -2,6 +2,12 @@
 
 Local list until the owner logs them in the tracker. Newest first.
 
+## UC1 report hides known rubric scorers and their denominators (5 Dec 2026)
+
+- **Observed:** Run-0276 listed qualified evaluator IDs but rendered Unknown scorer for every rubric row. C3/C4 appeared as 17% without the one-of-six scorable receipt count.
+- **Cause:** Rubric rows carry a verified label separately from the optional verifier description. The web table passed only the description to the scorer label and displayed a derived rate without the underlying counts.
+- **Status:** Fixed in the coverage report release. Rubric rows identify the grader kind and show passed and scorable counts per model, criterion and evaluator version.
+
 ## Anthropic refusal details dropped from sealed evidence (5 Dec 2026)
 
 - **Observed:** Two Haiku v12 cases in run-0276 returned four provider refusals in total. The sealed turns retained the stop reason and provider response ID. The classifier category and explanation could not be recovered from the stored evidence.
@@ -49,8 +55,7 @@ Local list until the owner logs them in the tracker. Newest first.
   option, enter a reason, and save without operating the dropdown. Verify the visible option matches the submitted
   configuration and both bindings resolve. Also cover a still-valid pinned rule and no qualified candidates. Run web
   tests and type checking before release.
-- **Status:** queued for the next RL Gym build at the owner's request. Release requires the owner's typed go, a
-  backup and zero active runs. Include the binding smoke check with the normal post-deploy verification.
+- **Status:** Fixed in the coverage report release. The picker retains only compatible configurations and qualified pins and clears the prior pin on configuration change.
 
 ## D-018 Template validate replays a stale answer under the same Idempotency-Key (medium)
 

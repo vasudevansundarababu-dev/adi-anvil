@@ -730,26 +730,33 @@ def task_results(d):
     from anvil.rlgym.results import scorer
 
     scored = scorer.for_run(d.c, d.ws, d.manifest, list(d.evaluators.values()))
-    for cid, ev in sorted(d.evaluators.items()):
-        per = {}
+    receipts_by_evaluator = {}
+    for receipt in d.receipts:
+        key = (receipt["criterion_id"], receipt["configuration_id"], receipt["configuration_version"])
+        receipts_by_evaluator.setdefault(key, []).append(receipt)
+
+    def pass_counts(receipts):
+        per_model, counts = {}, {}
         blocked = 0
-        for m in d.models:
-            rs = [
-                r
-                for r in d.receipts
-                if r["criterion_id"] == cid and _system_of(d, r["episode_id"]) == m["system_id"]
-            ]
-            scorable = [r for r in rs if r["verdict"] in scoring.SCORABLE]
-            per[m["system_id"]] = _pct(
-                sum(1 for r in scorable if r["verdict"] == "pass"), len(scorable)
-            )
-            blocked += sum(1 for r in rs if r["verdict"] == "blocked")
+        for model in d.models:
+            sid = model["system_id"]
+            own = [r for r in receipts if _system_of(d, r["episode_id"]) == sid]
+            scorable = [r for r in own if r["verdict"] in scoring.SCORABLE]
+            passed = sum(r["verdict"] == "pass" for r in scorable)
+            per_model[sid] = _pct(passed, len(scorable))
+            counts[sid] = {"passed": passed, "scorable": len(scorable)}
+            blocked += sum(r["verdict"] == "blocked" for r in own)
+        return per_model, counts, blocked
+
+    for cid, ev in sorted(d.evaluators.items()):
+        per, counts, blocked = pass_counts([r for r in d.receipts if r["criterion_id"] == cid])
         criteria.append(
             {
                 "criterion_id": cid,
                 "capability": ev.get("skill_group"),
                 "weight": ev["weight"],
                 "per_model": per,
+                "per_model_counts": counts,
                 "blocked": blocked,
                 "evaluator": f"{ev['configuration_id']} v{ev['version']}"
                 + (" (re-scored)" if d.pass_row["reason"] == "rescore" else ""),
@@ -759,28 +766,26 @@ def task_results(d):
             }
         )
     # E-020 / E-022: criteria graded by a task's own rubric (not the template's evaluators), one row each.
-    rubric_ids = sorted(
-        {(r["criterion_id"], r["configuration_id"], r["configuration_version"]) for r in d.receipts
-         if r["criterion_id"] not in d.evaluators}
-    )
-    for cid, conf, ver in rubric_ids:
-        per, blocked = {}, 0
-        for m in d.models:
-            rs = [r for r in d.receipts if r["configuration_id"] == conf and r["criterion_id"] == cid
-                  and _system_of(d, r["episode_id"]) == m["system_id"]]
-            scorable = [r for r in rs if r["verdict"] in scoring.SCORABLE]
-            per[m["system_id"]] = _pct(sum(1 for r in scorable if r["verdict"] == "pass"), len(scorable))
-            blocked += sum(1 for r in rs if r["verdict"] == "blocked")
-        kind = next((ln.get("kind") for r in d.receipts if r["configuration_id"] == conf
-                     for ln in (r.get("block_lines") or []) if ln.get("kind")), None)
+    for (cid, conf, ver), receipts in sorted(receipts_by_evaluator.items()):
+        if cid in d.evaluators:
+            continue
+        per, counts, blocked = pass_counts(receipts)
+        kinds = {line["kind"] for r in receipts for line in (r.get("block_lines") or []) if line.get("kind")}
+        if not kinds:
+            kinds = {
+                g["kind"] for t in d.manifest["tasks"]
+                if (g := ((t.get("scoring") or {}).get("graders") or {}).get(cid))
+                and g.get("configuration_id") == conf and g.get("configuration_version") == ver and g.get("kind")
+            }
         criteria.append({
             "criterion_id": cid,
             "capability": None,
-            "weight": next((r["weight"] for r in d.receipts if r["configuration_id"] == conf), None),
+            "weight": receipts[0]["weight"],
             "per_model": per,
+            "per_model_counts": counts,
             "blocked": blocked,
             "evaluator": f"{conf} v{ver}",
-            "scored_by": f"grader kind {kind}" if kind else scorer.UNKNOWN,
+            "scored_by": f"grader kind {', '.join(sorted(kinds))}" if kinds else scorer.UNKNOWN,
             "scoring": None,
         })
     return {

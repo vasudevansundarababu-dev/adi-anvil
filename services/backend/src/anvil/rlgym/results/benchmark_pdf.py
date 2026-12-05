@@ -21,7 +21,7 @@ def render(view, appendix):
 
     def value(cell, unit, metric, detailed=False):
         if cell["value"] is None:
-            return {"not_applicable": "N/A", "no_eligible_observations": "No observations",
+            return {"not_applicable": "No configured cases", "no_eligible_observations": "No observations",
                     "insufficient_sample": "Insufficient sample"}.get(cell.get("status"), "Unmeasured")
         shown = e(f"{cell['value']:g} {unit}")
         detail = cell.get("breakdown") or {}
@@ -43,8 +43,13 @@ def render(view, appendix):
                 if visual and cell["value"] is not None and unit == "%":
                     width = max(0, min(100, cell["value"]))
                     shown += f'<div class="bar" style="width:{width}%"></div>'
-                elif not visual and cell.get("denominator") is not None:
-                    shown += "<br><small>" + e(f"{cell['numerator']:g} / {cell['denominator']}") + "</small>"
+                if cell.get("denominator") is not None:
+                    counts_text = (f"USD {cell['numerator']:.4f} / {cell['denominator']} verified successes"
+                                   if metric["id"] == "E13" else f"{cell['numerator']:g} / {cell['denominator']}")
+                    shown += "<br><small>" + e(counts_text) + "</small>"
+                elif cell.get("coverage"):
+                    c = cell["coverage"]
+                    shown += "<br><small>" + e(f"{c['observations']} / {c['configured_episodes']} observed") + "</small>"
                 line.append(shown)
             rows.append(line)
         return table(["Metric", *names], rows)
@@ -65,7 +70,7 @@ def render(view, appendix):
     base = f"<p>{e(h['run_id'])} · {e(h['name'])} · {e(h['environment'])} · scoring pass {e(h['pass']['number'])}</p>"
     summary = counts((("assigned", "Assigned"), ("passed", "Passed"), ("failed", "Rubric failure"),
                       ("refused", "Provider refusal"), ("runtime_error", "Runtime error"),
-                      ("cancelled", "Cancelled"), ("ungraded", "Ungraded"), ("graded", "Verified grades")))
+                      ("cancelled", "Cancelled"), ("ungraded", "Ungraded"), ("rubric_graded", "Rubric-graded")))
     repeat_table = table(["Model", "Trials", "Complete cases", "Any pass", "All pass"], [
         [e(m["name"]), e(r["k"]), e(f"{r['complete']}/{r['groups']}"), e(r["any"]), e(r["all"])]
         for m in models if (r := cards["repeat"].get(m["system_id"]))

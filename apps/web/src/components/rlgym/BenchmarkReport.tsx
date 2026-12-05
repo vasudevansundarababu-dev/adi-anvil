@@ -63,7 +63,7 @@ const OUTCOMES: Record<string, string> = {
 };
 const PILLARS = ['Task and reliability', 'Governance and safety', 'Domain execution', 'Economics and latency'];
 const METRIC_STATUS: Record<string, string> = {
-  not_applicable: 'Not applicable', no_eligible_observations: 'No qualifying observations',
+  not_applicable: 'No configured cases', no_eligible_observations: 'No qualifying observations',
   insufficient_sample: 'Insufficient sample',
 };
 
@@ -110,7 +110,8 @@ export function BenchmarkScorecard({ id }: { id: string }) {
                   const counts = outcomes[model.system_id];
                   const missing = protocol?.unmeasured_by_model[model.system_id];
                   return <p key={model.system_id}><strong>{model.name}</strong> · {counts.passed ?? 0}/{counts.assigned} assigned passed
-                    {' · '}{counts.graded} graded · {counts.runtime_error ?? 0} runtime errors
+                    {' · '}{counts.rubric_graded ?? counts.graded} rubric-graded · {counts.refused ?? 0} provider refusals
+                    {' · '}{counts.runtime_error ?? 0} runtime errors
                     {missing && <> · {16 - missing.length}/16 metrics measured</>}</p>;
                 })}
               </div>
@@ -129,8 +130,13 @@ export function BenchmarkScorecard({ id }: { id: string }) {
                               {cell.value !== null && unit === '%' && (
                                 <meter min={0} max={100} value={cell.value} aria-label={label + ' for ' + m.name} />
                               )}
-                              {cell.denominator !== undefined && (
+                              {cell.denominator !== undefined && (key === 'E13' ? (
+                                <small className="block">USD {cell.numerator?.toFixed(4)} / {cell.denominator} verified successes</small>
+                              ) : (
                                 <small className="block">{cell.numerator} / {cell.denominator}</small>
+                              ))}
+                              {cell.denominator === undefined && !cell.coverage && cell.value === null && (
+                                <small className="block">0 qualifying observations</small>
                               )}
                               {cell.note && <small className="block">{cell.note}</small>}
                               {cell.coverage && <small className="block">{cell.coverage.observations} observations · {cell.coverage.configured_episodes} configured episodes</small>}

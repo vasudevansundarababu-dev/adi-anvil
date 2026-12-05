@@ -125,6 +125,7 @@ def scorecard(d, rows=None):
         counts = Counter(r["outcome"] for r in mine)
         graded = [r["score"] for r in mine if r["score"] is not None]
         outcomes[sid] = {"assigned": len(mine), **dict(counts), "graded": len(graded),
+                         "rubric_graded": counts["passed"] + counts["failed"],
                          "mean": round(statistics.fmean(graded), 2) if graded else None}
         vals = {"E01": measurement(sum(r["outcome"] == "passed" for r in first), len(first), 100)}
         if protocol:
@@ -153,7 +154,8 @@ def scorecard(d, rows=None):
         spend = spends[sid]
         if spend["n"]:
             vals["E13"] = measurement(float(spend["cost"]), counts["passed"],
-                                      reason="Ledger includes recorded estimates for ambiguous calls.")
+                                      reason=("No verified successes. " if not counts["passed"] else "")
+                                      + "Ledger includes recorded estimates for ambiguous calls.")
         samples = [
             t / 1000 for r in mine if r["score"] is not None
             if isinstance(t := timings[r["episode_id"]].get("wall_ms"), (int, float)) and t >= 0

@@ -537,14 +537,19 @@ function TasksView({ id, v, models }: { id: string; v: any; models: Model[] }) {
         ]}
         rows={criteria.slice((page - 1) * 10, page * 10).map((c: any) => [
           c.criterion_id,
-          <Link key="c" href={drill(id, 'capability', c.capability)}>
+          c.capability ? <Link key="c" href={drill(id, 'capability', c.capability)}>
             {c.capability}
-          </Link>,
-          ...models.map((m) => pct(c.per_model[m.system_id])),
+          </Link> : '—',
+          ...models.map((m) => {
+            const count = c.per_model_counts?.[m.system_id];
+            return <span key={m.system_id}>{pct(c.per_model[m.system_id])}
+              {count && <small className="block">{count.passed} / {count.scorable} scorable</small>}
+            </span>;
+          }),
           c.blocked,
           c.evaluator,
           <span key="s" style={{ textAlign: 'left' }}>
-            <ScoredBy s={c.scoring} />
+            <ScoredBy s={c.scoring ?? { scored_by: c.scored_by ?? 'Unknown scorer' }} />
             <HowScored s={c.scoring} />
           </span>,
         ])}
