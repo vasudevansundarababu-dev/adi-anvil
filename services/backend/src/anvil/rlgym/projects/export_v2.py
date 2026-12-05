@@ -431,7 +431,13 @@ def receive(c, ws, actor, project_id, body):
     blocked, bindable = [], projects._bindable(c, ws, project_id)
     for p in prepared:
         _import_task(c, ws, project_id, body, p, profile, bindable, counts, blocked)
-    return projects.finish_export(c, ws, actor, project_id, body, counts, blocked, bindable, moved)
+    pilot = None
+    if "pilot_protocol" in body:
+        from anvil.rlgym.projects.pilot_preparation import prepare
+
+        pilot = prepare(c, ws, project_id, activation, prepared, body["pilot_protocol"])
+    return projects.finish_export(c, ws, actor, project_id, body, counts, blocked, bindable, moved,
+                                  pilot_preparation=pilot)
 
 
 def _import_task(c, ws, project_id, body, p, profile, bindable, counts, blocked):

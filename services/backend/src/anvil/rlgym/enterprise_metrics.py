@@ -161,6 +161,10 @@ def readiness(profile, specs, criteria_by_task):
     return details, list(dict.fromkeys(problems))
 
 
+def grader_receipts(graders):
+    return {(cid, block) for cid, grader in graders.items() for block in (None, f"{cid}:{grader['kind']}")}
+
+
 def measurement(numerator, denominator, scale=1, reason=None):
     return {"value": round(scale * numerator / denominator, 4) if denominator else None,
             "numerator": numerator, "denominator": denominator, "note": reason,

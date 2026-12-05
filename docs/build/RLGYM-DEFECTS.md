@@ -7,7 +7,7 @@ Local list until the owner logs them in the tracker. Newest first.
 - **Evidence on serving df11673:** Kimi in run-0275 had 8 assigned episodes, 3 that ended scored, and 5 runtime errors. One errored episode kept a stored zero during the separately logged retry incident. The overview uses any numeric score, so it can display 4 scored, 1 pass, a 25% pass rate, and mean 43.75. The terminal scored cohort is 3 cases with 1 pass and mean 58.33. Operational success was 1/8.
 - **Impact:** A stale score can change the report denominator, average, and comparison. The runner fix prevents the observed recurrence. Historical report handling still needs a presentation fix.
 - **Acceptance:** Report 8 assigned, 3 graded, 1 pass, 2 rubric failures, 5 runtime errors, and one excluded stored score for Kimi. Show operational success and graded pass separately. Freeze the cohort definition for comparisons and use the same numbers in web, PDF and CSV. Preserve the existing score history and the original report revision.
-- **Status:** Reporting change proposed for owner review. No scoring or serving change from this audit.
+- **Status:** Fixed and deployed locally in `e16d8c0`. The historical report excludes the stale score.
 
 ## Paid episode can be reassigned while its original attempt is still running (P1, 5 Dec 2026)
 
@@ -21,7 +21,7 @@ Local list until the owner logs them in the tracker. Newest first.
 - **Priority:** P1 and a release gate for another paid Together run. The race can duplicate paid work, let stale work
   alter state or evidence, and leave an errored episode with a stored score.
 - **Next-build plan:** [Runner recovery and model skills scoring](../agent-team/runs/rlgym-runner-skills-20261205/plan.md).
-- **Status:** fix implemented in `forge-v2-rlgym-onebuild`, pending release review and owner deployment go.
+- **Status:** Fixed and deployed locally in `e16d8c0` with schema revision 093. Parallel lanes are enabled with two workers. The latest Together run predates the fix.
   Migration 090, all 35 disposable PostgreSQL E-017 tests and 2,261 backend unit tests passed (3 expected failures).
   No deployment or provider call was made.
 

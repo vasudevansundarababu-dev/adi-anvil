@@ -109,6 +109,10 @@ def routes():
         ws: str, pid: str, request: Request, body: dict = Body(default_factory=dict)
     ):
         with scope(request, ws, services=FORGE, people=False) as ctx:
+            if "pilot_protocol" in body:
+                # Serialize before the receipt lookup, including a first export without a project row.
+                ctx.c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                              (f"pilot-export:{ctx.ws}:{pid}",))
             return ok(
                 idempotent(
                     ctx,

@@ -584,7 +584,7 @@ def project_for_export(c, ws, actor, project_id, body, activation, t):
     return moved
 
 
-def finish_export(c, ws, actor, project_id, body, counts, blocked, bindable, moved):
+def finish_export(c, ws, actor, project_id, body, counts, blocked, bindable, moved, *, pilot_preparation=None):
     """After an export's tasks are stored: project state, the default suite, the receipt, events, audit."""
     from anvil.rlgym.common import Actor
     from anvil.rlgym.suites import service as suites
@@ -602,6 +602,7 @@ def finish_export(c, ws, actor, project_id, body, counts, blocked, bindable, mov
         "default_suite_version": default_suite,
         # D-189: only when this export moved the project, so other receipts keep their shape.
         **({"template_moved": moved} if moved else {}),
+        **({"pilot_preparation": pilot_preparation} if pilot_preparation else {}),
     }
     receipt["receipt_sha256"] = sha(receipt)
     c.execute(

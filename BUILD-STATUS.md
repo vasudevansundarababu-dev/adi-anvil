@@ -1,5 +1,13 @@
 # Build status
 
+## RL Gym Authoring Re-export pilot preparation — 5 December 2026
+
+The build accepts Authoring’s optional signed eight-case pilot protocol and returns a prepared draft ID or a blocked reason in the import receipt. Normal exports keep their existing receipt. The handoff pins the imported task revision, exact cases and Studio environment, validates qualified grader receipts, and leaves Save and run admission with the existing owner workflow. Transport retries return the stored receipt. A fresh export using the same approved protocol reuses the matching suite.
+
+Verified 18 targeted tests using isolated PostgreSQL migrated through 093 with model providers disabled, including signed-content tampering, missing and mismatched grader receipts, exact draft selection, replay, owner edits and all three paid-attempt recovery regressions. The build is staged for after the current pilot. Serving remains `e16d8c0`, including the deployed P1 retry and stale-score report fixes. There has been no post-fix paid Together run.
+
+See the [pilot export handoff](docs/build/RLGYM-PILOT-EXPORT-HANDOFF.md) for the cross-app contract.
+
 ## RL Gym workflow evidence for UC1–UC4 and KYC — 5 December 2026
 
 The shared case report can display pinned SME workflow steps with an independent ordering check, paginated HTML drill-down and optional PDF appendix. Protocols can opt in to verified final-output completion. The runner seals the submission time, and the selected pass's official verdict and acceptance receipt qualify the measurement. Legacy S7 now supports optional private in-process diagnostic graders against existing approved reference fields. Their zero-weight receipts do not change the official grade.

@@ -19,7 +19,7 @@ from psycopg.types.json import Jsonb
 from anvil.rlgym import integrations
 from anvil.rlgym.catalog import selection
 from anvil.rlgym.common import GymError, audit, emit, new_id, require, sha
-from anvil.rlgym.enterprise_metrics import Profile, readiness
+from anvil.rlgym.enterprise_metrics import Profile, grader_receipts, readiness
 from anvil.rlgym.runs import (
     aliasing,
     clauses,
@@ -775,15 +775,11 @@ def admission_check(ctx, body):
             available = {}
             for task in tasks:
                 prof = task.get("scoring") or {}
-                available[task["task_id"], task["revision"]] = bound if prof.get("source") != "rubric" else {
-                    (cid, block) for cid, grader in prof["graders"].items()
-                    for block in (None, f"{cid}:{grader['kind']}")
-                }
+                available[task["task_id"], task["revision"]] = (
+                    grader_receipts(prof["graders"]) if prof.get("source") == "rubric" else bound
+                )
                 if prof.get("diagnostic_graders"):
-                    available[task["task_id"], task["revision"]] = bound | {
-                        (cid, block) for cid, grader in prof["diagnostic_graders"].items()
-                        for block in (None, f"{cid}:{grader['kind']}")
-                    }
+                    available[task["task_id"], task["revision"]] = bound | grader_receipts(prof["diagnostic_graders"])
             coverage, gaps = readiness(profile, resolved.get("specs", []), available)
             for line in lines:
                 if (by_metric := coverage.get(line["system_id"])) is not None:
