@@ -4,6 +4,7 @@ as "provider refused", which no score, pass rate or leaderboard counts. Fake mod
 import inspect
 
 from anvil.rlgym.live import agent as la
+from anvil.rlgym.live.gateway import _anthropic
 from anvil.rlgym.scoring import service as scoring
 
 
@@ -53,6 +54,33 @@ def test_two_refusals_end_the_episode_as_provider_refused():
     )
     assert actions[-1] == {"final": None}
     assert log["provider_refused"]["refusals"] == 2 and log["provider_refused"]["turns"] == [2, 4]
+
+
+def test_anthropic_stop_details_are_preserved_per_refusal_turn():
+    first = {"type": "refusal", "category": "default", "explanation": "Example provider explanation."}
+    second = {"type": "refusal", "category": "default", "explanation": None, "recommended_model": None}
+    responses = [
+        {"content": [{"type": "text", "text": TOOL}], "stop_reason": "end_turn", "stop_details": None},
+        {"id": "msg_first", "stop_reason": "refusal", "stop_details": first},
+        {"id": "msg_second", "stop_reason": "refusal", "stop_details": second},
+    ]
+    actions, log, sent = drive([_anthropic(response) for response in responses])
+    assert actions[-1] == {"final": None} and sent[1] == sent[2]
+    assert "stop_details" not in log["turns"][0]
+    assert [(t["request_id"], t["stop_details"]) for t in log["turns"][1:]] == [
+        ("msg_first", first), ("msg_second", second),
+    ]
+    assert log["provider_refused"]["turns"] == [2, 3]
+
+
+def test_anthropic_refusal_without_a_details_object_is_still_recorded():
+    actions, log, _ = drive([
+        _anthropic({"stop_reason": "refusal"}),
+        _anthropic({"stop_reason": "refusal", "stop_details": "unknown"}),
+    ])
+    assert actions == [{"final": None}]
+    assert log["provider_refused"]["turns"] == [1, 2]
+    assert all("stop_details" not in turn for turn in log["turns"])
 
 
 def test_a_refusal_does_not_use_the_format_nudge_and_the_nudge_resets():

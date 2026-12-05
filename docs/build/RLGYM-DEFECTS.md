@@ -2,6 +2,13 @@
 
 Local list until the owner logs them in the tracker. Newest first.
 
+## Anthropic refusal details dropped from sealed evidence (5 Dec 2026)
+
+- **Observed:** Two Haiku v12 cases in run-0276 returned four provider refusals in total. The sealed turns retained the stop reason and provider response ID. The classifier category and explanation could not be recovered from the stored evidence.
+- **Cause:** The Anthropic adapter did not carry the optional `stop_details` object into the agent trace.
+- **Acceptance:** Preserve the returned object on each refusal turn alongside its provider response ID. Preserve the existing refusal retry, scoring, and evidence visibility. Handle responses that omit details.
+- **Status:** Implemented for the next RL Gym build. The cause of the historical refusals remains unresolved. See the [build scope](RLGYM-ANTHROPIC-REFUSAL-EVIDENCE.md).
+
 ## Historical report counts a score on an episode that ended in a runtime error (high, 5 Dec 2026)
 
 - **Evidence on serving df11673:** Kimi in run-0275 had 8 assigned episodes, 3 that ended scored, and 5 runtime errors. One errored episode kept a stored zero during the separately logged retry incident. The overview uses any numeric score, so it can display 4 scored, 1 pass, a 25% pass rate, and mean 43.75. The terminal scored cohort is 3 cases with 1 pass and mean 58.33. Operational success was 1/8.

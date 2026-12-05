@@ -1,5 +1,11 @@
 # Build status
 
+## RL Gym Anthropic refusal evidence — 5 December 2026
+
+The Anthropic adapter carries the provider's optional `stop_details` object into the matching sealed refusal turn, beside the response ID and stop reason. Responses without a details object still use the existing trace shape. The change leaves retry and scoring behavior intact. The run-0276 historical refusal category is still unknown.
+
+From the build root, `ANVIL_LIVE_PROVIDERS_ENABLED=false services/backend/.venv/bin/python -m pytest -q services/backend/tests/unit` passed 2,279 tests with three expected failures. Ruff and diff validation passed. The change is staged for the next authorized release.
+
 ## RL Gym Authoring Re-export pilot preparation — 5 December 2026
 
 The build accepts Authoring’s optional signed eight-case pilot protocol and returns a prepared draft ID or a blocked reason in the import receipt. Normal exports keep their existing receipt. The handoff pins the imported task revision, exact cases and Studio environment, validates qualified grader receipts, and leaves Save and run admission with the existing owner workflow. Transport retries return the stored receipt. A fresh export using the same approved protocol reuses the matching suite.

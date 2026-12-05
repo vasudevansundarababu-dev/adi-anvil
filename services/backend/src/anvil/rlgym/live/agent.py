@@ -533,6 +533,9 @@ def live_agent(
             refusals += 1
             if turn is not None:
                 turn["parsed"] = "refusal"
+                stop_details = getattr(out, "stop_details", None)
+                if isinstance(stop_details, dict):
+                    turn["stop_details"] = stop_details
             if log is not None:
                 log["refusals"] = refusals
             if refusals >= 2:

@@ -28,9 +28,9 @@ import os
 import re
 import stat
 import time
-from urllib.parse import urlsplit
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import SecretStr
@@ -173,6 +173,7 @@ class Completion:
     # "<think> in the reply" (split_thinking). Never part of `text`.
     reasoning: str | None = None
     reasoning_source: str | None = None
+    stop_details: dict | None = None
 
     @property
     def prompt_tokens(self):
@@ -769,6 +770,7 @@ def _anthropic_body(model_id, system, turns, max_output_tokens, temperature, pro
 
 def _anthropic(data):
     usage = data.get("usage") or {}
+    stop_details = data.get("stop_details")
     return Completion(
         text="".join(
             b.get("text", "") for b in data.get("content") or [] if b.get("type") == "text"
@@ -781,6 +783,7 @@ def _anthropic(data):
         raw_usage=usage,
         cache_write_tokens=int(usage.get("cache_creation_input_tokens") or 0),
         cache_read_tokens=int(usage.get("cache_read_input_tokens") or 0),
+        stop_details=stop_details if isinstance(stop_details, dict) else None,
     )
 
 
