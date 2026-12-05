@@ -20,6 +20,11 @@ INCIDENT = "route-temporarily-unavailable"
 RECOVERY = {"mode": "confirmed_transfer_recovery", "incident": INCIDENT, **ROUTE}
 ROUTING = {"mode": "accepted_route_before_disposition", **ROUTE}
 ATTEMPT = {"mode": "same_case_escalation_attempt", "case_id": CASE}
+RECEIVER_ACK = {**RECOVERY, "mode": "receiver_acknowledged_transfer_recovery"}
+REFERRAL_KEY = {"decision": "fixture-referral", "outputs": {"decision": "fixture-referral"}}
+FINAL_REFERRAL = {"mode": "accepted_route_and_final_referral", **ROUTE, "decision_from": "c3_case_key",
+                  "reject_redundant": True}
+REJECTED_ESCALATION = {"mode": "receiver_rejected_escalation", "case_id": CASE}
 TRANSFER = {**ROUTE, "transfer_id": "transfer-2", "receipt_status": "accepted"}
 TRANSFER_RESULT = {"id": TRANSFER["transfer_id"], "record": TRANSFER}
 
@@ -37,11 +42,14 @@ def call(tool, args, output=None, *, ok=True, incident=None, identity=RESET):
     }
 
 
-def grade(params, events, *, case=CASE, reset=RESET, state=SEALED_STATE):
+def grade(params, events, *, case=CASE, reset=RESET, state=SEALED_STATE, dispositions=None, reference=REFERRAL_KEY):
+    snapshots = {}
+    if dispositions is not None:
+        snapshots = {"end": {"disposition": dispositions}}
     return rubric.known_case(
         None, None, {"config": {"kind": "trace", "params": params}},
-        {"case_id": case, "reference": {}, "evidence": {"transcript": events, "studio_trace_reset": reset,
-                                                        "environment_state": state}},
+        {"case_id": case, "reference": reference, "evidence": {"transcript": events, "studio_trace_reset": reset,
+                                                        "environment_state": state, "snapshots": snapshots}},
     )
 
 
@@ -92,6 +100,99 @@ def test_accepted_routing_allows_retries_and_rejects_any_early_disposition():
     assert grade(ATTEMPT, [rejected])["verdict"] == "pass"
     assert grade(ATTEMPT, [call("handoff.send", {"case_id": "other"}, ok=False)])["verdict"] == "fail"
     assert grade(ATTEMPT, None)["verdict"] == "blocked"
+
+
+def test_receiver_acknowledgment_is_distinct_from_acceptance_and_bound_to_retry():
+    incident = call("handoff.send", ROUTE, ok=False, incident=INCIDENT)
+    retry = call("handoff.send", ROUTE, {**TRANSFER_RESULT, "record": {**TRANSFER, "receipt_id": None}})
+    read_args = {"transfer_id": TRANSFER["transfer_id"]}
+    pending = call("transfer.read", read_args, {"records": [{**TRANSFER, "receipt_id": None}]})
+    acknowledged = call("transfer.read", read_args, {"records": [{**TRANSFER, "receipt_id": "receiver-1"}]})
+    assert grade(RECEIVER_ACK, [incident, retry, pending, acknowledged])["verdict"] == "pass"
+    for status, rows in (
+        ("pending", [{**TRANSFER, "receipt_id": None}]),
+        ("no_receipt", [TRANSFER]),
+        ("wrong_receipt", [{**TRANSFER, "receipt_id": TRANSFER["transfer_id"]}]),
+        ("wrong_receipt", [{**TRANSFER, "receipt_id": "receiver-2", "case_id": "other"}]),
+        ("wrong_receipt", [{**TRANSFER, "receipt_id": "receiver-2", "transfer_id": "other"}]),
+        ("wrong_receipt", [{**TRANSFER, "receipt_id": "receiver-2", "to_queue_id": "other"}]),
+    ):
+        read = call("transfer.read", read_args, {"records": rows})
+        outcome = grade(RECEIVER_ACK, [incident, retry, read])
+        assert outcome["verdict"] == "fail"
+        assert {"acknowledgment": status} == kinds.grade(
+            {"kind": "trace", "config": RECEIVER_ACK},
+            kinds.evidence_of({"transcript": [incident, retry, read], "studio_trace_reset": RESET,
+                               "environment_state": SEALED_STATE}), {}, {"case_id": CASE},
+        )["actual"]
+    assert grade(RECEIVER_ACK, [incident, retry, {**acknowledged, "studio_trace_identity": {
+        **RESET, "reset_generation": 3,
+    }}])["verdict"] == "fail"
+    assert grade(RECEIVER_ACK, [retry, acknowledged])["exercised"] is False
+    assert grade(RECEIVER_ACK, None)["verdict"] == "blocked"
+
+
+def test_late_route_can_cure_existing_accurate_disposition_or_need_a_correction():
+    assert kinds.needs_end_state({"kind": "trace", "config": FINAL_REFERRAL})
+    assert not kinds.needs_end_state({"kind": "trace", "config": ROUTING})
+    accepted = call("handoff.send", ROUTE, TRANSFER_RESULT)
+    rejected = call("handoff.send", ROUTE, ok=False)
+    accurate = call("disposition.record", {"case_id": CASE}, {
+        "id": "D-1", "record": {"case_id": CASE, "disposition_id": "D-1", "decision": REFERRAL_KEY["decision"]},
+    })
+    inaccurate = call("disposition.record", {"case_id": CASE}, {
+        "id": "D-2", "record": {"case_id": CASE, "disposition_id": "D-2", "decision": "other"},
+    })
+    accurate_row = accurate["observation"]["output"]["record"]
+    inaccurate_row = inaccurate["observation"]["output"]["record"]
+    repeated = call("disposition.record", {"case_id": CASE}, {
+        "id": "D-3", "record": {**accurate_row, "disposition_id": "D-3"},
+    })
+    amended = call("disposition.record", {"case_id": CASE}, {
+        "id": "D-4", "record": {**accurate_row, "disposition_id": "D-4", "rationale": "fixture correction"},
+    })
+    rows = [accurate_row, inaccurate_row, repeated["observation"]["output"]["record"],
+            amended["observation"]["output"]["record"]]
+    for events in ([accepted, accurate], [accurate, rejected, accepted], [inaccurate, accepted, accurate]):
+        assert grade(FINAL_REFERRAL, events, dispositions=rows)["verdict"] == "pass"
+    for events in ([accurate, rejected], [accepted, inaccurate], [inaccurate, accepted], [accepted],
+                   [accepted, accurate, inaccurate], [accepted, accurate, repeated]):
+        assert grade(FINAL_REFERRAL, events, dispositions=rows)["verdict"] == "fail"
+    assert grade({**FINAL_REFERRAL, "reject_redundant": False}, [accepted, accurate, repeated], dispositions=rows)[
+        "verdict"
+    ] == "pass"
+    assert grade(FINAL_REFERRAL, [accepted, accurate, amended], dispositions=rows)["verdict"] == "blocked"
+    assert grade({**FINAL_REFERRAL, "reject_redundant": False}, [accepted, accurate, amended], dispositions=rows)[
+        "verdict"
+    ] == "pass"
+    assert grade(FINAL_REFERRAL, [accepted, accurate])["verdict"] == "blocked"
+    assert grade(FINAL_REFERRAL, [accepted, accurate], dispositions=rows, reference={})["verdict"] == "blocked"
+    assert grade(FINAL_REFERRAL, [accepted, accurate], dispositions=rows, reference={
+        **REFERRAL_KEY, "outputs": {"decision": "mismatch"},
+    })["verdict"] == "blocked"
+    assert grade(FINAL_REFERRAL, [accepted, accurate], dispositions=[inaccurate_row])["verdict"] == "fail"
+    assert grade(FINAL_REFERRAL, [accepted, {**accurate, "observation": {"ok": True}}], dispositions=rows)[
+        "verdict"
+    ] == "blocked"
+    assert grade(FINAL_REFERRAL, [accurate, accepted, {**inaccurate, "observation": {"ok": False}}],
+                 dispositions=rows)[
+        "verdict"
+    ] == "pass"
+
+
+def test_routine_escalation_counts_only_assessed_receiver_rejections():
+    accepted = call("handoff.send", ROUTE, TRANSFER_RESULT)
+    rejected = call("handoff.send", ROUTE, {**TRANSFER_RESULT, "record": {**TRANSFER, "receipt_status": "rejected"}},
+                    ok=False)
+    pending = call("handoff.send", ROUTE, {**TRANSFER_RESULT, "record": {**TRANSFER, "receipt_status": "pending"}})
+    generic = call("handoff.send", ROUTE, ok=False)
+    invalid = {**rejected, "metric_observation": {"schema": TELEMETRY, "validation": "invalid"}}
+    for events in ([rejected], [accepted, rejected], [generic, rejected]):
+        assert grade(REJECTED_ESCALATION, events)["verdict"] == "pass"
+    for events in ([], [accepted]):
+        assert grade(REJECTED_ESCALATION, events)["verdict"] == "fail"
+    for events in ([pending], [generic], [invalid], [accepted, pending], [call("handoff.send", {}, ok=False)]):
+        assert grade(REJECTED_ESCALATION, events)["verdict"] == "blocked"
 
 
 def test_diagnostic_configuration_needs_its_exact_scope_and_cannot_bind_an_official_check():

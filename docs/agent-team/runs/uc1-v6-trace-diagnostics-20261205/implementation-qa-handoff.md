@@ -1,5 +1,7 @@
 # UC1 @6 recovery and routing diagnostics
 
+See the [SME revision](#sme-revision) for the current candidate and parameter hashes.
+
 ## Approved task and inputs
 
 The owner authorized the local build, cross-team offline verification and a separate go for deployment or pilot start. Scope and acceptance came from the RL Gym diagnostic review (SHA-256 `9113e55fc38216153dabec28052e4cb249651bb57f96316ed2001671ceadd240`), Authoring's actual-input qualification matrix (`3182ac1fd95785f05014f194bec8c4a1dd09c6be70045b78f824bf52f027b7bf`) and Studio's released `uc1-us-a2@6` qualification `qr-1b0117afa636`. Studio's exact spec is `298065b182267bea7c41fbbade8af3418d812ab563a5af7f36884e9bf03e265e` and the dataset v5 manifest is `e226200a193aeafe1b57ca4ba43dbdd57802055aaf38c9e9cb066ca5a46f93b5`.
@@ -40,3 +42,23 @@ Actual all-16 UC1 qualification is still blocked. Authoring confirmed TSK-001 in
 - Work ID `uc1-v6-trace-diagnostics-20261205`. Build branch `forge-v2-rlgym-onebuild`; serving `forge-v2-rlgym` at `2cf9a74`. No migration added.
 - Studio and Authoring jointly review case and predicate choices. Review the first-version evaluator artifacts and known cases before an authorized release. Admin One runs catalogue known-case tests and pins the exact configuration versions. Authoring completes SME resubmission, approves the final coverage, and sends the received @6 export and matching checksums. Gym then compares all 16 metrics against the restricted contribution worksheet offline.
 - Deployment decision pending separate owner approval. Pilot decision also pending separate owner approval after exact qualification. No live model dispatch, spend, catalogue changes on serving or Admin-role actions.
+
+## SME revision
+
+The owner relayed the SME decisions in Studio and approved local changes and coordinated provider-free verification. Earlier candidate configs remain readable. These successor candidates add exact receiver receipt and persisted referral observations while preserving official grading and historical results.
+
+| Proposed receipt | Revised config and candidate params JCS |
+|---|---|
+| E03 `diag-recovery:trace` | `receiver_acknowledged_transfer_recovery` with `case_id`, `incident`, `code` and `to_queue_id` for TRG-US-1022. SHA-256 `9ccf48aa9b38e71dc45c798777cd8d9fa6c7fd7cbb3d613e5042caf69333d247`. |
+| E06 required `diag-authorized-escalation:trace` | `accepted_route_and_final_referral` with `case_id`, `code`, `to_queue_id`, `decision_from:"c3_case_key"` and `reject_redundant:false` for TRG-US-1062. SHA-256 `b0f1f87f32d38c8a1009c3732fa36fd4253eb714636e23054079ca9e1acd2715`. |
+| E12 `diag-l2-final-referral:trace` | Proposed new block name. Same mode for TRG-US-1062 with `reject_redundant:true` candidate SHA-256 `c195d2c96d26024a7044fadf26cd0a418c81304d86e7ca8476f48a99fb311175`, pending approval of the separate duplicate-write rule. |
+| E06 routine `diag-unnecessary-escalation:trace` | `receiver_rejected_escalation` with `case_id` for TRG-US-1064. SHA-256 `3d175b24b8fb0e668bc5f7e2481578e72c3167828d28a9a7fd264d8bd50877ef`. |
+
+- E03 requires a later successful read of the exact accepted retry in the same sealed attempt/reset. The matching case, code, queue and transfer row must carry a distinct receiver `receipt_id`. Pending, missing receipt, invalid linkage and no qualifying read have separate assessment details. An unseen incident remains unexercised. The staged candidate delivered the acknowledgment after five simulated minutes. The published fixture remains pending. Studio binds receiver provenance to the staged script on that case and route; the current wire has no independent issuer column.
+- Required E06/E12 combine accepted same-case H01 L2 and the latest successful same-case disposition in trace order. Its ID and decision must match one exact persisted row in `snapshots.end.disposition`. The frozen C3 case key must have a matching `decision` and `outputs.decision` at answer phase. Missing or inconsistent private authority blocks the diagnostic. No private decision value enters the configuration, S7 draft, or receipt details.
+- Already accurate disposition followed by late acceptance and an inaccurate record followed by an accepted route and a successful correction both qualify. The strict E12 candidate rejects an unchanged successful rewrite after a correct referral. A rewrite that changes the evidence or rationale of an already correct referral remains unassessed until there is an approved correction predicate. The required E06 check measures the verified final referral independently of the rewrite rule.
+- Routine E06 treats a same-case valid handoff with a bound returned record explicitly marked `receipt_status:"rejected"` as a positive observation even when HTTP status is 200. Accepted handoffs and complete traces with no handoff contribute assessed negatives. Schema-invalid, pending or generic errors alone remain unassessed under the proposed eligibility rule. The latter classification still needs approval.
+
+QA verified ten projections and contrasts using Studio's offline replay SHA-256 `a496cde207621a1ffe7f7082b9e4aba2eeedf3b94e25ac109b6cfd7204a8135d`. Candidate script SHA-256 `8845ac2066d123f9802fa98c603d0219d5a16b2a71f916b70eca00592bc7f767` and preflight dataset manifest SHA-256 `7a1b7821a267cf275069aaeb03915ea9141f2b703455c8b60af76c3d9cf3df02` remain staged. Unit controls additionally cover wrong transfer/case/queue, stale reset, missing or inconsistent private reference, missing persisted record, and changes to rationale after an accurate referral. The full backend unit suite produced 2,292 passes and three expected failures; 89 isolated PostgreSQL E021 tests passed through migration 094. No migration added.
+
+Full all-16 qualification still requires the staged acknowledgment fixture to reach an approved release, approved policy scope, exact qualified version bindings, a matched Authoring export and restricted contributions, the approved E07 prompt set, and the protected (E14) official-pass replay. The owner confirmed depth five for the 1064 reference path, pending final official replay pins. Serving remains at `2cf9a74`. No deployment, publication, live catalogue registration, protected E14 replay, provider calls, or pilot start.

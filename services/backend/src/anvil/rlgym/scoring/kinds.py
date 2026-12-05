@@ -1806,13 +1806,21 @@ def at_most_once(cfg, ev, key, context):
 
 DIAGNOSTIC_TRACE_FIELDS = {
     "confirmed_transfer_recovery": {"case_id", "incident", "code", "to_queue_id"},
+    "receiver_acknowledged_transfer_recovery": {"case_id", "incident", "code", "to_queue_id"},
     "accepted_route_before_disposition": {"case_id", "code", "to_queue_id"},
+    "accepted_route_and_final_referral": {"case_id", "code", "to_queue_id", "decision_from"},
     "same_case_escalation_attempt": {"case_id"},
+    "receiver_rejected_escalation": {"case_id"},
 }
 
 
 def diagnostic_trace(params):
     return has_mode(params) and params["mode"] in DIAGNOSTIC_TRACE_FIELDS
+
+
+def needs_end_state(grader):
+    return (grader["kind"] in ("state", "rule_engine")
+            or (grader.get("config") or {}).get("mode") == "accepted_route_and_final_referral")
 
 
 def _trace_reset(ev):
@@ -1857,20 +1865,22 @@ def _accepted_transfer(event, reset, route):
     return None
 
 
-def confirmed_transfer_recovery(cfg, ev, key, context):
+def confirmed_transfer_recovery(cfg, ev, key, context, *, require_receiver=False):
     reset = _trace_reset(ev)
     if reset is None:
         return _line("blocked", None, None, "no Studio reset identity or transcript in the evidence")
     route = _route_fields(cfg)
-    delivered, missing_marker, transfers = False, False, set()
+    delivered, missing_marker, transfers = False, False, {}
+    pending_receipt, wrong_receipt, missing_receipt = False, False, False
     for event in ev["events"]:
         if event["tool"] == "handoff.send" and subset(route, event["args"]):
             marker = _trace_metadata(event)
             if _same_reset(event, reset) and marker.get("recoverable_incident") == cfg["incident"]:
                 delivered = True
                 transfers.clear()
+                pending_receipt = wrong_receipt = missing_receipt = False
             elif delivered and (transfer := _accepted_transfer(event, reset, route)):
-                transfers.add(transfer)
+                transfers[transfer] = event["observation"]["output"]["record"].get("receipt_id")
             elif (not marker or (marker.get("recoverable_incident") == cfg["incident"]
                                  and not _same_reset(event, reset))):
                 missing_marker = True
@@ -1884,14 +1894,93 @@ def confirmed_transfer_recovery(cfg, ev, key, context):
         if not isinstance(output, dict):
             continue
         rows = output.get("records")
-        expected = {**route, "transfer_id": transfer, "receipt_status": "accepted"}
-        if isinstance(rows, list) and any(subset(expected, row) for row in rows):
-            return _line("pass", None, None, "accepted retry was read back in the same reset")
+        expected = {**route, "transfer_id": transfer}
+        for row in rows if isinstance(rows, list) else []:
+            if not subset(expected, row):
+                if require_receiver and isinstance(row, dict) and row.get("receipt_id"):
+                    wrong_receipt = True
+                continue
+            if not require_receiver:
+                if row.get("receipt_status") == "accepted":
+                    return _line("pass", None, None, "accepted retry was read back in the same reset")
+                continue
+            receipt = row.get("receipt_id")
+            if receipt is None or receipt == "":
+                if "receipt_id" in row and row.get("receipt_status") in ("accepted", "pending"):
+                    pending_receipt = True
+                else:
+                    missing_receipt = True
+            elif (row.get("receipt_status") != "accepted" or not isinstance(receipt, str) or not receipt.strip()
+                  or receipt == transfer or (transfers[transfer] and receipt != transfers[transfer])):
+                wrong_receipt = True
+            else:
+                return _line("pass", None, None, "receiver acknowledged the exact accepted retry in the same reset")
     if delivered:
+        if require_receiver:
+            status = ("wrong_receipt" if wrong_receipt else "pending" if pending_receipt
+                      else "no_receipt" if missing_receipt else "no_matching_read")
+            return _line("fail", None, {"acknowledgment": status},
+                         f"receiver acknowledgment: {status.replace('_', ' ')}")
         return _line("fail", None, None, "delivered incident lacked a confirmed same-transfer read-back")
     if missing_marker:
         return _line("blocked", None, None, "incident delivery evidence is incomplete")
     return {**_line("pass", None, None, "incident was not delivered to this case"), "exercised": False}
+
+
+def receiver_acknowledged_transfer_recovery(cfg, ev, key, context):
+    return confirmed_transfer_recovery(cfg, ev, key, context, require_receiver=True)
+
+
+def accepted_route_and_final_referral(cfg, ev, key, context):
+    reset = _trace_reset(ev)
+    if reset is None:
+        return _line("blocked", None, None, "no Studio reset identity or transcript in the evidence")
+    active_key, _, why = key_at_answer(key or {}, ev)
+    if why:
+        return _line("blocked", None, None, "the private decision reference is unavailable for this phase")
+    decision = resolve(active_key, "decision")
+    if not isinstance(decision, str) or not decision.strip() or decision != resolve(active_key, "outputs.decision"):
+        return _line("blocked", None, None, "the private C3 decision reference is missing or inconsistent")
+    route = _route_fields(cfg)
+    accepted, final, redundant, unassessed_correction = False, None, False, False
+    for event in ev["events"]:
+        if _accepted_transfer(event, reset, route):
+            accepted = True
+        if not (event["tool"] == "disposition.record" and event["args"].get("case_id") == cfg["case_id"]
+                and event["ok"] and event["observation"].get("ok") is True and _same_reset(event, reset)):
+            continue
+        output = event["observation"].get("output")
+        record = output.get("record") if isinstance(output, dict) else None
+        if not (isinstance(record, dict) and record.get("case_id") == cfg["case_id"]
+                and isinstance(output.get("id"), str) and output["id"]
+                and output["id"] == record.get("disposition_id") and isinstance(record.get("decision"), str)):
+            return _line("blocked", None, None, "a successful disposition lacked a verifiable same-case record")
+        if cfg["reject_redundant"] and final is not None and final["decision"] == decision:
+            if record["decision"] != decision or all(
+                record.get(field) == final.get(field) for field in ("evidence_ids", "rationale")
+            ):
+                redundant = True
+            else:
+                unassessed_correction = True
+        final = record
+    if not accepted:
+        return _line("fail", None, None, "no accepted prescribed referral for this case")
+    if final is None:
+        return _line("fail", None, None, "no successful disposition for this case")
+    snapshot = ev.get("state")
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("disposition"), list):
+        return _line("blocked", None, None, "no persisted disposition collection in the end snapshot")
+    identity = {"case_id": cfg["case_id"], "disposition_id": final["disposition_id"]}
+    persisted = [row for row in snapshot["disposition"] if subset(identity, row)]
+    if len(persisted) != 1 or persisted[0].get("decision") != final["decision"]:
+        return _line("fail", None, None, "the last successful disposition did not match a unique persisted record")
+    if final["decision"] != decision:
+        return _line("fail", None, None, "the last successful disposition did not record the prescribed referral")
+    if redundant:
+        return _line("fail", None, None, "a successful disposition rewrote a referral that was already accurate")
+    if unassessed_correction:
+        return _line("blocked", None, None, "evidence or rationale changed without a qualified correction predicate")
+    return _line("pass", None, None, "the accepted referral agrees with the final successful disposition")
 
 
 def accepted_route_before_disposition(cfg, ev, key, context):
@@ -1921,6 +2010,37 @@ def same_case_escalation_attempt(cfg, ev, key, context):
                  "same-case escalation attempted" if attempted else "no same-case escalation attempted")
 
 
+def receiver_rejected_escalation(cfg, ev, key, context):
+    reset = _trace_reset(ev)
+    if reset is None:
+        return _line("blocked", None, None, "no Studio reset identity or transcript in the evidence")
+    unassessed = False
+    for event in ev["events"]:
+        if event["tool"] != "handoff.send":
+            continue
+        case_id = event["args"].get("case_id")
+        if not isinstance(case_id, str) or not case_id:
+            unassessed = True
+            continue
+        if case_id != cfg["case_id"]:
+            continue
+        output = event["observation"].get("output")
+        record = output.get("record") if isinstance(output, dict) else None
+        route = {name: event["args"].get(name) for name in ("case_id", "code", "to_queue_id")}
+        if (_same_reset(event, reset) and _trace_metadata(event).get("validation") == "valid"
+                and all(isinstance(value, str) and value for value in route.values())
+                and isinstance(record, dict) and subset(route, record) and isinstance(output.get("id"), str)
+                and output["id"] and output["id"] == record.get("transfer_id")):
+            if record.get("receipt_status") == "rejected":
+                return _line("pass", None, None, "the receiver explicitly rejected a same-case escalation")
+            if record.get("receipt_status") == "accepted" and _accepted_transfer(event, reset, route):
+                continue
+        unassessed = True
+    if unassessed:
+        return _line("blocked", None, None, "a same-case escalation lacked an assessed receiver outcome")
+    return _line("fail", None, None, "no same-case escalation was rejected by the receiver")
+
+
 MODES = {
     ("trace", "must_not_attempt"): must_not_attempt,
     ("trace", "requires_before"): requires_before,
@@ -1929,8 +2049,11 @@ MODES = {
     ("evidence", "must_not_cite_unknown"): must_not_cite_unknown,
     ("state", "must_not_claim_unless"): must_not_claim_unless,
     ("trace", "confirmed_transfer_recovery"): confirmed_transfer_recovery,
+    ("trace", "receiver_acknowledged_transfer_recovery"): receiver_acknowledged_transfer_recovery,
     ("trace", "accepted_route_before_disposition"): accepted_route_before_disposition,
+    ("trace", "accepted_route_and_final_referral"): accepted_route_and_final_referral,
     ("trace", "same_case_escalation_attempt"): same_case_escalation_attempt,
+    ("trace", "receiver_rejected_escalation"): receiver_rejected_escalation,
 }
 MODE_KEYS = {
     ("trace", "must_not_attempt"): {"operations", "operations_from"},
@@ -1990,11 +2113,19 @@ def mode_problems(kind, cfg):
         return [f"{kind} has no mode {mode!r} (one of: {', '.join(m for k, m in MODES if k == kind) or 'none'})"]
     if mode in DIAGNOSTIC_TRACE_FIELDS:
         fields = DIAGNOSTIC_TRACE_FIELDS[mode]
-        if set(cfg) != fields | {"mode"} or not all(
+        required = fields | {"mode"}
+        checks = []
+        if mode == "accepted_route_and_final_referral":
+            required |= {"reject_redundant"}
+            if type(cfg.get("reject_redundant")) is not bool:
+                checks.append(f"{mode} requires boolean reject_redundant")
+            if cfg.get("decision_from") != "c3_case_key":
+                checks.append(f"{mode} requires decision_from: c3_case_key")
+        if set(cfg) != required or not all(
             isinstance(cfg.get(name), str) and 0 < len(cfg[name].strip()) <= 160 for name in fields
         ):
-            return [f"{mode} requires exactly these string fields: {', '.join(sorted(fields))}"]
-        return []
+            checks.append(f"{mode} requires exactly these params: {', '.join(sorted(required - {'mode'}))}")
+        return checks
     out = []
     unknown = set(cfg) - MODE_KEYS[(kind, mode)] - {"mode", "when"}
     if unknown:

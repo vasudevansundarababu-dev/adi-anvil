@@ -97,7 +97,7 @@ def _require_runnable_grader_kind(cfg, known_cases):
             )
             require(known.get("expect", expected) == expected, "VALIDATION_FAILED",
                     f"diagnostic known case '{name}' must expect {expected}", field=f"known_cases.{name}.expect")
-        if cfg["params"]["mode"] == "confirmed_transfer_recovery":
+        if cfg["params"]["mode"] in ("confirmed_transfer_recovery", "receiver_acknowledged_transfer_recovery"):
             unexposed = (known_cases or {}).get(NOT_EXERCISED)
             require(
                 isinstance(unexposed, dict) and unexposed.get("case_id") == case_id,

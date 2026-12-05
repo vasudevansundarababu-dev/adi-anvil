@@ -75,14 +75,25 @@ def test_scoped_diagnostic_qualifies_and_binds_only_to_its_own_pinned_receipt(ws
     from anvil.rlgym.scoring import s7
 
     case_id = "C-1"
-    attempt = {"tool": "handoff.send", "args": {"case_id": case_id}, "observation": {"ok": False}}
+    reset = {"episode_id": "test", "reset_generation": 1}
+    route = {"case_id": case_id, "code": "H01", "to_queue_id": "fixture-L2"}
+    attempt = {
+        "tool": "handoff.send", "args": route, "studio_trace_identity": reset,
+        "metric_observation": {"schema": "rlgym.metric-events.v1", "validation": "valid"},
+        "observation": {"ok": True, "output": {"id": "transfer-1", "record": {
+            **route, "transfer_id": "transfer-1", "receipt_status": "rejected",
+        }}},
+    }
+    scope = {"studio_trace_reset": reset, "environment_state": {
+        "studio_sealed": {"generation": 1, "sealed_sha256": "0" * 64},
+    }}
     known = {name: {"case_id": case_id, "evidence": evidence, "reference": {}}
-             for name, evidence in (("allowed", {"transcript": [attempt]}),
-                                    ("disallowed", {"transcript": []}), ("missing_evidence", {}))}
+             for name, evidence in (("allowed", {**scope, "transcript": [attempt]}),
+                                    ("disallowed", {**scope, "transcript": []}), ("missing_evidence", {}))}
     with app(ws) as c:
         official = qualified(c, ws)
         diagnostic = qualified(c, ws, criterion="diag-routine",
-                               params={"mode": "same_case_escalation_attempt", "case_id": case_id}, known=known)
+                               params={"mode": "receiver_rejected_escalation", "case_id": case_id}, known=known)
         projects.set_evaluator_rule(c, ws, ADMIN, project, "routing",
                                     {"kind": "latest_qualified", "configuration_id": official["id"], "reason": "bind"})
         candidate = {"configuration_id": diagnostic["id"], "reason": "exact diagnostic"}

@@ -1,5 +1,11 @@
 # Build status
 
+## UC1 SME revision for acknowledgment and referral — 5 December 2026
+
+The local build adds separate diagnostic modes for receiver-issued acknowledgment, a persisted final referral that agrees with the private C3 case reference, and explicit receiver rejection on routine cases. The old candidate modes keep their semantics. The revised E12 policy can assess unchanged duplicate disposition writes separately. Whether to enable that policy gate and how to handle unassessed routine rejections remain approval decisions.
+
+Ten provider-free Studio projection controls, 2,292 unit tests (three expected failures), 89 isolated PostgreSQL integration tests and static checks passed. Studio's staged acknowledgment fixture passes. The released fixture remains pending. The staged fixture is still unreleased, and approved all-16 qualification remains pending. See the [updated implementation, QA and handoff](docs/agent-team/runs/uc1-v6-trace-diagnostics-20261205/implementation-qa-handoff.md#sme-revision).
+
 ## UC1 @6 recovery and routing diagnostics — 5 December 2026
 
 The local RL Gym build now supports case-scoped trace diagnostics for delivered-incident recovery with exact same-reset transfer read-back, an accepted prescribed route before every applicable disposition, and attempted escalation on routine cases. Admin bindings for these modes must pin their own qualified diagnostic configuration. Protocol preflight rejects case mismatches, and the diagnostic receipts carry zero official weight.

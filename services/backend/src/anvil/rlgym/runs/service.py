@@ -32,7 +32,7 @@ from anvil.rlgym.runs import (
     openenv,
     sampling,
 )
-from anvil.rlgym.scoring import s7, safety
+from anvil.rlgym.scoring import kinds, s7, safety
 from anvil.rlgym.scoring import service as scoring
 from anvil.rlgym.suites import service as suites
 from anvil.rlgym.systems import service as systems
@@ -335,9 +335,9 @@ def admission_check(ctx, body):
             prof, why = s7.profile(s7_section)
             if prof and prof.get("source") == "rubric":
                 prof, why = _resolve_rubric_graders(ctx, project, prof, activation, rubric=s7_section)
-                # The runner snapshots the end state for graders that read it (state, rule_engine); a neutral flag,
+                # The runner snapshots the end state for graders that read it; a neutral flag,
                 # so the worker never reads grading configuration.
-                if prof and {g["kind"] for g in prof["graders"].values()} & {"state", "rule_engine"}:
+                if prof and any(kinds.needs_end_state(g) for g in prof["graders"].values()):
                     t["end_state"] = True
             elif prof and prof.get("diagnostic_graders"):
                 diagnostics, why = _resolve_rubric_graders(
@@ -346,7 +346,7 @@ def admission_check(ctx, body):
                 )
                 if diagnostics:
                     prof["diagnostic_graders"] = diagnostics["graders"]
-                    if any(g["kind"] == "state" for g in diagnostics["graders"].values()):
+                    if any(kinds.needs_end_state(g) for g in diagnostics["graders"].values()):
                         t["end_state"] = True
                 else:
                     prof = None
