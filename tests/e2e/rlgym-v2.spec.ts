@@ -412,12 +412,32 @@ test('report: five views, drill-downs, diagnosis and PDF export', async ({ brows
     timeout: 60000,
   });
   await expect(page.getByTitle('Report PDF', { exact: true })).toBeVisible();
-  const download = page.waitForEvent('download');
-  await page.getByRole('link', { name: 'Download PDF' }).click();
+  const downloadLink = page.getByRole('link', { name: 'Download PDF', exact: true });
+  const reportUrl = new URL(await downloadLink.evaluate((link: HTMLAnchorElement) => link.href));
+  expect(reportUrl.origin).toBe(new URL(page.url()).origin);
+  expect(reportUrl.pathname).toMatch(new RegExp(`/runs/${run.id}/report/pdf/\\d+$`));
+  const revision = reportUrl.pathname.split('/').at(-1);
+  const filename = `report-${run.id}-r${revision}.pdf`;
+  const response = await page.request.get(reportUrl.href);
+  expect(response.ok(), `Report PDF returned HTTP ${response.status()}`).toBeTruthy();
+  expect(response.headers()['content-type']).toBe('application/pdf');
+  expect(response.headers()['content-disposition']).toBe(`attachment; filename="${filename}"`);
+  const responseBytes = await response.body();
+  expect(responseBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+
+  // Headless Chromium can emit an unrelated download from the preview iframe's blob URL.
+  const download = page.waitForEvent('download', {
+    predicate: (candidate) => candidate.url() === reportUrl.href,
+    timeout: 15000,
+  });
+  await downloadLink.click();
   const pdf = await download;
-  expect(pdf.suggestedFilename()).toMatch(new RegExp(`report-${run.id}-r\\d+\\.pdf`));
+  expect(pdf.suggestedFilename()).toBe(filename);
   const path = await pdf.path();
   expect(path).not.toBeNull();
+  expect(readFileSync(path!).equals(responseBytes), 'Download must match the pinned HTTP PDF').toBe(
+    true,
+  );
   const pageSizes = JSON.parse(
     execFileSync(
       'services/backend/.venv/bin/python',
