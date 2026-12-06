@@ -182,4 +182,3 @@ def test_an_export_bound_to_a_shared_engine_makes_its_default_suite_without_read
         with pytest.raises(GymError) as e:
             suites.suggest_mix(c, ws, str(sv["id"]))
         assert e.value.code == "VALIDATION_FAILED"
-
