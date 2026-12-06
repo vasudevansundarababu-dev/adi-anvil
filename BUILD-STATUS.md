@@ -1,5 +1,13 @@
 # Build status
 
+## RL Gym local check-in candidate — 6 December 2026
+
+GitHub currently defaults to `codex/anvil-modern-workspace` at `8ddbf54`. The
+scoped candidate uses the exact deployed source at `7de0535` and carries a
+tracked, deterministic watchdog policy. The default branch predates RL Gym
+v2. The [check-in handoff](docs/agent-team/runs/rlgym-main-candidate/handoff.md)
+records the release baseline, integration gap and independent test scope.
+
 ## UC1 skill and trajectory reporting
 
 The local RL Gym build shows the frozen skill profile by model version in a spider chart and exposes direct case trajectory links. Missing skill evidence remains unmeasured. Optional PDF appendices include ordered tool outcomes and retain partial traces. The summary still renders as 11 pages. TypeScript, targeted Ruff, and 107 offline tests passed. [Scope and replay gates](docs/runbooks/uc1-report-and-offline-controls.md)
