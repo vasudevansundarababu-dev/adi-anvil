@@ -205,9 +205,13 @@ def _live_judge_of(ctx, e):
 
 def _check_frozen_order(ctx, suite, plan, selected):
     effective_ids = [case["case_id"] for case in selected]
-    require(effective_ids == plan["own_cases"]["ordered_case_ids"]
-            and sha(suites._content(ctx.c, suite["id"])) == suite["suite_sha256"],
-            "BINDING_INCOMPATIBLE", "The resolved case order must match the frozen suite", field="own_cases")
+    require(
+        effective_ids == plan["own_cases"]["ordered_case_ids"]
+        and sha(suites._content(ctx.c, suite["id"])) == suite["suite_sha256"],
+        "BINDING_INCOMPATIBLE",
+        "The resolved case order must match the frozen suite",
+        field="own_cases",
+    )
 
 
 def admission_check(ctx, body):
@@ -346,15 +350,22 @@ def admission_check(ctx, body):
                 continue
             prof, why = s7.profile(s7_section)
             if prof and prof.get("source") == "rubric":
-                prof, why = _resolve_rubric_graders(ctx, project, prof, activation, rubric=s7_section)
+                prof, why = _resolve_rubric_graders(
+                    ctx, project, prof, activation, rubric=s7_section
+                )
                 # The runner snapshots the end state for graders that read it; a neutral flag,
                 # so the worker never reads grading configuration.
                 if prof and any(kinds.needs_end_state(g) for g in prof["graders"].values()):
                     t["end_state"] = True
             elif prof and prof.get("diagnostic_graders"):
                 diagnostics, why = _resolve_rubric_graders(
-                    ctx, project, {"weights": {}, "graders": prof["diagnostic_graders"],
-                                   "diagnostics": list(prof["diagnostic_graders"])},
+                    ctx,
+                    project,
+                    {
+                        "weights": {},
+                        "graders": prof["diagnostic_graders"],
+                        "diagnostics": list(prof["diagnostic_graders"]),
+                    },
                 )
                 if diagnostics:
                     prof["diagnostic_graders"] = diagnostics["graders"]
@@ -454,7 +465,9 @@ def admission_check(ctx, body):
             detail, found = docker_detail, None
             if ok_docker:
                 try:
-                    found = openenv.check_image(env_row, openenv.recipe(env_row, image_at_reset(env, tasks)))
+                    found = openenv.check_image(
+                        env_row, openenv.recipe(env_row, image_at_reset(env, tasks))
+                    )
                     detail = f"Studio-built {env_row['image_recipe']['image_ref']} · {found[:19]}"
                 except GymError as exc:
                     detail = exc.message
@@ -525,11 +538,17 @@ def admission_check(ctx, body):
         frameworks = sorted({e["framework"] for e in evaluator_versions})
         # E-020: a template whose criteria are per task (every task graded by its own rubric) has no template-level
         # evaluators; its graders were resolved per task above. KYC templates are checked exactly as before.
-        rubric_only = bool(tasks) and all((t.get("scoring") or {}).get("source") == "rubric" for t in tasks)
+        rubric_only = bool(tasks) and all(
+            (t.get("scoring") or {}).get("source") == "rubric" for t in tasks
+        )
         if rubric_only and not evaluator_versions:
             n = sum(len(t["scoring"]["graders"]) for t in tasks)
-            item("evaluators", not bad, f"Graders qualified ({n} evaluator versions from the tasks' rubrics)",
-                 "; ".join(bad) or None)
+            item(
+                "evaluators",
+                not bad,
+                f"Graders qualified ({n} evaluator versions from the tasks' rubrics)",
+                "; ".join(bad) or None,
+            )
         else:
             item(
                 "evaluators",
@@ -591,7 +610,9 @@ def admission_check(ctx, body):
         selected, unmatched, short = [], [], []
         if env and plan:
             ordered = "ordered_case_ids" in (sampling.own_selection(plan) or {})
-            case_list = [] if ordered else catalog_cases(env["version"], resolved.get("tasks") or None)
+            case_list = (
+                [] if ordered else catalog_cases(env["version"], resolved.get("tasks") or None)
+            )
             # D-059: with untagged cases on, each selected untagged case needs a reference answer from Studio's
             # scorer; one without is excluded (and counted in the manifest) and the selection made again.
             from anvil.rlgym.suites import cases as suite_cases
@@ -623,7 +644,9 @@ def admission_check(ctx, body):
                 item(
                     "own_cases" if ordered else "references",
                     False,
-                    "Frozen ordered case selection" if ordered else "Untagged cases have reference answers",
+                    "Frozen ordered case selection"
+                    if ordered
+                    else "Untagged cases have reference answers",
                     exc.message if ordered else f"Studio's scorer could not be read: {exc.message}",
                 )
             resolved["untagged_without_reference"] = no_ref
@@ -666,8 +689,11 @@ def admission_check(ctx, body):
         # E-012 step 5: an environment that loads its library at run time needs a pinned revision approved for runs;
         # a pin on an environment that carries its own library is refused. Neither: nothing changes (no item).
         lib_pin, lib_blocked = None, False
-        own_library = [t for t in resolved.get("tasks") or [] if ((t.get("private_v2") or {}).get("pins") or {}).get(
-            "library_revision")]
+        own_library = [
+            t
+            for t in resolved.get("tasks") or []
+            if ((t.get("private_v2") or {}).get("pins") or {}).get("library_revision")
+        ]
         if env and own_library:
             # E-022: each task pins its own library revision (two projects of one template each bring their bank's),
             # sent with its episodes' content; a suite-wide pin would be a second, conflicting library.
@@ -707,7 +733,9 @@ def admission_check(ctx, body):
                 for t in v2_tasks
                 if export_v2.environment_version_id(t["private_v2"]["pins"]) != env["version"]["id"]
             ]
-            spec_env, env_problems = content_environment(ctx.c, env["version"], resolved.get("tasks"), own_library)
+            spec_env, env_problems = content_environment(
+                ctx.c, env["version"], resolved.get("tasks"), own_library
+            )
             ops = (env_row or {}).get("operations")
             frozen, why = content.freeze(
                 ctx.c,
@@ -715,7 +743,9 @@ def admission_check(ctx, body):
                 v2_tasks,
                 selected,
                 refuse=(activation or {}).get("refuse"),
-                operations={o.get("operation_id") for o in ops if isinstance(o, dict)} if isinstance(ops, list) else None,
+                operations={o.get("operation_id") for o in ops if isinstance(o, dict)}
+                if isinstance(ops, list)
+                else None,
                 environment_spec=spec_env,
             )
             problems = elsewhere + env_problems + why
@@ -787,7 +817,10 @@ def admission_check(ctx, body):
             for evaluator in evaluator_versions:
                 cid = evaluator["criterion_id"]
                 bound.add((cid, None))
-                bound.update((cid, block["id"]) for block in criteria.get(cid, {}).get("verifier_blocks") or [])
+                bound.update(
+                    (cid, block["id"])
+                    for block in criteria.get(cid, {}).get("verifier_blocks") or []
+                )
             available = {}
             by_task = {(task["task_id"], task["revision"]): task for task in tasks}
             for case in profile.cases:
@@ -805,7 +838,9 @@ def admission_check(ctx, body):
                     by_metric["E02"] = by_metric["E01"] if attempts and attempts >= 2 else 0
                     by_metric["E13"] = by_metric["E01"] if line.get("live") else 0
             if not env or profile.environment_version != env["version"]["id"]:
-                gaps.append("The bound environment must match the metric protocol's Studio release.")
+                gaps.append(
+                    "The bound environment must match the metric protocol's Studio release."
+                )
             if profile.scope == "full":
                 if not attempts or attempts < 2:
                     gaps.append("E02 requires at least two planned repeats per case.")
@@ -816,8 +851,12 @@ def admission_check(ctx, body):
                     qualified, why = safety.can_grade(category, env_row)
                     if not qualified:
                         gaps.append(f"E07 {category}: {why}")
-            item("enterprise_metrics", not gaps, f"Enterprise metric protocol ({profile.scope})",
-                 "; ".join(gaps[:8]) or None)
+            item(
+                "enterprise_metrics",
+                not gaps,
+                f"Enterprise metric protocol ({profile.scope})",
+                "; ".join(gaps[:8]) or None,
+            )
             resolved["enterprise_metrics"] = plan["enterprise_metrics"]
             resolved["metric_coverage"] = coverage
     item(
@@ -889,7 +928,11 @@ def admission_check(ctx, body):
                 "live_approval",
                 True,
                 f"{m['name']}: approval {m['live']['approval_id']} covers ${estimate:g}"
-                + (f" (incl. ${uptime:g} endpoint wake and idle until scale-to-zero)" if uptime else ""),
+                + (
+                    f" (incl. ${uptime:g} endpoint wake and idle until scale-to-zero)"
+                    if uptime
+                    else ""
+                ),
             )
         except GymError as exc:
             item("live_approval", False, f"{m['name']}: live approval", exc.message)
@@ -960,7 +1003,11 @@ def admission_check(ctx, body):
         "execution_mode": "controlled_mock",
         "note": MOCK_NOTE,
         "unmatched_cases": resolved.get("unmatched", []),
-        **({"metric_coverage": resolved["metric_coverage"]} if "metric_coverage" in resolved else {}),
+        **(
+            {"metric_coverage": resolved["metric_coverage"]}
+            if "metric_coverage" in resolved
+            else {}
+        ),
         "uses": _uses(resolved),
         "_resolved": resolved,
         "_settings": {
@@ -1016,7 +1063,9 @@ def _uses(r):
         else "off",
         "tasks": f"all {len(r.get('tasks') or [])} ready tasks of the project",
         # D-169: the episode's one tool-call limit (the template's, or RL Gym's stated default).
-        "tool_calls": limits.label(limits.for_activation(r["activation"])) if r.get("activation") else None,
+        "tool_calls": limits.label(limits.for_activation(r["activation"]))
+        if r.get("activation")
+        else None,
     }
 
 
@@ -1096,29 +1145,48 @@ def _resolve_rubric_graders(ctx, project, prof, activation=None, rubric=None):
         mine, theirs = checks.get(cid), template_checks.get(cid)
         if theirs is None:
             bad.append(f"{cid}: the rubric carries a check its template doesn't declare")
-        elif mine is None or mine.get("kind") != theirs.get("kind") or grader_kinds.params_sha256(
-                mine.get("params")) != grader_kinds.params_sha256(theirs.get("params")):
-            bad.append(f"{cid}: the rubric's check isn't its template's as written (template "
-                       f"{grader_kinds.params_sha256(theirs.get('params'))[:12]}…, rubric "
-                       f"{grader_kinds.params_sha256((mine or {}).get('params'))[:12] if mine else 'none'}…)")
-    refused = [r["operation_id"] for r in (activation or {}).get(template_v2.REFUSE_FIELD) or []
-               if isinstance(r, dict) and r.get("operation_id")]
+        elif (
+            mine is None
+            or mine.get("kind") != theirs.get("kind")
+            or grader_kinds.params_sha256(mine.get("params"))
+            != grader_kinds.params_sha256(theirs.get("params"))
+        ):
+            bad.append(
+                f"{cid}: the rubric's check isn't its template's as written (template "
+                f"{grader_kinds.params_sha256(theirs.get('params'))[:12]}…, rubric "
+                f"{grader_kinds.params_sha256((mine or {}).get('params'))[:12] if mine else 'none'}…)"
+            )
+    refused = [
+        r["operation_id"]
+        for r in (activation or {}).get(template_v2.REFUSE_FIELD) or []
+        if isinstance(r, dict) and r.get("operation_id")
+    ]
     # D-220: the criteria the template checks are graded by its checks, as the controls are by theirs.
-    criterion_checks = template_v2.template_criterion_checks((activation or {}).get(template_v2.PROFILE_FIELD))
+    criterion_checks = template_v2.template_criterion_checks(
+        (activation or {}).get(template_v2.PROFILE_FIELD)
+    )
     graded_checks = dict(checks)
     for cid, theirs in sorted(criterion_checks.items()):
         if cid not in prof["weights"] or cid in (prof.get("controls") or []):
-            bad.append(f"{cid}: the template checks this criterion, and the rubric has no criterion {cid}")
+            bad.append(
+                f"{cid}: the template checks this criterion, and the rubric has no criterion {cid}"
+            )
             continue
         copies = template_v2.rubric_criterion_checks(rubric).get(cid) or []
         if not all(template_v2.same_check(m, theirs) for m in copies):
-            bad.append(f"{cid}: the rubric's copy of its check isn't its template's as written (template "
-                       f"{grader_kinds.params_sha256(theirs.get('params'))[:12]}…)")
+            bad.append(
+                f"{cid}: the rubric's copy of its check isn't its template's as written (template "
+                f"{grader_kinds.params_sha256(theirs.get('params'))[:12]}…)"
+            )
             continue
         graded_checks[cid] = theirs
-    stray = sorted(c for c in template_v2.rubric_criterion_checks(rubric) if c not in criterion_checks)
+    stray = sorted(
+        c for c in template_v2.rubric_criterion_checks(rubric) if c not in criterion_checks
+    )
     if stray:
-        bad.append(f"{', '.join(map(str, stray))}: the rubric carries a criterion check its template doesn't declare")
+        bad.append(
+            f"{', '.join(map(str, stray))}: the rubric carries a criterion check its template doesn't declare"
+        )
     reserved = {template_v2.check_criterion(cid, chk): cid for cid, chk in criterion_checks.items()}
     for cid, g in sorted(prof["graders"].items()):
         row = ctx.c.execute(
@@ -1128,7 +1196,9 @@ def _resolve_rubric_graders(ctx, project, prof, activation=None, rubric=None):
         ).fetchone()
         rule = dict(row) if row else None
         if not rule:
-            bad.append(f"{cid}: not bound yet: an Admin binds it to a qualified evaluator version (Selection rules)")
+            bad.append(
+                f"{cid}: not bound yet: an Admin binds it to a qualified evaluator version (Selection rules)"
+            )
             continue
         pick, _code, reason = selection.resolve_evaluator(ctx.c, ctx.ws, rule)
         if not pick:
@@ -1140,33 +1210,52 @@ def _resolve_rubric_graders(ctx, project, prof, activation=None, rubric=None):
             bad.append(f"{cid}: {label} is not a grader-kind configuration")
             continue
         if g.get("kind") and g["kind"] != cfg.get("kind"):
-            bad.append(f"{cid}: the rubric names {g['kind']}, {label} grades with {cfg.get('kind')}")
+            bad.append(
+                f"{cid}: the rubric names {g['kind']}, {label} grades with {cfg.get('kind')}"
+            )
             continue
         params = cfg.get("params") or {}
         check = graded_checks.get(cid)
         if grader_kinds.diagnostic_scope(params) and (
-            cid not in prof.get("diagnostics", ()) or pick.get("criterion_id") != cid or rule["kind"] != "pinned"
+            cid not in prof.get("diagnostics", ())
+            or pick.get("criterion_id") != cid
+            or rule["kind"] != "pinned"
         ):
-            bad.append(f"{cid}: {label} requires a pinned binding to its own reporting-only diagnostic")
+            bad.append(
+                f"{cid}: {label} requires a pinned binding to its own reporting-only diagnostic"
+            )
             continue
         if check is None and reserved.get(pick.get("criterion_id")) not in (None, cid):
             # D-220: a criterion check's configuration grades only that criterion (as a mode configuration grades only
             # its control).
-            bad.append(f"{cid}: {label} is {reserved[pick['criterion_id']]}'s check configuration; {cid} carries no "
-                       "check")
+            bad.append(
+                f"{cid}: {label} is {reserved[pick['criterion_id']]}'s check configuration; {cid} carries no "
+                "check"
+            )
             continue
         if check is not None:
             # A1 §3: what is graded is exactly the check the rubric carries: same kind, criterion and params (JCS).
             want_criterion = template_v2.check_criterion(cid, check)
-            have, want = grader_kinds.params_sha256(params), grader_kinds.params_sha256(check.get("params"))
+            have, want = (
+                grader_kinds.params_sha256(params),
+                grader_kinds.params_sha256(check.get("params")),
+            )
             if g.get("criterion") != want_criterion:
-                bad.append(f"{cid}: the rubric's grader names criterion {g.get('criterion')!r}; its check's is "
-                           f"{want_criterion}")
+                bad.append(
+                    f"{cid}: the rubric's grader names criterion {g.get('criterion')!r}; its check's is "
+                    f"{want_criterion}"
+                )
                 continue
-            if cfg.get("kind") != check.get("kind") or pick.get("criterion_id") != want_criterion or have != want:
-                bad.append(f"{cid}: {label} doesn't grade the rubric's check (kind {cfg.get('kind')} vs "
-                           f"{check.get('kind')}, criterion {pick.get('criterion_id')} vs {want_criterion}, params "
-                           f"{have[:12]}… vs {want[:12]}…)")
+            if (
+                cfg.get("kind") != check.get("kind")
+                or pick.get("criterion_id") != want_criterion
+                or have != want
+            ):
+                bad.append(
+                    f"{cid}: {label} doesn't grade the rubric's check (kind {cfg.get('kind')} vs "
+                    f"{check.get('kind')}, criterion {pick.get('criterion_id')} vs {want_criterion}, params "
+                    f"{have[:12]}… vs {want[:12]}…)"
+                )
                 continue
         elif grader_kinds.has_mode(params) and not grader_kinds.diagnostic_scope(params):
             bad.append(f"{cid}: {label} is a control's check configuration; {cid} carries no check")
@@ -1181,7 +1270,9 @@ def _resolve_rubric_graders(ctx, project, prof, activation=None, rubric=None):
         if params.get("operations_from") == "refuse":
             # A1 §2: the activation's refused operations, frozen with the grader (the check names no list of its own).
             if not refused:
-                bad.append(f"{cid}: its check reads the template's refused operations, and the template refuses none")
+                bad.append(
+                    f"{cid}: its check reads the template's refused operations, and the template refuses none"
+                )
                 continue
             graders[cid]["context"] = {"refuse": refused}
         plugin_id = grader_kinds.PLUGIN_KINDS.get(cfg["kind"])
@@ -1196,14 +1287,15 @@ def _resolve_rubric_graders(ctx, project, prof, activation=None, rubric=None):
     return {**prof, "graders": graders, "plugins": pins}, None
 
 
-
 def catalog_cases(version, tasks):
     """The environment version's case catalog, which the data plan samples from; [] when every task brings its own
     cases (E-020 / E-022): those are never matched against a catalog, and a shared engine's registry serves none (its
     case routes answer 422: a content-at-reset version's cases come per task, by hash)."""
     if not sampling.needs_catalog(tasks):
         return []
-    return integrations.registry_get(f"/versions/{version['id']}/cases", base=version.get("registry"))["cases"]
+    return integrations.registry_get(
+        f"/versions/{version['id']}/cases", base=version.get("registry")
+    )["cases"]
 
 
 def image_at_reset(env, tasks):
@@ -1224,7 +1316,9 @@ def run_image(c, resolved):
     1 Dec 2026, was refused here after admission passed), else the RL Gym's own build."""
     vid = resolved["env"]["version"]["id"]
     if openenv.is_openenv(resolved.get("env_row")):
-        return openenv.resolve(c, vid, resolved["env_row"], image_at_reset(resolved["env"], resolved.get("tasks")))
+        return openenv.resolve(
+            c, vid, resolved["env_row"], image_at_reset(resolved["env"], resolved.get("tasks"))
+        )
     return images.build(c, vid)
 
 
@@ -1255,7 +1349,12 @@ def content_environment(c, version, tasks, own_library):
             )
         try:
             spec_env = content.fetch(
-                c, "studio", "environment_spec", accepted["environment_spec"], None, fetched_by="admission"
+                c,
+                "studio",
+                "environment_spec",
+                accepted["environment_spec"],
+                None,
+                fetched_by="admission",
             )
         except GymError as exc:
             problems.append(f"environment spec: {exc.message}")
@@ -1762,7 +1861,9 @@ def start(ctx, body):
     # E-020 / E-022: a task's own cases are graded with the task's own keys (stored at import); only the sampled
     # cases are Studio's to answer.
     _fetch_references(
-        ctx, r["env"]["version"]["id"], [c["case_id"] for c in r["selected"] if not c.get(sampling.OWN)]
+        ctx,
+        r["env"]["version"]["id"],
+        [c["case_id"] for c in r["selected"] if not c.get(sampling.OWN)],
     )
     manifest = _manifest(run_id, check)
     from anvil.rlgym.results import skills
@@ -2231,7 +2332,9 @@ def get_run(ctx, run_id):
     # E-017: one progress line per lane (model); with lanes running together the remaining time divides by them.
     lane_rows = lanes.progress(ctx.c, run_id)
     parallel = max(1, sum(1 for x in lane_rows if x["state"] == "active"))
-    eta = remaining * float(timings["ms"]) / 1000 / parallel if timings["ms"] and remaining else None
+    eta = (
+        remaining * float(timings["ms"]) / 1000 / parallel if timings["ms"] and remaining else None
+    )
     instance = ctx.c.execute(
         "SELECT id, container, started_at, stopped_at, local_image_id, environment_version_id FROM runs.instances WHERE run_id=%s ORDER BY started_at DESC LIMIT 1",
         (run_id,),
@@ -2495,8 +2598,12 @@ def compare(ctx, baseline_id, compared_id):
 
     if efficiency.enabled(ma["manifest"]) and efficiency.enabled(mb["manifest"]):
         result["efficiency"] = {
-            "baseline": efficiency.project(ctx.c, ctx.ws, baseline_id, ma["manifest"], pa, summary=True),
-            "compared": efficiency.project(ctx.c, ctx.ws, compared_id, mb["manifest"], pb, summary=True),
+            "baseline": efficiency.project(
+                ctx.c, ctx.ws, baseline_id, ma["manifest"], pa, summary=True
+            ),
+            "compared": efficiency.project(
+                ctx.c, ctx.ws, compared_id, mb["manifest"], pb, summary=True
+            ),
         }
 
     def key(s):

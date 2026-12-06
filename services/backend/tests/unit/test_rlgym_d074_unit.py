@@ -10,18 +10,45 @@ def obs(**o):
 
 
 TRANSCRIPT = [
-    {"tool": "identity.check", "observation": obs(state="pending", output=None,
-                                                  pending={"pending_id": "identity.check-0009", "calls_remaining": 1})},
-    {"tool": "operation.read", "observation": obs(state="completed", output={"status": "completed", "record": {
-        "id": "identity.check-0009", "operation_id": "identity.check",
-        "result": {"verification_id": "kj-1-p1-d1-iv", "party_id": "kj-1-p1"}}})},
-    {"tool": "finding.write", "observation": obs(state="completed", output={"status": "completed", "id": "finding.write-0021"})},
-    {"tool": "application.read", "observation": obs(state="completed", output={"records": [{"application_id": "kj-1"}]})},
+    {
+        "tool": "identity.check",
+        "observation": obs(
+            state="pending",
+            output=None,
+            pending={"pending_id": "identity.check-0009", "calls_remaining": 1},
+        ),
+    },
+    {
+        "tool": "operation.read",
+        "observation": obs(
+            state="completed",
+            output={
+                "status": "completed",
+                "record": {
+                    "id": "identity.check-0009",
+                    "operation_id": "identity.check",
+                    "result": {"verification_id": "kj-1-p1-d1-iv", "party_id": "kj-1-p1"},
+                },
+            },
+        ),
+    },
+    {
+        "tool": "finding.write",
+        "observation": obs(
+            state="completed", output={"status": "completed", "id": "finding.write-0021"}
+        ),
+    },
+    {
+        "tool": "application.read",
+        "observation": obs(state="completed", output={"records": [{"application_id": "kj-1"}]}),
+    },
 ]
 
 
 def faith(items):
-    return judgment.audit_faithfulness([{"sop_step": "4", "status": "done", "data_seen": items}], TRANSCRIPT, {}, [])
+    return judgment.audit_faithfulness(
+        [{"sop_step": "4", "status": "done", "data_seen": items}], TRANSCRIPT, {}, []
+    )
 
 
 def test_ids_returned_outside_records_are_seen():
@@ -35,6 +62,11 @@ def test_an_id_never_returned_is_still_invented():
 
 
 def test_a_refused_call_still_returns_nothing():
-    t = TRANSCRIPT + [{"tool": "operation.read", "observation": {"ok": False, "error": "x", "output": {"record": {"id": "zz-1"}}}}]
+    t = TRANSCRIPT + [
+        {
+            "tool": "operation.read",
+            "observation": {"ok": False, "error": "x", "output": {"record": {"id": "zz-1"}}},
+        }
+    ]
     out = judgment.audit_faithfulness([{"sop_step": "4", "data_seen": ["zz-1"]}], t, {}, [])
     assert out["invented"] == [{"sop_step": "4", "id": "zz-1"}]

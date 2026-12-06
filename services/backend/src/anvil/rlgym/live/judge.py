@@ -20,6 +20,7 @@ def _provider_rpm(c, ws):
 
     return lanes.settings(c, ws)["provider_rpm"]
 
+
 # Room for the verdict after the model's own reasoning: thinking models (Gemini 3.8 Flash, Claude 5.5) count reasoning
 # tokens against the output limit, and at 200 half of the Gemini judge's answers were cut off before the JSON.
 MAX_OUT = 1024
@@ -107,7 +108,13 @@ def rubric_verdicts(
         worst = approvals.max_cost(a, len(prompt) // 3 + 100, MAX_OUT)
         # E-017: reserved under a row lock in its own transaction (concurrent scorers), settled when recorded.
         held = approvals.reserve(
-            ws, a, worst, "judge", run_id=run_id, episode_id=episode_id, run_budget=False,
+            ws,
+            a,
+            worst,
+            "judge",
+            run_id=run_id,
+            episode_id=episode_id,
+            run_budget=False,
             hold_s=60 + pacing.MAX_WAIT_S + 120,
         )
         if held is None:
@@ -151,7 +158,14 @@ def rubric_verdicts(
             continue
         except GymError as exc:
             approvals.record(
-                c, ws, a, "judge", "error", run_id=run_id, episode_id=episode_id, note=exc.message,
+                c,
+                ws,
+                a,
+                "judge",
+                "error",
+                run_id=run_id,
+                episode_id=episode_id,
+                note=exc.message,
                 reservation=held,
             )
             out[b["id"]] = {
@@ -221,7 +235,13 @@ def answer_rubric(
     worst = approvals.max_cost(a, len(prompt) // 3 + 100, max_output_tokens)
     # E-017: reserved under a row lock in its own transaction (concurrent scorers), settled when recorded.
     held = approvals.reserve(
-        ws, a, worst, "judge", run_id=run_id, episode_id=episode_id, run_budget=False,
+        ws,
+        a,
+        worst,
+        "judge",
+        run_id=run_id,
+        episode_id=episode_id,
+        run_budget=False,
         hold_s=60 + pacing.MAX_WAIT_S + 120,
     )
     if held is None:
@@ -261,7 +281,14 @@ def answer_rubric(
         }
     except GymError as exc:
         approvals.record(
-            c, ws, a, "judge", "error", run_id=run_id, episode_id=episode_id, note=exc.message,
+            c,
+            ws,
+            a,
+            "judge",
+            "error",
+            run_id=run_id,
+            episode_id=episode_id,
+            note=exc.message,
             reservation=held,
         )
         return {

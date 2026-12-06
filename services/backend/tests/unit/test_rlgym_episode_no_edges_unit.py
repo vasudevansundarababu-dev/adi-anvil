@@ -37,7 +37,9 @@ def test_a_workflow_without_edges_has_no_edges_and_says_so():
 
 
 def test_a_node_without_tools_is_kept():
-    wf = episodes._workflow(Conn({"workflow": {"nodes": [{"id": "sop-9", "label": "Decide"}], "edges": []}}), "ws", M)
+    wf = episodes._workflow(
+        Conn({"workflow": {"nodes": [{"id": "sop-9", "label": "Decide"}], "edges": []}}), "ws", M
+    )
     assert episodes._node_of(wf) == {}
 
 

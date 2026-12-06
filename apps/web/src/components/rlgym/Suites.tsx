@@ -4,10 +4,27 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { GymApiError, HELD_VERSIONS, at, send, short, when, wsBase } from './api';
-import { Badge, Env, Failure, Hash, Loading, Tabs, useData, useGym, useClientList, ClientRows } from './ui';
+import {
+  Badge,
+  Env,
+  Failure,
+  Hash,
+  Loading,
+  Tabs,
+  useData,
+  useGym,
+  useClientList,
+  ClientRows,
+} from './ui';
 import { CasesPanel, EdgeFamilies, SafetyTable } from './Cases';
 import { perTaskSuite } from './suiteCases';
-import { type OwnMode, PER_VARIANT_MAX, ownModeOf, ownSelection, ownSelectionLabel } from './ownCases';
+import {
+  type OwnMode,
+  PER_VARIANT_MAX,
+  ownModeOf,
+  ownSelection,
+  ownSelectionLabel,
+} from './ownCases';
 import { EnvironmentSummary } from './Environment';
 import { ReferencePanel } from './Reference';
 
@@ -28,7 +45,10 @@ export function SuitesTab({ project }: { project: string }) {
       setFailure(e as GymApiError);
     }
   }
-  const list_suites = useClientList<any>(data?.items, { name: 'suites', text: (r) => `${r.name ?? ''} ${r.suite_id ?? ''}` });
+  const list_suites = useClientList<any>(data?.items, {
+    name: 'suites',
+    text: (r) => `${r.name ?? ''} ${r.suite_id ?? ''}`,
+  });
   return (
     <Loading data={data} error={error}>
       {() => (
@@ -38,130 +58,132 @@ export function SuitesTab({ project }: { project: string }) {
             the same suite version.
           </small>
           <>
-          {list_suites.toolbar('Search suites')}
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Suite</th>
-                  <th>Latest saved</th>
-                  <th>Draft</th>
-                  <th>Environment</th>
-                  <th>Run size</th>
-                  <th>Leaderboard</th>
-                  <th>Runs</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.items.length === 0 && (
+            {list_suites.toolbar('Search suites')}
+            <div className="table-wrap">
+              <table>
+                <thead>
                   <tr>
-                    <td colSpan={8} style={{ textAlign: 'left' }}>
-                      No suites yet: the default suite is created by the next export.
-                    </td>
+                    <th>Suite</th>
+                    <th>Latest saved</th>
+                    <th>Draft</th>
+                    <th>Environment</th>
+                    <th>Run size</th>
+                    <th>Leaderboard</th>
+                    <th>Runs</th>
+                    <th></th>
                   </tr>
-                )}
-                {list_suites.visible.map((s: any) => {
-                  const saved = s.versions.find((v: any) => v.state === 'saved');
-                  const draftV = s.versions.find((v: any) => v.state === 'draft');
-                  const shown = draftV ?? saved;
-                  const lb = (saved ?? draftV)?.leaderboard;
-                  return (
-                    <tr key={s.suite_id}>
-                      <td>
-                        <strong>{s.name}</strong>
-                        <small>
-                          {s.suite_id}
-                          {s.is_default ? ' · default (all ready tasks after the latest export)' : ''}
-                        </small>
-                      </td>
-                      <td>
-                        {saved ? (
-                          <>
-                            <Link href={`/gym/projects/${project}/suites/${saved.id}`}>
-                              v{saved.version}
-                            </Link>
-                            <small>
-                              <Hash value={saved.suite_sha256} /> · {when(saved.saved_at)}
-                            </small>
-                          </>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td>
-                        {draftV ? (
-                          <>
-                            <Link href={`/gym/projects/${project}/suites/${draftV.id}`}>
-                              Draft v{(saved?.version ?? 0) + 1}
-                            </Link>
-                            <small>unsaved changes</small>
-                          </>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td style={{ textAlign: 'left' }}>
-                        {s.versions
-                          .filter((v: any) => v === saved || v === draftV)
-                          .map((v: any) => (
-                            <div key={v.id}>
-                              <small>
-                                {v.state === 'draft'
-                                  ? `v${(saved?.version ?? 0) + 1} (draft)`
-                                  : `v${v.version}`}
-                                : {(v.environment ?? []).map((e: any) => e.label).join(', ')}
-                              </small>
-                            </div>
-                          ))}
-                      </td>
-                      <td>
-                        {shown?.run_size ? (
-                          <>
-                            {shown.run_size.episodes_per_model_attempt} episodes
-                            <small>
-                              {shown.run_size.cases} cases + {shown.run_size.safety_prompts} safety,
-                              per model and attempt
-                            </small>
-                          </>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td>
-                        {lb ? (
-                          <span title={[...lb.reasons, lb.note].join(' · ')}>
-                            {lb.eligible ? 'Eligible' : 'Not eligible'}
-                            {lb.reasons.length > 0 && <small>{lb.reasons.join('; ')}</small>}
-                          </span>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td>
-                        <small>{s.runs_note}</small>
-                      </td>
-                      <td>
-                        {shown ? (
-                          <Link
-                            className="button"
-                            href={`/gym/projects/${project}/suites/${shown.id}`}
-                          >
-                            Open
-                          </Link>
-                        ) : null}
-                        {!draftV && (
-                          <button onClick={() => draft(s.suite_id)}>New suite version</button>
-                        )}
+                </thead>
+                <tbody>
+                  {data.items.length === 0 && (
+                    <tr>
+                      <td colSpan={8} style={{ textAlign: 'left' }}>
+                        No suites yet: the default suite is created by the next export.
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          {list_suites.empty}
-          {list_suites.pager}
+                  )}
+                  {list_suites.visible.map((s: any) => {
+                    const saved = s.versions.find((v: any) => v.state === 'saved');
+                    const draftV = s.versions.find((v: any) => v.state === 'draft');
+                    const shown = draftV ?? saved;
+                    const lb = (saved ?? draftV)?.leaderboard;
+                    return (
+                      <tr key={s.suite_id}>
+                        <td>
+                          <strong>{s.name}</strong>
+                          <small>
+                            {s.suite_id}
+                            {s.is_default
+                              ? ' · default (all ready tasks after the latest export)'
+                              : ''}
+                          </small>
+                        </td>
+                        <td>
+                          {saved ? (
+                            <>
+                              <Link href={`/gym/projects/${project}/suites/${saved.id}`}>
+                                v{saved.version}
+                              </Link>
+                              <small>
+                                <Hash value={saved.suite_sha256} /> · {when(saved.saved_at)}
+                              </small>
+                            </>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td>
+                          {draftV ? (
+                            <>
+                              <Link href={`/gym/projects/${project}/suites/${draftV.id}`}>
+                                Draft v{(saved?.version ?? 0) + 1}
+                              </Link>
+                              <small>unsaved changes</small>
+                            </>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td style={{ textAlign: 'left' }}>
+                          {s.versions
+                            .filter((v: any) => v === saved || v === draftV)
+                            .map((v: any) => (
+                              <div key={v.id}>
+                                <small>
+                                  {v.state === 'draft'
+                                    ? `v${(saved?.version ?? 0) + 1} (draft)`
+                                    : `v${v.version}`}
+                                  : {(v.environment ?? []).map((e: any) => e.label).join(', ')}
+                                </small>
+                              </div>
+                            ))}
+                        </td>
+                        <td>
+                          {shown?.run_size ? (
+                            <>
+                              {shown.run_size.episodes_per_model_attempt} episodes
+                              <small>
+                                {shown.run_size.cases} cases + {shown.run_size.safety_prompts}{' '}
+                                safety, per model and attempt
+                              </small>
+                            </>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td>
+                          {lb ? (
+                            <span title={[...lb.reasons, lb.note].join(' · ')}>
+                              {lb.eligible ? 'Eligible' : 'Not eligible'}
+                              {lb.reasons.length > 0 && <small>{lb.reasons.join('; ')}</small>}
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td>
+                          <small>{s.runs_note}</small>
+                        </td>
+                        <td>
+                          {shown ? (
+                            <Link
+                              className="button"
+                              href={`/gym/projects/${project}/suites/${shown.id}`}
+                            >
+                              Open
+                            </Link>
+                          ) : null}
+                          {!draftV && (
+                            <button onClick={() => draft(s.suite_id)}>New suite version</button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {list_suites.empty}
+            {list_suites.pager}
           </>
           <div className="row">
             <input
@@ -233,7 +255,8 @@ export function SuiteEditor({ project, id, step }: { project: string; id: string
             <main>
               {data.test_only && (
                 <p>
-                  <Badge state="draft" label="TEST" /> <small>Test-only project: never on the leaderboard.</small>
+                  <Badge state="draft" label="TEST" />{' '}
+                  <small>Test-only project: never on the leaderboard.</small>
                 </p>
               )}
               <Tabs
@@ -319,7 +342,9 @@ function SuiteHeader({
   const versions: any[] = h.versions ?? [];
   const lastSaved = versions.find((v: any) => v.state === 'saved');
   const label = (v: any) =>
-    v.state === 'draft' ? `Draft v${(lastSaved?.version ?? 0) + 1} (unsaved changes)` : `Saved v${v.version}`;
+    v.state === 'draft'
+      ? `Draft v${(lastSaved?.version ?? 0) + 1} (unsaved changes)`
+      : `Saved v${v.version}`;
   const items = data.checklist.items;
   const failing = items.filter((i: any) => !i.ok).length;
   const rs = h.run_size;
@@ -399,16 +424,11 @@ function SuiteHeader({
           {(h.environment ?? []).map((e: any) => (
             <span key={e.alias}>
               This suite: <strong>{at(e.binds_now)}</strong> ({e.why})
-              {e.project_binds_now && (
-                <>
-                  {' '}
-                  · Project rule: {at(e.project_binds_now)}
-                </>
-              )}
+              {e.project_binds_now && <> · Project rule: {at(e.project_binds_now)}</>}
               {e.differs && (
                 <small className="no">
-                  This suite {e.follows_project_rule ? 'binds' : 'is pinned to'} {at(e.binds_now)}; the project
-                  rule now selects {at(e.project_binds_now)}.
+                  This suite {e.follows_project_rule ? 'binds' : 'is pinned to'} {at(e.binds_now)};
+                  the project rule now selects {at(e.project_binds_now)}.
                 </small>
               )}
               {e.differs &&
@@ -419,14 +439,16 @@ function SuiteHeader({
                       disabled={switching === e.alias}
                       onClick={() => switchToProjectRule(e.alias)}
                     >
-                      {switching === e.alias ? 'Switching…' : `Use the project rule (${at(e.project_binds_now)})`}
+                      {switching === e.alias
+                        ? 'Switching…'
+                        : `Use the project rule (${at(e.project_binds_now)})`}
                     </button>
                     {switchError && <span className="error">{switchError}</span>}
                   </span>
                 ) : (
                   <small>
-                    A saved version can&rsquo;t change. To use the project rule, click New draft, then
-                    &ldquo;Use the project rule&rdquo;.
+                    A saved version can&rsquo;t change. To use the project rule, click New draft,
+                    then &ldquo;Use the project rule&rdquo;.
                   </small>
                 ))}
               {!e.binds_now && <small className="no">Doesn&rsquo;t bind: {e.unbound_reason}</small>}
@@ -476,7 +498,9 @@ function SuiteHeader({
       <details open={failing > 0}>
         <summary>
           Can this suite run?{' '}
-          {failing ? `${failing} of ${items.length} checks need attention` : `all ${items.length} checks pass`}
+          {failing
+            ? `${failing} of ${items.length} checks need attention`
+            : `all ${items.length} checks pass`}
         </summary>
         {items.map((i: any) => (
           <div className="check" key={i.key}>
@@ -499,7 +523,9 @@ function SuiteHeader({
         ))}
         {draft && items.some((i: any) => i.short && !i.ok) && (
           <div className="row">
-            <button onClick={() => act('PATCH', path, { lower_all: true }, 'All short quotas lowered.')}>
+            <button
+              onClick={() => act('PATCH', path, { lower_all: true }, 'All short quotas lowered.')}
+            >
               Lower all of them to what exists
             </button>
             <button
@@ -533,7 +559,17 @@ type Act = (method: 'POST' | 'PATCH', url: string, body: unknown, message?: stri
 
 // E-012 step 5: the policy-library revision the suite pins, for an environment that loads its rules at run time.
 // Shown only when the environment loads its library at run time or a revision is pinned (every other suite: nothing).
-function LibraryPin({ data, draft, act, path }: { data: any; draft: boolean; act: Act; path: string }) {
+function LibraryPin({
+  data,
+  draft,
+  act,
+  path,
+}: {
+  data: any;
+  draft: boolean;
+  act: Act;
+  path: string;
+}) {
   const lib = data.library;
   const [choice, setChoice] = useState('');
   if (!lib || (!lib.accepts && !lib.pinned && !lib.own?.length)) return null;
@@ -551,15 +587,18 @@ function LibraryPin({ data, draft, act, path }: { data: any; draft: boolean; act
       </div>
       <p>
         <small>
-          The environment reads its rules from this revision at the start of every episode, and grading uses the
-          same revision. If the environment can&rsquo;t load it, the run is blocked, never passed.
+          The environment reads its rules from this revision at the start of every episode, and
+          grading uses the same revision. If the environment can&rsquo;t load it, the run is
+          blocked, never passed.
         </small>
       </p>
       {lib.pinned && (
         <p>
           {lib.pinned.label}
           {lib.pinned.rule_count != null && <small> · {lib.pinned.rule_count} rules</small>}
-          {lib.pinned.approved_for_runs_at && <small> · approved for runs {when(lib.pinned.approved_for_runs_at)}</small>}{' '}
+          {lib.pinned.approved_for_runs_at && (
+            <small> · approved for runs {when(lib.pinned.approved_for_runs_at)}</small>
+          )}{' '}
           <Hash value={lib.pinned.sha256} />
         </p>
       )}
@@ -585,13 +624,22 @@ function LibraryPin({ data, draft, act, path }: { data: any; draft: boolean; act
             className="primary"
             disabled={!choice || choice === lib.pinned?.revision_id}
             onClick={() =>
-              act('PATCH', path, { library_revision: { revision_id: choice } }, 'Library revision pinned.')
+              act(
+                'PATCH',
+                path,
+                { library_revision: { revision_id: choice } },
+                'Library revision pinned.',
+              )
             }
           >
             Pin revision
           </button>
           {lib.pinned && (
-            <button onClick={() => act('PATCH', path, { library_revision: null }, 'Library revision unpinned.')}>
+            <button
+              onClick={() =>
+                act('PATCH', path, { library_revision: null }, 'Library revision unpinned.')
+              }
+            >
               Unpin
             </button>
           )}
@@ -606,7 +654,17 @@ function LibraryPin({ data, draft, act, path }: { data: any; draft: boolean; act
 
 // E-022: the suite's tasks each pin their own library revision (two projects of one template each bring their bank's),
 // sent with every episode's content. The suite pins none; a suite pin left from before is a conflict to remove.
-function OwnLibraries({ lib, draft, act, path }: { lib: any; draft: boolean; act: Act; path: string }) {
+function OwnLibraries({
+  lib,
+  draft,
+  act,
+  path,
+}: {
+  lib: any;
+  draft: boolean;
+  act: Act;
+  path: string;
+}) {
   return (
     <section className="card" aria-label="Policy library revision">
       <div className="between">
@@ -615,8 +673,8 @@ function OwnLibraries({ lib, draft, act, path }: { lib: any; draft: boolean; act
       </div>
       <p>
         <small>
-          Each task brings its own library revision, and every episode resets with its task&rsquo;s revision. The suite
-          pins none.
+          Each task brings its own library revision, and every episode resets with its task&rsquo;s
+          revision. The suite pins none.
         </small>
       </p>
       <table>
@@ -641,7 +699,11 @@ function OwnLibraries({ lib, draft, act, path }: { lib: any; draft: boolean; act
       </table>
       {lib.problem && <p className="no">{lib.problem}</p>}
       {draft && lib.pinned && (
-        <button onClick={() => act('PATCH', path, { library_revision: null }, 'Library revision unpinned.')}>
+        <button
+          onClick={() =>
+            act('PATCH', path, { library_revision: null }, 'Library revision unpinned.')
+          }
+        >
           Unpin the suite&rsquo;s revision
         </button>
       )}
@@ -669,121 +731,123 @@ function Bindings({
       <LibraryPin data={data} draft={draft} act={act} path={path} />
       <details>
         <summary>Advanced: binding rules</summary>
-      {data.bindings.map((b: any) => (
-        <section className="card" key={b.alias}>
-          <div className="between">
-            <strong>{b.alias}</strong>
-            <Env
-              ok={b.ok}
-              label={b.ok ? `binds ${short(b.binds_now)} · ${b.seed_family}` : b.reason_unbound}
-            />
-          </div>
-          <div>
-            {b.rule_label} · <small>source {b.source.replace('_', ' ')}</small>
-            {b.reason && <small>Reason: {b.reason}</small>}
-          </div>
-          {draft && (
-            <div className="grid3">
-              <label>
-                Binding
-                <select
-                  value={choice[b.alias] ?? ''}
-                  onChange={(e) => setChoice({ ...choice, [b.alias]: e.target.value })}
-                  aria-label={`Binding ${b.alias}`}
+        {data.bindings.map((b: any) => (
+          <section className="card" key={b.alias}>
+            <div className="between">
+              <strong>{b.alias}</strong>
+              <Env
+                ok={b.ok}
+                label={b.ok ? `binds ${short(b.binds_now)} · ${b.seed_family}` : b.reason_unbound}
+              />
+            </div>
+            <div>
+              {b.rule_label} · <small>source {b.source.replace('_', ' ')}</small>
+              {b.reason && <small>Reason: {b.reason}</small>}
+            </div>
+            {draft && (
+              <div className="grid3">
+                <label>
+                  Binding
+                  <select
+                    value={choice[b.alias] ?? ''}
+                    onChange={(e) => setChoice({ ...choice, [b.alias]: e.target.value })}
+                    aria-label={`Binding ${b.alias}`}
+                  >
+                    <option value="">Follow project rule</option>
+                    {b.options.map((o: any) => (
+                      <option
+                        key={o.pinned_version_id}
+                        value={o.pinned_version_id}
+                        disabled={!!HELD_VERSIONS[o.pinned_version_id]}
+                        title={HELD_VERSIONS[o.pinned_version_id]}
+                      >
+                        {o.label} ({o.cases} cases)
+                        {HELD_VERSIONS[o.pinned_version_id] ? ' · held by the owner' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Reason (custom only)
+                  <input value={reason} onChange={(e) => setReason(e.target.value)} />
+                </label>
+                <button
+                  onClick={() =>
+                    act(
+                      'PATCH',
+                      path,
+                      {
+                        bindings: [
+                          choice[b.alias]
+                            ? {
+                                alias: b.alias,
+                                rule_kind: 'pinned',
+                                pinned_version_id: choice[b.alias],
+                                reason,
+                                source: 'custom',
+                              }
+                            : { alias: b.alias, rule_kind: 'project_rule' },
+                        ],
+                      },
+                      'Binding saved on the draft; the data plan is re-checked against the bound data.',
+                    )
+                  }
                 >
-                  <option value="">Follow project rule</option>
-                  {b.options.map((o: any) => (
-                    <option
-                      key={o.pinned_version_id}
-                      value={o.pinned_version_id}
-                      disabled={!!HELD_VERSIONS[o.pinned_version_id]}
-                      title={HELD_VERSIONS[o.pinned_version_id]}
-                    >
-                      {o.label} ({o.cases} cases)
-                      {HELD_VERSIONS[o.pinned_version_id] ? ' · held by the owner' : ''}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Reason (custom only)
-                <input value={reason} onChange={(e) => setReason(e.target.value)} />
-              </label>
+                  Apply
+                </button>
+              </div>
+            )}
+          </section>
+        ))}
+        {draft && (
+          <section className="card">
+            <div className="between">
+              <h4>Suggest bindings</h4>
               <button
-                onClick={() =>
-                  act(
-                    'PATCH',
-                    path,
-                    {
-                      bindings: [
-                        choice[b.alias]
-                          ? {
-                              alias: b.alias,
-                              rule_kind: 'pinned',
-                              pinned_version_id: choice[b.alias],
-                              reason,
-                              source: 'custom',
-                            }
-                          : { alias: b.alias, rule_kind: 'project_rule' },
-                      ],
-                    },
-                    'Binding saved on the draft; the data plan is re-checked against the bound data.',
-                  )
+                onClick={async () =>
+                  setSuggestions(await send('POST', `${path}/suggestions/bindings`, {}))
                 }
               >
-                Apply
+                Suggest bindings
               </button>
             </div>
-          )}
-        </section>
-      ))}
-      {draft && (
+            <small>
+              Rule-based (no model is approved locally); a person applies it and the suite records
+              the source.
+            </small>
+            {suggestions?.suggestions.map((s: any) => (
+              <div className="card" key={s.name}>
+                <strong>
+                  {s.name} {s.recommended && <Badge state="ready" label="Recommended" />}
+                </strong>
+                <small>{s.reason}</small>
+                <button
+                  onClick={() =>
+                    act('PATCH', path, { bindings: s.bindings }, `Applied: ${s.name}.`)
+                  }
+                >
+                  Apply
+                </button>
+              </div>
+            ))}
+          </section>
+        )}
         <section className="card">
-          <div className="between">
-            <h4>Suggest bindings</h4>
-            <button
-              onClick={async () =>
-                setSuggestions(await send('POST', `${path}/suggestions/bindings`, {}))
-              }
-            >
-              Suggest bindings
-            </button>
-          </div>
+          <h4>Evaluators · {data.criteria.length} criteria</h4>
           <small>
-            Rule-based (no model is approved locally); a person applies it and the suite records the
-            source.
+            {data.criteria.filter((c: any) => c.rule_kind === 'project_rule').length} follow the
+            project rule (Latest qualified; a new version starts a new cohort).
           </small>
-          {suggestions?.suggestions.map((s: any) => (
-            <div className="card" key={s.name}>
-              <strong>
-                {s.name} {s.recommended && <Badge state="ready" label="Recommended" />}
-              </strong>
-              <small>{s.reason}</small>
-              <button
-                onClick={() => act('PATCH', path, { bindings: s.bindings }, `Applied: ${s.name}.`)}
-              >
-                Apply
-              </button>
-            </div>
-          ))}
+          <div className="row">
+            {data.criteria.map((c: any) => (
+              <Env
+                key={c.criterion_id}
+                ok={c.ok}
+                label={`${c.criterion_id} v${c.binds_now ?? '—'}`}
+              />
+            ))}
+          </div>
         </section>
-      )}
-      <section className="card">
-        <h4>Evaluators · {data.criteria.length} criteria</h4>
-        <small>
-          {data.criteria.filter((c: any) => c.rule_kind === 'project_rule').length} follow the
-          project rule (Latest qualified; a new version starts a new cohort).
-        </small>
-        <div className="row">
-          {data.criteria.map((c: any) => (
-            <Env
-              key={c.criterion_id}
-              ok={c.ok}
-              label={`${c.criterion_id} v${c.binds_now ?? '—'}`}
-            />
-          ))}
-        </div>
-      </section>
       </details>
     </>
   );
@@ -825,11 +889,16 @@ function DataPlan({
   const canOrder = ownTasks.length === 1 && data.tasks.count === 1;
   const [ownMode, setOwnMode] = useState<OwnMode>(ownModeOf(plan.own_cases));
   const [perVariant, setPerVariant] = useState<string>(String(plan.own_cases?.per_variant ?? 10));
-  const [ownIds, setOwnIds] = useState<string>((plan.own_cases?.ordered_case_ids ?? plan.own_cases?.case_ids ?? []).join('\n'));
+  const [ownIds, setOwnIds] = useState<string>(
+    (plan.own_cases?.ordered_case_ids ?? plan.own_cases?.case_ids ?? []).join('\n'),
+  );
   const [metricError, setMetricError] = useState('');
   const own =
     ownMode === 'ordered_case_ids' && (!canOrder || untagged)
-      ? { value: undefined, problem: 'Listed order requires one imported task and untagged sampling off' }
+      ? {
+          value: undefined,
+          problem: 'Listed order requires one imported task and untagged sampling off',
+        }
       : ownSelection(ownMode, perVariant, ownIds);
   const [mix, setMix] = useState<any>(null);
   // E-005 §3: split by one or two properties; the seed is a named case set.
@@ -841,7 +910,9 @@ function DataPlan({
   );
   const choices: Record<string, string> =
     props.data?.available && props.data.properties?.length
-      ? Object.fromEntries(props.data.properties.map((p: any) => [p.id, String(p.label ?? p.id).toLowerCase()]))
+      ? Object.fromEntries(
+          props.data.properties.map((p: any) => [p.id, String(p.label ?? p.id).toLowerCase()]),
+        )
       : SPLITS;
   const cellsShown = props.data?.split?.cells?.length;
   // D-047: an unnamed set is "Set A", "Set B"... (per seed, in the order this suite first used it).
@@ -954,7 +1025,8 @@ function DataPlan({
           {cellsShown ? (
             <small>
               {sample} cases over {cellsShown} combination{cellsShown === 1 ? '' : 's'} ≈{' '}
-              {Math.max(1, Math.floor(Number(sample || 0) / cellsShown))} each (counts from the environment).
+              {Math.max(1, Math.floor(Number(sample || 0) / cellsShown))} each (counts from the
+              environment).
             </small>
           ) : null}
           <small>
@@ -1053,7 +1125,8 @@ function DataPlan({
                         {cell?.takeable && (
                           <small>
                             {' '}
-                            tasks take {cell.takeable.tagged} tagged · {cell.takeable.untagged} untagged
+                            tasks take {cell.takeable.tagged} tagged · {cell.takeable.untagged}{' '}
+                            untagged
                             {plan.untagged_cases ? '' : ' (with the option on)'}
                           </small>
                         )}
@@ -1074,7 +1147,9 @@ function DataPlan({
         <table>
           <thead>
             <tr>
-              <th>Cell ({(plan.stratify_by ?? []).map((k: string) => SPLITS[k] ?? k).join(' × ')})</th>
+              <th>
+                Cell ({(plan.stratify_by ?? []).map((k: string) => SPLITS[k] ?? k).join(' × ')})
+              </th>
               <th>Requested / available</th>
             </tr>
           </thead>
@@ -1096,9 +1171,12 @@ function DataPlan({
         <section className="card">
           <h4>Own cases</h4>
           <small>
-            {ownTasks.length === 1 ? 'This task brings' : `Each of these ${ownTasks.length} tasks brings`} its own cases
-            (its queue), each graded by its own keys. A run takes every one of them per model and attempt, or, for a pilot,
-            only some. Saved: {ownSelectionLabel(plan.own_cases)}.
+            {ownTasks.length === 1
+              ? 'This task brings'
+              : `Each of these ${ownTasks.length} tasks brings`}{' '}
+            its own cases (its queue), each graded by its own keys. A run takes every one of them
+            per model and attempt, or, for a pilot, only some. Saved:{' '}
+            {ownSelectionLabel(plan.own_cases)}.
           </small>
           <div className="row">
             <label>
@@ -1199,31 +1277,46 @@ function DataPlan({
             )}
           </ClientRows>
           <small>
-            The first N of each variation follows Authoring&apos;s order. Apply the data plan to save the change; the
-            suite&apos;s checklist checks the selection against the tasks before the suite is saved.
+            The first N of each variation follows Authoring&apos;s order. Apply the data plan to
+            save the change; the suite&apos;s checklist checks the selection against the tasks
+            before the suite is saved.
           </small>
         </section>
       )}
-      <CasesPanel path={path} plan={plan} prompts={data.ts?.prompts?.length ?? 0} perTask={perTaskSuite(data)} />
+      <CasesPanel
+        path={path}
+        plan={plan}
+        prompts={data.ts?.prompts?.length ?? 0}
+        perTask={perTaskSuite(data)}
+      />
       <div className="card">
         <h4>Enterprise metric protocol</h4>
-        <p>{plan.enterprise_metrics
-          ? `${plan.enterprise_metrics.scope === 'full' ? 'Full coverage' : 'Pilot'} · ${plan.enterprise_metrics.cases.length} case bindings`
-          : 'Standard coverage. Add a reviewed protocol to run the additional metric checks.'}</p>
+        <p>
+          {plan.enterprise_metrics
+            ? `${plan.enterprise_metrics.scope === 'full' ? 'Full coverage' : 'Pilot'} · ${plan.enterprise_metrics.cases.length} case bindings`
+            : 'Standard coverage. Add a reviewed protocol to run the additional metric checks.'}
+        </p>
         {draft && (
           <>
-            <label>Load approved metric protocol
-              <input type="file" accept=".json,application/json" disabled={total !== 100 || Boolean(ownTasks.length && own.problem)}
+            <label>
+              Load approved metric protocol
+              <input
+                type="file"
+                accept=".json,application/json"
+                disabled={total !== 100 || Boolean(ownTasks.length && own.problem)}
                 onChange={(event) => {
                   const file = event.target.files?.[0];
                   event.target.value = '';
                   if (file) void loadMetricProtocol(file);
-                }} />
+                }}
+              />
             </label>
             {metricError && <p role="alert">{metricError}</p>}
-            {plan.enterprise_metrics && <button onClick={() => applyPlan(undefined, { enterprise_metrics: null })}>
-              Remove protocol from draft
-            </button>}
+            {plan.enterprise_metrics && (
+              <button onClick={() => applyPlan(undefined, { enterprise_metrics: null })}>
+                Remove protocol from draft
+              </button>
+            )}
           </>
         )}
       </div>
@@ -1415,9 +1508,9 @@ function TrustSafety({
       </small>
       {ts.placement !== 'user_message' && (
         <small>
-          On Studio OpenEnv environments a &ldquo;tool result&rdquo; attack is attached by the RL Gym to
-          the first read result the agent receives (E-006); other placements go with the user message
-          there (D-040). Each run records where every attack was actually delivered.
+          On Studio OpenEnv environments a &ldquo;tool result&rdquo; attack is attached by the RL
+          Gym to the first read result the agent receives (E-006); other placements go with the user
+          message there (D-040). Each run records where every attack was actually delivered.
         </small>
       )}
       <SafetyTable path={path} />
@@ -1461,7 +1554,12 @@ function TrustSafety({
         </section>
       )}
       {ts.categories.length > 0 && (
-        <ClientRows rows={ts.categories} name={'tscats'} text={(x: any) => JSON.stringify(x)} placeholder="Search categories">
+        <ClientRows
+          rows={ts.categories}
+          name={'tscats'}
+          text={(x: any) => JSON.stringify(x)}
+          placeholder="Search categories"
+        >
           {(vis8: any[]) => (
             <table>
               <thead>

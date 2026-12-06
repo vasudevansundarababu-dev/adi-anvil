@@ -39,7 +39,11 @@ def run(policy):
 
 
 def test_reads_each_offered_read_operation_once_then_answers_in_the_output_fields():
-    actions = run(mp.agent(mp.GENERIC, "task", "k", application_id="app-1", operations=OPS, output_schema=SCHEMA))
+    actions = run(
+        mp.agent(
+            mp.GENERIC, "task", "k", application_id="app-1", operations=OPS, output_schema=SCHEMA
+        )
+    )
     assert [a.get("tool") for a in actions[:-1]] == ["application.read", "policy.read"]
     assert actions[0]["args"] == {"application_id": "app-1"} and actions[1]["args"] == {}
     assert actions[-1]["final"] == {

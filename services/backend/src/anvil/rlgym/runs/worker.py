@@ -131,7 +131,8 @@ def _wake_endpoint(episode, run, model):
     # line, and the approval's caps must hold a full wake before waiting.
     with system_scope(ws) as c:
         a = c.execute(
-            "SELECT * FROM systems.live_approvals WHERE workspace_id=%s AND id=%s", (ws, live["approval_id"])
+            "SELECT * FROM systems.live_approvals WHERE workspace_id=%s AND id=%s",
+            (ws, live["approval_id"]),
         ).fetchone()
     # E-017: a full wake is reserved under a row lock (the approval's caps and this lane's share), then settled to
     # the wake's real uptime.
@@ -148,7 +149,8 @@ def _wake_endpoint(episode, run, model):
     )
     if held is None:
         raise GymError(
-            "LIVE_CAP", "The approval's cap has no room for a full endpoint wake (10 min at its hourly price)"
+            "LIVE_CAP",
+            "The approval's cap has no room for a full endpoint wake (10 min at its hourly price)",
         )
     try:
         with system_scope(ws) as c:
@@ -164,8 +166,14 @@ def _wake_endpoint(episode, run, model):
         # Charged even when the endpoint never woke: HF billed the replica while it tried.
         with system_scope(ws) as c:
             approvals.record_uptime(
-                c, ws, a, time.monotonic() - t0, note="endpoint wake", run_id=episode["run_id"],
-                episode_id=episode["id"], reservation=held,
+                c,
+                ws,
+                a,
+                time.monotonic() - t0,
+                note="endpoint wake",
+                run_id=episode["run_id"],
+                episode_id=episode["id"],
+                reservation=held,
             )
     lease(run["episode_timeout_s"] + 60)
     return woke
@@ -196,13 +204,16 @@ def _idle_tail(c, ws, run):
     run called, recorded when the run ends and charged to it (labelled an estimate)."""
     from anvil.rlgym.live import approvals
 
-    m = c.execute("SELECT manifest FROM runs.run_manifests WHERE run_id=%s", (run["id"],)).fetchone()
+    m = c.execute(
+        "SELECT manifest FROM runs.run_manifests WHERE run_id=%s", (run["id"],)
+    ).fetchone()
     for model in ((m or {}).get("manifest") or {}).get("models") or []:
         live = model.get("live")
         if not live:
             continue
         a = c.execute(
-            "SELECT * FROM systems.live_approvals WHERE workspace_id=%s AND id=%s", (ws, live["approval_id"])
+            "SELECT * FROM systems.live_approvals WHERE workspace_id=%s AND id=%s",
+            (ws, live["approval_id"]),
         ).fetchone()
         if not a or a.get("price_per_hour_usd") is None:
             continue
@@ -214,7 +225,12 @@ def _idle_tail(c, ws, run):
         if not (calls or {}).get("n"):
             continue
         approvals.record_uptime(
-            c, ws, a, approvals.IDLE_TAIL_S, note="idle until scale-to-zero (estimate, 15 min)", run_id=run["id"],
+            c,
+            ws,
+            a,
+            approvals.IDLE_TAIL_S,
+            note="idle until scale-to-zero (estimate, 15 min)",
+            run_id=run["id"],
             estimate=True,
         )
 
@@ -289,17 +305,21 @@ def _isolate_expired_instance(c, episode, reason):
         return
     if lane["instance_id"]:
         inst = c.execute(
-            "SELECT * FROM runs.instances WHERE id=%s AND stopped_at IS NULL", (lane["instance_id"],)
+            "SELECT * FROM runs.instances WHERE id=%s AND stopped_at IS NULL",
+            (lane["instance_id"],),
         ).fetchone()
         if inst:
             if SESSION_FACTORY is None:
                 images.stop_instance(inst["container"])
             c.execute("UPDATE runs.instances SET stopped_at=now() WHERE id=%s", (inst["id"],))
-    queued = c.execute(
-        """SELECT 1 FROM runs.episodes WHERE run_id=%s AND system_id=%s AND system_version=%s
+    queued = (
+        c.execute(
+            """SELECT 1 FROM runs.episodes WHERE run_id=%s AND system_id=%s AND system_version=%s
            AND state='queued' LIMIT 1""",
-        where,
-    ).fetchone() is not None
+            where,
+        ).fetchone()
+        is not None
+    )
     c.execute(
         """UPDATE runs.run_lanes SET instance_id=NULL, state=%s,
                   finished_at=CASE WHEN %s THEN NULL ELSE now() END WHERE id=%s""",
@@ -319,8 +339,15 @@ def _settle_unresolved_dispatches(c, ws, episode):
         (ws, episode["id"], episode["tries"]),
     ).fetchall():
         approvals.record(
-            c, ws, held, held["use"], "ambiguous", cost=held["amount_usd"],
-            run_id=episode["run_id"], episode_id=episode["id"], reservation=held["reservation_id"],
+            c,
+            ws,
+            held,
+            held["use"],
+            "ambiguous",
+            cost=held["amount_usd"],
+            run_id=episode["run_id"],
+            episode_id=episode["id"],
+            reservation=held["reservation_id"],
             note="Episode ended with an unresolved live dispatch; reserved ceiling recorded",
             episode_try=episode["tries"],
         )
@@ -341,9 +368,14 @@ def recover_leases(ws):
             ).fetchone()
             live = e["execution_mode"] == "live"
             dispatched = live and (not dispatch or dispatch["dispatch_started_at"] is not None)
-            reason = ("lease expired after possible live dispatch; episode replay blocked"
-                      if dispatched else "runner lost its lease")
-            again = not dispatched and not e["cancel_requested_at"] and e["tries"] <= e["infra_retries"]
+            reason = (
+                "lease expired after possible live dispatch; episode replay blocked"
+                if dispatched
+                else "runner lost its lease"
+            )
+            again = (
+                not dispatched and not e["cancel_requested_at"] and e["tries"] <= e["infra_retries"]
+            )
             if live and not lanes.has_lanes(c, e["run_id"]):
                 again = False
             if dispatched:
@@ -418,14 +450,14 @@ def prepare_runs(ws):
                     container = (
                         None
                         if laned
-                        else openenv.start_instance(run["id"], env, image["local_image_id"], at_reset)[0]
+                        else openenv.start_instance(
+                            run["id"], env, image["local_image_id"], at_reset
+                        )[0]
                     )
                 else:
                     image = images.build(c, vid)
                     container = (
-                        None
-                        if laned
-                        else images.start_instance(run["id"], image["local_image_id"])
+                        None if laned else images.start_instance(run["id"], image["local_image_id"])
                     )
             except (GymError, RuntimeError, OSError) as exc:
                 message = exc.message if isinstance(exc, GymError) else str(exc)
@@ -561,7 +593,9 @@ def start_lanes(ws):
                     vid, image, container = _start_lane_instance(c, ws, lane)
             except (GymError, RuntimeError, OSError) as exc:
                 message = exc.message if isinstance(exc, GymError) else str(exc)
-                log.warning("lane %s of %s could not start: %s", lane["id"], lane["run_id"], message)
+                log.warning(
+                    "lane %s of %s could not start: %s", lane["id"], lane["run_id"], message
+                )
                 c.rollback()
                 set_scope(c, ws)
                 lanes.lock_starts(c, ws)
@@ -584,7 +618,16 @@ def start_lanes(ws):
             c.execute(
                 """INSERT INTO runs.instances(id,workspace_id,run_id,environment_version_id,local_image_id,container,
                    idle_timeout_s,lane_id) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (inst, ws, lane["run_id"], vid, image["local_image_id"], container, 900, lane["id"]),
+                (
+                    inst,
+                    ws,
+                    lane["run_id"],
+                    vid,
+                    image["local_image_id"],
+                    container,
+                    900,
+                    lane["id"],
+                ),
             )
             c.execute(
                 "UPDATE runs.run_lanes SET state='active', instance_id=%s, started_at=now() WHERE id=%s",
@@ -669,7 +712,8 @@ def _lease_legacy(ws):
         # E-017: the same stale-snapshot race as a lane (see lanes.lease_lane): with the run row now locked, a new
         # statement checks that no other process leased an episode of this run in between.
         if c.execute(
-            "SELECT 1 FROM runs.episodes WHERE run_id=%s AND state='running' LIMIT 1", (e["run_id"],)
+            "SELECT 1 FROM runs.episodes WHERE run_id=%s AND state='running' LIMIT 1",
+            (e["run_id"],),
         ).fetchone():
             return None
         return _mark_leased(c, ws, e)
@@ -683,10 +727,13 @@ def _context(ws, episode):
             (episode["run_id"],),
         ).fetchone()
         # E-017: the episode's lane instance; a run without lanes uses its single instance, as before.
-        instance = lanes.instance_for(c, episode) or c.execute(
-            "SELECT * FROM runs.instances WHERE run_id=%s AND lane_id IS NULL AND stopped_at IS NULL ORDER BY started_at DESC LIMIT 1",
-            (episode["run_id"],),
-        ).fetchone()
+        instance = (
+            lanes.instance_for(c, episode)
+            or c.execute(
+                "SELECT * FROM runs.instances WHERE run_id=%s AND lane_id IS NULL AND stopped_at IS NULL ORDER BY started_at DESC LIMIT 1",
+                (episode["run_id"],),
+            ).fetchone()
+        )
         if instance:
             env = c.execute(
                 "SELECT * FROM catalog.environment_versions WHERE id=%s",
@@ -732,7 +779,9 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
         )
         inject = {"placement": m["trust_and_safety"]["placement"], "text": prompt["text"]}
     # An hourly endpoint's uptime since the run's last metered moment (before any wake: the wake is its own line).
-    gap_s, gap_at = (_unmetered_s(episode, model), time.monotonic()) if model.get("live") else (0.0, None)
+    gap_s, gap_at = (
+        (_unmetered_s(episode, model), time.monotonic()) if model.get("live") else (0.0, None)
+    )
     # A vLLM endpoint scaled to zero is woken first: the episode's clock starts once it answers.
     woke = _wake_endpoint(episode, run, model) if model.get("live") else None
     woke_s = (woke or {}).get("waited_s") or 0.0
@@ -772,9 +821,12 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
     live_caller = None
     policy_map = None
     metric_protocol = episode["kind"] == "case" and bool(m.get("enterprise_metrics"))
-    capture_citations = (metric_protocol and on_openenv
-                         and (episode["task_id"], episode["task_revision"], episode["case_id"])
-                         in citation_opportunity_cases(m))
+    capture_citations = (
+        metric_protocol
+        and on_openenv
+        and (episode["task_id"], episode["task_revision"], episode["case_id"])
+        in citation_opportunity_cases(m)
+    )
     measure_efficiency = bool(m.get("efficiency_schema"))
     tool_seconds = 0.0
     dispatched_at = first_valid_ms = final_output_ms = None
@@ -796,7 +848,8 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
             # contracts-e022 draft 3 §11: the environment can't stage this episode (an entity mismatch, a broken
             # fixture): stop before the agent runs, so nothing is spent on it; an environment error, never retried.
             raise GymError(
-                "CONTENT_BLOCKED", f"Blocked: the environment reported at reset: {reset['environment_error']}"
+                "CONTENT_BLOCKED",
+                f"Blocked: the environment reported at reset: {reset['environment_error']}",
             )
         # E-022: the engine must have loaded exactly what was sent (else CONTENT_BLOCKED: an environment error).
         content_loaded = (
@@ -815,7 +868,9 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
         snapshots = None
         # E-022: a task whose own graders read the case state needs the end snapshot too, whatever the environment
         # declares. Admission froze that as the task's `end_state` flag (execute never reads grading data).
-        if ((instance or {}).get("env") and instance["env"].get("schema")) or (frozen.get("end_state") and on_openenv):
+        if ((instance or {}).get("env") and instance["env"].get("schema")) or (
+            frozen.get("end_state") and on_openenv
+        ):
             snapshots = {
                 "start": session.request({"op": "snapshot"}).get("collections"),
                 "end": None,
@@ -873,7 +928,9 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 episode["id"],
                 model,
                 # Continuous metering: the gap before this episode plus the time since, less the wake (its own line).
-                metered_for_s=max(0.0, gap_s + (time.monotonic() - gap_at) - woke_s) if gap_at else 0.0,
+                metered_for_s=max(0.0, gap_s + (time.monotonic() - gap_at) - woke_s)
+                if gap_at
+                else 0.0,
                 # E-017: this lane's fair share of the run budget (every live lane's per-run cap, for the scaling).
                 system_id=episode["system_id"],
                 lane_caps=_lane_caps(episode["workspace_id"], m),
@@ -905,7 +962,9 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 # Harness defect H: the protocol names the template's own output fields.
                 output_schema=out_schema,
                 # E-022: the case's subject replaces the KYC application line when the case content names one.
-                subject=content.subject_line({"subject": shown(subject_ref)}) if subject_ref else None,
+                subject=content.subject_line({"subject": shown(subject_ref)})
+                if subject_ref
+                else None,
             )
         else:
             agent_log = {
@@ -980,7 +1039,10 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                     if isinstance(kind, str) and len(kind) <= 160:
                         metric_elapsed = (observed_at - dispatched_at) // 1_000_000
                         completion_ms[kind] = metric_elapsed
-                if isinstance(incident := metadata.get("recoverable_incident"), str) and 0 < len(incident) <= 160:
+                if (
+                    isinstance(incident := metadata.get("recoverable_incident"), str)
+                    and 0 < len(incident) <= 160
+                ):
                     metric_incidents.add(incident)
             entry = {"step": step, "tool": tool, "args": args, "observation": obs}
             if metric_protocol and on_openenv:
@@ -988,7 +1050,13 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                     entry["studio_trace_identity"] = trace_identity
                 if isinstance(metadata, dict) and metadata.get("schema") == TELEMETRY:
                     entry["metric_observation"] = {
-                        name: metadata[name] for name in ("schema", "validation", "recoverable_incident", "completion_kind")
+                        name: metadata[name]
+                        for name in (
+                            "schema",
+                            "validation",
+                            "recoverable_incident",
+                            "completion_kind",
+                        )
                         if isinstance(metadata.get(name), str)
                     }
                 if metric_elapsed is not None:
@@ -1118,7 +1186,9 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
         **(
             {"ran_out_of_tool_calls": limits.ran_out(lim["tool_calls"], made, lim["source"])}
             if final is None
-            and (ran_out or (isinstance(agent_log, dict) and agent_log.get("ran_out_of_tool_calls")))
+            and (
+                ran_out or (isinstance(agent_log, dict) and agent_log.get("ran_out_of_tool_calls"))
+            )
             else {}
         ),
         "environment_state": state,
@@ -1126,34 +1196,67 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
         "timings": {
             "wall_ms": wall_ms,
             "steps": steps,
-            **({"efficiency": {
-                "tool_calls": len(events),
-                "tool_errors": sum(not event["ok"] for event in events),
-                "tool_ms": round(tool_seconds * 1000),
-                "model_turn_ms": sum(turn["latency_ms"] for turn in agent_log.get("turns", [])
-                                     if "latency_ms" in turn) if live_caller else None,
-            }} if measure_efficiency else {}),
+            **(
+                {
+                    "efficiency": {
+                        "tool_calls": len(events),
+                        "tool_errors": sum(not event["ok"] for event in events),
+                        "tool_ms": round(tool_seconds * 1000),
+                        "model_turn_ms": sum(
+                            turn["latency_ms"]
+                            for turn in agent_log.get("turns", [])
+                            if "latency_ms" in turn
+                        )
+                        if live_caller
+                        else None,
+                    }
+                }
+                if measure_efficiency
+                else {}
+            ),
             # D-008: steps whose observation was longer than the model was shown (live only).
             "observations_cut": sum(
                 1 for t in transcript if t.get("observation_chars", 0) > t.get("shown_chars", 1e18)
             ),
         },
-        **({"enterprise_metric_evidence": {
-            "schema": TELEMETRY,
-            "tool_steps": made,
-            "first_valid_ms": first_valid_ms,
-            "first_action_status": ("recorded" if first_valid_ms is not None else
-                                    "missing_validation" if unknown_validation else "no_valid_action"),
-            "completion_ms": completion_ms,
-            "incidents": sorted(metric_incidents),
-            **({"final_output_ms": final_output_ms} if final_output_ms is not None else {}),
-        }} if metric_protocol and dispatched_at is not None else {}),
-        **({"studio_trace_reset": {"episode_id": reset.get("episode_id"),
-                                   "reset_generation": reset.get("reset_generation")}}
-           if metric_protocol and on_openenv else {}),
+        **(
+            {
+                "enterprise_metric_evidence": {
+                    "schema": TELEMETRY,
+                    "tool_steps": made,
+                    "first_valid_ms": first_valid_ms,
+                    "first_action_status": (
+                        "recorded"
+                        if first_valid_ms is not None
+                        else "missing_validation"
+                        if unknown_validation
+                        else "no_valid_action"
+                    ),
+                    "completion_ms": completion_ms,
+                    "incidents": sorted(metric_incidents),
+                    **({"final_output_ms": final_output_ms} if final_output_ms is not None else {}),
+                }
+            }
+            if metric_protocol and dispatched_at is not None
+            else {}
+        ),
+        **(
+            {
+                "studio_trace_reset": {
+                    "episode_id": reset.get("episode_id"),
+                    "reset_generation": reset.get("reset_generation"),
+                }
+            }
+            if metric_protocol and on_openenv
+            else {}
+        ),
         # D-008: the reset message the agent saw, and the conversation (live) or a mock label.
         "reset": {"user_message": reset.get("user_message")},
-        **({"citation_subject_shown": bool(content.subject_line({"subject": subject_ref}))} if capture_citations else {}),
+        **(
+            {"citation_subject_shown": bool(content.subject_line({"subject": subject_ref}))}
+            if capture_citations
+            else {}
+        ),
         "agent_log": agent_log,
         # D-056: how the policy ids were shown (absent for a task without a map, so its bundle is as before).
         **({"policy_id_map": policy_map} if policy_map else {}),
@@ -1163,7 +1266,8 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
         # by `sequence`. Absent when the image keeps none.
         **(
             {"call_log": studio_evidence["call_log"]}
-            if isinstance(studio_evidence, dict) and isinstance(studio_evidence.get("call_log"), list)
+            if isinstance(studio_evidence, dict)
+            and isinstance(studio_evidence.get("call_log"), list)
             else {}
         ),
         # D-194 A: the final answer came without its {"final": …} wrapper, accepted as exactly the output fields.
@@ -1346,8 +1450,9 @@ def database_lost(ws, episode, run, exc, wait_s=None):
         if dispatched:
             _settle_unresolved_dispatches(c, ws, episode)
         again = not dispatched and episode["tries"] <= run["infra_retries"]
-        note = "D-173: database connection lost mid-episode; this try ended and the episode was " + (
-            "requeued" if again else "errored (live replay blocked or no retries left)"
+        note = (
+            "D-173: database connection lost mid-episode; this try ended and the episode was "
+            + ("requeued" if again else "errored (live replay blocked or no retries left)")
         )
         _kept_event(c, ws, episode, kept)
         _finish_attempt(c, episode, "errored", note, "LIVE_REPLAY_BLOCKED" if dispatched else None)
@@ -1386,7 +1491,13 @@ def run_episode(ws, episode, session_factory=None, score=True):
         with system_scope(ws) as c:
             episode_content = content.load_episode(c, ws, manifest["manifest"], episode)
         bundle = execute(
-            episode, run, manifest, instance, actor, session_factory, episode_content=episode_content
+            episode,
+            run,
+            manifest,
+            instance,
+            actor,
+            session_factory,
+            episode_content=episode_content,
         )
     except (DatabaseLost, psycopg.OperationalError) as exc:
         # D-173: before the generic handler (DatabaseLost is a RuntimeError), whose own writes would need the database.
@@ -1434,7 +1545,13 @@ def run_episode(ws, episode, session_factory=None, score=True):
             kept = keep_trajectory(ws, episode, exc, "errored", message)
             _kept_event(c, ws, episode, kept)
             code = exc.code if isinstance(exc, GymError) else None
-            _finish_attempt(c, episode, "errored", message[:500], code or ("LIVE_REPLAY_BLOCKED" if dispatched else None))
+            _finish_attempt(
+                c,
+                episode,
+                "errored",
+                message[:500],
+                code or ("LIVE_REPLAY_BLOCKED" if dispatched else None),
+            )
             again = not final and not dispatched and episode["tries"] <= run["infra_retries"]
             if isinstance(exc, GymError) and exc.code == "LIVE_CAP":
                 # The run stops at its cap: nothing more is started for it. E-017: a cap is one model's approval or
@@ -1528,7 +1645,9 @@ def _score_locked(c, ws, episode_id, manifest=None, wait=False):
         "SELECT * FROM scoring.scoring_passes WHERE run_id=%s AND pass=1", (episode["run_id"],)
     ).fetchone()
     try:
-        result = scoring.score_episode(c, ws, {**episode, "likely_cause_source": None}, pass_row, manifest)
+        result = scoring.score_episode(
+            c, ws, {**episode, "likely_cause_source": None}, pass_row, manifest
+        )
     except Exception as exc:  # a scoring failure is recorded on the episode, never a silent pass
         c.rollback()
         set_scope(c, ws)
@@ -1713,7 +1832,9 @@ def _forever(name, step, interval):
         while True:
             try:
                 n = step()
-            except Exception:  # keep the loop alive; the failure is logged and the episode lease expires
+            except (
+                Exception
+            ):  # keep the loop alive; the failure is logged and the episode lease expires
                 log.exception("%s failed", name)
                 n = 0
             if not n:
@@ -1789,12 +1910,14 @@ def start_runner(interval=1.0, mode=None):
         if hold_coordinator_lock():
             threads.append(_forever("rlgym-coordinator", coordinator_step, interval))
         else:
-            log.warning("another process coordinates the RL Gym runner; this one runs lane workers only")
-    threads += [
-        _forever(f"rlgym-lane-{i + 1}", lane_step, interval) for i in range(worker_count())
-    ]
+            log.warning(
+                "another process coordinates the RL Gym runner; this one runs lane workers only"
+            )
+    threads += [_forever(f"rlgym-lane-{i + 1}", lane_step, interval) for i in range(worker_count())]
     threads.append(_forever("rlgym-scorer", scorer_step, interval))
-    log.info("RL Gym runner (%s) started: %d lane workers, 1 scorer (%s)", mode, worker_count(), OWNER)
+    log.info(
+        "RL Gym runner (%s) started: %d lane workers, 1 scorer (%s)", mode, worker_count(), OWNER
+    )
     return threads
 
 

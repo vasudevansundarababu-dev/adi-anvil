@@ -73,7 +73,9 @@ def hosted_base(provider, serving=None):
     when the model version's serving says `endpoint: "dedicated"`. Nothing else in `serving` is read."""
     if isinstance(serving, dict) and serving.get("endpoint") == "dedicated":
         if provider not in HOSTED_DEDICATED:
-            raise GymError("VALIDATION_FAILED", f"{provider} has no dedicated endpoint host in the RL Gym")
+            raise GymError(
+                "VALIDATION_FAILED", f"{provider} has no dedicated endpoint host in the RL Gym"
+            )
         return HOSTED_DEDICATED[provider]
     return HOSTED[provider]
 
@@ -134,7 +136,9 @@ def scrub(text, secrets=()):
         if s and len(str(s)) >= 6:
             out = out.replace(str(s), "[redacted]")
     out = _SECRET_SHAPES.sub("[redacted]", out)
-    return re.sub(r"(?i)(api[_-]?key|token|secret|password)(\s*[:=]\s*)[^\s\"',;}]+", r"\1\2[redacted]", out)
+    return re.sub(
+        r"(?i)(api[_-]?key|token|secret|password)(\s*[:=]\s*)[^\s\"',;}]+", r"\1\2[redacted]", out
+    )
 
 
 def provider_answer(r, secrets=()):
@@ -336,13 +340,19 @@ class Gateway:
         """HF's Inference Endpoints API must report this repository at the pinned 40-character revision, for the
         endpoint whose URL we call. Anything else (a mismatch, a missing field, no answer, "main", no pin) blocks."""
         if not (isinstance(hf_revision, str) and HEX40.match(hf_revision)):
-            raise GymError("HASH_MISMATCH", "Pin the endpoint to a 40-character commit; 'main' or no pin is blocked")
+            raise GymError(
+                "HASH_MISMATCH",
+                "Pin the endpoint to a 40-character commit; 'main' or no pin is blocked",
+            )
         ns, name = _vllm_names(serving)
         endpoint = hf_endpoint((serving or {}).get("endpoint_url"))
         try:
             r = client.get(f"{HF_ENDPOINTS_API}/v2/endpoint/{ns}/{name}", headers=auth)
         except httpx.HTTPError as exc:
-            raise GymError("HASH_MISMATCH", f"HF Endpoints API not reachable ({type(exc).__name__}); not called") from None
+            raise GymError(
+                "HASH_MISMATCH",
+                f"HF Endpoints API not reachable ({type(exc).__name__}); not called",
+            ) from None
         info = r.json() if r.status_code == 200 else {}
         model = info.get("model") if isinstance(info.get("model"), dict) else {}
         status = info.get("status") if isinstance(info.get("status"), dict) else {}
@@ -361,9 +371,20 @@ class Gateway:
             raise GymError(
                 "HASH_MISMATCH",
                 "The HF Endpoints API does not report this endpoint serving the pinned revision of this model",
-                {"pinned": hf_revision, "model_id": model_id, "endpoint_url": endpoint, "reported": reported,
-                 "mismatch": mismatch, "hf_api_status": r.status_code, "shape": _key_names(info),
-                 **({"excerpt": scrub(r.text, list(auth.values()))[:EXCERPT]} if r.status_code != 200 else {})},
+                {
+                    "pinned": hf_revision,
+                    "model_id": model_id,
+                    "endpoint_url": endpoint,
+                    "reported": reported,
+                    "mismatch": mismatch,
+                    "hf_api_status": r.status_code,
+                    "shape": _key_names(info),
+                    **(
+                        {"excerpt": scrub(r.text, list(auth.values()))[:EXCERPT]}
+                        if r.status_code != 200
+                        else {}
+                    ),
+                },
             )
         return reported
 
@@ -400,11 +421,28 @@ class Gateway:
             code, entry = _vllm_models(client, endpoint, self._hf_auth())
         if code != 200 or not entry:
             raise GymError(
-                "LIVE_UNAVAILABLE", "The endpoint is asleep or starting; Test now wakes it (up to 10 min)"
+                "LIVE_UNAVAILABLE",
+                "The endpoint is asleep or starting; Test now wakes it (up to 10 min)",
             )
-        return {"engine": "vllm", "max_total": entry.get("max_model_len"), "served_model": entry.get("id")}
+        return {
+            "engine": "vllm",
+            "max_total": entry.get("max_model_len"),
+            "served_model": entry.get("id"),
+        }
 
-    def _vllm(self, client, retries, key, model_id, serving, hf_revision, system, turns, max_output_tokens, temperature):
+    def _vllm(
+        self,
+        client,
+        retries,
+        key,
+        model_id,
+        serving,
+        hf_revision,
+        system,
+        turns,
+        max_output_tokens,
+        temperature,
+    ):
         """vLLM's OpenAI-compatible chat on the owner's endpoint, after the revision check (HF Endpoints API) and with
         the endpoint awake (the worker and Test now wake it first; asleep here is refused, never waited on)."""
         auth = {"Authorization": f"Bearer {key.get_secret_value()}"}
@@ -412,7 +450,9 @@ class Gateway:
         endpoint = hf_endpoint(serving["endpoint_url"])
         code, entry = _vllm_models(client, endpoint, auth)
         if code != 200 or not entry:
-            raise GymError("LIVE_UNAVAILABLE", "The endpoint is asleep or starting (scale-to-zero); not sent")
+            raise GymError(
+                "LIVE_UNAVAILABLE", "The endpoint is asleep or starting (scale-to-zero); not sent"
+            )
         body = {
             "model": entry.get("id") or model_id,
             "messages": ([{"role": "system", "content": system}] if system else []) + turns,
@@ -576,7 +616,16 @@ class Gateway:
             # huggingface: a hosted Inference Endpoint serving the pinned revision
             if (serving or {}).get("engine") == "vllm":
                 return self._vllm(
-                    client, retries, key, model_id, serving, hf_revision, system, turns, max_output_tokens, temperature
+                    client,
+                    retries,
+                    key,
+                    model_id,
+                    serving,
+                    hf_revision,
+                    system,
+                    turns,
+                    max_output_tokens,
+                    temperature,
                 )
             endpoint = hf_endpoint((serving or {}).get("endpoint_url"))
             auth = {"Authorization": f"Bearer {key.get_secret_value()}"}
@@ -615,8 +664,12 @@ class Gateway:
 
 def _vllm_names(serving):
     ns, name = (serving or {}).get("namespace"), (serving or {}).get("endpoint_name")
-    if not (isinstance(ns, str) and HF_NAME.match(ns) and isinstance(name, str) and HF_NAME.match(name)):
-        raise GymError("HASH_MISMATCH", "The endpoint's namespace and name are needed to check its revision")
+    if not (
+        isinstance(ns, str) and HF_NAME.match(ns) and isinstance(name, str) and HF_NAME.match(name)
+    ):
+        raise GymError(
+            "HASH_MISMATCH", "The endpoint's namespace and name are needed to check its revision"
+        )
     return ns, name
 
 
@@ -632,7 +685,11 @@ def _key_names(info):
         "top": keys(info),
         "model": keys(info.get("model")),
         "status": keys(info.get("status")),
-        "nested": {k: keys(v) for k, v in sorted(info.items()) if isinstance(v, dict) and k not in ("model", "status")},
+        "nested": {
+            k: keys(v)
+            for k, v in sorted(info.items())
+            if isinstance(v, dict) and k not in ("model", "status")
+        },
     }
 
 
@@ -662,7 +719,10 @@ CHECK_URLS = {
         "https://huggingface.co/api/whoami-v2",
         lambda k: {"Authorization": f"Bearer {k}"},
     ),
-    **{p: (f"{base}/models", lambda k: {"Authorization": f"Bearer {k}"}) for p, base in HOSTED.items()},
+    **{
+        p: (f"{base}/models", lambda k: {"Authorization": f"Bearer {k}"})
+        for p, base in HOSTED.items()
+    },
 }
 
 
@@ -674,9 +734,18 @@ def served_models(provider, body):
     Anthropic {"data": [{"id"}]}, Together [{"id"}], Google {"models": [{"name": "models/…"}]}."""
     if provider == "google":
         items = [m.get("name") for m in (body or {}).get("models") or [] if isinstance(m, dict)]
-        items = [i.split("/", 1)[1] if isinstance(i, str) and i.startswith("models/") else i for i in items]
+        items = [
+            i.split("/", 1)[1] if isinstance(i, str) and i.startswith("models/") else i
+            for i in items
+        ]
     else:
-        rows = body if isinstance(body, list) else (body or {}).get("data") if isinstance(body, dict) else []
+        rows = (
+            body
+            if isinstance(body, list)
+            else (body or {}).get("data")
+            if isinstance(body, dict)
+            else []
+        )
         items = [m.get("id") for m in rows or [] if isinstance(m, dict)]
     ids = sorted({i for i in items if isinstance(i, str) and 0 < len(i) <= 200})
     return ids[:MAX_SERVED]
@@ -735,7 +804,9 @@ CACHE_MINIMUM = (
     ("claude-mythos-5", 512),
     ("claude-haiku-5-5", 512),
 )
-CACHE_MARK = {"type": "ephemeral"}  # 5-minute TTL: an agent's turns are seconds apart, each read refreshes it
+CACHE_MARK = {
+    "type": "ephemeral"
+}  # 5-minute TTL: an agent's turns are seconds apart, each read refreshes it
 
 
 def cache_minimum(model_id):
@@ -754,7 +825,9 @@ def _anthropic_body(model_id, system, turns, max_output_tokens, temperature, pro
     """With `prompt_caching`, every turn is a text block (the same text, append-only: an earlier turn is never edited or
     reordered); the system prompt and the latest turn carry the marker, so each call reads the prefix the last one
     wrote. Two breakpoints of the API's four. Below the model's minimum nothing is marked."""
-    est = (len(system) + sum(len(str(m["content"])) for m in turns)) // 4  # a low estimate, so never over-marked
+    est = (
+        len(system) + sum(len(str(m["content"])) for m in turns)
+    ) // 4  # a low estimate, so never over-marked
     mark = bool(prompt_caching) and est >= cache_minimum(model_id)
     if mark:
         turns = [
@@ -774,10 +847,17 @@ def _reported(usage, key):
     return value if type(value) is int and value >= 0 else None
 
 
-def _report_usage(input_tokens, output_tokens, cache_read=None, cache_write=None, *, input_includes_cache=False):
+def _report_usage(
+    input_tokens, output_tokens, cache_read=None, cache_write=None, *, input_includes_cache=False
+):
     if input_includes_cache and input_tokens is not None and cache_read is not None:
         input_tokens = input_tokens - cache_read if cache_read <= input_tokens else None
-    return {"input": input_tokens, "output": output_tokens, "cache_read": cache_read, "cache_write": cache_write}
+    return {
+        "input": input_tokens,
+        "output": output_tokens,
+        "cache_read": cache_read,
+        "cache_write": cache_write,
+    }
 
 
 def _anthropic(data):
@@ -796,9 +876,12 @@ def _anthropic(data):
         cache_write_tokens=int(usage.get("cache_creation_input_tokens") or 0),
         cache_read_tokens=int(usage.get("cache_read_input_tokens") or 0),
         stop_details=stop_details if isinstance(stop_details, dict) else None,
-        report_usage=_report_usage(_reported(usage, "input_tokens"), _reported(usage, "output_tokens"),
-                                   _reported(usage, "cache_read_input_tokens"),
-                                   _reported(usage, "cache_creation_input_tokens")),
+        report_usage=_report_usage(
+            _reported(usage, "input_tokens"),
+            _reported(usage, "output_tokens"),
+            _reported(usage, "cache_read_input_tokens"),
+            _reported(usage, "cache_creation_input_tokens"),
+        ),
     )
 
 
@@ -827,7 +910,7 @@ def split_thinking(content):
     text = _THINK.sub("", text)
     opened = text.find(_THINK_OPEN)
     if opened != -1:
-        parts.append(text[opened + len(_THINK_OPEN):])
+        parts.append(text[opened + len(_THINK_OPEN) :])
         text = text[:opened]
     thought = "\n\n".join(x.strip() for x in parts if x.strip())
     return text.strip(), thought or None
@@ -838,9 +921,17 @@ def _openai(data):
     choice = (data.get("choices") or [{}])[0]
     message = choice.get("message") or {}
     text, thought = split_thinking(message.get("content") or "")
-    field = next((message[k] for k in ("reasoning", "reasoning_content")
-                  if isinstance(message.get(k), str) and message[k].strip()), None)
-    sources = [name for name, v in (("reasoning field", field), ("<think> in the reply", thought)) if v]
+    field = next(
+        (
+            message[k]
+            for k in ("reasoning", "reasoning_content")
+            if isinstance(message.get(k), str) and message[k].strip()
+        ),
+        None,
+    )
+    sources = [
+        name for name, v in (("reasoning field", field), ("<think> in the reply", thought)) if v
+    ]
     return Completion(
         text=text,
         tokens_in=int(usage.get("prompt_tokens") or 0),
@@ -851,9 +942,12 @@ def _openai(data):
         raw_usage=usage,
         reasoning="\n\n".join(v for v in (field, thought) if v) or None,
         reasoning_source=" and ".join(sources) or None,
-        report_usage=_report_usage(_reported(usage, "prompt_tokens"), _reported(usage, "completion_tokens"),
-                                   _reported(usage.get("prompt_tokens_details") or {}, "cached_tokens"),
-                                   input_includes_cache=True),
+        report_usage=_report_usage(
+            _reported(usage, "prompt_tokens"),
+            _reported(usage, "completion_tokens"),
+            _reported(usage.get("prompt_tokens_details") or {}, "cached_tokens"),
+            input_includes_cache=True,
+        ),
     )
 
 
@@ -889,9 +983,12 @@ def _gemini(data):
         request_id=data.get("responseId"),
         finish_reason=cand.get("finishReason"),
         raw_usage=usage,
-        report_usage=_report_usage(_reported(usage, "promptTokenCount"),
-                                   output_tokens + (thought_tokens or 0) if output_tokens is not None else None,
-                                   _reported(usage, "cachedContentTokenCount"), input_includes_cache=True),
+        report_usage=_report_usage(
+            _reported(usage, "promptTokenCount"),
+            output_tokens + (thought_tokens or 0) if output_tokens is not None else None,
+            _reported(usage, "cachedContentTokenCount"),
+            input_includes_cache=True,
+        ),
     )
 
 

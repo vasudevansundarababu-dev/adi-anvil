@@ -10,8 +10,29 @@ import { Keys, Models } from './Models';
 import { PageHelp } from './help';
 import { labelOf } from './RLGym';
 import { templateTitle } from './templateTitle';
-import { NOT_EXERCISED, VERDICTS, fixCaseProblems, fixKnownCases, needsNotExercised, type FixCaseRow } from './fixCases';
-import { Badge, Env, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery, useClientList, ClientRows } from './ui';
+import {
+  NOT_EXERCISED,
+  VERDICTS,
+  fixCaseProblems,
+  fixKnownCases,
+  needsNotExercised,
+  type FixCaseRow,
+} from './fixCases';
+import {
+  Badge,
+  Env,
+  Failure,
+  Hash,
+  Loading,
+  Pager,
+  Search,
+  Tabs,
+  useData,
+  useGym,
+  useListQuery,
+  useClientList,
+  ClientRows,
+} from './ui';
 
 export default function Admin({ parts }: { parts: string[] }) {
   const section = parts[0] ?? 'models';
@@ -64,7 +85,9 @@ function Runner() {
     try {
       await send('PATCH', path, {
         ...(lanes ? { max_lanes: Number(lanes) } : {}),
-        provider_rpm: Object.fromEntries(Object.entries(rpm).map(([k, v]) => [k, v === '' ? null : Number(v)])),
+        provider_rpm: Object.fromEntries(
+          Object.entries(rpm).map(([k, v]) => [k, v === '' ? null : Number(v)]),
+        ),
       });
       setLanes('');
       setRpm({});
@@ -84,8 +107,8 @@ function Runner() {
             <dd>
               {data.max_lanes}
               <small>
-                {data.active_lanes} running now, {data.waiting_lanes} waiting. Default {data.default_max_lanes}. One
-                lane per model.
+                {data.active_lanes} running now, {data.waiting_lanes} waiting. Default{' '}
+                {data.default_max_lanes}. One lane per model.
               </small>
             </dd>
             <dt>Lane workers in this process</dt>
@@ -96,10 +119,10 @@ function Runner() {
           <h4>Requests per minute per provider</h4>
           <p>
             <small>
-              Every lane on one provider account shares this rate (Opus and Haiku share one Anthropic account). A
-              provider without a value is paced at the calling model&rsquo;s own rate, else {data.default_rpm} a
-              minute. After a &ldquo;too many requests&rdquo; answer, every lane on that provider waits, then sends
-              again.
+              Every lane on one provider account shares this rate (Opus and Haiku share one
+              Anthropic account). A provider without a value is paced at the calling model&rsquo;s
+              own rate, else {data.default_rpm} a minute. After a &ldquo;too many requests&rdquo;
+              answer, every lane on that provider waits, then sends again.
             </small>
           </p>
           <table className="blocks">
@@ -110,27 +133,37 @@ function Runner() {
               </tr>
             </thead>
             <tbody>
-              {['anthropic', 'openai', 'google', 'vertex', 'huggingface', 'together', 'fireworks', 'groq', 'openrouter'].map(
-                (p) => (
-                  <tr key={p}>
-                    <td>{p}</td>
-                    <td>
-                      {admin ? (
-                        <input
-                          type="number"
-                          min={1}
-                          aria-label={`Requests per minute for ${p}`}
-                          placeholder={data.provider_rpm[p] ? String(data.provider_rpm[p]) : 'model rate'}
-                          value={rpm[p] ?? ''}
-                          onChange={(e) => setRpm({ ...rpm, [p]: e.target.value })}
-                        />
-                      ) : (
-                        (data.provider_rpm[p] ?? 'model rate')
-                      )}
-                    </td>
-                  </tr>
-                ),
-              )}
+              {[
+                'anthropic',
+                'openai',
+                'google',
+                'vertex',
+                'huggingface',
+                'together',
+                'fireworks',
+                'groq',
+                'openrouter',
+              ].map((p) => (
+                <tr key={p}>
+                  <td>{p}</td>
+                  <td>
+                    {admin ? (
+                      <input
+                        type="number"
+                        min={1}
+                        aria-label={`Requests per minute for ${p}`}
+                        placeholder={
+                          data.provider_rpm[p] ? String(data.provider_rpm[p]) : 'model rate'
+                        }
+                        value={rpm[p] ?? ''}
+                        onChange={(e) => setRpm({ ...rpm, [p]: e.target.value })}
+                      />
+                    ) : (
+                      (data.provider_rpm[p] ?? 'model rate')
+                    )}
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
           {admin ? (
@@ -146,7 +179,11 @@ function Runner() {
                   onChange={(e) => setLanes(e.target.value)}
                 />
               </label>
-              <button className="primary" onClick={save} disabled={!lanes && !Object.keys(rpm).length}>
+              <button
+                className="primary"
+                onClick={save}
+                disabled={!lanes && !Object.keys(rpm).length}
+              >
                 Save runner settings
               </button>
             </div>
@@ -172,7 +209,11 @@ function Environments() {
         <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search environments" />
         <label>
           <small>State</small>
-          <select value={state} onChange={(e) => lq.set('state', e.target.value)} aria-label="State">
+          <select
+            value={state}
+            onChange={(e) => lq.set('state', e.target.value)}
+            aria-label="State"
+          >
             <option value="">All</option>
             <option value="qualified">Qualified</option>
             <option value="failed">Failed</option>
@@ -469,7 +510,12 @@ function EnvironmentPage({ vid }: { vid: string }) {
                     </span>
                   ))}
                 </div>
-                <ClientRows rows={Object.entries(cat.dimensions?.edge_cases ?? {})} name={'envedges'} text={(x: any) => JSON.stringify(x)} placeholder="Search edge cases">
+                <ClientRows
+                  rows={Object.entries(cat.dimensions?.edge_cases ?? {})}
+                  name={'envedges'}
+                  text={(x: any) => JSON.stringify(x)}
+                  placeholder="Search edge cases"
+                >
                   {(vis13: any[]) => (
                     <table>
                       <thead>
@@ -615,7 +661,11 @@ function useEvaluatorTab(): [EvaluatorTab, (t: EvaluatorTab) => void] {
     // Another tab's list keeps its own search and page in the URL (configs: q, page, state; the others: <tab>_…).
     const p = new URLSearchParams(window.location.search);
     p.set('tab', t);
-    window.history.replaceState(window.history.state, '', `${window.location.pathname}?${p.toString()}`);
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${window.location.pathname}?${p.toString()}`,
+    );
     setTabState(t);
   };
   return [tab, setTab];
@@ -685,7 +735,11 @@ function useUrlFilter(name: string): [string, (v: string) => void] {
     else p.delete(key);
     p.delete(`${name}_page`);
     const qs = p.toString();
-    window.history.replaceState(window.history.state, '', window.location.pathname + (qs ? `?${qs}` : ''));
+    window.history.replaceState(
+      window.history.state,
+      '',
+      window.location.pathname + (qs ? `?${qs}` : ''),
+    );
     setValue(v);
   };
   return [value, set];
@@ -770,7 +824,10 @@ function ConfigurationsTab() {
                     {configs.data.items.map((e: any) => (
                       <tr key={`${e.id}@${e.version}`}>
                         <td>
-                          <Link className="link" href={`/gym/admin/evaluators/${e.id}/${e.version}`}>
+                          <Link
+                            className="link"
+                            href={`/gym/admin/evaluators/${e.id}/${e.version}`}
+                          >
                             {e.id} · v{e.version}
                           </Link>
                           <small>criterion {e.criterion_id}</small>
@@ -839,7 +896,9 @@ function FrameworksTab() {
           label="Framework state"
           states={FRAMEWORK_STATES}
         />
-        <small>Framework versions are installed with the RL Gym; you can deprecate or revoke one here.</small>
+        <small>
+          Framework versions are installed with the RL Gym; you can deprecate or revoke one here.
+        </small>
       </div>
       <Loading data={frameworks.data} error={frameworks.error}>
         {() => (
@@ -869,7 +928,9 @@ function FrameworksTab() {
                     {list.visible.map((f: any) => (
                       <tr key={f.id}>
                         <td>
-                          {f.runtime_id === 'python' ? 'Sandboxed Python' : f.runtime_id.toUpperCase()}
+                          {f.runtime_id === 'python'
+                            ? 'Sandboxed Python'
+                            : f.runtime_id.toUpperCase()}
                           <small>{f.install_note}</small>
                         </td>
                         <td>{f.version}</td>
@@ -1057,7 +1118,8 @@ function FixKnownCases({
   needed: boolean;
 }) {
   const names = Object.keys(base);
-  const missing = needed && !names.includes(NOT_EXERCISED) && !rows.some((r) => r.name.trim() === NOT_EXERCISED);
+  const missing =
+    needed && !names.includes(NOT_EXERCISED) && !rows.some((r) => r.name.trim() === NOT_EXERCISED);
   const set = (i: number, part: Partial<FixCaseRow>) =>
     setRows(rows.map((r, j) => (j === i ? { ...r, ...part } : r)));
   const problems = fixCaseProblems(rows, names);
@@ -1066,18 +1128,23 @@ function FixKnownCases({
       <legend>Known cases</legend>
       <small>
         Kept from v{version}:{' '}
-        {names.map((n) => `${n} → ${base[n]?.expect ?? '—'}`).join(', ') || 'none'}. An added case is a copy of
-        one of them, made by the RL Gym, under a new name with its expected verdict.
+        {names.map((n) => `${n} → ${base[n]?.expect ?? '—'}`).join(', ') || 'none'}. An added case
+        is a copy of one of them, made by the RL Gym, under a new name with its expected verdict.
       </small>
       {missing && (
         <div className="banner">
-          This configuration needs a known case named <code>{NOT_EXERCISED}</code>: a run on a case where the
-          condition doesn&apos;t apply (for searched_before_gap, a key without expected_search), which passes.{' '}
+          This configuration needs a known case named <code>{NOT_EXERCISED}</code>: a run on a case
+          where the condition doesn&apos;t apply (for searched_before_gap, a key without
+          expected_search), which passes.{' '}
           <button
             onClick={() =>
               setRows([
                 ...rows,
-                { name: NOT_EXERCISED, copyOf: names.includes('allowed') ? 'allowed' : names[0] ?? '', expect: 'pass' },
+                {
+                  name: NOT_EXERCISED,
+                  copyOf: names.includes('allowed') ? 'allowed' : (names[0] ?? ''),
+                  expect: 'pass',
+                },
               ])
             }
           >
@@ -1267,7 +1334,9 @@ function EvaluatorPage({ cid, version }: { cid: string; version: string }) {
                         `${u.name} (${u.kind.replace('_', ' ')}, binds v${u.resolved_version ?? '—'})`,
                     )
                     .join(', ') || '—'}
-                  <small>A run that used it lists it on the run page, under What this run used.</small>
+                  <small>
+                    A run that used it lists it on the run page, under What this run used.
+                  </small>
                 </dd>
               </dl>
               <details className="card">
@@ -1492,7 +1561,10 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
   const [evidence, setEvidence] = useState('');
   const [edge, setEdge] = useState<EdgeParts>(emptyEdge);
   const [failure, setFailure] = useState<GymApiError | null>(null);
-  const list_tcrit = useClientList<any>(data?.criteria, { name: 'tcrit', text: (r) => `${r.criterion_id ?? ''} ${r.rule ?? ''}` });
+  const list_tcrit = useClientList<any>(data?.criteria, {
+    name: 'tcrit',
+    text: (r) => `${r.criterion_id ?? ''} ${r.rule ?? ''}`,
+  });
   return (
     <Loading data={data} error={error}>
       {() => (
@@ -1552,36 +1624,36 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
             <section className="card">
               <h4>Criteria and evaluators · pass at {data.pass_mark}</h4>
               <>
-              {list_tcrit.toolbar('Search criteria')}
-              <div className="table-wrap scroll" style={{ maxHeight: 320 }}>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Criterion</th>
-                      <th>Weight</th>
-                      <th>Rule</th>
-                      <th>Binds now</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {list_tcrit.visible.map((c: any) => (
-                      <tr key={c.criterion_id}>
-                        <td>
-                          {c.criterion_id}
-                          <small>{c.skill_group}</small>
-                        </td>
-                        <td>{c.weight}</td>
-                        <td>{c.rule}</td>
-                        <td>
-                          <Env ok={!!c.binds_now} label={c.binds_now ?? 'nothing (B4)'} />
-                        </td>
+                {list_tcrit.toolbar('Search criteria')}
+                <div className="table-wrap scroll" style={{ maxHeight: 320 }}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Criterion</th>
+                        <th>Weight</th>
+                        <th>Rule</th>
+                        <th>Binds now</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {list_tcrit.empty}
-              {list_tcrit.pager}
+                    </thead>
+                    <tbody>
+                      {list_tcrit.visible.map((c: any) => (
+                        <tr key={c.criterion_id}>
+                          <td>
+                            {c.criterion_id}
+                            <small>{c.skill_group}</small>
+                          </td>
+                          <td>{c.weight}</td>
+                          <td>{c.rule}</td>
+                          <td>
+                            <Env ok={!!c.binds_now} label={c.binds_now ?? 'nothing (B4)'} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {list_tcrit.empty}
+                {list_tcrit.pager}
               </>
             </section>
             <section className="card">
@@ -1713,7 +1785,10 @@ function Users() {
       (!q || `${u.name} ${u.email}`.toLowerCase().includes(q.toLowerCase())) &&
       (!profile || u.profile === profile),
   );
-  const list_users = useClientList<any>(rows, { name: 'users', text: (r) => `${r.name ?? ''} ${r.email ?? ''}` });
+  const list_users = useClientList<any>(rows, {
+    name: 'users',
+    text: (r) => `${r.name ?? ''} ${r.email ?? ''}`,
+  });
   return (
     <>
       <small>
@@ -1832,120 +1907,123 @@ function Users() {
         {() => (
           <div className="table-wrap">
             <>
-            <table>
-              <thead>
-                <tr>
-                  <th>Person</th>
-                  <th>Workspace profile</th>
-                  <th>Binding approver</th>
-                  <th>Access record</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {list_users.visible.map((u: any) => (
-                  <tr key={u.id}>
-                    <td>
-                      {u.name}
-                      <small>{u.email}</small>
-                    </td>
-                    <td>
-                      {admin && u.status === 'active' ? (
-                        <select
-                          aria-label={`Profile of ${u.name}`}
-                          value={u.profile}
-                          onChange={(e) =>
-                            patch(
-                              u,
-                              { profile: e.target.value },
-                              `${u.name} is now ${labelOf(e.target.value)}.`,
-                            )
-                          }
-                        >
-                          <option value="admin">Admin</option>
-                          <option value="rl_engineer">RL Engineer</option>
-                          <option value="viewer">Viewer</option>
-                        </select>
-                      ) : (
-                        labelOf(u.profile)
-                      )}
-                    </td>
-                    <td>
-                      <input
-                        type="checkbox"
-                        aria-label={`Binding approver: ${u.name}`}
-                        checked={u.binding_approver}
-                        disabled={!admin || u.status !== 'active'}
-                        onChange={(e) => patch(u, { binding_approver: e.target.checked })}
-                      />
-                    </td>
-                    <td>
-                      <Badge state={u.status === 'active' ? 'ready' : u.status} label={u.status} />
-                      <small>last seen {when(u.last_seen_at)}</small>
-                    </td>
-                    <td>
-                      {admin && (
-                        <div className="row">
-                          <button
-                            className="link"
-                            onClick={async () => {
-                              // D-079: through the client, so a failure shows a message, not a parse error.
-                              try {
-                                const out = await get(`${wsBase(ws)}/users/${u.id}/history`);
-                                setHistory({ id: u.id, items: out?.items ?? [] });
-                              } catch (e) {
-                                setFailure(e as GymApiError);
-                              }
-                            }}
+              <table>
+                <thead>
+                  <tr>
+                    <th>Person</th>
+                    <th>Workspace profile</th>
+                    <th>Binding approver</th>
+                    <th>Access record</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {list_users.visible.map((u: any) => (
+                    <tr key={u.id}>
+                      <td>
+                        {u.name}
+                        <small>{u.email}</small>
+                      </td>
+                      <td>
+                        {admin && u.status === 'active' ? (
+                          <select
+                            aria-label={`Profile of ${u.name}`}
+                            value={u.profile}
+                            onChange={(e) =>
+                              patch(
+                                u,
+                                { profile: e.target.value },
+                                `${u.name} is now ${labelOf(e.target.value)}.`,
+                              )
+                            }
                           >
-                            Access history
-                          </button>
-                          {u.status === 'active' && u.id !== me.id && (
+                            <option value="admin">Admin</option>
+                            <option value="rl_engineer">RL Engineer</option>
+                            <option value="viewer">Viewer</option>
+                          </select>
+                        ) : (
+                          labelOf(u.profile)
+                        )}
+                      </td>
+                      <td>
+                        <input
+                          type="checkbox"
+                          aria-label={`Binding approver: ${u.name}`}
+                          checked={u.binding_approver}
+                          disabled={!admin || u.status !== 'active'}
+                          onChange={(e) => patch(u, { binding_approver: e.target.checked })}
+                        />
+                      </td>
+                      <td>
+                        <Badge
+                          state={u.status === 'active' ? 'ready' : u.status}
+                          label={u.status}
+                        />
+                        <small>last seen {when(u.last_seen_at)}</small>
+                      </td>
+                      <td>
+                        {admin && (
+                          <div className="row">
                             <button
                               className="link"
                               onClick={async () => {
-                                if (
-                                  !window.confirm(
-                                    `Remove ${u.name}'s access to this workspace? Their account and history are kept.`,
-                                  )
-                                )
-                                  return;
+                                // D-079: through the client, so a failure shows a message, not a parse error.
                                 try {
-                                  await send('POST', `${wsBase(ws)}/users/${u.id}/remove`, {
-                                    reason: 'removed by an Admin',
-                                  });
-                                  say(`${u.name}'s access removed.`);
-                                  reload();
-                                } catch (err) {
-                                  setFailure(err as GymApiError);
+                                  const out = await get(`${wsBase(ws)}/users/${u.id}/history`);
+                                  setHistory({ id: u.id, items: out?.items ?? [] });
+                                } catch (e) {
+                                  setFailure(e as GymApiError);
                                 }
                               }}
                             >
-                              Remove access
+                              Access history
                             </button>
-                          )}
-                        </div>
-                      )}
-                      {history?.id === u.id && (
-                        <ul>
-                          {history!.items.length === 0 && <li>No recorded changes.</li>}
-                          {history!.items.map((h: any, n: number) => (
-                            <li key={n}>
-                              <small>
-                                {when(h.created_at)} · {h.action} · {JSON.stringify(h.details)}
-                              </small>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {list_users.empty}
-            {list_users.pager}
-          </>
+                            {u.status === 'active' && u.id !== me.id && (
+                              <button
+                                className="link"
+                                onClick={async () => {
+                                  if (
+                                    !window.confirm(
+                                      `Remove ${u.name}'s access to this workspace? Their account and history are kept.`,
+                                    )
+                                  )
+                                    return;
+                                  try {
+                                    await send('POST', `${wsBase(ws)}/users/${u.id}/remove`, {
+                                      reason: 'removed by an Admin',
+                                    });
+                                    say(`${u.name}'s access removed.`);
+                                    reload();
+                                  } catch (err) {
+                                    setFailure(err as GymApiError);
+                                  }
+                                }}
+                              >
+                                Remove access
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {history?.id === u.id && (
+                          <ul>
+                            {history!.items.length === 0 && <li>No recorded changes.</li>}
+                            {history!.items.map((h: any, n: number) => (
+                              <li key={n}>
+                                <small>
+                                  {when(h.created_at)} · {h.action} · {JSON.stringify(h.details)}
+                                </small>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {list_users.empty}
+              {list_users.pager}
+            </>
           </div>
         )}
       </Loading>

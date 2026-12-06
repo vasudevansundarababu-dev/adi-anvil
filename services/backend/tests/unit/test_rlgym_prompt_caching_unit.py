@@ -37,7 +37,12 @@ def run(messages, caching, model="claude-haiku-5-5", provider="anthropic"):
         seen.append(json.loads(r.content))
         return httpx.Response(
             200,
-            json={"id": "m", "content": [{"type": "text", "text": "{}"}], "usage": USAGE, "stop_reason": "end_turn"},
+            json={
+                "id": "m",
+                "content": [{"type": "text", "text": "{}"}],
+                "usage": USAGE,
+                "stop_reason": "end_turn",
+            },
         )
 
     g = gw.Gateway(
@@ -71,9 +76,13 @@ def test_without_the_flag_the_request_is_as_before():
 
 def test_with_the_flag_system_and_latest_turn_carry_the_marker():
     body, _ = run(MSGS, True)
-    assert body["system"] == [{"type": "text", "text": LONG, "cache_control": {"type": "ephemeral"}}]
+    assert body["system"] == [
+        {"type": "text", "text": LONG, "cache_control": {"type": "ephemeral"}}
+    ]
     last = body["messages"][-1]["content"]
-    assert last == [{"type": "text", "text": "Observation: {}", "cache_control": {"type": "ephemeral"}}]
+    assert last == [
+        {"type": "text", "text": "Observation: {}", "cache_control": {"type": "ephemeral"}}
+    ]
     for m in body["messages"][:-1]:
         assert "cache_control" not in json.dumps(m)
     assert json.dumps(body).count("cache_control") == 2  # within the API's 4 breakpoints
@@ -87,7 +96,10 @@ def test_request_content_is_identical_apart_from_markers():
 
 def test_earlier_turns_render_the_same_on_the_next_call():
     first, _ = run(MSGS, True)
-    nxt = MSGS + [{"role": "assistant", "content": '{"tool": "b"}'}, {"role": "user", "content": "Observation: 2"}]
+    nxt = MSGS + [
+        {"role": "assistant", "content": '{"tool": "b"}'},
+        {"role": "user", "content": "Observation: 2"},
+    ]
     second, _ = run(nxt, True)
 
     def no_marker(m):
@@ -115,7 +127,12 @@ def test_vertex_claude_gets_the_same_markers():
 
 def test_cache_tokens_are_read():
     _, out = run(MSGS, True)
-    assert (out.tokens_in, out.cache_write_tokens, out.cache_read_tokens, out.tokens_out) == (40, 300, 2000, 10)
+    assert (out.tokens_in, out.cache_write_tokens, out.cache_read_tokens, out.tokens_out) == (
+        40,
+        300,
+        2000,
+        10,
+    )
     assert out.prompt_tokens == 2340
 
 
@@ -136,7 +153,9 @@ HAIKU = {
 
 
 def done(tin, tout, write=0, read=0):
-    return gw.Completion(text="", tokens_in=tin, tokens_out=tout, cache_write_tokens=write, cache_read_tokens=read)
+    return gw.Completion(
+        text="", tokens_in=tin, tokens_out=tout, cache_write_tokens=write, cache_read_tokens=read
+    )
 
 
 def test_an_old_approval_prices_as_before():
@@ -151,21 +170,31 @@ def test_an_old_approval_prices_cache_tokens_conservatively():
 
 def test_tier_at_or_below_the_threshold():
     c = done(20_000, 1_000, write=10_000, read=70_000)  # prompt 100,000 tokens: the lower tier
-    want = (Decimal(20_000) * Decimal("0.10") + Decimal(10_000) * Decimal("0.125")
-            + Decimal(70_000) * Decimal("0.01") + Decimal(1_000) * Decimal("0.50")) / Decimal(1_000_000)
+    want = (
+        Decimal(20_000) * Decimal("0.10")
+        + Decimal(10_000) * Decimal("0.125")
+        + Decimal(70_000) * Decimal("0.01")
+        + Decimal(1_000) * Decimal("0.50")
+    ) / Decimal(1_000_000)
     assert approvals.call_cost(HAIKU, c) == want
 
 
 def test_tier_above_the_threshold_prices_every_token_higher():
     c = done(20_000, 1_000, write=10_000, read=70_001)
-    want = (Decimal(20_000) * Decimal("0.50") + Decimal(10_000) * Decimal("0.625")
-            + Decimal(70_001) * Decimal("0.05") + Decimal(1_000) * Decimal("2.50")) / Decimal(1_000_000)
+    want = (
+        Decimal(20_000) * Decimal("0.50")
+        + Decimal(10_000) * Decimal("0.625")
+        + Decimal(70_001) * Decimal("0.05")
+        + Decimal(1_000) * Decimal("2.50")
+    ) / Decimal(1_000_000)
     assert approvals.call_cost(HAIKU, c) == want
 
 
 def test_worst_case_uses_the_dearest_prices():
     # The cap check never under-counts: the highest input-side price and the highest output price.
-    assert approvals.max_cost(HAIKU, 1_000_000, 1_000_000, caching=True) == Decimal("0.625") + Decimal("2.50")
+    assert approvals.max_cost(HAIKU, 1_000_000, 1_000_000, caching=True) == Decimal(
+        "0.625"
+    ) + Decimal("2.50")
     assert approvals.max_cost(HAIKU, 1_000_000, 1_000_000) == Decimal("0.50") + Decimal("2.50")
     assert approvals.max_cost(OLD, 1_000_000, 1_000_000) == Decimal("2")  # as before
     assert approvals.max_cost(OLD, 1_000_000, 1_000_000, caching=True) == Decimal("2.25")
@@ -183,18 +212,31 @@ def test_price_fields_are_validated():
             "price_out_above_per_mtok_usd": "2.50",
         }
     )
-    assert ok["tier_threshold_tokens"] == 100000 and ok["price_cache_read_per_mtok_usd"] == Decimal("0.01")
+    assert ok["tier_threshold_tokens"] == 100000 and ok["price_cache_read_per_mtok_usd"] == Decimal(
+        "0.01"
+    )
     assert ok["price_cache_write_above_per_mtok_usd"] is None
-    assert approvals.price_fields({"price_in_per_mtok_usd": 1, "price_out_per_mtok_usd": 1})[
-        "tier_threshold_tokens"
-    ] is None
+    assert (
+        approvals.price_fields({"price_in_per_mtok_usd": 1, "price_out_per_mtok_usd": 1})[
+            "tier_threshold_tokens"
+        ]
+        is None
+    )
     with pytest.raises(GymError):  # a threshold needs the prices above it
         approvals.price_fields(
-            {"price_in_per_mtok_usd": 1, "price_out_per_mtok_usd": 1, "tier_threshold_tokens": 100000}
+            {
+                "price_in_per_mtok_usd": 1,
+                "price_out_per_mtok_usd": 1,
+                "tier_threshold_tokens": 100000,
+            }
         )
     with pytest.raises(GymError):
         approvals.price_fields(
-            {"price_in_per_mtok_usd": 1, "price_out_per_mtok_usd": 1, "price_cache_read_per_mtok_usd": -1}
+            {
+                "price_in_per_mtok_usd": 1,
+                "price_out_per_mtok_usd": 1,
+                "price_cache_read_per_mtok_usd": -1,
+            }
         )
 
 
@@ -206,7 +248,9 @@ def test_the_ledger_records_cache_tokens():
             rows.append((sql, params))
 
     a = {"id": "la-1", "provider": "anthropic", "model_id": "claude-haiku-5-5"}
-    approvals.record(C(), "ws", a, "agent", "ok", completion=done(40, 10, 300, 2000), cost=Decimal("0.01"))
+    approvals.record(
+        C(), "ws", a, "agent", "ok", completion=done(40, 10, 300, 2000), cost=Decimal("0.01")
+    )
     sql, params = rows[0]
     assert "cache_write_tokens" in sql and "cache_read_tokens" in sql
     assert 300 in params and 2000 in params

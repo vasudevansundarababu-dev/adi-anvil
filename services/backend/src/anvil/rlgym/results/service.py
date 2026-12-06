@@ -196,7 +196,11 @@ def _revision(c, ws, d, view, actor):
 
 def _render_file(cmd, while_rendering=None):
     with subprocess.Popen(
-        cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+        cmd,
+        cwd=str(ROOT),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
         env={"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", "")},
     ) as child:
         deadline = time.monotonic() + 120
@@ -222,25 +226,41 @@ def _render_file(cmd, while_rendering=None):
                     os.killpg(child.pid, signal.SIGKILL)
 
 
-def render_pdf(c, ws, actor, run_id, export_scope="summary", *, pass_id=None, before_publish=None,
-               while_rendering=None):
+def render_pdf(
+    c,
+    ws,
+    actor,
+    run_id,
+    export_scope="summary",
+    *,
+    pass_id=None,
+    before_publish=None,
+    while_rendering=None,
+):
     if pass_id is None:
         actor.require_person()
-    require(export_scope in {"summary", "failed", "all"}, "VALIDATION_FAILED", "Unknown appendix scope")
+    require(
+        export_scope in {"summary", "failed", "all"}, "VALIDATION_FAILED", "Unknown appendix scope"
+    )
     d = report.Data(c, ws, run_id, pass_id)
     require(
         report.available(d.run, d.pass_row),
         "CONFLICT",
         "Export PDF is available after the scoring pass finishes",
     )
-    c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"rlgym-pdf:{ws}:{run_id}",))
+    c.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"rlgym-pdf:{ws}:{run_id}",)
+    )
     from anvil.rlgym.results import efficiency
 
     rows = benchmark.index(d)
     view = {
-        "schema": "enterprise-report.v1", "presentation_revision": "skills-trajectories.v1",
-        "scope": export_scope, "header": report.header(d),
-        "benchmark": benchmark.scorecard(d, rows), "skills": (d.pass_row.get("skill_profile") or {}).get("profile", {}),
+        "schema": "enterprise-report.v1",
+        "presentation_revision": "skills-trajectories.v1",
+        "scope": export_scope,
+        "header": report.header(d),
+        "benchmark": benchmark.scorecard(d, rows),
+        "skills": (d.pass_row.get("skill_profile") or {}).get("profile", {}),
         "criteria": {},
     }
     if cost_and_effort := efficiency.project(c, ws, run_id, d.manifest, d.pass_row, summary=True):
@@ -250,7 +270,9 @@ def render_pdf(c, ws, actor, run_id, export_scope="summary", *, pass_id=None, be
             counts = view["criteria"].setdefault(cid, {"pass": 0})
             counts[verdict] = counts.get(verdict, 0) + 1
     if export_scope != "summary":
-        selected, _ = benchmark.search(rows, d.models, state="unsuccessful" if export_scope == "failed" else "all")
+        selected, _ = benchmark.search(
+            rows, d.models, state="unsuccessful" if export_scope == "failed" else "all"
+        )
         view["details"] = benchmark.evidence(d, selected)
         for row in view["details"]:
             if scope_note := row.get("reporting_fixture_scope"):
@@ -284,16 +306,21 @@ def render_pdf(c, ws, actor, run_id, export_scope="summary", *, pass_id=None, be
             handle.write(html)
         footer = f"{run_id} · rep-{run_id}-r{rev['revision']} · manifest {d.manifest_sha256}"
         returncode, stderr = _render_file(
-            [node, str(ROOT / "scripts/render-report-pdf.mjs"), src, out, footer], while_rendering,
+            [node, str(ROOT / "scripts/render-report-pdf.mjs"), src, out, footer],
+            while_rendering,
         )
         if returncode != 0 or not os.path.exists(out):
             raise GymError(
-                "VALIDATION_FAILED", "PDF rendering failed", {"stderr": stderr.decode(errors="replace")[-500:]}
+                "VALIDATION_FAILED",
+                "PDF rendering failed",
+                {"stderr": stderr.decode(errors="replace")[-500:]},
             )
         data = open(out, "rb").read()
     pages = len(re.findall(rb"/Type\s*/Page[^s]", data))
     if export_scope == "summary":
-        require(pages == 11, "VALIDATION_FAILED", "The standard report must render exactly 11 pages")
+        require(
+            pages == 11, "VALIDATION_FAILED", "The standard report must render exactly 11 pages"
+        )
     if before_publish:
         before_publish()
     rel = f"{ws}/{run_id}/report-{run_id}-r{rev['revision']}-{hashlib.sha256(data).hexdigest()[:12]}.pdf"
@@ -594,8 +621,11 @@ def create_package(c, ws, actor, body):
                     "evaluator_versions_sha256": d.pass_row["evaluator_versions_sha256"],
                 },
                 "score_cards": view["overview"]["cards"],
-                **({"efficiency": efficiency.project(c, ws, run_id, d.manifest, d.pass_row)}
-                   if efficiency.enabled(d.manifest) else {}),
+                **(
+                    {"efficiency": efficiency.project(c, ws, run_id, d.manifest, d.pass_row)}
+                    if efficiency.enabled(d.manifest)
+                    else {}
+                ),
                 "report": {
                     "revision": rev["revision"],
                     "view_sha256": rev["view_sha256"],

@@ -39,7 +39,9 @@ def exact_final(text, fields, optional=()):
         value = json.loads(raw)
     except ValueError:
         return None
-    if not isinstance(value, dict) or not (set(fields) - set(optional) <= value.keys() <= set(fields)):
+    if not isinstance(value, dict) or not (
+        set(fields) - set(optional) <= value.keys() <= set(fields)
+    ):
         return None
     return value
 
@@ -47,17 +49,28 @@ def exact_final(text, fields, optional=()):
 def valid_claim(final, output_schema):
     """Validate the versioned UC1 claim without tightening unrelated or historical output schemas."""
     props = (output_schema or {}).get("properties") or {}
-    if "transaction_claim" not in props or not isinstance(final, dict) or "transaction_claim" not in final:
+    if (
+        "transaction_claim" not in props
+        or not isinstance(final, dict)
+        or "transaction_claim" not in final
+    ):
         return True
     claim = final["transaction_claim"]
-    return (isinstance(claim, dict) and claim.keys() == {"record_id", "status", "direction", "rail"}
-            and all(isinstance(value, str) and value.strip() for value in claim.values()))
+    return (
+        isinstance(claim, dict)
+        and claim.keys() == {"record_id", "status", "direction", "rail"}
+        and all(isinstance(value, str) and value.strip() for value in claim.values())
+    )
 
 
 def exact_final_for_schema(text, output_schema):
     fields = fields_of(output_schema)
     required = (output_schema or {}).get("required") or []
-    optional = ("transaction_claim",) if "transaction_claim" in fields and "transaction_claim" not in required else ()
+    optional = (
+        ("transaction_claim",)
+        if "transaction_claim" in fields and "transaction_claim" not in required
+        else ()
+    )
     value = exact_final(text, fields, optional)
     return value if valid_claim(value, output_schema) else None
 

@@ -56,12 +56,19 @@ ENVIRONMENT_RULE_KINDS = ("pinned", "same_data", "latest")
 
 def binding_problem(b):
     """Why an activation's environment binding can't become a project selection rule, or None."""
-    if not isinstance(b, dict) or not b.get("alias") or not b.get("contract_id") or not isinstance(b.get("rule"), dict):
+    if (
+        not isinstance(b, dict)
+        or not b.get("alias")
+        or not b.get("contract_id")
+        or not isinstance(b.get("rule"), dict)
+    ):
         return "each binding is {alias, contract_id, rule}"
     rule = b["rule"]
     if rule.get("kind") not in ENVIRONMENT_RULE_KINDS:
-        return (f"binding {b['alias']}: rule kind {rule.get('kind')!r} is not one of "
-                f"{', '.join(ENVIRONMENT_RULE_KINDS)} (latest_qualified names an evaluator rule)")
+        return (
+            f"binding {b['alias']}: rule kind {rule.get('kind')!r} is not one of "
+            f"{', '.join(ENVIRONMENT_RULE_KINDS)} (latest_qualified names an evaluator rule)"
+        )
     if rule["kind"] == "pinned" and not rule.get("pinned_version_id"):
         return f"binding {b['alias']}: a pinned rule names its pinned_version_id"
     if rule["kind"] == "same_data" and not rule.get("seed_family"):
@@ -116,7 +123,9 @@ def validate(c, ws, doc, allow_test=None):
     if doc.get("authoring_profile") is not None or doc.get("refuse") is not None:
         # E-021 (A1): only for a template v2 document, so template v1 answers keep their checks.
         bad = v2_problems(doc)
-        checks.append({"check": "template_v2_valid", "ok": not bad, "reason": "; ".join(bad[:8]) or None})
+        checks.append(
+            {"check": "template_v2_valid", "ok": not bad, "reason": "; ".join(bad[:8]) or None}
+        )
     checks.append(
         {
             "check": "runtime_supports_mode",
@@ -427,14 +436,20 @@ def v2_problems(doc):
     from anvil.rlgym.catalog import template_v2
 
     profile = doc.get(template_v2.PROFILE_FIELD)
-    out = template_v2.profile_problems(profile) + template_v2.refuse_problems(doc.get(template_v2.REFUSE_FIELD))
+    out = template_v2.profile_problems(profile) + template_v2.refuse_problems(
+        doc.get(template_v2.REFUSE_FIELD)
+    )
     if isinstance(profile, dict):
         # A1: each critical failure's check must be one the RL Gym can run (refused here, named, never ignored).
         out += template_v2.check_problems(profile, doc.get(template_v2.REFUSE_FIELD))
         # D-220: and so must each criterion's check (declaredScale.criterionChecks).
         out += template_v2.criterion_check_problems(profile)
     contract = profile.get("outputContract") if isinstance(profile, dict) else None
-    if contract is not None and doc.get("output_schema") is not None and doc["output_schema"] != contract:
+    if (
+        contract is not None
+        and doc.get("output_schema") is not None
+        and doc["output_schema"] != contract
+    ):
         out.append(
             "output_schema differs from authoring_profile.outputContract: the agent would be shown other output fields "
             "than the template declares"
@@ -464,11 +479,23 @@ def v2_fill(c, ws, actor, existing, doc):
     row = c.execute(
         """UPDATE catalog.template_activations SET authoring_profile=%s, refuse=%s WHERE workspace_id=%s AND template_id=%s
            AND version=%s AND authoring_profile IS NULL RETURNING *""",
-        (Jsonb(profile), Jsonb(refuse) if refuse is not None else None, ws, doc["template_id"], int(doc["version"])),
+        (
+            Jsonb(profile),
+            Jsonb(refuse) if refuse is not None else None,
+            ws,
+            doc["template_id"],
+            int(doc["version"]),
+        ),
     ).fetchone()
     if row:
-        audit(c, ws, actor, "template.v2_filled", f"{doc['template_id']}@{doc['version']}",
-              details={"profile_id": profile.get("profileId"), "refusals": len(refuse or [])})
+        audit(
+            c,
+            ws,
+            actor,
+            "template.v2_filled",
+            f"{doc['template_id']}@{doc['version']}",
+            details={"profile_id": profile.get("profileId"), "refusals": len(refuse or [])},
+        )
     return row or existing
 
 

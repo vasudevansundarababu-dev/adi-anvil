@@ -10,7 +10,9 @@ export const VERDICTS = ['pass', 'fail', 'blocked', 'partial', 'not_applicable']
 /** The body's known_cases: undefined when none are added, so a fix without cases is sent exactly as before. */
 export function fixKnownCases(rows: FixCaseRow[]) {
   if (!rows.length) return undefined;
-  return Object.fromEntries(rows.map((r) => [r.name.trim(), { copy_of: r.copyOf, expect: r.expect }]));
+  return Object.fromEntries(
+    rows.map((r) => [r.name.trim(), { copy_of: r.copyOf, expect: r.expect }]),
+  );
 }
 
 /** What stops the rows from being sent: a name missing or repeated, or no case to copy. */
@@ -23,7 +25,8 @@ export function fixCaseProblems(rows: FixCaseRow[], baseNames: string[]): string
     else if (seen.has(name)) out.push(`Known case '${name}' is added twice`);
     seen.add(name);
     if (!baseNames.includes(r.copyOf)) out.push(`Known case '${name || '?'}' needs a case to copy`);
-    if (!VERDICTS.includes(r.expect)) out.push(`Known case '${name || '?'}' needs an expected verdict`);
+    if (!VERDICTS.includes(r.expect))
+      out.push(`Known case '${name || '?'}' needs an expected verdict`);
   }
   return out;
 }
@@ -39,5 +42,7 @@ export function needsNotExercised(configText: string, baseConfig: any): boolean 
     }
   }
   const params = cfg?.params ?? {};
-  return params.searched_before_gap === true || (params.mode !== undefined && params.when !== undefined);
+  return (
+    params.searched_before_gap === true || (params.mode !== undefined && params.when !== undefined)
+  );
 }

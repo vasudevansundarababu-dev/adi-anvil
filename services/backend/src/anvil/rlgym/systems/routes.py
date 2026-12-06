@@ -20,7 +20,9 @@ def routes():
         page: int | None = None,
     ):
         with scope(request, ws) as ctx:
-            out = paginate(service.list_systems(ctx, q, kind, status), page)  # B (searched by list_systems)
+            out = paginate(
+                service.list_systems(ctx, q, kind, status), page
+            )  # B (searched by list_systems)
             if "page" in out:
                 out["page"]["q"] = q or None
             return ok({**out, "live_enabled": service.live_enabled()}, request)
@@ -40,7 +42,9 @@ def routes():
         with scope(request, ws) as ctx:
             d = prefill.model_defaults(ctx.c, ctx.ws, provider, model_id)
             if provider == "huggingface":
-                d["clamp"] = prefill.clamp_output(d["params"]["max_output_tokens"], max_input, max_total)
+                d["clamp"] = prefill.clamp_output(
+                    d["params"]["max_output_tokens"], max_input, max_total
+                )
                 d["params"]["max_output_tokens"] = d["clamp"]["max_output_tokens"]
             return ok(d, request)
 
@@ -74,7 +78,11 @@ def routes():
 
     @r.get(W + "/live/approvals")
     def live_approvals(
-        ws: str, request: Request, q: str | None = None, state: str | None = None, page: int | None = None
+        ws: str,
+        request: Request,
+        q: str | None = None,
+        state: str | None = None,
+        page: int | None = None,
     ):
         """Live approvals with spend so far (people only). No key or secret is ever part of this. B: search by id,
         provider, model or state; filter by state (active, revoked, expired); pages of 25 when `page` is given."""
@@ -167,11 +175,20 @@ def routes():
 
     @r.get(W + "/keys")
     def keys(
-        ws: str, request: Request, provider: str | None = None, q: str | None = None, page: int | None = None
+        ws: str,
+        request: Request,
+        provider: str | None = None,
+        q: str | None = None,
+        page: int | None = None,
     ):
         with scope(request, ws) as ctx:
             # B: search over the public (masked) fields only.
-            out = paginate(service.list_keys(ctx, provider), page, q, ("id", "name", "provider", "status", "last4"))
+            out = paginate(
+                service.list_keys(ctx, provider),
+                page,
+                q,
+                ("id", "name", "provider", "status", "last4"),
+            )
             return ok({**out, "live_enabled": service.live_enabled()}, request)
 
     @r.post(W + "/keys", status_code=201)

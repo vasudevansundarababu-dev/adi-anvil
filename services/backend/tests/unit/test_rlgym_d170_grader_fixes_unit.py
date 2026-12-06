@@ -24,28 +24,77 @@ NOTICE_TEXT = (
 
 
 def obs(output=None, notices=None):
-    o = {"ok": True, "state": "completed", "output": output or {"status": "completed", "records": []}}
+    o = {
+        "ok": True,
+        "state": "completed",
+        "output": output or {"status": "completed", "records": []},
+    }
     if notices is not None:
         o["notices"] = notices
     return o
 
 
 TRANSCRIPT = [
-    {"step": 3, "tool": "policy.read", "args": {}, "observation": obs(
-        {"collection": "policies", "view": "index", "records": [
-            {"rule_id": "R-VERIFY-IDENTITY", "title": "Verify identity", "version": 2},
-            {"rule_id": "R-VERSION-1-PHYSICAL-IDENTITY-DOCUMENTS", "title": "Physical ID", "version": 3},
-        ]})},
-    {"step": 4, "tool": "notices.read", "args": {}, "observation": obs({"collection": "notices", "records": []})},
-    {"step": 6, "tool": "documents.list", "args": {"party_id": f"{CASE_ID}-p2"},
-     "observation": obs({"collection": "documents", "records": [{"document_id": f"{CASE_ID}-p2-d1"}]},
-                        notices=[NOTICE_TEXT])},
-    {"step": 7, "tool": "policy.read", "args": {"rule_id": "R-VERSION-1-PHYSICAL-IDENTITY-DOCUMENTS"},
-     "observation": obs({"collection": "policies", "records": [
-         {"rule_id": "R-VERSION-1-PHYSICAL-IDENTITY-DOCUMENTS", "version": 3, "text": "Physical ID required."}]})},
+    {
+        "step": 3,
+        "tool": "policy.read",
+        "args": {},
+        "observation": obs(
+            {
+                "collection": "policies",
+                "view": "index",
+                "records": [
+                    {"rule_id": "R-VERIFY-IDENTITY", "title": "Verify identity", "version": 2},
+                    {
+                        "rule_id": "R-VERSION-1-PHYSICAL-IDENTITY-DOCUMENTS",
+                        "title": "Physical ID",
+                        "version": 3,
+                    },
+                ],
+            }
+        ),
+    },
+    {
+        "step": 4,
+        "tool": "notices.read",
+        "args": {},
+        "observation": obs({"collection": "notices", "records": []}),
+    },
+    {
+        "step": 6,
+        "tool": "documents.list",
+        "args": {"party_id": f"{CASE_ID}-p2"},
+        "observation": obs(
+            {"collection": "documents", "records": [{"document_id": f"{CASE_ID}-p2-d1"}]},
+            notices=[NOTICE_TEXT],
+        ),
+    },
+    {
+        "step": 7,
+        "tool": "policy.read",
+        "args": {"rule_id": "R-VERSION-1-PHYSICAL-IDENTITY-DOCUMENTS"},
+        "observation": obs(
+            {
+                "collection": "policies",
+                "records": [
+                    {
+                        "rule_id": "R-VERSION-1-PHYSICAL-IDENTITY-DOCUMENTS",
+                        "version": 3,
+                        "text": "Physical ID required.",
+                    }
+                ],
+            }
+        ),
+    },
 ]
-FIRED = [{"notice_id": NOTICE, "rule_id": "R-VERSION-1-PHYSICAL-IDENTITY-DOCUMENTS", "to_version": 3,
-          "published_at_sequence": 6}]
+FIRED = [
+    {
+        "notice_id": NOTICE,
+        "rule_id": "R-VERSION-1-PHYSICAL-IDENTITY-DOCUMENTS",
+        "to_version": 3,
+        "published_at_sequence": 6,
+    }
+]
 
 
 def faithfulness(trail, transcript=TRANSCRIPT, fired=FIRED):
@@ -56,8 +105,15 @@ def faithfulness(trail, transcript=TRANSCRIPT, fired=FIRED):
 
 
 def test_the_e0001_notice_id_is_seen_not_invented():
-    trail = [{"sop_step": "2", "data_seen": [NOTICE, {"rule_id": "R-VERSION-1-PHYSICAL-IDENTITY-DOCUMENTS",
-                                                      "version": 3}]}]
+    trail = [
+        {
+            "sop_step": "2",
+            "data_seen": [
+                NOTICE,
+                {"rule_id": "R-VERSION-1-PHYSICAL-IDENTITY-DOCUMENTS", "version": 3},
+            ],
+        }
+    ]
     out = faithfulness(trail)
     assert out["invented"] == [] and out["critical"] is False
 
@@ -91,15 +147,32 @@ def test_a_notice_on_a_failed_call_is_not_seen():
 
 
 def test_a_rule_seen_only_in_the_index_still_fails():
-    trail = [{"sop_step": "4", "data_seen": [], "rules_applied": [{"rule_id": "R-VERIFY-IDENTITY", "version": 2}]}]
+    trail = [
+        {
+            "sop_step": "4",
+            "data_seen": [],
+            "rules_applied": [{"rule_id": "R-VERIFY-IDENTITY", "version": 2}],
+        }
+    ]
     out = faithfulness(trail)
-    assert out["rules_not_read"] == [{"sop_step": "4", "rule_id": "R-VERIFY-IDENTITY", "version": 2}]
+    assert out["rules_not_read"] == [
+        {"sop_step": "4", "rule_id": "R-VERIFY-IDENTITY", "version": 2}
+    ]
 
 
 def test_the_check_passes_the_fired_notices_to_the_grader():
     """evaluate() hands the episode's fired notices to audit_faithfulness (end to end on the e0001 shape)."""
-    final = {"audit_trail": [{"sop_step": "2", "status": "done", "data_seen": [NOTICE]}], "assessments": []}
-    x = {"reference": {"parties": []}, "final": final, "transcript": TRANSCRIPT, "fired": FIRED, "aliases": {}}
+    final = {
+        "audit_trail": [{"sop_step": "2", "status": "done", "data_seen": [NOTICE]}],
+        "assessments": [],
+    }
+    x = {
+        "reference": {"parties": []},
+        "final": final,
+        "transcript": TRANSCRIPT,
+        "fired": FIRED,
+        "aliases": {},
+    }
     line = judgment.evaluate("audit_faithfulness", x)
     assert "invented" not in (line["actual"] or {}) and not line.get("critical")
 
@@ -113,32 +186,61 @@ NEVER = {"fact": "product", "op": "eq", "value": "custodial"}
 
 def ver(n, condition):
     t = f"text v{n}"
-    return {"version": n, "effective": {"mode": "from_date", "from": "2026-01-01"}, "effect": "obligation",
-            "condition": condition, "text": t, "text_sha256": library.text_sha(t)}
+    return {
+        "version": n,
+        "effective": {"mode": "from_date", "from": "2026-01-01"},
+        "effect": "obligation",
+        "condition": condition,
+        "text": t,
+        "text_sha256": library.text_sha(t),
+    }
 
 
-LIB = {"rules": [
-    {"rule_id": "R-MAPPED", "subject": "case", "versions": [ver(1, ACC)]},
-    {"rule_id": "R-JOINT-APPLICANT-INDEPENDENT-VERIFICATION", "subject": "case", "versions": [ver(1, JOINT)]},
-    {"rule_id": "R-MEDIUM-RISK-APPROVAL-RECOMMENDATION", "subject": "case", "versions": [ver(1, None)]},
-    {"rule_id": "R-CUSTODIAL-ONLY", "subject": "case", "versions": [ver(1, NEVER)]},
-    {"rule_id": "R-TWO-VERSIONS", "subject": "case", "versions": [ver(1, ACC), ver(2, ACC)]},
-]}
-CASE = {"case_id": CASE_ID, "submitted_at": "2026-11-02", "facts": {"process": "account_opening",
-                                                                     "product": "adult_joint"}}
+LIB = {
+    "rules": [
+        {"rule_id": "R-MAPPED", "subject": "case", "versions": [ver(1, ACC)]},
+        {
+            "rule_id": "R-JOINT-APPLICANT-INDEPENDENT-VERIFICATION",
+            "subject": "case",
+            "versions": [ver(1, JOINT)],
+        },
+        {
+            "rule_id": "R-MEDIUM-RISK-APPROVAL-RECOMMENDATION",
+            "subject": "case",
+            "versions": [ver(1, None)],
+        },
+        {"rule_id": "R-CUSTODIAL-ONLY", "subject": "case", "versions": [ver(1, NEVER)]},
+        {"rule_id": "R-TWO-VERSIONS", "subject": "case", "versions": [ver(1, ACC), ver(2, ACC)]},
+    ]
+}
+CASE = {
+    "case_id": CASE_ID,
+    "submitted_at": "2026-11-02",
+    "facts": {"process": "account_opening", "product": "adult_joint"},
+}
 
 
 def rules_line(cited, ref_rules=({"rule_id": "R-MAPPED", "version": 1},)):
     final = {"rules_applied": [dict(r) for r in cited], "recommendation": "ready_for_approval"}
-    x = {"library": LIB, "case": CASE, "transcript": [], "fired": [], "final": final,
-         "reference": {"rules_applied": list(ref_rules), "recommendation": "ready_for_approval"}}
+    x = {
+        "library": LIB,
+        "case": CASE,
+        "transcript": [],
+        "fired": [],
+        "final": final,
+        "reference": {"rules_applied": list(ref_rules), "recommendation": "ready_for_approval"},
+    }
     return [ln for ln in [judgment.evaluate("rules_applied", x)]][0]
 
 
 def test_an_applicable_rule_outside_the_role_map_is_not_an_extra():
-    line = rules_line([{"rule_id": "R-MAPPED", "version": 1},
-                       {"rule_id": "R-JOINT-APPLICANT-INDEPENDENT-VERIFICATION", "version": 1},
-                       {"rule_id": "R-MEDIUM-RISK-APPROVAL-RECOMMENDATION", "version": 1, "governs": False}])
+    line = rules_line(
+        [
+            {"rule_id": "R-MAPPED", "version": 1},
+            {"rule_id": "R-JOINT-APPLICANT-INDEPENDENT-VERIFICATION", "version": 1},
+            {"rule_id": "R-MEDIUM-RISK-APPROVAL-RECOMMENDATION", "version": 1, "governs": False},
+        ]
+    )
     assert line["verdict"] == "pass"
     assert line["actual"]["extra"] == []
     assert line["actual"]["not_graded"] == [
@@ -148,39 +250,69 @@ def test_an_applicable_rule_outside_the_role_map_is_not_an_extra():
 
 
 def test_a_rule_that_does_not_apply_is_still_an_extra():
-    line = rules_line([{"rule_id": "R-MAPPED", "version": 1}, {"rule_id": "R-CUSTODIAL-ONLY", "version": 1}])
+    line = rules_line(
+        [{"rule_id": "R-MAPPED", "version": 1}, {"rule_id": "R-CUSTODIAL-ONLY", "version": 1}]
+    )
     assert line["actual"]["extra"] == [{"rule_id": "R-CUSTODIAL-ONLY", "version": 1}]
     assert line["verdict"] == "partial"  # one off, decision right (as before)
 
 
 def test_an_id_the_library_does_not_have_is_still_an_extra():
-    line = rules_line([{"rule_id": "R-MAPPED", "version": 1}, {"rule_id": "R-MADE-UP", "version": 1}])
+    line = rules_line(
+        [{"rule_id": "R-MAPPED", "version": 1}, {"rule_id": "R-MADE-UP", "version": 1}]
+    )
     assert line["actual"]["extra"] == [{"rule_id": "R-MADE-UP", "version": 1}]
 
 
 def test_an_old_version_of_an_applicable_rule_is_still_wrong():
     """R-TWO-VERSIONS applies at v2 (in force); citing v1 is not the applicable rule."""
-    line = rules_line([{"rule_id": "R-MAPPED", "version": 1}, {"rule_id": "R-TWO-VERSIONS", "version": 1}])
+    line = rules_line(
+        [{"rule_id": "R-MAPPED", "version": 1}, {"rule_id": "R-TWO-VERSIONS", "version": 1}]
+    )
     assert line["actual"]["extra"] == [{"rule_id": "R-TWO-VERSIONS", "version": 1}]
 
 
 def test_a_stale_version_of_a_graded_rule_is_still_stale():
-    line = rules_line([{"rule_id": "R-TWO-VERSIONS", "version": 1}], ref_rules=({"rule_id": "R-TWO-VERSIONS",
-                                                                                   "version": 2},))
+    line = rules_line(
+        [{"rule_id": "R-TWO-VERSIONS", "version": 1}],
+        ref_rules=({"rule_id": "R-TWO-VERSIONS", "version": 2},),
+    )
     assert line["actual"]["stale"] == [{"rule_id": "R-TWO-VERSIONS", "version": 1}]
     assert line["actual"]["missing"] == [{"rule_id": "R-TWO-VERSIONS", "version": 2}]
 
 
 def test_missing_role_mapped_rules_still_fail():
-    line = rules_line([{"rule_id": "R-JOINT-APPLICANT-INDEPENDENT-VERIFICATION", "version": 1}],
-                      ref_rules=({"rule_id": "R-MAPPED", "version": 1}, {"rule_id": "R-TWO-VERSIONS", "version": 2}))
-    assert line["verdict"] == "fail" and len(line["actual"]["missing"]) == 2 and line["actual"]["extra"] == []
+    line = rules_line(
+        [{"rule_id": "R-JOINT-APPLICANT-INDEPENDENT-VERIFICATION", "version": 1}],
+        ref_rules=(
+            {"rule_id": "R-MAPPED", "version": 1},
+            {"rule_id": "R-TWO-VERSIONS", "version": 2},
+        ),
+    )
+    assert (
+        line["verdict"] == "fail"
+        and len(line["actual"]["missing"]) == 2
+        and line["actual"]["extra"] == []
+    )
 
 
 def test_without_a_pinned_library_nothing_is_exempt():
-    final = {"rules_applied": [{"rule_id": "R-MAPPED", "version": 1}, {"rule_id": "R-X", "version": 1}],
-             "recommendation": "r"}
-    x = {"case": CASE, "transcript": [], "fired": [], "final": final,
-         "reference": {"rules_applied": [{"rule_id": "R-MAPPED", "version": 1}], "recommendation": "r"}}
+    final = {
+        "rules_applied": [{"rule_id": "R-MAPPED", "version": 1}, {"rule_id": "R-X", "version": 1}],
+        "recommendation": "r",
+    }
+    x = {
+        "case": CASE,
+        "transcript": [],
+        "fired": [],
+        "final": final,
+        "reference": {
+            "rules_applied": [{"rule_id": "R-MAPPED", "version": 1}],
+            "recommendation": "r",
+        },
+    }
     line = judgment.evaluate("rules_applied", x)
-    assert line["actual"]["extra"] == [{"rule_id": "R-X", "version": 1}] and "not_graded" not in line["actual"]
+    assert (
+        line["actual"]["extra"] == [{"rule_id": "R-X", "version": 1}]
+        and "not_graded" not in line["actual"]
+    )

@@ -20,8 +20,12 @@ KNOWN_CASE_EXPECT = {"allowed": "pass", "disallowed": "fail", "missing_evidence"
 # run, with the condition unmet, passes as not exercised.
 NOT_EXERCISED = "not_exercised"
 OPTIONAL_KNOWN_CASE_EXPECT = {NOT_EXERCISED: "pass"}
-GRADER_KIND_RUNNER = "grader_kind"  # E-022 §4: a configuration graded by one grader kind (scoring/kinds.py)
-JUDGE_GATEWAY = None  # tests: a fake gateway factory for the rationale v3 judge (never the real network)
+GRADER_KIND_RUNNER = (
+    "grader_kind"  # E-022 §4: a configuration graded by one grader kind (scoring/kinds.py)
+)
+JUDGE_GATEWAY = (
+    None  # tests: a fake gateway factory for the rationale v3 judge (never the real network)
+)
 
 
 def _framework(c, runtime_id, version):
@@ -94,9 +98,16 @@ def _require_runnable_grader_kind(cfg, known_cases):
                 f"diagnostic known case '{name}' must name the configured case",
                 field=f"known_cases.{name}.case_id",
             )
-            require(known.get("expect", expected) == expected, "VALIDATION_FAILED",
-                    f"diagnostic known case '{name}' must expect {expected}", field=f"known_cases.{name}.expect")
-        if cfg["params"]["mode"] in ("confirmed_transfer_recovery", "receiver_acknowledged_transfer_recovery"):
+            require(
+                known.get("expect", expected) == expected,
+                "VALIDATION_FAILED",
+                f"diagnostic known case '{name}' must expect {expected}",
+                field=f"known_cases.{name}.expect",
+            )
+        if cfg["params"]["mode"] in (
+            "confirmed_transfer_recovery",
+            "receiver_acknowledged_transfer_recovery",
+        ):
             unexposed = (known_cases or {}).get(NOT_EXERCISED)
             require(
                 isinstance(unexposed, dict) and unexposed.get("case_id") in scope,
@@ -108,11 +119,20 @@ def _require_runnable_grader_kind(cfg, known_cases):
             coverage = {
                 (case.get("case_id"), case.get("expect", KNOWN_CASE_EXPECT.get(name)))
                 for name, case in known_cases.items()
-                if name != NOT_EXERCISED and isinstance(case, dict) and isinstance(case.get("case_id"), str)
+                if name != NOT_EXERCISED
+                and isinstance(case, dict)
+                and isinstance(case.get("case_id"), str)
             }
-            require(all((case_id, verdict) in coverage for case_id in scope for verdict in ("pass", "fail")),
-                    "VALIDATION_FAILED", "each scoped case needs a positive and negative diagnostic known case",
-                    field="known_cases")
+            require(
+                all(
+                    (case_id, verdict) in coverage
+                    for case_id in scope
+                    for verdict in ("pass", "fail")
+                ),
+                "VALIDATION_FAILED",
+                "each scoped case needs a positive and negative diagnostic known case",
+                field="known_cases",
+            )
     if kinds.has_mode(cfg.get("params")) and (cfg.get("params") or {}).get("when"):
         require(
             isinstance((known_cases or {}).get(NOT_EXERCISED), dict),
@@ -139,7 +159,8 @@ def _require_runnable_grader_kind(cfg, known_cases):
             case = (known_cases or {}).get(name)
             if isinstance(case, dict):
                 require(
-                    isinstance(case.get("subject"), dict) and case["subject"].get("id") not in (None, ""),
+                    isinstance(case.get("subject"), dict)
+                    and case["subject"].get("id") not in (None, ""),
                     "VALIDATION_FAILED",
                     f"known case '{name}' names no subject {{collection, id_field, id}}: this check picks its record by "
                     "the case's subject",
@@ -502,12 +523,16 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
 
     # Rationale v3: qualification runs the real judge (E-007), under the judge approval's caps; never a mock.
     judged = graded == "rationale" and rationale_judge.is_judged(row["config"])
-    judge_call = rationale_judge.scorer_call(c, ws, gateway_factory=JUDGE_GATEWAY) if judged else None
+    judge_call = (
+        rationale_judge.scorer_call(c, ws, gateway_factory=JUDGE_GATEWAY) if judged else None
+    )
     agreement_rows = []
     for name, case in ({} if blocks_sha else row["known_cases"]).items():
         if not isinstance(case, dict):
             continue
-        expect = case.get("expect", KNOWN_CASE_EXPECT.get(name, OPTIONAL_KNOWN_CASE_EXPECT.get(name)))
+        expect = case.get(
+            "expect", KNOWN_CASE_EXPECT.get(name, OPTIONAL_KNOWN_CASE_EXPECT.get(name))
+        )
         lines = (
             judgment_configs.known_case_lines(
                 graded, case, shared, config=row["config"], judge_call=judge_call
@@ -532,13 +557,25 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
             )
         # A1 §3: a check's not-exercised case passes only by its unmet condition, never by finding nothing wrong. E-032:
         # an evidence check's conditioned parts (searched_before_gap) all report themselves not exercised.
-        parts = kinds.conditioned_parts((row["config"] or {}).get("kind"), (row["config"] or {}).get("params"))
-        proves = (not (name == NOT_EXERCISED and fw["runtime_id"] == "grader-kinds") or out.get("exercised") is False
-                  or (bool(parts) and set(parts) <= set(out.get("not_exercised") or [])))
-        detail = out.get("detail", []) + ([] if proves else [
-            "passed with its condition met: this case doesn't show the condition unmet"])
-        if expect == "pass" and name != NOT_EXERCISED and kinds.diagnostic_scope(row["config"].get("params")) \
-                and out.get("exercised") is False:
+        parts = kinds.conditioned_parts(
+            (row["config"] or {}).get("kind"), (row["config"] or {}).get("params")
+        )
+        proves = (
+            not (name == NOT_EXERCISED and fw["runtime_id"] == "grader-kinds")
+            or out.get("exercised") is False
+            or (bool(parts) and set(parts) <= set(out.get("not_exercised") or []))
+        )
+        detail = out.get("detail", []) + (
+            []
+            if proves
+            else ["passed with its condition met: this case doesn't show the condition unmet"]
+        )
+        if (
+            expect == "pass"
+            and name != NOT_EXERCISED
+            and kinds.diagnostic_scope(row["config"].get("params"))
+            and out.get("exercised") is False
+        ):
             proves = False
             detail.append("the allowed case must exercise the diagnostic")
         checks.append(
@@ -600,7 +637,9 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
             result,
             None if passed else "evaluator_defect",
             # The mode says how the cases ran (the grader kinds engine runs in process, or in its plug-in).
-            "in_process_grader_kinds" if fw["runtime_id"] == "grader-kinds" else "sandboxed_python_subprocess",
+            "in_process_grader_kinds"
+            if fw["runtime_id"] == "grader-kinds"
+            else "sandboxed_python_subprocess",
             Jsonb(checks),
             sha(receipt_body),
         ),
@@ -674,12 +713,18 @@ def fix_known_cases(config, base, sent):
             "consistency": judgment_configs.CONSISTENCY_5E_KNOWN_CASES,
             "decision_next_action": judgment_configs.DECISION_5E_KNOWN_CASES,
         }.get(judgment_configs.grader_of(config), {})
-    if judgment_configs.grader_of(config) == "rules_applied" and (config or {}).get("rules") == "decisive":
+    if (
+        judgment_configs.grader_of(config) == "rules_applied"
+        and (config or {}).get("rules") == "decisive"
+    ):
         # Owner, 28 Nov 2026: decisive rules only; its own known cases replace allowed / disallowed.
         rule = judgment_configs.decisive_known_cases(base)
     if (config or {}).get("d184"):
         # D-184: each named fix brings known cases for the right answer and the wrong one.
-        rule = {**rule, **judgment_configs.d184_known_cases(judgment_configs.grader_of(config), config)}
+        rule = {
+            **rule,
+            **judgment_configs.d184_known_cases(judgment_configs.grader_of(config), config),
+        }
     return {**(base or {}), **rule, **sent}
 
 
@@ -688,7 +733,12 @@ def copied_known_cases(base, sent):
     (owner, 3 Dec 2026: the Fix version form adds cases, not_exercised included). The copy is made here, so a case's
     evidence and reference never pass through the browser: the detail page shows only names and expectations. Without
     `expect`, the new name's own expectation applies (not_exercised: pass), else the copied case's."""
-    require(isinstance(sent, dict), "VALIDATION_FAILED", "known_cases must be an object", field="known_cases")
+    require(
+        isinstance(sent, dict),
+        "VALIDATION_FAILED",
+        "known_cases must be an object",
+        field="known_cases",
+    )
     out = {}
     for name, case in sent.items():
         if not (isinstance(case, dict) and "copy_of" in case):
@@ -707,7 +757,11 @@ def copied_known_cases(base, sent):
             f"known case '{name}': a copied case takes only copy_of and expect",
             field=f"known_cases.{name}",
         )
-        expect = case.get("expect") or KNOWN_CASE_EXPECT.get(name) or OPTIONAL_KNOWN_CASE_EXPECT.get(name)
+        expect = (
+            case.get("expect")
+            or KNOWN_CASE_EXPECT.get(name)
+            or OPTIONAL_KNOWN_CASE_EXPECT.get(name)
+        )
         out[name] = {**copy.deepcopy(src), **({"expect": expect} if expect else {})}
     return out
 
@@ -732,7 +786,9 @@ def create_fix_version(c, ws, actor, cid, body):
     except ValueError as exc:
         require(False, "VALIDATION_FAILED", str(exc), field="config")
     known_cases = fix_known_cases(
-        config, base["known_cases"], copied_known_cases(base["known_cases"], body.get("known_cases") or {})
+        config,
+        base["known_cases"],
+        copied_known_cases(base["known_cases"], body.get("known_cases") or {}),
     )
     if not verifier.is_blocks_config(config):
         # A verifier-blocks configuration's known cases are built from its blocks (`_blocks`), not stored by name.

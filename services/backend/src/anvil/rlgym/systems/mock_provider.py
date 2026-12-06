@@ -147,12 +147,20 @@ def generic_agent(key, application_id=None, operations=None, output_schema=None,
     ][:GENERIC_MAX_READS]
     # The record the case is about: the case content's subject (E-022: {collection, id_field, id}), else the KYC
     # application id. An operation that takes that id field is called with it.
-    field, value = ((subject or {}).get("id_field"), (subject or {}).get("id")) if subject else ("application_id", application_id)
+    field, value = (
+        ((subject or {}).get("id_field"), (subject or {}).get("id"))
+        if subject
+        else ("application_id", application_id)
+    )
     for o in reads:
         props = (o.get("input_schema") or {}).get("properties") or {}
         args = {field: value} if field and value and field in props else {}
         yield {"tool": o["operation_id"], "args": args}
-    yield {"final": placeholder(output_schema) if output_schema else {"note": "no output schema offered"}}
+    yield {
+        "final": placeholder(output_schema)
+        if output_schema
+        else {"note": "no output schema offered"}
+    }
 
 
 def agent(

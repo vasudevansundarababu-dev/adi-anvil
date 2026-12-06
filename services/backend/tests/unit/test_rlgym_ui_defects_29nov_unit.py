@@ -66,13 +66,21 @@ SYSTEM = {"enabled": True, "setup_state": "ready", "system_id": "s"}
 def _probe(note):
     import datetime as dt
 
-    return {"result": "live_disabled", "details": {"note": note}, "probed_at": dt.datetime.now(dt.UTC)}
+    return {
+        "result": "live_disabled",
+        "details": {"note": note},
+        "probed_at": dt.datetime.now(dt.UTC),
+    }
 
 
 def test_no_approval_for_a_probe_is_not_called_live_calls_disabled():
-    st = systems._status(_ctx(_probe("No request sent: no active live approval allows a probe")), SYSTEM, 1)
+    st = systems._status(
+        _ctx(_probe("No request sent: no active live approval allows a probe")), SYSTEM, 1
+    )
     assert st == "Not probed: no approval allows a probe"
-    st = systems._status(_ctx(_probe("No request sent: the approval's total cap would be crossed")), SYSTEM, 1)
+    st = systems._status(
+        _ctx(_probe("No request sent: the approval's total cap would be crossed")), SYSTEM, 1
+    )
     assert st == "Not probed: the approval's cap is reached"
     flag_off = "No request sent: live provider calls need the owner's approved provider, model, budget and local key"
     assert systems._status(_ctx(_probe(flag_off)), SYSTEM, 1) == "Live calls disabled"

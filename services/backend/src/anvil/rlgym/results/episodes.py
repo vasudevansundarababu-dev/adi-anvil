@@ -165,7 +165,7 @@ AWARD_WORDS = {"all_or_zero": "all or zero", "anchored": "anchored"}
 
 
 def _scale_label(criteria, max_points):
-    """"4 × 25, all or zero" when every criterion has the same points and award; else the count and the total."""
+    """ "4 × 25, all or zero" when every criterion has the same points and award; else the count and the total."""
     pts = {c.get("points") for c in criteria}
     awards = {c.get("award") for c in criteria}
     if criteria and len(pts) == 1 and len(awards) == 1 and None not in awards:
@@ -188,8 +188,12 @@ def rubric_view(prof, rubric, receipts, bundle, score, reset=None):
     from anvil.rlgym.scoring import rubric as rubric_scoring
 
     rubric = rubric if isinstance(rubric, dict) else {}
-    words = [c for c in rubric.get("criteria") or [] if isinstance(c, dict) and c.get("criterion_id")]
-    control_words = [c for c in rubric.get("critical_failures") or [] if isinstance(c, dict) and c.get("id")]
+    words = [
+        c for c in rubric.get("criteria") or [] if isinstance(c, dict) and c.get("criterion_id")
+    ]
+    control_words = [
+        c for c in rubric.get("critical_failures") or [] if isinstance(c, dict) and c.get("id")
+    ]
     by_id = {r["criterion_id"]: r for r in receipts}
     graders = prof.get("graders") or {}
 
@@ -221,7 +225,11 @@ def rubric_view(prof, rubric, receipts, bundle, score, reset=None):
     control_ids = list(prof.get("controls") or [])
     wmap = {w["criterion_id"]: w for w in words}
     cmap = {w["id"]: w for w in control_words}
-    crit_ids = [w["criterion_id"] for w in words if w["criterion_id"] in weights and w["criterion_id"] not in control_ids]
+    crit_ids = [
+        w["criterion_id"]
+        for w in words
+        if w["criterion_id"] in weights and w["criterion_id"] not in control_ids
+    ]
     crit_ids += sorted(cid for cid in weights if cid not in control_ids and cid not in crit_ids)
     ctrl_ids = [w["id"] for w in control_words if w["id"] in control_ids]
     ctrl_ids += sorted(cid for cid in control_ids if cid not in ctrl_ids)
@@ -243,50 +251,90 @@ def rubric_view(prof, rubric, receipts, bundle, score, reset=None):
             if not isinstance(st, dict):
                 continue
             want = st.get("expected") or {}
-            steps.append({"step": st.get("step"), "operation_id": want.get("operation_id"),
-                          "arguments_match": want.get("arguments_match"), "result": want.get("result"),
-                          "sent": bool(st.get("sent")), "event_step": st.get("event_step"), "got": st.get("result"),
-                          "accepted": st.get("accepted")})
+            steps.append(
+                {
+                    "step": st.get("step"),
+                    "operation_id": want.get("operation_id"),
+                    "arguments_match": want.get("arguments_match"),
+                    "result": want.get("result"),
+                    "sent": bool(st.get("sent")),
+                    "event_step": st.get("event_step"),
+                    "got": st.get("result"),
+                    "accepted": st.get("accepted"),
+                }
+            )
         seen[key] = {"read_by": [item["criterion_id"]], "verdict": item["verdict"], "steps": steps}
         sequences.append(seen[key])
     events = kinds.evidence_of(bundle)["events"]
-    receipt_rows = [{"step": ev.get("step"), "tool": ev["tool"], "args": ev.get("args") or {},
-                     "receipt": kinds.receipt_shown(ev)} for ev in events if kinds.receipt_shown(ev)]
+    receipt_rows = [
+        {
+            "step": ev.get("step"),
+            "tool": ev["tool"],
+            "args": ev.get("args") or {},
+            "receipt": kinds.receipt_shown(ev),
+        }
+        for ev in events
+        if kinds.receipt_shown(ev)
+    ]
     not_sent, gaps = [], set()
     for sq in sequences:
         for st in sq["steps"]:
             gap = content_mod.canonical([st["operation_id"], st["arguments_match"]])
             if not st["sent"] and gap not in gaps:
                 gaps.add(gap)
-                not_sent.append({"operation_id": st["operation_id"], "arguments_match": st["arguments_match"],
-                                 "read_by": sq["read_by"]})
+                not_sent.append(
+                    {
+                        "operation_id": st["operation_id"],
+                        "arguments_match": st["arguments_match"],
+                        "read_by": sq["read_by"],
+                    }
+                )
     states = []
     for item in [*criteria, *controls]:
         ln = line(item["criterion_id"])
-        if ln.get("kind") != "state" or kinds.has_mode((graders.get(item["criterion_id"]) or {}).get("config")):
+        if ln.get("kind") != "state" or kinds.has_mode(
+            (graders.get(item["criterion_id"]) or {}).get("config")
+        ):
             continue  # A1 draft 5: a claim check's line says what confirmed the claim, not an expected state
         found = ln.get("actual") if isinstance(ln.get("actual"), list) else []
         for i, want in enumerate(ln.get("expected") or []):
             if not isinstance(want, dict):
                 continue
             got = found[i] if i < len(found) and isinstance(found[i], dict) else {}
-            states.append({"criterion_id": item["criterion_id"], "collection": want.get("collection"),
-                           "match": want.get("match"), "expected": want.get("fields"),
-                           "records": got.get("records"), "found": got.get("fields")})
+            states.append(
+                {
+                    "criterion_id": item["criterion_id"],
+                    "collection": want.get("collection"),
+                    "match": want.get("match"),
+                    "expected": want.get("fields"),
+                    "records": got.get("records"),
+                    "found": got.get("fields"),
+                }
+            )
     failed_controls = [c["criterion_id"] for c in controls if c["verdict"] == "fail"]
     env_err = rubric_scoring.environment_error(bundle)
     if not env_err and score:
-        env_err = next((r.get("detail") or "environment error" for r in score.get("blocked_reasons") or []
-                        if isinstance(r, dict) and r.get("verdict") == "environment_error"), None)
+        env_err = next(
+            (
+                r.get("detail") or "environment error"
+                for r in score.get("blocked_reasons") or []
+                if isinstance(r, dict) and r.get("verdict") == "environment_error"
+            ),
+            None,
+        )
     earned = [c["earned"] for c in criteria if c["earned"] is not None]
     return {
-        "scale": {"label": _scale_label(criteria, prof.get("max_points")), "max_points": prof.get("max_points"),
-                  "pass_mark": prof.get("threshold_points")},
+        "scale": {
+            "label": _scale_label(criteria, prof.get("max_points")),
+            "max_points": prof.get("max_points"),
+            "pass_mark": prof.get("threshold_points"),
+        },
         "points": None if env_err or not earned else round(sum(earned), 4),
         "passed": None if score is None else bool(score.get("passed")),
         "critical_failed": failed_controls,
         # The rubric read for its words is exactly the one the run froze (its JCS hash); never another revision's.
-        "rubric_matches_run": bool(rubric) and content_mod.content_sha256(rubric) == prof.get("rule_sha256"),
+        "rubric_matches_run": bool(rubric)
+        and content_mod.content_sha256(rubric) == prof.get("rule_sha256"),
         "criteria": criteria,
         "controls": controls,
         "sequences": sequences,
@@ -336,7 +384,11 @@ def view(c, ws, actor, episode_id):
     evs = {ev["criterion_id"]: ev for ev in latest["evaluator_versions"]}
     wrapper_missing = (
         (bundle or {}).get(final_reader.FLAG) if isinstance(bundle, dict) else None
-    ) or (final_reader.flag(None, "this scoring pass (reader v2)") if final_reader.in_receipts(receipts) else None)
+    ) or (
+        final_reader.flag(None, "this scoring pass (reader v2)")
+        if final_reader.in_receipts(receipts)
+        else None
+    )
     criteria = []
     for r in receipts:
         ev = evs.get(r["criterion_id"], {})
@@ -417,8 +469,14 @@ def view(c, ws, actor, episode_id):
     expected = ref and ref["reference"]
     # E-020 / E-022: an episode of a task graded by its own rubric (absent for every other episode, so KYC's view keeps
     # its shape).
-    frozen = next((t for t in m.get("tasks") or [] if t.get("task_id") == e["task_id"]
-                   and t.get("revision") == e["task_revision"]), {})
+    frozen = next(
+        (
+            t
+            for t in m.get("tasks") or []
+            if t.get("task_id") == e["task_id"] and t.get("revision") == e["task_revision"]
+        ),
+        {},
+    )
     rubric_part = None
     if (frozen.get("scoring") or {}).get("source") == "rubric":
         private = c.execute(
@@ -429,12 +487,26 @@ def view(c, ws, actor, episode_id):
         from anvil.rlgym.runs import content as content_mod
 
         task_part = ((m.get("content") or {}).get("tasks") or {}).get(
-            content_mod.task_key(e["task_id"], e["task_revision"])) or {}
+            content_mod.task_key(e["task_id"], e["task_revision"])
+        ) or {}
         case_part = (task_part.get("cases") or {}).get(e["case_id"]) or {}
-        reset = {k: v for k, v in (("case", case_part.get("case")), ("profiles", task_part.get("profiles")),
-                                    ("library_revision", task_part.get("library_revision"))) if v} or None
-        rubric_part = rubric_view(frozen["scoring"], task_keys.rubric_of((private or {}).get("content")), receipts,
-                                  bundle, score, reset=reset)
+        reset = {
+            k: v
+            for k, v in (
+                ("case", case_part.get("case")),
+                ("profiles", task_part.get("profiles")),
+                ("library_revision", task_part.get("library_revision")),
+            )
+            if v
+        } or None
+        rubric_part = rubric_view(
+            frozen["scoring"],
+            task_keys.rubric_of((private or {}).get("content")),
+            receipts,
+            bundle,
+            score,
+            reset=reset,
+        )
         rubric_part["task_title"] = (private or {}).get("title")
         if not contract and isinstance(final, dict):
             # A v2 task states its output in the template's contract, not in the agent's part: compare what was answered.
@@ -449,9 +521,20 @@ def view(c, ws, actor, episode_id):
         (episode_id,),
     ).fetchone()
     return {
-        **({"efficiency": efficiency.project(c, ws, e["run_id"], m, scoring.latest_pass(c, e["run_id"]),
-                                            episode_id=episode_id)}
-           if efficiency.enabled(m) else {}),
+        **(
+            {
+                "efficiency": efficiency.project(
+                    c,
+                    ws,
+                    e["run_id"],
+                    m,
+                    scoring.latest_pass(c, e["run_id"]),
+                    episode_id=episode_id,
+                )
+            }
+            if efficiency.enabled(m)
+            else {}
+        ),
         "episode": {
             k: e[k]
             for k in (

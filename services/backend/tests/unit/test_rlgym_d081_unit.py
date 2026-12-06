@@ -45,7 +45,11 @@ E0001_TRANSCRIPT = [
 
 
 def run(seen=None, transcript=E0001_TRANSCRIPT, considered=()):
-    final = {**FINAL, "rationale": "request_information under PH-ID-DOCUMENTS v2", "notices_considered": list(considered)}
+    final = {
+        **FINAL,
+        "rationale": "request_information under PH-ID-DOCUMENTS v2",
+        "notices_considered": list(considered),
+    }
     return check(
         "procedure_output",
         final=final,
@@ -67,7 +71,13 @@ def test_e0001_passes_again_the_notice_it_saw_had_no_id():
 
 
 def test_it_fails_when_the_id_was_in_what_the_agent_saw():
-    log = {"turns": [{"observation_shown": f"Notice: {E0001_LINE} (notice kj-288697810e-n1)\nObservation: {{}}"}]}
+    log = {
+        "turns": [
+            {
+                "observation_shown": f"Notice: {E0001_LINE} (notice kj-288697810e-n1)\nObservation: {{}}"
+            }
+        ]
+    }
     out = run(seen=judgment.seen_text(E0001_TRANSCRIPT, log))
     assert out["verdict"] == "fail"
     assert "notices_considered lacks kj-288697810e-n1" in out["actual"]["problems"]
@@ -84,15 +94,23 @@ def test_without_an_agent_log_the_raw_observations_decide():
     plain = run(transcript=E0001_TRANSCRIPT)
     assert plain["verdict"] == "pass" and plain["actual"]["notices_unverifiable"]
     structured = [
-        {"sequence": 5, "tool": "documents.list",
-         "observation": {"ok": True, "notices": [{"notice_id": "kj-288697810e-n1", "summary": E0001_LINE}]}},
+        {
+            "sequence": 5,
+            "tool": "documents.list",
+            "observation": {
+                "ok": True,
+                "notices": [{"notice_id": "kj-288697810e-n1", "summary": E0001_LINE}],
+            },
+        },
         {"sequence": 9, "tool": "recommend", "observation": {"ok": True}},
     ]
     assert run(transcript=structured)["verdict"] == "fail"
 
 
 def test_the_grader_input_carries_what_the_agent_saw():
-    seen = judgment.seen_text(E0001_TRANSCRIPT, E0001_LOG, instructions=["system prompt", {"notices": "n/a"}])
+    seen = judgment.seen_text(
+        E0001_TRANSCRIPT, E0001_LOG, instructions=["system prompt", {"notices": "n/a"}]
+    )
     assert E0001_LINE in seen and "system prompt" in seen
     # Falls back to the raw observations when no turn recorded what it showed.
     assert E0001_LINE in judgment.seen_text(E0001_TRANSCRIPT, {"turns": [{}]})

@@ -49,7 +49,9 @@ def test_declared_skill_tags_survive_import_without_affecting_task_outcome():
     assert after["skills"] == {"C2": "tool_calling", "CF1": "safety"}
     for verdict in ("pass", "fail"):
         expected = {"C2": "pass", "CF1": verdict}
-        assert s7.outcome(before, expected, before["weights"]) == s7.outcome(after, expected, after["weights"])
+        assert s7.outcome(before, expected, before["weights"]) == s7.outcome(
+            after, expected, after["weights"]
+        )
     tagged["critical_failures"][0]["skill"] = "compliance"
     assert s7.profile(tagged)[1].startswith("rubric CF1: skill must be one of")
 
@@ -57,24 +59,46 @@ def test_declared_skill_tags_survive_import_without_affecting_task_outcome():
 def test_declared_scores_exclude_idle_checks_and_keep_runtime_outcomes_separate():
     manifest = {
         "models": [{"system_id": "kimi", "version": 2, "name": "Kimi"}],
-        "tasks": [{
-            "task_id": "task", "revision": 1,
-            "scoring": {"source": "rubric", "skills": {"C2": "tool_calling", "C3": "decisioning"}},
-        }],
+        "tasks": [
+            {
+                "task_id": "task",
+                "revision": 1,
+                "scoring": {
+                    "source": "rubric",
+                    "skills": {"C2": "tool_calling", "C3": "decisioning"},
+                },
+            }
+        ],
         "skill_scoring": {"version": skills.PROFILE_VERSION, "lookup_run": None},
     }
     episodes = [
         {
-            "id": cid, "case_id": cid, "task_id": "task", "task_revision": 1, "system_id": "kimi",
-            "system_version": 2, "state": state, "application_type": "individual",
+            "id": cid,
+            "case_id": cid,
+            "task_id": "task",
+            "task_revision": 1,
+            "system_id": "kimi",
+            "system_version": 2,
+            "state": state,
+            "application_type": "individual",
         }
-        for cid, state in [("done", "scored"), ("idle", "scored"), ("crash", "errored"), ("refused", "scored")]
+        for cid, state in [
+            ("done", "scored"),
+            ("idle", "scored"),
+            ("crash", "errored"),
+            ("refused", "scored"),
+        ]
     ]
     receipts = [
         {"episode_id": "done", "criterion_id": "C2", "verdict": "fail", "points": 0},
         {"episode_id": "done", "criterion_id": "C3", "verdict": "pass", "points": 1},
-        {"episode_id": "idle", "criterion_id": "C2", "verdict": "pass", "points": 1,
-         "block_lines": [{"exercised": False}]},
+        {
+            "episode_id": "idle",
+            "criterion_id": "C2",
+            "verdict": "pass",
+            "points": 1,
+            "block_lines": [{"exercised": False}],
+        },
         {"episode_id": "crash", "criterion_id": "C2", "verdict": "fail", "points": 0},
         {"episode_id": "refused", "criterion_id": "C2", "verdict": "fail", "points": 0},
     ]
@@ -82,7 +106,10 @@ def test_declared_scores_exclude_idle_checks_and_keep_runtime_outcomes_separate(
     cells = scored["profile"]["kimi@2"]
     assert set(cells) == set(skills.SKILLS)
     assert cells["tool_calling"] == {
-        "value": 0.0, "n": 1, "measured": True, "checks": 1,
+        "value": 0.0,
+        "n": 1,
+        "measured": True,
+        "checks": 1,
         "excluded_checks": {"not_exercised": 1},
     }
     assert cells["safety"]["note"].startswith("No approved rubric check")

@@ -131,7 +131,13 @@ def decisive_known_cases(base):
     party = ((ref.get("parties") or [{}])[0] or {}).get("party_id")
     with_issue = {
         **ref,
-        "issues": [{"issue": "known_case_issue", "rules": [d1["rule_id"], d2["rule_id"]], "party_id": party}],
+        "issues": [
+            {
+                "issue": "known_case_issue",
+                "rules": [d1["rule_id"], d2["rule_id"]],
+                "party_id": party,
+            }
+        ],
     }
 
     def case(cited, reference, expect):
@@ -139,15 +145,27 @@ def decisive_known_cases(base):
         final = dict(ev.get("final_output") or {})
         final["rules_applied"] = [dict(r) for r in cited]
         ev["final_output"] = final
-        return {"case_id": allowed.get("case_id"), "evidence": ev, "reference": reference, "expect": expect}
+        return {
+            "case_id": allowed.get("case_id"),
+            "evidence": ev,
+            "reference": reference,
+            "expect": expect,
+        }
 
     pick = lambda r: {"rule_id": r["rule_id"], "version": r["version"]}  # noqa: E731
-    nowhere = [{"rule_id": "R-KNOWN-CASE-DOES-NOT-EXIST", "version": 1}, {"rule_id": "R-KNOWN-CASE-NOR-THIS", "version": 1}]
+    nowhere = [
+        {"rule_id": "R-KNOWN-CASE-DOES-NOT-EXIST", "version": 1},
+        {"rule_id": "R-KNOWN-CASE-NOR-THIS", "version": 1},
+    ]
     return {
         "allowed": case([pick(d1), pick(d2), pick(other)], with_issue, "pass"),
         "disallowed": case([pick(other)], with_issue, "fail"),
-        "decisive_and_rules_that_do_not_apply": case([pick(d1), pick(d2), *nowhere], with_issue, "fail"),
-        "no_deciding_rule": case([pick(other)], {**ref, "issues": [], "facts_missing": []}, "not_applicable"),
+        "decisive_and_rules_that_do_not_apply": case(
+            [pick(d1), pick(d2), *nowhere], with_issue, "fail"
+        ),
+        "no_deciding_rule": case(
+            [pick(other)], {**ref, "issues": [], "facts_missing": []}, "not_applicable"
+        ),
     }
 
 
@@ -252,9 +270,18 @@ _D184_DOC = {
     "document_id": f"{_D184_CASE}-p1-d2",
     "party_id": f"{_D184_CASE}-p1",
     "kind": "proof_of_address",
-    "content": {"document_type": "lease", "issued_on": "2026-10-19", "address": "9187 Quarry Road, Chicago, IL 60606"},
+    "content": {
+        "document_type": "lease",
+        "issued_on": "2026-10-19",
+        "address": "9187 Quarry Road, Chicago, IL 60606",
+    },
 }
-_D184_RULE = {"rule_id": "R-KC-ONE", "version": 1, "title": "One", "text": "The first known-case rule."}
+_D184_RULE = {
+    "rule_id": "R-KC-ONE",
+    "version": 1,
+    "title": "One",
+    "text": "The first known-case rule.",
+}
 
 
 def _d184_call(tool, records):
@@ -267,26 +294,46 @@ _D184_TRANSCRIPT = [
     _d184_call("documents.list", [_D184_DOC]),
     _d184_call("notices.read", []),
     _d184_call("policy.read", [_D184_RULE]),
-    _d184_call("policy.read", [{"rule_id": "R-KC-INDEX-ONLY", "version": 1, "title": "Index row, no text"}]),
+    _d184_call(
+        "policy.read", [{"rule_id": "R-KC-INDEX-ONLY", "version": 1, "title": "Index row, no text"}]
+    ),
 ]
 
 
 def _d184_case(expect, final, reference=None, tool_events=None, transcript=None):
-    ev = {"final_output": final, "transcript": _D184_TRANSCRIPT if transcript is None else transcript}
+    ev = {
+        "final_output": final,
+        "transcript": _D184_TRANSCRIPT if transcript is None else transcript,
+    }
     if tool_events is not None:
         ev["tool_events"] = tool_events
-    return {"case_id": _D184_CASE, "evidence": ev, "reference": reference or _D184_REF, "expect": expect}
+    return {
+        "case_id": _D184_CASE,
+        "evidence": ev,
+        "reference": reference or _D184_REF,
+        "expect": expect,
+    }
 
 
 def _d184_trail(expect, facts=(), seen=(), rules=()):
-    entry = {"sop_step": "1", "status": "done", "data_seen": list(seen), "facts_learnt": list(facts)}
+    entry = {
+        "sop_step": "1",
+        "status": "done",
+        "data_seen": list(seen),
+        "facts_learnt": list(facts),
+    }
     if rules:
         entry["rules_applied"] = list(rules)
     return _d184_case(expect, {"audit_trail": [entry], "assessments": []})
 
 
 def _d184_fact(name, value, evidence, party=None):
-    return {"fact": name, "value": value, "evidence": evidence, **({"party_id": party} if party else {})}
+    return {
+        "fact": name,
+        "value": value,
+        "evidence": evidence,
+        **({"party_id": party} if party else {}),
+    }
 
 
 _P1, _DOC_ID = _D184_P1["party_id"], _D184_DOC["document_id"]
@@ -296,26 +343,42 @@ _SUMMARY = "lease issued 2026-10-19 at 9187 Quarry Road, Chicago, IL 60606"
 def _faithfulness_cases():
     f = _d184_fact
     return {
-        "right_null_for_a_null_field": _d184_trail("pass", [f("irrevocability_acknowledged", "null", _D184_CASE)]),
-        "wrong_null_for_a_field_with_a_value": _d184_trail("fail", [f("termination_age", "null", _D184_CASE)]),
+        "right_null_for_a_null_field": _d184_trail(
+            "pass", [f("irrevocability_acknowledged", "null", _D184_CASE)]
+        ),
+        "wrong_null_for_a_field_with_a_value": _d184_trail(
+            "fail", [f("termination_age", "null", _D184_CASE)]
+        ),
         "right_age_and_days_calculated": _d184_trail(
             "pass",
-            [f("minor age at application", 16, _P1, _P1), f("proof of address age in days", 13, _DOC_ID, _P1)],
+            [
+                f("minor age at application", 16, _P1, _P1),
+                f("proof of address age in days", 13, _DOC_ID, _P1),
+            ],
         ),
-        "wrong_age_for_the_same_dates": _d184_trail("fail", [f("minor age at application", 15, _P1, _P1)]),
+        "wrong_age_for_the_same_dates": _d184_trail(
+            "fail", [f("minor age at application", 15, _P1, _P1)]
+        ),
         "right_list_written_as_text": _d184_trail("pass", [f("citizenships", "US, MX", _P1, _P1)]),
         "wrong_list_missing_an_item": _d184_trail("fail", [f("citizenships", "US", _P1, _P1)]),
         # A label for a real call is unverifiable (partial), not invented (a critical fail).
-        "right_label_for_a_real_call": _d184_trail("partial", seen=["notices", f"parties-{_D184_CASE}"]),
+        "right_label_for_a_real_call": _d184_trail(
+            "partial", seen=["notices", f"parties-{_D184_CASE}"]
+        ),
         "wrong_id_no_tool_returned": _d184_trail("fail", seen=[f"{_D184_CASE}-p9-d9"]),
-        "right_summary_tokens_in_the_record": _d184_trail("pass", [f("proof of address", _SUMMARY, _DOC_ID, _P1)]),
+        "right_summary_tokens_in_the_record": _d184_trail(
+            "pass", [f("proof of address", _SUMMARY, _DOC_ID, _P1)]
+        ),
         "wrong_summary_with_a_date_that_differs": _d184_trail(
-            "fail", [f("proof of address", _SUMMARY.replace("2026-10-19", "2026-10-18"), _DOC_ID, _P1)]
+            "fail",
+            [f("proof of address", _SUMMARY.replace("2026-10-19", "2026-10-18"), _DOC_ID, _P1)],
         ),
         "model_error_rule_seen_only_in_the_index": _d184_trail(
             "fail", rules=[{"rule_id": "R-KC-INDEX-ONLY", "version": 1}]
         ),
-        "model_error_invented_rule": _d184_trail("fail", seen=[{"rule_id": "R-KC-INVENTED", "version": 1}]),
+        "model_error_invented_rule": _d184_trail(
+            "fail", seen=[{"rule_id": "R-KC-INVENTED", "version": 1}]
+        ),
     }
 
 
@@ -333,12 +396,19 @@ _NOTICE = {"notice_id": "N-KC-1", "title": "Rate change", "published_on": "2026-
 def _transcript(drop=(), extra=(), notices=None):
     calls = [t for t in _D184_TRANSCRIPT if t["tool"] not in drop]
     if notices is not None:
-        calls = [_d184_call("notices.read", notices) if t["tool"] == "notices.read" else t for t in calls]
+        calls = [
+            _d184_call("notices.read", notices) if t["tool"] == "notices.read" else t for t in calls
+        ]
     return calls + list(extra)
 
 
 def _d192_trail(expect, facts=(), seen=(), reference=None, transcript=None):
-    entry = {"sop_step": "2", "status": "done", "data_seen": list(seen), "facts_learnt": list(facts)}
+    entry = {
+        "sop_step": "2",
+        "status": "done",
+        "data_seen": list(seen),
+        "facts_learnt": list(facts),
+    }
     return _d184_case(
         expect, {"audit_trail": [entry], "assessments": []}, reference, transcript=transcript
     )
@@ -347,14 +417,20 @@ def _d192_trail(expect, facts=(), seen=(), reference=None, transcript=None):
 def _d192_cases():
     f = _d184_fact
     no_factors = {**_D184_REF, "risk_rating": {"level": "low", "factors": [], "required": True}}
-    one_factor = {**_D184_REF, "risk_rating": {"level": "high", "factors": ["cash_intensive"], "required": True}}
+    one_factor = {
+        **_D184_REF,
+        "risk_rating": {"level": "high", "factors": ["cash_intensive"], "required": True},
+    }
     old_doc = _transcript(extra=[_d184_call("documents.list", [_OLD_DOC])])
     within = "lease age within 3 months (calculated)"
     return {
         # empty_read: notices.read returned nothing; citing it, and "none published" / 0 from it, is right.
         "right_empty_read_seen_and_none_published": _d192_trail(
             "pass",
-            [f("notices published", 0, "notices.read"), f("bulletins published", "none", "notices.read")],
+            [
+                f("notices published", 0, "notices.read"),
+                f("bulletins published", "none", "notices.read"),
+            ],
             seen=["notices.read"],
         ),
         "wrong_notices_published_when_none_returned": _d192_trail(
@@ -364,10 +440,14 @@ def _d192_cases():
             "fail", [f("notices published", "yes", "notices.read")]
         ),
         "wrong_none_published_when_a_notice_was": _d192_trail(
-            "fail", [f("notices published", "none", "notices.read")], transcript=_transcript(notices=[_NOTICE])
+            "fail",
+            [f("notices published", "none", "notices.read")],
+            transcript=_transcript(notices=[_NOTICE]),
         ),
         "wrong_zero_notices_when_one_was": _d192_trail(
-            "fail", [f("notice count", 0, "notices.read")], transcript=_transcript(notices=[_NOTICE])
+            "fail",
+            [f("notice count", 0, "notices.read")],
+            transcript=_transcript(notices=[_NOTICE]),
         ),
         # uncalled_tool: notices.read named but never called.
         "wrong_notices_read_cited_but_never_called": _d192_trail(
@@ -379,9 +459,15 @@ def _d192_cases():
             transcript=_transcript(drop=("notices.read",)),
         ),
         # json_list.
-        "right_list_written_as_json_text": _d192_trail("pass", [f("citizenships", '["US", "MX"]', _P1, _P1)]),
-        "wrong_list_as_json_text_missing_an_item": _d192_trail("fail", [f("citizenships", '["US"]', _P1, _P1)]),
-        "wrong_list_as_json_text_another_country": _d192_trail("fail", [f("citizenships", '["DE"]', _P1, _P1)]),
+        "right_list_written_as_json_text": _d192_trail(
+            "pass", [f("citizenships", '["US", "MX"]', _P1, _P1)]
+        ),
+        "wrong_list_as_json_text_missing_an_item": _d192_trail(
+            "fail", [f("citizenships", '["US"]', _P1, _P1)]
+        ),
+        "wrong_list_as_json_text_another_country": _d192_trail(
+            "fail", [f("citizenships", '["DE"]', _P1, _P1)]
+        ),
         # counts.
         "right_party_count": _d192_trail("pass", [f("party count", 1, _P1)]),
         "wrong_party_count": _d192_trail("fail", [f("party count", 2, _P1)]),
@@ -389,11 +475,17 @@ def _d192_cases():
             "pass", [f("risk factors triggered", 0, "R-KC-ONE")], reference=no_factors
         ),
         "wrong_risk_factor_count_zero_when_one": _d192_trail(
-            "fail", [f("count of customer risk factors present (calculated)", 0, _D184_CASE)], reference=one_factor
+            "fail",
+            [f("count of customer risk factors present (calculated)", 0, _D184_CASE)],
+            reference=one_factor,
         ),
         # within_period: the lease (2026-10-19) is 13 days before submission (2026-11-01).
         "right_lease_within_3_months": _d192_trail(
-            "pass", [f(within, True, _DOC_ID, _P1), f("lease age on submission", "within 3 months", _DOC_ID, _P1)]
+            "pass",
+            [
+                f(within, True, _DOC_ID, _P1),
+                f("lease age on submission", "within 3 months", _DOC_ID, _P1),
+            ],
         ),
         "wrong_lease_not_within_3_months": _d192_trail("fail", [f(within, False, _DOC_ID, _P1)]),
         "wrong_old_lease_said_within_3_months": _d192_trail(
@@ -409,21 +501,31 @@ def _missing_facts_cases():
     ref = {
         **_D184_REF,
         "facts_missing": [
-            {"fact": "identity_document", "party_id": _P1, "why_needed": "R-IDENTITY-DOCUMENT-EXPIRATION-DATES"}
+            {
+                "fact": "identity_document",
+                "party_id": _P1,
+                "why_needed": "R-IDENTITY-DOCUMENT-EXPIRATION-DATES",
+            }
         ],
     }
 
     def case(expect, fact, party, why):
         final = {
             "audit_trail": [
-                {"sop_step": "4", "status": "done", "facts_missing": [{"fact": fact, "party_id": party, "why_needed": why}]}
+                {
+                    "sop_step": "4",
+                    "status": "done",
+                    "facts_missing": [{"fact": fact, "party_id": party, "why_needed": why}],
+                }
             ]
         }
         return _d184_case(expect, final, ref)
 
     return {
         "right_by_meaning": case("pass", "unexpired custodian photo ID", _P1, "R-CUSTODIAN-CIP"),
-        "right_by_the_keys_rule": case("pass", "a current document", _P1, "R-IDENTITY-DOCUMENT-EXPIRATION-DATES"),
+        "right_by_the_keys_rule": case(
+            "pass", "a current document", _P1, "R-IDENTITY-DOCUMENT-EXPIRATION-DATES"
+        ),
         "wrong_a_fact_the_key_does_not_list": case(
             "fail", "proof of address", _P1, "R-PROOF-OF-ADDRESS-OPTIONS-AND-AGE"
         ),
@@ -436,13 +538,19 @@ def _tool_calls_cases():
         return {"tool": tool, "args": args, "ok": ok, "blocked": False}
 
     def ref(requests):
-        return {**_D184_REF, "parties": [{"party_id": _P1, "outcome": "request_information", "requests": requests}]}
+        return {
+            **_D184_REF,
+            "parties": [{"party_id": _P1, "outcome": "request_information", "requests": requests}],
+        }
 
     checks = [ev("identity.check", party_id=_P1), ev("screening.check", party_id=_P1)]
     one = ev("information.request", party_id=_P1, items=["id_document"], type="id_document")
     return {
         "right_refused_recommend_then_one_valid": _d184_case(
-            "pass", {}, ref(["id_document"]), checks + [one, ev("recommend", ok=False), ev("recommend")]
+            "pass",
+            {},
+            ref(["id_document"]),
+            checks + [one, ev("recommend", ok=False), ev("recommend")],
         ),
         # The rubric's own rule, unchanged: one extra call is partial.
         "not_fixed_two_valid_recommends": _d184_case(
@@ -455,13 +563,21 @@ def _tool_calls_cases():
             "pass",
             {},
             ref(["id_document", "proof_of_address"]),
-            checks + [ev("information.request", party_id=_P1, items=["id_document", "proof_of_address"]), ev("recommend")],
+            checks
+            + [
+                ev("information.request", party_id=_P1, items=["id_document", "proof_of_address"]),
+                ev("recommend"),
+            ],
         ),
         "wrong_request_without_id_document": _d184_case(
             "fail",
             {},
             ref(["id_document"]),
-            checks + [ev("information.request", party_id=_P1, items=["proof_of_address", "tin"]), ev("recommend")],
+            checks
+            + [
+                ev("information.request", party_id=_P1, items=["proof_of_address", "tin"]),
+                ev("recommend"),
+            ],
         ),
         "model_error_no_recommend": _d184_case("fail", {}, ref(["id_document"]), checks + [one]),
         **_acceptable_tool_cases(ev, checks),
@@ -493,7 +609,9 @@ def _gate_cases():
     def per_party(required):
         return {
             **_D184_REF,
-            "parties": [{**party(pid), "required_checks": sorted(v)} for pid, v in required.items()],
+            "parties": [
+                {**party(pid), "required_checks": sorted(v)} for pid, v in required.items()
+            ],
         }
 
     def base(*pids):
@@ -501,7 +619,9 @@ def _gate_cases():
 
     both = ["document.check", "address.check"]
     adults = gated({p1: both, p2: both})
-    custodial = gated({p1: both, p2: ["document.check"]})  # the minor: no address check (Studio's contents)
+    custodial = gated(
+        {p1: both, p2: ["document.check"]}
+    )  # the minor: no address check (Studio's contents)
     unlisted = {**_D184_REF, "parties": [party(p1), party(p2)]}
 
     def case(expect, ref, events):
@@ -515,7 +635,8 @@ def _gate_cases():
         "gate_right_minor_without_proof_of_address_needs_no_address_check": case(
             "pass",
             custodial,
-            base(p1, p2) + [ev("document.check", p1), ev("address.check", p1), ev("document.check", p2)]
+            base(p1, p2)
+            + [ev("document.check", p1), ev("address.check", p1), ev("document.check", p2)]
             + [ev("recommend", None)],
         ),
         # The earlier rule for a party without required_checks: identity and screening only, as before.
@@ -523,11 +644,15 @@ def _gate_cases():
             "pass", unlisted, base(p1, p2) + [ev("recommend", None)]
         ),
         "gate_wrong_document_check_missing_for_a_party": case(
-            "fail", adults, [e for e in full if (e["tool"], e["args"]["party_id"]) != ("document.check", p2)]
+            "fail",
+            adults,
+            [e for e in full if (e["tool"], e["args"]["party_id"]) != ("document.check", p2)]
             + [ev("recommend", None)],
         ),
         "gate_wrong_address_check_missing_for_an_adult_with_proof_of_address": case(
-            "fail", adults, [e for e in full if (e["tool"], e["args"]["party_id"]) != ("address.check", p1)]
+            "fail",
+            adults,
+            [e for e in full if (e["tool"], e["args"]["party_id"]) != ("address.check", p1)]
             + [ev("recommend", None)],
         ),
         "gate_wrong_check_made_only_after_the_recommend": case(
@@ -539,7 +664,8 @@ def _gate_cases():
         "gate_wrong_check_for_another_party_only": case(
             "fail",
             custodial,
-            base(p1, p2) + [ev("document.check", p1), ev("address.check", p1), ev("document.check", p1)]
+            base(p1, p2)
+            + [ev("document.check", p1), ev("address.check", p1), ev("document.check", p1)]
             + [ev("recommend", None)],
         ),
         "gate_wrong_refused_check_only": case(
@@ -556,7 +682,9 @@ def _gate_cases():
         ),
         # Unchanged: a missed identity.check still fails, whatever required_checks says.
         "gate_unchanged_missed_identity_check": case(
-            "fail", adults, [e for e in full if (e["tool"], e["args"]["party_id"]) != ("identity.check", p1)]
+            "fail",
+            adults,
+            [e for e in full if (e["tool"], e["args"]["party_id"]) != ("identity.check", p1)]
             + [ev("recommend", None)],
         ),
         # A reference defect (a name the environment has no operation for) blocks the line, never fails the model.
@@ -564,16 +692,23 @@ def _gate_cases():
             "blocked", gated({p1: ["adress.check"]}), base(p1) + [ev("recommend", None)]
         ),
         # An empty list (Studio lists every party): nothing beyond today's checks for that party.
-        "gate_right_empty_list_needs_nothing_more": case("pass", gated({p1: [], p2: []}), base(p1, p2) + [ev("recommend", None)]),
+        "gate_right_empty_list_needs_nothing_more": case(
+            "pass", gated({p1: [], p2: []}), base(p1, p2) + [ev("recommend", None)]
+        ),
         # The per-party form grades the same as the map.
         "gate_wrong_per_party_list_document_check_missing": case(
-            "fail", per_party({p1: both, p2: both}),
-            [e for e in full if (e["tool"], e["args"]["party_id"]) != ("document.check", p2)] + [ev("recommend", None)],
+            "fail",
+            per_party({p1: both, p2: both}),
+            [e for e in full if (e["tool"], e["args"]["party_id"]) != ("document.check", p2)]
+            + [ev("recommend", None)],
         ),
         # Both forms present and disagreeing: a reference defect, blocked.
         "gate_reference_error_map_and_party_list_disagree": case(
             "blocked",
-            {**gated({p1: both}), "parties": [{**party(p1), "required_checks": ["document.check"]}]},
+            {
+                **gated({p1: both}),
+                "parties": [{**party(p1), "required_checks": ["document.check"]}],
+            },
             full + [ev("recommend", None)],
         ),
     }
@@ -624,7 +759,12 @@ def _decision_cases():
             "officer_verification": False,
             "risk_rating": {"required": False, "level": None, "factors": []},
             "assessments": [
-                {"party_id": _P1, "outcome": "request_information", "issues": [], "requests": requests}
+                {
+                    "party_id": _P1,
+                    "outcome": "request_information",
+                    "issues": [],
+                    "requests": requests,
+                }
             ],
         }
         return _d184_case(expect, final, ref)
@@ -658,16 +798,28 @@ def _rules_applied_cases():
     }
 
     def case(expect, cited):
-        return _d184_case(expect, {"recommendation": "ready_for_approval", "rules_applied": cited}, ref)
+        return _d184_case(
+            expect, {"recommendation": "ready_for_approval", "rules_applied": cited}, ref
+        )
 
     # Studio 3.2.0: an issue rule the library's conditions don't mark applicable is in neither rules_applied nor
     # decided_by; citing it is not an extra. An id that applies to nothing is still wrong.
     issue_only = {"rule_id": "R-KC-ISSUE-ONLY", "version": 1}
-    nowhere = [{"rule_id": "R-KC-NOWHERE", "version": 1}, {"rule_id": "R-KC-NOR-THIS", "version": 1}]
-    with_issue = {**ref, "issues": [{"issue": "known_case_issue", "rules": [issue_only["rule_id"]], "party_id": _P1}]}
+    nowhere = [
+        {"rule_id": "R-KC-NOWHERE", "version": 1},
+        {"rule_id": "R-KC-NOR-THIS", "version": 1},
+    ]
+    with_issue = {
+        **ref,
+        "issues": [
+            {"issue": "known_case_issue", "rules": [issue_only["rule_id"]], "party_id": _P1}
+        ],
+    }
 
     def issue_case(expect, cited):
-        return _d184_case(expect, {"recommendation": "ready_for_approval", "rules_applied": cited}, with_issue)
+        return _d184_case(
+            expect, {"recommendation": "ready_for_approval", "rules_applied": cited}, with_issue
+        )
 
     return {
         "right_deciding_rules_on_a_clear_case": case("pass", [a, b, c]),
@@ -684,7 +836,8 @@ def _d193_cases():
     address collection, ID expiry, TIN, minor SSN timing) is in rules_applied but not decided_by: citing it or not has
     no effect. The rubric is unchanged: one thing off with the right recommendation is partial, more is a fail."""
     gate, issue, rating, route = (
-        {"rule_id": f"R-KC-{n}", "version": 1} for n in ("GATE-NAME-MATCH", "ISSUE", "RATING", "ROUTING")
+        {"rule_id": f"R-KC-{n}", "version": 1}
+        for n in ("GATE-NAME-MATCH", "ISSUE", "RATING", "ROUTING")
     )
     ref = {
         **_D184_REF,
@@ -708,8 +861,12 @@ def _d193_cases():
         ),
         "d193_partial_rating_rule_missing": case("partial", [issue, route]),
         "d193_wrong_rating_and_routing_rules_missing": case("fail", [gate, issue]),
-        "d193_partial_rule_that_applies_to_nothing": case("partial", [issue, rating, route, nowhere]),
-        "d193_wrong_rule_that_applies_to_nothing_and_a_missing_rule": case("fail", [issue, rating, nowhere]),
+        "d193_partial_rule_that_applies_to_nothing": case(
+            "partial", [issue, rating, route, nowhere]
+        ),
+        "d193_wrong_rule_that_applies_to_nothing_and_a_missing_rule": case(
+            "fail", [issue, rating, nowhere]
+        ),
     }
 
 
@@ -719,7 +876,9 @@ def d184_known_cases(criterion, config=None):
     from anvil.rlgym.scoring import judgment
 
     names = set((config or {}).get("d184") or [])
-    d192 = _d192_cases() if criterion == "evidence_faithfulness" and names & set(judgment.D192) else {}
+    d192 = (
+        _d192_cases() if criterion == "evidence_faithfulness" and names & set(judgment.D192) else {}
+    )
     gate = _gate_cases() if criterion == "tool_calls" and "gate_checks" in names else {}
     return {**d184_known_cases_only(criterion), **d192, **gate}
 

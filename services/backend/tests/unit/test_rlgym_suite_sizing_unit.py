@@ -14,7 +14,12 @@ PLAN = {**suites.DEFAULT_PLAN, "sample_size": 40, "missing_policy": "block"}
     [
         None,
         {},
-        {"total": 0, "edge_cases": {"india_case": 3}, "completeness": {}, "application_type": {}},  # Studio's summary
+        {
+            "total": 0,
+            "edge_cases": {"india_case": 3},
+            "completeness": {},
+            "application_type": {},
+        },  # Studio's summary
         {"cases": "12"},
         {"cases": True},
         {"cases": 400},
@@ -27,4 +32,7 @@ def test_a_catalog_without_a_smaller_numeric_count_leaves_the_plan_as_it_is(cata
 
 def test_a_smaller_catalog_lowers_the_sample_and_uses_what_exists():
     assert suites.sized_to_catalog(PLAN, {"cases": 12, "dimensions": {}}) == {
-        **PLAN, "sample_size": 12, "missing_policy": "use_available"}
+        **PLAN,
+        "sample_size": 12,
+        "missing_policy": "use_available",
+    }

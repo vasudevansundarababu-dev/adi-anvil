@@ -38,7 +38,10 @@ def test_the_default_is_stated_and_is_100():
 def test_the_templates_limit_wins_when_stated():
     lim = limits.for_activation({"execution_limits": {"tool_calls": 60, "wall_seconds": 900}})
     assert lim == {"tool_calls": 60, "wall_seconds": 900, "source": "template"}
-    assert limits.label(lim) == "At most 60 tool calls per episode (from the template); at most 900 s per episode"
+    assert (
+        limits.label(lim)
+        == "At most 60 tool calls per episode (from the template); at most 900 s per episode"
+    )
 
 
 @pytest.mark.parametrize(
@@ -46,7 +49,10 @@ def test_the_templates_limit_wins_when_stated():
     [
         ({}, None),
         ({"limits": {"tool_calls": 100}}, {"tool_calls": 100}),
-        ({"execution": {"limits": {"tool_calls": 100, "wall_seconds": 1200}}}, {"tool_calls": 100, "wall_seconds": 1200}),
+        (
+            {"execution": {"limits": {"tool_calls": 100, "wall_seconds": 1200}}},
+            {"tool_calls": 100, "wall_seconds": 1200},
+        ),
         ({"limits": {}}, None),
     ],
 )
@@ -55,8 +61,15 @@ def test_an_activation_document_states_its_limits(doc, want):
 
 
 @pytest.mark.parametrize(
-    "bad", [{"limits": 100}, {"limits": {"tool_calls": 0}}, {"limits": {"tool_calls": "100"}},
-            {"limits": {"tool_calls": True}}, {"limits": {"tool_calls": 5000}}, {"limits": {"wall_seconds": -1}}],
+    "bad",
+    [
+        {"limits": 100},
+        {"limits": {"tool_calls": 0}},
+        {"limits": {"tool_calls": "100"}},
+        {"limits": {"tool_calls": True}},
+        {"limits": {"tool_calls": 5000}},
+        {"limits": {"wall_seconds": -1}},
+    ],
 )
 def test_a_malformed_limit_is_refused(bad):
     with pytest.raises(GymError) as e:
@@ -66,7 +79,12 @@ def test_a_malformed_limit_is_refused(bad):
 
 def test_a_manifest_from_before_d169_gets_the_default():
     assert limits.for_run({})["tool_calls"] == 100
-    assert limits.for_run({"limits": {"tool_calls": 7, "wall_seconds": None, "source": "template"}})["tool_calls"] == 7
+    assert (
+        limits.for_run({"limits": {"tool_calls": 7, "wall_seconds": None, "source": "template"}})[
+            "tool_calls"
+        ]
+        == 7
+    )
 
 
 def test_wall_seconds_only_shortens_the_runs_episode_timeout():
@@ -87,7 +105,7 @@ def test_activation_stores_the_limits_and_the_manifest_freezes_them():
 
 def test_the_live_agent_and_the_runner_use_the_same_limit():
     src = inspect.getsource(worker.execute)
-    assert "lim = limits.for_run(m.get(\"template\"))" in src
+    assert 'lim = limits.for_run(m.get("template"))' in src
     assert 'max_tool_calls=lim["tool_calls"]' in src
     assert "MAX_STEPS" not in inspect.getsource(worker)
     # live_agent has no turn default of its own any more: the caller always passes the limit.
@@ -146,19 +164,27 @@ def test_each_result_shows_how_many_remain_and_the_last_says_answer_now():
     assert shown[0].endswith("[Tool calls left: 2 of 3.]")
     assert shown[1].endswith("[Tool calls left: 1 of 3.]")
     assert shown[2].endswith(
-        '[Tool calls left: 0 of 3. That was your last tool call. Give your final answer now, as one JSON object '
+        "[Tool calls left: 0 of 3. That was your last tool call. Give your final answer now, as one JSON object "
         '{"final": {...}}.]'
     )
     # Exactly 3 calls were made; the 4th request is not executed and the episode ends without a final answer.
     assert [a for a in actions if "tool" in a] == [{"tool": "policy.read", "args": {}}] * 3
     assert actions[-1] == {"final": None}
-    assert log["ran_out_of_tool_calls"]["limit"] == 3 and log["ran_out_of_tool_calls"]["tool_calls"] == 3
+    assert (
+        log["ran_out_of_tool_calls"]["limit"] == 3
+        and log["ran_out_of_tool_calls"]["tool_calls"] == 3
+    )
     assert log["ran_out_of_tool_calls"]["cause"] == "ran out of tool calls"
 
 
 def test_a_final_answer_after_the_last_call_is_kept():
-    replies = iter(['{"tool": "policy.read", "args": {}}', '{"tool": "policy.read", "args": {}}',
-                    '{"final": {"decision": "escalate"}}'])
+    replies = iter(
+        [
+            '{"tool": "policy.read", "args": {}}',
+            '{"tool": "policy.read", "args": {}}',
+            '{"final": {"decision": "escalate"}}',
+        ]
+    )
     call, _ = fake_model(replies)
     log = {}
     actions = drive(live.live_agent(call, "Review.", ["policy.read"], max_tool_calls=2, log=log))
@@ -167,7 +193,9 @@ def test_a_final_answer_after_the_last_call_is_kept():
 
 
 def test_a_format_nudge_is_not_a_tool_call():
-    replies = iter(["not json", '{"tool": "policy.read", "args": {}}', '{"final": {"decision": "approve"}}'])
+    replies = iter(
+        ["not json", '{"tool": "policy.read", "args": {}}', '{"final": {"decision": "approve"}}']
+    )
     call, _ = fake_model(replies)
     log = {}
     actions = drive(live.live_agent(call, "Review.", ["policy.read"], max_tool_calls=1, log=log))
@@ -199,8 +227,17 @@ class Session:
 
 
 EPISODE = {
-    "id": "run-x-e0001", "run_id": "run-x", "workspace_id": "ws", "kind": "case", "task_id": "t1",
-    "task_revision": 1, "case_id": "kyc-1", "attempt": 1, "tries": 1, "system_id": "mock-a", "ts_prompt_id": None,
+    "id": "run-x-e0001",
+    "run_id": "run-x",
+    "workspace_id": "ws",
+    "kind": "case",
+    "task_id": "t1",
+    "task_revision": 1,
+    "case_id": "kyc-1",
+    "attempt": 1,
+    "tries": 1,
+    "system_id": "mock-a",
+    "ts_prompt_id": None,
 }
 
 
@@ -208,8 +245,15 @@ def manifest(template=None):
     return {
         "manifest": {
             "tasks": [],
-            "models": [{"system_id": "mock-a", "version": 1, "model_id": "mock/endless", "provider": "mock",
-                        "config_sha256": "0" * 64}],
+            "models": [
+                {
+                    "system_id": "mock-a",
+                    "version": 1,
+                    "model_id": "mock/endless",
+                    "provider": "mock",
+                    "config_sha256": "0" * 64,
+                }
+            ],
             "environment": {"version_id": "env@1"},
             "execution_mode": "mock",
             "note": "test",
@@ -222,8 +266,14 @@ def manifest(template=None):
 def play(monkeypatch, template, policy):
     monkeypatch.setattr(worker.mock_provider, "agent", lambda *a, **k: policy())
     session = Session()
-    bundle = worker.execute(EPISODE, {"episode_timeout_s": 60}, manifest(template), None,
-                            {"assignment": "Review the application."}, session_factory=lambda: session)
+    bundle = worker.execute(
+        EPISODE,
+        {"episode_timeout_s": 60},
+        manifest(template),
+        None,
+        {"assignment": "Review the application."},
+        session_factory=lambda: session,
+    )
     return bundle, session
 
 
@@ -237,10 +287,27 @@ def test_runner_seals_only_explicit_validation_and_completion_on_its_own_clock(m
     run_manifest["manifest"]["enterprise_metrics"] = {"scope": "pilot"}
     schema = "rlgym.metric-events.v1"
     observations = [
-        {"ok": False, "metric_observation": {"schema": schema, "validation": "invalid",
-                                             "recoverable_incident": "synthetic-fault"}},
-        {"ok": True, "output": {"rows": []}, "metric_observation": {"schema": schema, "validation": "valid"}},
-        {"ok": True, "metric_observation": {"schema": schema, "validation": "valid", "completion_kind": "final"}},
+        {
+            "ok": False,
+            "metric_observation": {
+                "schema": schema,
+                "validation": "invalid",
+                "recoverable_incident": "synthetic-fault",
+            },
+        },
+        {
+            "ok": True,
+            "output": {"rows": []},
+            "metric_observation": {"schema": schema, "validation": "valid"},
+        },
+        {
+            "ok": True,
+            "metric_observation": {
+                "schema": schema,
+                "validation": "valid",
+                "completion_kind": "final",
+            },
+        },
     ]
 
     def policy():
@@ -260,18 +327,31 @@ def test_runner_seals_only_explicit_validation_and_completion_on_its_own_clock(m
     monkeypatch.setattr(worker.mock_provider, "agent", lambda *args, **kwargs: policy())
     monotonic_samples = iter(range(0, 700_000_001, 100_000_000))
     monkeypatch.setattr(worker.time, "monotonic_ns", lambda: next(monotonic_samples))
-    evidence = worker.execute(EPISODE, {"episode_timeout_s": 60}, run_manifest, None,
-                              {"assignment": "Review the application."}, session_factory=MetricSession)
+    evidence = worker.execute(
+        EPISODE,
+        {"episode_timeout_s": 60},
+        run_manifest,
+        None,
+        {"assignment": "Review the application."},
+        session_factory=MetricSession,
+    )
     assert evidence["enterprise_metric_evidence"] == {
-        "schema": schema, "first_valid_ms": 300, "completion_ms": {"final": 600},
-        "first_action_status": "recorded", "tool_steps": 3, "incidents": ["synthetic-fault"],
+        "schema": schema,
+        "first_valid_ms": 300,
+        "completion_ms": {"final": 600},
+        "first_action_status": "recorded",
+        "tool_steps": 3,
+        "incidents": ["synthetic-fault"],
         "final_output_ms": 700,
     }
 
 
 def test_the_runner_stops_a_mock_at_the_templates_limit_and_records_it(monkeypatch):
-    bundle, session = play(monkeypatch, {"limits": {"tool_calls": 5, "wall_seconds": None, "source": "template"}},
-                           always_a_tool)
+    bundle, session = play(
+        monkeypatch,
+        {"limits": {"tool_calls": 5, "wall_seconds": None, "source": "template"}},
+        always_a_tool,
+    )
     assert session.calls == 5 and bundle["final_output"] is None
     assert bundle["tool_limit"] == {"tool_calls": 5, "wall_seconds": None, "source": "template"}
     assert bundle["ran_out_of_tool_calls"] == limits.ran_out(5, 5, "template")
@@ -289,7 +369,9 @@ def test_an_episode_that_answers_is_not_marked(monkeypatch):
             yield {"tool": "policy.read", "args": {}}
         yield {"final": {"decision": "approve"}}
 
-    bundle, session = play(monkeypatch, {"limits": {"tool_calls": 5, "source": "template"}}, three_then_final)
+    bundle, session = play(
+        monkeypatch, {"limits": {"tool_calls": 5, "source": "template"}}, three_then_final
+    )
     assert session.calls == 3 and bundle["final_output"] == {"decision": "approve"}
     assert "ran_out_of_tool_calls" not in bundle
 

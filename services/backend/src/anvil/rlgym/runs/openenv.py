@@ -347,7 +347,11 @@ class OpenEnvSession:
                 # retries, never charged to the content.
                 raise RuntimeError(
                     "environment reset failed: "
-                    + (f"the engine answered HTTP {status}" if status else f"no answer from the engine ({out.get('error')})")
+                    + (
+                        f"the engine answered HTTP {status}"
+                        if status
+                        else f"no answer from the engine ({out.get('error')})"
+                    )
                 )
             if self.content:
                 # contracts-e022 draft 3 §11 / G3: the engine refuses content it can't load (hash_mismatch,
@@ -367,7 +371,9 @@ class OpenEnvSession:
             )
         got = out.get("body") or {}
         return got, (
-            library_pin.served(self.library_revision, got.get("observation")) if self.library_revision else None
+            library_pin.served(self.library_revision, got.get("observation"))
+            if self.library_revision
+            else None
         )
 
     def request(self, body):
@@ -387,7 +393,11 @@ class OpenEnvSession:
                 **({content.ECHO_FIELD: out.get(content.ECHO_FIELD)} if self.content else {}),
                 # contracts-e022 draft 3 §11: a broken fixture found while loading (an entity mismatch, a profile_map
                 # path the profile lacks) is reported on the reset itself.
-                **({"environment_error": obs["environment_error"]} if obs.get("environment_error") else {}),
+                **(
+                    {"environment_error": obs["environment_error"]}
+                    if obs.get("environment_error")
+                    else {}
+                ),
                 "ok": True,
                 "case_id": body.get("case_id"),
                 "reset_generation": self.generation,
@@ -427,16 +437,31 @@ class OpenEnvSession:
                     "pending": obs.get("pending"),
                     "sequence": obs.get("sequence"),
                     "done": bool((out.get("body") or {}).get("done")),
-                    **({"metric_observation": obs["metric_observation"]} if "metric_observation" in obs else {}),
-                    **({"studio_trace_identity": {"episode_id": obs.get("episode_id"),
-                                                  "reset_generation": obs.get("reset_generation")}}
-                       if "episode_id" in obs or "reset_generation" in obs else {}),
+                    **(
+                        {"metric_observation": obs["metric_observation"]}
+                        if "metric_observation" in obs
+                        else {}
+                    ),
+                    **(
+                        {
+                            "studio_trace_identity": {
+                                "episode_id": obs.get("episode_id"),
+                                "reset_generation": obs.get("reset_generation"),
+                            }
+                        }
+                        if "episode_id" in obs or "reset_generation" in obs
+                        else {}
+                    ),
                     # D-069: Studio 2.7.0's one-line notice on the call after a bulletin is published (absent
                     # otherwise, so an observation without one is exactly as before).
                     **({"notices": obs["notices"]} if obs.get("notices") else {}),
                     # E-022 / E-020 §6.5: a broken tool or fixture the engine reports is an environment error, kept
                     # apart from model failures by the scorer (absent otherwise, so observations are as before).
-                    **({"environment_error": obs["environment_error"]} if obs.get("environment_error") else {}),
+                    **(
+                        {"environment_error": obs["environment_error"]}
+                        if obs.get("environment_error")
+                        else {}
+                    ),
                 }
             if 400 <= (status or 0) < 500:
                 err = out.get("body") or {}
@@ -444,7 +469,11 @@ class OpenEnvSession:
                     "ok": False,
                     "error": err.get("code") or f"http_{status}",
                     "message": err.get("message"),
-                    **({"metric_observation": err["metric_observation"]} if "metric_observation" in err else {}),
+                    **(
+                        {"metric_observation": err["metric_observation"]}
+                        if "metric_observation" in err
+                        else {}
+                    ),
                 }
             raise RuntimeError(
                 f"environment step failed: {status} {out.get('error') or out.get('body')}"
@@ -489,7 +518,11 @@ class OpenEnvSession:
         except RuntimeError:
             return None
         src = body.get("evidence") if isinstance(body.get("evidence"), dict) else body
-        return {k: src.get(k) for k in ("scenario_events_fired", "notices_published", "call_log") if k in src}
+        return {
+            k: src.get(k)
+            for k in ("scenario_events_fired", "notices_published", "call_log")
+            if k in src
+        }
 
     def close(self):
         self.bridge.close()
@@ -563,7 +596,11 @@ def _content_reset(bridge, block, sent):
     if status == 0 or status >= 500:
         raise RuntimeError(
             "environment reset failed: "
-            + (f"the engine answered HTTP {status}" if status else f"no answer from the engine ({out.get('error')})")
+            + (
+                f"the engine answered HTTP {status}"
+                if status
+                else f"no answer from the engine ({out.get('error')})"
+            )
         )
     body = out.get("body") if isinstance(out.get("body"), dict) else {}
     obs = body.get("observation") or {}
@@ -579,7 +616,9 @@ def _content_reset(bridge, block, sent):
         return False, evidence
     try:
         # The echo is at the top of the /reset answer, beside `observation` (Studio's engine, app.py reset()).
-        evidence["loaded"] = content.check_echo(sent, {content.ECHO_FIELD: body.get(content.ECHO_FIELD)})
+        evidence["loaded"] = content.check_echo(
+            sent, {content.ECHO_FIELD: body.get(content.ECHO_FIELD)}
+        )
     except GymError as exc:
         evidence.update(echo=exc.message, **(exc.details or {}))
         return False, evidence
@@ -622,7 +661,12 @@ def _content_checks(bridge, env, rec, readiness_body, qual):
     got = bridge.call(
         "POST",
         "/step",
-        {"action": {"operation_id": q["read_operation"], "arguments": {key: subject["id"]} if key else {}}},
+        {
+            "action": {
+                "operation_id": q["read_operation"],
+                "arguments": {key: subject["id"]} if key else {},
+            }
+        },
     )
     output = ((got.get("body") or {}).get("observation") or {}).get("output")
     found = [

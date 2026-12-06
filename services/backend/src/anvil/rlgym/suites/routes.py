@@ -92,7 +92,9 @@ def routes():
         from anvil.rlgym.suites import cases
 
         with scope(request, ws) as ctx:
-            return ok(cases.case_properties(ctx.c, ctx.ws, sv, by.split(",") if by else []), request)
+            return ok(
+                cases.case_properties(ctx.c, ctx.ws, sv, by.split(",") if by else []), request
+            )
 
     @r.get(W + "/suite-versions/{sv}/cases/{case_id}")
     def case_detail(ws: str, sv: str, case_id: str, request: Request):

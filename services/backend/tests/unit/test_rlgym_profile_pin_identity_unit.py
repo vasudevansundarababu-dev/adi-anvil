@@ -61,8 +61,16 @@ def owner(*identities, by_hash):
 
 
 def fetch(pinned, read_hash, read_identity):
-    return content.fetch(None, "authoring", "profile", content.ref(pinned), "ws", fetched_by="export",
-                         fetcher=read_hash, identity_fetcher=read_identity)
+    return content.fetch(
+        None,
+        "authoring",
+        "profile",
+        content.ref(pinned),
+        "ws",
+        fetched_by="export",
+        fetcher=read_hash,
+        identity_fetcher=read_identity,
+    )
 
 
 def test_two_projects_with_one_body_each_pin_their_own_profile(store):
@@ -71,7 +79,9 @@ def test_two_projects_with_one_body_each_pin_their_own_profile(store):
     got = fetch(NEW, read_hash, read_identity)
     assert content.ref(got) == content.ref(NEW) and got["approval"]["state"] == "approved"
     assert reads == [("by-hash", NEW["sha256"]), ("by-identity", "prj_new.nb-us", "1")]
-    assert [content.ref(e) for e in store] == [content.ref(NEW)]  # the old project's envelope is never kept
+    assert [content.ref(e) for e in store] == [
+        content.ref(NEW)
+    ]  # the old project's envelope is never kept
 
 
 @pytest.mark.parametrize("state", ["superseded", "draft", "retired"])
@@ -85,12 +95,21 @@ def test_the_other_identitys_owner_never_refuses_the_pin(store):
     assert content.ref(fetch(NEW, read_hash, read_identity)) == content.ref(NEW)
 
 
-@pytest.mark.parametrize("problem, code", [("not approved", "CONFLICT"), ("another owner", "VALIDATION_FAILED"),
-                                           ("not served", "NOT_FOUND"), ("another body", "HASH_MISMATCH")])
+@pytest.mark.parametrize(
+    "problem, code",
+    [
+        ("not approved", "CONFLICT"),
+        ("another owner", "VALIDATION_FAILED"),
+        ("not served", "NOT_FOUND"),
+        ("another body", "HASH_MISMATCH"),
+    ],
+)
 def test_the_pinned_identity_is_still_fully_checked(store, problem, code):
-    pinned = {"not approved": envelope("prj_new", state="draft"),
-              "another owner": envelope("prj_new", owner="studio"),
-              "another body": envelope("prj_new", body={**BODY, "risk_appetite": "low"})}.get(problem)
+    pinned = {
+        "not approved": envelope("prj_new", state="draft"),
+        "another owner": envelope("prj_new", owner="studio"),
+        "another body": envelope("prj_new", body={**BODY, "risk_appetite": "low"}),
+    }.get(problem)
     read_hash, read_identity, _ = owner(*([pinned] if pinned else []), by_hash=OLD)
     with pytest.raises(GymError) as e:
         fetch(NEW, read_hash, read_identity)
@@ -98,9 +117,15 @@ def test_the_pinned_identity_is_still_fully_checked(store, problem, code):
     assert store == []  # nothing unverified is kept
 
 
-@pytest.mark.parametrize("problem, code", [("not approved", "CONFLICT"), ("another owner", "VALIDATION_FAILED")])
+@pytest.mark.parametrize(
+    "problem, code", [("not approved", "CONFLICT"), ("another owner", "VALIDATION_FAILED")]
+)
 def test_served_by_hash_as_the_pinned_identity_it_is_checked_there(store, problem, code):
-    served = envelope("prj_new", state="draft") if problem == "not approved" else envelope("prj_new", owner="studio")
+    served = (
+        envelope("prj_new", state="draft")
+        if problem == "not approved"
+        else envelope("prj_new", owner="studio")
+    )
     read_hash, read_identity, reads = owner(by_hash=served)
     with pytest.raises(GymError) as e:
         fetch(NEW, read_hash, read_identity)
@@ -108,7 +133,10 @@ def test_served_by_hash_as_the_pinned_identity_it_is_checked_there(store, proble
 
 
 def test_a_by_hash_answer_with_another_hash_is_still_refused(store):
-    bad = {**OLD, "body": {**BODY, "bank": "Other"}}  # the owner's by-hash route served another body
+    bad = {
+        **OLD,
+        "body": {**BODY, "bank": "Other"},
+    }  # the owner's by-hash route served another body
     read_hash, read_identity, reads = owner(NEW, by_hash=bad)
     with pytest.raises(GymError) as e:
         fetch(NEW, read_hash, read_identity)

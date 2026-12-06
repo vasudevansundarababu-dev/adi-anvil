@@ -12,7 +12,13 @@ from collections import Counter
 from anvil.rlgym.scoring.s7 import MODEL_SKILLS as SKILLS
 
 PROFILE_VERSION = "declared-skills.v1"
-LABELS = dict(zip(SKILLS, ("Tool calling", "Instruction following", "Reasoning", "Decisioning", "Safety"), strict=True))
+LABELS = dict(
+    zip(
+        SKILLS,
+        ("Tool calling", "Instruction following", "Reasoning", "Decisioning", "Safety"),
+        strict=True,
+    )
+)
 DISCRIMINATING_ONLY = ("reasoning", "decisioning")
 MIN_DISCRIMINATING = 10
 # E-011 §4, first pass (owner confirmation pending, E-011 §6 Q1).
@@ -164,14 +170,17 @@ def freeze(c, ws, manifest):
     from anvil.rlgym.verification import lookup
 
     rubrics = [
-        task["scoring"] for task in manifest["tasks"]
+        task["scoring"]
+        for task in manifest["tasks"]
         if (task.get("scoring") or {}).get("source") == "rubric"
     ]
     if not rubrics:
         return None
     tags = {skill for rubric in rubrics for skill in rubric.get("skills", {}).values()}
     baseline = (
-        lookup.latest(c, ws, manifest["suite"]["id"]) if tags.intersection(DISCRIMINATING_ONLY) else None
+        lookup.latest(c, ws, manifest["suite"]["id"])
+        if tags.intersection(DISCRIMINATING_ONLY)
+        else None
     )
     if baseline and (
         baseline.get("environment") != manifest["environment"]["version_id"]
@@ -225,10 +234,12 @@ def score_pass(manifest, episodes, receipts, refused, baseline):
         skill = task_skills.get((case[0], episode["task_revision"]), {}).get(cid)
         if not skill:
             continue
-        tagged_receipts.append({
-            "criterion_id": f"{case[0]} r{episode['task_revision']} · {cid}",
-            "verdict": receipt["verdict"],
-        })
+        tagged_receipts.append(
+            {
+                "criterion_id": f"{case[0]} r{episode['task_revision']} · {cid}",
+                "verdict": receipt["verdict"],
+            }
+        )
         excluded = exclusions.setdefault((key, skill), Counter())
         verdict = receipt["verdict"]
         lines = receipt.get("block_lines") or []
@@ -236,16 +247,20 @@ def score_pass(manifest, episodes, receipts, refused, baseline):
             excluded["not_exercised"] += 1
         elif verdict not in SCORABLE or receipt["points"] is None:
             excluded["unscored"] += 1
-        elif skill in DISCRIMINATING_ONLY and (discriminating is None or case not in discriminating):
+        elif skill in DISCRIMINATING_ONLY and (
+            discriminating is None or case not in discriminating
+        ):
             excluded["outside_lookup_sample"] += 1
         else:
-            rows.append({
-                "system_id": key,
-                "case_id": case,
-                "skill": skill,
-                "application_type": episode["application_type"],
-                "fraction": float(receipt["points"]),
-            })
+            rows.append(
+                {
+                    "system_id": key,
+                    "case_id": case,
+                    "skill": skill,
+                    "application_type": episode["application_type"],
+                    "fraction": float(receipt["points"]),
+                }
+            )
 
     result = profile(rows, discriminating)
     checks = Counter((r["system_id"], r["skill"]) for r in rows)
@@ -291,8 +306,12 @@ def run_profile(d):
         stored = d.pass_row.get("skill_profile")
         if not stored:
             return {
-                "run_id": d.run["id"], "profile": {}, "by_account_type": {}, "models": {},
-                "refusals": {}, "note": "Skill scores appear when the scoring pass finishes.",
+                "run_id": d.run["id"],
+                "profile": {},
+                "by_account_type": {},
+                "models": {},
+                "refusals": {},
+                "note": "Skill scores appear when the scoring pass finishes.",
             }
         return {
             **stored,
@@ -300,7 +319,9 @@ def run_profile(d):
             "test_only": bool(d.manifest.get("test_only")),
             "template": d.manifest["template"]["name"],
             "refusals": report.refusals(d),
-            "instruction_following": instruction_following(d, {m["system_id"]: m["version"] for m in d.models}),
+            "instruction_following": instruction_following(
+                d, {m["system_id"]: m["version"] for m in d.models}
+            ),
         }
 
     tasks = {(t.get("task_id"), t.get("revision")): t for t in d.manifest.get("tasks") or []}

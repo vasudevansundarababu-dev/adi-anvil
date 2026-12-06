@@ -54,7 +54,9 @@ def test_a_pin_listed_with_another_hash_is_refused():
 
 def test_without_a_pin_the_reset_is_empty_as_before():
     assert library_pin.reset_body(None) is None
-    assert library_pin.reset_body(PIN) == {"library_revision": {"revision_id": PIN["revision_id"], "sha256": A}}
+    assert library_pin.reset_body(PIN) == {
+        "library_revision": {"revision_id": PIN["revision_id"], "sha256": A}
+    }
 
 
 @pytest.mark.parametrize(
@@ -105,7 +107,10 @@ class LibSim(Sim):
             out = super().call(method, path, body)
             want = (body or {}).get("library_revision")
             if want:
-                out["body"]["observation"]["library_revision"] = self.echo or {**want, "rule_count": 202}
+                out["body"]["observation"]["library_revision"] = self.echo or {
+                    **want,
+                    "rule_count": 202,
+                }
             return out
         return super().call(method, path, body)
 
@@ -126,7 +131,11 @@ def test_the_pin_goes_in_the_reset_and_the_echo_comes_back():
     sim = LibSim()
     out = _session(sim, PIN).request({"op": "reset", "case_id": "c1"})
     assert sim.reset_bodies[0] == library_pin.reset_body(PIN)
-    assert out["library_revision"] == {"revision_id": PIN["revision_id"], "sha256": A, "rule_count": 202}
+    assert out["library_revision"] == {
+        "revision_id": PIN["revision_id"],
+        "sha256": A,
+        "rule_count": 202,
+    }
 
 
 def test_an_environment_serving_another_revision_blocks_the_episode():
@@ -137,7 +146,9 @@ def test_an_environment_serving_another_revision_blocks_the_episode():
 
 
 def test_an_image_that_ignores_the_pin_blocks_the_episode():
-    class Old(Sim):  # today's images: /reset with a body behaves as an empty one, and echoes nothing
+    class Old(
+        Sim
+    ):  # today's images: /reset with a body behaves as an empty one, and echoes nothing
         pass
 
     with pytest.raises(GymError) as e:
@@ -161,18 +172,27 @@ def test_the_library_travels_inline_only_when_it_is_the_pinned_revision():
     other = library_pin.with_library(PIN, {"library": lib, "library_sha256": B})
     assert "library" not in library_pin.reset_body(other)["library_revision"]
     assert library_pin.with_library(None, {"library": lib}) is None
-    assert "library" not in library_pin.manifest_part(pin)  # the manifest and receipts carry id and hash only
+    assert "library" not in library_pin.manifest_part(
+        pin
+    )  # the manifest and receipts carry id and hash only
 
 
 @pytest.mark.parametrize(
     "status,reason",
-    [(404, "library_revision_unavailable"), (409, "library_revision_unavailable"), (409, "library_revision_incompatible")],
+    [
+        (404, "library_revision_unavailable"),
+        (409, "library_revision_unavailable"),
+        (409, "library_revision_incompatible"),
+    ],
 )
 def test_studio_refusals_block_with_their_reason(status, reason):
     class Refusing(Sim):
         def call(self, method, path, body=None):
             if path == "/reset" and body:
-                return {"status": status, "body": {"code": "CONFLICT", "details": {"reason": reason}}}
+                return {
+                    "status": status,
+                    "body": {"code": "CONFLICT", "details": {"reason": reason}},
+                }
             return super().call(method, path, body)
 
     with pytest.raises(GymError) as e:
@@ -194,7 +214,9 @@ def test_a_blocked_episode_is_never_retried_and_the_bundle_records_the_revision(
     src = inspect.getsource(worker.run_episode)
     assert '"LIBRARY_REVISION_BLOCKED"' in src  # in the no-retry codes: errored, never scored
     ex = inspect.getsource(worker.execute)
-    assert '"library_revision": {**library_pin.manifest_part(pinned_lib), "served": lib_served}' in ex
+    assert (
+        '"library_revision": {**library_pin.manifest_part(pinned_lib), "served": lib_served}' in ex
+    )
 
 
 # --- grading reads the pinned revision -----------------------------------------------------------------------------
@@ -326,7 +348,10 @@ def test_an_environment_with_its_own_library_and_no_pin_needs_nothing(monkeypatc
 def test_a_run_time_library_without_a_pin_is_a_problem(monkeypatch):
     out = _state(monkeypatch, None, ACC)
     assert "pin a library revision" in out["problem"]
-    assert [r["label"] for r in out["revisions"]] == ["Revision 4 · aaaaaaaaaaaa", "Revision 3 · bbbbbbbbbbbb"]
+    assert [r["label"] for r in out["revisions"]] == [
+        "Revision 4 · aaaaaaaaaaaa",
+        "Revision 3 · bbbbbbbbbbbb",
+    ]
 
 
 def test_no_revision_approved_yet_says_so(monkeypatch):
@@ -349,9 +374,13 @@ def test_an_unreadable_revision_list_is_a_problem_not_a_pass(monkeypatch):
 
 def test_the_checklist_adds_an_item_only_when_a_library_is_loaded_or_pinned(monkeypatch):
     _state(monkeypatch, None, None)
-    assert not [i for i in suites.checklist(NoRows(), "ws", SV)["items"] if i["key"] == "library_revision"]
+    assert not [
+        i for i in suites.checklist(NoRows(), "ws", SV)["items"] if i["key"] == "library_revision"
+    ]
     _state(monkeypatch, None, ACC)
-    item = next(i for i in suites.checklist(NoRows(), "ws", SV)["items"] if i["key"] == "library_revision")
+    item = next(
+        i for i in suites.checklist(NoRows(), "ws", SV)["items"] if i["key"] == "library_revision"
+    )
     assert item["ok"] is False
 
 
@@ -365,5 +394,7 @@ def test_the_suite_hash_is_unchanged_without_a_pin(monkeypatch):
 def test_admission_blocks_and_freezes_through_the_suite_state():
     src = inspect.getsource(runs.admission_check)
     assert '"library_revision",' in src and "Blocked: no usable library revision is pinned" in src
-    assert "env_judgment_part(env[\"version\"], selected, lib_pin)" in src
-    assert "not lib_blocked" in src  # never graded on the image's own library when the pin is unusable
+    assert 'env_judgment_part(env["version"], selected, lib_pin)' in src
+    assert (
+        "not lib_blocked" in src
+    )  # never graded on the image's own library when the pin is unusable

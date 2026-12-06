@@ -584,7 +584,9 @@ def project_for_export(c, ws, actor, project_id, body, activation, t):
     return moved
 
 
-def finish_export(c, ws, actor, project_id, body, counts, blocked, bindable, moved, *, pilot_preparation=None):
+def finish_export(
+    c, ws, actor, project_id, body, counts, blocked, bindable, moved, *, pilot_preparation=None
+):
     """After an export's tasks are stored: project state, the default suite, the receipt, events, audit."""
     from anvil.rlgym.common import Actor
     from anvil.rlgym.suites import service as suites
@@ -603,7 +605,11 @@ def finish_export(c, ws, actor, project_id, body, counts, blocked, bindable, mov
         # D-189: only when this export moved the project, so other receipts keep their shape.
         **({"template_moved": moved} if moved else {}),
         **({"pilot_preparation": pilot_preparation} if pilot_preparation else {}),
-        **({"protected_diagnostics": True} if any("diagnostic_references" in t for t in body["tasks"]) else {}),
+        **(
+            {"protected_diagnostics": True}
+            if any("diagnostic_references" in t for t in body["tasks"])
+            else {}
+        ),
     }
     receipt["receipt_sha256"] = sha(receipt)
     c.execute(
@@ -675,7 +681,6 @@ def finish_export(c, ws, actor, project_id, body, counts, blocked, bindable, mov
 
     sme.on_export(c, ws, project_id, [t.get("sme_batch_id") for t in body["tasks"]])
     return receipt
-
 
 
 def _initial_rules(c, ws, project_id, activation):
@@ -1373,8 +1378,11 @@ def _criterion_check_owners(c, ws, pid):
     (field_match-c1 → C1); such a configuration grades only its own criterion."""
     from anvil.rlgym.catalog import template_v2
 
-    return {template_v2.check_criterion(cid, chk): cid for cid, chk in _project_criterion_checks(c, ws, pid).items()
-            if isinstance(chk, dict)}
+    return {
+        template_v2.check_criterion(cid, chk): cid
+        for cid, chk in _project_criterion_checks(c, ws, pid).items()
+        if isinstance(chk, dict)
+    }
 
 
 def _rubric_items(c, ws, pid):
@@ -1398,20 +1406,40 @@ def _rubric_items(c, ws, pid):
             continue
         diagnostics, _ = s7.diagnostic_rows(rubric)
         diagnostic_ids = {item["id"] for item in diagnostics}
-        official = [*((x, False) for x in rubric.get("criteria") or []),
-                    *((x, True) for x in rubric.get("critical_failures") or [])] if s7.is_declared(rubric) else []
+        official = (
+            [
+                *((x, False) for x in rubric.get("criteria") or []),
+                *((x, True) for x in rubric.get("critical_failures") or []),
+            ]
+            if s7.is_declared(rubric)
+            else []
+        )
         for item, control in [*official, *((x, False) for x in diagnostics)]:
             cid = isinstance(item, dict) and (item.get("criterion_id") or item.get("id"))
             if cid:
                 if control:
                     check = item.get("check") if isinstance(item.get("check"), dict) else None
                 else:
-                    check = criterion_checks.get(cid) if isinstance(criterion_checks.get(cid), dict) else None
-                out.append((row["task_id"], row["revision"], {"criterion_id": cid, "text": item.get("text") or cid,
-                                                               "kind": (item.get("grader") or {}).get("kind"),
-                                                               "control": control, "task_title": row["title"],
-                                                               "diagnostic": cid in diagnostic_ids,
-                                                               "check": check}))
+                    check = (
+                        criterion_checks.get(cid)
+                        if isinstance(criterion_checks.get(cid), dict)
+                        else None
+                    )
+                out.append(
+                    (
+                        row["task_id"],
+                        row["revision"],
+                        {
+                            "criterion_id": cid,
+                            "text": item.get("text") or cid,
+                            "kind": (item.get("grader") or {}).get("kind"),
+                            "control": control,
+                            "task_title": row["title"],
+                            "diagnostic": cid in diagnostic_ids,
+                            "check": check,
+                        },
+                    )
+                )
     return out
 
 
@@ -1419,7 +1447,11 @@ def _check_key(check):
     """One check's identity for comparing rubrics (A1 §3): its kind and the JCS hash of its params; None for no check."""
     from anvil.rlgym.scoring import kinds as grader_kinds
 
-    return None if check is None else (check.get("kind"), grader_kinds.params_sha256(check.get("params")))
+    return (
+        None
+        if check is None
+        else (check.get("kind"), grader_kinds.params_sha256(check.get("params")))
+    )
 
 
 def check_fit(criterion, check, kind, criterion_id, params, reserved=None, *, diagnostic=False):
@@ -1441,10 +1473,15 @@ def check_fit(criterion, check, kind, criterion_id, params, reserved=None, *, di
         owner = (reserved or {}).get(criterion_id)
         return f"it is {owner}'s check configuration" if owner not in (None, criterion) else None
     want = template_v2.check_criterion(criterion, check)
-    have_sha, want_sha = grader_kinds.params_sha256(params), grader_kinds.params_sha256(check.get("params"))
+    have_sha, want_sha = (
+        grader_kinds.params_sha256(params),
+        grader_kinds.params_sha256(check.get("params")),
+    )
     if kind != check.get("kind") or criterion_id != want or have_sha != want_sha:
-        return (f"it doesn't grade {criterion}'s check (kind {kind} vs {check.get('kind')}, criterion {criterion_id} vs "
-                f"{want}, params {have_sha[:12]}… vs {want_sha[:12]}…)")
+        return (
+            f"it doesn't grade {criterion}'s check (kind {kind} vs {check.get('kind')}, criterion {criterion_id} vs "
+            f"{want}, params {have_sha[:12]}… vs {want_sha[:12]}…)"
+        )
     return None
 
 
@@ -1456,9 +1493,18 @@ def rubric_bindings(c, ws, pid):
 
     named = {}
     for task_id, revision, item in _rubric_items(c, ws, pid):
-        row = named.setdefault(item["criterion_id"], {"criterion_id": item["criterion_id"], "text": item["text"],
-                                                       "control": item["control"], "kinds": set(), "tasks": set(),
-                                                       "checks": {}, "diagnostics": set()})
+        row = named.setdefault(
+            item["criterion_id"],
+            {
+                "criterion_id": item["criterion_id"],
+                "text": item["text"],
+                "control": item["control"],
+                "kinds": set(),
+                "tasks": set(),
+                "checks": {},
+                "diagnostics": set(),
+            },
+        )
         row["kinds"].add(item["kind"])
         row["tasks"].add(f"{item['task_title'] or task_id} r{revision}")
         row["checks"][_check_key(item["check"])] = item["check"]
@@ -1485,46 +1531,95 @@ def rubric_bindings(c, ws, pid):
         pick = why = None
         if rule:
             pick, _, why = selection.resolve_evaluator(c, ws, rule)
-            if pick and one_check and (unfit := check_fit(cid, check, (pick["config"] or {}).get("kind"),
-                                                          pick.get("criterion_id"), (pick["config"] or {}).get("params"),
-                                                          reserved, diagnostic=diagnostic)):
+            if (
+                pick
+                and one_check
+                and (
+                    unfit := check_fit(
+                        cid,
+                        check,
+                        (pick["config"] or {}).get("kind"),
+                        pick.get("criterion_id"),
+                        (pick["config"] or {}).get("params"),
+                        reserved,
+                        diagnostic=diagnostic,
+                    )
+                )
+            ):
                 pick, why = None, f"{pick['id']} v{pick['version']}: {unfit}"
         # A1 §3: the picker offers a control only configurations whose kind, criterion and params match its check, and
         # a criterion or a control without a check only configurations without a mode (D-220: and not made for another
         # criterion's check).
         configs = {}
         for v in versions:
-            if v["kind"] == kind and one_check and not check_fit(cid, check, v["kind"], v["criterion_id"], v["params"],
-                                                                 reserved, diagnostic=diagnostic):
-                entry = configs.setdefault(v["id"], {"configuration_id": v["id"], "kind": v["kind"], "versions": []})
+            if (
+                v["kind"] == kind
+                and one_check
+                and not check_fit(
+                    cid,
+                    check,
+                    v["kind"],
+                    v["criterion_id"],
+                    v["params"],
+                    reserved,
+                    diagnostic=diagnostic,
+                )
+            ):
+                entry = configs.setdefault(
+                    v["id"], {"configuration_id": v["id"], "kind": v["kind"], "versions": []}
+                )
                 entry["versions"].append({"version": v["version"], "state": v["state"]})
         conflict = None
         if not kind:
             conflict = "The tasks' rubrics name it with different grader kinds; one evaluator version can't grade both"
         elif not one_check:
             conflict = "The tasks' rubrics carry different checks for it; one evaluator version can't grade both"
-        out.append({
-            "criterion_id": cid,
-            "text": row["text"],
-            "control": row["control"],
-            "kinds": sorted(k for k in row["kinds"] if k),
-            "tasks": sorted(row["tasks"]),
-            "conflict": conflict,
-            # A1: the check it is graded by (its summary is the plain words the SME read), and the criterion it names.
-            **({"check": {"kind": check.get("kind"), "criterion": template_v2.check_criterion(cid, check),
-                          "summary": check.get("summary"),
-                          "params_sha256": _check_key(check)[1]}} if check is not None else {}),
-            "rule": rule and {"configuration_id": rule["configuration_id"], "kind": rule["kind"],
-                              "pinned_version": rule["pinned_version"],
-                              "label": rule_label(rule) + (f" · v{rule['pinned_version']}" if rule["kind"] == "pinned" else "")},
-            "binds_now": pick["version"] if pick else None,
-            "ok": pick is not None,
-            "reason": None if pick else (why if rule else "Not bound yet: an Admin binds it to a qualified version"),
-            "candidates": [
-                {**cfg, "qualified": max((v["version"] for v in cfg["versions"] if v["state"] == "qualified"), default=None)}
-                for cfg in configs.values()
-            ],
-        })
+        out.append(
+            {
+                "criterion_id": cid,
+                "text": row["text"],
+                "control": row["control"],
+                "kinds": sorted(k for k in row["kinds"] if k),
+                "tasks": sorted(row["tasks"]),
+                "conflict": conflict,
+                # A1: the check it is graded by (its summary is the plain words the SME read), and the criterion it names.
+                **(
+                    {
+                        "check": {
+                            "kind": check.get("kind"),
+                            "criterion": template_v2.check_criterion(cid, check),
+                            "summary": check.get("summary"),
+                            "params_sha256": _check_key(check)[1],
+                        }
+                    }
+                    if check is not None
+                    else {}
+                ),
+                "rule": rule
+                and {
+                    "configuration_id": rule["configuration_id"],
+                    "kind": rule["kind"],
+                    "pinned_version": rule["pinned_version"],
+                    "label": rule_label(rule)
+                    + (f" · v{rule['pinned_version']}" if rule["kind"] == "pinned" else ""),
+                },
+                "binds_now": pick["version"] if pick else None,
+                "ok": pick is not None,
+                "reason": None
+                if pick
+                else (why if rule else "Not bound yet: an Admin binds it to a qualified version"),
+                "candidates": [
+                    {
+                        **cfg,
+                        "qualified": max(
+                            (v["version"] for v in cfg["versions"] if v["state"] == "qualified"),
+                            default=None,
+                        ),
+                    }
+                    for cfg in configs.values()
+                ],
+            }
+        )
     return out
 
 
@@ -1554,59 +1649,133 @@ def _bind_rubric_criterion(c, ws, actor, pid, criterion, body, current, reason):
     from anvil.rlgym.catalog import evaluators
     from anvil.rlgym.scoring import kinds as grader_kinds
 
-    require(actor.profile == "admin", "FORBIDDEN", "Only an Admin binds a rubric criterion to an evaluator version")
+    require(
+        actor.profile == "admin",
+        "FORBIDDEN",
+        "Only an Admin binds a rubric criterion to an evaluator version",
+    )
     kinds_named = rubric_criteria(c, ws, pid).get(criterion)
     if not kinds_named:
         raise GymError("NOT_FOUND", "Criterion not found")
-    require(len(kinds_named) == 1, "BINDING_INCOMPATIBLE",
-            f"The tasks' rubrics name {criterion} with different grader kinds ({', '.join(sorted(map(str, kinds_named)))}); "
-            "one evaluator version can't grade both")
+    require(
+        len(kinds_named) == 1,
+        "BINDING_INCOMPATIBLE",
+        f"The tasks' rubrics name {criterion} with different grader kinds ({', '.join(sorted(map(str, kinds_named)))}); "
+        "one evaluator version can't grade both",
+    )
     configuration_id = body.get("configuration_id") or (current or {}).get("configuration_id")
-    require(configuration_id, "VALIDATION_FAILED", "configuration_id is required to bind a rubric criterion",
-            field="configuration_id")
+    require(
+        configuration_id,
+        "VALIDATION_FAILED",
+        "configuration_id is required to bind a rubric criterion",
+        field="configuration_id",
+    )
     kind = body.get("kind")
-    require(kind in ("latest_qualified", "pinned"), "VALIDATION_FAILED", "kind must be latest_qualified or pinned",
-            field="kind")
-    rule = {"configuration_id": configuration_id, "kind": kind,
-            "pinned_version": body.get("pinned_version") if kind == "pinned" else None}
+    require(
+        kind in ("latest_qualified", "pinned"),
+        "VALIDATION_FAILED",
+        "kind must be latest_qualified or pinned",
+        field="kind",
+    )
+    rule = {
+        "configuration_id": configuration_id,
+        "kind": kind,
+        "pinned_version": body.get("pinned_version") if kind == "pinned" else None,
+    }
     pick, code, why = selection.resolve_evaluator(c, ws, rule)
     if not pick:
         raise GymError("BINDING_INCOMPATIBLE", f"The rule selects nothing ({why})")
     cfg = pick["config"] or {}
     want = next(iter(kinds_named))
-    require(cfg.get("runner") == evaluators.GRADER_KIND_RUNNER and cfg.get("kind") == want, "BINDING_INCOMPATIBLE",
-            f"{criterion} is graded by kind {want}; {pick['id']} v{pick['version']} is not a {want} configuration")
+    require(
+        cfg.get("runner") == evaluators.GRADER_KIND_RUNNER and cfg.get("kind") == want,
+        "BINDING_INCOMPATIBLE",
+        f"{criterion} is graded by kind {want}; {pick['id']} v{pick['version']} is not a {want} configuration",
+    )
     # A1 §2/§3: a control with a check binds only a configuration that grades exactly that check; a configuration with
     # a mode binds nothing else.
     checks_named = rubric_checks(c, ws, pid).get(criterion) or {None: None}
-    require(len(checks_named) == 1, "BINDING_INCOMPATIBLE",
-            f"The tasks' rubrics carry different checks for {criterion}; one evaluator version can't grade both")
+    require(
+        len(checks_named) == 1,
+        "BINDING_INCOMPATIBLE",
+        f"The tasks' rubrics carry different checks for {criterion}; one evaluator version can't grade both",
+    )
     params = cfg.get("params")
     diagnostic = False
     if grader_kinds.diagnostic_scope(params):
-        diagnostic = all(item["diagnostic"] for _, _, item in _rubric_items(c, ws, pid)
-                         if item["criterion_id"] == criterion)
-        require(kind == "pinned", "BINDING_INCOMPATIBLE", f"{criterion}: pin the exact diagnostic configuration version")
-    unfit = check_fit(criterion, next(iter(checks_named.values())), cfg.get("kind"), pick.get("criterion_id"),
-                      params, _criterion_check_owners(c, ws, pid), diagnostic=diagnostic)
-    require(unfit is None, "BINDING_INCOMPATIBLE", f"{pick['id']} v{pick['version']} can't be bound to {criterion}: {unfit}")
-    note = (f"{criterion} → {configuration_id} {rule_label(rule)}"
-            f"{' v' + str(rule['pinned_version']) if kind == 'pinned' else ''} · v{pick['version']} · by {actor.name} · {reason}")
+        diagnostic = all(
+            item["diagnostic"]
+            for _, _, item in _rubric_items(c, ws, pid)
+            if item["criterion_id"] == criterion
+        )
+        require(
+            kind == "pinned",
+            "BINDING_INCOMPATIBLE",
+            f"{criterion}: pin the exact diagnostic configuration version",
+        )
+    unfit = check_fit(
+        criterion,
+        next(iter(checks_named.values())),
+        cfg.get("kind"),
+        pick.get("criterion_id"),
+        params,
+        _criterion_check_owners(c, ws, pid),
+        diagnostic=diagnostic,
+    )
+    require(
+        unfit is None,
+        "BINDING_INCOMPATIBLE",
+        f"{pick['id']} v{pick['version']} can't be bound to {criterion}: {unfit}",
+    )
+    note = (
+        f"{criterion} → {configuration_id} {rule_label(rule)}"
+        f"{' v' + str(rule['pinned_version']) if kind == 'pinned' else ''} · v{pick['version']} · by {actor.name} · {reason}"
+    )
     if current:
-        _replace_rule(c, "evaluator_selection_rules", "criterion_id", current, configuration_id=configuration_id,
-                      kind=kind, pinned_version=rule["pinned_version"], resolved_version=pick["version"],
-                      change_cause="pinned_by_project" if kind == "pinned" else "unpinned", change_note=note,
-                      changed_by=actor.id)
+        _replace_rule(
+            c,
+            "evaluator_selection_rules",
+            "criterion_id",
+            current,
+            configuration_id=configuration_id,
+            kind=kind,
+            pinned_version=rule["pinned_version"],
+            resolved_version=pick["version"],
+            change_cause="pinned_by_project" if kind == "pinned" else "unpinned",
+            change_note=note,
+            changed_by=actor.id,
+        )
     else:
         c.execute(
             """INSERT INTO projects.evaluator_selection_rules(workspace_id,project_id,criterion_id,configuration_id,kind,
                  pinned_version,resolved_version,change_cause,change_note,changed_by)
                VALUES(%s,%s,%s,%s,%s,%s,%s,'initial',%s,%s)""",
-            (ws, pid, criterion, configuration_id, kind, rule["pinned_version"], pick["version"], note, actor.id),
+            (
+                ws,
+                pid,
+                criterion,
+                configuration_id,
+                kind,
+                rule["pinned_version"],
+                pick["version"],
+                note,
+                actor.id,
+            ),
         )
     audit(c, ws, actor, "evaluator_rule.changed", f"{pid}:{criterion}", reason, rule)
-    emit(c, ws, "binding.changed", f"{pid}:{criterion}",
-         {"project_id": pid, "criterion": criterion, "to": pick["version"], "resolved": True, "note": note})
+    emit(
+        c,
+        ws,
+        "binding.changed",
+        f"{pid}:{criterion}",
+        {
+            "project_id": pid,
+            "criterion": criterion,
+            "to": pick["version"],
+            "resolved": True,
+            "note": note,
+        },
+    )
     refresh_state(c, ws, pid)
     return {"criterion_id": criterion, **rule, "resolved_version": pick["version"]}
 
@@ -1621,12 +1790,16 @@ def set_evaluator_rule(c, ws, actor, pid, criterion, body):
     current = next(
         (r for r in _current_eval_rules(c, ws, pid) if r["criterion_id"] == criterion), None
     )
-    template_criterion = current is not None and c.execute(
-        """SELECT 1 FROM catalog.template_criteria tc JOIN projects.projects p ON p.workspace_id=tc.workspace_id
+    template_criterion = (
+        current is not None
+        and c.execute(
+            """SELECT 1 FROM catalog.template_criteria tc JOIN projects.projects p ON p.workspace_id=tc.workspace_id
              AND p.template_id=tc.template_id AND p.template_version=tc.version
            WHERE p.workspace_id=%s AND p.project_id=%s AND tc.criterion_id=%s""",
-        (ws, pid, criterion),
-    ).fetchone() is not None
+            (ws, pid, criterion),
+        ).fetchone()
+        is not None
+    )
     if not template_criterion:
         # Not one of the template's criteria: a criterion a task's own rubric names (or nothing: NOT_FOUND there).
         return _bind_rubric_criterion(c, ws, actor, pid, criterion, body, current, reason)
@@ -1940,7 +2113,15 @@ def task_detail(c, ws, actor, pid, task_id, revision=None):
     from anvil.rlgym.projects import task_keys
 
     v2 = (
-        task_v2_view(c, ws, pid, row, parts.get("actor"), parts["private"], (activation or {}).get("output_schema"))
+        task_v2_view(
+            c,
+            ws,
+            pid,
+            row,
+            parts.get("actor"),
+            parts["private"],
+            (activation or {}).get("output_schema"),
+        )
         if task_keys.is_v2(parts.get("private"))
         else None
     )
@@ -1978,14 +2159,21 @@ def task_v2_view(c, ws, pid, row, actor_part, private, output_schema=None):
     except GymError as exc:
         agent = {"problem": exc.message}
     pins = private.get("pins") or {}
-    where = task_keys.scope(export_v2.environment_version_id(pins), row["task_id"], row["revision"]) if pins.get(
-        "environment") else None
+    where = (
+        task_keys.scope(export_v2.environment_version_id(pins), row["task_id"], row["revision"])
+        if pins.get("environment")
+        else None
+    )
     keys = {
         k["case_id"]: task_keys.public_reference(k["reference"]).get("key")
-        for k in (c.execute(
-            "SELECT case_id, reference FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s",
-            (ws, where),
-        ).fetchall() if where else [])
+        for k in (
+            c.execute(
+                "SELECT case_id, reference FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s",
+                (ws, where),
+            ).fetchall()
+            if where
+            else []
+        )
     }
     rubric = private.get("rubric") or {}
     rules = {r["criterion_id"]: r for r in _current_eval_rules(c, ws, pid)}
@@ -1995,28 +2183,53 @@ def task_v2_view(c, ws, pid, row, actor_part, private, output_schema=None):
         if not rule:
             return {"ok": False, "label": "Not bound yet"}
         pick, _, why = selection.resolve_evaluator(c, ws, rule)
-        return {"ok": pick is not None, "label": f"{rule['configuration_id']} · " + (f"v{pick['version']}" if pick else why)}
+        return {
+            "ok": pick is not None,
+            "label": f"{rule['configuration_id']} · " + (f"v{pick['version']}" if pick else why),
+        }
 
     def item(x, cid):
-        return {"criterion_id": cid, "text": x.get("text") or cid, "points": x.get("points"), "award": x.get("award"),
-                "kind": (x.get("grader") or {}).get("kind"), "binding": bound(cid)}
+        return {
+            "criterion_id": cid,
+            "text": x.get("text") or cid,
+            "points": x.get("points"),
+            "award": x.get("award"),
+            "kind": (x.get("grader") or {}).get("kind"),
+            "binding": bound(cid),
+        }
 
     bound_profile = private.get("bound_profile") or {}
     return {
         "agent": agent,
-        "cases": [{**cs, "key": keys.get(cs.get("case_id"))} for cs in private.get("cases") or [] if isinstance(cs, dict)],
+        "cases": [
+            {**cs, "key": keys.get(cs.get("case_id"))}
+            for cs in private.get("cases") or []
+            if isinstance(cs, dict)
+        ],
         "keys_stored": len(keys),
         "rubric": {
-            "criteria": [item(x, x.get("criterion_id")) for x in rubric.get("criteria") or [] if isinstance(x, dict)],
-            "critical_failures": [item(x, x.get("id")) for x in rubric.get("critical_failures") or []
-                                  if isinstance(x, dict)],
+            "criteria": [
+                item(x, x.get("criterion_id"))
+                for x in rubric.get("criteria") or []
+                if isinstance(x, dict)
+            ],
+            "critical_failures": [
+                item(x, x.get("id"))
+                for x in rubric.get("critical_failures") or []
+                if isinstance(x, dict)
+            ],
             "pass_mark": rubric.get("pass_mark"),
             "declared_scale": rubric.get("declared_scale"),
         },
         "pins": {
             "library_revision": pins.get("library_revision"),
-            "profiles": [{**p, "bound": str(p.get("id")) == str(bound_profile.get("id"))} for p in pins.get("profiles") or []],
-            "environment": export_v2.environment_version_id(pins) if pins.get("environment") else None,
+            "profiles": [
+                {**p, "bound": str(p.get("id")) == str(bound_profile.get("id"))}
+                for p in pins.get("profiles") or []
+            ],
+            "environment": export_v2.environment_version_id(pins)
+            if pins.get("environment")
+            else None,
             "dataset": pins.get("dataset"),
         },
         "envelopes": private.get("envelopes"),

@@ -126,7 +126,9 @@ def run(c, ws, sv_id, requested_by, body=None):
     rows = []
     try:
         session = openenv.OpenEnvSession(
-            container, rec, time.monotonic() + 3000,
+            container,
+            rec,
+            time.monotonic() + 3000,
             library_revision=lp.with_library(pin, jctx),
         )
 

@@ -60,7 +60,9 @@ def routes():
         from anvil import rlgym_help_pack
 
         with scope(request, ws):
-            return ok({"version": rlgym_help_pack.HELP_VERSION, "pages": rlgym_help_pack.PAGES}, request)
+            return ok(
+                {"version": rlgym_help_pack.HELP_VERSION, "pages": rlgym_help_pack.PAGES}, request
+            )
 
     @r.get(W + "/home")
     def home(ws: str, request: Request):
@@ -111,8 +113,10 @@ def routes():
         with scope(request, ws, services=FORGE, people=False) as ctx:
             if "pilot_protocol" in body:
                 # Serialize before the receipt lookup, including a first export without a project row.
-                ctx.c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                              (f"pilot-export:{ctx.ws}:{pid}",))
+                ctx.c.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (f"pilot-export:{ctx.ws}:{pid}",),
+                )
             return ok(
                 idempotent(
                     ctx,
@@ -268,7 +272,11 @@ def routes():
 
     @r.get(W + "/catalog/environments")
     def environments(
-        ws: str, request: Request, q: str | None = None, state: str | None = None, page: int | None = None
+        ws: str,
+        request: Request,
+        q: str | None = None,
+        state: str | None = None,
+        page: int | None = None,
     ):
         with scope(request, ws, services=STUDIO) as ctx:
             sql, params = "SELECT * FROM catalog.environment_versions WHERE true", []
@@ -431,7 +439,12 @@ def routes():
                     request,
                     body,
                     lambda: actions.enqueue(
-                        ctx.c, ctx.ws, ctx.actor, body.get("kind"), body.get("subject"), body.get("params") or {}
+                        ctx.c,
+                        ctx.ws,
+                        ctx.actor,
+                        body.get("kind"),
+                        body.get("subject"),
+                        body.get("params") or {},
                     ),
                 ),
                 request,
@@ -533,7 +546,11 @@ def routes():
 
     @r.get(W + "/catalog/evaluators")
     def evaluator_list(
-        ws: str, request: Request, q: str | None = None, state: str | None = None, page: int | None = None
+        ws: str,
+        request: Request,
+        q: str | None = None,
+        state: str | None = None,
+        page: int | None = None,
     ):
         with scope(request, ws, services=STUDIO) as ctx:
             # B: one page (searched by list_configurations), "used by" read for that page only.
@@ -584,7 +601,11 @@ def routes():
                     "history": history,
                     "used_by": used,
                     "source_template_name": evaluators.source_template_name(
-                        ctx.c, ctx.ws, row.get("source_template_id"), row.get("source_template_version")),
+                        ctx.c,
+                        ctx.ws,
+                        row.get("source_template_id"),
+                        row.get("source_template_version"),
+                    ),
                 },
                 request,
             )
@@ -769,7 +790,11 @@ def routes():
 
     @r.get(W + "/templates")
     def template_list(
-        ws: str, request: Request, q: str | None = None, state: str | None = None, page: int | None = None
+        ws: str,
+        request: Request,
+        q: str | None = None,
+        state: str | None = None,
+        page: int | None = None,
     ):
         with scope(request, ws, services=STUDIO) as ctx:
             out = paginate(templates.list_templates(ctx.c, ctx.ws, q, state), page)  # B

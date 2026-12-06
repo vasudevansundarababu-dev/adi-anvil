@@ -29,7 +29,9 @@ def launch():
         "suite": {"suite_sha256": "test-suite-digest"},
         "data_plan": {"case_ids": ["case-a", "case-b"]},
         "enterprise_metrics": {"profile": "test-profile"},
-        "models": [{"config_sha256": "test-model-digest", "live": {"approval_id": "test-approval"}}],
+        "models": [
+            {"config_sha256": "test-model-digest", "live": {"approval_id": "test-approval"}}
+        ],
         "execution_mode": "live",
     }
     exposures = [
@@ -85,7 +87,9 @@ def test_wrong_run_rejected_even_with_window_label(launch, field, value):
         verify(launch)
 
 
-@pytest.mark.parametrize("field", ["suite_sha256", "protocol_sha256", "model_config_sha256", "approval_id", "case_ids"])
+@pytest.mark.parametrize(
+    "field", ["suite_sha256", "protocol_sha256", "model_config_sha256", "approval_id", "case_ids"]
+)
 def test_wrong_frozen_pins_rejected(launch, field):
     launch[4][field] = ["case-b", "case-a"] if field == "case_ids" else "other-pin"
     with pytest.raises(LaunchWindowError):
@@ -125,7 +129,9 @@ def test_conflicting_snapshot_rejected(rows, records, judges):
         observed_run(rows, {"records": 8, "judge": 0}, {"records": records, "judge": judges})
 
 
-@pytest.mark.parametrize("current", [{"pid": 2, "started": "first"}, {"pid": 1, "started": "second"}])
+@pytest.mark.parametrize(
+    "current", [{"pid": 2, "started": "first"}, {"pid": 1, "started": "second"}]
+)
 def test_stale_watchdog_cannot_stop_replacement(current):
     owner = {"pid": 1, "started": "first"}
     require_api_owner(owner, owner)

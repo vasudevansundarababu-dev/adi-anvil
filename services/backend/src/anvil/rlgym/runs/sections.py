@@ -107,7 +107,11 @@ def _visible(content):
     visibility (template_v2.join), and a private or undeclared field there blocks the task instead."""
     if not isinstance(content, dict):
         return content
-    return {k: v for k, v in content.items() if not (isinstance(v, dict) and v.get("visibility") in PRIVATE)}
+    return {
+        k: v
+        for k, v in content.items()
+        if not (isinstance(v, dict) and v.get("visibility") in PRIVATE)
+    }
 
 
 def _lines_fields(content, skip=()):
@@ -122,7 +126,11 @@ def _lines_fields(content, skip=()):
         if k in skip:
             continue
         v = content[k]
-        if isinstance(v, dict) and "value" in v and len(set(v) - {"value", "role", "visibility"}) == 0:
+        if (
+            isinstance(v, dict)
+            and "value" in v
+            and len(set(v) - {"value", "role", "visibility"}) == 0
+        ):
             v = v["value"]
         if _text(v):
             lines.append(_text(v) if k in ("text", "body") else f"{k}: {_text(v)}")
@@ -166,9 +174,13 @@ def _render_rules(c):
             rid = r.get("rule_id") or r.get("ruleId") or r.get("id")
             ver = r.get("version") or r.get("ruleVersion")
             title = _text(r.get("title") or r.get("summary"))
-            lines.append(f"- Rule {rid}" + (f" v{ver}" if ver else "") + (f": {title}" if title else ""))
+            lines.append(
+                f"- Rule {rid}" + (f" v{ver}" if ver else "") + (f": {title}" if title else "")
+            )
     lines += clause_lines(c.get("policyBindings"))
-    return lines + _lines_fields(c, skip=("policyLibrary", "library", "rules", "policyBindings", "documents"))
+    return lines + _lines_fields(
+        c, skip=("policyLibrary", "library", "rules", "policyBindings", "documents")
+    )
 
 
 def _render_sop(c):
@@ -180,7 +192,9 @@ def _render_sop(c):
         if not isinstance(s, dict):
             continue
         role = _text(s.get("role"))  # primary | conditional
-        head = f"SOP {s.get('sop_id') or s.get('id')}" + (f" v{s['version']}" if s.get("version") else "")
+        head = f"SOP {s.get('sop_id') or s.get('id')}" + (
+            f" v{s['version']}" if s.get("version") else ""
+        )
         head += f" ({role})" if role else ""
         head += f": {_text(s.get('title'))}" if s.get("title") else ""
         if _text(s.get("when") or s.get("trigger")):
@@ -193,7 +207,9 @@ def _render_sop(c):
                 check = _text(st.get("checks") or st.get("what_it_checks"))
                 tools = ", ".join(st.get("tools") or [])
                 lines.append(
-                    f"  {n}. {what}" + (f": {check}" if check else "") + (f" (tools: {tools})" if tools else "")
+                    f"  {n}. {what}"
+                    + (f": {check}" if check else "")
+                    + (f" (tools: {tools})" if tools else "")
                 )
             elif _text(st):
                 lines.append(f"  {i}. {_text(st)}")
@@ -207,7 +223,9 @@ def _render_procedure(c):
 
     if not isinstance(c, dict):
         return _lines_fields(c)
-    lines = _section("S5", {k: v for k, v in c.items() if k != "decisionPoints" and k != "decision_points"})
+    lines = _section(
+        "S5", {k: v for k, v in c.items() if k != "decisionPoints" and k != "decision_points"}
+    )
     points = c.get("decisionPoints") or c.get("decision_points") or []
     if points:
         lines += ["", "Decision points (step → rule → conditional SOP → what to record):"]
@@ -244,9 +262,12 @@ def _render_regulations(c):
     lines = ["Regulations in force:"] if isinstance(c, dict) and c.get("regulations") else []
     for r in (c or {}).get("regulations") or [] if isinstance(c, dict) else []:
         if isinstance(r, dict):
-            lines.append(f"- {_text(r.get('title'))} (regulation {_text(r.get('regulation_id'))}"
-                         + (f", {_text(r.get('jurisdiction'))}" if _text(r.get("jurisdiction")) else "")
-                         + (f", version {_text(r.get('version'))}" if _text(r.get("version")) else "") + ")")
+            lines.append(
+                f"- {_text(r.get('title'))} (regulation {_text(r.get('regulation_id'))}"
+                + (f", {_text(r.get('jurisdiction'))}" if _text(r.get("jurisdiction")) else "")
+                + (f", version {_text(r.get('version'))}" if _text(r.get("version")) else "")
+                + ")"
+            )
     return lines
 
 
@@ -256,8 +277,11 @@ def _render_table(c):
     t = (c or {}).get("table") if isinstance(c, dict) else None
     if not isinstance(t, dict):
         return []
-    return [f"Table {_text(t.get('title')) or _text(t.get('table_key'))} (table {_text(t.get('table_key'))}"
-            + (f", version {_text(t.get('version'))}" if _text(t.get("version")) else "") + ")"]
+    return [
+        f"Table {_text(t.get('title')) or _text(t.get('table_key'))} (table {_text(t.get('table_key'))}"
+        + (f", version {_text(t.get('version'))}" if _text(t.get("version")) else "")
+        + ")"
+    ]
 
 
 def citation_line(c):
@@ -265,10 +289,16 @@ def citation_line(c):
     it is, then its words; the author's notes only when a template makes them agent-visible. Never the text hash."""
     if not isinstance(c, dict):
         return _text(c)
-    head = f"Rule {_text(c.get('ruleId'))}" + (f" v{_text(c.get('ruleVersion'))}" if _text(c.get("ruleVersion")) else "")
+    head = f"Rule {_text(c.get('ruleId'))}" + (
+        f" v{_text(c.get('ruleVersion'))}" if _text(c.get("ruleVersion")) else ""
+    )
     head += f" ({_text(c.get('locator'))})" if _text(c.get("locator")) else ""
     head += f': "{_text(c.get("quote"))}"' if _text(c.get("quote")) else ""
-    for key, label in (("appliesTo", "Applies to"), ("rationale", "Why"), ("exception", "Exception")):
+    for key, label in (
+        ("appliesTo", "Applies to"),
+        ("rationale", "Why"),
+        ("exception", "Exception"),
+    ):
         if _text(c.get(key)):
             head += f". {label}: {_text(c.get(key))}"
     return head
@@ -287,7 +317,9 @@ RENDER = {
 
 def value_text(v):
     """A field's value as text: strings as they are, a list of plain values joined, anything else as sorted JSON."""
-    if isinstance(v, list) and all(isinstance(x, (str, int, float)) and not isinstance(x, bool) for x in v):
+    if isinstance(v, list) and all(
+        isinstance(x, (str, int, float)) and not isinstance(x, bool) for x in v
+    ):
         return ", ".join(_text(x) for x in v if _text(x))
     return _text(v)
 
@@ -313,7 +345,9 @@ def render(sections):
         content = _visible(s.get("content"))
         body += RENDER.get(s["kind"], _lines_fields)(content) if content is not None else []
         if body:
-            parts.append(f"## {_text(s.get('title')) or s['kind'].capitalize()}\n" + "\n".join(body))
+            parts.append(
+                f"## {_text(s.get('title')) or s['kind'].capitalize()}\n" + "\n".join(body)
+            )
     return "\n\n".join(parts)
 
 
@@ -327,7 +361,9 @@ def problems(sections):
         if not isinstance(s, dict):
             out.append("a section is not an object")
         elif s.get("kind") not in KINDS:
-            out.append(f"section {s.get('key')!r} has unknown kind {s.get('kind')!r} (kinds v{KINDS_VERSION})")
+            out.append(
+                f"section {s.get('key')!r} has unknown kind {s.get('kind')!r} (kinds v{KINDS_VERSION})"
+            )
     dup = sorted({k for k in keys if keys.count(k) > 1 and k})
     if dup:
         out.append(f"duplicate section keys: {', '.join(dup)}")

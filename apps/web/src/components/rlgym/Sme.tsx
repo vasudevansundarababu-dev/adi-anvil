@@ -53,90 +53,90 @@ export default function Sme({ runId }: { runId: string }) {
               </h3>
               <small>Batches go to Authoring project {d.project_id}; SMEs decide there.</small>
               {!d.can_send && <p>SME review is available when the run is completed.</p>}
-                <ClientRows
-                  rows={rows}
-                  name={'smerows'}
-                  text={(x: any) => JSON.stringify(x)}
-                  placeholder="Search episodes"
-                  wrap="table-wrap"
-                  tools={
-                    <>
-                <label className="row">
-                  <input
-                    type="checkbox"
-                    checked={failedOnly}
-                    onChange={(e) => setFailedOnly(e.target.checked)}
-                  />
-                  Failed only
-                </label>
-                <button
-                  className="primary"
-                  disabled={!canWrite || !d.can_send || picked.length === 0}
-                  onClick={async () => {
-                    const out = await act(
-                      'POST',
-                      `${base}/runs/${runId}/sme-review-batches`,
-                      { episode_ids: picked },
-                      'Batch built; sending to Authoring.',
-                    );
-                    if (out) setPicked([]);
-                  }}
-                >
-                  Send {picked.length} to SME review
-                </button>
-                    </>
-                  }
-                >
-                  {(vis3: any[]) => (
-                    <table>
-                      <thead>
+              <ClientRows
+                rows={rows}
+                name={'smerows'}
+                text={(x: any) => JSON.stringify(x)}
+                placeholder="Search episodes"
+                wrap="table-wrap"
+                tools={
+                  <>
+                    <label className="row">
+                      <input
+                        type="checkbox"
+                        checked={failedOnly}
+                        onChange={(e) => setFailedOnly(e.target.checked)}
+                      />
+                      Failed only
+                    </label>
+                    <button
+                      className="primary"
+                      disabled={!canWrite || !d.can_send || picked.length === 0}
+                      onClick={async () => {
+                        const out = await act(
+                          'POST',
+                          `${base}/runs/${runId}/sme-review-batches`,
+                          { episode_ids: picked },
+                          'Batch built; sending to Authoring.',
+                        );
+                        if (out) setPicked([]);
+                      }}
+                    >
+                      Send {picked.length} to SME review
+                    </button>
+                  </>
+                }
+              >
+                {(vis3: any[]) => (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Include</th>
+                        <th>Episode</th>
+                        <th>Model</th>
+                        <th>Score</th>
+                        <th>Suspected cause</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.length === 0 && (
                         <tr>
-                          <th>Include</th>
-                          <th>Episode</th>
-                          <th>Model</th>
-                          <th>Score</th>
-                          <th>Suspected cause</th>
+                          <td colSpan={5} style={{ textAlign: 'left' }}>
+                            No episodes to send.
+                          </td>
                         </tr>
-                      </thead>
-                      <tbody>
-                        {rows.length === 0 && (
-                          <tr>
-                            <td colSpan={5} style={{ textAlign: 'left' }}>
-                              No episodes to send.
-                            </td>
-                          </tr>
-                        )}
-                        {vis3.map((c: any) => (
-                          <tr key={c.id}>
-                            <td>
-                              <input
-                                type="checkbox"
-                                aria-label={`Include ${c.id}`}
-                                disabled={!canWrite}
-                                checked={picked.includes(c.id)}
-                                onChange={(e) =>
-                                  setPicked((p) =>
-                                    e.target.checked ? [...p, c.id] : p.filter((x) => x !== c.id),
-                                  )
-                                }
-                              />
-                            </td>
-                            <td style={{ textAlign: 'left' }}>
-                              <Link href={`/gym/runs/${runId}/episodes/${c.id}?from=sme`}>
-                                {c.task_id} r{c.task_revision} · {c.case_id} · a{c.attempt}
-                              </Link>
-                            </td>
-                            <td>{c.system_id}</td>
-                            <td>
-                              {c.score} · {c.passed ? 'passed' : 'failed'}
-                            </td>
-                            <td>{c.likely_cause ?? '—'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </ClientRows>
+                      )}
+                      {vis3.map((c: any) => (
+                        <tr key={c.id}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              aria-label={`Include ${c.id}`}
+                              disabled={!canWrite}
+                              checked={picked.includes(c.id)}
+                              onChange={(e) =>
+                                setPicked((p) =>
+                                  e.target.checked ? [...p, c.id] : p.filter((x) => x !== c.id),
+                                )
+                              }
+                            />
+                          </td>
+                          <td style={{ textAlign: 'left' }}>
+                            <Link href={`/gym/runs/${runId}/episodes/${c.id}?from=sme`}>
+                              {c.task_id} r{c.task_revision} · {c.case_id} · a{c.attempt}
+                            </Link>
+                          </td>
+                          <td>{c.system_id}</td>
+                          <td>
+                            {c.score} · {c.passed ? 'passed' : 'failed'}
+                          </td>
+                          <td>{c.likely_cause ?? '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </ClientRows>
               <Failure error={failure} />
             </section>
             <div>
@@ -189,52 +189,62 @@ export default function Sme({ runId }: { runId: string }) {
                       ))}
                     </div>
                   )}
-                    <ClientRows rows={b.items} name={`batch_${b.id}`} text={(x: any) => JSON.stringify(x)} placeholder="Search this batch" wrap="table-wrap">
-                      {(vis4: any[]) => (
-                        <table>
-                          <thead>
-                            <tr>
-                              <th>Episode</th>
-                              <th>SME decision</th>
-                              <th>In reviewed score</th>
-                              <th>Follow-up</th>
+                  <ClientRows
+                    rows={b.items}
+                    name={`batch_${b.id}`}
+                    text={(x: any) => JSON.stringify(x)}
+                    placeholder="Search this batch"
+                    wrap="table-wrap"
+                  >
+                    {(vis4: any[]) => (
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Episode</th>
+                            <th>SME decision</th>
+                            <th>In reviewed score</th>
+                            <th>Follow-up</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {vis4.map((i: any) => (
+                            <tr key={i.id}>
+                              <td style={{ textAlign: 'left' }}>
+                                <Link href={`/gym/runs/${runId}/episodes/${i.episode_id}?from=sme`}>
+                                  {i.task_id} r{i.task_revision}
+                                </Link>
+                                <small>
+                                  {i.system_id} · {i.case_id} · {i.score ?? '—'}
+                                </small>
+                              </td>
+                              <td style={{ textAlign: 'left' }}>
+                                {i.decision_label ??
+                                  (b.state === 'building' ? 'Sending' : 'Awaiting SME decision')}
+                                {i.rationale && <small>{i.rationale}</small>}
+                                {i.decided_by && <small>{i.decided_by}</small>}
+                              </td>
+                              <td>
+                                {i.decision
+                                  ? i.excluded_from_reviewed
+                                    ? 'Excluded'
+                                    : 'Kept'
+                                  : '—'}
+                              </td>
+                              <td style={{ textAlign: 'left' }}>
+                                <FollowUp
+                                  item={i}
+                                  canWrite={canWrite}
+                                  act={act}
+                                  base={base}
+                                  runId={runId}
+                                />
+                              </td>
                             </tr>
-                          </thead>
-                          <tbody>
-                            {vis4.map((i: any) => (
-                              <tr key={i.id}>
-                                <td style={{ textAlign: 'left' }}>
-                                  <Link href={`/gym/runs/${runId}/episodes/${i.episode_id}?from=sme`}>
-                                    {i.task_id} r{i.task_revision}
-                                  </Link>
-                                  <small>
-                                    {i.system_id} · {i.case_id} · {i.score ?? '—'}
-                                  </small>
-                                </td>
-                                <td style={{ textAlign: 'left' }}>
-                                  {i.decision_label ??
-                                    (b.state === 'building' ? 'Sending' : 'Awaiting SME decision')}
-                                  {i.rationale && <small>{i.rationale}</small>}
-                                  {i.decided_by && <small>{i.decided_by}</small>}
-                                </td>
-                                <td>
-                                  {i.decision ? (i.excluded_from_reviewed ? 'Excluded' : 'Kept') : '—'}
-                                </td>
-                                <td style={{ textAlign: 'left' }}>
-                                  <FollowUp
-                                    item={i}
-                                    canWrite={canWrite}
-                                    act={act}
-                                    base={base}
-                                    runId={runId}
-                                  />
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      )}
-                    </ClientRows>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </ClientRows>
                 </section>
               ))}
               <small>

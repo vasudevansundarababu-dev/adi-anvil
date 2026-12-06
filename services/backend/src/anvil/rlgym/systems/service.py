@@ -255,7 +255,11 @@ def _live_key_test(ctx, provider):
         (ctx.ws, provider),
     ).fetchone()
     if not row:
-        return "untested", f"Not tested: no active live approval for {provider} allows a key test", None
+        return (
+            "untested",
+            f"Not tested: no active live approval for {provider} allows a key test",
+            None,
+        )
     try:
         valid, note, served = gateway.check_key(GATEWAY_FACTORY(), provider, with_models=True)
     except GymError as exc:
@@ -372,7 +376,12 @@ def hf_serving(serving):
     s = serving if isinstance(serving, dict) else {}
     out = {"mode": "inference_endpoint", "endpoint_url": hf_endpoint(s.get("endpoint_url"))}
     engine = s.get("engine") or "tgi"
-    require(engine in ("tgi", "vllm"), "VALIDATION_FAILED", "Engine is tgi or vllm", field="serving.engine")
+    require(
+        engine in ("tgi", "vllm"),
+        "VALIDATION_FAILED",
+        "Engine is tgi or vllm",
+        field="serving.engine",
+    )
     # Recorded only for vLLM: an unchanged TGI model keeps the same config hash (D-052); absent means TGI.
     if engine == "vllm":
         out["engine"] = engine
@@ -395,7 +404,12 @@ def check_prompt_caching(params, provider, model_id):
     if "prompt_caching" not in params:
         return
     v = params["prompt_caching"]
-    require(isinstance(v, bool), "VALIDATION_FAILED", "prompt_caching is true or false", field="prompt_caching")
+    require(
+        isinstance(v, bool),
+        "VALIDATION_FAILED",
+        "prompt_caching is true or false",
+        field="prompt_caching",
+    )
     if not v:
         params.pop("prompt_caching")
 
@@ -515,7 +529,11 @@ def _status(ctx, system, version):
         return "Not tested in 24 h"
     if probe["result"] == "live_disabled":
         # D-075: the probe sends nothing for three reasons; only one of them means live calls are off here.
-        note = ((probe.get("details") or {}).get("note") or "") if isinstance(probe.get("details"), dict) else ""
+        note = (
+            ((probe.get("details") or {}).get("note") or "")
+            if isinstance(probe.get("details"), dict)
+            else ""
+        )
         if "no active live approval allows a probe" in note:
             return "Not probed: no approval allows a probe"
         if "total cap would be crossed" in note:
@@ -761,12 +779,20 @@ def _live_probe(ctx, v):
         }
         # vLLM revision check: what HF's Endpoints API reported and which field differs (no secret in these).
         d = exc.details or {}
-        answer.update({k: d[k] for k in ("pinned", "reported", "mismatch", "hf_api_status", "shape") if k in d})
+        answer.update(
+            {
+                k: d[k]
+                for k in ("pinned", "reported", "mismatch", "hf_api_status", "shape")
+                if k in d
+            }
+        )
         if "hf_api_status" in d and "excerpt" in d:
             answer["provider_excerpt"] = d["excerpt"]
-        note = exc.message + (
-            f" (differs: {', '.join(d['mismatch'])})" if d.get("mismatch") else ""
-        ) + (f": {answer['provider_excerpt']}" if answer.get("provider_excerpt") else "")
+        note = (
+            exc.message
+            + (f" (differs: {', '.join(d['mismatch'])})" if d.get("mismatch") else "")
+            + (f": {answer['provider_excerpt']}" if answer.get("provider_excerpt") else "")
+        )
         approvals.record(ctx.c, ctx.ws, a, "probe", "error", note=note[:500], reservation=held)
         return "unreachable", "live", None, {"error": exc.message, "approval": a["id"], **answer}, 0
     latency = int((time.perf_counter() - started) * 1000)

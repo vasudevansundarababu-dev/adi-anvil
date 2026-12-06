@@ -96,9 +96,12 @@ export function ActivityBar() {
         held.current.delete(a.id);
       }
       setItems((xs) =>
-        xs.map((x) => (x.id === a.id ? { ...x, ...a, label: a.label ?? x.label, ended: Date.now() } : x)),
+        xs.map((x) =>
+          x.id === a.id ? { ...x, ...a, label: a.label ?? x.label, ended: Date.now() } : x,
+        ),
       );
-      if (a.phase === 'done') setTimeout(() => setItems((xs) => xs.filter((x) => x.id !== a.id)), 15_000);
+      if (a.phase === 'done')
+        setTimeout(() => setItems((xs) => xs.filter((x) => x.id !== a.id)), 15_000);
     });
     const t = setInterval(() => tick((n) => n + 1), 1000);
     // D-082: after a reload, actions still queued or running in this workspace are shown and followed again.
@@ -134,12 +137,23 @@ export function ActivityBar() {
               <>
                 <span className="spinner" aria-hidden="true" /> {x.label}:{' '}
                 {x.state === 'queued' ? 'queued' : 'working'}… {secs}s
-                {secs >= 10 && <small> · a live judge or model can take a few minutes; keep this page open</small>}
+                {secs >= 10 && (
+                  <small>
+                    {' '}
+                    · a live judge or model can take a few minutes; keep this page open
+                  </small>
+                )}
               </>
             )}
             {x.phase === 'done' && (
               <>
-                ✓ {x.label}: done ({secs}s){link && <> · <Link href={link.href}>{link.label}</Link></>}
+                ✓ {x.label}: done ({secs}s)
+                {link && (
+                  <>
+                    {' '}
+                    · <Link href={link.href}>{link.label}</Link>
+                  </>
+                )}
               </>
             )}
             {x.phase === 'error' && (

@@ -83,11 +83,13 @@ export function Verification({ runId }: { runId: string }) {
                 {r.candidate && !r.candidate.error && (
                   <details className="card">
                     <summary>
-                      Release candidate · fingerprint <code>{r.candidate.fingerprint?.slice(0, 12)}</code>
+                      Release candidate · fingerprint{' '}
+                      <code>{r.candidate.fingerprint?.slice(0, 12)}</code>
                     </summary>
                     <ul>
                       <li>
-                        Template {r.candidate.members.template.id} v{r.candidate.members.template.version}
+                        Template {r.candidate.members.template.id} v
+                        {r.candidate.members.template.version}
                       </li>
                       <li>
                         Environment {r.candidate.members.environment.version_id} (
@@ -106,7 +108,8 @@ export function Verification({ runId }: { runId: string }) {
                         </li>
                       ))}
                       <li>
-                        Trust &amp; Safety set <code>{r.candidate.members.trust_and_safety_sha256.slice(0, 12)}</code>
+                        Trust &amp; Safety set{' '}
+                        <code>{r.candidate.members.trust_and_safety_sha256.slice(0, 12)}</code>
                       </li>
                       <li>
                         Verifier pack <code>{r.candidate.verifier_pack.sha256.slice(0, 12)}</code>
@@ -118,52 +121,66 @@ export function Verification({ runId }: { runId: string }) {
                           : r.candidate.studio.reason}
                       </li>
                     </ul>
-                    <small>Shadow mode: the candidate is shown for information; it gates nothing.</small>
+                    <small>
+                      Shadow mode: the candidate is shown for information; it gates nothing.
+                    </small>
                   </details>
                 )}
-                  <ClientRows rows={r.checks} name={'checks'} text={(x: any) => JSON.stringify(x)} placeholder="Search checks" wrap="table-wrap">
-                    {(vis5: any[]) => (
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>Check</th>
-                            <th>Outcome</th>
-                            <th>What it found</th>
+                <ClientRows
+                  rows={r.checks}
+                  name={'checks'}
+                  text={(x: any) => JSON.stringify(x)}
+                  placeholder="Search checks"
+                  wrap="table-wrap"
+                >
+                  {(vis5: any[]) => (
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Check</th>
+                          <th>Outcome</th>
+                          <th>What it found</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {vis5.map((c: any) => (
+                          <tr key={c.id}>
+                            <td style={{ textAlign: 'left' }}>
+                              <code>{c.id}</code> {c.name}
+                            </td>
+                            <td>
+                              <Badge state={TONE[c.outcome] ?? 'draft'} label={c.shown_as} />
+                            </td>
+                            <td style={{ textAlign: 'left' }}>
+                              {c.detail}
+                              {Object.keys(c.evidence ?? {}).length > 0 && (
+                                <details>
+                                  <summary>Evidence</summary>
+                                  <pre style={{ whiteSpace: 'pre-wrap' }}>
+                                    {JSON.stringify(c.evidence, null, 2)}
+                                  </pre>
+                                </details>
+                              )}
+                            </td>
                           </tr>
-                        </thead>
-                        <tbody>
-                          {vis5.map((c: any) => (
-                            <tr key={c.id}>
-                              <td style={{ textAlign: 'left' }}>
-                                <code>{c.id}</code> {c.name}
-                              </td>
-                              <td>
-                                <Badge state={TONE[c.outcome] ?? 'draft'} label={c.shown_as} />
-                              </td>
-                              <td style={{ textAlign: 'left' }}>
-                                {c.detail}
-                                {Object.keys(c.evidence ?? {}).length > 0 && (
-                                  <details>
-                                    <summary>Evidence</summary>
-                                    <pre style={{ whiteSpace: 'pre-wrap' }}>
-                                      {JSON.stringify(c.evidence, null, 2)}
-                                    </pre>
-                                  </details>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    )}
-                  </ClientRows>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </ClientRows>
                 <details>
                   <summary>Regression fixtures</summary>
-                <small>
-                  Synthetic KYC episodes the independent assertions must judge correctly. Their
-                  expected outcomes await an SME.
-                </small>
-                  <ClientRows rows={r.fixtures ?? []} name={'fixtures'} text={(x: any) => JSON.stringify(x)} placeholder="Search fixtures" wrap="table-wrap">
+                  <small>
+                    Synthetic KYC episodes the independent assertions must judge correctly. Their
+                    expected outcomes await an SME.
+                  </small>
+                  <ClientRows
+                    rows={r.fixtures ?? []}
+                    name={'fixtures'}
+                    text={(x: any) => JSON.stringify(x)}
+                    placeholder="Search fixtures"
+                    wrap="table-wrap"
+                  >
                     {(vis6: any[]) => (
                       <table>
                         <thead>
@@ -188,7 +205,9 @@ export function Verification({ runId }: { runId: string }) {
                               </td>
                               <td>
                                 {f.next_action.v1} / {f.next_action.v2_d041}
-                                {f.v1_mismatch && <Badge state="failed" label="Mismatch under v1" />}
+                                {f.v1_mismatch && (
+                                  <Badge state="failed" label="Mismatch under v1" />
+                                )}
                               </td>
                               <td>
                                 <small>{f.status}</small>

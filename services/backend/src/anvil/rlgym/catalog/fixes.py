@@ -288,7 +288,10 @@ def _decisive(config):
         "defect": "owner 28 Nov: decisive rules only",
         "reason": DECISIVE_REASON,
         "source": "rlgym:decisive-rules",
-        "config": {**{k: v for k, v in (config or {}).items() if k != "known_cases"}, "rules": "decisive"},
+        "config": {
+            **{k: v for k, v in (config or {}).items() if k != "known_cases"},
+            "rules": "decisive",
+        },
     }
 
 
@@ -322,7 +325,8 @@ D184_REASON = {
     "tool_calls": (
         "D-184 (run-0251 audit): B5, a recommend the environment refused (ok false, e.g. SCHEMA_INVALID) is not a "
         "second recommend, and a refused one alone is still no recommend; an information.request with several items "
-        "is read as one request per item. Two valid recommends and a missed request are unchanged." + _ACCEPTABLE
+        "is read as one request per item. Two valid recommends and a missed request are unchanged."
+        + _ACCEPTABLE
     ),
     "decision_next_action": "D-184:" + _ACCEPTABLE,
     "rules_applied": (
@@ -341,7 +345,10 @@ def _d184(criterion, config):
         "defect": "D-184",
         "reason": D184_REASON[criterion],
         "source": "rlgym:D-184",
-        "config": {**{k: v for k, v in (config or {}).items() if k != "known_cases"}, "d184": names},
+        "config": {
+            **{k: v for k, v in (config or {}).items() if k != "known_cases"},
+            "d184": names,
+        },
     }
 
 
@@ -352,7 +359,13 @@ def _d184_due(criterion, config):
 # D-192 (run-0253 audit, owner 29 Nov "Yes, fix D-192"): evidence_faithfulness v5 adds these names (same key, "d184")
 # after the D-184 ones; scoring/judgment.py D184_FIXES says what each does.
 D192 = {
-    "evidence_faithfulness": ["empty_read", "uncalled_tool", "json_list", "counts", "within_period"],
+    "evidence_faithfulness": [
+        "empty_read",
+        "uncalled_tool",
+        "json_list",
+        "counts",
+        "within_period",
+    ],
     # D-193 gate checks (owner 29 Nov, "Yes, all three"): tool_calls v5.
     "tool_calls": ["gate_checks"],
 }
@@ -370,7 +383,7 @@ D192_REASON = {
         'and "none published" or 0 citing it is checked against its count; a call named as evidence that was never '
         "made is invented; a list written as JSON text ('[\"DE\"]') is that list; a count of parties, documents or "
         "notices is checked against the call that returned them, a count of risk factors against the reference; "
-        '"within 3 months" is calculated from the cited record\'s dates. Unchanged, the model\'s to get right: an '
+        "\"within 3 months\" is calculated from the cited record's dates. Unchanged, the model's to get right: an "
         "invented id, a value or count that differs, a none claim when something was returned"
     ),
 }
@@ -409,7 +422,9 @@ def suggested(cid, config):
         return _d192(criterion, config) if _d192_due(criterion, config) else None
     if cid == "kyc-judgment-rubric-v1:rationale":
         fix = _rationale_v3(config)
-        return None if ((config or {}).get("live_judge") or {}) == fix["config"]["live_judge"] else fix
+        return (
+            None if ((config or {}).get("live_judge") or {}) == fix["config"]["live_judge"] else fix
+        )
     fix = SUGGESTED.get(cid)
     if not fix or (config or {}).get("extra_blocks") == fix["config"]["extra_blocks"]:
         return None

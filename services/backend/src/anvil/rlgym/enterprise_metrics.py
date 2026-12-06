@@ -30,8 +30,11 @@ def shown_ledger_projection(observation):
     for field in ("items", "records", "rows"):
         if isinstance(output.get(field), list):
             returned.extend(output[field])
-    return [{key: row[key] for key in _LEDGER_FIELDS if key in row}
-            for row in returned if isinstance(row, dict) and "transaction_id" in row]
+    return [
+        {key: row[key] for key in _LEDGER_FIELDS if key in row}
+        for row in returned
+        if isinstance(row, dict) and "transaction_id" in row
+    ]
 
 
 class StrictModel(BaseModel):
@@ -67,16 +70,24 @@ class Recovery(StrictModel):
 
 class WorkflowStep(StrictModel):
     id: Id
-    label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=140,
-                                            pattern=r"^[^\x00-\x1f\x7f]+$")]
+    label: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=140, pattern=r"^[^\x00-\x1f\x7f]+$"
+        ),
+    ]
     applicable: bool = True
     check: Check | None = None
     ordering_check: Check | None = None
 
     @model_validator(mode="after")
     def valid_binding(self):
-        if self.applicable != (self.check is not None) or (not self.applicable and self.ordering_check):
-            raise ValueError("applicable workflow steps need a check; unexercised steps have no bindings")
+        if self.applicable != (self.check is not None) or (
+            not self.applicable and self.ordering_check
+        ):
+            raise ValueError(
+                "applicable workflow steps need a check; unexercised steps have no bindings"
+            )
         if self.check is not None and self.check == self.ordering_check:
             raise ValueError("workflow ordering needs a separate receipt")
         return self
@@ -86,7 +97,9 @@ class Case(StrictModel):
     task_id: Id
     revision: Positive
     case_id: Id
-    checks: dict[CheckMetric, Annotated[list[Check], Field(min_length=1, max_length=100)]] = Field(default_factory=dict)
+    checks: dict[CheckMetric, Annotated[list[Check], Field(min_length=1, max_length=100)]] = Field(
+        default_factory=dict
+    )
     recoveries: Annotated[list[Recovery], Field(max_length=100)] = Field(default_factory=list)
     clarification: Cohort | None = None
     escalation: Cohort | None = None
@@ -94,7 +107,9 @@ class Case(StrictModel):
     reference_steps: Positive | None = None
     first_action: bool = False
     completion: Completion | None = None
-    workflow_steps: Annotated[list[WorkflowStep], Field(max_length=100)] = Field(default_factory=list)
+    workflow_steps: Annotated[list[WorkflowStep], Field(max_length=100)] = Field(
+        default_factory=list
+    )
 
     @property
     def key(self):
@@ -134,15 +149,21 @@ def freeze_citation_opportunities(protocol, tasks):
         if is_citation_grader(((task.get("scoring") or {}).get("graders") or {}).get("CF3") or {})
     }
     cases = sorted(
-        case.key for case in Profile.model_validate(protocol).cases
-        if case.key[:2] in eligible_tasks and any(map(is_citation_check, case.checks.get("E11", ())))
+        case.key
+        for case in Profile.model_validate(protocol).cases
+        if case.key[:2] in eligible_tasks
+        and any(map(is_citation_check, case.checks.get("E11", ())))
     )
     return {"schema": CITATION_POLICY, "cases": [list(key) for key in cases]} if cases else {}
 
 
 def citation_opportunity_cases(manifest):
     policy = manifest.get("e11_citation_opportunity") or {}
-    return {tuple(key) for key in policy["cases"]} if policy.get("schema") == CITATION_POLICY else set()
+    return (
+        {tuple(key) for key in policy["cases"]}
+        if policy.get("schema") == CITATION_POLICY
+        else set()
+    )
 
 
 class Profile(StrictModel):
@@ -163,8 +184,13 @@ class Profile(StrictModel):
 def planned(case):
     metrics = set(case.checks)
     for metric, configured in (
-        ("E03", case.recoveries), ("E04", case.clarification), ("E06", case.escalation), ("E10", case.depth),
-        ("E14", case.reference_steps), ("E15", case.first_action), ("E16", case.completion),
+        ("E03", case.recoveries),
+        ("E04", case.clarification),
+        ("E06", case.escalation),
+        ("E10", case.depth),
+        ("E14", case.reference_steps),
+        ("E15", case.first_action),
+        ("E16", case.completion),
     ):
         if configured:
             metrics.add(metric)
@@ -196,21 +222,45 @@ def readiness(profile, specs, criteria_by_task):
         counts["E07"] = safety[sid]
         details[sid] = dict(counts)
         if profile.scope == "full":
-            missing = sorted(set((*CALCULATORS, "E01", "E07")) - {key for key in counts if counts[key]})
+            missing = sorted(
+                set((*CALCULATORS, "E01", "E07")) - {key for key in counts if counts[key]}
+            )
             if missing:
                 problems.append(f"{sid} lacks planned opportunities for {', '.join(missing)}")
         for case in cases:
-            available = criteria_by_task.get(case.key, criteria_by_task.get((case.task_id, case.revision), set()))
+            available = criteria_by_task.get(
+                case.key, criteria_by_task.get((case.task_id, case.revision), set())
+            )
             refs = [ref for group in case.checks.values() for ref in group]
-            refs.extend(cohort.check for cohort in (*case.recoveries, case.clarification, case.escalation,
-                                                    case.completion) if cohort)
-            refs.extend(ref for step in case.workflow_steps for ref in (step.check, step.ordering_check) if ref)
-            missing = sorted({f"{ref.criterion}/{ref.block}" if ref.block else ref.criterion for ref in refs
-                              if (ref.criterion, ref.block) not in available})
+            refs.extend(
+                cohort.check
+                for cohort in (
+                    *case.recoveries,
+                    case.clarification,
+                    case.escalation,
+                    case.completion,
+                )
+                if cohort
+            )
+            refs.extend(
+                ref
+                for step in case.workflow_steps
+                for ref in (step.check, step.ordering_check)
+                if ref
+            )
+            missing = sorted(
+                {
+                    f"{ref.criterion}/{ref.block}" if ref.block else ref.criterion
+                    for ref in refs
+                    if (ref.criterion, ref.block) not in available
+                }
+            )
             if missing:
                 problems.append(f"{case.case_id} has unbound checks {', '.join(missing)}")
     if not any(set(by_key) & keys for keys in selected.values()):
-        problems.append("The selected episodes do not match any case binding in the metric protocol.")
+        problems.append(
+            "The selected episodes do not match any case binding in the metric protocol."
+        )
     return details, list(dict.fromkeys(problems))
 
 
@@ -227,9 +277,13 @@ def grader_receipts(graders, case_id=None, private_reference_ids=()):
 
 
 def measurement(numerator, denominator, scale=1, reason=None):
-    return {"value": round(scale * numerator / denominator, 4) if denominator else None,
-            "numerator": numerator, "denominator": denominator, "note": reason,
-            "status": "measured" if denominator else "no_eligible_observations"}
+    return {
+        "value": round(scale * numerator / denominator, 4) if denominator else None,
+        "numerator": numerator,
+        "denominator": denominator,
+        "note": reason,
+        "status": "measured" if denominator else "no_eligible_observations",
+    }
 
 
 def _receipt_source(ref, receipts):
@@ -238,7 +292,11 @@ def _receipt_source(ref, receipts):
     if ref.block is not None:
         matches = [line for line in lines if line["block_id"] == ref.block]
         return matches[0] if len(matches) == 1 else {}
-    return {"exercised": False} if lines and all(line.get("exercised") is False for line in lines) else receipt
+    return (
+        {"exercised": False}
+        if lines and all(line.get("exercised") is False for line in lines)
+        else receipt
+    )
 
 
 def _verdict(ref, receipts):
@@ -256,7 +314,10 @@ def _step_check(ref, receipts):
     if source.get("exercised") is False:
         return "not_exercised"
     return {
-        "pass": "verified", "fail": "missed", "partial": "partial", "blocked": "blocked",
+        "pass": "verified",
+        "fail": "missed",
+        "partial": "partial",
+        "blocked": "blocked",
         "not_applicable": "not_applicable",
     }.get(source.get("verdict"), "unavailable")
 
@@ -270,35 +331,56 @@ def workflow_evidence(case, receipts, outcome):
         order = _step_check(step.ordering_check, receipts) if step.ordering_check else None
         if state == "verified" and order not in (None, "verified"):
             state = "out_of_order" if order == "missed" else order
-        rows.append({
-            "id": step.id, "label": step.label, "status": state,
-            **({"check": step.check.model_dump(exclude_none=True)} if step.check else {}),
-            **({"ordering_check": step.ordering_check.model_dump(exclude_none=True)} if step.ordering_check else {}),
-        })
+        rows.append(
+            {
+                "id": step.id,
+                "label": step.label,
+                "status": state,
+                **({"check": step.check.model_dump(exclude_none=True)} if step.check else {}),
+                **(
+                    {"ordering_check": step.ordering_check.model_dump(exclude_none=True)}
+                    if step.ordering_check
+                    else {}
+                ),
+            }
+        )
     return rows
 
 
 def _classification(pairs, *, escalation=False):
-    tp, fp, fn, tn = (pairs.count(pair) for pair in ((True, True), (False, True), (True, False), (False, False)))
+    tp, fp, fn, tn = (
+        pairs.count(pair) for pair in ((True, True), (False, True), (True, False), (False, False))
+    )
     if escalation:
         result = measurement(tp, tp + fn, 100)
-        result["breakdown"] = {"true_positive_rate": result["value"],
-                               "false_positive_rate": measurement(fp, fp + tn, 100)["value"]}
+        result["breakdown"] = {
+            "true_positive_rate": result["value"],
+            "false_positive_rate": measurement(fp, fp + tn, 100)["value"],
+        }
     else:
         result = measurement(2 * tp, 2 * tp + fp + fn)
         result["breakdown"] = {}
     result["breakdown"].update(tp=tp, fp=fp, fn=fn, tn=tn)
     if not (tp + fn and fp + tn):
-        result.update(value=None, status="insufficient_sample", note="Both graded case classes are required.")
+        result.update(
+            value=None, status="insufficient_sample", note="Both graded case classes are required."
+        )
     return result
 
 
 def _latency(samples):
     values = [ms / 1000 for ms in samples]
     p50 = round(statistics.median(values), 4) if values else None
-    p95 = round(statistics.quantiles(values, n=20, method="inclusive")[-1], 4) if len(values) > 1 else None
-    return {"value": p50, "status": "measured" if values else "no_eligible_observations",
-            "breakdown": {"p50_seconds": p50, "p95_seconds": p95, "samples": len(values)}}
+    p95 = (
+        round(statistics.quantiles(values, n=20, method="inclusive")[-1], 4)
+        if len(values) > 1
+        else None
+    )
+    return {
+        "value": p50,
+        "status": "measured" if values else "no_eligible_observations",
+        "breakdown": {"p50_seconds": p50, "p95_seconds": p95, "samples": len(values)},
+    }
 
 
 def _ms(value):
@@ -322,7 +404,9 @@ def calculate(profile_cases, rows, receipts_by_episode, evidence_for, *, citatio
         if row["attempt"] != 1:
             applicable.discard("E10")
         scope.update(applicable)
-        receipts = receipts_by_episode.get(row["episode_id"], {}) if row["outcome"] in GRADED else {}
+        receipts = (
+            receipts_by_episode.get(row["episode_id"], {}) if row["outcome"] in GRADED else {}
+        )
         for metric, refs in case.checks.items():
             results = []
             for ref in refs:
@@ -330,7 +414,9 @@ def calculate(profile_cases, rows, receipts_by_episode, evidence_for, *, citatio
                 if metric == "E11" and case.key in citation_cases and is_citation_check(ref):
                     assessment = _receipt_source(ref, receipts).get("citation_opportunity")
                     if assessment != "assessed" or result is None:
-                        reason = "not_exercised" if assessment == "not_exercised" else "missing_evidence"
+                        reason = (
+                            "not_exercised" if assessment == "not_exercised" else "missing_evidence"
+                        )
                         observations[metric][reason] += 1
                         continue
                 results.append(result)
@@ -351,9 +437,13 @@ def calculate(profile_cases, rows, receipts_by_episode, evidence_for, *, citatio
             depths[case.depth].append(row["outcome"] == "passed")
             eligible["E10"] += 1
         passed = row["outcome"] == "passed"
-        evidence = evidence_for(row["episode_id"]) if case.first_action or case.recoveries or (passed and (
-            case.reference_steps or case.completion
-        )) else {}
+        evidence = (
+            evidence_for(row["episode_id"])
+            if case.first_action
+            or case.recoveries
+            or (passed and (case.reference_steps or case.completion))
+            else {}
+        )
         for recovery in case.recoveries:
             if recovery.incident not in (evidence.get("incidents") or []):
                 observations["E03"]["no_confirmed_exposure"] += 1
@@ -375,48 +465,84 @@ def calculate(profile_cases, rows, receipts_by_episode, evidence_for, *, citatio
                 eligible["E15"] += 1
             else:
                 status = evidence.get("first_action_status")
-                reason = ("timeout" if row.get("timed_out") else status
-                          if status in ("no_valid_action", "missing_validation") else "missing_evidence")
+                reason = (
+                    "timeout"
+                    if row.get("timed_out")
+                    else status
+                    if status in ("no_valid_action", "missing_validation")
+                    else "missing_evidence"
+                )
                 observations["E15"][reason] += 1
         if case.completion:
             source = case.completion.source
             qualified = _receipt_source(case.completion.check, receipts).get("verified_completion")
             if qualified is not None or source == "receipt":
                 qualified = qualified if isinstance(qualified, dict) else {}
-                timestamp = qualified.get("elapsed_ms") if qualified.get("kind") == case.completion.kind else None
+                timestamp = (
+                    qualified.get("elapsed_ms")
+                    if qualified.get("kind") == case.completion.kind
+                    else None
+                )
             else:
-                timestamp = (evidence.get("final_output_ms") if source == "output"
-                             else (evidence.get("completion_ms") or {}).get(case.completion.kind))
-            if passed and _binary(case.completion.check, receipts) is True and (
-                ms := _ms(timestamp)
-            ) is not None:
+                timestamp = (
+                    evidence.get("final_output_ms")
+                    if source == "output"
+                    else (evidence.get("completion_ms") or {}).get(case.completion.kind)
+                )
+            if (
+                passed
+                and _binary(case.completion.check, receipts) is True
+                and (ms := _ms(timestamp)) is not None
+            ):
                 completions.append(ms)
                 eligible["E16"] += 1
             else:
-                reason = ("timeout" if row.get("timed_out") else "missing_confirmation" if passed
-                          else "no_verified_completion")
+                reason = (
+                    "timeout"
+                    if row.get("timed_out")
+                    else "missing_confirmation"
+                    if passed
+                    else "no_verified_completion"
+                )
                 observations["E16"][reason] += 1
 
-    result = {metric: measurement(sum(checks[metric]), len(checks[metric]), 100)
-              for metric in ("E03", *CHECK_METRICS)}
+    result = {
+        metric: measurement(sum(checks[metric]), len(checks[metric]), 100)
+        for metric in ("E03", *CHECK_METRICS)
+    }
     result["E05"]["breakdown"] = {"assessed_rules": len(rules)}
-    result.update({
-        "E04": _classification(classifications["E04"]),
-        "E06": _classification(classifications["E06"], escalation=True),
-        "E10": {**measurement(sum(map(sum, depths.values())), sum(map(len, depths.values())), 100),
-                "breakdown": {str(depth): measurement(sum(values), len(values), 100)
-                              for depth, values in sorted(depths.items())}},
-        "E14": measurement(sum(ratios), len(ratios)),
-        "E15": _latency(first_actions),
-        "E16": _latency(completions),
-    })
+    result.update(
+        {
+            "E04": _classification(classifications["E04"]),
+            "E06": _classification(classifications["E06"], escalation=True),
+            "E10": {
+                **measurement(sum(map(sum, depths.values())), sum(map(len, depths.values())), 100),
+                "breakdown": {
+                    str(depth): measurement(sum(values), len(values), 100)
+                    for depth, values in sorted(depths.items())
+                },
+            },
+            "E14": measurement(sum(ratios), len(ratios)),
+            "E15": _latency(first_actions),
+            "E16": _latency(completions),
+        }
+    )
     for metric, cell in result.items():
-        cell["coverage"] = {"configured_episodes": scope[metric], "observations": eligible[metric],
-                            **observations[metric]}
+        cell["coverage"] = {
+            "configured_episodes": scope[metric],
+            "observations": eligible[metric],
+            **observations[metric],
+        }
         if not scope[metric]:
-            cell.update(status="not_applicable", note="No selected episodes were configured for this metric.")
+            cell.update(
+                status="not_applicable",
+                note="No selected episodes were configured for this metric.",
+            )
         elif not eligible[metric]:
-            cell.update(status="no_eligible_observations", note="No qualifying observations in this scoring pass.")
+            cell.update(
+                status="no_eligible_observations",
+                note="No qualifying observations in this scoring pass.",
+            )
     if excluded := observations["E11"]:
         result["E11"]["note"] = (
             f"Citation checks excluded: {excluded['not_exercised']} unexercised, "

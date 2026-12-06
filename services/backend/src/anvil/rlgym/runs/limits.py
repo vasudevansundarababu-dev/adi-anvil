@@ -34,7 +34,11 @@ def from_doc(doc):
     if raw is None:
         return None
     if not isinstance(raw, dict):
-        raise GymError("VALIDATION_FAILED", "limits must be an object {tool_calls, wall_seconds?}", {"field": "limits"})
+        raise GymError(
+            "VALIDATION_FAILED",
+            "limits must be an object {tool_calls, wall_seconds?}",
+            {"field": "limits"},
+        )
     out = {}
     for key, top in (("tool_calls", MAX_TOOL_CALLS), ("wall_seconds", 24 * 3600)):
         v = raw.get(key)

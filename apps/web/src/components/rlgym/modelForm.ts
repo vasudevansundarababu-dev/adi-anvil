@@ -11,7 +11,13 @@ export type ModelNumbers = {
   spend: string;
 };
 
-type Rule = { key: keyof ModelNumbers; label: string; min: number; above?: boolean; optional?: boolean };
+type Rule = {
+  key: keyof ModelNumbers;
+  label: string;
+  min: number;
+  above?: boolean;
+  optional?: boolean;
+};
 
 const RULES: Rule[] = [
   { key: 'temperature', label: 'Temperature', min: 0, optional: true },
@@ -40,6 +46,11 @@ export function numberProblem(values: ModelNumbers): string | null {
 // Owner, 3 Dec 2026: a Together model is served serverless (api.together.xyz) or on a dedicated endpoint, which answers
 // only at Together's dedicated inference host (api-inference.together.ai). The API keeps both URLs fixed; the form sends
 // only "dedicated", so a serverless model's settings, and its config hash, stay as they were.
-export function hostedServing(provider: string, endpoint: string): { mode: 'hosted_api'; endpoint: 'dedicated' } | undefined {
-  return provider === 'together' && endpoint === 'dedicated' ? { mode: 'hosted_api', endpoint: 'dedicated' } : undefined;
+export function hostedServing(
+  provider: string,
+  endpoint: string,
+): { mode: 'hosted_api'; endpoint: 'dedicated' } | undefined {
+  return provider === 'together' && endpoint === 'dedicated'
+    ? { mode: 'hosted_api', endpoint: 'dedicated' }
+    : undefined;
 }

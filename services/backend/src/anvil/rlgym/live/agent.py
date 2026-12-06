@@ -26,7 +26,9 @@ _HEAD = (
 # D-055 (owner-approved): a check operation's observation is the records it covers, not a pass/fail verdict.
 _TAIL = " Observations come back as JSON. Checks return the records they cover, not a verdict; decide from those records."
 # Templates without an output schema (e.g. KYC v8): the final's fields are the task's own; unchanged.
-PROTOCOL = _HEAD + '{"final": {...}} when you are done (include "decision" and your findings).' + _TAIL
+PROTOCOL = (
+    _HEAD + '{"final": {...}} when you are done (include "decision" and your findings).' + _TAIL
+)
 
 
 def output_field_names(output_schema):
@@ -51,6 +53,8 @@ def protocol(output_schema=None):
         + "."
         + _TAIL
     )
+
+
 MAX_OBS_CHARS = (
     12000  # default; a model version may set params.max_observation_chars (part of its config hash)
 )
@@ -60,7 +64,13 @@ def notice_texts(obs):
     """D-069: the notices on an observation as text (Studio sends strings; a {summary} object is read too)."""
     out = []
     for n in (obs or {}).get("notices") or [] if isinstance(obs, dict) else []:
-        text = n if isinstance(n, str) else (n.get("summary") or n.get("text")) if isinstance(n, dict) else None
+        text = (
+            n
+            if isinstance(n, str)
+            else (n.get("summary") or n.get("text"))
+            if isinstance(n, dict)
+            else None
+        )
         if text:
             out.append(str(text).strip())
     return out
@@ -266,7 +276,9 @@ class LiveCaller:
             )
         except Ambiguous as exc:
             with system_scope(self.ws) as c:
-                self._record_retries(c, a, refusals + list((exc.details or {}).get("retries") or ()))
+                self._record_retries(
+                    c, a, refusals + list((exc.details or {}).get("retries") or ())
+                )
                 approvals.record(
                     c,
                     self.ws,
@@ -366,7 +378,11 @@ def _objects(raw):
 
 def _keys(obj):
     keys = [str(k) for k in obj]
-    return ", ".join(f'"{k}"' for k in keys[:20]) + (" …" if len(keys) > 20 else "") if keys else "none"
+    return (
+        ", ".join(f'"{k}"' for k in keys[:20]) + (" …" if len(keys) > 20 else "")
+        if keys
+        else "none"
+    )
 
 
 def format_nudge(text, operations=None, unknown_tool=None):
@@ -399,7 +415,8 @@ def format_nudge(text, operations=None, unknown_tool=None):
         if objs:
             return (
                 f'Your reply has text around its JSON object, and the object has no "final" or "tool" key '
-                f"(its top-level keys: {_keys(objs[0])}). Reply with exactly one JSON object. " + _HOW
+                f"(its top-level keys: {_keys(objs[0])}). Reply with exactly one JSON object. "
+                + _HOW
             )
         line = raw.count("\n", 0, exc.pos) + 1
         return (
@@ -413,7 +430,9 @@ def format_nudge(text, operations=None, unknown_tool=None):
         if value is None:
             kind = "JSON null"
         return f"Your reply is {kind}, not an object. Reply with exactly one JSON object. " + _HOW
-    return f'Your reply has no "final" or "tool" key. Its top-level keys are: {_keys(value)}. ' + _HOW
+    return (
+        f'Your reply has no "final" or "tool" key. Its top-level keys are: {_keys(value)}. ' + _HOW
+    )
 
 
 def reply_problem(text):
@@ -427,7 +446,11 @@ def reply_problem(text):
         return f"not valid JSON: {exc.msg} at character {exc.pos} of {len(raw)}"
     if not isinstance(value, dict):
         return f"a JSON {type(value).__name__}, not an object"
-    return 'a JSON object without "final" or "tool" (keys: ' + ", ".join(sorted(map(str, value))[:8]) + ")"
+    return (
+        'a JSON object without "final" or "tool" (keys: '
+        + ", ".join(sorted(map(str, value))[:8])
+        + ")"
+    )
 
 
 def turn_guard(max_tool_calls):
@@ -491,7 +514,9 @@ def live_agent(
         log["messages_sha256"] = hashlib.sha256(json.dumps(messages).encode()).hexdigest()
         log["max_observation_chars"] = max_observation_chars
         log["max_tool_calls"] = max_tool_calls
-        log["final_reader"] = final_reader.VERSION  # D-194: how this episode's final answer was read
+        log["final_reader"] = (
+            final_reader.VERSION
+        )  # D-194: how this episode's final answer was read
         log["nudge_version"] = NUDGE_VERSION  # D-194 C: the retry message after an unreadable reply
         log["turns"] = []
     nudged = False
@@ -527,7 +552,10 @@ def live_agent(
                 # A reasoning model's chain of thought (gateway.split_thinking): kept with its turn, never parsed as the
                 # action and never sent back to the model (`raw` is the answer the action was read from).
                 **(
-                    {"reasoning": out.reasoning, "reasoning_source": getattr(out, "reasoning_source", None)}
+                    {
+                        "reasoning": out.reasoning,
+                        "reasoning_source": getattr(out, "reasoning_source", None),
+                    }
                     if getattr(out, "reasoning", None)
                     else {}
                 ),
@@ -571,7 +599,11 @@ def live_agent(
             and str(action["tool"]) not in op_names
             else None
         )
-        malformed_claim = action and "final" in action and not final_reader.valid_claim(action["final"], output_schema)
+        malformed_claim = (
+            action
+            and "final" in action
+            and not final_reader.valid_claim(action["final"], output_schema)
+        )
         if not action or not ("final" in action or "tool" in action) or unknown or malformed_claim:
             # D-194 A (reader v2): exactly the output fields, without the {"final": …} wrapper, is the final answer.
             # Graded in full; the missing wrapper is recorded, never erased.
@@ -594,13 +626,18 @@ def live_agent(
             unreadable.append(
                 {
                     "turn": len((log or {}).get("turns") or []) or None,
-                    "error": f'unknown operation "{unknown}"' if unknown else reply_problem(out.text),
+                    "error": f'unknown operation "{unknown}"'
+                    if unknown
+                    else reply_problem(out.text),
                 }
             )
             if nudged:
                 if log is not None:
                     # D-174: why the episode has no final answer (two unreadable replies in a row).
-                    log["unreadable_final"] = {"turns": [u["turn"] for u in unreadable[-2:]], "error": unreadable[-1]["error"]}
+                    log["unreadable_final"] = {
+                        "turns": [u["turn"] for u in unreadable[-2:]],
+                        "error": unreadable[-1]["error"],
+                    }
                 yield {"final": None}
                 return
             nudged = True

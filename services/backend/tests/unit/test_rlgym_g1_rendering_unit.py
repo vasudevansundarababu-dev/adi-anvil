@@ -157,7 +157,10 @@ def test_the_output_fields_come_from_the_template_schema():
     )
     assert "- rules_applied (required, a list): Every rule you relied on" in part
     # D-073: each list item's fields with their kind and allowed values.
-    assert "  each item:\n    - rule_id (required): text\n    - version (required): a whole number\n    - governs: true or false" in part
+    assert (
+        "  each item:\n    - rule_id (required): text\n    - version (required): a whole number\n    - governs: true or false"
+        in part
+    )
     assert "    - outcome (required): one of clear, request_information, specialist_review" in part
     assert "- audit_trail (required, a list)" in part
     assert (
@@ -206,7 +209,10 @@ AUDIT_ITEM = {
                     {
                         "type": "object",
                         "required": ["rule_id", "version"],
-                        "properties": {"rule_id": {"type": "string"}, "version": {"type": "integer"}},
+                        "properties": {
+                            "rule_id": {"type": "string"},
+                            "version": {"type": "integer"},
+                        },
                     },
                 ]
             },

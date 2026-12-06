@@ -47,7 +47,7 @@ def short(sha256):
 
 
 def label(pin):
-    """"Revision 4 · 3f2a9c1b0d7e" (or the id when the number isn't known)."""
+    """ "Revision 4 · 3f2a9c1b0d7e" (or the id when the number isn't known)."""
     if not pin:
         return None
     head = f"Revision {pin['number']}" if pin.get("number") is not None else pin["revision_id"]

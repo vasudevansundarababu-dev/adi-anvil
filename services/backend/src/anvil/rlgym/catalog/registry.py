@@ -455,7 +455,9 @@ def _qualification_content(v):
     accepted, unreadable = content.accepts(v)
     if unreadable:
         # Never guessed: a shared engine qualified as a baked image would fail as a defect that re-qualifying can't clear.
-        return failed(f"the version's registry record can't be read: {unreadable}", "infrastructure")
+        return failed(
+            f"the version's registry record can't be read: {unreadable}", "infrastructure"
+        )
     if not accepted:
         return None, None
     try:

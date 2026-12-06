@@ -31,7 +31,9 @@ def test_the_model_set_has_no_default():
 
 def test_start_waits_for_a_chosen_line_up_and_names_it():
     src = (ROOT / "apps/web/src/components/rlgym/Runs.tsx").read_text()
-    assert "const chosen =" in src and "chosen &&" in src.split("const canStart =")[1].split("\n")[0]
+    assert (
+        "const chosen =" in src and "chosen &&" in src.split("const canStart =")[1].split("\n")[0]
+    )
     assert "Runs on:" in src  # the models and versions, shown next to Start
 
 

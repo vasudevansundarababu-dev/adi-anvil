@@ -172,5 +172,7 @@ def test_a_failed_run_can_be_rescored():
 def test_the_run_page_offers_rescore_for_a_failed_run():
     from pathlib import Path
 
-    src = (Path(__file__).resolve().parents[4] / "apps/web/src/components/rlgym/Runs.tsx").read_text()
+    src = (
+        Path(__file__).resolve().parents[4] / "apps/web/src/components/rlgym/Runs.tsx"
+    ).read_text()
     assert "['completed', 'cancelled', 'failed'].includes(r.state) && canAct" in src

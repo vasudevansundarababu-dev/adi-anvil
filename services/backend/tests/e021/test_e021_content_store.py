@@ -24,11 +24,15 @@ NO_OWNER = "http://127.0.0.1:9"
 
 def _guard():
     if os.environ.get("E021_DB") != "1":
-        pytest.skip("E-021 database tests: set E021_DB=1 with a disposable database (see the docstring)")
+        pytest.skip(
+            "E-021 database tests: set E021_DB=1 with a disposable database (see the docstring)"
+        )
     for name in ("DATABASE_URL", "MIGRATION_DATABASE_URL"):
         u = urlsplit(os.environ.get(name, ""))
         if u.port in (None, 5542) or not (u.path or "").endswith("_local"):
-            pytest.exit(f"{name} must point at a disposable database, never the stack's (port {u.port})", 3)
+            pytest.exit(
+                f"{name} must point at a disposable database, never the stack's (port {u.port})", 3
+            )
     for name in ("RLGYM_STUDIO_URL", "RLGYM_FORGE_URL"):
         os.environ[name] = NO_OWNER
 
@@ -39,8 +43,10 @@ def two_workspaces():
     ids = [str(uuid.uuid4()), str(uuid.uuid4())]
     with psycopg.connect(os.environ["MIGRATION_DATABASE_URL"], autocommit=True) as c:
         for w in ids:
-            c.execute("INSERT INTO admin.workspaces(id,slug,name,tier) VALUES(%s,%s,'E-021 test','dev')",
-                      (w, "it-e021-" + w[:8]))
+            c.execute(
+                "INSERT INTO admin.workspaces(id,slug,name,tier) VALUES(%s,%s,'E-021 test','dev')",
+                (w, "it-e021-" + w[:8]),
+            )
     return ids
 
 
@@ -52,10 +58,18 @@ def app(ws):
 
 
 def env(body, content_type="dataset_case", major=1, cid=None):
-    return {"schema_version": "adi.content.v1", "content_type": content_type, "id": cid or f"t/{uuid.uuid4().hex[:8]}",
-            "version": "1", "sha256": content.content_sha256(body, content_type), "owner_app": "studio",
-            "body_schema": f"urn:adi-labs:content:{content_type}:v{major}", "approval": {"state": "approved"},
-            "pins": [], "body": body}
+    return {
+        "schema_version": "adi.content.v1",
+        "content_type": content_type,
+        "id": cid or f"t/{uuid.uuid4().hex[:8]}",
+        "version": "1",
+        "sha256": content.content_sha256(body, content_type),
+        "owner_app": "studio",
+        "body_schema": f"urn:adi-labs:content:{content_type}:v{major}",
+        "approval": {"state": "approved"},
+        "pins": [],
+        "body": body,
+    }
 
 
 def test_shared_content_is_stored_once_and_read_back_verified(two_workspaces):
@@ -68,7 +82,9 @@ def test_shared_content_is_stored_once_and_read_back_verified(two_workspaces):
     with app(b) as c:  # shared content is visible to every workspace
         got = content.get(c, "dataset_case", case["sha256"], b)
         assert got["body"] == case["body"]
-        n = c.execute("SELECT count(*) n FROM catalog.content_items WHERE sha256=%s", (case["sha256"],)).fetchone()["n"]
+        n = c.execute(
+            "SELECT count(*) n FROM catalog.content_items WHERE sha256=%s", (case["sha256"],)
+        ).fetchone()["n"]
         assert n == 1
 
 
@@ -83,7 +99,9 @@ def test_a_workspaces_own_content_is_invisible_to_another(two_workspaces):
     with app(b) as c:
         assert content.get(c, "profile", profile["sha256"], b) is None
     with app(b) as c, pytest.raises(psycopg.errors.InsufficientPrivilege):
-        content.put(c, profile, workspace_id=a)  # writing into another workspace is refused by row-level security
+        content.put(
+            c, profile, workspace_id=a
+        )  # writing into another workspace is refused by row-level security
 
 
 def test_stored_content_is_final(two_workspaces):
@@ -94,7 +112,9 @@ def test_stored_content_is_final(two_workspaces):
         c.commit()
     with psycopg.connect(os.environ["MIGRATION_DATABASE_URL"], autocommit=True) as owner:
         with pytest.raises(psycopg.errors.RaiseException):
-            owner.execute("UPDATE catalog.content_items SET version='2' WHERE sha256=%s", (case["sha256"],))
+            owner.execute(
+                "UPDATE catalog.content_items SET version='2' WHERE sha256=%s", (case["sha256"],)
+            )
         with pytest.raises(psycopg.errors.RaiseException):
             owner.execute("DELETE FROM catalog.content_items WHERE sha256=%s", (case["sha256"],))
 

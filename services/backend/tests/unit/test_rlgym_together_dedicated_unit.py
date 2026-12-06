@@ -27,14 +27,20 @@ def gateway():
 
     def handler(r):
         seen.append(r)
-        return httpx.Response(200, json={
-            "id": "c1", "model": "acme-corp/kyc-endpoint",
-            "choices": [{"message": {"content": '{"tool": "a"}'}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 100, "completion_tokens": 5},
-        })
+        return httpx.Response(
+            200,
+            json={
+                "id": "c1",
+                "model": "acme-corp/kyc-endpoint",
+                "choices": [{"message": {"content": '{"tool": "a"}'}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 5},
+            },
+        )
 
-    g = gw.Gateway(transport=httpx.MockTransport(handler),
-                   credentials={p: SecretStr(f"key-for-{p}") for p in gw.PROVIDERS})
+    g = gw.Gateway(
+        transport=httpx.MockTransport(handler),
+        credentials={p: SecretStr(f"key-for-{p}") for p in gw.PROVIDERS},
+    )
     return g, seen
 
 
@@ -49,8 +55,15 @@ def test_a_dedicated_endpoint_is_called_at_togethers_inference_host(model):
     assert (out.text, out.tokens_in, out.tokens_out) == ('{"tool": "a"}', 100, 5)
 
 
-@pytest.mark.parametrize("serving", [None, {}, {"mode": "hosted_api", "provider": "together"},
-                                     {"mode": "hosted_api", "provider": "together", "endpoint": "serverless"}])
+@pytest.mark.parametrize(
+    "serving",
+    [
+        None,
+        {},
+        {"mode": "hosted_api", "provider": "together"},
+        {"mode": "hosted_api", "provider": "together", "endpoint": "serverless"},
+    ],
+)
 def test_a_serverless_together_model_is_called_as_before(serving):
     g, seen = gateway()
     g.complete("together", "moonshotai/Kimi-K3", MSGS, serving=serving)
@@ -59,8 +72,16 @@ def test_a_serverless_together_model_is_called_as_before(serving):
 
 def test_no_free_form_url_and_the_key_goes_only_to_togethers_hosts():
     g, seen = gateway()
-    g.complete("together", "acme-corp/kyc-endpoint", MSGS,
-               serving={**DEDICATED, "base_url": "https://evil.example.com/v1", "endpoint_url": "https://evil.example.com"})
+    g.complete(
+        "together",
+        "acme-corp/kyc-endpoint",
+        MSGS,
+        serving={
+            **DEDICATED,
+            "base_url": "https://evil.example.com/v1",
+            "endpoint_url": "https://evil.example.com",
+        },
+    )
     assert urlsplit(str(seen[0].url)).hostname == "api-inference.together.ai"
     hosts = {urlsplit(u).hostname for u in (gw.HOSTED["together"], *gw.HOSTED_DEDICATED.values())}
     assert hosts == {"api.together.xyz", "api-inference.together.ai"}
@@ -75,22 +96,41 @@ def test_registration_records_a_dedicated_endpoint_and_nothing_else():
     # A serverless model's serving is exactly as before, so its config hash doesn't change.
     plain = {"mode": "hosted_api", "provider": "together"}
     assert service.hosted_serving("together") == plain
-    assert service.hosted_serving("together", {"endpoint": "serverless"}, "moonshotai/Kimi-K3") == plain
+    assert (
+        service.hosted_serving("together", {"endpoint": "serverless"}, "moonshotai/Kimi-K3")
+        == plain
+    )
     assert service.hosted_serving("together", {"mode": "hosted_api"}, "moonshotai/Kimi-K3") == plain
     # Dedicated: recorded, and nothing else from the request (no URL) is kept.
-    got = service.hosted_serving("together", {"endpoint": "dedicated", "base_url": "https://evil.example.com"},
-                                 "acme-corp/kyc-endpoint")
+    got = service.hosted_serving(
+        "together",
+        {"endpoint": "dedicated", "base_url": "https://evil.example.com"},
+        "acme-corp/kyc-endpoint",
+    )
     assert got == DEDICATED
-    assert service.hosted_serving("together", {"endpoint": "dedicated"}, "acme-corp/kyc-endpoint:ml_abc123") == DEDICATED
+    assert (
+        service.hosted_serving(
+            "together", {"endpoint": "dedicated"}, "acme-corp/kyc-endpoint:ml_abc123"
+        )
+        == DEDICATED
+    )
 
 
-@pytest.mark.parametrize("provider, serving, model, field", [
-    ("together", {"endpoint": "private-link"}, "acme-corp/kyc-endpoint", "serving.endpoint"),
-    ("groq", {"endpoint": "dedicated"}, "acme-corp/kyc-endpoint", "serving.endpoint"),
-    ("together", {"endpoint": "dedicated"}, "ml_abc123", "model_id"),  # the model's registry id, not the endpoint
-    ("together", {"endpoint": "dedicated"}, "kyc-endpoint", "model_id"),  # no project slug
-    ("together", {"endpoint": "dedicated"}, "acme corp/kyc endpoint", "model_id"),
-])
+@pytest.mark.parametrize(
+    "provider, serving, model, field",
+    [
+        ("together", {"endpoint": "private-link"}, "acme-corp/kyc-endpoint", "serving.endpoint"),
+        ("groq", {"endpoint": "dedicated"}, "acme-corp/kyc-endpoint", "serving.endpoint"),
+        (
+            "together",
+            {"endpoint": "dedicated"},
+            "ml_abc123",
+            "model_id",
+        ),  # the model's registry id, not the endpoint
+        ("together", {"endpoint": "dedicated"}, "kyc-endpoint", "model_id"),  # no project slug
+        ("together", {"endpoint": "dedicated"}, "acme corp/kyc endpoint", "model_id"),
+    ],
+)
 def test_registration_refuses_what_together_would_not_answer(provider, serving, model, field):
     with pytest.raises(GymError) as e:
         service.hosted_serving(provider, serving, model)

@@ -152,7 +152,9 @@ def _content_read(owner, path, what, timeout):
         with httpx.Client(timeout=timeout, trust_env=False) as client:
             r = client.get(f"{root()}/api/v1/content/{path}", headers=_headers())
     except httpx.HTTPError as exc:
-        raise GymError(unavailable, f"{name} is not answering; try again", {"cause": type(exc).__name__}) from None
+        raise GymError(
+            unavailable, f"{name} is not answering; try again", {"cause": type(exc).__name__}
+        ) from None
     if r.status_code == 404:
         raise GymError("NOT_FOUND", f"{name} has no {what}")
     if r.status_code == 409:
@@ -163,13 +165,19 @@ def _content_read(owner, path, what, timeout):
     try:
         return r.json()
     except ValueError:
-        raise GymError(unavailable, f"{name} answered {what} with something that isn't JSON") from None
+        raise GymError(
+            unavailable, f"{name} answered {what} with something that isn't JSON"
+        ) from None
 
 
 def content_by_hash(owner, sha256, timeout=15):
     """GET {owner}/api/v1/content/by-hash/{sha256}: the envelope, as JSON. One body may be published under several ids
     or versions; by hash the owner serves one of them (Studio: the first stored), so the caller checks its identity."""
-    if not (isinstance(sha256, str) and len(sha256) == 64 and all(ch in "0123456789abcdef" for ch in sha256)):
+    if not (
+        isinstance(sha256, str)
+        and len(sha256) == 64
+        and all(ch in "0123456789abcdef" for ch in sha256)
+    ):
         raise GymError("VALIDATION_FAILED", "a content sha256 is 64 lower-case hex characters")
     return _content_read(owner, f"by-hash/{sha256}", f"content with sha256 {sha256[:12]}", timeout)
 

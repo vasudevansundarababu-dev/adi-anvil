@@ -19,33 +19,58 @@ STUDIO = Actor("studio", "service", "studio")
 
 
 def owner():
-    return psycopg.connect(os.environ["MIGRATION_DATABASE_URL"], autocommit=True, row_factory=dict_row)
+    return psycopg.connect(
+        os.environ["MIGRATION_DATABASE_URL"], autocommit=True, row_factory=dict_row
+    )
 
 
 def engine(installed=True, runtime=None, version="1"):
     rid = runtime or f"e022-engine-{uuid.uuid4().hex[:10]}"
-    return (f"fw-{rid}-{version}", rid, version, "sha256:" + "a" * 64, ["final_output"], installed,
-            "A synthetic engine for this test.", "qualified" if installed else "registered")
+    return (
+        f"fw-{rid}-{version}",
+        rid,
+        version,
+        "sha256:" + "a" * 64,
+        ["final_output"],
+        installed,
+        "A synthetic engine for this test.",
+        "qualified" if installed else "registered",
+    )
 
 
-def test_an_engine_the_database_lacks_is_added_once_and_a_row_that_is_there_never_changes(monkeypatch):
+def test_an_engine_the_database_lacks_is_added_once_and_a_row_that_is_there_never_changes(
+    monkeypatch,
+):
     _guard()
     new, placeholder = engine(), engine(installed=False)
     monkeypatch.setattr(users, "framework_seed", lambda: [new, placeholder])
     with owner() as c:
         assert users.ensure_frameworks(c) == [new[0]]
-        row = c.execute("SELECT * FROM catalog.framework_versions WHERE id=%s", (new[0],)).fetchone()
-        assert (row["runtime_id"], row["version"], row["state"], row["installed_locally"]) == (new[1], "1", "qualified", True)
+        row = c.execute(
+            "SELECT * FROM catalog.framework_versions WHERE id=%s", (new[0],)
+        ).fetchone()
+        assert (row["runtime_id"], row["version"], row["state"], row["installed_locally"]) == (
+            new[1],
+            "1",
+            "qualified",
+            True,
+        )
         assert row["created_by"] == row["state_changed_by"] == "platform-admin:migrate"
         # A placeholder for an engine that isn't installed stays the setup seed's.
-        assert not c.execute("SELECT 1 FROM catalog.framework_versions WHERE id=%s", (placeholder[0],)).fetchone()
+        assert not c.execute(
+            "SELECT 1 FROM catalog.framework_versions WHERE id=%s", (placeholder[0],)
+        ).fetchone()
         # Again: nothing to add.
         assert users.ensure_frameworks(c) == []
         # A row that is there is never changed, whatever the code now says about it.
-        c.execute("UPDATE catalog.framework_versions SET image_digest=%s, state='deprecated' WHERE id=%s",
-                  ("sha256:" + "b" * 64, new[0]))
+        c.execute(
+            "UPDATE catalog.framework_versions SET image_digest=%s, state='deprecated' WHERE id=%s",
+            ("sha256:" + "b" * 64, new[0]),
+        )
         assert users.ensure_frameworks(c) == []
-        after = c.execute("SELECT image_digest, state FROM catalog.framework_versions WHERE id=%s", (new[0],)).fetchone()
+        after = c.execute(
+            "SELECT image_digest, state FROM catalog.framework_versions WHERE id=%s", (new[0],)
+        ).fetchone()
         assert after == {"image_digest": "sha256:" + "b" * 64, "state": "deprecated"}
 
 
@@ -62,7 +87,9 @@ def test_the_same_runtime_and_version_under_another_id_is_left_alone(monkeypatch
             ("by-hand-" + there[1], there[1], there[2], there[3], there[4]),
         )
         assert users.ensure_frameworks(c) == []
-        rows = c.execute("SELECT id FROM catalog.framework_versions WHERE runtime_id=%s", (there[1],)).fetchall()
+        rows = c.execute(
+            "SELECT id FROM catalog.framework_versions WHERE runtime_id=%s", (there[1],)
+        ).fetchall()
         assert [r["id"] for r in rows] == ["by-hand-" + there[1]]
 
 
@@ -72,15 +99,23 @@ def test_with_the_code_engines_ensured_studio_registers_a_grader_kind_configurat
     _guard()
     with owner() as c:
         users.ensure_frameworks(c)
-        kinds = c.execute("SELECT * FROM catalog.framework_versions WHERE runtime_id='grader-kinds' AND version='1'").fetchone()
+        kinds = c.execute(
+            "SELECT * FROM catalog.framework_versions WHERE runtime_id='grader-kinds' AND version='1'"
+        ).fetchone()
         assert kinds and kinds["state"] == "qualified" and kinds["installed_locally"]
         assert kinds["evidence_types"] == ["transcript", "final_output", "state"]
         w = str(uuid.uuid4())
-        c.execute("INSERT INTO admin.workspaces(id,slug,name,tier) VALUES(%s,%s,'E-022 engines','dev')", (w, "it-e022-" + w[:8]))
+        c.execute(
+            "INSERT INTO admin.workspaces(id,slug,name,tier) VALUES(%s,%s,'E-022 engines','dev')",
+            (w, "it-e022-" + w[:8]),
+        )
     case = {"final_output": {"decision": "escalate"}, "transcript": [], "snapshots": {"end": {}}}
     body = {
-        "schema": "rlgym.evaluator-create.v1", "id": "neutral-graders:field_match-decision",
-        "criterion": "field_match-decision", "capability": "neutral-graders", "evidence_type": "final_output",
+        "schema": "rlgym.evaluator-create.v1",
+        "id": "neutral-graders:field_match-decision",
+        "criterion": "field_match-decision",
+        "capability": "neutral-graders",
+        "evidence_type": "final_output",
         "framework": {"runtime_id": "grader-kinds", "version": "1"},
         "config": {"runner": "grader_kind", "kind": "field_match", "params": {"field": "decision"}},
         "known_cases": {

@@ -9,7 +9,12 @@ export type TemplateSource = {
 };
 
 export function templateTitle(row: TemplateSource): string {
-  const title = (row.source_template_name || row.source_template_key || row.source_template_id || 'Template').trim();
+  const title = (
+    row.source_template_name ||
+    row.source_template_key ||
+    row.source_template_id ||
+    'Template'
+  ).trim();
   const v = row.source_template_version;
   if (v === null || v === undefined || String(v) === '') return title;
   return title.endsWith(` V${v}`) ? title : `${title} V${v}`;

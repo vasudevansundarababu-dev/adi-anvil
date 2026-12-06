@@ -46,7 +46,15 @@ MAX_SAFE = 2**53 - 1
 # part is the RL Gym's proposal to Studio (30 Nov): the task's own revision, for content-at-reset engines.
 RESET_FIELD = "content"
 ECHO_FIELD = "content"
-RESET_PARTS = ("environment_spec", "case", "profiles", "library_revision", "script", "clock", "refuse")
+RESET_PARTS = (
+    "environment_spec",
+    "case",
+    "profiles",
+    "library_revision",
+    "script",
+    "clock",
+    "refuse",
+)
 ENVELOPE_PARTS = ("environment_spec", "case", "library_revision")
 
 
@@ -88,7 +96,13 @@ def _number(x):
         out = "0." + "0" * (-n) + digits
     else:
         e = n - 1
-        out = digits[0] + ("." + digits[1:] if k > 1 else "") + "e" + ("+" if e >= 0 else "-") + str(abs(e))
+        out = (
+            digits[0]
+            + ("." + digits[1:] if k > 1 else "")
+            + "e"
+            + ("+" if e >= 0 else "-")
+            + str(abs(e))
+        )
     return sign + out
 
 
@@ -111,7 +125,11 @@ def canonical(value):
             if not isinstance(k, str):
                 raise CanonicalError("object keys must be strings")
         keys = sorted(value, key=lambda k: k.encode("utf-16-be"))
-        return "{" + ",".join(json.dumps(k, ensure_ascii=False) + ":" + canonical(value[k]) for k in keys) + "}"
+        return (
+            "{"
+            + ",".join(json.dumps(k, ensure_ascii=False) + ":" + canonical(value[k]) for k in keys)
+            + "}"
+        )
     raise CanonicalError(f"{type(value).__name__} is not a JSON value")
 
 
@@ -143,7 +161,7 @@ def _major(env):
     if not schema.startswith(prefix):
         return None
     try:
-        return int(schema[len(prefix):])
+        return int(schema[len(prefix) :])
     except ValueError:
         return None
 
@@ -154,7 +172,9 @@ def verify(env, content_type, sha256=None, require_approved=True):
     if not isinstance(env, dict) or env.get("schema_version") != ENVELOPE_SCHEMA:
         raise GymError("CONTRACT_VERSION_UNSUPPORTED", f"not an {ENVELOPE_SCHEMA} envelope")
     if env.get("content_type") != content_type:
-        raise GymError("VALIDATION_FAILED", f"expected {content_type}, got {env.get('content_type')}")
+        raise GymError(
+            "VALIDATION_FAILED", f"expected {content_type}, got {env.get('content_type')}"
+        )
     major = _major(env)
     if major not in SUPPORTED.get(content_type, set()):
         raise GymError(
@@ -163,7 +183,10 @@ def verify(env, content_type, sha256=None, require_approved=True):
             f"({', '.join(BODY_SCHEMA.format(type=content_type, major=m) for m in sorted(SUPPORTED.get(content_type, ())))})",
         )
     if require_approved and ((env.get("approval") or {}).get("state") not in APPROVED_STATES):
-        raise GymError("CONFLICT", f"{content_type} {env.get('id')} v{env.get('version')} is not approved; it can't be pinned")
+        raise GymError(
+            "CONFLICT",
+            f"{content_type} {env.get('id')} v{env.get('version')} is not approved; it can't be pinned",
+        )
     try:
         got = content_sha256(env.get("body"), content_type)
     except CanonicalError as exc:
@@ -186,21 +209,33 @@ def ref(env):
 
 
 def reset_content(
-    environment_spec=None, case=None, profiles=None, script=None, clock=None, refuse=None, library_revision=None
+    environment_spec=None,
+    case=None,
+    profiles=None,
+    script=None,
+    clock=None,
+    refuse=None,
+    library_revision=None,
 ):
     """The reset's `content` block from verified envelopes (spec, case, profiles, library revision), the case's script
     and clock, and the template's authority refusals (`refuse`, sent for every case).
     Returns (content, sent) where `sent` holds the sha256 the engine must echo for each part; (None, {}) when there is
     nothing to send (KYC's baked images: the reset body is exactly as before)."""
     content, sent = {}, {}
-    given = {"environment_spec": environment_spec, "case": case, "library_revision": library_revision}
+    given = {
+        "environment_spec": environment_spec,
+        "case": case,
+        "library_revision": library_revision,
+    }
     for name in ENVELOPE_PARTS:
         env = given[name]
         if env:
             content[name] = {k: env[k] for k in ("id", "version", "sha256", "body")}
             sent[name] = env["sha256"]
     if profiles:
-        content["profiles"] = [{k: p[k] for k in ("id", "version", "sha256", "body")} for p in profiles]
+        content["profiles"] = [
+            {k: p[k] for k in ("id", "version", "sha256", "body")} for p in profiles
+        ]
         sent["profiles"] = [p["sha256"] for p in profiles]
     for name, value in (("script", script), ("clock", clock), ("refuse", refuse)):
         if value is not None:
@@ -248,15 +283,24 @@ def _no_keys(content):
     case_body = ((content.get("case") or {}).get("body")) or {}
     for f in KEY_FIELDS:
         if isinstance(case_body, dict) and f in case_body:
-            raise GymError("VALIDATION_FAILED", f"the case sent at reset carries {f!r}; keys never go to the engine")
+            raise GymError(
+                "VALIDATION_FAILED",
+                f"the case sent at reset carries {f!r}; keys never go to the engine",
+            )
     script = content.get("script")
     if isinstance(script, dict):
         if key_member(script):
-            raise GymError("VALIDATION_FAILED", "the case script carries a key field; keys never go to the engine")
+            raise GymError(
+                "VALIDATION_FAILED",
+                "the case script carries a key field; keys never go to the engine",
+            )
         return
     for step in script or []:
         if isinstance(step, dict) and any(f in step for f in KEY_FIELDS):
-            raise GymError("VALIDATION_FAILED", "the case script carries a key field; keys never go to the engine")
+            raise GymError(
+                "VALIDATION_FAILED",
+                "the case script carries a key field; keys never go to the engine",
+            )
 
 
 def check_echo(sent, observation):
@@ -267,13 +311,17 @@ def check_echo(sent, observation):
         return None
     echo = (observation or {}).get(ECHO_FIELD)
     if not isinstance(echo, dict):
-        raise GymError("CONTENT_BLOCKED", "Blocked: the environment didn't say which content it loaded")
+        raise GymError(
+            "CONTENT_BLOCKED", "Blocked: the environment didn't say which content it loaded"
+        )
     loaded = {name: echo.get(f"{name}_sha256") for name in sent}
     wrong = [name for name, sha in sent.items() if loaded[name] != sha]
     if wrong:
         raise GymError(
             "CONTENT_BLOCKED",
-            "Blocked: the environment loaded different " + ", ".join(wrong) + " than the RL Gym sent",
+            "Blocked: the environment loaded different "
+            + ", ".join(wrong)
+            + " than the RL Gym sent",
             {"sent": {k: sent[k] for k in wrong}, "loaded": {k: loaded[k] for k in wrong}},
         )
     return loaded
@@ -302,8 +350,17 @@ def put(c, env, workspace_id=None, fetched_by="rlgym"):
     is stored beside it, in content_identities (migration 088), never instead of it. Returns its pin."""
     from psycopg.types.json import Jsonb
 
-    row = (env["sha256"], workspace_id, env["content_type"], str(env["id"]), str(env["version"]), env["owner_app"],
-           env["body_schema"], Jsonb(env), fetched_by)
+    row = (
+        env["sha256"],
+        workspace_id,
+        env["content_type"],
+        str(env["id"]),
+        str(env["version"]),
+        env["owner_app"],
+        env["body_schema"],
+        Jsonb(env),
+        fetched_by,
+    )
     first = c.execute(
         """INSERT INTO catalog.content_items(sha256,workspace_id,content_type,content_id,version,owner_app,body_schema,
              envelope,fetched_by) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING sha256""",
@@ -354,10 +411,22 @@ def get(c, content_type, sha256, workspace_id=None, content_id=None, version=Non
 
 def _owned(env, owner, content_type, p):
     if env.get("owner_app") != owner:
-        raise GymError("VALIDATION_FAILED", f"{content_type} {p['id']} is {env.get('owner_app')}'s, not {owner}'s")
+        raise GymError(
+            "VALIDATION_FAILED",
+            f"{content_type} {p['id']} is {env.get('owner_app')}'s, not {owner}'s",
+        )
 
 
-def fetch(c, owner, content_type, ref, workspace_id=None, fetched_by="rlgym", fetcher=None, identity_fetcher=None):
+def fetch(
+    c,
+    owner,
+    content_type,
+    ref,
+    workspace_id=None,
+    fetched_by="rlgym",
+    fetcher=None,
+    identity_fetcher=None,
+):
     """A pinned envelope: from the store when it is there under the pinned identity, else fetched from its owner,
     verified (type, body schema, approval, JCS hash, owner) and checked against the pin's id and version, then stored.
     The owner is read by hash (`fetcher`, default its content API). One body may be published under several identities
@@ -381,7 +450,9 @@ def fetch(c, owner, content_type, ref, workspace_id=None, fetched_by="rlgym", fe
         _owned(env, owner, content_type, p)
     else:
         by_hash = f"{env.get('id')} v{env.get('version')}"
-        got = (identity_fetcher or integrations.content_by_identity)(owner, content_type, p["id"], p["version"])
+        got = (identity_fetcher or integrations.content_by_identity)(
+            owner, content_type, p["id"], p["version"]
+        )
         try:
             env = verify(got, content_type, p["sha256"])
         except GymError as exc:
@@ -428,7 +499,12 @@ def pin(content_type, ref):
             "version": str(ref["dataset_version"]),
             "sha256": ref["sha256"],
         }
-    return {"content_type": content_type, "id": str(ref["id"]), "version": str(ref["version"]), "sha256": ref["sha256"]}
+    return {
+        "content_type": content_type,
+        "id": str(ref["id"]),
+        "version": str(ref["version"]),
+        "sha256": ref["sha256"],
+    }
 
 
 # contracts-e022 draft 3 §14: a content-at-reset environment's registry version record names its spec. A record without
@@ -444,7 +520,9 @@ def accepts(version):
     from anvil.rlgym import integrations
 
     try:
-        rec = integrations.registry_get(f"/versions/{version['id']}", timeout=10, base=version.get("registry"))
+        rec = integrations.registry_get(
+            f"/versions/{version['id']}", timeout=10, base=version.get("registry")
+        )
     except GymError as exc:
         return None, exc.message
     return rec.get(ACCEPTS) or None, None
@@ -486,15 +564,22 @@ def qualification(accepted, version, load):
         p
         for p in (
             _ref_problem("accepts_content.environment_spec", accepted.get("environment_spec")),
-            _ref_problem("accepts_content.qualification.case", (q or {}).get("case") if isinstance(q, dict) else None),
             _ref_problem(
-                "accepts_content.qualification.profile", (q or {}).get("profile") if isinstance(q, dict) else None
+                "accepts_content.qualification.case",
+                (q or {}).get("case") if isinstance(q, dict) else None,
+            ),
+            _ref_problem(
+                "accepts_content.qualification.profile",
+                (q or {}).get("profile") if isinstance(q, dict) else None,
             ),
         )
         if p
     ]
     if problems:
-        raise GymError("VALIDATION_FAILED", "The version can't be qualified with content: " + "; ".join(problems))
+        raise GymError(
+            "VALIDATION_FAILED",
+            "The version can't be qualified with content: " + "; ".join(problems),
+        )
     spec = load("environment_spec", accepted["environment_spec"])
     case = load("dataset_case", q["case"])
     profile = load("profile", q["profile"])
@@ -519,7 +604,8 @@ def qualification(accepted, version, load):
     subject = body.get("subject") if isinstance(body.get("subject"), dict) else {}
     if subject_line(body) is None or not subject.get("id_field"):
         raise GymError(
-            "VALIDATION_FAILED", "The qualification case names no subject {collection, id_field, id} to read"
+            "VALIDATION_FAILED",
+            "The qualification case names no subject {collection, id_field, id} to read",
         )
     block, sent = reset_content(spec, case, [profile])
     return {
@@ -546,7 +632,10 @@ def library_problem(body, rule):
     want, have = _format(rule["format"]), _format((body or {}).get("schema_version"))
     if not want or not have or have[:2] != want[:2] or have[2] > want[2]:
         return f"its format {(body or {}).get('schema_version')!r} isn't {rule['format']!r} or an earlier minor of it"
-    if rule.get("fact_catalog_version") and (body or {}).get("fact_catalog") != rule["fact_catalog_version"]:
+    if (
+        rule.get("fact_catalog_version")
+        and (body or {}).get("fact_catalog") != rule["fact_catalog_version"]
+    ):
         return f"its fact catalog {(body or {}).get('fact_catalog')!r} isn't {rule['fact_catalog_version']!r}"
     return None
 
@@ -554,13 +643,18 @@ def library_problem(body, rule):
 def canonical_model(env):
     """(id, version) of the canonical model an envelope pins, or None."""
     return next(
-        ((str(p.get("id")), str(p.get("version"))) for p in env.get("pins") or []
-         if isinstance(p, dict) and p.get("content_type") == "canonical_model"),
+        (
+            (str(p.get("id")), str(p.get("version")))
+            for p in env.get("pins") or []
+            if isinstance(p, dict) and p.get("content_type") == "canonical_model"
+        ),
         None,
     )
 
 
-def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None, environment_spec=None):
+def freeze(
+    c, ws, tasks, selected, refuse=None, operations=None, fetcher=None, environment_spec=None
+):
     """The manifest's `content` for a run whose tasks bring their own content (Authoring's v2 export), or (None, [])
     when none does (every KYC run). Per task: its profiles and library revision (stored at import; each must still be
     in the store). Per (task, case) pair selected: its dataset case (Studio's, fetched by hash now when not stored,
@@ -569,7 +663,9 @@ def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None, e
     ids (None: not known), checked against every scripted and refused operation. Returns (part, problems)."""
     from anvil.rlgym.runs.sampling import OWN
 
-    own = {(t["task_id"], t["revision"]): t["private_v2"] for t in tasks or [] if t.get("private_v2")}
+    own = {
+        (t["task_id"], t["revision"]): t["private_v2"] for t in tasks or [] if t.get("private_v2")
+    }
     if not own:
         return None, []
     problems, part = [], {"tasks": {}}
@@ -579,8 +675,10 @@ def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None, e
         part["environment_spec"] = ref(environment_spec)
         spec_model = canonical_model(environment_spec)
         if spec_model is None:
-            problems.append(f"the environment spec {environment_spec.get('id')} v{environment_spec.get('version')} pins "
-                            "no canonical model, so its cases' data can't be checked against it")
+            problems.append(
+                f"the environment spec {environment_spec.get('id')} v{environment_spec.get('version')} pins "
+                "no canonical model, so its cases' data can't be checked against it"
+            )
     # contracts-e022 §3: the spec's profile_map makes the episode's bank from the profile sent at reset.
     makes_bank = bool(((environment_spec or {}).get("body") or {}).get("profile_map"))
     engine = {}
@@ -590,27 +688,42 @@ def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None, e
         # contracts-e022 draft 3 §11: the reset carries the task's bound profile (the bank the engine makes), only it.
         bound = private.get("bound_profile")
         if isinstance(bound, dict) and bound.get("sha256"):
-            entry["profiles"].append({k: bound.get(k) for k in ("content_type", "id", "version", "sha256")})
+            entry["profiles"].append(
+                {k: bound.get(k) for k in ("content_type", "id", "version", "sha256")}
+            )
         elif pins.get("profiles"):
-            problems.append(f"task {tid}: it binds none of its pinned profiles, so no bank can be sent at reset")
+            problems.append(
+                f"task {tid}: it binds none of its pinned profiles, so no bank can be sent at reset"
+            )
         elif makes_bank:
             # Studio's G2 (confirmed 30 Nov): with a profile_map the engine needs exactly one profile and refuses a reset
             # without one (profile_part_missing), so every episode of this task would be blocked.
-            problems.append(f"task {tid}: the environment makes its bank from a profile (its spec has a profile_map), "
-                            "but the task binds none")
+            problems.append(
+                f"task {tid}: the environment makes its bank from a profile (its spec has a profile_map), "
+                "but the task binds none"
+            )
         if pins.get("library_revision"):
             entry["library_revision"] = pin("library_revision", pins["library_revision"])
-        for p in [*entry["profiles"], *([entry["library_revision"]] if entry.get("library_revision") else [])]:
+        for p in [
+            *entry["profiles"],
+            *([entry["library_revision"]] if entry.get("library_revision") else []),
+        ]:
             stored = get(c, p["content_type"], p["sha256"], ws, p["id"], p["version"])
             if stored is None:
-                problems.append(f"task {tid}: its {p['content_type']} {p['id']} v{p['version']} is not in the content store")
+                problems.append(
+                    f"task {tid}: its {p['content_type']} {p['id']} v{p['version']} is not in the content store"
+                )
             elif p["content_type"] == "library_revision" and environment_spec:
-                why = library_problem(stored.get("body"), ((environment_spec.get("body") or {}).get("input") or {}).get(
-                    "library"))
+                why = library_problem(
+                    stored.get("body"),
+                    ((environment_spec.get("body") or {}).get("input") or {}).get("library"),
+                )
                 if why:
                     problems.append(f"task {tid}: library {p['id']} v{p['version']}: {why}")
         part["tasks"][task_key(tid, rev)] = entry
-        engine[(tid, rev)] = {cs["case_id"]: cs for cs in private.get("cases") or [] if isinstance(cs, dict)}
+        engine[(tid, rev)] = {
+            cs["case_id"]: cs for cs in private.get("cases") or [] if isinstance(cs, dict)
+        }
     for case in selected or []:
         mine = case.get(OWN)
         key = (mine["task_id"], mine["revision"]) if mine else None
@@ -622,30 +735,50 @@ def freeze(c, ws, tasks, selected, refuse=None, operations=None, fetcher=None, e
             problems.append(f"task {tid} case {cid}: no case_ref was imported for it")
             continue
         try:
-            env = fetch(c, "studio", "dataset_case", cs["case_ref"], None, fetched_by="admission", fetcher=fetcher)
+            env = fetch(
+                c,
+                "studio",
+                "dataset_case",
+                cs["case_ref"],
+                None,
+                fetched_by="admission",
+                fetcher=fetcher,
+            )
         except GymError as exc:
             problems.append(f"task {tid} case {cid}: {exc.message}")
             continue
         body = env.get("body") if isinstance(env.get("body"), dict) else {}
         leaked = [f for f in KEY_FIELDS if f in body]
         if leaked:
-            problems.append(f"task {tid} case {cid}: the dataset case carries {', '.join(leaked)}; keys never go to the engine")
+            problems.append(
+                f"task {tid} case {cid}: the dataset case carries {', '.join(leaked)}; keys never go to the engine"
+            )
         if subject_line(body) is None:
-            problems.append(f"task {tid} case {cid}: the dataset case names no subject {{collection, id}} for the agent")
+            problems.append(
+                f"task {tid} case {cid}: the dataset case names no subject {{collection, id}} for the agent"
+            )
         if spec_model and canonical_model(env) != spec_model:
             have = canonical_model(env)
-            problems.append(f"task {tid} case {cid}: the dataset case is on "
-                            f"{'@'.join(have) if have else 'no canonical model'}, the environment on {'@'.join(spec_model)}")
+            problems.append(
+                f"task {tid} case {cid}: the dataset case is on "
+                f"{'@'.join(have) if have else 'no canonical model'}, the environment on {'@'.join(spec_model)}"
+            )
         for op in script_operations(cs.get("script")):
             if operations is not None and op not in operations:
-                problems.append(f"task {tid} case {cid}: scripted operation {op} is not one the environment offers")
+                problems.append(
+                    f"task {tid} case {cid}: scripted operation {op} is not one the environment offers"
+                )
         part["tasks"][task_key(*key)]["cases"][cid] = {
-            "case": ref(env), **{k: cs[k] for k in ("script", "clock") if cs.get(k)}}
+            "case": ref(env),
+            **{k: cs[k] for k in ("script", "clock") if cs.get(k)},
+        }
     if refuse:
         part["refuse"] = refuse
         for r in refuse:
             if operations is not None and r.get("operation_id") not in operations:
-                problems.append(f"the template refuses operation {r.get('operation_id')}, which the environment doesn't offer")
+                problems.append(
+                    f"the template refuses operation {r.get('operation_id')}, which the environment doesn't offer"
+                )
     return part, problems
 
 
@@ -655,7 +788,11 @@ def case_subject(c, ws, manifest, episode):
     the episode's task (KYC) or the case names no subject. Raises GymError (CONTENT_BLOCKED) when a pinned case can't be
     read."""
     part = manifest.get("content") or {}
-    task = (part.get("tasks") or {}).get(task_key(episode["task_id"], episode["task_revision"])) if part else None
+    task = (
+        (part.get("tasks") or {}).get(task_key(episode["task_id"], episode["task_revision"]))
+        if part
+        else None
+    )
     if task is None:
         return None
     p = ((task.get("cases") or {}).get(episode["case_id"]) or {}).get("case")
@@ -663,7 +800,10 @@ def case_subject(c, ws, manifest, episode):
         raise GymError("CONTENT_BLOCKED", f"no content is pinned for case {episode['case_id']}")
     env = get(c, p["content_type"], p["sha256"], ws, p.get("id"), p.get("version"))
     if env is None:
-        raise GymError("CONTENT_BLOCKED", f"pinned case {p.get('id')} v{p.get('version')} is not in the content store")
+        raise GymError(
+            "CONTENT_BLOCKED",
+            f"pinned case {p.get('id')} v{p.get('version')} is not in the content store",
+        )
     s = (env.get("body") or {}).get("subject") if isinstance(env.get("body"), dict) else None
     return s if isinstance(s, dict) and s.get("id") not in (None, "") else None
 

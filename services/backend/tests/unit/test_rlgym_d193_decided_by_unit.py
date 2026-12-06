@@ -9,7 +9,11 @@ from anvil.rlgym.catalog import evaluators, judgment_configs
 from anvil.rlgym.scoring import judgment
 
 V5 = {"grader": "kyc-judgment.g2.rules_applied", "rules": "decisive", "d184": ["decided_by"]}
-CASES = {n: c for n, c in judgment_configs.d184_known_cases("rules_applied", V5).items() if n.startswith("d193_")}
+CASES = {
+    n: c
+    for n, c in judgment_configs.d184_known_cases("rules_applied", V5).items()
+    if n.startswith("d193_")
+}
 
 
 def line(case):

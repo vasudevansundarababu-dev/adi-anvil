@@ -46,9 +46,15 @@ def test_only_the_installed_engines_are_added_and_nothing_is_ever_updated():
     inserts = [(sql, p) for _, sql, p in c.calls]
     installed = [r for r in users.framework_seed() if r[5]]
     # The sandboxed Python runner and the grader-kinds engine; the not-installed placeholders stay the setup seed's.
-    assert [p[0] for _, p in inserts] == [r[0] for r in installed] == ["fw-python-1.0.0", "fw-grader-kinds-1"]
+    assert (
+        [p[0] for _, p in inserts]
+        == [r[0] for r in installed]
+        == ["fw-python-1.0.0", "fw-grader-kinds-1"]
+    )
     for sql, p in inserts:
-        assert "ON CONFLICT DO NOTHING" in sql and "UPDATE" not in sql.upper().replace("ON CONFLICT DO NOTHING", "")
+        assert "ON CONFLICT DO NOTHING" in sql and "UPDATE" not in sql.upper().replace(
+            "ON CONFLICT DO NOTHING", ""
+        )
         assert p[8] == p[9] == "platform-admin:migrate"  # state_changed_by, created_by
     kinds = next(p for _, p in inserts if p[0] == "fw-grader-kinds-1")
     source = (users.GRADER_KINDS).read_bytes()

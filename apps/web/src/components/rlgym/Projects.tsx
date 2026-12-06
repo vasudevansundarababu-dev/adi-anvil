@@ -5,7 +5,18 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Fragment, useState } from 'react';
 import { GymApiError, HELD_VERSIONS, at, send, short, when, wsBase } from './api';
 import { SuiteEditor, SuitesTab } from './Suites';
-import { Badge, Env, Failure, Hash, Loading, Search, Tabs, useClientList, useData, useGym } from './ui';
+import {
+  Badge,
+  Env,
+  Failure,
+  Hash,
+  Loading,
+  Search,
+  Tabs,
+  useClientList,
+  useData,
+  useGym,
+} from './ui';
 import { HowScored, ScoredBy } from './Scoring';
 import { GraderWorkbench } from './Workbench';
 import { RubricCriteria, TaskV2 } from './RubricViews';
@@ -55,7 +66,10 @@ export function ProjectsList() {
   const [state, setState] = useState('');
   const params = new URLSearchParams({ ...(q ? { q } : {}), ...(state ? { state } : {}) });
   const { data, error } = useData<any>(`${wsBase(ws)}/projects?${params}`);
-  const list = useClientList<any>(data?.items, { name: 'projects', text: (p) => `${p.name} ${p.project_id}` });
+  const list = useClientList<any>(data?.items, {
+    name: 'projects',
+    text: (p) => `${p.name} ${p.project_id}`,
+  });
   return (
     <main className="page">
       <div className="toolbar">
@@ -275,7 +289,10 @@ function TasksTab({ project }: { project: string }) {
   const { data, error } = useData<any>(
     `${wsBase(ws)}/projects/${project}/tasks${q ? `?q=${encodeURIComponent(q)}` : ''}`,
   );
-  const list_tasks = useClientList<any>(data?.items, { name: 'tasks', text: (r) => `${r.task_id} ${r.case_id ?? ''}` });
+  const list_tasks = useClientList<any>(data?.items, {
+    name: 'tasks',
+    text: (r) => `${r.task_id} ${r.case_id ?? ''}`,
+  });
   return (
     <>
       <div className="toolbar">
@@ -286,55 +303,55 @@ function TasksTab({ project }: { project: string }) {
         {() => (
           <div className="table-wrap scroll">
             <>
-            <table>
-              <thead>
-                <tr>
-                  <th>Task</th>
-                  <th>Case</th>
-                  <th>Source</th>
-                  <th>State</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.items.length === 0 && (
+              <table>
+                <thead>
                   <tr>
-                    <td colSpan={4} style={{ textAlign: 'left' }}>
-                      No tasks in this project.
-                    </td>
+                    <th>Task</th>
+                    <th>Case</th>
+                    <th>Source</th>
+                    <th>State</th>
                   </tr>
-                )}
-                {list_tasks.visible.map((t: any) => (
-                  <tr key={t.id}>
-                    <td>
-                      <Link
-                        className="link"
-                        href={`/gym/projects/${project}/tasks/${t.task_id}?revision=${t.revision}`}
-                      >
-                        {t.task_id} · r{t.revision}
-                      </Link>
-                      <small>
-                        {t.title} · <Hash value={t.package_sha256} />
-                      </small>
-                    </td>
-                    <td>{caseText(t.case_selector)}</td>
-                    <td>
-                      {t.corrects_revision
-                        ? `Corrected in Authoring (corrects r${t.corrects_revision})`
-                        : 'Exported by Authoring'}
-                      {t.sme_batch_id ? <small>SME batch {t.sme_batch_id}</small> : null}
-                      <small>{t.export_id}</small>
-                    </td>
-                    <td>
-                      <Badge state={t.state} />
-                      {t.state_reason ? <small>{t.state_reason}</small> : null}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {list_tasks.empty}
-            {list_tasks.pager}
-          </>
+                </thead>
+                <tbody>
+                  {data.items.length === 0 && (
+                    <tr>
+                      <td colSpan={4} style={{ textAlign: 'left' }}>
+                        No tasks in this project.
+                      </td>
+                    </tr>
+                  )}
+                  {list_tasks.visible.map((t: any) => (
+                    <tr key={t.id}>
+                      <td>
+                        <Link
+                          className="link"
+                          href={`/gym/projects/${project}/tasks/${t.task_id}?revision=${t.revision}`}
+                        >
+                          {t.task_id} · r{t.revision}
+                        </Link>
+                        <small>
+                          {t.title} · <Hash value={t.package_sha256} />
+                        </small>
+                      </td>
+                      <td>{caseText(t.case_selector)}</td>
+                      <td>
+                        {t.corrects_revision
+                          ? `Corrected in Authoring (corrects r${t.corrects_revision})`
+                          : 'Exported by Authoring'}
+                        {t.sme_batch_id ? <small>SME batch {t.sme_batch_id}</small> : null}
+                        <small>{t.export_id}</small>
+                      </td>
+                      <td>
+                        <Badge state={t.state} />
+                        {t.state_reason ? <small>{t.state_reason}</small> : null}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {list_tasks.empty}
+              {list_tasks.pager}
+            </>
           </div>
         )}
       </Loading>
@@ -410,7 +427,8 @@ function TaskDetail({ project, taskId }: { project: string; taskId: string }) {
                 </section>
                 <section className="card">
                   <h4>
-                    Rubric and expected result <Badge state="deprecated" label={data.private_label} />
+                    Rubric and expected result{' '}
+                    <Badge state="deprecated" label={data.private_label} />
                   </h4>
                   <PartView value={data.private} labels={PRIVATE_LABELS} />
                 </section>
@@ -443,57 +461,60 @@ function TaskDetail({ project, taskId }: { project: string; taskId: string }) {
 function RunsTab({ project }: { project: string }) {
   const { ws } = useGym();
   const { data, error } = useData<any>(`${wsBase(ws)}/runs?project=${encodeURIComponent(project)}`);
-  const list_pruns = useClientList<any>(data?.items, { name: 'pruns', text: (r) => `${r.id} ${r.name ?? ''} ${r.state ?? ''}` });
+  const list_pruns = useClientList<any>(data?.items, {
+    name: 'pruns',
+    text: (r) => `${r.id} ${r.name ?? ''} ${r.state ?? ''}`,
+  });
   return (
     <Loading data={data} error={error}>
       {() => (
         <>
-        {list_pruns.toolbar('Search runs')}
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Run</th>
-                <th>Suite</th>
-                <th>Models</th>
-                <th>State</th>
-                <th>Leaderboard</th>
-                <th>Started</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.items.length === 0 && (
+          {list_pruns.toolbar('Search runs')}
+          <div className="table-wrap">
+            <table>
+              <thead>
                 <tr>
-                  <td colSpan={6} style={{ textAlign: 'left' }}>
-                    No runs of this project yet.
-                  </td>
+                  <th>Run</th>
+                  <th>Suite</th>
+                  <th>Models</th>
+                  <th>State</th>
+                  <th>Leaderboard</th>
+                  <th>Started</th>
                 </tr>
-              )}
-              {list_pruns.visible.map((r: any) => (
-                <tr key={r.id}>
-                  <td>
-                    <Link className="link" href={`/gym/runs/${r.id}`}>
-                      {r.id}
-                    </Link>
-                    <small>{r.name}</small>
-                  </td>
-                  <td>
-                    {r.suite?.name ?? r.suite?.id}
-                    <small>{r.suite?.version ? `v${r.suite.version}` : ''}</small>
-                  </td>
-                  <td>{(r.models ?? []).join(', ') || '—'}</td>
-                  <td>
-                    <Badge state={r.state} />
-                  </td>
-                  <td>{r.leaderboard ? 'On' : 'Off'}</td>
-                  <td>{when(r.created_at)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        {list_pruns.empty}
-        {list_pruns.pager}
+              </thead>
+              <tbody>
+                {data.items.length === 0 && (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: 'left' }}>
+                      No runs of this project yet.
+                    </td>
+                  </tr>
+                )}
+                {list_pruns.visible.map((r: any) => (
+                  <tr key={r.id}>
+                    <td>
+                      <Link className="link" href={`/gym/runs/${r.id}`}>
+                        {r.id}
+                      </Link>
+                      <small>{r.name}</small>
+                    </td>
+                    <td>
+                      {r.suite?.name ?? r.suite?.id}
+                      <small>{r.suite?.version ? `v${r.suite.version}` : ''}</small>
+                    </td>
+                    <td>{(r.models ?? []).join(', ') || '—'}</td>
+                    <td>
+                      <Badge state={r.state} />
+                    </td>
+                    <td>{r.leaderboard ? 'On' : 'Off'}</td>
+                    <td>{when(r.created_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {list_pruns.empty}
+          {list_pruns.pager}
         </>
       )}
     </Loading>
@@ -503,68 +524,71 @@ function RunsTab({ project }: { project: string }) {
 function ExportsTab({ project }: { project: string }) {
   const { ws } = useGym();
   const { data, error } = useData<any>(`${wsBase(ws)}/projects/${project}/exports`);
-  const list_exports = useClientList<any>(data?.items, { name: 'exports', text: (r) => `${r.id} ${r.result ?? ''}` });
+  const list_exports = useClientList<any>(data?.items, {
+    name: 'exports',
+    text: (r) => `${r.id} ${r.result ?? ''}`,
+  });
   return (
     <Loading data={data} error={error}>
       {() => (
         <>
-        {list_exports.toolbar('Search exports')}
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Export</th>
-                <th>Received</th>
-                <th>Tasks</th>
-                <th>Result</th>
-                <th>Hash</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.items.length === 0 && (
+          {list_exports.toolbar('Search exports')}
+          <div className="table-wrap">
+            <table>
+              <thead>
                 <tr>
-                  <td colSpan={5} style={{ textAlign: 'left' }}>
-                    No exports yet.
-                  </td>
+                  <th>Export</th>
+                  <th>Received</th>
+                  <th>Tasks</th>
+                  <th>Result</th>
+                  <th>Hash</th>
                 </tr>
-              )}
-              {list_exports.visible.map((e: any) => (
-                <tr key={e.export_id}>
-                  <td>
-                    <strong>{e.export_id}</strong>
-                    <small>{e.reason}</small>
-                  </td>
-                  <td>{when(e.received_at)}</td>
-                  <td>
-                    {e.new_count +
-                      e.superseding_count +
-                      e.unchanged_count +
-                      (e.map_attached_count || 0)}
-                  </td>
-                  <td>
-                    {e.new_count} new · {e.superseding_count} superseding · {e.unchanged_count}{' '}
-                    unchanged
-                    {e.map_attached_count ? ` · ${e.map_attached_count} map attached` : ''} ·{' '}
-                    {e.blocked_count} blocked
-                    {e.blocked.map((b: any) => (
-                      <small key={b.task_id}>
-                        {b.task_id}: {b.reason} ({b.alias})
+              </thead>
+              <tbody>
+                {data.items.length === 0 && (
+                  <tr>
+                    <td colSpan={5} style={{ textAlign: 'left' }}>
+                      No exports yet.
+                    </td>
+                  </tr>
+                )}
+                {list_exports.visible.map((e: any) => (
+                  <tr key={e.export_id}>
+                    <td>
+                      <strong>{e.export_id}</strong>
+                      <small>{e.reason}</small>
+                    </td>
+                    <td>{when(e.received_at)}</td>
+                    <td>
+                      {e.new_count +
+                        e.superseding_count +
+                        e.unchanged_count +
+                        (e.map_attached_count || 0)}
+                    </td>
+                    <td>
+                      {e.new_count} new · {e.superseding_count} superseding · {e.unchanged_count}{' '}
+                      unchanged
+                      {e.map_attached_count ? ` · ${e.map_attached_count} map attached` : ''} ·{' '}
+                      {e.blocked_count} blocked
+                      {e.blocked.map((b: any) => (
+                        <small key={b.task_id}>
+                          {b.task_id}: {b.reason} ({b.alias})
+                        </small>
+                      ))}
+                    </td>
+                    <td>
+                      <Hash value={e.export_sha256} />
+                      <small>
+                        receipt <Hash value={e.receipt_sha256} />
                       </small>
-                    ))}
-                  </td>
-                  <td>
-                    <Hash value={e.export_sha256} />
-                    <small>
-                      receipt <Hash value={e.receipt_sha256} />
-                    </small>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        {list_exports.empty}
-        {list_exports.pager}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {list_exports.empty}
+          {list_exports.pager}
         </>
       )}
     </Loading>
@@ -623,8 +647,14 @@ function SelectionRules({
       setFailure(e as GymApiError);
     }
   }
-  const list_criteria = useClientList<any>(view.data?.criteria, { name: 'criteria', text: (r) => `${r.criterion_id ?? ''} ${r.name ?? ''}` });
-  const list_overrides = useClientList<any>(view.data?.overrides, { name: 'overrides', text: (r) => `${r.alias ?? ''} ${r.reason ?? ''} ${r.state ?? ''}` });
+  const list_criteria = useClientList<any>(view.data?.criteria, {
+    name: 'criteria',
+    text: (r) => `${r.criterion_id ?? ''} ${r.name ?? ''}`,
+  });
+  const list_overrides = useClientList<any>(view.data?.overrides, {
+    name: 'overrides',
+    text: (r) => `${r.alias ?? ''} ${r.reason ?? ''} ${r.state ?? ''}`,
+  });
   return (
     <Loading data={view.data} error={view.error}>
       {() => (
@@ -680,48 +710,48 @@ function SelectionRules({
               new version starts a new leaderboard cohort. Pinned: its own leaderboard group.
             </small>
             <>
-            {list_criteria.toolbar('Search criteria')}
-            <div className="table-wrap scroll" style={{ maxHeight: 300 }}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Criterion</th>
-                    <th>Rule</th>
-                    <th>Binds now</th>
-                    <th>Scored by</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {list_criteria.visible.map((cr: any) => (
-                    <tr key={cr.criterion_id}>
-                      <td>
-                        {cr.criterion_id}
-                        <small>
-                          <Link
-                            href={`/gym/admin/evaluators/${cr.configuration_id}/${cr.binds_now ?? 1}`}
-                          >
-                            {cr.configuration_id}
-                          </Link>
-                        </small>
-                      </td>
-                      <td>{cr.rule}</td>
-                      <td>
-                        <Env
-                          ok={cr.ok}
-                          label={cr.ok ? `v${cr.binds_now} · Qualified` : cr.reason}
-                        />
-                      </td>
-                      <td style={{ textAlign: 'left' }}>
-                        <ScoredBy s={cr.scoring} />
-                        <HowScored s={cr.scoring} />
-                      </td>
+              {list_criteria.toolbar('Search criteria')}
+              <div className="table-wrap scroll" style={{ maxHeight: 300 }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Criterion</th>
+                      <th>Rule</th>
+                      <th>Binds now</th>
+                      <th>Scored by</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {list_criteria.empty}
-            {list_criteria.pager}
+                  </thead>
+                  <tbody>
+                    {list_criteria.visible.map((cr: any) => (
+                      <tr key={cr.criterion_id}>
+                        <td>
+                          {cr.criterion_id}
+                          <small>
+                            <Link
+                              href={`/gym/admin/evaluators/${cr.configuration_id}/${cr.binds_now ?? 1}`}
+                            >
+                              {cr.configuration_id}
+                            </Link>
+                          </small>
+                        </td>
+                        <td>{cr.rule}</td>
+                        <td>
+                          <Env
+                            ok={cr.ok}
+                            label={cr.ok ? `v${cr.binds_now} · Qualified` : cr.reason}
+                          />
+                        </td>
+                        <td style={{ textAlign: 'left' }}>
+                          <ScoredBy s={cr.scoring} />
+                          <HowScored s={cr.scoring} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {list_criteria.empty}
+              {list_criteria.pager}
             </>
             {view.data.evaluator_history.length > 0 && (
               <details>
@@ -747,80 +777,82 @@ function SelectionRules({
           <section className="card">
             <h4>Overrides</h4>
             <>
-            {list_overrides.toolbar('Search overrides')}
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Rule change</th>
-                    <th>Reason</th>
-                    <th>State</th>
-                    <th>Decision</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {view.data.overrides.length === 0 && (
+              {list_overrides.toolbar('Search overrides')}
+              <div className="table-wrap">
+                <table>
+                  <thead>
                     <tr>
-                      <td colSpan={4} style={{ textAlign: 'left' }}>
-                        No overrides.
-                      </td>
+                      <th>Rule change</th>
+                      <th>Reason</th>
+                      <th>State</th>
+                      <th>Decision</th>
                     </tr>
-                  )}
-                  {list_overrides.visible.map((o: any) => (
-                    <tr key={o.id}>
-                      <td>
-                        {o.from_label} → {o.to_label}
-                        <small>
-                          {o.alias} · {o.short_id} · requested by {o.requested_by_name} ·{' '}
-                          {when(o.requested_at)}
-                        </small>
-                      </td>
-                      <td>{o.reason}</td>
-                      <td>
-                        <Badge state={o.decision} />
-                      </td>
-                      <td>
-                        {o.decision === 'requested' ? (
-                          <Link href={`?review=${o.short_id}`}>Review</Link>
-                        ) : o.decided_by_name ? (
+                  </thead>
+                  <tbody>
+                    {view.data.overrides.length === 0 && (
+                      <tr>
+                        <td colSpan={4} style={{ textAlign: 'left' }}>
+                          No overrides.
+                        </td>
+                      </tr>
+                    )}
+                    {list_overrides.visible.map((o: any) => (
+                      <tr key={o.id}>
+                        <td>
+                          {o.from_label} → {o.to_label}
                           <small>
-                            {o.decision === 'approved'
-                              ? 'Approved'
-                              : o.decision === 'rejected'
-                                ? 'Rejected'
-                                : 'Decided'}{' '}
-                            by {o.decided_by_name}
-                            {o.decision_note ? ` · ${o.decision_note}` : ''}
+                            {o.alias} · {o.short_id} · requested by {o.requested_by_name} ·{' '}
+                            {when(o.requested_at)}
                           </small>
-                        ) : null}
-                        {o.decision === 'approved' &&
-                          view.data.aliases.some((a: any) => a.override_id === o.id) && (
-                            <button
-                              onClick={async () => {
-                                try {
-                                  await send(
-                                    'POST',
-                                    `${wsBase(ws)}/rule-overrides/${o.short_id}/remove`,
-                                    {},
-                                  );
-                                  say(`Override ${o.short_id} removed; back to the template rule.`);
-                                  reload();
-                                } catch (e) {
-                                  setFailure(e as GymApiError);
-                                }
-                              }}
-                            >
-                              Remove override
-                            </button>
-                          )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {list_overrides.empty}
-            {list_overrides.pager}
+                        </td>
+                        <td>{o.reason}</td>
+                        <td>
+                          <Badge state={o.decision} />
+                        </td>
+                        <td>
+                          {o.decision === 'requested' ? (
+                            <Link href={`?review=${o.short_id}`}>Review</Link>
+                          ) : o.decided_by_name ? (
+                            <small>
+                              {o.decision === 'approved'
+                                ? 'Approved'
+                                : o.decision === 'rejected'
+                                  ? 'Rejected'
+                                  : 'Decided'}{' '}
+                              by {o.decided_by_name}
+                              {o.decision_note ? ` · ${o.decision_note}` : ''}
+                            </small>
+                          ) : null}
+                          {o.decision === 'approved' &&
+                            view.data.aliases.some((a: any) => a.override_id === o.id) && (
+                              <button
+                                onClick={async () => {
+                                  try {
+                                    await send(
+                                      'POST',
+                                      `${wsBase(ws)}/rule-overrides/${o.short_id}/remove`,
+                                      {},
+                                    );
+                                    say(
+                                      `Override ${o.short_id} removed; back to the template rule.`,
+                                    );
+                                    reload();
+                                  } catch (e) {
+                                    setFailure(e as GymApiError);
+                                  }
+                                }}
+                              >
+                                Remove override
+                              </button>
+                            )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {list_overrides.empty}
+              {list_overrides.pager}
             </>
           </section>
           <section className="card">

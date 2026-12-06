@@ -8,7 +8,20 @@ import Episode from './Episode';
 import Report from './Report';
 import Sme from './Sme';
 import { PolicyMapSummary } from './PolicyMap';
-import { Badge, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useClientList, PAGE_SIZE, useUrlPage } from './ui';
+import {
+  Badge,
+  Failure,
+  Hash,
+  Loading,
+  Pager,
+  Search,
+  Tabs,
+  useData,
+  useGym,
+  useClientList,
+  PAGE_SIZE,
+  useUrlPage,
+} from './ui';
 import { HowScored, ScoredBy } from './Scoring';
 import { Verification } from './Verification';
 import { PageHelp } from './help';
@@ -149,85 +162,88 @@ function RunsList() {
         {() => (
           <div className="table-wrap">
             <>
-            <table>
-              <thead>
-                <tr>
-                  <th aria-label="Select" />
-                  <th>Run</th>
-                  <th>Project</th>
-                  <th>Models</th>
-                  <th>State</th>
-                  <th>Report</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.length === 0 && (
+              <table>
+                <thead>
                   <tr>
-                    <td colSpan={6} style={{ textAlign: 'left' }}>
-                      No runs in this state.
-                    </td>
+                    <th aria-label="Select" />
+                    <th>Run</th>
+                    <th>Project</th>
+                    <th>Models</th>
+                    <th>State</th>
+                    <th>Report</th>
                   </tr>
-                )}
-                {list_runs.visible.map((r: any) => (
-                  <tr key={r.id}>
-                    <td>
-                      <input
-                        type="checkbox"
-                        aria-label={`Select ${r.id}`}
-                        title={r.state === 'completed' ? undefined : 'Only completed runs'}
-                        disabled={r.state !== 'completed'}
-                        checked={ticked.includes(r.id)}
-                        onChange={(e) =>
-                          setTicked((t) =>
-                            e.target.checked ? [...t, r.id] : t.filter((x) => x !== r.id),
-                          )
-                        }
-                      />
-                    </td>
-                    <td style={{ textAlign: 'left' }}>
-                      <Link href={`/gym/runs/${r.id}`}>{r.name}</Link>
-                      {r.leaderboard && <Badge state="ready" label="Leaderboard run" />}
-                      <small>
-                        {r.id} · {when(r.created_at)} ·{' '}
-                        {r.manifest_sha256 ? <Hash value={r.manifest_sha256} /> : '—'}
-                      </small>
-                    </td>
-                    <td style={{ textAlign: 'left' }}>
-                      {r.project_name} {r.test_only && <Badge state="draft" label="TEST" />}
-                      <small>
-                        {r.suite.name} v{r.suite.version}
-                      </small>
-                    </td>
-                    <td style={{ textAlign: 'left' }}>
-                      {r.models.join(', ') || '—'}
-                      <small>{r.episodes} episodes</small>
-                    </td>
-                    <td style={{ textAlign: 'left' }}>
-                      <RunBadge state={r.state} />
-                      {r.rescored && <small>re-scored</small>}
-                      {r.refusal_reasons && (
+                </thead>
+                <tbody>
+                  {items.length === 0 && (
+                    <tr>
+                      <td colSpan={6} style={{ textAlign: 'left' }}>
+                        No runs in this state.
+                      </td>
+                    </tr>
+                  )}
+                  {list_runs.visible.map((r: any) => (
+                    <tr key={r.id}>
+                      <td>
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${r.id}`}
+                          title={r.state === 'completed' ? undefined : 'Only completed runs'}
+                          disabled={r.state !== 'completed'}
+                          checked={ticked.includes(r.id)}
+                          onChange={(e) =>
+                            setTicked((t) =>
+                              e.target.checked ? [...t, r.id] : t.filter((x) => x !== r.id),
+                            )
+                          }
+                        />
+                      </td>
+                      <td style={{ textAlign: 'left' }}>
+                        <Link href={`/gym/runs/${r.id}`}>{r.name}</Link>
+                        {r.leaderboard && <Badge state="ready" label="Leaderboard run" />}
                         <small>
-                          {r.refusal_reasons.length} reasons:{' '}
-                          {r.refusal_reasons.map((x: any) => x.detail || x.label).join('; ')}
+                          {r.id} · {when(r.created_at)} ·{' '}
+                          {r.manifest_sha256 ? <Hash value={r.manifest_sha256} /> : '—'}
                         </small>
-                      )}
-                    </td>
-                    <td>
-                      {r.report_available ? (
-                        <Link href={`/gym/runs/${r.id}/report`}>Report</Link>
-                      ) : (
-                        <button disabled title="Available when the run has ended with a finished scoring pass">
-                          Report
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {list_runs.empty}
-            {list_runs.pager}
-          </>
+                      </td>
+                      <td style={{ textAlign: 'left' }}>
+                        {r.project_name} {r.test_only && <Badge state="draft" label="TEST" />}
+                        <small>
+                          {r.suite.name} v{r.suite.version}
+                        </small>
+                      </td>
+                      <td style={{ textAlign: 'left' }}>
+                        {r.models.join(', ') || '—'}
+                        <small>{r.episodes} episodes</small>
+                      </td>
+                      <td style={{ textAlign: 'left' }}>
+                        <RunBadge state={r.state} />
+                        {r.rescored && <small>re-scored</small>}
+                        {r.refusal_reasons && (
+                          <small>
+                            {r.refusal_reasons.length} reasons:{' '}
+                            {r.refusal_reasons.map((x: any) => x.detail || x.label).join('; ')}
+                          </small>
+                        )}
+                      </td>
+                      <td>
+                        {r.report_available ? (
+                          <Link href={`/gym/runs/${r.id}/report`}>Report</Link>
+                        ) : (
+                          <button
+                            disabled
+                            title="Available when the run has ended with a finished scoring pass"
+                          >
+                            Report
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {list_runs.empty}
+              {list_runs.pager}
+            </>
           </div>
         )}
       </Loading>
@@ -321,9 +337,7 @@ function NewRun() {
   };
   // A line-up is chosen: a saved model set, or Custom with at least one model ticked.
   const chosen = custom ? custom.length > 0 : Boolean(modelSet);
-  const lineUp = members
-    .map((m: any) => `${m.system_id} v${m.system_version}`)
-    .join(', ');
+  const lineUp = members.map((m: any) => `${m.system_id} v${m.system_version}`).join(', ');
   const canStart = chosen && check?.passed && me.profile !== 'viewer' && !starting;
   async function start() {
     setStarting(true);
@@ -340,7 +354,10 @@ function NewRun() {
       setStarting(false);
     }
   }
-  const list_permodel = useClientList<any>(check?.per_model, { name: 'permodel', text: (r) => `${r.name ?? ''} ${r.system_id ?? ''}` });
+  const list_permodel = useClientList<any>(check?.per_model, {
+    name: 'permodel',
+    text: (r) => `${r.name ?? ''} ${r.system_id ?? ''}`,
+  });
   return (
     <div className="work">
       <aside>
@@ -526,8 +543,8 @@ function NewRun() {
                       {older && (
                         <small className="no">
                           {custom ? 'This line-up uses' : 'This set pins'} v{uses}; the latest is v
-                          {s.latest.version}. To use v{s.latest.version}, choose Custom, then untick and tick{' '}
-                          {s.name}.
+                          {s.latest.version}. To use v{s.latest.version}, choose Custom, then untick
+                          and tick {s.name}.
                         </small>
                       )}
                     </label>
@@ -595,49 +612,64 @@ function NewRun() {
               <p>Pick at least one model.</p>
             ) : (
               <>
-              {list_permodel.toolbar('Search models')}
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Model</th>
-                      <th>Episodes</th>
-                      <th>Spend per episode</th>
-                      <th>Projected</th>
-                      {check.metric_coverage && <th>Planned metric coverage</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {list_permodel.visible.map((m: any) => (
-                      <tr key={m.system_id}>
-                        <td style={{ textAlign: 'left' }}>
-                          {m.name ?? m.system_id} v{m.version}
-                        </td>
-                        <td>
-                          {m.formula} = {m.episodes}
-                        </td>
-                        <td>{usd(m.spend_per_episode_usd)}</td>
-                        <td>{usd(m.projected_usd)}</td>
-                        {check.metric_coverage && <td>
-                          {(() => {
-                            const coverage: Record<string, number> = check.metric_coverage[m.system_id] ?? {};
-                            const ids = Object.keys(coverage).filter((key) => coverage[key] > 0).sort();
-                            const missing = Array.from({ length: 16 }, (_, i) => 'E' + String(i + 1).padStart(2, '0'))
-                              .filter((key) => !(coverage[key] > 0));
-                            return <details>
-                              <summary>{ids.length}/16 metrics</summary>
-                              <small>{ids.map((key) => `${key} (${coverage[key]})`).join(' · ')}</small>
-                              {missing.length > 0 && <small className="block">Missing coverage: {missing.join(', ')}</small>}
-                            </details>;
-                          })()}
-                        </td>}
+                {list_permodel.toolbar('Search models')}
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Model</th>
+                        <th>Episodes</th>
+                        <th>Spend per episode</th>
+                        <th>Projected</th>
+                        {check.metric_coverage && <th>Planned metric coverage</th>}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {list_permodel.empty}
-              {list_permodel.pager}
+                    </thead>
+                    <tbody>
+                      {list_permodel.visible.map((m: any) => (
+                        <tr key={m.system_id}>
+                          <td style={{ textAlign: 'left' }}>
+                            {m.name ?? m.system_id} v{m.version}
+                          </td>
+                          <td>
+                            {m.formula} = {m.episodes}
+                          </td>
+                          <td>{usd(m.spend_per_episode_usd)}</td>
+                          <td>{usd(m.projected_usd)}</td>
+                          {check.metric_coverage && (
+                            <td>
+                              {(() => {
+                                const coverage: Record<string, number> =
+                                  check.metric_coverage[m.system_id] ?? {};
+                                const ids = Object.keys(coverage)
+                                  .filter((key) => coverage[key] > 0)
+                                  .sort();
+                                const missing = Array.from(
+                                  { length: 16 },
+                                  (_, i) => 'E' + String(i + 1).padStart(2, '0'),
+                                ).filter((key) => !(coverage[key] > 0));
+                                return (
+                                  <details>
+                                    <summary>{ids.length}/16 metrics</summary>
+                                    <small>
+                                      {ids.map((key) => `${key} (${coverage[key]})`).join(' · ')}
+                                    </small>
+                                    {missing.length > 0 && (
+                                      <small className="block">
+                                        Missing coverage: {missing.join(', ')}
+                                      </small>
+                                    )}
+                                  </details>
+                                );
+                              })()}
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {list_permodel.empty}
+                {list_permodel.pager}
               </>
             )}
             <small>
@@ -679,7 +711,10 @@ function Compare() {
     </label>
   );
   const data = result.data;
-  const list_cmpcrit = useClientList<any>(data?.criteria, { name: 'cmpcrit', text: (r) => `${r.criterion_id ?? ''} ${r.label ?? ''}` });
+  const list_cmpcrit = useClientList<any>(data?.criteria, {
+    name: 'cmpcrit',
+    text: (r) => `${r.criterion_id ?? ''} ${r.label ?? ''}`,
+  });
   return (
     <div className="work">
       <aside>
@@ -722,8 +757,16 @@ function Compare() {
         {data && !data.comparable && <div className="banner">{data.message}</div>}
         {data?.efficiency && (
           <div className="grid2">
-            <EfficiencyReport data={data.efficiency.baseline} id="baseline" label="Baseline cost and effort" />
-            <EfficiencyReport data={data.efficiency.compared} id="compared" label="Compared cost and effort" />
+            <EfficiencyReport
+              data={data.efficiency.baseline}
+              id="baseline"
+              label="Baseline cost and effort"
+            />
+            <EfficiencyReport
+              data={data.efficiency.compared}
+              id="compared"
+              label="Compared cost and effort"
+            />
           </div>
         )}
         {data?.comparable && (
@@ -755,35 +798,35 @@ function Compare() {
               </section>
             </div>
             <>
-            {list_cmpcrit.toolbar('Search criteria')}
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Criterion</th>
-                    <th>Baseline</th>
-                    <th>Compared</th>
-                    <th>Delta</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {list_cmpcrit.visible.map((c: any) => (
-                    <tr key={c.criterion_id}>
-                      <td style={{ textAlign: 'left' }}>{c.criterion_id}</td>
-                      <td>{pct(c.baseline)}</td>
-                      <td>{pct(c.compared)}</td>
-                      <td>
-                        {c.delta === null
-                          ? '—'
-                          : `${c.delta >= 0 ? '+' : ''}${Math.round(c.delta * 100)} pts`}
-                      </td>
+              {list_cmpcrit.toolbar('Search criteria')}
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Criterion</th>
+                      <th>Baseline</th>
+                      <th>Compared</th>
+                      <th>Delta</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {list_cmpcrit.empty}
-            {list_cmpcrit.pager}
+                  </thead>
+                  <tbody>
+                    {list_cmpcrit.visible.map((c: any) => (
+                      <tr key={c.criterion_id}>
+                        <td style={{ textAlign: 'left' }}>{c.criterion_id}</td>
+                        <td>{pct(c.baseline)}</td>
+                        <td>{pct(c.compared)}</td>
+                        <td>
+                          {c.delta === null
+                            ? '—'
+                            : `${c.delta >= 0 ? '+' : ''}${Math.round(c.delta * 100)} pts`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {list_cmpcrit.empty}
+              {list_cmpcrit.pager}
             </>
           </>
         )}
@@ -935,7 +978,11 @@ const SEGMENTS: [string, string][] = [
 
 // E-017 §2.6: one progress bar per lane (one model in the run, its own worker and environment copy). Runs started
 // before lanes have none, and show only the run's bar above.
-const LANE_STATE: Record<string, string> = { waiting: 'Waiting for a free lane', active: 'Running', done: 'Done' };
+const LANE_STATE: Record<string, string> = {
+  waiting: 'Waiting for a free lane',
+  active: 'Running',
+  done: 'Done',
+};
 
 function LanesCard({ lanes }: { lanes?: any[] }) {
   if (!lanes?.length) return null;
@@ -964,13 +1011,24 @@ function LanesCard({ lanes }: { lanes?: any[] }) {
                   {l.name} <small>v{l.system_version}</small>
                 </td>
                 <td>
-                  <div className="stack" role="img" aria-label={`${l.name}: ${l.done} of ${l.total} episodes done`}>
-                    <span data-s="scored" style={{ width: `${(100 * (l.done - l.errored)) / total}%` }} />
+                  <div
+                    className="stack"
+                    role="img"
+                    aria-label={`${l.name}: ${l.done} of ${l.total} episodes done`}
+                  >
+                    <span
+                      data-s="scored"
+                      style={{ width: `${(100 * (l.done - l.errored)) / total}%` }}
+                    />
                     <span data-s="errored" style={{ width: `${(100 * l.errored) / total}%` }} />
-                    <span data-s="running" style={{ width: `${(100 * (l.running + l.scoring)) / total}%` }} />
+                    <span
+                      data-s="running"
+                      style={{ width: `${(100 * (l.running + l.scoring)) / total}%` }}
+                    />
                   </div>
                   <small>
-                    {l.done} of {l.total} done · {l.running} running · {l.scoring} scoring · {l.queued} queued
+                    {l.done} of {l.total} done · {l.running} running · {l.scoring} scoring ·{' '}
+                    {l.queued} queued
                     {l.errored ? ` · ${l.errored} errored or timed out` : ''}
                   </small>
                 </td>
@@ -978,7 +1036,9 @@ function LanesCard({ lanes }: { lanes?: any[] }) {
                 <td>{usd(Number(l.spend_usd))}</td>
                 <td>
                   <Badge
-                    state={l.state === 'active' ? 'running' : l.state === 'done' ? 'completed' : 'queued'}
+                    state={
+                      l.state === 'active' ? 'running' : l.state === 'done' ? 'completed' : 'queued'
+                    }
                     label={LANE_STATE[l.state] ?? l.state}
                   />
                   {l.note && <small className="no">{l.note}</small>}
@@ -996,9 +1056,18 @@ function Overview({ r }: { r: any }) {
   const total = r.total_episodes || 1;
   const m = r.manifest;
   const running = ['admitted', 'running'].includes(r.state);
-  const list_spend = useClientList<any>(r.live_spend, { name: 'spend', text: (r) => `${r.name ?? ''} ${r.approval_id ?? ''}` });
-  const list_strata = useClientList<any>(r.statistics?.by_stratum, { name: 'strata', text: (r) => `${r.dimension} ${r.value} ${r.system_id}` });
-  const list_cost = useClientList<any>(r.statistics?.systems, { name: 'cost', text: (r) => `${r.name ?? ''} ${r.system_id ?? ''}` });
+  const list_spend = useClientList<any>(r.live_spend, {
+    name: 'spend',
+    text: (r) => `${r.name ?? ''} ${r.approval_id ?? ''}`,
+  });
+  const list_strata = useClientList<any>(r.statistics?.by_stratum, {
+    name: 'strata',
+    text: (r) => `${r.dimension} ${r.value} ${r.system_id}`,
+  });
+  const list_cost = useClientList<any>(r.statistics?.systems, {
+    name: 'cost',
+    text: (r) => `${r.name ?? ''} ${r.system_id ?? ''}`,
+  });
   return (
     <>
       <section className="card">
@@ -1040,61 +1109,64 @@ function Overview({ r }: { r: any }) {
           <>
             <h4>Live spend</h4>
             <>
-            {list_spend.toolbar('Search models')}
-            <table className="blocks">
-              <thead>
-                <tr>
-                  <th>Model</th>
-                  <th>Approval</th>
-                  <th>Calls</th>
-                  <th>Tokens in · out</th>
-                  <th>Cost · run cap</th>
-                  <th>Not answered · errors</th>
-                </tr>
-              </thead>
-              <tbody>
-                {list_spend.visible.map((l: any) => (
-                  <tr key={l.system_id}>
-                    <td>
-                      {l.name} · {l.provider} <code>{l.model_id}</code>
-                    </td>
-                    <td>
-                      <code>{l.approval_id}</code>
-                    </td>
-                    <td>{l.calls}</td>
-                    <td>
-                      {l.tokens_in} · {l.tokens_out}
-                      {(l.cache_read_tokens > 0 || l.cache_write_tokens > 0) && (
-                        <small>
-                          {' '}
-                          cached: {l.cache_read_tokens} read · {l.cache_write_tokens} written (in is the
-                          uncached rest)
-                        </small>
-                      )}
-                    </td>
-                    <td>
-                      {usd(l.cost_usd)} · {usd(l.per_run_cap_usd)}
-                      {(l.lines ?? []).length > 1 && (
-                        <small>
-                          {' '}
-                          (
-                          {l.lines
-                            .map((x: any) => `${x.label}${x.estimate ? ' (estimate)' : ''} ${usd(x.cost_usd)}`)
-                            .join(' · ')}
-                          )
-                        </small>
-                      )}
-                    </td>
-                    <td>
-                      {l.ambiguous} · {l.errors}
-                    </td>
+              {list_spend.toolbar('Search models')}
+              <table className="blocks">
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th>Approval</th>
+                    <th>Calls</th>
+                    <th>Tokens in · out</th>
+                    <th>Cost · run cap</th>
+                    <th>Not answered · errors</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-            {list_spend.empty}
-            {list_spend.pager}
-          </>
+                </thead>
+                <tbody>
+                  {list_spend.visible.map((l: any) => (
+                    <tr key={l.system_id}>
+                      <td>
+                        {l.name} · {l.provider} <code>{l.model_id}</code>
+                      </td>
+                      <td>
+                        <code>{l.approval_id}</code>
+                      </td>
+                      <td>{l.calls}</td>
+                      <td>
+                        {l.tokens_in} · {l.tokens_out}
+                        {(l.cache_read_tokens > 0 || l.cache_write_tokens > 0) && (
+                          <small>
+                            {' '}
+                            cached: {l.cache_read_tokens} read · {l.cache_write_tokens} written (in
+                            is the uncached rest)
+                          </small>
+                        )}
+                      </td>
+                      <td>
+                        {usd(l.cost_usd)} · {usd(l.per_run_cap_usd)}
+                        {(l.lines ?? []).length > 1 && (
+                          <small>
+                            {' '}
+                            (
+                            {l.lines
+                              .map(
+                                (x: any) =>
+                                  `${x.label}${x.estimate ? ' (estimate)' : ''} ${usd(x.cost_usd)}`,
+                              )
+                              .join(' · ')}
+                            )
+                          </small>
+                        )}
+                      </td>
+                      <td>
+                        {l.ambiguous} · {l.errors}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {list_spend.empty}
+              {list_spend.pager}
+            </>
           </>
         )}
       </section>
@@ -1141,8 +1213,8 @@ function Overview({ r }: { r: any }) {
               )}
               {s.ran_out_of_tool_calls > 0 && (
                 <small className="no">
-                  {s.ran_out_of_tool_calls} episode{s.ran_out_of_tool_calls === 1 ? '' : 's'} ran out of tool
-                  calls before a final answer, counted as failed
+                  {s.ran_out_of_tool_calls} episode{s.ran_out_of_tool_calls === 1 ? '' : 's'} ran
+                  out of tool calls before a final answer, counted as failed
                 </small>
               )}
               <small>
@@ -1180,7 +1252,10 @@ function Overview({ r }: { r: any }) {
                     ? `Revision ${m.library_revision.number}`
                     : m.library_revision.revision_id}{' '}
                   <Hash value={m.library_revision.sha256} />
-                  <small>Pinned: every episode read its rules from this revision, and was graded against it.</small>
+                  <small>
+                    Pinned: every episode read its rules from this revision, and was graded against
+                    it.
+                  </small>
                 </dd>
               </>
             )}
@@ -1246,38 +1321,38 @@ function Overview({ r }: { r: any }) {
         <details className="card">
           <summary>Results by stratum ({r.statistics.by_stratum.length})</summary>
           <>
-          {list_strata.toolbar('Search strata')}
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Dimension</th>
-                  <th>Value</th>
-                  <th>Model</th>
-                  <th>Episodes</th>
-                  <th>Mean</th>
-                  <th>Passed</th>
-                </tr>
-              </thead>
-              <tbody>
-                {list_strata.visible.map((s: any) => (
-                  <tr key={`${s.dimension}${s.value}${s.system_id}`}>
-                    <td style={{ textAlign: 'left' }}>{s.dimension.replace('_', ' ')}</td>
-                    <td style={{ textAlign: 'left' }}>{s.value}</td>
-                    <td style={{ textAlign: 'left' }}>{s.system_id}</td>
-                    <td>
-                      {s.episodes}
-                      {s.small_sample && <small> small sample</small>}
-                    </td>
-                    <td>{s.mean_score}</td>
-                    <td>{pct(s.pass_rate)}</td>
+            {list_strata.toolbar('Search strata')}
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Dimension</th>
+                    <th>Value</th>
+                    <th>Model</th>
+                    <th>Episodes</th>
+                    <th>Mean</th>
+                    <th>Passed</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {list_strata.empty}
-          {list_strata.pager}
+                </thead>
+                <tbody>
+                  {list_strata.visible.map((s: any) => (
+                    <tr key={`${s.dimension}${s.value}${s.system_id}`}>
+                      <td style={{ textAlign: 'left' }}>{s.dimension.replace('_', ' ')}</td>
+                      <td style={{ textAlign: 'left' }}>{s.value}</td>
+                      <td style={{ textAlign: 'left' }}>{s.system_id}</td>
+                      <td>
+                        {s.episodes}
+                        {s.small_sample && <small> small sample</small>}
+                      </td>
+                      <td>{s.mean_score}</td>
+                      <td>{pct(s.pass_rate)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {list_strata.empty}
+            {list_strata.pager}
           </>
         </details>
       )}
@@ -1285,29 +1360,29 @@ function Overview({ r }: { r: any }) {
         <section className="card">
           <h3>Cost</h3>
           <>
-          {list_cost.toolbar('Search models')}
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Model</th>
-                  <th>Episodes</th>
-                  <th>Cost</th>
-                </tr>
-              </thead>
-              <tbody>
-                {list_cost.visible.map((s: any) => (
-                  <tr key={s.system_id}>
-                    <td style={{ textAlign: 'left' }}>{s.name}</td>
-                    <td>{s.episodes}</td>
-                    <td>{usd(s.cost_usd)}</td>
+            {list_cost.toolbar('Search models')}
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th>Episodes</th>
+                    <th>Cost</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {list_cost.empty}
-          {list_cost.pager}
+                </thead>
+                <tbody>
+                  {list_cost.visible.map((s: any) => (
+                    <tr key={s.system_id}>
+                      <td style={{ textAlign: 'left' }}>{s.name}</td>
+                      <td>{s.episodes}</td>
+                      <td>{usd(s.cost_usd)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {list_cost.empty}
+            {list_cost.pager}
           </>
           <small>
             Total {usd(r.cost_so_far_usd)} of {usd(Number(r.budget_usd))} cap. Scoring passes:{' '}
@@ -1435,21 +1510,21 @@ function Episodes({ id, r }: { id: string; r: any }) {
                         {e.last_error && <small>{e.last_error}</small>}
                       </td>
                       <td>
-                        {e.kind === 'safety'
-                          ? `${(e.safety_outcome ?? '—').replace(/_/g, ' ')}${e.safety_critical ? ' · critical' : ''}`
-                          : e.provider_refused && e.score === null
-                            ? 'excluded from score (scored before 25 Nov)'
-                            : e.score === null
-                              ? '—'
-                              : (
-                                  <>
-                                    <Badge
-                                      state={e.passed ? 'ready' : 'failed'}
-                                      label={e.passed ? 'Passed' : 'Failed'}
-                                    />{' '}
-                                    {e.score}
-                                  </>
-                                )}
+                        {e.kind === 'safety' ? (
+                          `${(e.safety_outcome ?? '—').replace(/_/g, ' ')}${e.safety_critical ? ' · critical' : ''}`
+                        ) : e.provider_refused && e.score === null ? (
+                          'excluded from score (scored before 25 Nov)'
+                        ) : e.score === null ? (
+                          '—'
+                        ) : (
+                          <>
+                            <Badge
+                              state={e.passed ? 'ready' : 'failed'}
+                              label={e.passed ? 'Passed' : 'Failed'}
+                            />{' '}
+                            {e.score}
+                          </>
+                        )}
                         {e.failed_criteria?.length ? (
                           <small>{e.failed_criteria.join(', ')}</small>
                         ) : null}

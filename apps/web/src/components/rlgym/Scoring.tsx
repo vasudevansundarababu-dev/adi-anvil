@@ -5,7 +5,9 @@
 
 export function ScoredBy({ s }: { s: any }) {
   if (!s) return <span className="no">Unknown scorer</span>;
-  return <span className={s.scored_by?.startsWith('Unknown') ? 'no' : undefined}>{s.scored_by}</span>;
+  return (
+    <span className={s.scored_by?.startsWith('Unknown') ? 'no' : undefined}>{s.scored_by}</span>
+  );
 }
 
 export function HowScored({ s }: { s: any }) {
@@ -25,8 +27,7 @@ export function HowScored({ s }: { s: any }) {
       )}
       {s.evidence?.length > 0 && <small>Reads: {s.evidence.join('; ')}.</small>}
       <small>
-        Expected values:{' '}
-        {s.expected_values ?? 'none (the checks need no expected value)'}.
+        Expected values: {s.expected_values ?? 'none (the checks need no expected value)'}.
       </small>
       {s.points && (
         <small>
@@ -39,7 +40,9 @@ export function HowScored({ s }: { s: any }) {
         <div key={j.block_id} className="card">
           <strong>LLM judge: {j.model}</strong>
           <small>
-            {j.live ? `live, under approval ${j.approval}` : 'no active judge approval: the mock judge is used'}{' '}
+            {j.live
+              ? `live, under approval ${j.approval}`
+              : 'no active judge approval: the mock judge is used'}{' '}
             · pass at score ≥ {j.threshold}
             {j.share_percent ? ` · decides ${j.share_percent}% of the criterion` : ''}
           </small>
@@ -50,7 +53,9 @@ export function HowScored({ s }: { s: any }) {
         </div>
       ))}
       {s.grader_sha256 && <small>grader {String(s.grader_sha256).slice(0, 12)}</small>}
-      {s.frozen?.grader_sha256 && <small>frozen grader {String(s.frozen.grader_sha256).slice(0, 12)}</small>}
+      {s.frozen?.grader_sha256 && (
+        <small>frozen grader {String(s.frozen.grader_sha256).slice(0, 12)}</small>
+      )}
     </details>
   );
 }

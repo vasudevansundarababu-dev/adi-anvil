@@ -44,9 +44,12 @@ KINDS = {
     "targeted_clarification": "trace",
     "closure_receipt": "state",
 }
-_ADAPTER = TypeAdapter(Annotated[
-    ExactInteger | GroundedTransaction | TargetedClarification | ClosureReceipt, Field(discriminator="kind")
-])
+_ADAPTER = TypeAdapter(
+    Annotated[
+        ExactInteger | GroundedTransaction | TargetedClarification | ClosureReceipt,
+        Field(discriminator="kind"),
+    ]
+)
 
 
 def parse(value):

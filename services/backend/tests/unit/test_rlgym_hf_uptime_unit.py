@@ -19,8 +19,16 @@ from anvil.rlgym.common import GymError
 from anvil.rlgym.live import approvals
 from anvil.rlgym.runs import worker
 
-HOURLY = {"id": "la-hf", "provider": "huggingface", "model_id": "openai/gpt-oss-120b", "price_per_hour_usd": "2.75",
-          "price_in_per_mtok_usd": "0", "price_out_per_mtok_usd": "0", "per_run_cap_usd": "10", "total_cap_usd": "50"}
+HOURLY = {
+    "id": "la-hf",
+    "provider": "huggingface",
+    "model_id": "openai/gpt-oss-120b",
+    "price_per_hour_usd": "2.75",
+    "price_in_per_mtok_usd": "0",
+    "price_out_per_mtok_usd": "0",
+    "per_run_cap_usd": "10",
+    "total_cap_usd": "50",
+}
 TOKENS = {**HOURLY, "price_per_hour_usd": None}
 
 
@@ -50,14 +58,23 @@ class Conn:
 
 def test_an_uptime_line_is_recorded_apart_from_model_calls():
     c = Conn()
-    cost = approvals.record_uptime(c, "ws", HOURLY, 125.0, note="endpoint wake", run_id="run-1", episode_id="e1")
+    cost = approvals.record_uptime(
+        c, "ws", HOURLY, 125.0, note="endpoint wake", run_id="run-1", episode_id="e1"
+    )
     sql, params = c.sql[-1]
     assert "INSERT INTO systems.live_calls" in sql
     assert params[2] == "uptime" and "ok" in params and "endpoint wake" in params
     assert cost == approvals.uptime_cost(HOURLY, 125.0)
     c = Conn()
-    approvals.record_uptime(c, "ws", HOURLY, 900, note="idle until scale-to-zero (estimate, 15 min)", run_id="r",
-                            estimate=True)
+    approvals.record_uptime(
+        c,
+        "ws",
+        HOURLY,
+        900,
+        note="idle until scale-to-zero (estimate, 15 min)",
+        run_id="r",
+        estimate=True,
+    )
     assert "estimate" in c.sql[-1][1]
 
 
@@ -71,7 +88,11 @@ def wake_env(monkeypatch):
             now[0] += 140.0  # two minutes and twenty seconds asleep
             if rec["fail"]:
                 raise GymError("LIVE_UNAVAILABLE", "The endpoint did not wake within 10 min")
-            return {"waited_s": 140.0, "served_model": "openai/gpt-oss-120b", "max_model_len": 131072}
+            return {
+                "waited_s": 140.0,
+                "served_model": "openai/gpt-oss-120b",
+                "max_model_len": 131072,
+            }
 
     class Scope:
         def __init__(self, ws=None):
@@ -87,27 +108,53 @@ def wake_env(monkeypatch):
     monkeypatch.setattr(worker, "system_scope", Scope)
     monkeypatch.setattr(worker.time, "monotonic", lambda: now[0])
     # E-017: the full wake is reserved (row lock), not checked; the reservation id, or None without room.
-    monkeypatch.setattr(approvals, "reserve", lambda ws, a, worst, use, **k: (rec.setdefault("worst", worst) and 1) if rec["room"] else None)
+    monkeypatch.setattr(
+        approvals,
+        "reserve",
+        lambda ws, a, worst, use, **k: (
+            (rec.setdefault("worst", worst) and 1) if rec["room"] else None
+        ),
+    )
     monkeypatch.setattr(worker, "manifest_of", lambda episode: {})
     monkeypatch.setattr(worker, "_lane_caps", lambda ws, m: [])
-    monkeypatch.setattr(worker, "_begin_live_dispatch",
-                        lambda c, episode, hold, seconds: rec["lease"].append((hold, seconds)))
-    monkeypatch.setattr(approvals, "record_uptime",
-                        lambda c, ws, a, seconds, **k: rec["uptime"].append((seconds, k)) or approvals.uptime_cost(a, seconds))
+    monkeypatch.setattr(
+        worker,
+        "_begin_live_dispatch",
+        lambda c, episode, hold, seconds: rec["lease"].append((hold, seconds)),
+    )
+    monkeypatch.setattr(
+        approvals,
+        "record_uptime",
+        lambda c, ws, a, seconds, **k: (
+            rec["uptime"].append((seconds, k)) or approvals.uptime_cost(a, seconds)
+        ),
+    )
     return rec
 
 
 EP = {"id": "e1", "workspace_id": "ws", "run_id": "run-1", "system_id": "hf-gpt-oss", "tries": 1}
 RUN = {"id": "run-1", "episode_timeout_s": 600}
-MODEL = {"live": {"approval_id": "la-hf", "serving": {"engine": "vllm", "endpoint_url": "https://x.endpoints.huggingface.cloud"}}}
+MODEL = {
+    "live": {
+        "approval_id": "la-hf",
+        "serving": {"engine": "vllm", "endpoint_url": "https://x.endpoints.huggingface.cloud"},
+    }
+}
 
 
 def test_the_wake_is_metered_and_charged_to_the_run(wake_env):
     woke = worker._wake_endpoint(EP, RUN, MODEL)
     assert woke["waited_s"] == 140.0
-    (seconds, k), = wake_env["uptime"]
-    assert seconds == 140.0 and k["note"] == "endpoint wake" and k["run_id"] == "run-1" and k["episode_id"] == "e1"
-    assert wake_env["worst"] == approvals.uptime_cost(HOURLY, 600)  # a full 10-minute wake, checked first
+    ((seconds, k),) = wake_env["uptime"]
+    assert (
+        seconds == 140.0
+        and k["note"] == "endpoint wake"
+        and k["run_id"] == "run-1"
+        and k["episode_id"] == "e1"
+    )
+    assert wake_env["worst"] == approvals.uptime_cost(
+        HOURLY, 600
+    )  # a full 10-minute wake, checked first
     assert wake_env["lease"] == [(1, 1260)]
 
 
@@ -141,22 +188,53 @@ def test_the_meter_runs_from_the_runs_last_metered_moment():
 
 def test_the_idle_tail_is_recorded_at_the_runs_end_as_an_estimate(monkeypatch):
     seen = []
-    monkeypatch.setattr(approvals, "record_uptime", lambda c, ws, a, seconds, **k: seen.append((a["id"], seconds, k)))
-    manifest = {"manifest": {"models": [
-        {"system_id": "hf", "live": {"approval_id": "la-hf"}},
-        {"system_id": "haiku", "live": {"approval_id": "la-tok"}},
-        {"system_id": "mock"},
-    ]}}
-    c = Conn([{"manifest": manifest["manifest"]}, dict(HOURLY), {"n": 3}, dict(TOKENS, id="la-tok"), {"n": 9}])
+    monkeypatch.setattr(
+        approvals,
+        "record_uptime",
+        lambda c, ws, a, seconds, **k: seen.append((a["id"], seconds, k)),
+    )
+    manifest = {
+        "manifest": {
+            "models": [
+                {"system_id": "hf", "live": {"approval_id": "la-hf"}},
+                {"system_id": "haiku", "live": {"approval_id": "la-tok"}},
+                {"system_id": "mock"},
+            ]
+        }
+    }
+    c = Conn(
+        [
+            {"manifest": manifest["manifest"]},
+            dict(HOURLY),
+            {"n": 3},
+            dict(TOKENS, id="la-tok"),
+            {"n": 9},
+        ]
+    )
     worker._idle_tail(c, "ws", {"id": "run-1"})
-    assert seen == [("la-hf", 900, {"note": "idle until scale-to-zero (estimate, 15 min)", "run_id": "run-1",
-                                     "estimate": True})]
+    assert seen == [
+        (
+            "la-hf",
+            900,
+            {
+                "note": "idle until scale-to-zero (estimate, 15 min)",
+                "run_id": "run-1",
+                "estimate": True,
+            },
+        )
+    ]
 
 
 def test_no_calls_no_idle_tail(monkeypatch):
     seen = []
     monkeypatch.setattr(approvals, "record_uptime", lambda *a, **k: seen.append(a))
-    c = Conn([{"manifest": {"models": [{"system_id": "hf", "live": {"approval_id": "la-hf"}}]}}, dict(HOURLY), {"n": 0}])
+    c = Conn(
+        [
+            {"manifest": {"models": [{"system_id": "hf", "live": {"approval_id": "la-hf"}}]}},
+            dict(HOURLY),
+            {"n": 0},
+        ]
+    )
     worker._idle_tail(c, "ws", {"id": "run-1"})
     assert seen == []
 
@@ -187,8 +265,17 @@ def test_migration_widens_use_and_status_only():
     root = Path(__file__).resolve().parents[4]
     sql = (root / "services/backend/migrations/078_rlgym_uptime_lines.sql").read_text()
     assert "'uptime'" in sql and "'estimate'" in sql
-    for keep in ("'agent'", "'judge'", "'generator'", "'probe'", "'key_test'", "'ok'", "'error'", "'ambiguous'",
-                 "'refused'"):
+    for keep in (
+        "'agent'",
+        "'judge'",
+        "'generator'",
+        "'probe'",
+        "'key_test'",
+        "'ok'",
+        "'error'",
+        "'ambiguous'",
+        "'refused'",
+    ):
         assert keep in sql
     assert "DROP TABLE" not in sql and "DELETE" not in sql and "UPDATE" not in sql
     assert (root / "services/backend/alembic/versions/078_rlgym_uptime_lines.py").exists()

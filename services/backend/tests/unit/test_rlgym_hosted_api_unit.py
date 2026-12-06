@@ -25,22 +25,34 @@ def gateway():
 
     def handler(r):
         seen.append(r)
-        return httpx.Response(200, json={
-            "id": "c1", "model": "meta-llama/x",
-            "choices": [{"message": {"content": '{"tool": "a"}'}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 100, "completion_tokens": 5},
-        })
+        return httpx.Response(
+            200,
+            json={
+                "id": "c1",
+                "model": "meta-llama/x",
+                "choices": [{"message": {"content": '{"tool": "a"}'}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 5},
+            },
+        )
 
-    g = gw.Gateway(transport=httpx.MockTransport(handler),
-                   credentials={p: SecretStr(f"key-for-{p}") for p in gw.PROVIDERS})
+    g = gw.Gateway(
+        transport=httpx.MockTransport(handler),
+        credentials={p: SecretStr(f"key-for-{p}") for p in gw.PROVIDERS},
+    )
     return g, seen
 
 
 @pytest.mark.parametrize("provider", sorted(EXPECTED))
 def test_each_provider_posts_to_its_fixed_url_with_its_own_key(provider):
     g, seen = gateway()
-    out = g.complete(provider, "meta-llama/x", MSGS, max_output_tokens=16000, timeout_s=300,
-                     serving={"endpoint_url": "https://evil.example.com"})  # a URL in serving is never used
+    out = g.complete(
+        provider,
+        "meta-llama/x",
+        MSGS,
+        max_output_tokens=16000,
+        timeout_s=300,
+        serving={"endpoint_url": "https://evil.example.com"},
+    )  # a URL in serving is never used
     url, key_name = EXPECTED[provider]
     assert str(seen[0].url) == url
     assert seen[0].headers["authorization"] == f"Bearer key-for-{provider}"

@@ -10,7 +10,12 @@ from anvil.rlgym.results import report
 from anvil.rlgym.scoring import service as scoring
 
 EVS = [
-    {"criterion_id": "rules_applied", "configuration_id": "c:rules_applied", "version": 2, "weight": 10},
+    {
+        "criterion_id": "rules_applied",
+        "configuration_id": "c:rules_applied",
+        "version": 2,
+        "weight": 10,
+    },
     {"criterion_id": "rationale", "configuration_id": "c:rationale", "version": 4, "weight": 5},
 ]
 
@@ -27,16 +32,23 @@ class Rec:
 
 
 def test_the_reason_is_the_owners():
-    assert scoring.REFUSED_REASON == "provider refused (safety classifier); counted as failed per owner, 25 Nov"
+    assert (
+        scoring.REFUSED_REASON
+        == "provider refused (safety classifier); counted as failed per owner, 25 Nov"
+    )
 
 
 def test_a_refused_episode_is_failed_at_zero_without_grading(monkeypatch):
-    monkeypatch.setattr(scoring, "score_case", lambda *a, **k: (_ for _ in ()).throw(AssertionError("graded")))
+    monkeypatch.setattr(
+        scoring, "score_case", lambda *a, **k: (_ for _ in ()).throw(AssertionError("graded"))
+    )
     c = Rec()
     episode = {"id": "e1", "run_id": "run-1"}
     pass_row = {"id": "p1", "evaluator_versions": EVS}
     sealed = {"sealed_sha256": "s" * 64, "bundle_ref": "b"}
-    out = scoring._score_refused(c, "ws", episode, pass_row, {}, sealed, {"refusals": 2, "turns": [27, 35]})
+    out = scoring._score_refused(
+        c, "ws", episode, pass_row, {}, sealed, {"refusals": 2, "turns": [27, 35]}
+    )
     assert out["score"] == 0 and out["passed"] is False
     assert out["failed"] == ["rationale", "rules_applied"]
     assert out["provider_refused"]["refusals"] == 2
@@ -92,6 +104,12 @@ def test_weights_are_decimal_safe():
     c = Rec()
     evs = [{**EVS[0], "weight": Decimal("10")}]
     out = scoring._score_refused(
-        c, "ws", {"id": "e1"}, {"id": "p1", "evaluator_versions": evs}, {}, {"sealed_sha256": "s"}, {"refusals": 2}
+        c,
+        "ws",
+        {"id": "e1"},
+        {"id": "p1", "evaluator_versions": evs},
+        {},
+        {"sealed_sha256": "s"},
+        {"refusals": 2},
     )
     assert out["failed"] == ["rules_applied"]

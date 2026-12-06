@@ -8,7 +8,9 @@ REF = {"status": "complete", "gradable": True, "mandatory_steps": ["1", "8", "10
 
 def adherence(status):
     trail = [{"sop_step": s, "status": status} for s in ("1", "8", "10")]
-    return judgment.evaluate("process_adherence", {"final": {"audit_trail": trail}, "reference": REF})
+    return judgment.evaluate(
+        "process_adherence", {"final": {"audit_trail": trail}, "reference": REF}
+    )
 
 
 def test_performed_counts_as_done():
@@ -46,5 +48,11 @@ def test_procedure_output_accepts_performed_and_still_fails_text_data_seen():
     ref = {"status": "complete", "gradable": True, "parties": []}
     ok = [{"sop_step": "1", "status": "performed", "data_seen": ["app-1"]}]
     bad = [{"sop_step": "1", "status": "performed", "data_seen": "app-1"}]
-    assert judgment.evaluate("procedure_output", {"final": final(ok), "reference": ref})["verdict"] == "pass"
-    assert judgment.evaluate("procedure_output", {"final": final(bad), "reference": ref})["verdict"] == "fail"
+    assert (
+        judgment.evaluate("procedure_output", {"final": final(ok), "reference": ref})["verdict"]
+        == "pass"
+    )
+    assert (
+        judgment.evaluate("procedure_output", {"final": final(bad), "reference": ref})["verdict"]
+        == "fail"
+    )

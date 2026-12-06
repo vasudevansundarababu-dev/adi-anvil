@@ -26,13 +26,17 @@ export function duration(after: any): string {
     ['hours', 'h'],
     ['minutes', 'min'],
   ];
-  const out = parts.filter(([k]) => typeof after[k] === 'number' && after[k] > 0).map(([k, u]) => `${after[k]} ${u}`);
+  const out = parts
+    .filter(([k]) => typeof after[k] === 'number' && after[k] > 0)
+    .map(([k, u]) => `${after[k]} ${u}`);
   return out.join(' ') || plain(after);
 }
 
 function v2Call(c: any): string {
   if (!c || typeof c !== 'object') return plain(c);
-  const first = [c.reply, c.outcome].filter((x) => x !== undefined && x !== null && x !== '').map(plain);
+  const first = [c.reply, c.outcome]
+    .filter((x) => x !== undefined && x !== null && x !== '')
+    .map(plain);
   const head = first.length === 2 ? `${first[0]} → ${first[1]}` : first.join('');
   const later = (Array.isArray(c.then) ? c.then : []).map(
     (t: any) => `then ${plain(t?.outcome)} after ${duration(t?.after)}`,
@@ -48,7 +52,10 @@ export function scriptLines(script: any): string[] {
   if (!script || typeof script !== 'object') return [];
   const steps = Array.isArray(script.scripts) ? script.scripts : [];
   const lines = steps.map((s: any) => {
-    const match = s?.match && typeof s.match === 'object' && Object.keys(s.match).length ? ` ${JSON.stringify(s.match)}` : '';
+    const match =
+      s?.match && typeof s.match === 'object' && Object.keys(s.match).length
+        ? ` ${JSON.stringify(s.match)}`
+        : '';
     const calls = (Array.isArray(s?.calls) ? s.calls : []).map(
       (c: any, i: number) => `call ${i + 1}: ${v2Call(c) || 'as the environment answers'}`,
     );

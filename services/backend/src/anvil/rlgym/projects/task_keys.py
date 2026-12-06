@@ -28,13 +28,21 @@ def reference_scope(manifest, episode):
     environment version (Studio's references; every KYC task)."""
     env = (manifest.get("environment") or {}).get("version_id")
     task = next(
-        (t for t in manifest.get("tasks") or []
-         if t.get("task_id") == episode.get("task_id") and t.get("revision") == episode.get("task_revision")),
+        (
+            t
+            for t in manifest.get("tasks") or []
+            if t.get("task_id") == episode.get("task_id")
+            and t.get("revision") == episode.get("task_revision")
+        ),
         None,
     )
     from anvil.rlgym.runs.sampling import task_case_ids
 
-    if task and (task.get("scoring") or {}).get("source") == "rubric" and episode.get("case_id") in task_case_ids(task):
+    if (
+        task
+        and (task.get("scoring") or {}).get("source") == "rubric"
+        and episode.get("case_id") in task_case_ids(task)
+    ):
         return scope(env, episode["task_id"], episode["task_revision"])
     return env
 
@@ -79,8 +87,15 @@ def store(c, ws, task_id, revision, environment_version_id, cases):
     where = scope(environment_version_id, task_id, revision)
     problems = []
     for cs in cases:
-        reference = {"source": "authoring", "task_id": task_id, "revision": int(revision), "case_id": cs["case_id"],
-                     **({"case_ref": cs["case_ref"]} if cs.get("case_ref") else {}), "key": cs["key"], **cs["key"]}
+        reference = {
+            "source": "authoring",
+            "task_id": task_id,
+            "revision": int(revision),
+            "case_id": cs["case_id"],
+            **({"case_ref": cs["case_ref"]} if cs.get("case_ref") else {}),
+            "key": cs["key"],
+            **cs["key"],
+        }
         digest = sha(reference)
         have = c.execute(
             "SELECT reference_sha256 FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s AND case_id=%s",
@@ -88,7 +103,9 @@ def store(c, ws, task_id, revision, environment_version_id, cases):
         ).fetchone()
         if have:
             if have["reference_sha256"].strip() != digest:
-                problems.append(f"case {cs['case_id']}: a different key is already stored for r{int(revision)}")
+                problems.append(
+                    f"case {cs['case_id']}: a different key is already stored for r{int(revision)}"
+                )
             continue
         c.execute(
             "INSERT INTO scoring.case_references(workspace_id,environment_version_id,case_id,reference,reference_sha256) VALUES(%s,%s,%s,%s,%s)",

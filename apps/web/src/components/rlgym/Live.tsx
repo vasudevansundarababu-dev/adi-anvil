@@ -100,7 +100,11 @@ export default function LiveApprovals() {
               />
             </p>
             <div className="toolbar">
-              <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search approvals" />
+              <Search
+                value={lq.q}
+                onChange={(v) => lq.set('q', v)}
+                placeholder="Search approvals"
+              />
               <label>
                 <small>State</small>
                 <select
@@ -156,13 +160,17 @@ export default function LiveApprovals() {
                         </small>
                       )}
                       {a.price_per_hour_usd != null && (
-                        <small> · ${Number(a.price_per_hour_usd)} / hour (metered by wall time)</small>
+                        <small>
+                          {' '}
+                          · ${Number(a.price_per_hour_usd)} / hour (metered by wall time)
+                        </small>
                       )}
                       {a.tier_threshold_tokens != null && (
                         <small>
                           {' '}
                           above {Number(a.tier_threshold_tokens).toLocaleString()} prompt tokens: $
-                          {Number(a.price_in_above_per_mtok_usd)} · ${Number(a.price_out_above_per_mtok_usd)}
+                          {Number(a.price_in_above_per_mtok_usd)} · $
+                          {Number(a.price_out_above_per_mtok_usd)}
                           {a.price_cache_read_above_per_mtok_usd != null &&
                             ` · cache write $${Number(a.price_cache_write_above_per_mtok_usd ?? 0)} · read $${Number(a.price_cache_read_above_per_mtok_usd)}`}
                         </small>
@@ -296,10 +304,10 @@ export default function LiveApprovals() {
                 </div>
                 <p>
                   <small>
-                    Optional. Prompt caching: what a cached token costs to write and to read. Without
-                    them a cached token is counted at the input price (a write at 1.25&times;). Prompt
-                    tiers: a model priced higher once a call&rsquo;s prompt is over a size (Haiku 5.5:
-                    100,000 tokens) has a threshold and the prices above it.
+                    Optional. Prompt caching: what a cached token costs to write and to read.
+                    Without them a cached token is counted at the input price (a write at
+                    1.25&times;). Prompt tiers: a model priced higher once a call&rsquo;s prompt is
+                    over a size (Haiku 5.5: 100,000 tokens) has a threshold and the prices above it.
                   </small>
                 </p>
                 <div className="row">
@@ -307,9 +315,9 @@ export default function LiveApprovals() {
                     Hourly price (USD per hour)
                     <input value={form.price_per_hour_usd} onChange={set('price_per_hour_usd')} />
                     <small>
-                      For a model billed by the hour (Hugging Face Inference Endpoint). We count the time from
-                      start-up to the run&rsquo;s last call, with no gaps, plus 15 minutes of idle time at the end.
-                      Set the token prices to 0.
+                      For a model billed by the hour (Hugging Face Inference Endpoint). We count the
+                      time from start-up to the run&rsquo;s last call, with no gaps, plus 15 minutes
+                      of idle time at the end. Set the token prices to 0.
                     </small>
                   </label>
                 </div>

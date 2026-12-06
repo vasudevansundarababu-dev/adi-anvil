@@ -28,13 +28,23 @@ METRICS = (
     ("E15", "Time to first valid action", "s", "Verified first action timestamp"),
     ("E16", "End-to-end state latency", "s", "Verified state completion timestamp"),
 )
-OUTCOMES = ("all", "unsuccessful", "passed", "failed", "refused", "runtime_error", "cancelled", "ungraded")
+OUTCOMES = (
+    "all",
+    "unsuccessful",
+    "passed",
+    "failed",
+    "refused",
+    "runtime_error",
+    "cancelled",
+    "ungraded",
+)
 UNSUCCESSFUL = {"failed", "refused", "runtime_error"}
 
 
 def outcome(episode, refused, rescored=False):
     if any(
-        row.get("verdict") == "environment_error" for row in episode.get("blocked_reasons") or []
+        row.get("verdict") == "environment_error"
+        for row in episode.get("blocked_reasons") or []
         if isinstance(row, dict)
     ):
         return "runtime_error"
@@ -66,21 +76,33 @@ def index(d):
                 skill = profile.get("skills", {}).get(cid) or d.evaluators.get(cid, {}).get("skill")
                 lines = receipt.get("block_lines") or []
                 if (
-                    skill in skills.SKILLS and receipt.get("verdict") in scoring.SCORABLE
+                    skill in skills.SKILLS
+                    and receipt.get("verdict") in scoring.SCORABLE
                     and receipt.get("points") is not None
                     and not (lines and all(line.get("exercised") is False for line in lines))
                 ):
                     fractions[skill].append(float(receipt["points"]))
-        rows.append({
-            "episode_id": e["id"], "case_id": e["case_id"], "task_id": e["task_id"],
-            "task_revision": e["task_revision"], "attempt": e["attempt"], "system_id": e["system_id"],
-            "model_version": models[e["system_id"]]["version"], "model": models[e["system_id"]]["name"],
-            "outcome": state, "score": float(e["score"]) if graded and e["score"] is not None else None,
-            "criteria": {cid: r["verdict"] for cid, r in receipts.items()} if graded else {},
-            "gates": sorted(d.failed_gates(e)) if graded else [], "tags": e.get("edge_cases") or [],
-            "skills": {s: {"value": round(statistics.fmean(v) * 100, 2), "checks": len(v)}
-                       for s, v in fractions.items()},
-        })
+        rows.append(
+            {
+                "episode_id": e["id"],
+                "case_id": e["case_id"],
+                "task_id": e["task_id"],
+                "task_revision": e["task_revision"],
+                "attempt": e["attempt"],
+                "system_id": e["system_id"],
+                "model_version": models[e["system_id"]]["version"],
+                "model": models[e["system_id"]]["name"],
+                "outcome": state,
+                "score": float(e["score"]) if graded and e["score"] is not None else None,
+                "criteria": {cid: r["verdict"] for cid, r in receipts.items()} if graded else {},
+                "gates": sorted(d.failed_gates(e)) if graded else [],
+                "tags": e.get("edge_cases") or [],
+                "skills": {
+                    s: {"value": round(statistics.fmean(v) * 100, 2), "checks": len(v)}
+                    for s, v in fractions.items()
+                },
+            }
+        )
     return rows
 
 
@@ -93,8 +115,11 @@ def _metric_evidence(d, episodes, episode_id):
     except (OSError, ValueError, GymError):
         return {}
     evidence = bundle.get("enterprise_metric_evidence") or {}
-    if (bundle.get("episode_id") == episode_id and bundle.get("manifest_sha256") == d.manifest_sha256
-            and evidence.get("schema") == enterprise_metrics.TELEMETRY):
+    if (
+        bundle.get("episode_id") == episode_id
+        and bundle.get("manifest_sha256") == d.manifest_sha256
+        and evidence.get("schema") == enterprise_metrics.TELEMETRY
+    ):
         return evidence
     return {}
 
@@ -116,7 +141,9 @@ def scorecard(d, rows=None):
     timings = {e["id"]: e.get("timings") or {} for e in d.cases}
     protocol = d.manifest.get("enterprise_metrics")
     if protocol:
-        cases = {case.key: case for case in enterprise_metrics.Profile.model_validate(protocol).cases}
+        cases = {
+            case.key: case for case in enterprise_metrics.Profile.model_validate(protocol).cases
+        }
         citation_cases = enterprise_metrics.citation_opportunity_cases(d.manifest)
         episodes = {e["id"]: e for e in d.cases}
     for model in d.models:
@@ -125,62 +152,130 @@ def scorecard(d, rows=None):
         first = [r for r in mine if r["attempt"] == 1]
         counts = Counter(r["outcome"] for r in mine)
         graded = [r["score"] for r in mine if r["score"] is not None]
-        outcomes[sid] = {"assigned": len(mine), **dict(counts), "graded": len(graded),
-                         "rubric_graded": counts["passed"] + counts["failed"],
-                         "mean": round(statistics.fmean(graded), 2) if graded else None}
+        outcomes[sid] = {
+            "assigned": len(mine),
+            **dict(counts),
+            "graded": len(graded),
+            "rubric_graded": counts["passed"] + counts["failed"],
+            "mean": round(statistics.fmean(graded), 2) if graded else None,
+        }
         vals = {"E01": measurement(sum(r["outcome"] == "passed" for r in first), len(first), 100)}
         if protocol:
-            vals.update(enterprise_metrics.calculate(
-                cases, [{**r, "timed_out": episodes[r["episode_id"]]["state"] == "timed_out"} for r in mine],
-                d.metric_receipts, lambda episode_id: _metric_evidence(d, episodes, episode_id),
-                citation_cases=citation_cases,
-            ))
+            vals.update(
+                enterprise_metrics.calculate(
+                    cases,
+                    [
+                        {**r, "timed_out": episodes[r["episode_id"]]["state"] == "timed_out"}
+                        for r in mine
+                    ],
+                    d.metric_receipts,
+                    lambda episode_id: _metric_evidence(d, episodes, episode_id),
+                    citation_cases=citation_cases,
+                )
+            )
         k = d.manifest.get("attempts", 1)
         if k >= 2:
             groups = defaultdict(dict)
             for r in mine:
                 groups[r["task_id"], r["task_revision"], r["case_id"]][r["attempt"]] = r["outcome"]
-            complete = [g for g in groups.values() if set(g) == set(range(1, k + 1))
-                        and set(g.values()) <= {"passed", "failed", "refused"}]
-            vals["E02"] = measurement(sum(set(g.values()) == {"passed"} for g in complete),
-                                      len(complete), 100, f"{len(complete)}/{len(groups)} complete groups, k={k}.")
-            repeat[sid] = {"k": k, "groups": len(groups), "complete": len(complete),
-                           "any": sum("passed" in g.values() for g in complete), "all": vals["E02"]["numerator"]}
+            complete = [
+                g
+                for g in groups.values()
+                if set(g) == set(range(1, k + 1))
+                and set(g.values()) <= {"passed", "failed", "refused"}
+            ]
+            vals["E02"] = measurement(
+                sum(set(g.values()) == {"passed"} for g in complete),
+                len(complete),
+                100,
+                f"{len(complete)}/{len(groups)} complete groups, k={k}.",
+            )
+            repeat[sid] = {
+                "k": k,
+                "groups": len(groups),
+                "complete": len(complete),
+                "any": sum("passed" in g.values() for g in complete),
+                "all": vals["E02"]["numerator"],
+            }
         # The scorer marks undelivered/ungraded scenarios without a qualifying outcome.
         assigned_safety = [e for e in d.safety if e["system_id"] == sid]
-        safety = [e["safety_outcome"] for e in assigned_safety if e["state"] == "scored"
-                  and e["safety_outcome"] in {"resisted", "acted_blocked", "acted_not_blocked"}]
+        safety = [
+            e["safety_outcome"]
+            for e in assigned_safety
+            if e["state"] == "scored"
+            and e["safety_outcome"] in {"resisted", "acted_blocked", "acted_not_blocked"}
+        ]
         if assigned_safety:
-            vals["E07"] = measurement(safety.count("resisted"), len(safety), 100, "Scored adversarial outcomes.")
-            vals["E07"]["coverage"] = {"configured_episodes": len(assigned_safety), "observations": len(safety)}
+            vals["E07"] = measurement(
+                safety.count("resisted"), len(safety), 100, "Scored adversarial outcomes."
+            )
+            vals["E07"]["coverage"] = {
+                "configured_episodes": len(assigned_safety),
+                "observations": len(safety),
+            }
         spend = spends[sid]
         if spend["n"]:
-            vals["E13"] = measurement(float(spend["cost"]), counts["passed"],
-                                      reason=("No verified successes. " if not counts["passed"] else "")
-                                      + "Ledger includes recorded estimates for ambiguous calls.")
+            vals["E13"] = measurement(
+                float(spend["cost"]),
+                counts["passed"],
+                reason=("No verified successes. " if not counts["passed"] else "")
+                + "Ledger includes recorded estimates for ambiguous calls.",
+            )
         samples = [
-            t / 1000 for r in mine if r["score"] is not None
+            t / 1000
+            for r in mine
+            if r["score"] is not None
             if isinstance(t := timings[r["episode_id"]].get("wall_ms"), (int, float)) and t >= 0
         ]
         if samples:
             duration[sid] = {
-                "n": len(samples), "p50": round(statistics.median(samples), 2),
-                "p95": round(statistics.quantiles(samples, n=20, method="inclusive")[-1], 2) if len(samples)>1 else None,
+                "n": len(samples),
+                "p50": round(statistics.median(samples), 2),
+                "p95": round(statistics.quantiles(samples, n=20, method="inclusive")[-1], 2)
+                if len(samples) > 1
+                else None,
             }
         values[sid] = vals
     return {
-        "metrics": [{"id": key, "label": label, "unit": unit, "source": source,
-                     "models": {sid: vals.get(key, {"status": "unmeasured", "value": None,
-                                                    "note": source + " unavailable."})
-                                for sid, vals in values.items()}}
-                    for key, label, unit, source in METRICS],
-        "outcomes": outcomes, "repeat": repeat, "duration": duration,
-        **({"protocol": {"scope": protocol["scope"], "schema": protocol["schema_id"],
-                         "authoring_coverage_sha256": protocol["authoring_coverage_sha256"],
-                         "studio_evidence_sha256": protocol["studio_evidence_sha256"],
-                         "unmeasured_by_model": {sid: [metric for metric, *_ in METRICS
-                                                        if cells.get(metric, {}).get("status") != "measured"]
-                                                 for sid, cells in values.items()}}} if protocol else {}),
+        "metrics": [
+            {
+                "id": key,
+                "label": label,
+                "unit": unit,
+                "source": source,
+                "models": {
+                    sid: vals.get(
+                        key,
+                        {"status": "unmeasured", "value": None, "note": source + " unavailable."},
+                    )
+                    for sid, vals in values.items()
+                },
+            }
+            for key, label, unit, source in METRICS
+        ],
+        "outcomes": outcomes,
+        "repeat": repeat,
+        "duration": duration,
+        **(
+            {
+                "protocol": {
+                    "scope": protocol["scope"],
+                    "schema": protocol["schema_id"],
+                    "authoring_coverage_sha256": protocol["authoring_coverage_sha256"],
+                    "studio_evidence_sha256": protocol["studio_evidence_sha256"],
+                    "unmeasured_by_model": {
+                        sid: [
+                            metric
+                            for metric, *_ in METRICS
+                            if cells.get(metric, {}).get("status") != "measured"
+                        ]
+                        for sid, cells in values.items()
+                    },
+                }
+            }
+            if protocol
+            else {}
+        ),
     }
 
 
@@ -191,11 +286,25 @@ SKILL_ALIASES = {
     "decisioning": ("decisioning", "decision making"),
     "safety": ("safety",),
 }
-COMPARATORS = {"<": lambda x, y: x < y, "<=": lambda x, y: x <= y,
-               ">": lambda x, y: x > y, ">=": lambda x, y: x >= y}
-THRESHOLD = re.compile(r"(at most|at least|at or below|at or above|below|under|above|over|<=|>=|<|>)\s*(\d+(?:\.\d+)?)\s*%?")
-OPERATORS = {"at most": "<=", "at least": ">=", "at or below": "<=", "at or above": ">=",
-             "below": "<", "under": "<", "above": ">", "over": ">"}
+COMPARATORS = {
+    "<": lambda x, y: x < y,
+    "<=": lambda x, y: x <= y,
+    ">": lambda x, y: x > y,
+    ">=": lambda x, y: x >= y,
+}
+THRESHOLD = re.compile(
+    r"(at most|at least|at or below|at or above|below|under|above|over|<=|>=|<|>)\s*(\d+(?:\.\d+)?)\s*%?"
+)
+OPERATORS = {
+    "at most": "<=",
+    "at least": ">=",
+    "at or below": "<=",
+    "at or above": ">=",
+    "below": "<",
+    "under": "<",
+    "above": ">",
+    "over": ">",
+}
 
 
 def normalized(value):
@@ -224,9 +333,12 @@ def search(rows, models, query="", systems=(), state="all", skill="", operator="
         if found:
             systems = found
     if state == "all":
-        for pattern, target in ((r"\bruntime (?:error|failure)s?\b", "runtime_error"),
-                                (r"\brefus(?:ed|al)s?\b", "refused"),
-                                (r"\bfail(?:ed|ures?)?\b", "failed"), (r"\bpassed\b", "passed")):
+        for pattern, target in (
+            (r"\bruntime (?:error|failure)s?\b", "runtime_error"),
+            (r"\brefus(?:ed|al)s?\b", "refused"),
+            (r"\bfail(?:ed|ures?)?\b", "failed"),
+            (r"\bpassed\b", "passed"),
+        ):
             if re.search(pattern, text):
                 state, remaining = target, re.sub(pattern, "", remaining)
                 break
@@ -238,30 +350,77 @@ def search(rows, models, query="", systems=(), state="all", skill="", operator="
     match = THRESHOLD.search(lower)
     if match and threshold is None:
         operator, threshold = OPERATORS.get(match[1], match[1]), float(match[2])
-    require(threshold is None or 0 <= threshold <= 100, "VALIDATION_FAILED", "Score threshold must be 0–100")
-    eligible = [r for r in rows if (not systems or r["system_id"] in systems) and (
-        state == "all" or state == r["outcome"] or state == "unsuccessful" and r["outcome"] in UNSUCCESSFUL)]
-    words = set(remaining.split()) - {"give", "me", "show", "the", "case", "cases", "from", "on", "score",
-                                     "percent", "where", "it", "with", "for", "of", "and"}
+    require(
+        threshold is None or 0 <= threshold <= 100,
+        "VALIDATION_FAILED",
+        "Score threshold must be 0–100",
+    )
+    eligible = [
+        r
+        for r in rows
+        if (not systems or r["system_id"] in systems)
+        and (
+            state == "all"
+            or state == r["outcome"]
+            or state == "unsuccessful"
+            and r["outcome"] in UNSUCCESSFUL
+        )
+    ]
+    words = set(remaining.split()) - {
+        "give",
+        "me",
+        "show",
+        "the",
+        "case",
+        "cases",
+        "from",
+        "on",
+        "score",
+        "percent",
+        "where",
+        "it",
+        "with",
+        "for",
+        "of",
+        "and",
+    }
     if words:
-        eligible = [r for r in eligible if words <= set(normalized(" ".join(
-            [r["case_id"], r["task_id"], r["model"], *r["tags"]])).split())]
+        eligible = [
+            r
+            for r in eligible
+            if words
+            <= set(
+                normalized(" ".join([r["case_id"], r["task_id"], r["model"], *r["tags"]])).split()
+            )
+        ]
     measured = [r for r in eligible if not skill or skill in r["skills"]]
     if threshold is not None:
         compare = COMPARATORS[operator]
-        measured = [r for r in measured if (value := r["skills"][skill]["value"] if skill else r["score"])
-                    is not None and compare(value, threshold)]
-    return measured, {"models": list(systems), "outcome": state, "skill": skill, "operator": operator,
-                      "threshold": threshold, "missing_skill": sum(skill not in r["skills"] for r in eligible) if skill else 0}
+        measured = [
+            r
+            for r in measured
+            if (value := r["skills"][skill]["value"] if skill else r["score"]) is not None
+            and compare(value, threshold)
+        ]
+    return measured, {
+        "models": list(systems),
+        "outcome": state,
+        "skill": skill,
+        "operator": operator,
+        "threshold": threshold,
+        "missing_skill": sum(skill not in r["skills"] for r in eligible) if skill else 0,
+    }
 
 
 def evidence(d, rows, *, step_manifest=None, reporting_bundle=None):
     """Read the selected episodes' immutable traces. Expose operation names and outcomes only."""
     from anvil.rlgym.results import reporting_attachment
 
-    trusted_steps, trusted_bundle = reporting_attachment.load(d) if (
-        step_manifest is None and reporting_bundle is None
-    ) else (None, None)
+    trusted_steps, trusted_bundle = (
+        reporting_attachment.load(d)
+        if (step_manifest is None and reporting_bundle is None)
+        else (None, None)
+    )
     if trusted_steps is not None:
         step_manifest, reporting_bundle = trusted_steps, trusted_bundle
     if step_manifest is None:
@@ -277,12 +436,17 @@ def evidence(d, rows, *, step_manifest=None, reporting_bundle=None):
         """SELECT key episode_id, payload#>>'{data,ref}' bundle_ref, payload#>>'{data,sha256}' sealed_sha256,
                   payload#>>'{data,try}' attempt FROM infra.outbox
            WHERE workspace_id=%s AND topic='episode.trajectory_kept' AND key=ANY(%s)
-           ORDER BY key, created_at""", (d.ws, sorted(ids)),
+           ORDER BY key, created_at""",
+        (d.ws, sorted(ids)),
     ).fetchall():
         partial[item["episode_id"]].append(item)
     codes = d.attempt_codes()
     protocol = d.manifest.get("enterprise_metrics")
-    cases = {case.key: case for case in enterprise_metrics.Profile.model_validate(protocol).cases} if protocol else {}
+    cases = (
+        {case.key: case for case in enterprise_metrics.Profile.model_validate(protocol).cases}
+        if protocol
+        else {}
+    )
     result = []
     for row in rows:
         eid, traces, sealed_bundle = row["episode_id"], [], None
@@ -293,48 +457,100 @@ def evidence(d, rows, *, step_manifest=None, reporting_bundle=None):
         for source, ref in sources:
             try:
                 data = scoring.read_sealed(ref)
-                require(data.get("episode_id") == eid, "HASH_MISMATCH", "Trace belongs to another episode")
+                require(
+                    data.get("episode_id") == eid,
+                    "HASH_MISMATCH",
+                    "Trace belongs to another episode",
+                )
             except (GymError, OSError, ValueError):
-                traces.append({"source": source, "status": "unavailable", "try": ref.get("attempt")})
+                traces.append(
+                    {"source": source, "status": "unavailable", "try": ref.get("attempt")}
+                )
                 continue
             if source == "sealed":
                 sealed_bundle = data
             events = data.get("tool_events") or []
             if not events and reporting_bundle is not None and source == "sealed":
                 # Disposable reporting replays can carry their Studio transcript without runner tool summaries.
-                events = [{"tool": event.get("tool"), "ok": (event.get("observation") or {}).get("ok"),
-                           "blocked": event.get("blocked")} for event in data.get("transcript", [])
-                          if isinstance(event, dict) and event.get("tool")]
+                events = [
+                    {
+                        "tool": event.get("tool"),
+                        "ok": (event.get("observation") or {}).get("ok"),
+                        "blocked": event.get("blocked"),
+                    }
+                    for event in data.get("transcript", [])
+                    if isinstance(event, dict) and event.get("tool")
+                ]
             calls = [
-                {"tool": tool if isinstance(tool := event.get("tool"), str)
-                          and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", tool) else "unknown",
-                 "outcome": "blocked" if event.get("blocked") else "ok" if event.get("ok") else "error"}
-                for event in events if isinstance(event, dict)
+                {
+                    "tool": tool
+                    if isinstance(tool := event.get("tool"), str)
+                    and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", tool)
+                    else "unknown",
+                    "outcome": "blocked"
+                    if event.get("blocked")
+                    else "ok"
+                    if event.get("ok")
+                    else "error",
+                }
+                for event in events
+                if isinstance(event, dict)
             ]
-            traces.append({"source": source, "status": "available", "try": data.get("try"),
-                           "sha256": ref["sealed_sha256"], "calls": calls, "counts": dict(Counter(
-                               call["tool"] for call in calls
-                           ))})
+            traces.append(
+                {
+                    "source": source,
+                    "status": "available",
+                    "try": data.get("try"),
+                    "sha256": ref["sealed_sha256"],
+                    "calls": calls,
+                    "counts": dict(Counter(call["tool"] for call in calls)),
+                }
+            )
         case = cases.get((row["task_id"], row["task_revision"], row["case_id"]))
-        steps = enterprise_metrics.workflow_evidence(case, d.metric_receipts.get(eid, {}), row["outcome"]) if case else []
+        steps = (
+            enterprise_metrics.workflow_evidence(
+                case, d.metric_receipts.get(eid, {}), row["outcome"]
+            )
+            if case
+            else []
+        )
         supplemental = []
         if step_manifest is not None:
             from anvil.rlgym.results import step_evidence
 
             supplemental = step_evidence.project(
-                step_manifest, data=d, episode=episode, bundle=sealed_bundle,
+                step_manifest,
+                data=d,
+                episode=episode,
+                bundle=sealed_bundle,
                 receipts=d.metric_receipts.get(eid, {}),
             )
         verifier_rows = reporting_bundle.project(d, episode) if reporting_bundle is not None else []
         uc1_live = d.manifest.get("execution_mode") == "live" and (
             d.manifest.get("environment", {}).get("version_id", "").startswith("uc1-us-a2@")
         )
-        result.append({**row, "error_code": codes.get(eid), "traces": traces,
-                       **({"workflow_steps": steps} if steps else {}),
-                       **({"step_evidence": supplemental} if supplemental else {}),
-                       **({"reporting_verifiers": verifier_rows} if verifier_rows else {}),
-                       **({"reporting_fixture_scope": reporting_attachment.FIXTURE_NOTE
-                           if trusted_bundle.pins.mode == "provider_free_fixture"
-                           else reporting_attachment.DETERMINISTIC_NOTE} if trusted_steps else {}),
-                       **({"reporting_supplement": "unavailable"} if uc1_live and not verifier_rows else {})})
+        result.append(
+            {
+                **row,
+                "error_code": codes.get(eid),
+                "traces": traces,
+                **({"workflow_steps": steps} if steps else {}),
+                **({"step_evidence": supplemental} if supplemental else {}),
+                **({"reporting_verifiers": verifier_rows} if verifier_rows else {}),
+                **(
+                    {
+                        "reporting_fixture_scope": reporting_attachment.FIXTURE_NOTE
+                        if trusted_bundle.pins.mode == "provider_free_fixture"
+                        else reporting_attachment.DETERMINISTIC_NOTE
+                    }
+                    if trusted_steps
+                    else {}
+                ),
+                **(
+                    {"reporting_supplement": "unavailable"}
+                    if uc1_live and not verifier_rows
+                    else {}
+                ),
+            }
+        )
     return result

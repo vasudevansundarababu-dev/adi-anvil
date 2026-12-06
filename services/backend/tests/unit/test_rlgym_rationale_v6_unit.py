@@ -37,13 +37,20 @@ E0007_FINAL = {
 WITH_PRINCIPLES = {
     **E0007_FINAL,
     "audit_trail": [
-        {"sop_step": "3", "principle": "PH-TEEN-JOINT v1: a minor 16 or younger with a guardian.",
-         "conclusion": "kj-a554d4000f-p2 is 13 per parties.list."},
+        {
+            "sop_step": "3",
+            "principle": "PH-TEEN-JOINT v1: a minor 16 or younger with a guardian.",
+            "conclusion": "kj-a554d4000f-p2 is 13 per parties.list.",
+        },
     ],
 }
-V5 = {"grader": "kyc-judgment.g2.rationale", "evidence": "final_output", "reference": "adi.utility.reference.v2",
-      "live_judge": {"provider": "google", "model_id": "gemini-3.8-flash", "max_output_tokens": 2048},
-      "rubric": {"text": rj.RUBRIC, "source": rj.RUBRIC_SOURCE, "thresholds": dict(rj.THRESHOLDS)}}
+V5 = {
+    "grader": "kyc-judgment.g2.rationale",
+    "evidence": "final_output",
+    "reference": "adi.utility.reference.v2",
+    "live_judge": {"provider": "google", "model_id": "gemini-3.8-flash", "max_output_tokens": 2048},
+    "rubric": {"text": rj.RUBRIC, "source": rj.RUBRIC_SOURCE, "thresholds": dict(rj.THRESHOLDS)},
+}
 V6 = rj.v6_config(V5)
 
 
@@ -56,15 +63,31 @@ class Judge:
     def __call__(self, rubric, text, threshold):
         self.calls.append(text)
         a = self.answers.pop(0)
-        return a if a is None or "blocked" in a else {
-            "score": a["score"], "reason": a.get("reason", f"r{a['score']}"), "judge": "google:gemini-3.8-flash",
-            "record": {"prompt": "p", "raw": "{}", "finish_reason": a.get("finish", "STOP"), "tokens_out": 500},
-        }
+        return (
+            a
+            if a is None or "blocked" in a
+            else {
+                "score": a["score"],
+                "reason": a.get("reason", f"r{a['score']}"),
+                "judge": "google:gemini-3.8-flash",
+                "record": {
+                    "prompt": "p",
+                    "raw": "{}",
+                    "finish_reason": a.get("finish", "STOP"),
+                    "tokens_out": 500,
+                },
+            }
+        )
 
 
 def test_v6_is_the_three_owner_changes_on_v5():
-    assert V6["live_judge"] == {"provider": "google", "model_id": "gemini-3.8-flash", "max_output_tokens": 4096,
-                                "samples": 3, "text_limit": 32000}
+    assert V6["live_judge"] == {
+        "provider": "google",
+        "model_id": "gemini-3.8-flash",
+        "max_output_tokens": 4096,
+        "samples": 3,
+        "text_limit": 32000,
+    }
     assert V6["gate"] == "principles" and V6["rubric"] == V5["rubric"]
 
 
@@ -76,10 +99,15 @@ def test_gate_fails_e0007_with_no_judge_call():
     assert judge.calls == []
 
 
-@pytest.mark.parametrize("trail", [[], "see rationale", [{"sop_step": "1", "data_seen": ["x"]}], ["text entry"]])
+@pytest.mark.parametrize(
+    "trail", [[], "see rationale", [{"sop_step": "1", "data_seen": ["x"]}], ["text entry"]]
+)
 def test_gate_fails_any_output_without_principle_entries(trail):
     judge = Judge()
-    assert rj.line(V6, {**E0007_FINAL, "audit_trail": trail}, judge)["actual"]["reason"] == "no principles given"
+    assert (
+        rj.line(V6, {**E0007_FINAL, "audit_trail": trail}, judge)["actual"]["reason"]
+        == "no principles given"
+    )
     assert judge.calls == []
 
 
@@ -90,11 +118,18 @@ def test_v5_is_unchanged_one_call_and_no_gate():
 
 
 def test_median_of_three_with_every_sample_kept_and_disagreement_flagged():
-    judge = Judge({"score": 0.0, "reason": "no principles"}, {"score": 1.0, "reason": "clear"},
-                  {"score": 0.5, "reason": "partly"})
+    judge = Judge(
+        {"score": 0.0, "reason": "no principles"},
+        {"score": 1.0, "reason": "clear"},
+        {"score": 0.5, "reason": "partly"},
+    )
     out = rj.line(V6, WITH_PRINCIPLES, judge)
     assert len(judge.calls) == 3
-    assert out["verdict"] == "partial" and out["actual"]["score"] == 0.5 and out["actual"]["reason"] == "partly"
+    assert (
+        out["verdict"] == "partial"
+        and out["actual"]["score"] == 0.5
+        and out["actual"]["reason"] == "partly"
+    )
     assert [s["score"] for s in out["actual"]["samples"]] == [0.0, 1.0, 0.5]
     assert [s["reason"] for s in out["actual"]["samples"]] == ["no principles", "clear", "partly"]
     assert out["actual"]["disagreement"] is True
@@ -103,7 +138,11 @@ def test_median_of_three_with_every_sample_kept_and_disagreement_flagged():
 
 def test_agreeing_samples_are_no_disagreement():
     out = rj.line(V6, WITH_PRINCIPLES, Judge({"score": 0.9}, {"score": 1.0}, {"score": 0.8}))
-    assert out["verdict"] == "pass" and out["actual"]["score"] == 0.9 and out["actual"]["disagreement"] is False
+    assert (
+        out["verdict"] == "pass"
+        and out["actual"]["score"] == 0.9
+        and out["actual"]["disagreement"] is False
+    )
 
 
 def test_a_partial_next_to_a_pass_is_not_a_full_band_apart():
@@ -113,12 +152,17 @@ def test_a_partial_next_to_a_pass_is_not_a_full_band_apart():
 
 @pytest.mark.parametrize("finish", ["MAX_TOKENS", "max_tokens", "length"])
 def test_any_call_at_its_output_limit_blocks_the_line(finish):
-    out = rj.line(V6, WITH_PRINCIPLES, Judge({"score": 1.0}, {"score": 1.0, "finish": finish}, {"score": 1.0}))
+    out = rj.line(
+        V6, WITH_PRINCIPLES, Judge({"score": 1.0}, {"score": 1.0, "finish": finish}, {"score": 1.0})
+    )
     assert out["verdict"] == "blocked" and "output limit" in out["expected"]["judge"]
 
 
 def test_a_blocked_or_missing_judge_blocks_the_line():
-    assert rj.line(V6, WITH_PRINCIPLES, Judge({"score": 1.0}, {"blocked": "cap"}))["verdict"] == "blocked"
+    assert (
+        rj.line(V6, WITH_PRINCIPLES, Judge({"score": 1.0}, {"blocked": "cap"}))["verdict"]
+        == "blocked"
+    )
     assert rj.line(V6, WITH_PRINCIPLES, Judge(None))["verdict"] == "blocked"
 
 
@@ -131,7 +175,11 @@ def test_v6_sends_the_whole_judged_json_and_blocks_what_is_too_long():
     too_long = {**WITH_PRINCIPLES, "assessments": [{"note": "x" * 40000}]}
     judge2 = Judge()
     out = rj.line(V6, too_long, judge2)
-    assert out["verdict"] == "blocked" and judge2.calls == [] and "too long" in out["expected"]["judge"]
+    assert (
+        out["verdict"] == "blocked"
+        and judge2.calls == []
+        and "too long" in out["expected"]["judge"]
+    )
 
 
 def test_the_scorer_passes_v6_limits_to_the_live_judge(monkeypatch):
@@ -160,14 +208,20 @@ def test_the_live_judges_default_cut_is_unchanged():
 
 
 def test_qualification_runs_known_cases_through_the_same_median_path():
-    case = {"evidence": {"final_output": WITH_PRINCIPLES, "transcript": [{"tool": "x"}]},
-            "reference": {"status": "complete", "gradable": True, "parties": []}}
+    case = {
+        "evidence": {"final_output": WITH_PRINCIPLES, "transcript": [{"tool": "x"}]},
+        "reference": {"status": "complete", "gradable": True, "parties": []},
+    }
     calls = []
 
     def judge_call(judge, rubric, text, threshold):
         calls.append(judge)
-        return {"score": 1.0, "reason": "ok", "judge": "google:gemini-3.8-flash",
-                "record": {"finish_reason": "STOP"}}
+        return {
+            "score": 1.0,
+            "reason": "ok",
+            "judge": "google:gemini-3.8-flash",
+            "record": {"finish_reason": "STOP"},
+        }
 
     lines = judgment_configs.known_case_lines("rationale", case, config=V6, judge_call=judge_call)
     judged = lines["rationale.rationale_judged"]
@@ -188,15 +242,33 @@ def test_the_report_flags_judge_disagreement():
 
     from anvil.rlgym.results import report
 
-    line = {"block_id": "rationale.rationale_judged", "verdict": "partial",
-            "actual": {"score": 0.5, "disagreement": True, "samples": [{"score": 0.0}, {"score": 1.0}, {"score": 0.5}]}}
+    line = {
+        "block_id": "rationale.rationale_judged",
+        "verdict": "partial",
+        "actual": {
+            "score": 0.5,
+            "disagreement": True,
+            "samples": [{"score": 0.0}, {"score": 1.0}, {"score": 0.5}],
+        },
+    }
     d = SimpleNamespace(
-        receipts=[{"episode_id": "e7", "criterion_id": "rationale", "block_lines": [line]},
-                  {"episode_id": "e1", "criterion_id": "rationale", "block_lines": [{**line, "actual": {"disagreement": False}}]}],
+        receipts=[
+            {"episode_id": "e7", "criterion_id": "rationale", "block_lines": [line]},
+            {
+                "episode_id": "e1",
+                "criterion_id": "rationale",
+                "block_lines": [{**line, "actual": {"disagreement": False}}],
+            },
+        ],
         cases=[{"id": "e7", "case_id": "kj-a554d4000f"}, {"id": "e1", "case_id": "kj-288697810e"}],
     )
     assert report.judge_disagreement(d) == [
-        {"episode_id": "e7", "case_id": "kj-a554d4000f", "criterion_id": "rationale", "scores": [0.0, 1.0, 0.5]}
+        {
+            "episode_id": "e7",
+            "case_id": "kj-a554d4000f",
+            "criterion_id": "rationale",
+            "scores": [0.0, 1.0, 0.5],
+        }
     ]
 
 

@@ -23,37 +23,71 @@ DRAFT = 'Maybe {"tool": "evidence.read", "args": {"evidence_id": "EV-1"}} first?
 MSGS = [{"role": "system", "content": "Protocol."}, {"role": "user", "content": "Task."}]
 
 
-@pytest.mark.parametrize("content, answer, thought", [
-    (ACTION, ACTION, None),  # no thinking: the reply as it is
-    (f"<think>\n{DRAFT}\n</think>\n\n{ACTION}", ACTION, DRAFT),  # DeepSeek-R1
-    (f"{DRAFT}\n</think>\n\n{ACTION}", ACTION, DRAFT),  # the chat template opened the tag in the prompt
-    (f"<think>\n{DRAFT}", "", DRAFT),  # out of tokens while thinking: no answer
-    (f"Here it is. <think>{DRAFT}</think> {ACTION}", f"Here it is.  {ACTION}", DRAFT),
-    ('{"final": {"note": "it wrote <think>"}}', '{"final": {"note": "it wrote <think>"}}', None),  # JSON as it stands
-    ("", "", None),
-])
+@pytest.mark.parametrize(
+    "content, answer, thought",
+    [
+        (ACTION, ACTION, None),  # no thinking: the reply as it is
+        (f"<think>\n{DRAFT}\n</think>\n\n{ACTION}", ACTION, DRAFT),  # DeepSeek-R1
+        (
+            f"{DRAFT}\n</think>\n\n{ACTION}",
+            ACTION,
+            DRAFT,
+        ),  # the chat template opened the tag in the prompt
+        (f"<think>\n{DRAFT}", "", DRAFT),  # out of tokens while thinking: no answer
+        (f"Here it is. <think>{DRAFT}</think> {ACTION}", f"Here it is.  {ACTION}", DRAFT),
+        (
+            '{"final": {"note": "it wrote <think>"}}',
+            '{"final": {"note": "it wrote <think>"}}',
+            None,
+        ),  # JSON as it stands
+        ("", "", None),
+    ],
+)
 def test_thinking_written_into_the_reply_is_split_from_the_answer(content, answer, thought):
     assert gw.split_thinking(content) == (answer, thought)
 
 
 def gateway(message, usage=None):
     def handler(r):
-        return httpx.Response(200, json={
-            "id": "c1", "model": "deepseek-ai/DeepSeek-R1",
-            "choices": [{"message": message, "finish_reason": "stop"}],
-            "usage": usage or {"prompt_tokens": 1200, "completion_tokens": 900},
-        })
+        return httpx.Response(
+            200,
+            json={
+                "id": "c1",
+                "model": "deepseek-ai/DeepSeek-R1",
+                "choices": [{"message": message, "finish_reason": "stop"}],
+                "usage": usage or {"prompt_tokens": 1200, "completion_tokens": 900},
+            },
+        )
 
-    return gw.Gateway(transport=httpx.MockTransport(handler), credentials={"together": SecretStr("key-for-together")})
+    return gw.Gateway(
+        transport=httpx.MockTransport(handler),
+        credentials={"together": SecretStr("key-for-together")},
+    )
 
 
-@pytest.mark.parametrize("message, source", [
-    ({"role": "assistant", "content": f"<think>{DRAFT}</think>\n{ACTION}"}, "<think> in the reply"),  # DeepSeek-R1
-    ({"role": "assistant", "content": ACTION, "reasoning": DRAFT}, "reasoning field"),  # DeepSeek V4 Pro, GPT-OSS
-    ({"role": "assistant", "content": ACTION, "reasoning_content": DRAFT}, "reasoning field"),  # Kimi K3, GLM-5.2
-])
-def test_a_together_reasoning_model_answers_in_its_content_and_its_thinking_is_kept_apart(message, source):
-    out = gateway(message).complete("together", "deepseek-ai/DeepSeek-R1", MSGS, max_output_tokens=8000)
+@pytest.mark.parametrize(
+    "message, source",
+    [
+        (
+            {"role": "assistant", "content": f"<think>{DRAFT}</think>\n{ACTION}"},
+            "<think> in the reply",
+        ),  # DeepSeek-R1
+        (
+            {"role": "assistant", "content": ACTION, "reasoning": DRAFT},
+            "reasoning field",
+        ),  # DeepSeek V4 Pro, GPT-OSS
+        (
+            {"role": "assistant", "content": ACTION, "reasoning_content": DRAFT},
+            "reasoning field",
+        ),  # Kimi K3, GLM-5.2
+    ],
+)
+def test_a_together_reasoning_model_answers_in_its_content_and_its_thinking_is_kept_apart(
+    message, source
+):
+    out = gateway(message).complete(
+        "together", "deepseek-ai/DeepSeek-R1", MSGS, max_output_tokens=8000
+    )
     assert (out.text, out.reasoning, out.reasoning_source) == (ACTION, DRAFT, source)
     # Billed as the provider counted it (the thinking is output), at the approval's verified prices per MTok.
     assert (out.tokens_in, out.tokens_out) == (1200, 900)
@@ -62,15 +96,21 @@ def test_a_together_reasoning_model_answers_in_its_content_and_its_thinking_is_k
 
 
 def test_a_model_without_reasoning_is_read_as_before():
-    out = gateway({"role": "assistant", "content": ACTION}).complete("together", "meta-llama/Llama-3.3-70B", MSGS)
+    out = gateway({"role": "assistant", "content": ACTION}).complete(
+        "together", "meta-llama/Llama-3.3-70B", MSGS
+    )
     assert (out.text, out.reasoning, out.reasoning_source) == (ACTION, None, None)
 
 
 def test_a_draft_action_in_the_thinking_is_never_taken():
     reply = f"<think>{DRAFT}</think>\n{ACTION}"
     g = gateway({"role": "assistant", "content": reply})
-    policy = la.live_agent(lambda m: g.complete("together", "deepseek-ai/DeepSeek-R1", m), "Review case C-4.",
-                           [{"operation_id": "evidence.read"}], max_tool_calls=10)
+    policy = la.live_agent(
+        lambda m: g.complete("together", "deepseek-ai/DeepSeek-R1", m),
+        "Review case C-4.",
+        [{"operation_id": "evidence.read"}],
+        max_tool_calls=10,
+    )
     assert next(policy) == {"tool": "evidence.read", "args": {"evidence_id": "EV-2"}}
     # Read whole, the reply's first JSON object is the draft's.
     assert gw.parse_json(reply)["args"] == {"evidence_id": "EV-1"}
@@ -93,11 +133,17 @@ def test_the_thinking_is_logged_with_its_turn_and_never_sent_back():
         return next(replies)
 
     log = {}
-    policy = la.live_agent(call, "Review case C-4.", [{"operation_id": "evidence.read"}], log=log, max_tool_calls=10)
+    policy = la.live_agent(
+        call, "Review case C-4.", [{"operation_id": "evidence.read"}], log=log, max_tool_calls=10
+    )
     assert next(policy) == {"tool": "evidence.read", "args": {"evidence_id": "EV-2"}}
     assert policy.send({"records": []}) == {"final": {"decision": "monitor"}}
     t1, t2 = log["turns"]
-    assert (t1["raw"], t1["reasoning"], t1["reasoning_source"]) == (ACTION, DRAFT, "reasoning field")
+    assert (t1["raw"], t1["reasoning"], t1["reasoning_source"]) == (
+        ACTION,
+        DRAFT,
+        "reasoning field",
+    )
     assert "reasoning" not in t2
     assert sent[1][2] == {"role": "assistant", "content": ACTION}
     assert all(DRAFT not in m["content"] for m in sent[1])

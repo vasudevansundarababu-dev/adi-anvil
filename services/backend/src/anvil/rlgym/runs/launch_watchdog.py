@@ -27,7 +27,9 @@ def require_launch_identity(run, workspace_id, operator_id, suite_version_id):
         raise LaunchWindowError("Unexpected suite version")
 
 
-def verify_frozen_run(run, frozen, safety_exposures, episode_count, plan, *, workspace_id, operator_id):
+def verify_frozen_run(
+    run, frozen, safety_exposures, episode_count, plan, *, workspace_id, operator_id
+):
     """Verify an admitted run using server-side readback from the same snapshot."""
     body = plan["body"]
     require_launch_identity(run, workspace_id, operator_id, body["suite_version_id"])
@@ -52,7 +54,10 @@ def verify_frozen_run(run, frozen, safety_exposures, episode_count, plan, *, wor
     if len(models) != 1:
         raise LaunchWindowError("Expected exactly one live model")
     model = models[0]
-    if model["config_sha256"] != plan["model_config_sha256"] or model["live"]["approval_id"] != plan["approval_id"]:
+    if (
+        model["config_sha256"] != plan["model_config_sha256"]
+        or model["live"]["approval_id"] != plan["approval_id"]
+    ):
         raise LaunchWindowError("Unexpected model configuration or live approval")
     if run["execution_mode"] != "live" or manifest["execution_mode"] != "live":
         raise LaunchWindowError("Unexpected execution mode")

@@ -28,14 +28,16 @@ def enqueue(c, ws, run_id, requested_by, export_scope="summary"):
     )
     return c.execute(
         """SELECT * FROM results.report_jobs WHERE workspace_id=%s AND run_id=%s AND pass_id=%s AND scope=%s
-           AND state IN ('queued','running','done')""", params,
+           AND state IN ('queued','running','done')""",
+        params,
     ).fetchone()
 
 
 def list_jobs(c, ws, run_id):
     return c.execute(
         """SELECT id, scope, state, revision, error, created_at FROM results.report_jobs
-           WHERE workspace_id=%s AND run_id=%s ORDER BY created_at DESC LIMIT 30""", (ws, run_id),
+           WHERE workspace_id=%s AND run_id=%s ORDER BY created_at DESC LIMIT 30""",
+        (ws, run_id),
     ).fetchall()
 
 
@@ -43,7 +45,8 @@ def cancel(c, ws, run_id, job_id):
     return c.execute(
         """UPDATE results.report_jobs SET state='cancelled', finished_at=now()
            WHERE workspace_id=%s AND run_id=%s AND id=%s AND scope<>'summary'
-             AND state IN ('queued','running') RETURNING id,state""", (ws, run_id, job_id),
+             AND state IN ('queued','running') RETURNING id,state""",
+        (ws, run_id, job_id),
     ).fetchone()
 
 
@@ -54,21 +57,30 @@ def process(ws):
         job = c.execute(
             """UPDATE results.report_jobs SET state='running'
                WHERE id=(SELECT id FROM results.report_jobs WHERE workspace_id=%s AND state='queued'
-                         ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *""", (ws,),
+                         ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *""",
+            (ws,),
         ).fetchone()
     if not job:
         return
     job_id = job["id"]
     try:
         with system_scope(ws) as c:
+
             def check_active(lock=False):
-                query = "SELECT state FROM results.report_jobs WHERE id=%s" + (" FOR UPDATE" if lock else "")
+                query = "SELECT state FROM results.report_jobs WHERE id=%s" + (
+                    " FOR UPDATE" if lock else ""
+                )
                 row = c.execute(query, (job_id,)).fetchone()
                 require(row and row["state"] == "running", "CONFLICT", "Report job was cancelled")
 
             result = service.render_pdf(
-                c, ws, Actor(job["requested_by"], "service", "Report runner"), job["run_id"],
-                job["scope"], pass_id=job["pass_id"], before_publish=lambda: check_active(lock=True),
+                c,
+                ws,
+                Actor(job["requested_by"], "service", "Report runner"),
+                job["run_id"],
+                job["scope"],
+                pass_id=job["pass_id"],
+                before_publish=lambda: check_active(lock=True),
                 while_rendering=check_active,
             )
             c.execute(
@@ -80,7 +92,8 @@ def process(ws):
         with system_scope(ws) as c:
             failed = c.execute(
                 """UPDATE results.report_jobs SET state='failed', error=%s, finished_at=now()
-                   WHERE id=%s AND state='running' RETURNING id""", (message, job_id),
+                   WHERE id=%s AND state='running' RETURNING id""",
+                (message, job_id),
             ).fetchone()
         if failed:
             log.exception("RL Gym report job %s failed", job_id)
@@ -105,14 +118,19 @@ def start():
     from anvil.rlgym.runs import worker
 
     report_only = os.environ.get("RLGYM_REPORT_JOBS_ONLY") == "1" and worker.runner_mode() == "off"
-    if (_started or os.environ.get("RLGYM_V2") != "1" or (worker.runner_mode() != "on" and not report_only)
-            or not worker.hold_coordinator_lock()):
+    if (
+        _started
+        or os.environ.get("RLGYM_V2") != "1"
+        or (worker.runner_mode() != "on" and not report_only)
+        or not worker.hold_coordinator_lock()
+    ):
         return
     _started = True
     for ws in _workspaces():
         with system_scope(ws) as c:
             c.execute(
-                "UPDATE results.report_jobs SET state='queued' WHERE workspace_id=%s AND state='running'", (ws,),
+                "UPDATE results.report_jobs SET state='queued' WHERE workspace_id=%s AND state='running'",
+                (ws,),
             )
 
     worker._forever("rlgym-report-jobs", tick, 2.0)

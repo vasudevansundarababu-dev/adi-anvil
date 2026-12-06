@@ -251,7 +251,10 @@ def test_live_agent_protocol_one_json_action_per_turn():
         return next(replies)
 
     policy = live_agent(
-        call, "Review it.", [{"operation_id": "application.read"}], application_id="kyc-1",
+        call,
+        "Review it.",
+        [{"operation_id": "application.read"}],
+        application_id="kyc-1",
         max_tool_calls=100,
     )
     assert next(policy) == {"tool": "application.read", "args": {}}

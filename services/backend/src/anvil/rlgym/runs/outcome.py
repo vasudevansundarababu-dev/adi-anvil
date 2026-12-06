@@ -36,7 +36,10 @@ def no_final(bundle):
         turns = [t for t in log.get("turns") or [] if isinstance(t, dict)]
         tail = [t for t in turns[-2:] if t.get("parsed") == "unreadable"]
         if turns and len(tail) == 2:
-            unreadable = {"turns": [t.get("turn") for t in tail], "error": reply_problem(tail[-1].get("raw"))}
+            unreadable = {
+                "turns": [t.get("turn") for t in tail],
+                "error": reply_problem(tail[-1].get("raw")),
+            }
     if isinstance(unreadable, dict):
         return {
             "kind": "unreadable_final",

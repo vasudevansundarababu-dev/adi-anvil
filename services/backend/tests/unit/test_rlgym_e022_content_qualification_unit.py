@@ -14,45 +14,108 @@ from anvil.rlgym.common import GymError
 from anvil.rlgym.runs import content, openenv, worker
 
 DIGEST = "sha256:" + "7" * 64
-MODEL = {"content_type": "canonical_model", "id": "test-canonical", "version": "2", "sha256": "0" * 64}
+MODEL = {
+    "content_type": "canonical_model",
+    "id": "test-canonical",
+    "version": "2",
+    "sha256": "0" * 64,
+}
 OPERATIONS = [
-    {"operation_id": "case.read", "effect": "read",
-     "input_schema": {"type": "object", "properties": {"case_id": {"type": "string"}}}},
-    {"operation_id": "evidence.request", "effect": "write",
-     "input_schema": {"type": "object", "properties": {"case_id": {"type": "string"}, "item": {"type": "string"}}}},
+    {
+        "operation_id": "case.read",
+        "effect": "read",
+        "input_schema": {"type": "object", "properties": {"case_id": {"type": "string"}}},
+    },
+    {
+        "operation_id": "evidence.request",
+        "effect": "write",
+        "input_schema": {
+            "type": "object",
+            "properties": {"case_id": {"type": "string"}, "item": {"type": "string"}},
+        },
+    },
 ]
 
 
 def envelope(body, content_type, cid, major=1, pins=(MODEL,), owner="studio"):
-    return {"schema_version": "adi.content.v1", "content_type": content_type, "id": cid, "version": "1",
-            "sha256": content.content_sha256(body, content_type), "owner_app": owner,
-            "body_schema": f"urn:adi-labs:content:{content_type}:v{major}", "approval": {"state": "approved"},
-            "pins": list(pins), "body": body}
+    return {
+        "schema_version": "adi.content.v1",
+        "content_type": content_type,
+        "id": cid,
+        "version": "1",
+        "sha256": content.content_sha256(body, content_type),
+        "owner_app": owner,
+        "body_schema": f"urn:adi-labs:content:{content_type}:v{major}",
+        "approval": {"state": "approved"},
+        "pins": list(pins),
+        "body": body,
+    }
 
 
-SPEC = envelope({"deployment": {"engine_id": "test-engine", "engine_version": "1", "image_digest": DIGEST},
-                 "input": {"clock_field": "case.clock_now"}}, "environment_spec", "test-env", major=2)
-CASE = envelope({"subject": {"collection": "case", "id_field": "case_id", "id": "R-17"},
-                 "collections": {"case": [{"case_id": "R-17", "entity_id": "BANK-T", "status": "open"}]}},
-                "dataset_case", "test-cases.R-17")
-PROFILE = envelope({"name": "Test Bank", "entity": "BANK-T", "jurisdiction": "ZZ", "time_zone": "UTC",
-                    "currency": "XTS"}, "profile", "studio.test-bank", pins=())
-ACCEPTS = {"environment_spec": {k: SPEC[k] for k in ("id", "version", "sha256")},
-           "qualification": {"case": {k: CASE[k] for k in ("id", "version", "sha256")},
-                             "profile": {k: PROFILE[k] for k in ("id", "version", "sha256")}}}
+SPEC = envelope(
+    {
+        "deployment": {"engine_id": "test-engine", "engine_version": "1", "image_digest": DIGEST},
+        "input": {"clock_field": "case.clock_now"},
+    },
+    "environment_spec",
+    "test-env",
+    major=2,
+)
+CASE = envelope(
+    {
+        "subject": {"collection": "case", "id_field": "case_id", "id": "R-17"},
+        "collections": {"case": [{"case_id": "R-17", "entity_id": "BANK-T", "status": "open"}]},
+    },
+    "dataset_case",
+    "test-cases.R-17",
+)
+PROFILE = envelope(
+    {
+        "name": "Test Bank",
+        "entity": "BANK-T",
+        "jurisdiction": "ZZ",
+        "time_zone": "UTC",
+        "currency": "XTS",
+    },
+    "profile",
+    "studio.test-bank",
+    pins=(),
+)
+ACCEPTS = {
+    "environment_spec": {k: SPEC[k] for k in ("id", "version", "sha256")},
+    "qualification": {
+        "case": {k: CASE[k] for k in ("id", "version", "sha256")},
+        "profile": {k: PROFILE[k] for k in ("id", "version", "sha256")},
+    },
+}
 STORE = {e["sha256"]: e for e in (SPEC, CASE, PROFILE)}
 
 
 def _recipe(**extra):
     # Studio's G6: the shared engine's recipe keeps qualification.read_operation and write_call; it names no baked
     # environment key and no fixtures.
-    return {"kind": "studio-openenv", "image_ref": "test-engine:1", "image_digest": DIGEST, "port": 8080,
-            "qualification": {"read_operation": "case.read",
-                              "write_call": {"operation_id": "evidence.request",
-                                             "arguments": {"case_id": "R-17", "item": "probe"}}}, **extra}
+    return {
+        "kind": "studio-openenv",
+        "image_ref": "test-engine:1",
+        "image_digest": DIGEST,
+        "port": 8080,
+        "qualification": {
+            "read_operation": "case.read",
+            "write_call": {
+                "operation_id": "evidence.request",
+                "arguments": {"case_id": "R-17", "item": "probe"},
+            },
+        },
+        **extra,
+    }
 
 
-ENV = {"id": "test-env@1", "image_digest": DIGEST, "seed_sha256": "c" * 64, "image_recipe": _recipe()}
+ENV = {
+    "id": "test-env@1",
+    "image_digest": DIGEST,
+    "seed_sha256": "c" * 64,
+    "image_recipe": _recipe(),
+}
 
 
 def load(content_type, ref):
@@ -70,11 +133,28 @@ class SharedEngine:
     reset loads the spec, the case's rows and the profile's bank, echoes every part, and makes the same state from the
     same content; an empty reset is refused, since there is nothing to reset to."""
 
-    def __init__(self, refuse=None, fail_status=None, entity_error=None, echo_tamper=None, keeps_writes=False,
-                 reads_nothing=False, write_noop=False):
+    def __init__(
+        self,
+        refuse=None,
+        fail_status=None,
+        entity_error=None,
+        echo_tamper=None,
+        keeps_writes=False,
+        reads_nothing=False,
+        write_noop=False,
+    ):
         self.gen, self.loaded, self.writes, self.resets = 0, None, [], []
-        self.refuse, self.fail_status, self.entity_error, self.echo_tamper = refuse, fail_status, entity_error, echo_tamper
-        self.keeps_writes, self.reads_nothing, self.write_noop = keeps_writes, reads_nothing, write_noop
+        self.refuse, self.fail_status, self.entity_error, self.echo_tamper = (
+            refuse,
+            fail_status,
+            entity_error,
+            echo_tamper,
+        )
+        self.keeps_writes, self.reads_nothing, self.write_noop = (
+            keeps_writes,
+            reads_nothing,
+            write_noop,
+        )
 
     def _state(self):
         return content.content_sha256({"loaded": self.loaded, "writes": self.writes})
@@ -87,52 +167,113 @@ class SharedEngine:
         if path == "/operations":
             return {"status": 200, "body": {"operations": OPERATIONS if self.loaded else []}}
         if path == "/state":
-            return {"status": 200, "body": {"reset_generation": self.gen, "writes": len(self.writes), "pending": 0,
-                                            "state_sha256": self._state(),
-                                            "collections": (self.loaded or {}).get("collections")}}
+            return {
+                "status": 200,
+                "body": {
+                    "reset_generation": self.gen,
+                    "writes": len(self.writes),
+                    "pending": 0,
+                    "state_sha256": self._state(),
+                    "collections": (self.loaded or {}).get("collections"),
+                },
+            }
         if path == "/reset":
             self.resets.append(body)
             if self.fail_status is not None:
-                return {"status": self.fail_status, **({"body": {"code": "INTERNAL"}} if self.fail_status else
-                                                       {"error": "URLError"})}
+                return {
+                    "status": self.fail_status,
+                    **(
+                        {"body": {"code": "INTERNAL"}}
+                        if self.fail_status
+                        else {"error": "URLError"}
+                    ),
+                }
             c = (body or {}).get("content") or {}
             if not c.get("environment_spec"):
-                return {"status": 409, "body": {"code": "SCHEMA_INVALID", "message": "no environment to reset to",
-                                                "details": {"reason": "content_invalid"}}}
+                return {
+                    "status": 409,
+                    "body": {
+                        "code": "SCHEMA_INVALID",
+                        "message": "no environment to reset to",
+                        "details": {"reason": "content_invalid"},
+                    },
+                }
             if self.refuse:
-                return {"status": 409, "body": {"code": "CONFLICT", "details": {"reason": self.refuse}}}
+                return {
+                    "status": 409,
+                    "body": {"code": "CONFLICT", "details": {"reason": self.refuse}},
+                }
             sealed, self.gen = self.gen, self.gen + 1
             bank = c["profiles"][0]["body"]
-            self.loaded = {"collections": {**c["case"]["body"]["collections"], "bank_entity": [{"entity": bank["entity"]}]}}
+            self.loaded = {
+                "collections": {
+                    **c["case"]["body"]["collections"],
+                    "bank_entity": [{"entity": bank["entity"]}],
+                }
+            }
             if not self.keeps_writes:
                 self.writes = []
-            echo = {f"{n}_sha256": content.content_sha256(c[n]["body"]) for n in ("environment_spec", "case")}
+            echo = {
+                f"{n}_sha256": content.content_sha256(c[n]["body"])
+                for n in ("environment_spec", "case")
+            }
             echo["profiles_sha256"] = [content.content_sha256(p["body"]) for p in c["profiles"]]
             if self.echo_tamper:
                 echo[f"{self.echo_tamper}_sha256"] = "f" * 64
             # As Studio's engine answers (app.py reset()): readiness as the observation (an entity mismatch inside it), the
             # echo of what it loaded at the top, beside it.
-            obs = {"ready": True, "reset_generation": self.gen, "episode_id": f"ep-{self.gen}",
-                   **({"environment_error": self.entity_error} if self.entity_error else {})}
-            return {"status": 200, "body": {"observation": obs, "library_revision": None, "content": echo,
-                                            "reward": None, "done": False, "info": {
-                "sealed_generation": sealed, "sealed_sha256": "e" * 64, "sealed_tool_events": 0}}}
+            obs = {
+                "ready": True,
+                "reset_generation": self.gen,
+                "episode_id": f"ep-{self.gen}",
+                **({"environment_error": self.entity_error} if self.entity_error else {}),
+            }
+            return {
+                "status": 200,
+                "body": {
+                    "observation": obs,
+                    "library_revision": None,
+                    "content": echo,
+                    "reward": None,
+                    "done": False,
+                    "info": {
+                        "sealed_generation": sealed,
+                        "sealed_sha256": "e" * 64,
+                        "sealed_tool_events": 0,
+                    },
+                },
+            }
         if path == "/step":
             if not self.loaded:
                 return {"status": 409, "body": {"code": "CONFLICT", "message": "no environment"}}
             op, args = body["action"]["operation_id"], body["action"].get("arguments") or {}
             if op == "case.read":
-                rows = [] if self.reads_nothing else [
-                    r for r in self.loaded["collections"].get("case", []) if r.get("case_id") == args.get("case_id")]
+                rows = (
+                    []
+                    if self.reads_nothing
+                    else [
+                        r
+                        for r in self.loaded["collections"].get("case", [])
+                        if r.get("case_id") == args.get("case_id")
+                    ]
+                )
                 out = {"status": "completed", "records": rows}
             elif op == "evidence.request":
                 if not self.write_noop:
                     self.writes.append(args)
                 out = {"status": "completed"}
             else:
-                return {"status": 422, "body": {"code": "UNDECLARED_TOOL", "message": f"{op} is not declared"}}
-            return {"status": 200, "body": {"observation": {"state": "completed", "output": out, "sequence": 1},
-                                            "done": False}}
+                return {
+                    "status": 422,
+                    "body": {"code": "UNDECLARED_TOOL", "message": f"{op} is not declared"},
+                }
+            return {
+                "status": 200,
+                "body": {
+                    "observation": {"state": "completed", "output": out, "sequence": 1},
+                    "done": False,
+                },
+            }
         return {"status": 404, "body": {"code": "NOT_FOUND"}}
 
 
@@ -168,8 +309,10 @@ def test_a_shared_engines_recipe_needs_no_baked_environment_or_fixtures():
     assert rec["qualification"]["read_operation"] == "case.read" and rec["ready_path"] == "/readyz"
     # Everything else is checked as for any recipe.
     with pytest.raises(GymError) as e:
-        openenv.recipe({**ENV, "image_recipe": _recipe(qualification={"read_operation": "case.read"})},
-                       content_at_reset=True)
+        openenv.recipe(
+            {**ENV, "image_recipe": _recipe(qualification={"read_operation": "case.read"})},
+            content_at_reset=True,
+        )
     assert e.value.details["missing"] == ["qualification.write_call"]
     with pytest.raises(GymError) as e:
         openenv.recipe({**ENV, "image_digest": "sha256:" + "8" * 64}, content_at_reset=True)
@@ -179,8 +322,17 @@ def test_a_shared_engines_recipe_needs_no_baked_environment_or_fixtures():
 def test_a_shared_engine_is_admitted_on_ready_alone_and_a_baked_image_as_before():
     rec = openenv.recipe(ENV, content_at_reset=True)
     assert openenv.admit(ENV, rec, {"ready": True}, content_at_reset=True) == {}
-    baked = {**ENV, "image_recipe": _recipe(environment_key="kyc-env", qualification={
-        "read_operation": "application.read", "fixtures": ["a-1"], "write_call": {"operation_id": "finding.write"}})}
+    baked = {
+        **ENV,
+        "image_recipe": _recipe(
+            environment_key="kyc-env",
+            qualification={
+                "read_operation": "application.read",
+                "fixtures": ["a-1"],
+                "write_call": {"operation_id": "finding.write"},
+            },
+        ),
+    }
     brec = openenv.recipe(baked)
     assert set(openenv.admit(baked, brec, {"ready": True})) == {"environment_key", "seed_sha256"}
 
@@ -199,9 +351,17 @@ def test_the_image_check_asks_only_whether_the_shared_engines_image_is_here(monk
 def test_qualification_content_is_the_spec_case_and_profile_only():
     q = qual()
     assert set(q["block"]) == {"environment_spec", "case", "profiles"}
-    assert q["sent"] == {"environment_spec": SPEC["sha256"], "case": CASE["sha256"], "profiles": [PROFILE["sha256"]]}
+    assert q["sent"] == {
+        "environment_spec": SPEC["sha256"],
+        "case": CASE["sha256"],
+        "profiles": [PROFILE["sha256"]],
+    }
     assert q["subject"] == {"collection": "case", "id_field": "case_id", "id": "R-17"}
-    assert q["refs"] == {"environment_spec": content.ref(SPEC), "case": content.ref(CASE), "profile": content.ref(PROFILE)}
+    assert q["refs"] == {
+        "environment_spec": content.ref(SPEC),
+        "case": content.ref(CASE),
+        "profile": content.ref(PROFILE),
+    }
     # A dataset case named by a plain reference is pinned as given (a task's case_ref keeps its own form).
     assert content.pin("dataset_case", ACCEPTS["qualification"]["case"]) == content.ref(CASE)
 
@@ -209,16 +369,47 @@ def test_qualification_content_is_the_spec_case_and_profile_only():
 @pytest.mark.parametrize(
     "accepted, version, store, says",
     [
-        ({"environment_spec": ACCEPTS["environment_spec"]}, ENV, STORE, "qualification.case is missing"),
-        ({**ACCEPTS, "qualification": {**ACCEPTS["qualification"], "profile": {"id": "p", "version": "1",
-                                                                             "sha256": "XYZ"}}},
-         ENV, STORE, "qualification.profile needs an id, a version and a sha256"),
-        (ACCEPTS, {**ENV, "image_digest": "sha256:" + "9" * 64}, STORE, "but the version's image is"),
-        (ACCEPTS, ENV, {**STORE, CASE["sha256"]: {**CASE, "pins": []}}, "The qualification case is on no canonical"),
-        (ACCEPTS, ENV, {**STORE, CASE["sha256"]: {**CASE, "body": {"collections": {}}}}, "names no subject"),
+        (
+            {"environment_spec": ACCEPTS["environment_spec"]},
+            ENV,
+            STORE,
+            "qualification.case is missing",
+        ),
+        (
+            {
+                **ACCEPTS,
+                "qualification": {
+                    **ACCEPTS["qualification"],
+                    "profile": {"id": "p", "version": "1", "sha256": "XYZ"},
+                },
+            },
+            ENV,
+            STORE,
+            "qualification.profile needs an id, a version and a sha256",
+        ),
+        (
+            ACCEPTS,
+            {**ENV, "image_digest": "sha256:" + "9" * 64},
+            STORE,
+            "but the version's image is",
+        ),
+        (
+            ACCEPTS,
+            ENV,
+            {**STORE, CASE["sha256"]: {**CASE, "pins": []}},
+            "The qualification case is on no canonical",
+        ),
+        (
+            ACCEPTS,
+            ENV,
+            {**STORE, CASE["sha256"]: {**CASE, "body": {"collections": {}}}},
+            "names no subject",
+        ),
     ],
 )
-def test_qualification_content_problems_are_named_before_any_container(accepted, version, store, says):
+def test_qualification_content_problems_are_named_before_any_container(
+    accepted, version, store, says
+):
     def loader(content_type, ref):
         env = store[ref["sha256"]]
         return {**env, "sha256": content.content_sha256(env["body"], content_type)}
@@ -249,25 +440,35 @@ def test_registry_names_why_a_version_cant_be_qualified_with_content(monkeypatch
     monkeypatch.setattr(content, "accepts", lambda v: (ACCEPTS, None))
     q, refused = registry._qualification_content(ENV)
     assert refused is None and q["sent"] == qual()["sent"]
-    assert {f[1:] for f in fetched} == {("studio", t, None, "qualification") for t in
-                                        ("environment_spec", "dataset_case", "profile")}
+    assert {f[1:] for f in fetched} == {
+        ("studio", t, None, "qualification")
+        for t in ("environment_spec", "dataset_case", "profile")
+    }
     # The record can't be read: never guessed to be a baked image; infrastructure (an Admin may re-qualify).
-    monkeypatch.setattr(content, "accepts", lambda v: (None, "Studio's registry is not answering; try again"))
+    monkeypatch.setattr(
+        content, "accepts", lambda v: (None, "Studio's registry is not answering; try again")
+    )
     _, (checks, failure) = registry._qualification_content(ENV)
     assert failure == "infrastructure" and checks[0]["name"] == "qualification_content"
     # Content Studio doesn't serve is the version's defect; Studio not answering is infrastructure.
     monkeypatch.setattr(content, "accepts", lambda v: (ACCEPTS, None))
-    for code, failure_class in (("NOT_FOUND", "environment_defect"), ("HASH_MISMATCH", "environment_defect"),
-                                ("REGISTRY_UNAVAILABLE", "infrastructure")):
+    for code, failure_class in (
+        ("NOT_FOUND", "environment_defect"),
+        ("HASH_MISMATCH", "environment_defect"),
+        ("REGISTRY_UNAVAILABLE", "infrastructure"),
+    ):
+
         def broken(*a, _code=code, **k):
             raise GymError(_code, f"{_code} from Studio")
 
         monkeypatch.setattr(content, "fetch", broken)
         _, (checks, failure) = registry._qualification_content(ENV)
         assert failure == failure_class and checks[0]["evidence"]["error"] == f"{code} from Studio"
-        assert checks[0]["likely_cause"] == (openenv.CONTENT_LIKELY_CAUSE["qualification_content"]
-                                             if failure_class == "environment_defect"
-                                             else "Studio's registry record or content API can't be reached")
+        assert checks[0]["likely_cause"] == (
+            openenv.CONTENT_LIKELY_CAUSE["qualification_content"]
+            if failure_class == "environment_defect"
+            else "Studio's registry record or content API can't be reached"
+        )
 
 
 # --- the checks --------------------------------------------------------------------------------------------------
@@ -276,8 +477,16 @@ def test_registry_names_why_a_version_cant_be_qualified_with_content(monkeypatch
 def test_content_qualification_passes_on_an_engine_that_loads_and_restores_its_content():
     engine = SharedEngine()
     checks, failure = checks_on(engine)
-    assert [c["name"] for c in checks] == ["identity", "health", "content_reset", "subject_read", "write_state", "reset",
-                                           "state_cleared", "pending_cleared"]
+    assert [c["name"] for c in checks] == [
+        "identity",
+        "health",
+        "content_reset",
+        "subject_read",
+        "write_state",
+        "reset",
+        "state_cleared",
+        "pending_cleared",
+    ]
     assert failure is None and all(c["result"] == "pass" for c in checks)
     # Two resets, each with exactly the qualification content; never an empty one.
     block = qual()["block"]
@@ -293,28 +502,44 @@ def test_content_qualification_passes_on_an_engine_that_loads_and_restores_its_c
 def test_a_refused_content_reset_fails_qualification_with_the_engines_reason():
     checks, failure = checks_on(SharedEngine(refuse="engine_mismatch"))
     assert failure == "environment_defect" and checks[-1]["name"] == "content_reset"
-    assert checks[-1]["evidence"] == {"status": 409, "generation": None, "reason": "engine_mismatch"}
+    assert checks[-1]["evidence"] == {
+        "status": 409,
+        "generation": None,
+        "reason": "engine_mismatch",
+    }
     assert checks[-1]["likely_cause"] == openenv.CONTENT_LIKELY_CAUSE["content_reset"]
 
 
 def test_an_entity_mismatch_or_an_echo_that_differs_fails_the_content_reset():
-    checks, failure = checks_on(SharedEngine(entity_error="entity_mismatch: R-17 is BANK-T's, the profile BANK-U"))
+    checks, failure = checks_on(
+        SharedEngine(entity_error="entity_mismatch: R-17 is BANK-T's, the profile BANK-U")
+    )
     assert failure == "environment_defect" and checks[-1]["name"] == "content_reset"
     assert checks[-1]["evidence"]["environment_error"].startswith("entity_mismatch")
     checks, failure = checks_on(SharedEngine(echo_tamper="case"))
     ev = checks[-1]["evidence"]
     assert failure == "environment_defect" and checks[-1]["name"] == "content_reset"
-    assert "case" in ev["echo"] and ev["sent"] == {"case": CASE["sha256"]} and ev["loaded"] == {"case": "f" * 64}
+    assert (
+        "case" in ev["echo"]
+        and ev["sent"] == {"case": CASE["sha256"]}
+        and ev["loaded"] == {"case": "f" * 64}
+    )
 
 
 def test_a_5xx_or_unanswered_content_reset_is_infrastructure_in_qualification_and_in_a_run():
     for status in (503, 0):
         with pytest.raises(RuntimeError):
             checks_on(SharedEngine(fail_status=status))
-        s = openenv.OpenEnvSession(None, openenv.recipe(ENV, content_at_reset=True), None,
-                                   bridge=bridge(SharedEngine(fail_status=status)))
+        s = openenv.OpenEnvSession(
+            None,
+            openenv.recipe(ENV, content_at_reset=True),
+            None,
+            bridge=bridge(SharedEngine(fail_status=status)),
+        )
         with pytest.raises(RuntimeError):
-            s.request({"op": "reset", "case_id": "C-01", "inject": None, "content": qual()["block"]})
+            s.request(
+                {"op": "reset", "case_id": "C-01", "inject": None, "content": qual()["block"]}
+            )
 
 
 def test_the_subject_must_be_read_by_the_recipes_read_operation():
@@ -340,12 +565,18 @@ def test_the_subject_argument_prefers_the_subject_id_field():
             self.schema = schema
 
         def call(self, method, path, body=None):
-            return {"status": 200, "body": {"operations": [{"operation_id": "x.read", "input_schema": self.schema}]}}
+            return {
+                "status": 200,
+                "body": {"operations": [{"operation_id": "x.read", "input_schema": self.schema}]},
+            }
 
     def arg(schema, field):
         return openenv.subject_argument(bridge(Ops(schema)), "x.read", field)
 
-    assert arg({"properties": {"case_id": {}, "alert_id": {}}, "required": ["alert_id"]}, "case_id") == "case_id"
+    assert (
+        arg({"properties": {"case_id": {}, "alert_id": {}}, "required": ["alert_id"]}, "case_id")
+        == "case_id"
+    )
     assert arg({"properties": {"alert_id": {}}, "required": ["alert_id"]}, "case_id") == "alert_id"
     assert arg({"properties": {"q": {}}}, "case_id") is None
 
@@ -355,7 +586,9 @@ def test_the_subject_argument_prefers_the_subject_id_field():
 
 def test_a_content_episode_seals_with_its_own_content_and_a_baked_one_with_an_empty_reset():
     engine = SharedEngine()
-    s = openenv.OpenEnvSession(None, openenv.recipe(ENV, content_at_reset=True), None, bridge=bridge(engine))
+    s = openenv.OpenEnvSession(
+        None, openenv.recipe(ENV, content_at_reset=True), None, bridge=bridge(engine)
+    )
     block = qual()["block"]
     assert s.request({"op": "reset", "case_id": "C-01", "inject": None, "content": block})["ok"]
     state = s.request({"op": "state"})
@@ -367,41 +600,87 @@ def test_a_content_episode_seals_with_its_own_content_and_a_baked_one_with_an_em
             if path == "/reset" and body is None:
                 self.resets.append(None)
                 self.gen += 1
-                return {"status": 200, "body": {"observation": {"ready": True, "reset_generation": self.gen},
-                                                "info": {"sealed_generation": self.gen - 1}}}
+                return {
+                    "status": 200,
+                    "body": {
+                        "observation": {"ready": True, "reset_generation": self.gen},
+                        "info": {"sealed_generation": self.gen - 1},
+                    },
+                }
             return super().call(method, path, body)
 
     baked = Baked()
-    s = openenv.OpenEnvSession(None, openenv.recipe(ENV, content_at_reset=True), None, bridge=bridge(baked))
+    s = openenv.OpenEnvSession(
+        None, openenv.recipe(ENV, content_at_reset=True), None, bridge=bridge(baked)
+    )
     assert s.request({"op": "reset", "case_id": "kj-1", "inject": None})["ok"]
     s.request({"op": "state"})
     assert baked.resets == [None, None]
 
 
-EPISODE = {"id": "e1", "run_id": "r", "kind": "case", "system_id": "m", "case_id": "C-01", "task_id": "T1",
-           "task_revision": 1, "attempt": 1, "tries": 1, "ts_prompt_id": None}
+EPISODE = {
+    "id": "e1",
+    "run_id": "r",
+    "kind": "case",
+    "system_id": "m",
+    "case_id": "C-01",
+    "task_id": "T1",
+    "task_revision": 1,
+    "attempt": 1,
+    "tries": 1,
+    "ts_prompt_id": None,
+}
 
 
 def _manifest(**extra):
-    return {"manifest": {
-        "models": [{"system_id": "m", "version": 1, "model_id": "mock/generic-reader-v1", "provider": "mock",
-                    "config_sha256": "x"}],
-        "execution_mode": "controlled_mock", "note": "synthetic", "environment": {"version_id": ENV["id"]},
-        "template": {"output_schema": {"type": "object", "required": ["decision"],
-                                       "properties": {"decision": {"enum": ["escalate", "close"]}}}}, **extra},
-        "manifest_sha256": "y"}
+    return {
+        "manifest": {
+            "models": [
+                {
+                    "system_id": "m",
+                    "version": 1,
+                    "model_id": "mock/generic-reader-v1",
+                    "provider": "mock",
+                    "config_sha256": "x",
+                }
+            ],
+            "execution_mode": "controlled_mock",
+            "note": "synthetic",
+            "environment": {"version_id": ENV["id"]},
+            "template": {
+                "output_schema": {
+                    "type": "object",
+                    "required": ["decision"],
+                    "properties": {"decision": {"enum": ["escalate", "close"]}},
+                }
+            },
+            **extra,
+        },
+        "manifest_sha256": "y",
+    }
 
 
 def test_the_worker_starts_the_shared_engines_session_in_the_runs_frozen_mode(monkeypatch):
     engine = SharedEngine()
     the_bridge = bridge(engine)
-    monkeypatch.setattr(openenv, "Bridge", lambda container, port, deadline, session=None: the_bridge)
+    monkeypatch.setattr(
+        openenv, "Bridge", lambda container, port, deadline, session=None: the_bridge
+    )
     instance = {"container": "c", "local_image_id": DIGEST, "env": ENV}
     block, sent = qual()["block"], qual()["sent"]
     manifest = _manifest(content={"environment_spec": content.ref(SPEC)})
-    assert content.content_at_reset(manifest["manifest"]) and not content.content_at_reset(_manifest()["manifest"])
-    bundle = worker.execute(EPISODE, {"episode_timeout_s": 20}, manifest, instance, {"assignment": "Review the case."},
-                            None, episode_content=(block, sent))
+    assert content.content_at_reset(manifest["manifest"]) and not content.content_at_reset(
+        _manifest()["manifest"]
+    )
+    bundle = worker.execute(
+        EPISODE,
+        {"episode_timeout_s": 20},
+        manifest,
+        instance,
+        {"assignment": "Review the case."},
+        None,
+        episode_content=(block, sent),
+    )
     assert bundle["content"] == {"sent": sent, "loaded": sent}
     calls = [t for t in bundle["transcript"] if "tool" in t]
     assert calls[0]["tool"] == "case.read" and calls[0]["args"] == {"case_id": "R-17"}
@@ -409,33 +688,59 @@ def test_the_worker_starts_the_shared_engines_session_in_the_runs_frozen_mode(mo
     assert engine.resets == [{"content": block}, {"content": block}]
     # A run without content on the same version is read as a baked image, whose recipe is incomplete.
     with pytest.raises(GymError) as e:
-        worker.execute(EPISODE, {"episode_timeout_s": 20}, _manifest(), instance, {"assignment": "x"}, None)
-    assert e.value.code == "VALIDATION_FAILED" and "qualification.fixtures" in e.value.details["missing"]
+        worker.execute(
+            EPISODE, {"episode_timeout_s": 20}, _manifest(), instance, {"assignment": "x"}, None
+        )
+    assert (
+        e.value.code == "VALIDATION_FAILED"
+        and "qualification.fixtures" in e.value.details["missing"]
+    )
 
 
 def test_admission_refuses_a_shared_engine_run_with_a_task_that_brings_no_content(monkeypatch):
     from anvil.rlgym.runs import service
 
-    monkeypatch.setattr(content, "fetch", lambda c, owner, content_type, ref, *a, **k: load(content_type, ref))
-    version = {"id": ENV["id"], "image_digest": DIGEST, "accepts_content": ACCEPTS,
-               "accepts_library": {"format": "adi.utility.policy-library.v1.2", "fact_catalog_version": "f@1"}}
+    monkeypatch.setattr(
+        content, "fetch", lambda c, owner, content_type, ref, *a, **k: load(content_type, ref)
+    )
+    version = {
+        "id": ENV["id"],
+        "image_digest": DIGEST,
+        "accepts_content": ACCEPTS,
+        "accepts_library": {
+            "format": "adi.utility.policy-library.v1.2",
+            "fact_catalog_version": "f@1",
+        },
+    }
     v2 = {"task_id": "T-V2-0001", "revision": 1, "private_v2": {"pins": {}}}
     bare = {"task_id": "T-KYC-0001", "revision": 3}
     spec, problems = service.content_environment(None, version, [v2], [])
     assert spec["sha256"] == SPEC["sha256"] and problems == []
     _, problems = service.content_environment(None, version, [v2, bare], [])
-    assert problems == ["test-env@1 loads every episode's content at reset, but T-KYC-00 r3 bring none (only tasks "
-                        "exported in the v2 form do)"]
+    assert problems == [
+        "test-env@1 loads every episode's content at reset, but T-KYC-00 r3 bring none (only tasks "
+        "exported in the v2 form do)"
+    ]
     # The other environment problems, as before the helper was extracted.
     _, problems = service.content_environment(None, {**version, "accepts_content": {}}, [v2], [])
-    assert problems == ["test-env@1 doesn't load content at reset (no accepts_content): tasks that bring their own "
-                        "content can't run on it"]
-    _, problems = service.content_environment(None, {**version, "image_digest": "sha256:" + "9" * 64}, [v2], [])
-    assert problems == [f"the spec runs on engine image {DIGEST}, but the version's image is sha256:{'9' * 64}: the "
-                        "engine would refuse every reset"]
-    _, problems = service.content_environment(None, {**version, "accepts_library": {"project_id": "prj_x"}}, [v2], [v2])
-    assert problems == ["the environment loads one project's library (its accepts_library names a project): tasks "
-                        "that pin their own revision need it without one"]
+    assert problems == [
+        "test-env@1 doesn't load content at reset (no accepts_content): tasks that bring their own "
+        "content can't run on it"
+    ]
+    _, problems = service.content_environment(
+        None, {**version, "image_digest": "sha256:" + "9" * 64}, [v2], []
+    )
+    assert problems == [
+        f"the spec runs on engine image {DIGEST}, but the version's image is sha256:{'9' * 64}: the "
+        "engine would refuse every reset"
+    ]
+    _, problems = service.content_environment(
+        None, {**version, "accepts_library": {"project_id": "prj_x"}}, [v2], [v2]
+    )
+    assert problems == [
+        "the environment loads one project's library (its accepts_library names a project): tasks "
+        "that pin their own revision need it without one"
+    ]
 
 
 def test_admission_checks_a_shared_engines_image_as_content_at_reset(monkeypatch):
@@ -446,8 +751,11 @@ def test_admission_checks_a_shared_engines_image_as_content_at_reset(monkeypatch
     from anvil.rlgym.runs import service as runs
 
     asked = []
-    monkeypatch.setattr(content, "accepts",
-                        lambda v: asked.append(v["id"]) or ({"environment_spec": {"id": "spec"}}, None))
+    monkeypatch.setattr(
+        content,
+        "accepts",
+        lambda v: asked.append(v["id"]) or ({"environment_spec": {"id": "spec"}}, None),
+    )
     env = {"version": {"id": ENV["id"]}}
     v2 = [{"task_id": "t", "private_v2": {"pins": {}}}]
     assert runs.image_at_reset(env, v2) is True and asked == [ENV["id"]]
@@ -464,7 +772,9 @@ def test_admission_checks_a_shared_engines_image_as_content_at_reset(monkeypatch
         assert runs.image_at_reset(env, v2) is False
 
 
-def test_a_run_that_passed_admission_resolves_the_shared_engines_image_by_the_same_rule(monkeypatch):
+def test_a_run_that_passed_admission_resolves_the_shared_engines_image_by_the_same_rule(
+    monkeypatch,
+):
     """run-0260 (1 Dec 2026) passed admission, then was refused at run start: "Environment image built locally: The
     studio-openenv recipe is incomplete". Resolving the image for the manifest read the recipe as a baked image. It now
     uses admission's rule; a KYC run (no task with its own content) and a non-Studio image are resolved as before."""
@@ -472,13 +782,25 @@ def test_a_run_that_passed_admission_resolves_the_shared_engines_image_by_the_sa
     from anvil.rlgym.runs import service as runs
 
     calls = []
-    monkeypatch.setattr(openenv, "resolve", lambda c, vid, env, at_reset=False: calls.append((vid, at_reset)) or "img")
+    monkeypatch.setattr(
+        openenv,
+        "resolve",
+        lambda c, vid, env, at_reset=False: calls.append((vid, at_reset)) or "img",
+    )
     monkeypatch.setattr(images, "build", lambda c, vid: calls.append((vid, "built")) or "built")
     monkeypatch.setattr(content, "accepts", lambda v: ({"environment_spec": {"id": "spec"}}, None))
-    r = {"env": {"version": {"id": ENV["id"]}}, "env_row": ENV, "tasks": [{"task_id": "t", "private_v2": {"pins": {}}}]}
+    r = {
+        "env": {"version": {"id": ENV["id"]}},
+        "env_row": ENV,
+        "tasks": [{"task_id": "t", "private_v2": {"pins": {}}}],
+    }
     assert runs.run_image(None, r) == "img" and calls == [(ENV["id"], True)]
     calls.clear()
-    assert runs.run_image(None, {**r, "tasks": [{"task_id": "k"}]}) == "img" and calls == [(ENV["id"], False)]
+    assert runs.run_image(None, {**r, "tasks": [{"task_id": "k"}]}) == "img" and calls == [
+        (ENV["id"], False)
+    ]
     calls.clear()
-    assert runs.run_image(None, {**r, "env_row": {"id": ENV["id"], "image_recipe": None}}) == "built"
+    assert (
+        runs.run_image(None, {**r, "env_row": {"id": ENV["id"], "image_recipe": None}}) == "built"
+    )
     assert calls == [(ENV["id"], "built")]

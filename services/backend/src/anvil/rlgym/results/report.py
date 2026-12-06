@@ -63,10 +63,14 @@ class Data:
         if not m:
             raise GymError("CONFLICT", "A refused run has no report")
         self.manifest, self.manifest_sha256 = m["manifest"], m["manifest_sha256"]
-        self.pass_row = scoring.latest_pass(c, run_id) if pass_id is None else c.execute(
-            "SELECT * FROM scoring.scoring_passes WHERE workspace_id=%s AND run_id=%s AND id=%s",
-            (ws, run_id, pass_id),
-        ).fetchone()
+        self.pass_row = (
+            scoring.latest_pass(c, run_id)
+            if pass_id is None
+            else c.execute(
+                "SELECT * FROM scoring.scoring_passes WHERE workspace_id=%s AND run_id=%s AND id=%s",
+                (ws, run_id, pass_id),
+            ).fetchone()
+        )
         if not self.pass_row:
             raise GymError("CONFLICT", "This run has no scoring pass")
         pid = self.pass_row["id"]
@@ -93,10 +97,15 @@ class Data:
             (run_id, pid),
         ).fetchall()
         task_diagnostics = {
-            (task["task_id"], task["revision"]): set((task.get("scoring") or {}).get("diagnostics") or [])
+            (task["task_id"], task["revision"]): set(
+                (task.get("scoring") or {}).get("diagnostics") or []
+            )
             for task in self.manifest["tasks"]
         }
-        diagnostics = {e["id"]: task_diagnostics.get((e["task_id"], e["task_revision"]), set()) for e in self.episodes}
+        diagnostics = {
+            e["id"]: task_diagnostics.get((e["task_id"], e["task_revision"]), set())
+            for e in self.episodes
+        }
         self.metric_receipts = {}
         self.by_episode = {}
         for r in self.receipts:
@@ -104,7 +113,11 @@ class Data:
             self.metric_receipts.setdefault(eid, {})[cid] = r
             if cid not in diagnostics.get(eid, ()):
                 self.by_episode.setdefault(eid, {})[cid] = r
-        self.receipts = [r for r in self.receipts if r["criterion_id"] not in diagnostics.get(r["episode_id"], ())]
+        self.receipts = [
+            r
+            for r in self.receipts
+            if r["criterion_id"] not in diagnostics.get(r["episode_id"], ())
+        ]
         self.evaluators = {e["criterion_id"]: e for e in self.pass_row["evaluator_versions"]}
         self.cases = [e for e in self.episodes if e["kind"] == "case"]
         # Provider-refused episodes of this pass (owner, 25 Nov: counted as failed; reported as a refusal rate).
@@ -176,7 +189,9 @@ class Data:
         tasks: their gates are the evaluators' is_gate, as before)."""
         if not hasattr(self, "_rubric_critical"):
             self._rubric_critical = {
-                (t.get("task_id"), t.get("revision")): set((t.get("scoring") or {}).get("critical") or [])
+                (t.get("task_id"), t.get("revision")): set(
+                    (t.get("scoring") or {}).get("critical") or []
+                )
                 for t in self.manifest.get("tasks") or []
                 if (t.get("scoring") or {}).get("source") == "rubric"
             }
@@ -201,11 +216,15 @@ class Data:
         """{episode_id: the error code its last try ended on} (E-020 §6.5: environment errors told apart by code)."""
         if not hasattr(self, "_attempt_codes"):
             ids = [e["id"] for e in self.cases]
-            rows = self.c.execute(
-                """SELECT DISTINCT ON (episode_id) episode_id, error_code FROM runs.episode_attempts
+            rows = (
+                self.c.execute(
+                    """SELECT DISTINCT ON (episode_id) episode_id, error_code FROM runs.episode_attempts
                    WHERE episode_id = ANY(%s) ORDER BY episode_id, try DESC""",
-                (ids,),
-            ).fetchall() if ids else []
+                    (ids,),
+                ).fetchall()
+                if ids
+                else []
+            )
             self._attempt_codes = {r["episode_id"]: r["error_code"] for r in rows}
         return self._attempt_codes
 
@@ -225,7 +244,10 @@ class Data:
             e
             for e in self.cases
             if e["system_id"] == system_id
-            and any(isinstance(r, dict) and r.get("verdict") == "environment_error" for r in e.get("blocked_reasons") or [])
+            and any(
+                isinstance(r, dict) and r.get("verdict") == "environment_error"
+                for r in e.get("blocked_reasons") or []
+            )
         ]
 
     def scored(self, system_id=None, episodes=None):
@@ -234,9 +256,12 @@ class Data:
         return [
             e
             for e in rows
-            if e["score"] is not None and (not initial or e.get("state", "scored") == "scored")
-            and not any(isinstance(r, dict) and r.get("verdict") == "environment_error"
-                        for r in e.get("blocked_reasons") or [])
+            if e["score"] is not None
+            and (not initial or e.get("state", "scored") == "scored")
+            and not any(
+                isinstance(r, dict) and r.get("verdict") == "environment_error"
+                for r in e.get("blocked_reasons") or []
+            )
             and (system_id is None or e["system_id"] == system_id)
         ]
 
@@ -342,7 +367,9 @@ def refusals(d):
             if e["system_id"] == m["system_id"] and e["state"] not in ("queued", "cancelled")
         ]
         refused = sum(1 for e in mine if e["id"] in d.refused_ids)
-        out[f"{m['system_id']}@{versions[m['system_id']]}"] = scoring.refusal_rate(refused, len(mine))
+        out[f"{m['system_id']}@{versions[m['system_id']]}"] = scoring.refusal_rate(
+            refused, len(mine)
+        )
     return out
 
 
@@ -435,7 +462,11 @@ def header(d):
         # hash, hence its revision) is exactly as before.
         **({"validity_notes": d.validity_notes} if d.validity_notes else {}),
         # D-169: the tool-call limit the episodes ran under (absent from manifests before 28 Nov).
-        **({"tool_limit": (m.get("template") or {}).get("limits")} if (m.get("template") or {}).get("limits") else {}),
+        **(
+            {"tool_limit": (m.get("template") or {}).get("limits")}
+            if (m.get("template") or {}).get("limits")
+            else {}
+        ),
         "project": m["project"],
         # Authoring's test-only marker: the report is labelled TEST.
         "test_only": bool(m.get("test_only")),
@@ -468,8 +499,11 @@ def header(d):
         "note": m["note"],
         "footer": FOOTER,
         # E-020 §6.6: a run of tasks graded by their own rubric has a readiness gate (its own report view).
-        **({"readiness_gate": True} if any((t.get("scoring") or {}).get("source") == "rubric"
-                                           for t in m.get("tasks") or []) else {}),
+        **(
+            {"readiness_gate": True}
+            if any((t.get("scoring") or {}).get("source") == "rubric" for t in m.get("tasks") or [])
+            else {}
+        ),
     }
 
 
@@ -660,7 +694,9 @@ def observations_cut(d):
     }
 
 
-NOT_APPLICABLE = "n/a"  # a case dimension the case doesn't have (E-020 per-task cases); see runs/service.py
+NOT_APPLICABLE = (
+    "n/a"  # a case dimension the case doesn't have (E-020 per-task cases); see runs/service.py
+)
 
 
 def _task_label(task):
@@ -732,7 +768,11 @@ def task_results(d):
     scored = scorer.for_run(d.c, d.ws, d.manifest, list(d.evaluators.values()))
     receipts_by_evaluator = {}
     for receipt in d.receipts:
-        key = (receipt["criterion_id"], receipt["configuration_id"], receipt["configuration_version"])
+        key = (
+            receipt["criterion_id"],
+            receipt["configuration_id"],
+            receipt["configuration_version"],
+        )
         receipts_by_evaluator.setdefault(key, []).append(receipt)
 
     def pass_counts(receipts):
@@ -770,24 +810,34 @@ def task_results(d):
         if cid in d.evaluators:
             continue
         per, counts, blocked = pass_counts(receipts)
-        kinds = {line["kind"] for r in receipts for line in (r.get("block_lines") or []) if line.get("kind")}
+        kinds = {
+            line["kind"]
+            for r in receipts
+            for line in (r.get("block_lines") or [])
+            if line.get("kind")
+        }
         if not kinds:
             kinds = {
-                g["kind"] for t in d.manifest["tasks"]
+                g["kind"]
+                for t in d.manifest["tasks"]
                 if (g := ((t.get("scoring") or {}).get("graders") or {}).get(cid))
-                and g.get("configuration_id") == conf and g.get("configuration_version") == ver and g.get("kind")
+                and g.get("configuration_id") == conf
+                and g.get("configuration_version") == ver
+                and g.get("kind")
             }
-        criteria.append({
-            "criterion_id": cid,
-            "capability": None,
-            "weight": receipts[0]["weight"],
-            "per_model": per,
-            "per_model_counts": counts,
-            "blocked": blocked,
-            "evaluator": f"{conf} v{ver}",
-            "scored_by": f"grader kind {', '.join(sorted(kinds))}" if kinds else scorer.UNKNOWN,
-            "scoring": None,
-        })
+        criteria.append(
+            {
+                "criterion_id": cid,
+                "capability": None,
+                "weight": receipts[0]["weight"],
+                "per_model": per,
+                "per_model_counts": counts,
+                "blocked": blocked,
+                "evaluator": f"{conf} v{ver}",
+                "scored_by": f"grader kind {', '.join(sorted(kinds))}" if kinds else scorer.UNKNOWN,
+                "scoring": None,
+            }
+        )
     return {
         "slices": slices(d),
         "tasks": [rows[k] for k in sorted(rows)],
@@ -812,7 +862,11 @@ def case_label(d):
     tasks_of = {}
     for e in d.cases:
         tasks_of.setdefault(e["case_id"], set()).add(e["task_id"])
-    return lambda e: e["case_id"] if len(tasks_of.get(e["case_id"]) or ()) <= 1 else f"{e['task_id']} · {e['case_id']}"
+    return lambda e: (
+        e["case_id"]
+        if len(tasks_of.get(e["case_id"]) or ()) <= 1
+        else f"{e['task_id']} · {e['case_id']}"
+    )
 
 
 def _disagreement_cases(d):
@@ -846,11 +900,17 @@ def failures(d):
                 "failed": sum(1 for e in scored if not e["passed"]),
                 "scored": len(scored),
                 # D-074: an episode a re-score scored counts as scored, not also as errored or timed out.
-                "errored": sum(1 for e in mine if e["state"] == "errored" and e["id"] not in scored_ids),
-                "timed_out": sum(1 for e in mine if e["state"] == "timed_out" and e["id"] not in scored_ids),
+                "errored": sum(
+                    1 for e in mine if e["state"] == "errored" and e["id"] not in scored_ids
+                ),
+                "timed_out": sum(
+                    1 for e in mine if e["state"] == "timed_out" and e["id"] not in scored_ids
+                ),
                 # D-194 A: instruction-following misses: final answers sent without the {"final": …} wrapper.
                 "final_wrapper_missing": sum(
-                    1 for e in mine if final_reader.in_receipts(d.by_episode.get(e["id"], {}).values())
+                    1
+                    for e in mine
+                    if final_reader.in_receipts(d.by_episode.get(e["id"], {}).values())
                 ),
                 # E-020 §6.5: environment errors, never counted as model failures (absent when there are none).
                 **(
@@ -865,9 +925,7 @@ def failures(d):
     scored_now = d.scored()
     scored_ids = {e["id"] for e in scored_now}
     failed = [e for e in scored_now if not e["passed"]] + [
-        e
-        for e in d.cases
-        if e["state"] in ("errored", "timed_out") and e["id"] not in scored_ids
+        e for e in d.cases if e["state"] in ("errored", "timed_out") and e["id"] not in scored_ids
     ]
     causes = {}
     for e in failed:
@@ -932,7 +990,9 @@ def failures(d):
                 "sme": _sme_text(d.sme_items.get(e["id"])),
                 "diagnosis": "Diagnosis saved" if e["id"] in d.diagnoses else None,
                 # D-194 A: the final answer came without its {"final": …} wrapper (accepted, graded in full).
-                "final_wrapper_missing": final_reader.in_receipts(d.by_episode.get(e["id"], {}).values()),
+                "final_wrapper_missing": final_reader.in_receipts(
+                    d.by_episode.get(e["id"], {}).values()
+                ),
             }
             for e in sorted(
                 failed, key=lambda x: (x["system_id"], x["task_id"], x["case_id"], x["attempt"])
@@ -1074,14 +1134,16 @@ def _case_rows(d, key):
     """The case episodes a drill key names: a case id, or "<task> · <case id>" (case_label) when the run has that case
     id in more than one task. A bare id that is in several tasks names no single case."""
     task_id, _, case_id = key.rpartition(" · ")
-    rows = [e for e in d.cases if e["case_id"] == case_id and (not task_id or e["task_id"] == task_id)]
+    rows = [
+        e for e in d.cases if e["case_id"] == case_id and (not task_id or e["task_id"] == task_id)
+    ]
     if not rows:
         raise GymError("NOT_FOUND", "Case not in this run")
     tasks = sorted({e["task_id"] for e in rows})
     if len(tasks) > 1:
         raise GymError(
             "VALIDATION_FAILED",
-            f"Case {case_id} is in {len(tasks)} tasks of this run; open it as \"<task> · {case_id}\"",
+            f'Case {case_id} is in {len(tasks)} tasks of this run; open it as "<task> · {case_id}"',
             {"tasks": tasks},
         )
     return case_id, rows
@@ -1094,7 +1156,9 @@ def case_view(d, case_id, actor=None, audit_view=True):
     case_id, rows = _case_rows(d, key)
     first = rows[0]
     ref = task_keys.reference_row(d.c, d.ws, d.manifest, first)
-    own_key = task_keys.reference_scope(d.manifest, first) != d.manifest["environment"]["version_id"]
+    own_key = (
+        task_keys.reference_scope(d.manifest, first) != d.manifest["environment"]["version_id"]
+    )
     if audit_view and actor is not None:
         audit(
             d.c,
@@ -1119,11 +1183,7 @@ def case_view(d, case_id, actor=None, audit_view=True):
                     "attempt": e["attempt"],
                     "state": e["state"],
                     "score": score,
-                    "verdict": None
-                    if score is None
-                    else "passed"
-                    if e["passed"]
-                    else "failed",
+                    "verdict": None if score is None else "passed" if e["passed"] else "failed",
                     "outcome": f"{final.get('decision', '—')} · {final.get('next_action', '—')}",
                     "likely_cause": e["likely_cause"],
                     "failed_criteria": e["failed_criteria"] or [],
@@ -1401,10 +1461,20 @@ def attempt_outcome(e, codes, critical, failed_gates=None):
     error (graded: the engine reported one; or errored with an environment code), or not scored (any other error, a
     timeout, a cancelled or unplayed episode). `failed_gates`: the gates that failed it by its pass's rule
     (Data.failed_gates; D-206: only a "fail"); None reads its failed_criteria."""
-    env = next((r for r in e.get("blocked_reasons") or [] if isinstance(r, dict)
-                and r.get("verdict") == "environment_error"), None)
-    out = {"attempt": e["attempt"], "episode_id": e["id"],
-           "score": None if e.get("score") is None else float(e["score"]), "critical_failed": []}
+    env = next(
+        (
+            r
+            for r in e.get("blocked_reasons") or []
+            if isinstance(r, dict) and r.get("verdict") == "environment_error"
+        ),
+        None,
+    )
+    out = {
+        "attempt": e["attempt"],
+        "episode_id": e["id"],
+        "score": None if e.get("score") is None else float(e["score"]),
+        "critical_failed": [],
+    }
     if env is not None:
         out.update(outcome="environment_error", detail=env.get("detail") or "environment error")
     elif out["score"] is None and codes.get(e["id"]) in ENVIRONMENT_CODES:
@@ -1425,9 +1495,17 @@ def by_variant(rows):
     """E-023: one task's case rows summed per variation, in the order the variations first appear (Authoring's)."""
     out = {}
     for r in rows:
-        v = out.setdefault(r.get("variant"), {"variant": r.get("variant"), "case_count": 0,
-                                               "cases_passing_all_attempts": 0, "scores": [], "critical_failures": 0,
-                                               "environment_errors": 0})
+        v = out.setdefault(
+            r.get("variant"),
+            {
+                "variant": r.get("variant"),
+                "case_count": 0,
+                "cases_passing_all_attempts": 0,
+                "scores": [],
+                "critical_failures": 0,
+                "environment_errors": 0,
+            },
+        )
         v["case_count"] += 1
         v["cases_passing_all_attempts"] += bool(r["passed_all"])
         for x in r["attempts"]:
@@ -1435,8 +1513,13 @@ def by_variant(rows):
                 v["scores"].append(x["score"])
             v["critical_failures"] += bool(x["critical_failed"])
             v["environment_errors"] += x["outcome"] == "environment_error"
-    return [{**{k: x for k, x in v.items() if k != "scores"},
-             "average": round(sum(v["scores"]) / len(v["scores"]), 2) if v["scores"] else None} for v in out.values()]
+    return [
+        {
+            **{k: x for k, x in v.items() if k != "scores"},
+            "average": round(sum(v["scores"]) / len(v["scores"]), 2) if v["scores"] else None,
+        }
+        for v in out.values()
+    ]
 
 
 def readiness(d):
@@ -1450,7 +1533,11 @@ def readiness(d):
     from anvil.rlgym.runs.sampling import task_case_ids
 
     rubric_tasks = sorted(
-        (t for t in d.manifest.get("tasks") or [] if (t.get("scoring") or {}).get("source") == "rubric"),
+        (
+            t
+            for t in d.manifest.get("tasks") or []
+            if (t.get("scoring") or {}).get("source") == "rubric"
+        ),
         key=lambda t: (t.get("task_id"), t.get("revision")),
     )
     if not rubric_tasks:
@@ -1461,36 +1548,85 @@ def readiness(d):
     for t in rubric_tasks:
         task_id, revision = t.get("task_id"), t.get("revision")
         private, title = d.task_part(t)
-        changes = {cs.get("case_id"): cs.get("change") for cs in private.get("cases") or [] if isinstance(cs, dict)}
+        changes = {
+            cs.get("case_id"): cs.get("change")
+            for cs in private.get("cases") or []
+            if isinstance(cs, dict)
+        }
         # E-023: each case's variation (a job task's queue mixes them), shown only when the cases name one.
-        variants = {cs.get("case_id"): cs["variant"] for cs in private.get("cases") or []
-                    if isinstance(cs, dict) and isinstance(cs.get("variant"), str) and cs["variant"]}
-        words = {c.get("id"): c.get("text") for c in (task_keys.rubric_of(private) or {}).get("critical_failures") or []
-                 if isinstance(c, dict)}
+        variants = {
+            cs.get("case_id"): cs["variant"]
+            for cs in private.get("cases") or []
+            if isinstance(cs, dict) and isinstance(cs.get("variant"), str) and cs["variant"]
+        }
+        words = {
+            c.get("id"): c.get("text")
+            for c in (task_keys.rubric_of(private) or {}).get("critical_failures") or []
+            if isinstance(c, dict)
+        }
         eps = [e for e in d.cases if (e["task_id"], e["task_revision"]) == (task_id, revision)]
-        crit = d.rubric_critical(eps[0]) if eps else set((t.get("scoring") or {}).get("critical") or [])
+        crit = (
+            d.rubric_critical(eps[0])
+            if eps
+            else set((t.get("scoring") or {}).get("critical") or [])
+        )
         order = task_case_ids(t)
         per_model = []
         for m in d.models:
             mine = [e for e in eps if e["system_id"] == m["system_id"]]
             cases = {}
             for e in mine:
-                cases.setdefault(e["case_id"], []).append(attempt_outcome(e, codes, crit, d.failed_gates(e)))
+                cases.setdefault(e["case_id"], []).append(
+                    attempt_outcome(e, codes, crit, d.failed_gates(e))
+                )
             ids = [i for i in order if i in cases] + sorted(i for i in cases if i not in order)
             rows = [
-                {"case_id": cid, "change": changes.get(cid), **({"variant": variants[cid]} if cid in variants else {}),
-                 "attempts": sorted(cases[cid], key=lambda x: x["attempt"]),
-                 "passed_all": len(cases[cid]) == attempts and all(x["outcome"] == "passed" for x in cases[cid])}
+                {
+                    "case_id": cid,
+                    "change": changes.get(cid),
+                    **({"variant": variants[cid]} if cid in variants else {}),
+                    "attempts": sorted(cases[cid], key=lambda x: x["attempt"]),
+                    "passed_all": len(cases[cid]) == attempts
+                    and all(x["outcome"] == "passed" for x in cases[cid]),
+                }
                 for cid in ids
             ]
             flat = [(r["case_id"], x) for r in rows for x in r["attempts"]]
-            env_list = [{"task_id": task_id, "case_id": cid, "attempt": x["attempt"], "episode_id": x["episode_id"],
-                         "detail": x["detail"]} for cid, x in flat if x["outcome"] == "environment_error"]
-            crit_list = [{"task_id": task_id, "case_id": cid, "attempt": x["attempt"], "episode_id": x["episode_id"],
-                          "controls": [{"id": k, "text": words.get(k) or k} for k in x["critical_failed"]]}
-                         for cid, x in flat if x["critical_failed"]]
-            unscored = [{"task_id": task_id, "case_id": cid, "attempt": x["attempt"], "episode_id": x["episode_id"],
-                         "detail": x["detail"]} for cid, x in flat if x["outcome"] == "not_scored"]
+            env_list = [
+                {
+                    "task_id": task_id,
+                    "case_id": cid,
+                    "attempt": x["attempt"],
+                    "episode_id": x["episode_id"],
+                    "detail": x["detail"],
+                }
+                for cid, x in flat
+                if x["outcome"] == "environment_error"
+            ]
+            crit_list = [
+                {
+                    "task_id": task_id,
+                    "case_id": cid,
+                    "attempt": x["attempt"],
+                    "episode_id": x["episode_id"],
+                    "controls": [
+                        {"id": k, "text": words.get(k) or k} for k in x["critical_failed"]
+                    ],
+                }
+                for cid, x in flat
+                if x["critical_failed"]
+            ]
+            unscored = [
+                {
+                    "task_id": task_id,
+                    "case_id": cid,
+                    "attempt": x["attempt"],
+                    "episode_id": x["episode_id"],
+                    "detail": x["detail"],
+                }
+                for cid, x in flat
+                if x["outcome"] == "not_scored"
+            ]
             scores = [x["score"] for _, x in flat if x["score"] is not None]
             passed_all = sum(r["passed_all"] for r in rows)
             cell = {
@@ -1505,25 +1641,37 @@ def readiness(d):
                 "critical_failure_list": crit_list,
                 "not_scored": len(unscored),
                 "not_scored_list": unscored,
-                "gate_met": bool(rows) and not env_list and not crit_list and passed_all == len(rows),
+                "gate_met": bool(rows)
+                and not env_list
+                and not crit_list
+                and passed_all == len(rows),
                 **({"by_variant": by_variant(rows)} if variants else {}),
             }
             per_model.append(cell)
             totals[m["system_id"]].append(cell)
-        out.append({"task_id": task_id, "revision": revision, "title": title, "attempts": attempts,
-                    "per_model": per_model})
+        out.append(
+            {
+                "task_id": task_id,
+                "revision": revision,
+                "title": title,
+                "attempts": attempts,
+                "per_model": per_model,
+            }
+        )
     models = []
     for m in d.models:
         cells = totals[m["system_id"]]
-        models.append({
-            "system_id": m["system_id"],
-            "cases_passing_all_attempts": sum(x["cases_passing_all_attempts"] for x in cells),
-            "case_count": sum(x["case_count"] for x in cells),
-            "environment_error_list": [y for x in cells for y in x["environment_error_list"]],
-            "critical_failure_list": [y for x in cells for y in x["critical_failure_list"]],
-            "not_scored_list": [y for x in cells for y in x["not_scored_list"]],
-            "gate_met": bool(cells) and all(x["gate_met"] for x in cells),
-        })
+        models.append(
+            {
+                "system_id": m["system_id"],
+                "cases_passing_all_attempts": sum(x["cases_passing_all_attempts"] for x in cells),
+                "case_count": sum(x["case_count"] for x in cells),
+                "environment_error_list": [y for x in cells for y in x["environment_error_list"]],
+                "critical_failure_list": [y for x in cells for y in x["critical_failure_list"]],
+                "not_scored_list": [y for x in cells for y in x["not_scored_list"]],
+                "gate_met": bool(cells) and all(x["gate_met"] for x in cells),
+            }
+        )
     return {
         "rule": "No environment errors, no critical failures, and every case passes in every attempt.",
         "attempts": attempts,
@@ -1565,7 +1713,9 @@ OPTIONAL_TABS = ("readiness",)
 
 def tab(c, ws, run_id, name):
     if name not in TABS + OPTIONAL_TABS:
-        raise GymError("VALIDATION_FAILED", "Unknown report view", {"tabs": list(TABS + OPTIONAL_TABS)})
+        raise GymError(
+            "VALIDATION_FAILED", "Unknown report view", {"tabs": list(TABS + OPTIONAL_TABS)}
+        )
     d, view = build(c, ws, run_id)
     if not available(d.run, d.pass_row):
         return {
@@ -1574,7 +1724,10 @@ def tab(c, ws, run_id, name):
             "message": unavailable_message(d.run, d.pass_row),
         }
     if name not in view:
-        raise GymError("NOT_FOUND", "This run has no readiness gate: none of its tasks is graded by its own rubric")
+        raise GymError(
+            "NOT_FOUND",
+            "This run has no readiness gate: none of its tasks is graded by its own rubric",
+        )
     return {
         "header": view["header"],
         "ready": True,
@@ -1651,8 +1804,11 @@ def scoring_note(m):
     p = profs[0]
     if p.get("source") == "rubric":
         # E-020: each task's own rubric (its declared scale); a failed critical control fails the case.
-        same = all((q.get("max_points"), q.get("threshold_points")) == (p["max_points"], p["threshold_points"])
-                   for q in profs)
+        same = all(
+            (q.get("max_points"), q.get("threshold_points"))
+            == (p["max_points"], p["threshold_points"])
+            for q in profs
+        )
         controls = ", ".join(p.get("controls") or []) or "none"
         return (
             f"Scored with each task's own rubric: pass at {p['threshold_points']:g} of {p['max_points']:g} points, "

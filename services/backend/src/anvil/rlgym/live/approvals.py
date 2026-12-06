@@ -56,13 +56,17 @@ def price_fields(body):
     for name in PRICE_FIELDS:
         raw = body.get(name)
         if raw is None or raw == "":
-            require(name not in REQUIRED_PRICES, "VALIDATION_FAILED", f"{name} is required", field=name)
+            require(
+                name not in REQUIRED_PRICES, "VALIDATION_FAILED", f"{name} is required", field=name
+            )
             out[name] = None
             continue
         try:
             out[name] = Decimal(str(raw))
         except Exception:
-            raise GymError("VALIDATION_FAILED", f"{name} must be a number", {"field": name}) from None
+            raise GymError(
+                "VALIDATION_FAILED", f"{name} must be a number", {"field": name}
+            ) from None
         require(out[name] >= 0, "VALIDATION_FAILED", f"{name} must not be negative", field=name)
     raw = body.get(HOURLY_FIELD)
     if raw is None or raw == "":
@@ -161,8 +165,16 @@ def record_uptime(
     """An uptime line (use 'uptime'): a wake, or the idle tail (status 'estimate'). Charged to the run and the caps."""
     cost = uptime_cost(a, seconds)
     record(
-        c, ws, a, "uptime", "estimate" if estimate else "ok", cost=cost, run_id=run_id, episode_id=episode_id,
-        note=note, reservation=reservation,
+        c,
+        ws,
+        a,
+        "uptime",
+        "estimate" if estimate else "ok",
+        cost=cost,
+        run_id=run_id,
+        episode_id=episode_id,
+        note=note,
+        reservation=reservation,
     )
     return cost
 
@@ -531,11 +543,14 @@ def settle(c, ws, reservation_id):
     """Release a hold once. A late settlement cannot add a second ledger entry."""
     if reservation_id is None:
         return True
-    return c.execute(
-        """UPDATE systems.live_reservations SET settled_at=clock_timestamp()
+    return (
+        c.execute(
+            """UPDATE systems.live_reservations SET settled_at=clock_timestamp()
            WHERE workspace_id=%s AND id=%s AND settled_at IS NULL""",
-        (ws, reservation_id),
-    ).rowcount == 1
+            (ws, reservation_id),
+        ).rowcount
+        == 1
+    )
 
 
 def record(

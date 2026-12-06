@@ -9,8 +9,12 @@ from anvil.rlgym.results import efficiency, jobs, service
 from anvil.rlgym.scoring import service as scoring
 
 
-def test_finished_pass_queues_summary_and_keeps_optional_export_scopes_separate(owner, ws, monkeypatch):
-    run = seed_run(owner, ws, models=[("model", "mock")], cases=["one"], laned=False, state="completed")
+def test_finished_pass_queues_summary_and_keeps_optional_export_scopes_separate(
+    owner, ws, monkeypatch
+):
+    run = seed_run(
+        owner, ws, models=[("model", "mock")], cases=["one"], laned=False, state="completed"
+    )
     with system_scope(ws) as c:
         row = scoring.create_pass(c, ws, run, "initial", [], "test")
         scoring.finish_pass(c, ws, run, 1, {})
@@ -24,7 +28,9 @@ def test_finished_pass_queues_summary_and_keeps_optional_export_scopes_separate(
 
     seen = []
 
-    def render(c, workspace, actor, run_id, export_scope, *, pass_id, before_publish, while_rendering):
+    def render(
+        c, workspace, actor, run_id, export_scope, *, pass_id, before_publish, while_rendering
+    ):
         assert workspace == ws and run_id == run and pass_id == row["id"]
         before_publish()
         while_rendering()
@@ -43,22 +49,36 @@ def test_finished_pass_queues_summary_and_keeps_optional_export_scopes_separate(
     assert listed[second["id"]]["state"] == "cancelled"
 
 
-@pytest.mark.skipif(os.environ.get("RLGYM_REPORT_PDF_TEST") != "1", reason="Headless Chrome PDF smoke is opt-in")
+@pytest.mark.skipif(
+    os.environ.get("RLGYM_REPORT_PDF_TEST") != "1", reason="Headless Chrome PDF smoke is opt-in"
+)
 @pytest.mark.parametrize("with_efficiency", [False, True])
-def test_worker_renders_real_eleven_page_pdf_for_a_finalized_run(owner, ws, monkeypatch, tmp_path, with_efficiency):
-    run = seed_run(owner, ws, models=[("model", "mock")], cases=["one"], laned=False, state="completed")
-    current = owner.execute("SELECT manifest FROM runs.run_manifests WHERE run_id=%s", (run,)).fetchone()
+def test_worker_renders_real_eleven_page_pdf_for_a_finalized_run(
+    owner, ws, monkeypatch, tmp_path, with_efficiency
+):
+    run = seed_run(
+        owner, ws, models=[("model", "mock")], cases=["one"], laned=False, state="completed"
+    )
+    current = owner.execute(
+        "SELECT manifest FROM runs.run_manifests WHERE run_id=%s", (run,)
+    ).fetchone()
     manifest = current["manifest"]
     manifest["models"][0]["name"] = "Synthetic model"
     manifest["environment"]["seed_family"] = "synthetic"
     manifest.update(
-        attempts=1, project={"id": "prj-e017", "name": "Fixture"}, data_plan={"case_ids": ["one"]},
-        suite={"name": "Fixture", "version": 1}, template={"id": "test", "version": 1, "pass_mark": 75},
-        evaluators=[], note="Synthetic report verification",
+        attempts=1,
+        project={"id": "prj-e017", "name": "Fixture"},
+        data_plan={"case_ids": ["one"]},
+        suite={"name": "Fixture", "version": 1},
+        template={"id": "test", "version": 1, "pass_mark": 75},
+        evaluators=[],
+        note="Synthetic report verification",
     )
     if with_efficiency:
         manifest["efficiency_schema"] = efficiency.SCHEMA
-    owner.execute("UPDATE runs.run_manifests SET manifest=%s WHERE run_id=%s", (Jsonb(manifest), run))
+    owner.execute(
+        "UPDATE runs.run_manifests SET manifest=%s WHERE run_id=%s", (Jsonb(manifest), run)
+    )
     monkeypatch.setattr(service, "REPORT_ROOT", tmp_path)
     with system_scope(ws) as c:
         scoring.create_pass(c, ws, run, "initial", [], "test")

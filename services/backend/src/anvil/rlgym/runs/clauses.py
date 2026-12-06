@@ -228,7 +228,9 @@ def task_clauses(actor, task=None):
     actor = actor or {}
     from anvil.rlgym.runs import sections as by_kind
 
-    s4 = by_kind.find_dict(actor.get("sections"), "rules")  # E-021: keyed S4 or the listed rules section
+    s4 = by_kind.find_dict(
+        actor.get("sections"), "rules"
+    )  # E-021: keyed S4 or the listed rules section
     found = s4.get("policyBindings") or actor.get("policy_clauses")
     return [c for c in (found or []) if isinstance(c, dict)]
 

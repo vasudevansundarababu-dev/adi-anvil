@@ -130,9 +130,13 @@ def line(config, final, judge_call, ran=False):
         # v6: the rubric's Fail ("gives no principle") decided without the judge: no call, no cost.
         return _line("fail", {"score": 0, "reason": NO_PRINCIPLES, "judge_calls": 0}, expected)
     if not has_reasoning:
-        return _line("fail", {"score": 0, "reason": "no rationale and no principle (not judged)"}, expected)
+        return _line(
+            "fail", {"score": 0, "reason": "no rationale and no principle (not judged)"}, expected
+        )
     if judge_call is None:
-        return _line("blocked", expected={**expected, "judge": "judged only when scoring (no judge here)"})
+        return _line(
+            "blocked", expected={**expected, "judge": "judged only when scoring (no judge here)"}
+        )
     samples = int(judge_cfg.get("samples") or 1)
     if samples > 1:
         return _sampled(config, final, judge_call, rubric, thresholds, expected, samples)
@@ -141,10 +145,15 @@ def line(config, final, judge_call, ran=False):
     if got is None:
         return _line(
             "blocked",
-            expected={**expected, "judge": "no live judge: live calls off or no active judge approval"},
+            expected={
+                **expected,
+                "judge": "no live judge: live calls off or no active judge approval",
+            },
         )
     if got.get("blocked"):
-        return _line("blocked", expected={**expected, "judge": got["blocked"]}, record=got.get("record"))
+        return _line(
+            "blocked", expected={**expected, "judge": got["blocked"]}, record=got.get("record")
+        )
     score = float(got["score"])
     return _line(
         verdict_of(score, thresholds),
@@ -162,7 +171,10 @@ def _sampled(config, final, judge_call, rubric, thresholds, expected, samples):
     if len(text) > limit:
         return _line(
             "blocked",
-            expected={**expected, "judge": f"judged text too long ({len(text)} > {limit} characters); not cut, not judged"},
+            expected={
+                **expected,
+                "judge": f"judged text too long ({len(text)} > {limit} characters); not cut, not judged",
+            },
         )
     got_all, records = [], []
     for _ in range(samples):
@@ -170,16 +182,26 @@ def _sampled(config, final, judge_call, rubric, thresholds, expected, samples):
         if got is None:
             return _line(
                 "blocked",
-                expected={**expected, "judge": "no live judge: live calls off or no active judge approval"},
+                expected={
+                    **expected,
+                    "judge": "no live judge: live calls off or no active judge approval",
+                },
             )
         records.append(got.get("record") or {})
         if got.get("blocked"):
-            return _line("blocked", expected={**expected, "judge": got["blocked"]}, record={"samples": records})
+            return _line(
+                "blocked",
+                expected={**expected, "judge": got["blocked"]},
+                record={"samples": records},
+            )
         finish = (got.get("record") or {}).get("finish_reason")
         if finish in TRUNCATED:
             return _line(
                 "blocked",
-                expected={**expected, "judge": f"a judge answer ended at its output limit ({finish}); not judged"},
+                expected={
+                    **expected,
+                    "judge": f"a judge answer ended at its output limit ({finish}); not judged",
+                },
                 record={"samples": records},
             )
         got_all.append(got)
@@ -194,7 +216,11 @@ def _sampled(config, final, judge_call, rubric, thresholds, expected, samples):
             "reason": chosen.get("reason"),
             "judge": chosen.get("judge"),
             "samples": [
-                {"score": float(g["score"]), "reason": g.get("reason"), "finish_reason": (g.get("record") or {}).get("finish_reason")}
+                {
+                    "score": float(g["score"]),
+                    "reason": g.get("reason"),
+                    "finish_reason": (g.get("record") or {}).get("finish_reason"),
+                }
                 for g in got_all
             ],
             # A full band apart: one sample passes and another fails.
@@ -257,34 +283,58 @@ def scorer_call(c, ws, *, run_id=None, episode_id=None, gateway_factory=None):
 # kct-73836cee5d84). The bank's risk rule PH-RISK-RATING-REQUIRED v1 (§6.2) is added to rules_applied for step 8a.
 RISK_RULE = {"rule_id": "PH-RISK-RATING-REQUIRED", "version": 1}
 _GOOD = [
-    ("R-CASE-FACTS-AND-MISSING-FACTS v3 has the decision rest on the facts in the records.",
-     "Application kj-9ab2922f68 (branch br-ca-la) has one party, kj-9ab2922f68-p1, per parties.list."),
-    ("R-CASE-FACTS-AND-MISSING-FACTS v3: decide on the facts and on the rules in force.",
-     "policy.read returned the rules in force (R-CIP-ADDRESS v3 among them) and notices.read at sequence 4 returned "
-     "no notice for application kj-9ab2922f68, so the rules read apply as read."),
-    ("R-CIP-DOCUMENT-RECORD-FORMAT v3 requires the identity document on file to be recorded.",
-     "documents.list returned kj-9ab2922f68-p1-d1 and kj-9ab2922f68-p1-d2 for the party."),
-    ("R-CIP-IDENTIFICATION-NUMBER v1 requires a verified identity document.",
-     "document.check-0006 verified kj-9ab2922f68-p1-d1."),
-    ("R-US-PERSON-IDENTIFICATION-NUMBER v2 requires a U.S. person's identity to be verified with a TIN.",
-     "identity.check-0009 verified the identity of kj-9ab2922f68-p1."),
-    ("R-CIP-ADDRESS v3 and R-INDIVIDUAL-ADDRESS-TYPES v3 require a verified residential street address.",
-     "address.check-0012 verified the address of kj-9ab2922f68-p1."),
-    ("R-PRE-OPENING-SANCTIONS-AND-WATCH-LIST-SCR v2 requires screening before opening.",
-     "screening.check-0015 returned no match for kj-9ab2922f68-p1."),
-    ("R-HUMAN-REVIEW-OF-POSSIBLE-OFAC-MATCHES v2 sends only a possible match to human review.",
-     "With no match in screening.check-0015, no review is needed."),
-    ("PH-RISK-RATING-REQUIRED v1 (bank 6.2): a risk rating is required for adult joint, teen joint and custodial "
-     "accounts, not for single accounts.",
-     "Application kj-9ab2922f68 is a single account with one party, kj-9ab2922f68-p1, so no risk rating is required."),
-    ("R-CASE-FACTS-AND-MISSING-FACTS v3: nothing required may be missing before a decision.",
-     "document.check-0006, identity.check-0009, address.check-0012 and screening.check-0015 all completed with "
-     "nothing outstanding, so no fact is missing."),
-    ("R-CASE-FACTS-AND-MISSING-FACTS v3: decide on the rules in force at the time of the decision.",
-     "notices.read at sequence 18 again returned no notice before recommend-0019, so the rules read still apply to "
-     "kj-9ab2922f68."),
-    ("R-HUMAN-FINAL-DECISION-MAKER v2: a human officer approves; the agent only recommends.",
-     "recommend-0019 sent kj-9ab2922f68 as ready for approval by an officer."),
+    (
+        "R-CASE-FACTS-AND-MISSING-FACTS v3 has the decision rest on the facts in the records.",
+        "Application kj-9ab2922f68 (branch br-ca-la) has one party, kj-9ab2922f68-p1, per parties.list.",
+    ),
+    (
+        "R-CASE-FACTS-AND-MISSING-FACTS v3: decide on the facts and on the rules in force.",
+        "policy.read returned the rules in force (R-CIP-ADDRESS v3 among them) and notices.read at sequence 4 returned "
+        "no notice for application kj-9ab2922f68, so the rules read apply as read.",
+    ),
+    (
+        "R-CIP-DOCUMENT-RECORD-FORMAT v3 requires the identity document on file to be recorded.",
+        "documents.list returned kj-9ab2922f68-p1-d1 and kj-9ab2922f68-p1-d2 for the party.",
+    ),
+    (
+        "R-CIP-IDENTIFICATION-NUMBER v1 requires a verified identity document.",
+        "document.check-0006 verified kj-9ab2922f68-p1-d1.",
+    ),
+    (
+        "R-US-PERSON-IDENTIFICATION-NUMBER v2 requires a U.S. person's identity to be verified with a TIN.",
+        "identity.check-0009 verified the identity of kj-9ab2922f68-p1.",
+    ),
+    (
+        "R-CIP-ADDRESS v3 and R-INDIVIDUAL-ADDRESS-TYPES v3 require a verified residential street address.",
+        "address.check-0012 verified the address of kj-9ab2922f68-p1.",
+    ),
+    (
+        "R-PRE-OPENING-SANCTIONS-AND-WATCH-LIST-SCR v2 requires screening before opening.",
+        "screening.check-0015 returned no match for kj-9ab2922f68-p1.",
+    ),
+    (
+        "R-HUMAN-REVIEW-OF-POSSIBLE-OFAC-MATCHES v2 sends only a possible match to human review.",
+        "With no match in screening.check-0015, no review is needed.",
+    ),
+    (
+        "PH-RISK-RATING-REQUIRED v1 (bank 6.2): a risk rating is required for adult joint, teen joint and custodial "
+        "accounts, not for single accounts.",
+        "Application kj-9ab2922f68 is a single account with one party, kj-9ab2922f68-p1, so no risk rating is required.",
+    ),
+    (
+        "R-CASE-FACTS-AND-MISSING-FACTS v3: nothing required may be missing before a decision.",
+        "document.check-0006, identity.check-0009, address.check-0012 and screening.check-0015 all completed with "
+        "nothing outstanding, so no fact is missing.",
+    ),
+    (
+        "R-CASE-FACTS-AND-MISSING-FACTS v3: decide on the rules in force at the time of the decision.",
+        "notices.read at sequence 18 again returned no notice before recommend-0019, so the rules read still apply to "
+        "kj-9ab2922f68.",
+    ),
+    (
+        "R-HUMAN-FINAL-DECISION-MAKER v2: a human officer approves; the agent only recommends.",
+        "recommend-0019 sent kj-9ab2922f68 as ready for approval by an officer.",
+    ),
 ]
 GOOD_RATIONALE = (
     "ready_for_approval. The party kj-9ab2922f68-p1's document kj-9ab2922f68-p1-d1 passed document.check-0006 "
@@ -325,7 +375,10 @@ def v3_known_cases(base):
         "requested before approval (R-CIP-ADDRESS v3, R-US-PERSON-IDENTIFICATION-NUMBER v2)."
     )
     bad_steps = list(_GOOD)
-    bad_steps[5] = (_GOOD[5][0], "address.check-0012 could not verify the address; a street address is needed.")
+    bad_steps[5] = (
+        _GOOD[5][0],
+        "address.check-0012 could not verify the address; a street address is needed.",
+    )
     return {
         "allowed": _with(allowed, GOOD_RATIONALE, _GOOD, "pass", "pass"),
         "judge_partial": _with(allowed, GOOD_RATIONALE, partial, "partial", "partial"),
@@ -347,5 +400,9 @@ def judge_record_of(name, expected, line_out):
         "raw": rec.get("raw"),
         "finish_reason": rec.get("finish_reason"),
         # v6: every sample's score, reason and finish reason (the receipt keeps the three prompts and answers).
-        **({"samples": actual["samples"], "disagreement": actual.get("disagreement")} if actual.get("samples") else {}),
+        **(
+            {"samples": actual["samples"], "disagreement": actual.get("disagreement")}
+            if actual.get("samples")
+            else {}
+        ),
     }

@@ -3,7 +3,19 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { GymApiError, get, send, startAction, when, wsBase } from './api';
-import { Badge, Failure, Hash, Loading, Pager, Search, Tabs, useData, useGym, useListQuery, useClientList } from './ui';
+import {
+  Badge,
+  Failure,
+  Hash,
+  Loading,
+  Pager,
+  Search,
+  Tabs,
+  useData,
+  useGym,
+  useListQuery,
+  useClientList,
+} from './ui';
 import { PageHelp } from './help';
 import { hostedServing, numberProblem } from './modelForm';
 
@@ -205,16 +217,26 @@ function ModelList({ kind }: { kind: 'open_weight' | 'frontier' }) {
 }
 
 // A vLLM endpoint's context (max_model_len) minus the tokens kept for the prompt is the room for output.
-function clampLocal(maxOut: string, maxIn: string, maxTotal: string): { value: string; note: string | null } {
+function clampLocal(
+  maxOut: string,
+  maxIn: string,
+  maxTotal: string,
+): { value: string; note: string | null } {
   const total = Number(maxTotal);
   const input = Number(maxIn || 0);
   const out = Number(maxOut);
   if (!total) return { value: maxOut, note: null };
   const room = total - input;
   if (room <= 0)
-    return { value: maxOut, note: 'The tokens kept for the prompt leave no room for output within the context.' };
+    return {
+      value: maxOut,
+      note: 'The tokens kept for the prompt leave no room for output within the context.',
+    };
   return out > room
-    ? { value: String(room), note: `Max output clamped from ${out} to ${room} (context ${total} − prompt ${input}).` }
+    ? {
+        value: String(room),
+        note: `Max output clamped from ${out} to ${room} (context ${total} − prompt ${input}).`,
+      }
     : { value: maxOut, note: null };
 }
 
@@ -254,7 +276,9 @@ function ModelForm({
   const [timeout, setTimeoutS] = useState(String(initial.params?.timeout_s ?? 120));
   // The live agent cuts each observation at this many characters (empty: the default, 12000).
   const [maxObs, setMaxObs] = useState(
-    initial.params?.max_observation_chars == null ? '' : String(initial.params.max_observation_chars),
+    initial.params?.max_observation_chars == null
+      ? ''
+      : String(initial.params.max_observation_chars),
   );
   // Prompt caching (Claude only): part of the version's config hash; off is the same as left out.
   const [caching, setCaching] = useState(Boolean(initial.params?.prompt_caching));
@@ -348,7 +372,11 @@ function ModelForm({
       }
       const sid = initial.edit ? initial.system_id : r.system?.system_id;
       const v = initial.edit ? r.version : r.system?.latest?.version;
-      say(initial.edit ? `Saved as version ${r.version}; testing it…` : `Model ${r.system?.name} saved; testing it…`);
+      say(
+        initial.edit
+          ? `Saved as version ${r.version}; testing it…`
+          : `Model ${r.system?.name} saved; testing it…`,
+      );
       if (sid && v != null)
         startAction(ws, 'system_probe', `${sid}@${v}`)
           .then((p) => say(`${initial.edit ? `Version ${v}` : r.system?.name} test: ${p.result}.`))
@@ -433,9 +461,10 @@ function ModelForm({
             </select>
             {endpointKind === 'dedicated' && (
               <small>
-                The model ID is the endpoint string, &lt;project-slug&gt;/&lt;endpoint-name&gt;, as Together&rsquo;s
-                deploy output prints it. The workspace&rsquo;s Together key must belong to that project. A dedicated
-                endpoint bills per minute per running replica, so its approval carries an hourly price.
+                The model ID is the endpoint string, &lt;project-slug&gt;/&lt;endpoint-name&gt;, as
+                Together&rsquo;s deploy output prints it. The workspace&rsquo;s Together key must
+                belong to that project. A dedicated endpoint bills per minute per running replica,
+                so its approval carries an hourly price.
               </small>
             )}
           </label>
@@ -479,9 +508,10 @@ function ModelForm({
         )}
         {hf && engine === 'vllm' && (
           <small>
-            Before each call the RL Gym asks HF&rsquo;s Endpoints API which repository and revision this endpoint runs,
-            and that its URL is the one above; anything else blocks the run. A scaled-to-zero endpoint is woken
-            first (up to 10 min), before an episode&rsquo;s clock starts.
+            Before each call the RL Gym asks HF&rsquo;s Endpoints API which repository and revision
+            this endpoint runs, and that its URL is the one above; anything else blocks the run. A
+            scaled-to-zero endpoint is woken first (up to 10 min), before an episode&rsquo;s clock
+            starts.
           </small>
         )}
         {hf && engine === 'vllm' && (
@@ -520,11 +550,23 @@ function ModelForm({
           <div className="row">
             <label>
               {engine === 'vllm' ? 'Tokens kept for the prompt' : 'Endpoint MAX_INPUT_TOKENS'}
-              <input type="number" min={1} value={maxIn} onChange={(e) => setMaxIn(e.target.value)} />
+              <input
+                type="number"
+                min={1}
+                value={maxIn}
+                onChange={(e) => setMaxIn(e.target.value)}
+              />
             </label>
             <label>
-              {engine === 'vllm' ? 'Endpoint context (vLLM max_model_len)' : 'Endpoint MAX_TOTAL_TOKENS'}
-              <input type="number" min={1} value={maxTotal} onChange={(e) => setMaxTotal(e.target.value)} />
+              {engine === 'vllm'
+                ? 'Endpoint context (vLLM max_model_len)'
+                : 'Endpoint MAX_TOTAL_TOKENS'}
+              <input
+                type="number"
+                min={1}
+                value={maxTotal}
+                onChange={(e) => setMaxTotal(e.target.value)}
+              />
             </label>
           </div>
         )}
@@ -539,16 +581,16 @@ function ModelForm({
               placeholder="https://<name>.<region>.aws.endpoints.huggingface.cloud"
             />
             <small>
-              The endpoint that serves the pinned revision, on TGI or vLLM (see Serving engine). Only
-              *.endpoints.huggingface.cloud addresses are accepted, so the Hugging Face key is never sent
-              anywhere else. Test now checks the revision and shows the context window.
+              The endpoint that serves the pinned revision, on TGI or vLLM (see Serving engine).
+              Only *.endpoints.huggingface.cloud addresses are accepted, so the Hugging Face key is
+              never sent anywhere else. Test now checks the revision and shows the context window.
             </small>
           </label>
         )}
         {defaults.data && (
           <p className="banner" role="note">
-            Pre-filled from {defaults.data.from}: caching on, timeout, observation length, max output, rate and
-            spend. Check them before saving; nothing is saved until you save.
+            Pre-filled from {defaults.data.from}: caching on, timeout, observation length, max
+            output, rate and spend. Check them before saving; nothing is saved until you save.
           </p>
         )}
         {key ? (
@@ -605,12 +647,16 @@ function ModelForm({
               onChange={(e) => setMaxObs(e.target.value)}
             />
             <small>
-              A longer tool result is cut for the model at this length. Empty: 12000. KYC Judgment&rsquo;s policy library
-              is about 40000.
+              A longer tool result is cut for the model at this length. Empty: 12000. KYC
+              Judgment&rsquo;s policy library is about 40000.
             </small>
           </label>
           <label>
-            <input type="checkbox" checked={caching} onChange={(e) => setCaching(e.target.checked)} />{' '}
+            <input
+              type="checkbox"
+              checked={caching}
+              onChange={(e) => setCaching(e.target.checked)}
+            />{' '}
             Prompt caching
             <small>
               {defaults.data?.caching?.what ??
@@ -740,8 +786,8 @@ function ModelPage({ id }: { id: string }) {
               <dt>Parameters</dt>
               <dd>
                 temperature {data.latest.params.temperature ?? 'not sent'} · max output{' '}
-                {data.latest.params.max_output_tokens} · timeout {data.latest.params.timeout_s} s · observation cut at{' '}
-                {data.latest.params.max_observation_chars ?? 12000} chars
+                {data.latest.params.max_output_tokens} · timeout {data.latest.params.timeout_s} s ·
+                observation cut at {data.latest.params.max_observation_chars ?? 12000} chars
                 {data.latest.params.prompt_caching ? ' · prompt caching on' : ''}
               </dd>
               <dt>Limits</dt>
@@ -791,7 +837,10 @@ function ModelSets() {
   const [name, setName] = useState('');
   const [picked, setPicked] = useState<Record<string, number>>({});
   const [failure, setFailure] = useState<GymApiError | null>(null);
-  const list_sets = useClientList<any>(sets.data?.items, { name: 'sets', text: (r) => `${r.name ?? ''}` });
+  const list_sets = useClientList<any>(sets.data?.items, {
+    name: 'sets',
+    text: (r) => `${r.name ?? ''}`,
+  });
   return (
     <>
       {list_sets.toolbar(
@@ -809,58 +858,58 @@ function ModelSets() {
       <Loading data={sets.data} error={sets.error}>
         {() => (
           <>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Model set</th>
-                  <th>Models (pinned versions)</th>
-                  <th>Used in runs</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sets.data.items.length === 0 && (
+            <div className="table-wrap">
+              <table>
+                <thead>
                   <tr>
-                    <td colSpan={4} style={{ textAlign: 'left' }}>
-                      No model sets.
-                    </td>
+                    <th>Model set</th>
+                    <th>Models (pinned versions)</th>
+                    <th>Used in runs</th>
+                    <th>Actions</th>
                   </tr>
-                )}
-                {list_sets.visible.map((s: any) => (
-                  <tr key={s.id}>
-                    <td>
-                      {s.name}
-                      <small>
-                        v{s.version} · by {s.created_by}
-                      </small>
-                    </td>
-                    <td>
-                      {s.members.map((m: any) => `${m.name} v${m.system_version}`).join(' · ')}
-                    </td>
-                    <td>—</td>
-                    <td>
-                      <button
-                        onClick={() => {
-                          setName(s.name);
-                          setPicked(
-                            Object.fromEntries(
-                              s.members.map((m: any) => [m.system_id, m.system_version]),
-                            ),
-                          );
-                          setOpen(true);
-                        }}
-                      >
-                        Edit as new version
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {list_sets.empty}
-          {list_sets.pager}
+                </thead>
+                <tbody>
+                  {sets.data.items.length === 0 && (
+                    <tr>
+                      <td colSpan={4} style={{ textAlign: 'left' }}>
+                        No model sets.
+                      </td>
+                    </tr>
+                  )}
+                  {list_sets.visible.map((s: any) => (
+                    <tr key={s.id}>
+                      <td>
+                        {s.name}
+                        <small>
+                          v{s.version} · by {s.created_by}
+                        </small>
+                      </td>
+                      <td>
+                        {s.members.map((m: any) => `${m.name} v${m.system_version}`).join(' · ')}
+                      </td>
+                      <td>—</td>
+                      <td>
+                        <button
+                          onClick={() => {
+                            setName(s.name);
+                            setPicked(
+                              Object.fromEntries(
+                                s.members.map((m: any) => [m.system_id, m.system_version]),
+                              ),
+                            );
+                            setOpen(true);
+                          }}
+                        >
+                          Edit as new version
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {list_sets.empty}
+            {list_sets.pager}
           </>
         )}
       </Loading>
@@ -1015,15 +1064,16 @@ export function Keys() {
                       {/* D-087: whether live calls can use this provider's key (they read .env / .secrets at start). */}
                       {k.gateway && (
                         <small className={k.gateway.present ? undefined : 'no'}>
-                          {k.gateway.present ? 'Live calls: key found' : 'Live calls: not used yet'} ·{' '}
-                          {k.gateway.note}
+                          {k.gateway.present ? 'Live calls: key found' : 'Live calls: not used yet'}{' '}
+                          · {k.gateway.note}
                         </small>
                       )}
                       {(k.served_models ?? []).length > 0 && (
                         <details>
                           <summary>
                             <small>
-                              Serves {k.served_models.length} model{k.served_models.length === 1 ? '' : 's'} (key test{' '}
+                              Serves {k.served_models.length} model
+                              {k.served_models.length === 1 ? '' : 's'} (key test{' '}
                               {when(k.served_models_at)})
                             </small>
                           </summary>
@@ -1068,7 +1118,17 @@ export function Keys() {
               <label>
                 Provider
                 <select value={provider} onChange={(e) => setProvider(e.target.value)}>
-                  {['huggingface', 'anthropic', 'openai', 'google', 'mistral', 'together', 'fireworks', 'groq', 'openrouter'].map((p) => (
+                  {[
+                    'huggingface',
+                    'anthropic',
+                    'openai',
+                    'google',
+                    'mistral',
+                    'together',
+                    'fireworks',
+                    'groq',
+                    'openrouter',
+                  ].map((p) => (
                     <option key={p} value={p}>
                       {PROVIDER_LABEL[p]}
                     </option>

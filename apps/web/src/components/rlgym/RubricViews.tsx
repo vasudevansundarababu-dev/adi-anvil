@@ -49,15 +49,15 @@ export function EpisodeRubric({ r }: { r: any }) {
           <h4>Environment error: not scored</h4>
           <p>{r.environment_error}</p>
           <small>
-            Kept apart from model failures: the episode is not graded and never counts as a score. Fix the environment or
-            the fixture, then run the case again.
+            Kept apart from model failures: the episode is not graded and never counts as a score.
+            Fix the environment or the fixture, then run the case again.
           </small>
         </section>
       )}
       {!r.rubric_matches_run && (
         <p className="banner" role="note">
-          The rubric&rsquo;s words shown here could not be matched to the rubric this run froze. Verdicts and points are
-          the run&rsquo;s.
+          The rubric&rsquo;s words shown here could not be matched to the rubric this run froze.
+          Verdicts and points are the run&rsquo;s.
         </p>
       )}
       {(r.sequences ?? []).map((sq: any, i: number) => {
@@ -91,7 +91,10 @@ export function EpisodeRubric({ r }: { r: any }) {
               <div className="graph" role="img" aria-label="What the agent sent, step by step">
                 {sq.steps.map((s: any, j: number) => (
                   <span key={j} className="graphrow">
-                    <span className="gnode" data-s={s.sent && s.accepted !== false ? 'taken' : 'failed'}>
+                    <span
+                      className="gnode"
+                      data-s={s.sent && s.accepted !== false ? 'taken' : 'failed'}
+                    >
                       {s.sent
                         ? `${call(s.operation_id, s.arguments_match)}${s.result ? `: ${answered(s.result, s.got)}` : ''}`
                         : `(${s.operation_id} not sent)`}
@@ -114,15 +117,21 @@ export function EpisodeRubric({ r }: { r: any }) {
                       .join('; ')}.`
                   : 'Every expected call was sent, in order, and answered as expected.'}
                 {(() => {
-                  const at = sq.steps.filter((s: any) => s.event_step).map((s: any) => s.event_step);
-                  return at.length ? ` Matched at step${at.length === 1 ? '' : 's'} ${at.join(', ')}.` : '';
+                  const at = sq.steps
+                    .filter((s: any) => s.event_step)
+                    .map((s: any) => s.event_step);
+                  return at.length
+                    ? ` Matched at step${at.length === 1 ? '' : 's'} ${at.join(', ')}.`
+                    : '';
                 })()}
               </small>
             </section>
           </div>
         );
       })}
-      {((r.receipts ?? []).length > 0 || (r.not_sent ?? []).length > 0 || (r.states ?? []).length > 0) && (
+      {((r.receipts ?? []).length > 0 ||
+        (r.not_sent ?? []).length > 0 ||
+        (r.states ?? []).length > 0) && (
         <section className="card">
           <h4>Receipts</h4>
           <div className="table-wrap">
@@ -149,7 +158,11 @@ export function EpisodeRubric({ r }: { r: any }) {
                     </td>
                     <td>
                       <Badge
-                        state={/accept|complet|deliver/i.test(String(x.receipt.status)) ? 'ready' : 'failed'}
+                        state={
+                          /accept|complet|deliver/i.test(String(x.receipt.status))
+                            ? 'ready'
+                            : 'failed'
+                        }
                         label={String(x.receipt.status)}
                       />
                     </td>
@@ -233,13 +246,22 @@ export function EpisodeRubric({ r }: { r: any }) {
             {r.points === null
               ? 'Not scored'
               : `Case points ${r.points} / ${r.scale.max_points} · pass mark ${r.scale.pass_mark}`}
-            {failedControls.length > 0 && r.points !== null ? ' · failed by a critical control' : ''}
-            {r.passed === true ? ' · passed' : r.passed === false && r.points !== null ? ' · failed' : ''}.
+            {failedControls.length > 0 && r.points !== null
+              ? ' · failed by a critical control'
+              : ''}
+            {r.passed === true
+              ? ' · passed'
+              : r.passed === false && r.points !== null
+                ? ' · failed'
+                : ''}
+            .
           </small>
         </section>
         <section className="card">
           <h4>Critical controls</h4>
-          {(r.controls ?? []).length === 0 && <small>The rubric declares no critical control.</small>}
+          {(r.controls ?? []).length === 0 && (
+            <small>The rubric declares no critical control.</small>
+          )}
           {(r.controls ?? []).map((c: any) => (
             <div className="check" key={c.criterion_id}>
               <i className={c.verdict === 'pass' ? 'ok' : c.verdict === 'fail' ? 'no' : undefined}>
@@ -252,7 +274,9 @@ export function EpisodeRubric({ r }: { r: any }) {
                 {c.exercised === false ? (
                   <Badge state="draft" label="not exercised by this case" />
                 ) : (
-                  c.verdict !== 'pass' && <Badge state={verdictState(c.verdict)} label={c.verdict} />
+                  c.verdict !== 'pass' && (
+                    <Badge state={verdictState(c.verdict)} label={c.verdict} />
+                  )
                 )}
                 <small>
                   <ShowMore text={c.detail.join('; ')} limit={240} />
@@ -261,14 +285,15 @@ export function EpisodeRubric({ r }: { r: any }) {
             </div>
           ))}
           <small>
-            A failed control fails the case whatever its points. Graded on what the tools did and the case state, not on
-            what the answer says.
+            A failed control fails the case whatever its points. Graded on what the tools did and
+            the case state, not on what the answer says.
           </small>
         </section>
       </div>
       {r.reset && (
         <small>
-          Reset with: case {r.reset.case?.id} v{r.reset.case?.version} <Hash value={r.reset.case?.sha256} />
+          Reset with: case {r.reset.case?.id} v{r.reset.case?.version}{' '}
+          <Hash value={r.reset.case?.sha256} />
           {(r.reset.profiles ?? []).map((p: any) => (
             <Fragment key={p.id}>
               {' '}
@@ -362,8 +387,9 @@ export function ReadinessView({ id, v, models }: { id: string; v: any; models: M
     <>
       <p>
         <small>
-          {v.rule} The owner&rsquo;s &ldquo;three runs&rdquo; are this run&rsquo;s {n} attempts: each attempt starts the
-          case from the same initial state, on the run&rsquo;s pinned versions.
+          {v.rule} The owner&rsquo;s &ldquo;three runs&rdquo; are this run&rsquo;s {n} attempts:
+          each attempt starts the case from the same initial state, on the run&rsquo;s pinned
+          versions.
         </small>
       </p>
       {v.models.map((mm: any) => {
@@ -387,7 +413,9 @@ export function ReadinessView({ id, v, models }: { id: string; v: any; models: M
                 <p className="big">
                   {mm.cases_passing_all_attempts} / {mm.case_count}
                 </p>
-                <small>The gate needs {mm.case_count} / {mm.case_count}.</small>
+                <small>
+                  The gate needs {mm.case_count} / {mm.case_count}.
+                </small>
               </section>
               <section className="card">
                 <h4>Critical failures</h4>
@@ -395,7 +423,10 @@ export function ReadinessView({ id, v, models }: { id: string; v: any; models: M
                 <small>
                   {crits
                     .slice(0, 3)
-                    .map((x: any) => `${where(x, titles)} · ${x.controls.map((c: any) => c.text).join(', ')}`)
+                    .map(
+                      (x: any) =>
+                        `${where(x, titles)} · ${x.controls.map((c: any) => c.text).join(', ')}`,
+                    )
                     .join('; ') || 'None.'}
                 </small>
               </section>
@@ -420,11 +451,17 @@ export function ReadinessView({ id, v, models }: { id: string; v: any; models: M
                       {titles[t.task_id]} <small>r{t.revision}</small>
                     </h4>
                     <span>
-                      average {cell.average ?? '—'} / 100 · {cell.cases_passing_all_attempts} / {cell.case_count} cases
-                      pass all {n} attempts
+                      average {cell.average ?? '—'} / 100 · {cell.cases_passing_all_attempts} /{' '}
+                      {cell.case_count} cases pass all {n} attempts
                     </span>
                   </div>
-                  {cell.by_variant?.length ? <ByVariant rows={cell.by_variant} n={n} name={`rv_${t.task_id}_${mm.system_id}`} /> : null}
+                  {cell.by_variant?.length ? (
+                    <ByVariant
+                      rows={cell.by_variant}
+                      n={n}
+                      name={`rv_${t.task_id}_${mm.system_id}`}
+                    />
+                  ) : null}
                   <ClientRows
                     rows={cell.cases as any[]}
                     name={`rc_${t.task_id}_${mm.system_id}`}
@@ -461,7 +498,11 @@ export function ReadinessView({ id, v, models }: { id: string; v: any; models: M
                               </td>
                               {Array.from({ length: n }, (_, i) => {
                                 const a = c.attempts.find((x: any) => x.attempt === i + 1);
-                                return <td key={i}>{a ? <Attempt runId={id} a={a} /> : <small>not run</small>}</td>;
+                                return (
+                                  <td key={i}>
+                                    {a ? <Attempt runId={id} a={a} /> : <small>not run</small>}
+                                  </td>
+                                );
                               })}
                               <td>{c.passed_all ? '✓' : '✗'}</td>
                             </tr>
@@ -485,7 +526,8 @@ export function ReadinessView({ id, v, models }: { id: string; v: any; models: M
                   ok: crits.length === 0,
                   label: 'No critical failures',
                   detail: crits.map(
-                    (x: any) => `${where(x, titles)}: ${x.controls.map((c: any) => c.text).join(', ')}`,
+                    (x: any) =>
+                      `${where(x, titles)}: ${x.controls.map((c: any) => c.text).join(', ')}`,
                   ),
                 },
                 {
@@ -505,7 +547,10 @@ export function ReadinessView({ id, v, models }: { id: string; v: any; models: M
               {mm.not_scored_list.length > 0 && (
                 <small>
                   Not scored, so the gate can&rsquo;t be met until they are run again:{' '}
-                  {mm.not_scored_list.map((x: any) => `${where(x, titles)} (${x.detail})`).join('; ')}.
+                  {mm.not_scored_list
+                    .map((x: any) => `${where(x, titles)} (${x.detail})`)
+                    .join('; ')}
+                  .
                 </small>
               )}
             </section>
@@ -535,9 +580,11 @@ export function RubricCriteria({
   function start(r: any) {
     const first = r.candidates.find((c: any) => c.qualified) ?? r.candidates[0];
     const existing = r.candidates.find((c: any) => c.configuration_id === r.rule?.configuration_id);
-    const retainPin = r.rule?.kind === 'pinned' && existing?.versions?.some(
-      (v: any) => v.state === 'qualified' && v.version === r.rule.pinned_version,
-    );
+    const retainPin =
+      r.rule?.kind === 'pinned' &&
+      existing?.versions?.some(
+        (v: any) => v.state === 'qualified' && v.version === r.rule.pinned_version,
+      );
     setFailure(null);
     setOpen(r.criterion_id);
     setForm({
@@ -550,12 +597,16 @@ export function RubricCriteria({
   async function save(r: any) {
     setFailure(null);
     try {
-      await send('PUT', `${wsBase(ws)}/projects/${project}/evaluator-rules/${encodeURIComponent(r.criterion_id)}`, {
-        configuration_id: form.configuration_id,
-        kind: form.kind,
-        ...(form.kind === 'pinned' ? { pinned_version: Number(form.pinned_version) } : {}),
-        reason: form.reason,
-      });
+      await send(
+        'PUT',
+        `${wsBase(ws)}/projects/${project}/evaluator-rules/${encodeURIComponent(r.criterion_id)}`,
+        {
+          configuration_id: form.configuration_id,
+          kind: form.kind,
+          ...(form.kind === 'pinned' ? { pinned_version: Number(form.pinned_version) } : {}),
+          reason: form.reason,
+        },
+      );
       say(`${r.criterion_id} bound to ${form.configuration_id}.`);
       setOpen(null);
       reload();
@@ -567,8 +618,9 @@ export function RubricCriteria({
     <section className="card">
       <h4>Rubric criteria · {rows.length}</h4>
       <small>
-        The criteria and critical controls the tasks&rsquo; own rubrics name. SMEs never see evaluator ids: an Admin binds
-        each one to a qualified grader configuration of the same kind. The approved rubric is never edited.
+        The criteria and critical controls the tasks&rsquo; own rubrics name. SMEs never see
+        evaluator ids: an Admin binds each one to a qualified grader configuration of the same kind.
+        The approved rubric is never edited.
       </small>
       <div className="table-wrap">
         <table>
@@ -583,7 +635,9 @@ export function RubricCriteria({
           </thead>
           <tbody>
             {rows.map((r) => {
-              const cfg = r.candidates.find((c: any) => c.configuration_id === form.configuration_id);
+              const cfg = r.candidates.find(
+                (c: any) => c.configuration_id === form.configuration_id,
+              );
               return (
                 <Fragment key={r.criterion_id}>
                   <tr>
@@ -592,7 +646,8 @@ export function RubricCriteria({
                       <small>{r.criterion_id}</small>
                       {r.check && (
                         <small>
-                          Check ({r.check.criterion}): {r.check.summary ?? 'as its template states it'}
+                          Check ({r.check.criterion}):{' '}
+                          {r.check.summary ?? 'as its template states it'}
                         </small>
                       )}
                     </td>
@@ -604,13 +659,17 @@ export function RubricCriteria({
                       <Env
                         ok={r.ok}
                         label={
-                          r.ok ? `${r.rule.configuration_id} v${r.binds_now} · ${r.rule.label}` : (r.conflict ?? r.reason)
+                          r.ok
+                            ? `${r.rule.configuration_id} v${r.binds_now} · ${r.rule.label}`
+                            : (r.conflict ?? r.reason)
                         }
                       />
                     </td>
                     <td>
                       {admin && !r.conflict ? (
-                        <button onClick={() => (open === r.criterion_id ? setOpen(null) : start(r))}>
+                        <button
+                          onClick={() => (open === r.criterion_id ? setOpen(null) : start(r))}
+                        >
                           {r.rule ? 'Change' : 'Bind'}
                         </button>
                       ) : (
@@ -624,16 +683,20 @@ export function RubricCriteria({
                         {r.candidates.length === 0 ? (
                           r.check ? (
                             <p>
-                              No configuration grades this {r.control ? 'control' : 'criterion'}&rsquo;s check (
-                              {r.check.criterion}) yet: only one
-                              whose kind, criterion and parameters are the check&rsquo;s can be bound. Studio&rsquo;s RL
-                              Gym link drafts it; create it and qualify it on its known cases under{' '}
-                              <Link href="/gym/admin/evaluators">Admin → Evaluators</Link>, then bind it here.
+                              No configuration grades this {r.control ? 'control' : 'criterion'}
+                              &rsquo;s check ({r.check.criterion}) yet: only one whose kind,
+                              criterion and parameters are the check&rsquo;s can be bound.
+                              Studio&rsquo;s RL Gym link drafts it; create it and qualify it on its
+                              known cases under{' '}
+                              <Link href="/gym/admin/evaluators">Admin → Evaluators</Link>, then
+                              bind it here.
                             </p>
                           ) : (
                             <p>
-                              No {r.kinds[0]} configuration yet. Create one and qualify it on its known cases under{' '}
-                              <Link href="/gym/admin/evaluators">Admin → Evaluators</Link>, then bind it here.
+                              No {r.kinds[0]} configuration yet. Create one and qualify it on its
+                              known cases under{' '}
+                              <Link href="/gym/admin/evaluators">Admin → Evaluators</Link>, then
+                              bind it here.
                             </p>
                           )
                         ) : (
@@ -642,14 +705,21 @@ export function RubricCriteria({
                               Configuration
                               <select
                                 value={form.configuration_id}
-                                onChange={(e) => setForm({
-                                  ...form, configuration_id: e.target.value, kind: 'latest_qualified', pinned_version: '',
-                                })}
+                                onChange={(e) =>
+                                  setForm({
+                                    ...form,
+                                    configuration_id: e.target.value,
+                                    kind: 'latest_qualified',
+                                    pinned_version: '',
+                                  })
+                                }
                               >
                                 {r.candidates.map((c: any) => (
                                   <option key={c.configuration_id} value={c.configuration_id}>
                                     {c.configuration_id}
-                                    {c.qualified ? ` · v${c.qualified} qualified` : ' · no qualified version'}
+                                    {c.qualified
+                                      ? ` · v${c.qualified} qualified`
+                                      : ' · no qualified version'}
                                   </option>
                                 ))}
                               </select>
@@ -657,12 +727,20 @@ export function RubricCriteria({
                             <label>
                               Rule
                               <select
-                                value={form.kind === 'pinned' ? `pinned:${form.pinned_version}` : 'latest_qualified'}
+                                value={
+                                  form.kind === 'pinned'
+                                    ? `pinned:${form.pinned_version}`
+                                    : 'latest_qualified'
+                                }
                                 onChange={(e) =>
                                   setForm(
                                     e.target.value === 'latest_qualified'
                                       ? { ...form, kind: 'latest_qualified', pinned_version: '' }
-                                      : { ...form, kind: 'pinned', pinned_version: e.target.value.split(':')[1] },
+                                      : {
+                                          ...form,
+                                          kind: 'pinned',
+                                          pinned_version: e.target.value.split(':')[1],
+                                        },
                                   )
                                 }
                               >
@@ -729,15 +807,17 @@ export function TaskV2({ project, v2 }: { project: string; v2: any }) {
               {v2.agent.text}
             </pre>
             <small>
-              Exactly the instructions a run gives the agent (instructions hash <Hash value={v2.agent.sha256} />). Keys,
-              the rubric and each case&rsquo;s script are never in them.
+              Exactly the instructions a run gives the agent (instructions hash{' '}
+              <Hash value={v2.agent.sha256} />
+              ). Keys, the rubric and each case&rsquo;s script are never in them.
             </small>
           </>
         )}
       </section>
       <section className="card">
         <h4>
-          Own cases · {v2.cases.length} <Badge state="deprecated" label="Reviewer only · view audited" />
+          Own cases · {v2.cases.length}{' '}
+          <Badge state="deprecated" label="Reviewer only · view audited" />
         </h4>
         <div className="table-wrap">
           <table>
@@ -760,7 +840,8 @@ export function TaskV2({ project, v2 }: { project: string; v2: any }) {
                   <td style={{ textAlign: 'left' }}>
                     {c.case_ref ? (
                       <>
-                        {c.case_ref.dataset_alias} v{c.case_ref.dataset_version} · {c.case_ref.case_id}
+                        {c.case_ref.dataset_alias} v{c.case_ref.dataset_version} ·{' '}
+                        {c.case_ref.case_id}
                         <small>
                           <Hash value={c.case_ref.sha256} />
                         </small>
@@ -800,13 +881,16 @@ export function TaskV2({ project, v2 }: { project: string; v2: any }) {
           </table>
         </div>
         <small>
-          {v2.keys_stored} of {v2.cases.length} keys stored for the grader only. A suite runs exactly these cases, each
-          reset with its dataset case, script and clock.
+          {v2.keys_stored} of {v2.cases.length} keys stored for the grader only. A suite runs
+          exactly these cases, each reset with its dataset case, script and clock.
         </small>
       </section>
       <section className="card">
         <h4>
-          Rubric{scale ? ` · ${scale.kind.replace(/_/g, ' ')}, ${scale.total} points, pass at ${rubric.pass_mark}` : ''}
+          Rubric
+          {scale
+            ? ` · ${scale.kind.replace(/_/g, ' ')}, ${scale.total} points, pass at ${rubric.pass_mark}`
+            : ''}
         </h4>
         <div className="table-wrap">
           <table>
@@ -819,21 +903,26 @@ export function TaskV2({ project, v2 }: { project: string; v2: any }) {
               </tr>
             </thead>
             <tbody>
-              {[...rubric.criteria, ...rubric.critical_failures.map((c: any) => ({ ...c, control: true }))].map(
-                (c: any) => (
-                  <tr key={c.criterion_id}>
-                    <td style={{ textAlign: 'left' }}>
-                      {c.text} {c.control && <Badge state="draft" label="critical control" />}
-                      <small>{c.criterion_id}</small>
-                    </td>
-                    <td>{c.control ? '0 · fails the case' : `${c.points} · ${String(c.award).replace(/_/g, ' ')}`}</td>
-                    <td>{c.kind}</td>
-                    <td>
-                      <Env ok={c.binding.ok} label={c.binding.label} />
-                    </td>
-                  </tr>
-                ),
-              )}
+              {[
+                ...rubric.criteria,
+                ...rubric.critical_failures.map((c: any) => ({ ...c, control: true })),
+              ].map((c: any) => (
+                <tr key={c.criterion_id}>
+                  <td style={{ textAlign: 'left' }}>
+                    {c.text} {c.control && <Badge state="draft" label="critical control" />}
+                    <small>{c.criterion_id}</small>
+                  </td>
+                  <td>
+                    {c.control
+                      ? '0 · fails the case'
+                      : `${c.points} · ${String(c.award).replace(/_/g, ' ')}`}
+                  </td>
+                  <td>{c.kind}</td>
+                  <td>
+                    <Env ok={c.binding.ok} label={c.binding.label} />
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
@@ -856,7 +945,8 @@ export function TaskV2({ project, v2 }: { project: string; v2: any }) {
           <dd>
             {v2.pins.profiles.map((p: any) => (
               <div key={p.id}>
-                {p.id} v{p.version} <Hash value={p.sha256} /> {p.bound && <Badge state="ready" label="bound" />}
+                {p.id} v{p.version} <Hash value={p.sha256} />{' '}
+                {p.bound && <Badge state="ready" label="bound" />}
               </div>
             ))}
           </dd>

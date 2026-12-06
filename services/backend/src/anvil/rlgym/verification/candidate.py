@@ -72,7 +72,10 @@ def members(manifest, configs):
         "judges": judges,
         "trust_and_safety_sha256": sha(
             sorted(
-                ({k: p.get(k) for k in ("id", "text_sha256", "category", "placement")} for p in prompts),
+                (
+                    {k: p.get(k) for k in ("id", "text_sha256", "category", "placement")}
+                    for p in prompts
+                ),
                 key=lambda p: str(p.get("id")),
             )
         ),

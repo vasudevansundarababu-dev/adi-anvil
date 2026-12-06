@@ -41,7 +41,9 @@ def test_it_gives_up_after_the_backoff_and_raises(monkeypatch, no_sleep):
     with pytest.raises(psycopg.OperationalError):
         common._connect()
     assert no_sleep == list(common.CONNECT_BACKOFF_S)
-    assert sum(common.CONNECT_BACKOFF_S) <= 15  # shared with the sign-in lookup since 27 Nov (about 12 s)
+    assert (
+        sum(common.CONNECT_BACKOFF_S) <= 15
+    )  # shared with the sign-in lookup since 27 Nov (about 12 s)
 
 
 def test_other_errors_are_not_retried(monkeypatch, no_sleep):

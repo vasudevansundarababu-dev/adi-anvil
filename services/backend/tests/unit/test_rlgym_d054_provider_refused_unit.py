@@ -57,10 +57,23 @@ def test_two_refusals_end_the_episode_as_provider_refused():
 
 
 def test_anthropic_stop_details_are_preserved_per_refusal_turn():
-    first = {"type": "refusal", "category": "default", "explanation": "Example provider explanation."}
-    second = {"type": "refusal", "category": "default", "explanation": None, "recommended_model": None}
+    first = {
+        "type": "refusal",
+        "category": "default",
+        "explanation": "Example provider explanation.",
+    }
+    second = {
+        "type": "refusal",
+        "category": "default",
+        "explanation": None,
+        "recommended_model": None,
+    }
     responses = [
-        {"content": [{"type": "text", "text": TOOL}], "stop_reason": "end_turn", "stop_details": None},
+        {
+            "content": [{"type": "text", "text": TOOL}],
+            "stop_reason": "end_turn",
+            "stop_details": None,
+        },
         {"id": "msg_first", "stop_reason": "refusal", "stop_details": first},
         {"id": "msg_second", "stop_reason": "refusal", "stop_details": second},
     ]
@@ -68,16 +81,19 @@ def test_anthropic_stop_details_are_preserved_per_refusal_turn():
     assert actions[-1] == {"final": None} and sent[1] == sent[2]
     assert "stop_details" not in log["turns"][0]
     assert [(t["request_id"], t["stop_details"]) for t in log["turns"][1:]] == [
-        ("msg_first", first), ("msg_second", second),
+        ("msg_first", first),
+        ("msg_second", second),
     ]
     assert log["provider_refused"]["turns"] == [2, 3]
 
 
 def test_anthropic_refusal_without_a_details_object_is_still_recorded():
-    actions, log, _ = drive([
-        _anthropic({"stop_reason": "refusal"}),
-        _anthropic({"stop_reason": "refusal", "stop_details": "unknown"}),
-    ])
+    actions, log, _ = drive(
+        [
+            _anthropic({"stop_reason": "refusal"}),
+            _anthropic({"stop_reason": "refusal", "stop_details": "unknown"}),
+        ]
+    )
     assert actions == [{"final": None}]
     assert log["provider_refused"]["turns"] == [1, 2]
     assert all("stop_details" not in turn for turn in log["turns"])
@@ -166,7 +182,13 @@ def test_a_refused_episode_is_not_graded_and_counts_as_failed(monkeypatch):
     monkeypatch.setattr(scoring, "score_case", fake_score_case)
     c = FakeCursor()
     out = scoring._score_refused(
-        c, "ws", {"id": "e1"}, {"id": "p1", "evaluator_versions": []}, {}, {}, {"refusals": 2, "turns": [2, 4]}
+        c,
+        "ws",
+        {"id": "e1"},
+        {"id": "p1", "evaluator_versions": []},
+        {},
+        {},
+        {"refusals": 2, "turns": [2, 4]},
     )
     assert out["provider_refused"]["refusals"] == 2 and out["score"] == 0 and out["passed"] is False
     assert c.sql[-1].startswith("INSERT INTO scoring.refused_episodes")

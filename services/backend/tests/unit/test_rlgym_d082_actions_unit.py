@@ -37,19 +37,39 @@ class Conn:
         return R()
 
 
-ENGINEER = SimpleNamespace(id="u-1", kind="person", profile="rl_engineer", name="Eng", binding_approver=False)
+ENGINEER = SimpleNamespace(
+    id="u-1", kind="person", profile="rl_engineer", name="Eng", binding_approver=False
+)
 
 
 def job(**over):
     return {
-        "id": "aj-1", "workspace_id": "ws", "kind": "rescore", "subject": "run-0248", "params": {"reason": "r"},
-        "state": "queued", "result": None, "error": None, "error_code": None, "requested_by": "u-1",
-        "created_at": None, "started_at": None, "finished_at": None, **over,
+        "id": "aj-1",
+        "workspace_id": "ws",
+        "kind": "rescore",
+        "subject": "run-0248",
+        "params": {"reason": "r"},
+        "state": "queued",
+        "result": None,
+        "error": None,
+        "error_code": None,
+        "requested_by": "u-1",
+        "created_at": None,
+        "started_at": None,
+        "finished_at": None,
+        **over,
     }
 
 
 def test_the_live_call_actions_are_jobs():
-    assert set(actions.KINDS) == {"rescore", "draft_rescore", "evaluator_fix", "evaluator_test", "system_probe", "key_test"}
+    assert set(actions.KINDS) == {
+        "rescore",
+        "draft_rescore",
+        "evaluator_fix",
+        "evaluator_test",
+        "system_probe",
+        "key_test",
+    }
     sql = (ROOT / "services/backend/migrations/077_rlgym_action_jobs.sql").read_text()
     assert "CREATE TABLE rlgym.action_jobs" in sql or "CREATE TABLE runs.action_jobs" in sql
     assert "ENABLE ROW LEVEL SECURITY" in sql and "workspace_isolation" in sql
@@ -72,9 +92,23 @@ def test_a_second_click_returns_the_open_job_not_a_new_one():
 
 def test_viewers_and_service_clients_cant_queue():
     with pytest.raises(GymError):
-        actions.enqueue(Conn(), "ws", SimpleNamespace(**{**ENGINEER.__dict__, "profile": "viewer"}), "rescore", "r", {})
+        actions.enqueue(
+            Conn(),
+            "ws",
+            SimpleNamespace(**{**ENGINEER.__dict__, "profile": "viewer"}),
+            "rescore",
+            "r",
+            {},
+        )
     with pytest.raises(GymError):
-        actions.enqueue(Conn(), "ws", SimpleNamespace(**{**ENGINEER.__dict__, "kind": "service"}), "rescore", "r", {})
+        actions.enqueue(
+            Conn(),
+            "ws",
+            SimpleNamespace(**{**ENGINEER.__dict__, "kind": "service"}),
+            "rescore",
+            "r",
+            {},
+        )
     with pytest.raises(GymError):
         actions.enqueue(Conn(), "ws", ENGINEER, "not_a_kind", "r", {})
 
@@ -87,10 +121,18 @@ def test_a_job_runs_as_the_person_who_asked_and_records_its_result(monkeypatch):
         return {"id": run_id, "passes": 3}
 
     monkeypatch.setitem(actions.KINDS["rescore"], "run", fake_rescore)
-    monkeypatch.setattr(actions, "_actor", lambda c, ws, uid: SimpleNamespace(**{**ENGINEER.__dict__, "id": uid}))
-    monkeypatch.setattr(actions, "_workspace", lambda c, ws: {"id": ws, "slug": "s", "name": "n", "tier": None})
+    monkeypatch.setattr(
+        actions, "_actor", lambda c, ws, uid: SimpleNamespace(**{**ENGINEER.__dict__, "id": uid})
+    )
+    monkeypatch.setattr(
+        actions, "_workspace", lambda c, ws: {"id": ws, "slug": "s", "name": "n", "tier": None}
+    )
     finished = []
-    monkeypatch.setattr(actions, "finish", lambda c, j, result=None, error=None, code=None: finished.append((result, error, code)))
+    monkeypatch.setattr(
+        actions,
+        "finish",
+        lambda c, j, result=None, error=None, code=None: finished.append((result, error, code)),
+    )
 
     class Scope:
         def __init__(self, ws=None):
@@ -115,9 +157,15 @@ def test_a_failed_job_keeps_the_servers_message_and_code(monkeypatch):
 
     monkeypatch.setitem(actions.KINDS["rescore"], "run", boom)
     monkeypatch.setattr(actions, "_actor", lambda c, ws, uid: ENGINEER)
-    monkeypatch.setattr(actions, "_workspace", lambda c, ws: {"id": ws, "slug": "s", "name": "n", "tier": None})
+    monkeypatch.setattr(
+        actions, "_workspace", lambda c, ws: {"id": ws, "slug": "s", "name": "n", "tier": None}
+    )
     finished = []
-    monkeypatch.setattr(actions, "finish", lambda c, j, result=None, error=None, code=None: finished.append((result, error, code)))
+    monkeypatch.setattr(
+        actions,
+        "finish",
+        lambda c, j, result=None, error=None, code=None: finished.append((result, error, code)),
+    )
 
     class Scope:
         def __init__(self, ws=None):
@@ -147,9 +195,15 @@ def test_a_restart_fails_running_jobs_saying_nothing_was_saved():
 
 def test_links_to_the_result():
     assert actions.href("rescore", "run-0248", {}) == "/gym/runs/run-0248/report"
-    assert actions.href("evaluator_fix", "kyc:rationale", {"version": 6}) == "/gym/admin/evaluators/kyc%3Arationale/6"
+    assert (
+        actions.href("evaluator_fix", "kyc:rationale", {"version": 6})
+        == "/gym/admin/evaluators/kyc%3Arationale/6"
+    )
     fix_answer = {"configuration": {"version": 6}, "known_case_test": {"result": "qualified"}}
-    assert actions.href("evaluator_fix", "kyc:rationale", fix_answer) == "/gym/admin/evaluators/kyc%3Arationale/6"
+    assert (
+        actions.href("evaluator_fix", "kyc:rationale", fix_answer)
+        == "/gym/admin/evaluators/kyc%3Arationale/6"
+    )
     assert actions.href("system_probe", "sys-1@3", {}) == "/gym/admin/models"
 
 

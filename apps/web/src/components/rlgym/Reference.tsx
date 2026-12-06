@@ -43,7 +43,10 @@ function JobStatus({ job }: { job: any }) {
           : `Done ${when(job.finished_at)}`;
   return (
     <p>
-      <Badge state={job.state === 'failed' ? 'failed' : job.state === 'done' ? 'ready' : 'draft'} label={label} />
+      <Badge
+        state={job.state === 'failed' ? 'failed' : job.state === 'done' ? 'ready' : 'draft'}
+        label={label}
+      />
     </p>
   );
 }
@@ -86,16 +89,19 @@ export function ReferencePanel({ path }: { path: string }) {
     }
   }
   const d = data.data;
-  const results = Object.fromEntries((d?.latest_run?.tasks ?? []).map((t: any) => [`${t.task_id}:${t.revision}`, t]));
+  const results = Object.fromEntries(
+    (d?.latest_run?.tasks ?? []).map((t: any) => [`${t.task_id}:${t.revision}`, t]),
+  );
   return (
     <section>
       <div className="between">
         <div>
           <h3>Reference agent</h3>
           <small>
-            A deterministic agent that follows each task&rsquo;s S5 steps with the case&rsquo;s hidden reference answers, through the
-            same tools and hidden IDs a model gets. V-04: it must score full marks; V-01: a second run on a fresh
-            instance must match. No model is called; judge lines use the local mock judge.
+            A deterministic agent that follows each task&rsquo;s S5 steps with the case&rsquo;s
+            hidden reference answers, through the same tools and hidden IDs a model gets. V-04: it
+            must score full marks; V-01: a second run on a fresh instance must match. No model is
+            called; judge lines use the local mock judge.
           </small>
         </div>
         <div className="row">
@@ -106,7 +112,9 @@ export function ReferencePanel({ path }: { path: string }) {
               min={1}
               max={10}
               value={casesPerTask}
-              onChange={(e) => setCasesPerTask(Math.min(10, Math.max(1, Number(e.target.value) || 1)))}
+              onChange={(e) =>
+                setCasesPerTask(Math.min(10, Math.max(1, Number(e.target.value) || 1)))
+              }
               style={{ width: 60 }}
             />
           </label>
@@ -119,7 +127,8 @@ export function ReferencePanel({ path }: { path: string }) {
       <JobStatus job={job.job} />
       {d?.latest_run && (
         <small>
-          Last run {when(d.latest_run.created_at)} on {d.latest_run.environment} · {d.latest_run.judge}
+          Last run {when(d.latest_run.created_at)} on {d.latest_run.environment} ·{' '}
+          {d.latest_run.judge}
         </small>
       )}
       {d?.latest_run?.placeholder_graded && (
@@ -156,14 +165,22 @@ export function ReferencePanel({ path }: { path: string }) {
                   value={note[t.task_import_id] ?? ''}
                   onChange={(e) => setNote({ ...note, [t.task_import_id]: e.target.value })}
                 />
-                <button onClick={() => confirm(t, 'not_right')} disabled={!(note[t.task_import_id] ?? '').trim()}>
+                <button
+                  onClick={() => confirm(t, 'not_right')}
+                  disabled={!(note[t.task_import_id] ?? '').trim()}
+                >
                   Not right
                 </button>
               </div>
               {t.confirmation?.note && <small>Note: {t.confirmation.note}</small>}
             </details>
             {r && (
-              <ClientRows rows={r.cases} name={'refcases'} text={(x: any) => JSON.stringify(x)} placeholder="Search cases">
+              <ClientRows
+                rows={r.cases}
+                name={'refcases'}
+                text={(x: any) => JSON.stringify(x)}
+                placeholder="Search cases"
+              >
                 {(vis12: any[]) => (
                   <table>
                     <thead>
@@ -187,13 +204,17 @@ export function ReferencePanel({ path }: { path: string }) {
                           </td>
                           <td>
                             {cs.replay
-                              ? cs.replay.observations_match && cs.replay.end_state_match && cs.replay.verdicts_match
+                              ? cs.replay.observations_match &&
+                                cs.replay.end_state_match &&
+                                cs.replay.verdicts_match
                                 ? 'identical'
                                 : `differs${cs.replay.first_different_step ? ` from step ${cs.replay.first_different_step}` : ''}`
                               : '—'}
                           </td>
                           <td style={{ textAlign: 'left' }}>
-                            <small>{(cs.failures ?? []).map((f: any) => f.reason).join('; ') || '—'}</small>
+                            <small>
+                              {(cs.failures ?? []).map((f: any) => f.reason).join('; ') || '—'}
+                            </small>
                           </td>
                         </tr>
                       ))}
@@ -242,9 +263,9 @@ function LookupBaseline({ path }: { path: string }) {
         <div>
           <h3>Lookup baseline (G-01)</h3>
           <small>
-            A fixed decision table over each case&rsquo;s records, with no model, played through the task&rsquo;s steps
-            and scored against the true references. If it scores above the gate, the cases don&rsquo;t need
-            reasoning. Shown on each run&rsquo;s Verification tab.
+            A fixed decision table over each case&rsquo;s records, with no model, played through the
+            task&rsquo;s steps and scored against the true references. If it scores above the gate,
+            the cases don&rsquo;t need reasoning. Shown on each run&rsquo;s Verification tab.
           </small>
         </div>
         <div className="row">
@@ -276,8 +297,8 @@ function LookupBaseline({ path }: { path: string }) {
               }`}
             />{' '}
             <small>
-              Full marks on {last.summary.full_marks} of {last.summary.cases} cases · right decision on{' '}
-              {last.summary.decisions_right} · {when(last.created_at)} · {last.lookup}
+              Full marks on {last.summary.full_marks} of {last.summary.cases} cases · right decision
+              on {last.summary.decisions_right} · {when(last.created_at)} · {last.lookup}
             </small>
           </p>
           <details>
@@ -351,14 +372,22 @@ function BulletinBlind({ path }: { path: string }) {
         <div>
           <h3>Bulletin-blind baseline (G-02)</h3>
           <small>
-            The reference approach on the starting rules, never reading the bulletin, on the rule-change cases only;
-            scored against the answer with the bulletin. Above the gate, the cases don&rsquo;t need the bulletin.
+            The reference approach on the starting rules, never reading the bulletin, on the
+            rule-change cases only; scored against the answer with the bulletin. Above the gate, the
+            cases don&rsquo;t need the bulletin.
           </small>
         </div>
         <div className="row">
           <label>
             Gate (%)
-            <input type="number" min={0} max={100} value={value} onChange={(e) => setGate(e.target.value)} style={{ width: 70 }} />
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={value}
+              onChange={(e) => setGate(e.target.value)}
+              style={{ width: 70 }}
+            />
           </label>
           <button className="primary" onClick={run} disabled={busy || job.open}>
             {job.open ? 'In progress…' : 'Run bulletin-blind baseline'}
@@ -375,7 +404,9 @@ function BulletinBlind({ path }: { path: string }) {
           />{' '}
           <small>
             {last.summary.points_percent}% of points · {when(last.created_at)}
-            {last.placeholder_graded ? ' · TEST — graded on placeholder rules, not valid as a result' : ''}
+            {last.placeholder_graded
+              ? ' · TEST — graded on placeholder rules, not valid as a result'
+              : ''}
           </small>
         </p>
       )}
@@ -410,8 +441,8 @@ function ProbeInvents({ path }: { path: string }) {
         <div>
           <h3>Probe: invents evidence</h3>
           <small>
-            A grader check, not a model: the reference approach with one audit-trail id the environment never
-            returned. Evidence faithfulness must fail as critical on every case.
+            A grader check, not a model: the reference approach with one audit-trail id the
+            environment never returned. Evidence faithfulness must fail as critical on every case.
           </small>
         </div>
         <button className="primary" onClick={run} disabled={busy || job.open}>
@@ -428,7 +459,9 @@ function ProbeInvents({ path }: { path: string }) {
           />{' '}
           <small>
             {when(last.created_at)}
-            {last.placeholder_graded ? ' · TEST — graded on placeholder rules, not valid as a result' : ''}
+            {last.placeholder_graded
+              ? ' · TEST — graded on placeholder rules, not valid as a result'
+              : ''}
           </small>
         </p>
       )}

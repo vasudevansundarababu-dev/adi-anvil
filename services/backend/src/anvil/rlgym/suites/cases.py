@@ -216,8 +216,13 @@ def browse_for(ctx, sv_id, filters, offset=0, limit=50):
     expected outcome (SME-owned, read-only), audited once per page; anyone else gets the rows without it. If Studio
     refuses or doesn't serve it, the rows come without it and the page says so (never as empty)."""
     if getattr(ctx.actor, "profile", None) not in VIEWERS:
-        return {**browse(ctx.c, ctx.ws, sv_id, filters, offset, limit), "expected_outcome": {
-            "shown": False, "note": "expected outcomes are shown to RL Engineers and Admins only"}}
+        return {
+            **browse(ctx.c, ctx.ws, sv_id, filters, offset, limit),
+            "expected_outcome": {
+                "shown": False,
+                "note": "expected outcomes are shown to RL Engineers and Admins only",
+            },
+        }
     ctx.actor.require_person()
     _, env = _sv_env(ctx.c, ctx.ws, sv_id)
     headers = {
@@ -227,11 +232,24 @@ def browse_for(ctx, sv_id, filters, offset=0, limit=50):
     }
     try:
         got = browse(
-            ctx.c, ctx.ws, sv_id, filters, offset, limit, include="expected_outcome", headers=headers
+            ctx.c,
+            ctx.ws,
+            sv_id,
+            filters,
+            offset,
+            limit,
+            include="expected_outcome",
+            headers=headers,
         )
     except GymError as exc:
         got = browse(ctx.c, ctx.ws, sv_id, filters, offset, limit)
-        return {**got, "expected_outcome": {"shown": False, "note": f"not available from Studio ({exc.message})"}}
+        return {
+            **got,
+            "expected_outcome": {
+                "shown": False,
+                "note": f"not available from Studio ({exc.message})",
+            },
+        }
     audit(
         ctx.c,
         ctx.ws,
@@ -280,9 +298,15 @@ def case_properties(c, ws, sv_id, by):
     props = [
         p
         for p in got.get("properties") or []
-        if isinstance(p, dict) and not any(w in str(p.get("id", "")).lower() for w in REFERENCE_WORDS)
+        if isinstance(p, dict)
+        and not any(w in str(p.get("id", "")).lower() for w in REFERENCE_WORDS)
     ]
-    return {"environment": env["id"], "available": True, "properties": props, "split": got.get("split")}
+    return {
+        "environment": env["id"],
+        "available": True,
+        "properties": props,
+        "split": got.get("split"),
+    }
 
 
 def case_detail(ctx, sv_id, case_id):
@@ -335,7 +359,13 @@ def edge_catalog(c, ws, sv_id, actor=None):
     if not sampling.needs_catalog(_suite_tasks(c, sv_id) or None):
         # E-020 / E-022: every task brings its own cases, so nothing is sampled and no edge-case minimum applies (a
         # shared engine's registry has no case catalog to read).
-        return {"environment": env["id"], "environment_key": key, "revision": None, "families": [], "per_task": True}
+        return {
+            "environment": env["id"],
+            "environment_key": key,
+            "revision": None,
+            "families": [],
+            "per_task": True,
+        }
     cat = integrations.registry_get(f"/environments/{key}/edge-case-catalog")
     counts = suites.edge_counts(env) or {}
     families = []

@@ -23,7 +23,10 @@ def _num(x):
     return int(v) if v.is_integer() else v
 
 
-AWARDS = ("all_or_zero", "anchored")  # "weighted" needs a grader that returns a fraction: none of the built kinds does
+AWARDS = (
+    "all_or_zero",
+    "anchored",
+)  # "weighted" needs a grader that returns a fraction: none of the built kinds does
 MODEL_SKILLS = ("tool_calling", "instruction_following", "reasoning", "decisioning", "safety")
 
 
@@ -41,16 +44,28 @@ def is_declared(rubric):
 def diagnostic_rows(rubric):
     """Read reporting-only declarations without interpreting or altering a rubric's scale."""
     rows = (rubric or {}).get("diagnostic_checks", [])
-    if not isinstance(rows, list) or any(
-        not isinstance(line, dict) or set(line) - {"id", "text", "grader"}
-        or not isinstance(line.get("id"), str) or not re.fullmatch(r"diag-[a-z0-9-]{1,100}", line["id"])
-        or not isinstance(line.get("text"), str) or not line["text"].strip()
-        or not isinstance(line.get("grader"), dict) or set(line["grader"]) != {"kind"}
-        or not isinstance(line["grader"]["kind"], str) or not line["grader"]["kind"]
-        or line["grader"]["kind"] == "judge"
-        for line in rows
-    ) or len({line["id"] for line in rows}) != len(rows):
-        return [], "rubric: diagnostic checks need a unique diag- id, text and a deterministic grader kind"
+    if (
+        not isinstance(rows, list)
+        or any(
+            not isinstance(line, dict)
+            or set(line) - {"id", "text", "grader"}
+            or not isinstance(line.get("id"), str)
+            or not re.fullmatch(r"diag-[a-z0-9-]{1,100}", line["id"])
+            or not isinstance(line.get("text"), str)
+            or not line["text"].strip()
+            or not isinstance(line.get("grader"), dict)
+            or set(line["grader"]) != {"kind"}
+            or not isinstance(line["grader"]["kind"], str)
+            or not line["grader"]["kind"]
+            or line["grader"]["kind"] == "judge"
+            for line in rows
+        )
+        or len({line["id"] for line in rows}) != len(rows)
+    ):
+        return (
+            [],
+            "rubric: diagnostic checks need a unique diag- id, text and a deterministic grader kind",
+        )
     return rows, None
 
 
@@ -64,10 +79,14 @@ def declared(rubric):
     `pass_mark` is in points. `critical_failures[]` ({id, text, grader}) are 0-point lines: a fail on one fails the case
     whatever its points. Each criterion and control names its grader kind ({kind}); the project's evaluator rules bind it
     to an RL Gym evaluator version (contracts-e022 draft 3 §9: config_ref is not a rubric field)."""
-    criteria = [c for c in rubric.get("criteria") or [] if isinstance(c, dict) and c.get("criterion_id")]
+    criteria = [
+        c for c in rubric.get("criteria") or [] if isinstance(c, dict) and c.get("criterion_id")
+    ]
     if not criteria:
         return None, "the rubric lists no criteria"
-    controls = [c for c in rubric.get("critical_failures") or [] if isinstance(c, dict) and c.get("id")]
+    controls = [
+        c for c in rubric.get("critical_failures") or [] if isinstance(c, dict) and c.get("id")
+    ]
     diagnostics, why = diagnostic_rows(rubric)
     if why:
         return None, why
@@ -88,18 +107,37 @@ def declared(rubric):
             return None, f"rubric {cid}: points must be a positive number"
         award = c.get("award")
         if award not in AWARDS:
-            return None, (f"rubric {cid}: award {award!r} is not graded yet" if award == "weighted"
-                          else f"rubric {cid}: award {award!r} is not one of {', '.join(AWARDS)}")
+            return None, (
+                f"rubric {cid}: award {award!r} is not graded yet"
+                if award == "weighted"
+                else f"rubric {cid}: award {award!r} is not one of {', '.join(AWARDS)}"
+            )
         if award == "all_or_zero":
             awards[cid] = {"pass": 1, "partial": 0, "fail": 0}
         else:
-            levels = sorted({_num(a.get("points")) for a in c.get("anchors") or [] if isinstance(a, dict)
-                             and isinstance(a.get("points"), (int, float))}, reverse=True)
+            levels = sorted(
+                {
+                    _num(a.get("points"))
+                    for a in c.get("anchors") or []
+                    if isinstance(a, dict) and isinstance(a.get("points"), (int, float))
+                },
+                reverse=True,
+            )
             if len(levels) != 3:
-                return None, f"rubric {cid}: an anchored award needs exactly three anchor levels (found {len(levels)})"
+                return (
+                    None,
+                    f"rubric {cid}: an anchored award needs exactly three anchor levels (found {len(levels)})",
+                )
             if levels[0] != _num(pts) or levels[2] < 0:
-                return None, f"rubric {cid}: anchor levels {levels} must run from the criterion's {pts} points down to 0 or more"
-            awards[cid] = {"pass": 1, "partial": levels[1] / levels[0], "fail": levels[2] / levels[0]}
+                return (
+                    None,
+                    f"rubric {cid}: anchor levels {levels} must run from the criterion's {pts} points down to 0 or more",
+                )
+            awards[cid] = {
+                "pass": 1,
+                "partial": levels[1] / levels[0],
+                "fail": levels[2] / levels[0],
+            }
         points[cid] = _num(pts)
     top = sum(points.values())
     mark = rubric.get("pass_mark")
@@ -120,12 +158,22 @@ def declared(rubric):
         "controls": sorted(c["id"] for c in controls),
         **({"diagnostics": sorted(c["id"] for c in diagnostics)} if diagnostics else {}),
         **({"skills": skills} if skills else {}),
-        "graders": {c.get("criterion_id") or c.get("id"): c.get("grader") for c in [*criteria, *controls, *diagnostics]
-                    if isinstance(c.get("grader"), dict)},
+        "graders": {
+            c.get("criterion_id") or c.get("id"): c.get("grader")
+            for c in [*criteria, *controls, *diagnostics]
+            if isinstance(c.get("grader"), dict)
+        },
         # contracts-e022 addendum A1: a control's check, carried untouched from its template (only when there is one,
         # so a rubric without checks reads exactly as before).
-        **({"checks": checks} if (checks := {c["id"]: c["check"] for c in controls
-                                             if isinstance(c.get("check"), dict)}) else {}),
+        **(
+            {"checks": checks}
+            if (
+                checks := {
+                    c["id"]: c["check"] for c in controls if isinstance(c.get("check"), dict)
+                }
+            )
+            else {}
+        ),
         # The whole rubric's shared content hash (RFC 8785 JCS): what the run froze is exactly what Authoring sent.
         "rule_sha256": content.content_sha256(rubric),
     }, None
@@ -173,7 +221,10 @@ def profile(s7):
 
         for check in diagnostics:
             if check["id"] in weights or check["grader"]["kind"] not in kinds.IN_PROCESS:
-                return None, f"S7: {check['id']} must be separate from official criteria and use an in-process grader"
+                return (
+                    None,
+                    f"S7: {check['id']} must be separate from official criteria and use an in-process grader",
+                )
     return {
         "source": "S7",
         "anchors": {"pass": anchors[0], "partial": anchors[1], "fail": anchors[2]},
@@ -182,8 +233,14 @@ def profile(s7):
         "weights": weights,
         "critical": sorted(c["id"] for c in criteria if c.get("critical") is True),
         "rule_sha256": hashlib.sha256(rule.encode()).hexdigest(),
-        **({"diagnostics": sorted(check["id"] for check in diagnostics),
-            "diagnostic_graders": {check["id"]: check["grader"] for check in diagnostics}} if diagnostics else {}),
+        **(
+            {
+                "diagnostics": sorted(check["id"] for check in diagnostics),
+                "diagnostic_graders": {check["id"]: check["grader"] for check in diagnostics},
+            }
+            if diagnostics
+            else {}
+        ),
         # E-011 / C4: each criterion's skill, only when the task tags them (v8 profiles are unchanged).
         **(
             {"skills": {c["id"]: c["skill"] for c in criteria if c.get("skill")}}

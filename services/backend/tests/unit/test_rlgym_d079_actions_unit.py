@@ -18,10 +18,16 @@ WEB = ROOT / "apps/web"
 RLGYM = WEB / "src/components/rlgym"
 
 
-@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed: api.ts client tests not run")
+@pytest.mark.skipif(
+    not shutil.which("node"), reason="node is not installed: api.ts client tests not run"
+)
 def test_the_client_tests_pass():
     out = subprocess.run(
-        ["node", "--test", "--test-timeout=30000", "tests/api.test.mts", "tests/actions.test.mts"], cwd=WEB, capture_output=True, text=True, timeout=120
+        ["node", "--test", "--test-timeout=30000", "tests/api.test.mts", "tests/actions.test.mts"],
+        cwd=WEB,
+        capture_output=True,
+        text=True,
+        timeout=120,
     )
     assert out.returncode == 0, out.stdout[-3000:] + out.stderr[-2000:]
     assert re.search(r"ℹ fail 0", out.stdout)
@@ -47,8 +53,12 @@ def test_no_component_writes_around_the_client():
         src = f.read_text()
         for m in re.finditer(r"fetch\(([^)]*)\)", src):
             window = src[m.start() : m.start() + 300]
-            assert not re.search(r"method:\s*'(POST|PUT|PATCH|DELETE)'", window), f"{f.name}: raw write fetch"
-        assert ".then((r) => r.json())" not in src, f"{f.name}: parses a response without the client"
+            assert not re.search(r"method:\s*'(POST|PUT|PATCH|DELETE)'", window), (
+                f"{f.name}: raw write fetch"
+            )
+        assert ".then((r) => r.json())" not in src, (
+            f"{f.name}: parses a response without the client"
+        )
 
 
 QUIET = {

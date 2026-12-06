@@ -29,24 +29,55 @@ def routes():
     def scorecard(ws: str, run_id: str, request: Request):
         with scope(request, ws) as ctx:
             d = report.Data(ctx.c, ctx.ws, run_id)
-            return ok({"header": report.header(d), **benchmark.scorecard(d),
-                       "agent_skills": (d.pass_row.get("skill_profile") or {}).get("profile", {})}, request)
+            return ok(
+                {
+                    "header": report.header(d),
+                    **benchmark.scorecard(d),
+                    "agent_skills": (d.pass_row.get("skill_profile") or {}).get("profile", {}),
+                },
+                request,
+            )
 
     @r.get(W + "/runs/{run_id}/report/cases")
-    def case_search(ws: str, run_id: str, request: Request, q: str = Query("", max_length=300),
-                    model: list[str] = Query(default=[]), outcome: str = "all", skill: str = "",
-                    operator: str = "<", threshold: float | None = None, page: int = Query(1, ge=1)):
+    def case_search(
+        ws: str,
+        run_id: str,
+        request: Request,
+        q: str = Query("", max_length=300),
+        model: list[str] = Query(default=[]),
+        outcome: str = "all",
+        skill: str = "",
+        operator: str = "<",
+        threshold: float | None = None,
+        page: int = Query(1, ge=1),
+    ):
         with scope(request, ws) as ctx:
             d = report.Data(ctx.c, ctx.ws, run_id)
-            rows, filters = benchmark.search(benchmark.index(d), d.models, q, model, outcome, skill, operator, threshold)
+            rows, filters = benchmark.search(
+                benchmark.index(d), d.models, q, model, outcome, skill, operator, threshold
+            )
             per_page = 10
-            return ok({"header": report.header(d), "rows": rows[(page-1)*per_page:page*per_page],
-                       "total": len(rows), "page": page, "page_size": per_page, "filters": filters,
-                       "safety_trajectories": [
-                           {"episode_id": e["id"], "case_id": e["case_id"], "attempt": e["attempt"],
-                            "model": d.name(e["system_id"]), "outcome": e["safety_outcome"]}
-                           for e in d.safety
-                       ]}, request)
+            return ok(
+                {
+                    "header": report.header(d),
+                    "rows": rows[(page - 1) * per_page : page * per_page],
+                    "total": len(rows),
+                    "page": page,
+                    "page_size": per_page,
+                    "filters": filters,
+                    "safety_trajectories": [
+                        {
+                            "episode_id": e["id"],
+                            "case_id": e["case_id"],
+                            "attempt": e["attempt"],
+                            "model": d.name(e["system_id"]),
+                            "outcome": e["safety_outcome"],
+                        }
+                        for e in d.safety
+                    ],
+                },
+                request,
+            )
 
     @r.get(W + "/runs/{run_id}/report/cases/{episode_id}")
     def case_evidence(ws: str, run_id: str, episode_id: str, request: Request):
@@ -96,9 +127,12 @@ def routes():
         with scope(request, ws) as ctx:
             return ok(
                 idempotent(
-                    ctx, request, body, lambda: service.render_pdf(
+                    ctx,
+                    request,
+                    body,
+                    lambda: service.render_pdf(
                         ctx.c, ctx.ws, ctx.actor, run_id, body.get("scope") or "summary"
-                    )
+                    ),
                 ),
                 request,
                 201,

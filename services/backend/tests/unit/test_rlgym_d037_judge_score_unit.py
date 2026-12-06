@@ -1,6 +1,7 @@
 """D-037: the LLM judge gives a 0-1 score and the block's threshold (0.7 on decision's rationale) decides pass or fail;
 before, the judge answered pass/fail (1 or 0) and any threshold gave the same result. No model is called."""
 
+import ast
 import inspect
 from decimal import Decimal
 
@@ -104,4 +105,11 @@ def test_scoring_passes_the_block_threshold_to_the_judge():
         'threshold=float(st.get("threshold", live_judge.DEFAULT_THRESHOLD))'
         in inspect.getsource(scoring.judge_answers)
     )
-    assert "judge_answers(c, episode, blocks, evidence_all, reference)" in inspect.getsource(scoring.plugin_results)
+    expected_call = ast.dump(
+        ast.parse("judge_answers(c, episode, blocks, evidence_all, reference)", mode="eval").body
+    )
+    plugin_source = ast.parse(inspect.getsource(scoring.plugin_results))
+    assert any(
+        isinstance(node, ast.Call) and ast.dump(node) == expected_call
+        for node in ast.walk(plugin_source)
+    )

@@ -46,9 +46,12 @@ KEY = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # and its entity. Every other part follows the template's declared visibility.
 PROFILE_ALWAYS = (("name", "Profile"), ("entity", "Entity"))
 # The policy-library formats a v2 task's pinned revision may have (v1.2 adds `sops[]`, contracts-e022 §5).
-LIBRARY_FORMATS = ("adi.utility.policy-library.v1.1", "adi.utility.policy-library.v1.2",
-                   # A2 §3: v1.3 adds optional regulations[], tables[] and rules[].versions[].implements_regulation.
-                   "adi.utility.policy-library.v1.3")
+LIBRARY_FORMATS = (
+    "adi.utility.policy-library.v1.1",
+    "adi.utility.policy-library.v1.2",
+    # A2 §3: v1.3 adds optional regulations[], tables[] and rules[].versions[].implements_regulation.
+    "adi.utility.policy-library.v1.3",
+)
 
 
 def _num(x):
@@ -75,9 +78,13 @@ def profile_problems(profile):
     vocabulary = profile.get(KINDS_FIELD) or "adi.section-kinds.v1"
     known = by_kind.SECTION_KINDS.get(vocabulary)
     if known is None:
-        out.append(f"{PROFILE_FIELD}.{KINDS_FIELD} {vocabulary!r} is not one the RL Gym reads "
-                   f"({', '.join(sorted(by_kind.SECTION_KINDS))})")
-        known = by_kind.KINDS  # refused once, by its vocabulary; each section is then checked against every kind
+        out.append(
+            f"{PROFILE_FIELD}.{KINDS_FIELD} {vocabulary!r} is not one the RL Gym reads "
+            f"({', '.join(sorted(by_kind.SECTION_KINDS))})"
+        )
+        known = (
+            by_kind.KINDS
+        )  # refused once, by its vocabulary; each section is then checked against every kind
     regulations = 0
     keys = []
     for s in secs:
@@ -92,11 +99,16 @@ def profile_problems(profile):
         if not isinstance(s.get("title"), str) or not s["title"].strip():
             out.append(f"section {k} has no title")
         if s.get("kind") not in known:
-            out.append(f"section {k} has unknown kind {s.get('kind')!r} ({vocabulary})" if s.get("kind") not in
-                       by_kind.KINDS else f"section {k} is a {s.get('kind')} section, which {vocabulary} doesn't have "
-                       f"(declare adi.section-kinds.v2)")
+            out.append(
+                f"section {k} has unknown kind {s.get('kind')!r} ({vocabulary})"
+                if s.get("kind") not in by_kind.KINDS
+                else f"section {k} is a {s.get('kind')} section, which {vocabulary} doesn't have "
+                f"(declare adi.section-kinds.v2)"
+            )
         if s.get("level") not in LEVELS:
-            out.append(f"section {k} has level {s.get('level')!r}; it must be one of {', '.join(LEVELS)}")
+            out.append(
+                f"section {k} has level {s.get('level')!r}; it must be one of {', '.join(LEVELS)}"
+            )
         if s.get("content") is not None and s.get("level") != "template":
             out.append(f"section {k}: only a template-level section carries content")
         if s.get("kind") in LIBRARY_KINDS:
@@ -129,9 +141,13 @@ def profile_problems(profile):
     else:
         out += scale_problems(template_scale(profile))
     gk = profile.get("graderKinds")
-    if gk is not None and (not isinstance(gk, list) or not all(isinstance(x, str) and x for x in gk)):
+    if gk is not None and (
+        not isinstance(gk, list) or not all(isinstance(x, str) and x for x in gk)
+    ):
         out.append("graderKinds must list grader kind names")
-    if profile.get("outputContract") is not None and not isinstance(profile["outputContract"], dict):
+    if profile.get("outputContract") is not None and not isinstance(
+        profile["outputContract"], dict
+    ):
         out.append("outputContract must be a JSON Schema object")
     return out
 
@@ -153,7 +169,9 @@ def _field_problems(key, fields, columns=False):
             continue
         names.append(f["key"])
         if not columns and f.get("visibility") not in VISIBILITIES:
-            out.append(f"field {key}.{f['key']} has visibility {f.get('visibility')!r}; one of {', '.join(VISIBILITIES)}")
+            out.append(
+                f"field {key}.{f['key']} has visibility {f.get('visibility')!r}; one of {', '.join(VISIBILITIES)}"
+            )
     dup = sorted({x for x in names if names.count(x) > 1})
     if dup:
         out.append(f"section {key}: repeated fields {', '.join(dup)}")
@@ -168,7 +186,11 @@ def refuse_problems(refuse):
         return [f"{REFUSE_FIELD} must be a list of {{operation_id, reason}}"]
     out = []
     for r in refuse:
-        if not isinstance(r, dict) or not isinstance(r.get("operation_id"), str) or not r["operation_id"]:
+        if (
+            not isinstance(r, dict)
+            or not isinstance(r.get("operation_id"), str)
+            or not r["operation_id"]
+        ):
             out.append(f"{REFUSE_FIELD}: an entry has no operation_id")
         elif not isinstance(r.get("reason"), str) or not r["reason"].strip():
             out.append(f"{REFUSE_FIELD} {r['operation_id']}: a reason is required")
@@ -193,7 +215,12 @@ def _critical(items, numbered=False):
 
 
 def _scale(kind, criteria, points_each, total, pass_mark, critical, numbered=False):
-    out = {"kind": kind, "total": total, "pass_mark": pass_mark, "critical_failures": _critical(critical, numbered)}
+    out = {
+        "kind": kind,
+        "total": total,
+        "pass_mark": pass_mark,
+        "critical_failures": _critical(critical, numbered),
+    }
     if criteria is not None:
         out["criteria"] = criteria
     if points_each is not None:
@@ -203,34 +230,53 @@ def _scale(kind, criteria, points_each, total, pass_mark, critical, numbered=Fal
 
 def template_scale(profile):
     s = (profile or {}).get("declaredScale") or {}
-    return _scale(s.get("kind"), s.get("criteria"), s.get("pointsEach"), s.get("total"), s.get("passMark"),
-                  s.get("criticalFailures"), numbered=True)
+    return _scale(
+        s.get("kind"),
+        s.get("criteria"),
+        s.get("pointsEach"),
+        s.get("total"),
+        s.get("passMark"),
+        s.get("criticalFailures"),
+        numbered=True,
+    )
 
 
 def rubric_scale(rubric):
     s = (rubric or {}).get("declared_scale")
     if not isinstance(s, dict):
         return None
-    return _scale(s.get("kind"), s.get("criteria"), s.get("points_each"), s.get("total"), s.get("pass_mark"),
-                  s.get("critical_failures"))
+    return _scale(
+        s.get("kind"),
+        s.get("criteria"),
+        s.get("points_each"),
+        s.get("total"),
+        s.get("pass_mark"),
+        s.get("critical_failures"),
+    )
 
 
 def scale_problems(scale):
     out = []
     if scale.get("kind") not in SCALE_KINDS:
-        out.append(f"declared scale kind {scale.get('kind')!r} is not one of {', '.join(SCALE_KINDS)}")
+        out.append(
+            f"declared scale kind {scale.get('kind')!r} is not one of {', '.join(SCALE_KINDS)}"
+        )
     total, mark = scale.get("total"), scale.get("pass_mark")
     if not _num(total) or total <= 0:
         out.append("the declared scale's total must be a positive number of points")
     if not _num(mark) or mark <= 0 or (_num(total) and mark > total):
-        out.append("the declared scale's pass mark must be in points, above 0 and at most the total")
+        out.append(
+            "the declared scale's pass mark must be in points, above 0 and at most the total"
+        )
     n, each = scale.get("criteria"), scale.get("points_each")
     if n is not None and (not isinstance(n, int) or isinstance(n, bool) or n < 1):
         out.append("the declared scale's criteria must be a positive count")
     if each is not None and (not _num(each) or each <= 0):
         out.append("the declared scale's points each must be positive")
     if isinstance(n, int) and _num(each) and _num(total) and n * each != total:
-        out.append(f"the declared scale says {n} × {each:g} points, which isn't its total {total:g}")
+        out.append(
+            f"the declared scale says {n} × {each:g} points, which isn't its total {total:g}"
+        )
     ids = [c["id"] for c in scale.get("critical_failures") or []]
     if any(not isinstance(i, str) or not i for i in ids):
         out.append("every declared critical failure needs an id")
@@ -254,18 +300,28 @@ def rubric_within_scale(rubric, profile):
     if want["kind"] in ("all_or_zero", "anchored"):
         other = sorted({str(c.get("award")) for c in crit if c.get("award") != want["kind"]})
         if other:
-            out.append(f"the template's scale is {want['kind']}; the rubric also awards {', '.join(other)}")
+            out.append(
+                f"the template's scale is {want['kind']}; the rubric also awards {', '.join(other)}"
+            )
     if want.get("criteria") is not None and len(crit) != want["criteria"]:
-        out.append(f"the template's scale has {want['criteria']} criteria; the rubric has {len(crit)}")
+        out.append(
+            f"the template's scale has {want['criteria']} criteria; the rubric has {len(crit)}"
+        )
     if want.get("points_each") is not None:
         off = [c.get("criterion_id") for c in crit if c.get("points") != want["points_each"]]
         if off:
-            out.append(f"the template gives each criterion {want['points_each']:g} points; not so: {', '.join(map(str, off))}")
+            out.append(
+                f"the template gives each criterion {want['points_each']:g} points; not so: {', '.join(map(str, off))}"
+            )
     points = sum(c.get("points") for c in crit if _num(c.get("points")))
     if points != want["total"]:
-        out.append(f"the rubric's points add up to {points:g}, not the template's total {want['total']:g}")
+        out.append(
+            f"the rubric's points add up to {points:g}, not the template's total {want['total']:g}"
+        )
     if rubric.get("pass_mark") != want["pass_mark"]:
-        out.append(f"the rubric passes at {rubric.get('pass_mark')}, not the template's {want['pass_mark']:g}")
+        out.append(
+            f"the rubric passes at {rubric.get('pass_mark')}, not the template's {want['pass_mark']:g}"
+        )
     have = {c.get("id") for c in rubric.get("critical_failures") or [] if isinstance(c, dict)}
     missing = [c["id"] for c in want["critical_failures"] if c["id"] not in have]
     if missing:
@@ -303,7 +359,12 @@ def template_criterion_checks(profile):
     entries = s.get("criterionChecks") if isinstance(s, dict) else None
     out = {}
     for x in entries if isinstance(entries, list) else []:
-        if isinstance(x, dict) and isinstance(x.get("id"), str) and x["id"] and x.get("check") is not None:
+        if (
+            isinstance(x, dict)
+            and isinstance(x.get("id"), str)
+            and x["id"]
+            and x.get("check") is not None
+        ):
             out[x["id"]] = x["check"]
     return out
 
@@ -320,15 +381,19 @@ def criterion_check_problems(profile):
     out = []
     if isinstance(s, dict) and "criterion_checks" in s:
         # Refused, never ignored: a check the RL Gym didn't read would leave its criterion ungraded by it.
-        out.append("declaredScale.criterion_checks: the template profile states criterion checks as criterionChecks "
-                   "(camelCase); criterion_checks is the task rubric's spelling")
+        out.append(
+            "declaredScale.criterion_checks: the template profile states criterion checks as criterionChecks "
+            "(camelCase); criterion_checks is the task rubric's spelling"
+        )
     if not isinstance(s, dict) or "criterionChecks" not in s:
         return out
     entries = s.get("criterionChecks")
     if not isinstance(entries, list):
         return out + ["declaredScale.criterionChecks is a list of {id, check}"]
     allowed = grader_kinds(profile)
-    controls = set(template_checks(profile)) | {c["id"] for c in template_scale(profile)["critical_failures"]}
+    controls = set(template_checks(profile)) | {
+        c["id"] for c in template_scale(profile)["critical_failures"]
+    }
     seen = set()
     for i, x in enumerate(entries):
         if not isinstance(x, dict) or set(x) != {"id", "check"}:
@@ -342,23 +407,35 @@ def criterion_check_problems(profile):
             out.append(f"criterion {cid}: its check is declared twice")
         seen.add(cid)
         if cid in controls:
-            out.append(f"criterion {cid}: {cid} is a critical failure; its check goes on the critical failure")
+            out.append(
+                f"criterion {cid}: {cid} is a critical failure; its check goes on the critical failure"
+            )
         if not isinstance(check, dict) or set(check) != CHECK_KEYS:
-            out.append(f"criterion {cid}: its check is {{kind, params, summary}}, with no other keys")
+            out.append(
+                f"criterion {cid}: its check is {{kind, params, summary}}, with no other keys"
+            )
             continue
         summary = check.get("summary")
         if not isinstance(summary, str) or not summary.strip() or len(summary) > SUMMARY_MAX:
-            out.append(f"criterion {cid}: its check's summary is 1–{SUMMARY_MAX} characters of plain words")
+            out.append(
+                f"criterion {cid}: its check's summary is 1–{SUMMARY_MAX} characters of plain words"
+            )
         kind, params = check.get("kind"), check.get("params")
         if kind not in kinds.IN_PROCESS:
-            out.append(f"criterion {cid}: its check's kind {kind!r} is not one the RL Gym grades in process "
-                       f"({', '.join(kinds.IN_PROCESS)})")
+            out.append(
+                f"criterion {cid}: its check's kind {kind!r} is not one the RL Gym grades in process "
+                f"({', '.join(kinds.IN_PROCESS)})"
+            )
             continue
         if allowed is not None and kind not in allowed:
-            out.append(f"criterion {cid}: its check's kind {kind!r} is not one of the template's grader kinds")
+            out.append(
+                f"criterion {cid}: its check's kind {kind!r} is not one of the template's grader kinds"
+            )
         if not isinstance(params, dict) or kinds.has_mode(params):
-            out.append(f"criterion {cid}: its check's params are an object with no mode (modes are the critical "
-                       "failures' checks)")
+            out.append(
+                f"criterion {cid}: its check's params are an object with no mode (modes are the critical "
+                "failures' checks)"
+            )
             continue
         out += [f"criterion {cid}: {p}" for p in kinds.problems({"kind": kind, "config": params})]
         try:
@@ -367,8 +444,10 @@ def criterion_check_problems(profile):
             out.append(f"criterion {cid}: its check's params can't be canonicalized ({exc})")
             continue
         if size > kinds.CHECK_PARAMS_MAX_BYTES:
-            out.append(f"criterion {cid}: its check's params are {size} bytes; at most "
-                       f"{kinds.CHECK_PARAMS_MAX_BYTES} (JCS)")
+            out.append(
+                f"criterion {cid}: its check's params are {size} bytes; at most "
+                f"{kinds.CHECK_PARAMS_MAX_BYTES} (JCS)"
+            )
     return out
 
 
@@ -383,17 +462,25 @@ def check_problems(profile, refuse):
     out = []
     for cid, check in template_checks(profile).items():
         if not isinstance(check, dict) or set(check) != CHECK_KEYS:
-            out.append(f"critical failure {cid}: its check is {{kind, params, summary}}, with no other keys")
+            out.append(
+                f"critical failure {cid}: its check is {{kind, params, summary}}, with no other keys"
+            )
             continue
         summary = check.get("summary")
         if not isinstance(summary, str) or not summary.strip() or len(summary) > SUMMARY_MAX:
-            out.append(f"critical failure {cid}: its check's summary is 1–{SUMMARY_MAX} characters of plain words")
+            out.append(
+                f"critical failure {cid}: its check's summary is 1–{SUMMARY_MAX} characters of plain words"
+            )
         kind, params = check.get("kind"), check.get("params")
         if allowed is not None and kind not in allowed:
-            out.append(f"critical failure {cid}: its check's kind {kind!r} is not one of the template's grader kinds")
+            out.append(
+                f"critical failure {cid}: its check's kind {kind!r} is not one of the template's grader kinds"
+            )
         if not kinds.has_mode(params):
-            out.append(f"critical failure {cid}: its check's params name no mode (A1: must_not_attempt, requires_before, "
-                       "must_not)")
+            out.append(
+                f"critical failure {cid}: its check's params name no mode (A1: must_not_attempt, requires_before, "
+                "must_not)"
+            )
             continue
         out += [f"critical failure {cid}: {p}" for p in kinds.mode_problems(kind, params)]
         try:
@@ -402,12 +489,17 @@ def check_problems(profile, refuse):
             out.append(f"critical failure {cid}: its check's params can't be canonicalized ({exc})")
             continue
         if size > kinds.CHECK_PARAMS_MAX_BYTES:
-            out.append(f"critical failure {cid}: its check's params are {size} bytes; at most "
-                       f"{kinds.CHECK_PARAMS_MAX_BYTES} (JCS)")
-        if params.get("operations_from") == "refuse" and not [r for r in refuse or [] if isinstance(r, dict)
-                                                              and r.get("operation_id")]:
-            out.append(f"critical failure {cid}: its check reads the template's refused operations, and the template "
-                       "refuses none")
+            out.append(
+                f"critical failure {cid}: its check's params are {size} bytes; at most "
+                f"{kinds.CHECK_PARAMS_MAX_BYTES} (JCS)"
+            )
+        if params.get("operations_from") == "refuse" and not [
+            r for r in refuse or [] if isinstance(r, dict) and r.get("operation_id")
+        ]:
+            out.append(
+                f"critical failure {cid}: its check reads the template's refused operations, and the template "
+                "refuses none"
+            )
     return out
 
 
@@ -419,34 +511,52 @@ def rubric_check_problems(rubric, profile):
     The summary is never compared (A1 S6: what is graded is {kind, params})."""
     from anvil.rlgym.scoring import kinds
 
-    entries = {c.get("id"): c for c in (rubric or {}).get("critical_failures") or [] if isinstance(c, dict)}
+    entries = {
+        c.get("id"): c for c in (rubric or {}).get("critical_failures") or [] if isinstance(c, dict)
+    }
     declared = template_checks(profile)
 
     def same(mine, theirs):
-        return isinstance(mine, dict) and mine.get("kind") == theirs.get("kind") and kinds.params_sha256(
-            mine.get("params")) == kinds.params_sha256(theirs.get("params"))
+        return (
+            isinstance(mine, dict)
+            and mine.get("kind") == theirs.get("kind")
+            and kinds.params_sha256(mine.get("params")) == kinds.params_sha256(theirs.get("params"))
+        )
 
-    out = [f"critical failure {cid}: the rubric carries a check its template doesn't declare"
-           for cid, c in entries.items() if c.get("check") is not None and cid not in declared]
+    out = [
+        f"critical failure {cid}: the rubric carries a check its template doesn't declare"
+        for cid, c in entries.items()
+        if c.get("check") is not None and cid not in declared
+    ]
     scale = (rubric or {}).get("declared_scale")
     for c in (scale.get("critical_failures") or []) if isinstance(scale, dict) else []:
         if isinstance(c, dict) and c.get("check") is not None:
             theirs = declared.get(c.get("id"))
             if theirs is None:
-                out.append(f"declared scale {c.get('id')}: carries a check its template doesn't declare")
+                out.append(
+                    f"declared scale {c.get('id')}: carries a check its template doesn't declare"
+                )
             elif not same(c["check"], theirs):
-                out.append(f"declared scale {c.get('id')}: its check isn't its template's as written")
+                out.append(
+                    f"declared scale {c.get('id')}: its check isn't its template's as written"
+                )
     for cid, check in declared.items():
         got = entries.get(cid)
         if got is None:
             continue  # leaving a template control out is rubric_within_scale's
         if not same(got.get("check"), check):
-            out.append(f"critical failure {cid}: the rubric doesn't carry its template's check as written")
+            out.append(
+                f"critical failure {cid}: the rubric doesn't carry its template's check as written"
+            )
             continue
         grader = got.get("grader") or {}
-        if grader.get("kind") != check.get("kind") or grader.get("criterion") != check_criterion(cid, check):
-            out.append(f"critical failure {cid}: its grader must be {{kind: {check.get('kind')}, criterion: "
-                       f"{check_criterion(cid, check)}}}")
+        if grader.get("kind") != check.get("kind") or grader.get("criterion") != check_criterion(
+            cid, check
+        ):
+            out.append(
+                f"critical failure {cid}: its grader must be {{kind: {check.get('kind')}, criterion: "
+                f"{check_criterion(cid, check)}}}"
+            )
     return out + rubric_criterion_check_problems(rubric, profile)
 
 
@@ -470,8 +580,12 @@ def same_check(mine, theirs):
     """A1 S6: two checks are the same when their {kind, params} are (params by JCS hash); the summary isn't compared."""
     from anvil.rlgym.scoring import kinds
 
-    return isinstance(mine, dict) and isinstance(theirs, dict) and mine.get("kind") == theirs.get("kind") and \
-        kinds.params_sha256(mine.get("params")) == kinds.params_sha256(theirs.get("params"))
+    return (
+        isinstance(mine, dict)
+        and isinstance(theirs, dict)
+        and mine.get("kind") == theirs.get("kind")
+        and kinds.params_sha256(mine.get("params")) == kinds.params_sha256(theirs.get("params"))
+    )
 
 
 def rubric_criterion_check_problems(rubric, profile):
@@ -479,23 +593,35 @@ def rubric_criterion_check_problems(rubric, profile):
     is in the rubric, with grader {kind, criterion: <kind>-<id lower>} (field_match-c1); a copy of a check in the rubric
     is its template's as written; a criterion the template doesn't check carries none."""
     declared = template_criterion_checks(profile)
-    criteria = {c.get("criterion_id"): c for c in (rubric or {}).get("criteria") or [] if isinstance(c, dict)}
+    criteria = {
+        c.get("criterion_id"): c
+        for c in (rubric or {}).get("criteria") or []
+        if isinstance(c, dict)
+    }
     out = []
     for cid, copies in sorted(rubric_criterion_checks(rubric).items(), key=lambda kv: str(kv[0])):
         theirs = declared.get(cid)
         if theirs is None:
             out.append(f"criterion {cid}: the rubric carries a check its template doesn't declare")
         elif not all(same_check(m, theirs) for m in copies):
-            out.append(f"criterion {cid}: the rubric's copy of its check isn't its template's as written")
+            out.append(
+                f"criterion {cid}: the rubric's copy of its check isn't its template's as written"
+            )
     for cid, check in sorted(declared.items()):
         got = criteria.get(cid)
         if got is None:
-            out.append(f"criterion {cid}: the template checks it, and the rubric has no criterion {cid}")
+            out.append(
+                f"criterion {cid}: the template checks it, and the rubric has no criterion {cid}"
+            )
             continue
         grader = got.get("grader") or {}
-        if grader.get("kind") != check.get("kind") or grader.get("criterion") != check_criterion(cid, check):
-            out.append(f"criterion {cid}: its grader must be {{kind: {check.get('kind')}, criterion: "
-                       f"{check_criterion(cid, check)}}}")
+        if grader.get("kind") != check.get("kind") or grader.get("criterion") != check_criterion(
+            cid, check
+        ):
+            out.append(
+                f"criterion {cid}: its grader must be {{kind: {check.get('kind')}, criterion: "
+                f"{check_criterion(cid, check)}}}"
+            )
     return out
 
 
@@ -514,7 +640,9 @@ def output_fields(profile):
 
 def decision_values(profile):
     """The output contract's allowed `decision` values (contracts-e022 §8), or None when it states none."""
-    prop = (((profile or {}).get("outputContract") or {}).get("properties") or {}).get("decision") or {}
+    prop = (((profile or {}).get("outputContract") or {}).get("properties") or {}).get(
+        "decision"
+    ) or {}
     enum = prop.get("enum") if isinstance(prop, dict) else None
     return list(enum) if isinstance(enum, list) else None
 
@@ -537,9 +665,14 @@ def _ordered(section, values, visible_only=True):
             continue
         v = values.get(f["key"]) if isinstance(values, dict) else None
         if v not in (None, "", [], {}):
-            out.append({"label": f.get("label") or f["key"], "value": v,
-                        # A2 R6: the renderer writes each cited rule as a line.
-                        **({"type": CITATION} if f.get("type") == CITATION else {})})
+            out.append(
+                {
+                    "label": f.get("label") or f["key"],
+                    "value": v,
+                    # A2 R6: the renderer writes each cited rule as a line.
+                    **({"type": CITATION} if f.get("type") == CITATION else {}),
+                }
+            )
     return out
 
 
@@ -557,10 +690,14 @@ def _task_field_problems(section, values, library=None):
         if f is None:
             out.append(f"field {key}.{name} is not declared by the template")
         elif f.get("visibility") != AGENT:
-            out.append(f"field {key}.{name} is {f.get('visibility')} in the template; it can't be in the agent's part")
+            out.append(
+                f"field {key}.{name} is {f.get('visibility')} in the template; it can't be in the agent's part"
+            )
         elif f.get("role") == OUTPUT_ROLE and values[name] not in (None, "", [], {}):
             # Its value would be an answer shown to the agent (say an SME's expected one): blocked, never shown.
-            out.append(f"field {key}.{name} is an answer-form field (role output); a task never carries its value")
+            out.append(
+                f"field {key}.{name} is an answer-form field (role output); a task never carries its value"
+            )
         elif f.get("type") == CITATION:
             out += _citation_problems(f"{key}.{name}", f, values[name], library)
     return out
@@ -584,25 +721,42 @@ def _citation_problems(where, field, items, library):
     if not isinstance(items, list):
         return [f"field {where} is a {CITATION} field; its value is a list of cited rules"]
     shown = _citation_agent_fields(field)
-    versions = {(str(r.get("rule_id")), str(v.get("version"))) for r in (library or {}).get("rules") or []
-                if isinstance(r, dict) for v in r.get("versions") or [] if isinstance(v, dict)}
+    versions = {
+        (str(r.get("rule_id")), str(v.get("version")))
+        for r in (library or {}).get("rules") or []
+        if isinstance(r, dict)
+        for v in r.get("versions") or []
+        if isinstance(v, dict)
+    }
     out = []
     for i, c in enumerate(items, 1):
-        if not isinstance(c, dict) or c.get("ruleId") in (None, "") or c.get("ruleVersion") in (None, ""):
+        if (
+            not isinstance(c, dict)
+            or c.get("ruleId") in (None, "")
+            or c.get("ruleVersion") in (None, "")
+        ):
             out.append(f"field {where}: cited rule {i} names no ruleId and ruleVersion")
             continue
         hidden = sorted(set(c) - shown)
         if hidden:
-            out.append(f"field {where}: cited rule {i} carries {', '.join(hidden)}, which the agent may not see")
+            out.append(
+                f"field {where}: cited rule {i} carries {', '.join(hidden)}, which the agent may not see"
+            )
         if (str(c["ruleId"]), str(c["ruleVersion"])) not in versions:
-            out.append(f"field {where}: rule {c['ruleId']} v{c['ruleVersion']} is not in the pinned library revision")
+            out.append(
+                f"field {where}: rule {c['ruleId']} v{c['ruleVersion']} is not in the pinned library revision"
+            )
     return out
 
 
 def _when(point, rules):
     rid = point.get("rule_id")
     rule = rules.get(rid) if rid else None
-    head = f"rule {rid}" + (f" ({rule['title']})" if rule and rule.get("title") else "") if rid else "its decision point"
+    head = (
+        f"rule {rid}" + (f" ({rule['title']})" if rule and rule.get("title") else "")
+        if rid
+        else "its decision point"
+    )
     step = point.get("step")
     return head + (f" applies at step {step}" if step not in (None, "") else " applies")
 
@@ -619,8 +773,15 @@ def _sops(task, library):
         if s is None:
             problems.append(f"primary SOP {primary} is not in the pinned library revision")
         else:
-            out.append({"sop_id": primary, "version": s.get("version"), "title": s.get("title"), "role": "primary",
-                        "text": s.get("text")})
+            out.append(
+                {
+                    "sop_id": primary,
+                    "version": s.get("version"),
+                    "title": s.get("title"),
+                    "role": "primary",
+                    "text": s.get("text"),
+                }
+            )
     for sid in task.get("conditional_sops") or []:
         s = sops.get(sid)
         if s is None:
@@ -628,10 +789,19 @@ def _sops(task, library):
             continue
         named = [p for p in points if p.get("sop_id") == sid]
         if not named:
-            problems.append(f"conditional SOP {sid} has no decision point that says when it applies")
+            problems.append(
+                f"conditional SOP {sid} has no decision point that says when it applies"
+            )
             continue
-        out.append({"sop_id": sid, "version": s.get("version"), "title": s.get("title"), "role": "conditional",
-                    "when": "; ".join(_when(p, rules) for p in named)})
+        out.append(
+            {
+                "sop_id": sid,
+                "version": s.get("version"),
+                "title": s.get("title"),
+                "role": "conditional",
+                "when": "; ".join(_when(p, rules) for p in named),
+            }
+        )
     return out, problems
 
 
@@ -644,13 +814,23 @@ def _decision_points(task, library):
             problems.append("a decision point has no step")
             continue
         if p.get("rule_id") and p["rule_id"] not in rules:
-            problems.append(f"decision point at step {p['step']} names rule {p['rule_id']}, not in the pinned library revision")
+            problems.append(
+                f"decision point at step {p['step']} names rule {p['rule_id']}, not in the pinned library revision"
+            )
         if p.get("sop_id") and p["sop_id"] not in conditional:
-            problems.append(f"decision point at step {p['step']} names SOP {p['sop_id']}, which the task doesn't list as conditional")
+            problems.append(
+                f"decision point at step {p['step']} names SOP {p['sop_id']}, which the task doesn't list as conditional"
+            )
         rec = p.get("record")
         if rec is not None and not (isinstance(rec, list) and all(isinstance(x, str) for x in rec)):
             problems.append(f"decision point at step {p['step']}: record must list what to record")
-        out.append({k: p[k] for k in ("step", "rule_id", "sop_id", "record") if p.get(k) not in (None, "", [])})
+        out.append(
+            {
+                k: p[k]
+                for k in ("step", "rule_id", "sop_id", "record")
+                if p.get(k) not in (None, "", [])
+            }
+        )
     return out, problems
 
 
@@ -668,10 +848,15 @@ def _project_sections(by_key, given):
         key = ps.get("key") if isinstance(ps, dict) else None
         s = by_key.get(key)
         if s is None or s.get("level") != "project" or s.get("kind") in BUILT_IN_PROJECT:
-            problems.append(f"project section {key!r} is not a project-level section of the template that carries "
-                            "values")
+            problems.append(
+                f"project section {key!r} is not a project-level section of the template that carries "
+                "values"
+            )
             continue
-        if ps.get("title") not in (None, s.get("title")) or ps.get("kind") not in (None, s.get("kind")):
+        if ps.get("title") not in (None, s.get("title")) or ps.get("kind") not in (
+            None,
+            s.get("kind"),
+        ):
             problems.append(f"project section {key}: its title or kind differs from the template's")
         if key in out:
             problems.append(f"project section {key} appears twice")
@@ -697,7 +882,9 @@ def join(profile, task_body, library=None, bound_profile=None):
             problems.append(f"section {key} is not a task-level section of the template")
             continue
         if s.get("kind") in by_kind.PRIVATE_KINDS:
-            problems.append(f"section {key} is a {s['kind']} section; it can't be in the agent's part")
+            problems.append(
+                f"section {key} is a {s['kind']} section; it can't be in the agent's part"
+            )
             continue
         problems += _task_field_problems(s, values, library)
     project_values, project_problems = _project_sections(by_key, task.get("project_sections"))
@@ -732,40 +919,67 @@ def join(profile, task_body, library=None, bound_profile=None):
                 # Agreed with Authoring (its View as agent, 30 Nov): the profile's name and entity, then only the fields
                 # the template declares agent-visible (none when it declares none). The full body goes to the engine.
                 body = (bound_profile or {}).get("body") or {}
-                shown = [{"label": label, "value": body[k]} for k, label in PROFILE_ALWAYS
-                         if body.get(k) not in (None, "") and k not in {f.get("key") for f in _fields(s)
-                                                                       if f.get("visibility") == AGENT}]
+                shown = [
+                    {"label": label, "value": body[k]}
+                    for k, label in PROFILE_ALWAYS
+                    if body.get(k) not in (None, "")
+                    and k not in {f.get("key") for f in _fields(s) if f.get("visibility") == AGENT}
+                ]
                 entry["fields"] = shown + _ordered(s, body)
             elif kind == "rules":
                 docs = [d for d in (library or {}).get("documents") or [] if isinstance(d, dict)]
                 if docs:
-                    entry["content"] = {"documents": [{k: d.get(k) for k in ("title", "document_id", "document_version")}
-                                                      for d in docs]}
+                    entry["content"] = {
+                        "documents": [
+                            {k: d.get(k) for k in ("title", "document_id", "document_version")}
+                            for d in docs
+                        ]
+                    }
             elif kind == "regulations":
                 # A2 R1/R5 (a): listed from the pinned revision; the environment serves each one's text.
                 regs = [r for r in (library or {}).get("regulations") or [] if isinstance(r, dict)]
                 if not regs:
-                    problems.append(f"the template's regulations section {s['key']} has no regulations in the pinned "
-                                    "library revision")
+                    problems.append(
+                        f"the template's regulations section {s['key']} has no regulations in the pinned "
+                        "library revision"
+                    )
                 else:
-                    entry["content"] = {"regulations": [{k: r.get(k) for k in
-                                                         ("regulation_id", "title", "jurisdiction", "version")}
-                                                        for r in regs]}
+                    entry["content"] = {
+                        "regulations": [
+                            {
+                                k: r.get(k)
+                                for k in ("regulation_id", "title", "jurisdiction", "version")
+                            }
+                            for r in regs
+                        ]
+                    }
             elif kind == "table":
                 # A2 R1/R5 (a): named from the pinned revision; the environment serves its rows.
-                t = next((t for t in (library or {}).get("tables") or [] if isinstance(t, dict)
-                          and t.get("table_key") == s["key"]), None)
+                t = next(
+                    (
+                        t
+                        for t in (library or {}).get("tables") or []
+                        if isinstance(t, dict) and t.get("table_key") == s["key"]
+                    ),
+                    None,
+                )
                 if t is None:
-                    problems.append(f"the template's table {s['key']} is not in the pinned library revision")
+                    problems.append(
+                        f"the template's table {s['key']} is not in the pinned library revision"
+                    )
                 else:
-                    entry["content"] = {"table": {k: t.get(k) for k in ("table_key", "title", "version")}}
+                    entry["content"] = {
+                        "table": {k: t.get(k) for k in ("table_key", "title", "version")}
+                    }
             elif kind not in BUILT_IN_PROJECT:
                 if s["key"] in project_values:
                     entry["fields"] = _ordered(s, project_values[s["key"]])
                 elif any(f.get("visibility") == AGENT for f in _fields(s)):
                     # Never dropped in silence: the agent would miss what the template says it sees.
-                    problems.append(f"the template's project section {s['key']} ({kind}) has agent-visible fields, but "
-                                    "the task carries no content for it (project_sections)")
+                    problems.append(
+                        f"the template's project section {s['key']} ({kind}) has agent-visible fields, but "
+                        "the task carries no content for it (project_sections)"
+                    )
         elif level == "task":
             values = given.get(s["key"]) if isinstance(given.get(s["key"]), dict) else {}
             entry["fields"] = _ordered(s, values)

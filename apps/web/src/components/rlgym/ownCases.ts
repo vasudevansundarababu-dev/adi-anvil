@@ -28,20 +28,28 @@ export function parseCaseIds(text: string): string[] {
 }
 
 // The data plan's `own_cases` for the chosen mode: null for every case, or the reason it can't be sent.
-export function ownSelection(mode: OwnMode, perVariant: string, ids: string): { value: any; problem: string | null } {
+export function ownSelection(
+  mode: OwnMode,
+  perVariant: string,
+  ids: string,
+): { value: any; problem: string | null } {
   if (mode === 'all') return { value: null, problem: null };
   if (mode === 'per_variant') {
     const text = perVariant.trim();
     const n = Number(text);
     if (!/^\d+$/.test(text) || n < 1 || n > PER_VARIANT_MAX) {
-      return { value: undefined, problem: `Cases per variation is a whole number from 1 to ${PER_VARIANT_MAX}` };
+      return {
+        value: undefined,
+        problem: `Cases per variation is a whole number from 1 to ${PER_VARIANT_MAX}`,
+      };
     }
     return { value: { per_variant: n }, problem: null };
   }
   const ordered = mode === 'ordered_case_ids';
   const list = ordered ? ids.split(/[\s,;]+/).filter(Boolean) : parseCaseIds(ids);
   if (list.length === 0) return { value: undefined, problem: 'List at least one case id' };
-  if (list.length > CASE_IDS_MAX) return { value: undefined, problem: `List at most ${CASE_IDS_MAX} case ids` };
+  if (list.length > CASE_IDS_MAX)
+    return { value: undefined, problem: `List at most ${CASE_IDS_MAX} case ids` };
   if (ordered && new Set(list.map((id) => id.toLowerCase())).size !== list.length) {
     return { value: undefined, problem: 'List each case id once (ignoring case)' };
   }

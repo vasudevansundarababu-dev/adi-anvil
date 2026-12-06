@@ -249,18 +249,23 @@ def render(view, appendix):
             ],
         )
     )
-    if (skill_card := ov.get("skill_scorecard")):
+    if skill_card := ov.get("skill_scorecard"):
         parts.append("<h3>Model skills</h3><p>" + e(skill_card["note"]) + "</p>")
-        parts.append(table(
-            ["Skill", *skill_card["models"].values()],
-            [
+        parts.append(
+            table(
+                ["Skill", *skill_card["models"].values()],
                 [
-                    e(label),
-                    *[_skill_cell(skill_card["profile"][model][skill]) for model in skill_card["models"]],
-                ]
-                for skill, label in LABELS.items()
-            ],
-        ))
+                    [
+                        e(label),
+                        *[
+                            _skill_cell(skill_card["profile"][model][skill])
+                            for model in skill_card["models"]
+                        ],
+                    ]
+                    for skill, label in LABELS.items()
+                ],
+            )
+        )
     parts.append("</section>")
     # 2 Task results
     parts.append("<section><h2>2 Task results</h2>")

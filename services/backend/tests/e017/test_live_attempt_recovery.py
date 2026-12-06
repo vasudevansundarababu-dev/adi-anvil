@@ -1,4 +1,5 @@
 """Paid dispatch recovery with real PostgreSQL and a simulated provider."""
+
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from threading import Event
@@ -33,7 +34,9 @@ def live_run(owner, ws, monkeypatch):
         )
     monkeypatch.setattr(worker, "_live_ok", lambda: True)
     monkeypatch.setattr(worker, "SESSION_FACTORY", lambda instance: None)
-    monkeypatch.setattr(worker, "_context", lambda *args: ({"infra_retries": 2}, {"manifest": {}}, {}, None))
+    monkeypatch.setattr(
+        worker, "_context", lambda *args: ({"infra_retries": 2}, {"manifest": {}}, {}, None)
+    )
     monkeypatch.setattr(worker.content, "load_episode", lambda *args: None)
     return run
 
@@ -79,9 +82,17 @@ def test_live_recovery_after_dispatch_never_replays_or_accepts_a_stale_finish(
     monkeypatch.setattr(approvals, "max_cost", lambda *args, **kwargs: Decimal("0.75"))
     monkeypatch.setattr(agent.pacing, "send", lambda _provider, _rpm, call, **kwargs: call())
     caller = agent.LiveCaller(
-        SimpleNamespace(complete=provider), ws, live_run, first["id"],
-        {"provider": approval["provider"], "model_id": approval["model_id"],
-         "live": {"approval_id": approval["id"]}}, system_id="m1", before_dispatch=before_dispatch,
+        SimpleNamespace(complete=provider),
+        ws,
+        live_run,
+        first["id"],
+        {
+            "provider": approval["provider"],
+            "model_id": approval["model_id"],
+            "live": {"approval_id": approval["id"]},
+        },
+        system_id="m1",
+        before_dispatch=before_dispatch,
     )
     monkeypatch.setattr(worker, "execute", execute)
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -96,19 +107,30 @@ def test_live_recovery_after_dispatch_never_replays_or_accepts_a_stale_finish(
             assert second["system_id"] == "m2"  # Recovery did not stop the healthy lane.
             worker.start_lanes(ws)
             following = worker.lease(ws)
-            assert (following["system_id"], following["case_id"], following["tries"]) == ("m1", "c2", 1)
+            assert (following["system_id"], following["case_id"], following["tries"]) == (
+                "m1",
+                "c2",
+                1,
+            )
             old = owner.execute(
-                "SELECT state,tries,last_error FROM runs.episodes WHERE id=%s", (first["id"],),
+                "SELECT state,tries,last_error FROM runs.episodes WHERE id=%s",
+                (first["id"],),
             ).fetchone()
-            assert old["state"] == "errored" and old["tries"] == 1 and "replay blocked" in old["last_error"]
+            assert (
+                old["state"] == "errored"
+                and old["tries"] == 1
+                and "replay blocked" in old["last_error"]
+            )
             lanes = owner.execute(
                 """SELECT i.container FROM runs.run_lanes l JOIN runs.instances i ON i.id=l.instance_id
-                   WHERE l.run_id=%s AND l.system_id='m1'""", (live_run,),
+                   WHERE l.run_id=%s AND l.system_id='m1'""",
+                (live_run,),
             ).fetchone()
             assert lanes["container"].startswith("test-lane-")
             old_instance = owner.execute(
                 """SELECT count(*) AS n FROM runs.instances i JOIN runs.run_lanes l ON l.id=i.lane_id
-                   WHERE l.run_id=%s AND l.system_id='m1' AND i.stopped_at IS NOT NULL""", (live_run,),
+                   WHERE l.run_id=%s AND l.system_id='m1' AND i.stopped_at IS NOT NULL""",
+                (live_run,),
             ).fetchone()
             assert old_instance["n"] == 1
         finally:
@@ -116,53 +138,102 @@ def test_live_recovery_after_dispatch_never_replays_or_accepts_a_stale_finish(
         assert future.result(timeout=20) == "lease"
     assert provider_calls == [first["id"]]
     attempt = owner.execute(
-        "SELECT outcome,error_code FROM runs.episode_attempts WHERE episode_id=%s", (first["id"],),
+        "SELECT outcome,error_code FROM runs.episode_attempts WHERE episode_id=%s",
+        (first["id"],),
     ).fetchone()
     assert attempt == {"outcome": "lease_lost", "error_code": "LIVE_LEASE_EXPIRED"}
-    assert owner.execute("SELECT 1 FROM runs.sealed_evidence WHERE episode_id=%s", (first["id"],)).fetchone() is None
-    assert owner.execute("SELECT 1 FROM scoring.episode_scores WHERE episode_id=%s", (first["id"],)).fetchone() is None
+    assert (
+        owner.execute(
+            "SELECT 1 FROM runs.sealed_evidence WHERE episode_id=%s", (first["id"],)
+        ).fetchone()
+        is None
+    )
+    assert (
+        owner.execute(
+            "SELECT 1 FROM scoring.episode_scores WHERE episode_id=%s", (first["id"],)
+        ).fetchone()
+        is None
+    )
     with system_scope(ws) as c:
-        ledger = c.execute("SELECT status,cost_usd FROM systems.live_calls WHERE episode_id=%s", (first["id"],)).fetchall()
+        ledger = c.execute(
+            "SELECT status,cost_usd FROM systems.live_calls WHERE episode_id=%s", (first["id"],)
+        ).fetchall()
         assert ledger == [{"status": "ambiguous", "cost_usd": Decimal("0.75")}]
         assert approvals.held(c, ws, approval["id"]) == 0
 
 
-def test_pre_dispatch_expiry_can_retry_on_a_new_instance_but_old_attempt_cannot_send(owner, ws, live_run):
+def test_pre_dispatch_expiry_can_retry_on_a_new_instance_but_old_attempt_cannot_send(
+    owner, ws, live_run
+):
     first = worker.lease(ws)
     approval = seed_approval(owner, ws)
-    hold = approvals.reserve(ws, approval, "0.10", "agent", run_id=live_run,
-                             episode_id=first["id"], system_id=first["system_id"])
+    hold = approvals.reserve(
+        ws,
+        approval,
+        "0.10",
+        "agent",
+        run_id=live_run,
+        episode_id=first["id"],
+        system_id=first["system_id"],
+    )
     expire(owner, first)
     worker.recover_leases(ws)
     worker.start_lanes(ws)
     second = worker.lease(ws)
     assert (second["id"], second["tries"]) == (first["id"], 2)
-    with pytest.raises(GymError, match="lease expired before provider dispatch"), system_scope(ws) as c:
+    with (
+        pytest.raises(GymError, match="lease expired before provider dispatch"),
+        system_scope(ws) as c,
+    ):
         worker._begin_live_dispatch(c, first, hold)
-    assert owner.execute(
-        "SELECT count(*) AS n FROM systems.live_calls WHERE episode_id=%s", (first["id"],),
-    ).fetchone()["n"] == 0
+    assert (
+        owner.execute(
+            "SELECT count(*) AS n FROM systems.live_calls WHERE episode_id=%s",
+            (first["id"],),
+        ).fetchone()["n"]
+        == 0
+    )
 
 
-def test_database_recovery_settles_answered_dispatch_without_replaying_the_episode(owner, ws, live_run):
+def test_database_recovery_settles_answered_dispatch_without_replaying_the_episode(
+    owner, ws, live_run
+):
     first = worker.lease(ws)
     approval = seed_approval(owner, ws)
-    hold = approvals.reserve(ws, approval, "0.10", "agent", run_id=live_run,
-                             episode_id=first["id"], system_id=first["system_id"])
+    hold = approvals.reserve(
+        ws,
+        approval,
+        "0.10",
+        "agent",
+        run_id=live_run,
+        episode_id=first["id"],
+        system_id=first["system_id"],
+    )
     with system_scope(ws) as c:
         worker._begin_live_dispatch(c, first, hold)
 
     def pending(c):
-        approvals.record(c, ws, approval, "agent", "ok", cost=Decimal("0.05"),
-                         run_id=live_run, episode_id=first["id"], reservation=hold)
+        approvals.record(
+            c,
+            ws,
+            approval,
+            "agent",
+            "ok",
+            cost=Decimal("0.05"),
+            run_id=live_run,
+            episode_id=first["id"],
+            reservation=hold,
+        )
 
     exc = agent.DatabaseLost("simulated database failure", pending=(pending,))
     assert worker.database_lost(ws, first, {"infra_retries": 2}, exc, wait_s=0) == "errored"
     assert owner.execute(
-        "SELECT state,tries FROM runs.episodes WHERE id=%s", (first["id"],),
+        "SELECT state,tries FROM runs.episodes WHERE id=%s",
+        (first["id"],),
     ).fetchone() == {"state": "errored", "tries": 1}
     with system_scope(ws) as c:
         assert approvals.held(c, ws, approval["id"]) == 0
         assert c.execute(
-            "SELECT status,cost_usd FROM systems.live_calls WHERE episode_id=%s", (first["id"],),
+            "SELECT status,cost_usd FROM systems.live_calls WHERE episode_id=%s",
+            (first["id"],),
         ).fetchall() == [{"status": "ok", "cost_usd": Decimal("0.05")}]

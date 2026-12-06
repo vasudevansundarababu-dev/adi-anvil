@@ -21,7 +21,6 @@ const CAUSES: [string, string][] = [
   ['infrastructure', 'Infrastructure'],
 ];
 
-
 // D-174: why an episode has no final answer, in a few words (the full reason is on the card).
 const NO_FINAL: Record<string, string> = {
   unreadable_final: 'final answer unreadable',
@@ -42,12 +41,22 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
   const receiptSha = params.get('reporting_receipt');
   const base = wsBase(ws);
   const data = useData<any>(`${base}/episodes/${episodeId}`);
-  const receiptData = useData<{ reporting_verifiers?: { receipt_sha256?: string; block_id: string;
-    status: string; evidence_sequences?: number[]; evidence_href?: string }[] }>(
+  const receiptData = useData<{
+    reporting_verifiers?: {
+      receipt_sha256?: string;
+      block_id: string;
+      status: string;
+      evidence_sequences?: number[];
+      evidence_href?: string;
+    }[];
+  }>(
     receiptSha && /^[a-f0-9]{64}$/.test(receiptSha)
-      ? `${base}/runs/${encodeURIComponent(runId)}/report/cases/${encodeURIComponent(episodeId)}` : null,
+      ? `${base}/runs/${encodeURIComponent(runId)}/report/cases/${encodeURIComponent(episodeId)}`
+      : null,
   );
-  const receipt = receiptData.data?.reporting_verifiers?.find(item => item.receipt_sha256 === receiptSha && item.evidence_href);
+  const receipt = receiptData.data?.reporting_verifiers?.find(
+    (item) => item.receipt_sha256 === receiptSha && item.evidence_href,
+  );
   const [selected, setSelected] = useState<string | null>(null);
   const [failure, setFailure] = useState<GymApiError | null>(null);
   const back =
@@ -81,12 +90,18 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                 {receipt && e.run_id === runId ? (
                   <>
                     <h4>{receipt.block_id}</h4>
-                    <p>{receipt.status.replaceAll('_', ' ')} · Tool sequence {receipt.evidence_sequences?.join(', ')}</p>
+                    <p>
+                      {receipt.status.replaceAll('_', ' ')} · Tool sequence{' '}
+                      {receipt.evidence_sequences?.join(', ')}
+                    </p>
                     <a href="#episode-timeline">View sealed timeline</a>
                   </>
                 ) : (
-                  <p>{receiptData.data || receiptData.error || !/^[a-f0-9]{64}$/.test(receiptSha)
-                    ? 'Reporting verifier receipt unavailable.' : 'Loading reporting verifier receipt…'}</p>
+                  <p>
+                    {receiptData.data || receiptData.error || !/^[a-f0-9]{64}$/.test(receiptSha)
+                      ? 'Reporting verifier receipt unavailable.'
+                      : 'Loading reporting verifier receipt…'}
+                  </p>
                 )}
               </section>
             )}
@@ -108,7 +123,10 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                 · r{e.task_revision} · {e.case_id}{' '}
                 {/* The run state (finished, errored, ...) and the result (Passed / Failed) are two things: a finished
                     episode that failed is never shown as passed. */}
-                <Badge state={e.state === 'scored' ? 'draft' : e.state} label={stateLabel(e.state)} />{' '}
+                <Badge
+                  state={e.state === 'scored' ? 'draft' : e.state}
+                  label={stateLabel(e.state)}
+                />{' '}
                 {/* E-020 §6.5: an environment error is never a model failure, so it shows no Passed/Failed. */}
                 {v.score && !v.rubric?.environment_error && (
                   <>
@@ -201,138 +219,148 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
               <section className="card">
                 <h4>No final answer: counted as failed</h4>
                 <p>{v.no_final.label}</p>
-                {v.no_final.turns?.length ? <small>Turns {v.no_final.turns.join(', ')}.</small> : null}
+                {v.no_final.turns?.length ? (
+                  <small>Turns {v.no_final.turns.join(', ')}.</small>
+                ) : null}
               </section>
             )}
             <PolicyMapRecord record={v.policy_map} />
             {/* A template without a workflow (e.g. a v2 template) has no path to show. */}
             {v.path.nodes.length > 0 && (
-            <section className="card">
-              <h4>Path taken</h4>
-              <div className="graph" role="img" aria-label="Path over the workflow">
-                {v.path.nodes.map((n: any, i: number) => (
-                  <span key={n.id} className="graphrow">
-                    <span
-                      className="gnode"
-                      data-s={n.failed ? 'failed' : n.taken ? 'taken' : 'skipped'}
-                      data-hi={hiNodes.has(n.id) ? 'yes' : undefined}
-                      title={`${n.calls} tool calls`}
-                    >
-                      {n.label}
-                      {n.calls > 1 && <small> ×{n.calls}</small>}
-                    </span>
-                    {/* No edges declared: no arrows (the order isn't invented). */}
-                    {v.path.edges.length > 0 && i < v.path.nodes.length - 1 && (
-                      <span className="gedge" data-s={v.path.edges[i]?.taken ? 'taken' : 'skipped'}>
-                        →
+              <section className="card">
+                <h4>Path taken</h4>
+                <div className="graph" role="img" aria-label="Path over the workflow">
+                  {v.path.nodes.map((n: any, i: number) => (
+                    <span key={n.id} className="graphrow">
+                      <span
+                        className="gnode"
+                        data-s={n.failed ? 'failed' : n.taken ? 'taken' : 'skipped'}
+                        data-hi={hiNodes.has(n.id) ? 'yes' : undefined}
+                        title={`${n.calls} tool calls`}
+                      >
+                        {n.label}
+                        {n.calls > 1 && <small> ×{n.calls}</small>}
                       </span>
-                    )}
-                  </span>
-                ))}
-              </div>
-              <small>{v.path.summary}</small>
-              {v.path.note && (
-                <small role="note">
-                  <br />
-                  {v.path.note}
-                </small>
-              )}
-            </section>
+                      {/* No edges declared: no arrows (the order isn't invented). */}
+                      {v.path.edges.length > 0 && i < v.path.nodes.length - 1 && (
+                        <span
+                          className="gedge"
+                          data-s={v.path.edges[i]?.taken ? 'taken' : 'skipped'}
+                        >
+                          →
+                        </span>
+                      )}
+                    </span>
+                  ))}
+                </div>
+                <small>{v.path.summary}</small>
+                {v.path.note && (
+                  <small role="note">
+                    <br />
+                    {v.path.note}
+                  </small>
+                )}
+              </section>
             )}
             {v.rubric && <EpisodeRubric r={v.rubric} />}
             <div className="grid2">
               {!v.rubric && (
-              <section className="card">
-                <h4>Criteria</h4>
-                <div className="chips">
-                  {v.criteria.map((c: any) => (
-                    <button
-                      key={c.criterion_id}
-                      className={selected === c.criterion_id ? 'primary' : undefined}
-                      onClick={() =>
-                        setSelected(selected === c.criterion_id ? null : c.criterion_id)
-                      }
-                    >
-                      {c.criterion_id}{' '}
-                      <Badge
-                        state={
-                          c.verdict === 'pass'
-                            ? 'ready'
-                            : c.verdict === 'blocked'
-                              ? 'draft'
-                              : 'failed'
+                <section className="card">
+                  <h4>Criteria</h4>
+                  <div className="chips">
+                    {v.criteria.map((c: any) => (
+                      <button
+                        key={c.criterion_id}
+                        className={selected === c.criterion_id ? 'primary' : undefined}
+                        onClick={() =>
+                          setSelected(selected === c.criterion_id ? null : c.criterion_id)
                         }
-                        label={c.verdict}
-                      />
-                    </button>
-                  ))}
-                </div>
-                {crit && (
-                  <dl className="kv">
-                    <dt>Verdict</dt>
-                    <dd>
-                      {crit.verdict} · points {crit.points ?? '—'} · weight {crit.weight}
-                      {crit.gate ? ' · gate' : ''}
-                    </dd>
-                    <dt>Evaluator</dt>
-                    <dd>{crit.evaluator}</dd>
-                    <dt>Graph nodes</dt>
-                    <dd>{crit.nodes.join(', ') || '—'}</dd>
-                    <dt>Evidence</dt>
-                    <dd>
-                      {(crit.detail ?? []).join('; ')}
-                      <small>{(crit.evidence_refs ?? []).join(', ')}</small>
-                    </dd>
-                  </dl>
-                )}
-                {crit && (crit.block_lines ?? []).length > 0 && (
-                  <ClientRows rows={crit.block_lines} name={'blocklines'} text={(x: any) => JSON.stringify(x)} placeholder="Search lines">
-                    {(vis0: any[]) => (
-                      <table className="blocks">
-                        <thead>
-                          <tr>
-                            <th>Block</th>
-                            <th>Kind</th>
-                            <th>Expected</th>
-                            <th>Actual</th>
-                            <th>Verdict</th>
-                            <th>Code</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {vis0.map((l: any) => (
-                            <tr key={l.block_id}>
-                              <td>
-                                <code>{l.block_id}</code>
-                              </td>
-                              <td>{l.kind}</td>
-                              <td>
-                                <code>{JSON.stringify(l.expected)}</code>
-                              </td>
-                              <td>
-                                <code>{JSON.stringify(l.actual)}</code>
-                              </td>
-                              <td>
-                                <Badge
-                                  state={
-                                    l.verdict === 'pass'
-                                      ? 'ready'
-                                      : l.verdict === 'blocked'
-                                        ? 'draft'
-                                        : 'failed'
-                                  }
-                                  label={l.verdict}
-                                />
-                              </td>
-                              <td>{l.verdict === 'fail' ? <code>{l.on_fail}</code> : '—'}</td>
+                      >
+                        {c.criterion_id}{' '}
+                        <Badge
+                          state={
+                            c.verdict === 'pass'
+                              ? 'ready'
+                              : c.verdict === 'blocked'
+                                ? 'draft'
+                                : 'failed'
+                          }
+                          label={c.verdict}
+                        />
+                      </button>
+                    ))}
+                  </div>
+                  {crit && (
+                    <dl className="kv">
+                      <dt>Verdict</dt>
+                      <dd>
+                        {crit.verdict} · points {crit.points ?? '—'} · weight {crit.weight}
+                        {crit.gate ? ' · gate' : ''}
+                      </dd>
+                      <dt>Evaluator</dt>
+                      <dd>{crit.evaluator}</dd>
+                      <dt>Graph nodes</dt>
+                      <dd>{crit.nodes.join(', ') || '—'}</dd>
+                      <dt>Evidence</dt>
+                      <dd>
+                        {(crit.detail ?? []).join('; ')}
+                        <small>{(crit.evidence_refs ?? []).join(', ')}</small>
+                      </dd>
+                    </dl>
+                  )}
+                  {crit && (crit.block_lines ?? []).length > 0 && (
+                    <ClientRows
+                      rows={crit.block_lines}
+                      name={'blocklines'}
+                      text={(x: any) => JSON.stringify(x)}
+                      placeholder="Search lines"
+                    >
+                      {(vis0: any[]) => (
+                        <table className="blocks">
+                          <thead>
+                            <tr>
+                              <th>Block</th>
+                              <th>Kind</th>
+                              <th>Expected</th>
+                              <th>Actual</th>
+                              <th>Verdict</th>
+                              <th>Code</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    )}
-                  </ClientRows>
-                )}
-              </section>
+                          </thead>
+                          <tbody>
+                            {vis0.map((l: any) => (
+                              <tr key={l.block_id}>
+                                <td>
+                                  <code>{l.block_id}</code>
+                                </td>
+                                <td>{l.kind}</td>
+                                <td>
+                                  <code>{JSON.stringify(l.expected)}</code>
+                                </td>
+                                <td>
+                                  <code>{JSON.stringify(l.actual)}</code>
+                                </td>
+                                <td>
+                                  <Badge
+                                    state={
+                                      l.verdict === 'pass'
+                                        ? 'ready'
+                                        : l.verdict === 'blocked'
+                                          ? 'draft'
+                                          : 'failed'
+                                    }
+                                    label={l.verdict}
+                                  />
+                                </td>
+                                <td>{l.verdict === 'fail' ? <code>{l.on_fail}</code> : '—'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </ClientRows>
+                  )}
+                </section>
               )}
               <section className="card">
                 <h4>Investigate</h4>
@@ -378,72 +406,93 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
             </div>
             <details className="card" id="episode-timeline" open={receipt ? true : undefined}>
               <summary>Timeline ({v.timeline.length} steps)</summary>
-                <ClientRows rows={v.timeline} name={'timeline'} text={(x: any) => JSON.stringify(x)} placeholder="Search the timeline" wrap="table-wrap">
-                  {(vis1: any[]) => (
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Step</th>
-                          <th>Tool call</th>
-                          <th>Result</th>
-                          <th>Node</th>
+              <ClientRows
+                rows={v.timeline}
+                name={'timeline'}
+                text={(x: any) => JSON.stringify(x)}
+                placeholder="Search the timeline"
+                wrap="table-wrap"
+              >
+                {(vis1: any[]) => (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Step</th>
+                        <th>Tool call</th>
+                        <th>Result</th>
+                        <th>Node</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {vis1.map((t: any) => (
+                        <tr key={t.step} data-hi={hiSteps.has(t.step) ? 'yes' : undefined}>
+                          <td>{t.step}</td>
+                          <td style={{ textAlign: 'left' }}>
+                            {t.tool}
+                            <small>{JSON.stringify(t.args)}</small>
+                          </td>
+                          <td>
+                            <Badge
+                              state={t.status === 'completed' ? 'ready' : 'failed'}
+                              label={t.status}
+                            />
+                            <small>{JSON.stringify(t.observation).slice(0, 140)}</small>
+                          </td>
+                          <td>{t.node ?? '—'}</td>
                         </tr>
-                      </thead>
-                      <tbody>
-                        {vis1.map((t: any) => (
-                          <tr key={t.step} data-hi={hiSteps.has(t.step) ? 'yes' : undefined}>
-                            <td>{t.step}</td>
-                            <td style={{ textAlign: 'left' }}>
-                              {t.tool}
-                              <small>{JSON.stringify(t.args)}</small>
-                            </td>
-                            <td>
-                              <Badge
-                                state={t.status === 'completed' ? 'ready' : 'failed'}
-                                label={t.status}
-                              />
-                              <small>{JSON.stringify(t.observation).slice(0, 140)}</small>
-                            </td>
-                            <td>{t.node ?? '—'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </ClientRows>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </ClientRows>
               <small>
                 {v.timeline.length} tool calls · {v.timings?.wall_ms ?? '—'} ms · tokens{' '}
                 {v.tokens.in}/{v.tokens.out}
                 {v.attempts.length > 1 &&
                   ` · ${v.attempts.length} tries: ${v.attempts.map((a: any) => `${a.try} ${a.outcome}${a.note ? ` (${a.note})` : ''}`).join('; ')}`}
-            </small>
+              </small>
             </details>
             <section className="card">
               <h4>Final output</h4>
-                <ClientRows rows={v.output.fields} name={'fields'} text={(x: any) => JSON.stringify(x)} placeholder="Search fields" wrap="table-wrap">
-                  {(vis2: any[]) => (
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Field</th>
-                          <th>Output</th>
-                          <th>Expected (reviewer only)</th>
+              <ClientRows
+                rows={v.output.fields}
+                name={'fields'}
+                text={(x: any) => JSON.stringify(x)}
+                placeholder="Search fields"
+                wrap="table-wrap"
+              >
+                {(vis2: any[]) => (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Field</th>
+                        <th>Output</th>
+                        <th>Expected (reviewer only)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {vis2.map((f: any) => (
+                        <tr
+                          key={f.field}
+                          data-diff={f.in_expected && !f.matches ? 'yes' : undefined}
+                        >
+                          <td style={{ textAlign: 'left' }}>{f.field}</td>
+                          <td>
+                            <ShowMore text={JSON.stringify(f.value) ?? '—'} limit={300} />
+                          </td>
+                          <td>
+                            {f.in_expected ? (
+                              <ShowMore text={JSON.stringify(f.expected)} limit={300} />
+                            ) : (
+                              '—'
+                            )}
+                          </td>
                         </tr>
-                      </thead>
-                      <tbody>
-                        {vis2.map((f: any) => (
-                          <tr key={f.field} data-diff={f.in_expected && !f.matches ? 'yes' : undefined}>
-                            <td style={{ textAlign: 'left' }}>{f.field}</td>
-                            <td>
-                              <ShowMore text={JSON.stringify(f.value) ?? '—'} limit={300} />
-                            </td>
-                            <td>{f.in_expected ? <ShowMore text={JSON.stringify(f.expected)} limit={300} /> : '—'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </ClientRows>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </ClientRows>
               <small>{v.output.expected_note}</small>
             </section>
           </section>

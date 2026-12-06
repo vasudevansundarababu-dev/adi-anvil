@@ -224,7 +224,9 @@ def _shape(prop, depth=0):
     if not isinstance(prop, dict):
         return "any value"
     if prop.get("enum"):
-        return "one of " + ", ".join(v if isinstance(v, str) else json.dumps(v) for v in prop["enum"])
+        return "one of " + ", ".join(
+            v if isinstance(v, str) else json.dumps(v) for v in prop["enum"]
+        )
     alts = prop.get("oneOf") or prop.get("anyOf")
     if isinstance(alts, list) and alts:
         return "(" + " or ".join(_shape(a, depth) for a in alts) + ")"

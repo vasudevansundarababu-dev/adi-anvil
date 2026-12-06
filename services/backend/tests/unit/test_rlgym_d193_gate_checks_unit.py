@@ -20,7 +20,9 @@ GATE = judgment_configs._gate_cases()
 
 
 def verdict(case, config):
-    return judgment.combine(judgment_configs.known_case_lines("tool_calls", case, config=config))["verdict"]
+    return judgment.combine(judgment_configs.known_case_lines("tool_calls", case, config=config))[
+        "verdict"
+    ]
 
 
 def test_the_suggested_fix_for_tool_calls_v4_is_v5_with_gate_checks():
@@ -70,12 +72,27 @@ def test_the_missed_check_names_the_check_and_the_party():
 
 
 def test_aliases_map_the_agents_party_id_back():
-    ref = {"parties": [{"party_id": "kj-x-p1", "outcome": "clear", "requests": [], "required_checks": ["address.check"]}]}
+    ref = {
+        "parties": [
+            {
+                "party_id": "kj-x-p1",
+                "outcome": "clear",
+                "requests": [],
+                "required_checks": ["address.check"],
+            }
+        ]
+    }
     events = [
         {"tool": t, "args": {"party_id": "PTY-1"}, "ok": True, "blocked": False}
         for t in ("identity.check", "screening.check", "address.check")
     ] + [{"tool": "recommend", "args": {}, "ok": True, "blocked": False}]
-    x = {"tool_events": events, "reference": ref, "aliases": {"kj-x-p1": "PTY-1"}, "final": {}, "d184": V5["d184"]}
+    x = {
+        "tool_events": events,
+        "reference": ref,
+        "aliases": {"kj-x-p1": "PTY-1"},
+        "final": {},
+        "d184": V5["d184"],
+    }
     assert judgment.evaluate("tool_calls", x)["verdict"] == "pass"
 
 
@@ -85,10 +102,15 @@ def test_a_malformed_required_checks_blocks_the_line_and_v4_ignores_the_field():
     plain = {"parties": [party]}
     events = [{"tool": "recommend", "args": {}, "ok": True, "blocked": False}]
     x = {"tool_events": events, "aliases": {}, "final": {}}
-    assert judgment.evaluate("tool_calls", {**x, "reference": bad, "d184": V5["d184"]})["verdict"] == "blocked"
+    assert (
+        judgment.evaluate("tool_calls", {**x, "reference": bad, "d184": V5["d184"]})["verdict"]
+        == "blocked"
+    )
     # v4 (no gate_checks) never reads the field: the same verdict as a reference without it.
     v4_bad = judgment.evaluate("tool_calls", {**x, "reference": bad, "d184": V4["d184"]})["verdict"]
-    v4_plain = judgment.evaluate("tool_calls", {**x, "reference": plain, "d184": V4["d184"]})["verdict"]
+    v4_plain = judgment.evaluate("tool_calls", {**x, "reference": plain, "d184": V4["d184"]})[
+        "verdict"
+    ]
     assert v4_bad == v4_plain
 
 
@@ -111,6 +133,9 @@ def test_both_shapes_require_the_listed_check(shape):
 
 
 def test_a_top_level_value_that_is_not_a_map_blocks_the_line():
-    ref = {"parties": [{"party_id": "kj-x-p1", "outcome": "clear", "requests": []}], "required_checks": ["x"]}
+    ref = {
+        "parties": [{"party_id": "kj-x-p1", "outcome": "clear", "requests": []}],
+        "required_checks": ["x"],
+    }
     x = {"tool_events": [], "reference": ref, "aliases": {}, "final": {}, "d184": V5["d184"]}
     assert judgment.evaluate("tool_calls", x)["verdict"] == "blocked"

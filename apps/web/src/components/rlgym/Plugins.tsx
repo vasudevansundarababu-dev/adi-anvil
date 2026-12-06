@@ -45,7 +45,11 @@ export default function PluginsPanel() {
     else p.delete('plugins_state');
     p.delete('plugins_page');
     const qs = p.toString();
-    window.history.replaceState(window.history.state, '', window.location.pathname + (qs ? `?${qs}` : ''));
+    window.history.replaceState(
+      window.history.state,
+      '',
+      window.location.pathname + (qs ? `?${qs}` : ''),
+    );
     setStateFilterValue(v);
     list.setPage(1);
   };
@@ -78,7 +82,9 @@ export default function PluginsPanel() {
           Install plug-in version…
         </button>
       </div>
-      {!admin && <small>Only an Admin can install, re-test, deprecate or revoke a plug-in version.</small>}
+      {!admin && (
+        <small>Only an Admin can install, re-test, deprecate or revoke a plug-in version.</small>
+      )}
       {admin && installing && (
         <section className="card">
           <label>
@@ -97,7 +103,13 @@ export default function PluginsPanel() {
                   say('The manifest is not valid JSON.');
                   return;
                 }
-                if (await act('/evaluators/plugins', { manifest: parsed }, 'Plug-in installed and tested.')) {
+                if (
+                  await act(
+                    '/evaluators/plugins',
+                    { manifest: parsed },
+                    'Plug-in installed and tested.',
+                  )
+                ) {
                   setManifest('');
                   setInstalling(false);
                 }
@@ -192,7 +204,9 @@ export default function PluginsPanel() {
                                 <button
                                   key={a}
                                   onClick={() => {
-                                    const reason = window.prompt(`Reason to ${a} ${p.id} ${p.version}`);
+                                    const reason = window.prompt(
+                                      `Reason to ${a} ${p.id} ${p.version}`,
+                                    );
                                     if (reason)
                                       act(
                                         `/evaluators/plugins/${p.id}/${p.version}/${a}`,

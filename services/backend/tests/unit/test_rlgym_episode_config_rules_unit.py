@@ -10,7 +10,12 @@ def test_decisive_mode_string_has_no_rule_objects():
 
 
 def test_python_rule_checks_are_kept_and_non_objects_skipped():
-    rules = [{"tool": "screening.check", "kind": "must_call"}, "stray", None, {"kind": "output_equals"}]
+    rules = [
+        {"tool": "screening.check", "kind": "must_call"},
+        "stray",
+        None,
+        {"kind": "output_equals"},
+    ]
     assert config_rules({"rules": rules}) == [rules[0], rules[3]]
 
 

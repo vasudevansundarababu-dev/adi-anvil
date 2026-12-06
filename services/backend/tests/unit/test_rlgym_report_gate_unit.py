@@ -49,9 +49,7 @@ def test_unavailable_message_names_the_reason():
 
 
 def test_completed_run_has_no_partial_note():
-    d = SimpleNamespace(
-        run={"state": "completed"}, pass_row=_pass(), episodes=[_ep("e1", "c1")]
-    )
+    d = SimpleNamespace(run={"state": "completed"}, pass_row=_pass(), episodes=[_ep("e1", "c1")])
     assert report.partial_note(d) is None
 
 
@@ -91,7 +89,12 @@ def test_cancelled_run_counts_never_played_episodes():
     note = report.partial_note(d)
     assert note["text"].startswith("This run was cancelled.")
     assert note["unscored"] == [
-        {"episode_id": "e2", "case_id": "kj-2", "state": "cancelled", "cause": "cancelled before it was played"}
+        {
+            "episode_id": "e2",
+            "case_id": "kj-2",
+            "state": "cancelled",
+            "cause": "cancelled before it was played",
+        }
     ]
 
 

@@ -174,7 +174,11 @@ export function useListQuery(filters: string[] = []) {
         else p.delete(key);
       }
       const qs = p.toString();
-      window.history.replaceState(window.history.state, '', window.location.pathname + (qs ? `?${qs}` : ''));
+      window.history.replaceState(
+        window.history.state,
+        '',
+        window.location.pathname + (qs ? `?${qs}` : ''),
+      );
       return next;
     });
   const page = Math.max(1, Number(state.page || 1) || 1);
@@ -231,7 +235,9 @@ export function useUrlPage(name: string): [number, (n: number) => void] {
   const key = `${name}_page`;
   const [page, setPageState] = useState(1);
   useEffect(() => {
-    setPageState(Math.max(1, Number(new URLSearchParams(window.location.search).get(key) || 1) || 1));
+    setPageState(
+      Math.max(1, Number(new URLSearchParams(window.location.search).get(key) || 1) || 1),
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const setPage = (n: number) => {
@@ -239,7 +245,11 @@ export function useUrlPage(name: string): [number, (n: number) => void] {
     if (n > 1) p.set(key, String(n));
     else p.delete(key);
     const qs = p.toString();
-    window.history.replaceState(window.history.state, '', window.location.pathname + (qs ? `?${qs}` : ''));
+    window.history.replaceState(
+      window.history.state,
+      '',
+      window.location.pathname + (qs ? `?${qs}` : ''),
+    );
     setPageState(n);
   };
   return [page, setPage];
@@ -281,7 +291,11 @@ export function useClientList<T>(
     if (nextPage > 1) p.set(pageKey, String(nextPage));
     else p.delete(pageKey);
     const qs = p.toString();
-    window.history.replaceState(window.history.state, '', window.location.pathname + (qs ? `?${qs}` : ''));
+    window.history.replaceState(
+      window.history.state,
+      '',
+      window.location.pathname + (qs ? `?${qs}` : ''),
+    );
   };
   const all = rows ?? [];
   const needle = q.trim().toLowerCase();
@@ -320,7 +334,12 @@ export function useClientList<T>(
     // D-197: a filter outside the list (a dropdown) goes back to page 1 when it changes.
     setPage,
     setSearch,
-    pager: <Pager page={{ number: current, pages, total: matched.length, per_page: perPage }} onPage={setPage} />,
+    pager: (
+      <Pager
+        page={{ number: current, pages, total: matched.length, per_page: perPage }}
+        onPage={setPage}
+      />
+    ),
     empty:
       needle && matched.length === 0 ? (
         <p className="wait">
@@ -359,7 +378,11 @@ export function ClientRows<T>({
   const list = useClientList<T>(rows, { name, text, perPage });
   return (
     <>
-      {placeholder ? list.toolbar(placeholder, tools) : tools ? <div className="toolbar">{tools}</div> : null}
+      {placeholder ? (
+        list.toolbar(placeholder, tools)
+      ) : tools ? (
+        <div className="toolbar">{tools}</div>
+      ) : null}
       {wrap ? <div className={wrap}>{children(list.visible)}</div> : children(list.visible)}
       {list.empty}
       {list.pager}

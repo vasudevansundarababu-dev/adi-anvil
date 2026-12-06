@@ -29,10 +29,28 @@ import json
 
 from anvil.rlgym.scoring import kinds
 
-COUNTS = ("queries", "screens", "schema", "reads", "actions", "clock", "errors", "truncated", "has_more", "cut",
-          "unfiltered", "rows_read")
-KIND_COUNT = {"query": "queries", "screen": "screens", "schema": "schema", "read": "reads", "action": "actions",
-              "clock": "clock"}
+COUNTS = (
+    "queries",
+    "screens",
+    "schema",
+    "reads",
+    "actions",
+    "clock",
+    "errors",
+    "truncated",
+    "has_more",
+    "cut",
+    "unfiltered",
+    "rows_read",
+)
+KIND_COUNT = {
+    "query": "queries",
+    "screen": "screens",
+    "schema": "schema",
+    "read": "reads",
+    "action": "actions",
+    "clock": "clock",
+}
 
 
 def unfiltered(c):
@@ -41,7 +59,9 @@ def unfiltered(c):
     if c["error"] is not None:
         return False
     if c["kind"] == "query":
-        return bool(c["tables"]) and not any(k == "word" and t.lower() == "where" for k, t in kinds.sql_tokens(c["sql"]))
+        return bool(c["tables"]) and not any(
+            k == "word" and t.lower() == "where" for k, t in kinds.sql_tokens(c["sql"])
+        )
     return c["kind"] == "screen" and not c["filters"]
 
 
@@ -114,13 +134,24 @@ def episode_search(bundle, key=None):
             shown |= c["shown_ids"]
     out["errors"] = sum(codes.values())
     decisive = decisive_of(key, ev)
-    needed = {"decisive": None, "decisive_shown": None} if decisive is None else {
-        "decisive": len(decisive), "decisive_shown": len(decisive & shown)}
+    needed = (
+        {"decisive": None, "decisive_shown": None}
+        if decisive is None
+        else {"decisive": len(decisive), "decisive_shown": len(decisive & shown)}
+    )
     wide = breadth(calls)
     wide["rows_matched_per_decisive"] = (
         round(wide["rows_matched"] / len(decisive), 1)
-        if decisive and wide["rows_matched"] is not None and not wide["rows_matched_unknown"] else None)
-    return {"calls": len(calls), **out, **needed, **wide, "error_codes": dict(sorted(codes.items()))}
+        if decisive and wide["rows_matched"] is not None and not wide["rows_matched_unknown"]
+        else None
+    )
+    return {
+        "calls": len(calls),
+        **out,
+        **needed,
+        **wide,
+        "error_codes": dict(sorted(codes.items())),
+    }
 
 
 def summarize(rows):
@@ -137,7 +168,11 @@ def summarize(rows):
         known = [r for r in rs if r.get("decisive") is not None]
         decisive = sum(r["decisive"] for r in known)
         said = [r for r in rs if r.get("rows_matched") is not None]
-        whole = [r for r in known if r.get("rows_matched") is not None and not r.get("rows_matched_unknown")]
+        whole = [
+            r
+            for r in known
+            if r.get("rows_matched") is not None and not r.get("rows_matched_unknown")
+        ]
         whole_decisive = sum(r["decisive"] for r in whole)
         breadth_known = sum(r.get("breadth_known") or 0 for r in rs)
         broad_unknown = sum(r.get("broad_unknown") or 0 for r in rs)
@@ -148,13 +183,21 @@ def summarize(rows):
             "rows_read_per_episode": round(sum(r["rows_read"] for r in rs) / len(rs), 1),
             "decisive": decisive if known else None,
             "decisive_shown": sum(r["decisive_shown"] for r in known) if known else None,
-            "rows_read_per_decisive": round(sum(r["rows_read"] for r in known) / decisive, 1) if decisive else None,
+            "rows_read_per_decisive": round(sum(r["rows_read"] for r in known) / decisive, 1)
+            if decisive
+            else None,
             "rows_matched": sum(r["rows_matched"] for r in said) if said else None,
             "rows_matched_unknown": sum(r.get("rows_matched_unknown") or 0 for r in rs),
-            "rows_matched_per_decisive": (round(sum(r["rows_matched"] for r in whole) / whole_decisive, 1)
-                                          if whole_decisive else None),
-            "broad": (sum(r["broad"] for r in rs if r.get("broad") is not None)
-                      if breadth_known or not broad_unknown else None),
+            "rows_matched_per_decisive": (
+                round(sum(r["rows_matched"] for r in whole) / whole_decisive, 1)
+                if whole_decisive
+                else None
+            ),
+            "broad": (
+                sum(r["broad"] for r in rs if r.get("broad") is not None)
+                if breadth_known or not broad_unknown
+                else None
+            ),
             "breadth_known": breadth_known,
             "broad_unknown": broad_unknown,
             "error_codes": dict(sorted(codes.items())),
@@ -172,7 +215,9 @@ def data_search(d, keys=None):
             continue
         m = episode_search(bundle, _key(d, e) if keys is None else keys.get(e["id"]))
         rows.append({"system_id": e["system_id"], **m})
-        episodes.append({"episode_id": e["id"], "model": d.name(e["system_id"]), "case_id": e["case_id"], **m})
+        episodes.append(
+            {"episode_id": e["id"], "model": d.name(e["system_id"]), "case_id": e["case_id"], **m}
+        )
     return {
         "note": (
             "How the agent searched the data (E-032), from the sealed trajectories: measured and reported, not graded. "
@@ -186,7 +231,9 @@ def data_search(d, keys=None):
             "the episodes whose reads all say. Unknown means the call log doesn't say (older environments, or a count "
             "the engine's time limit cut); it is never estimated."
         ),
-        "models": [{"system_id": sid, "name": d.name(sid), **vals} for sid, vals in summarize(rows).items()],
+        "models": [
+            {"system_id": sid, "name": d.name(sid), **vals} for sid, vals in summarize(rows).items()
+        ],
         "episodes": episodes,
         "measured": len(rows),
         "not_measured": len(d.cases) - len(rows),

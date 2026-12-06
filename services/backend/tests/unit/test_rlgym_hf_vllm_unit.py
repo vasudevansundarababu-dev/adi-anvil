@@ -27,19 +27,48 @@ from anvil.rlgym.live import gateway as gw
 
 PIN = "b5c4ce1d7c0a0a6b0c1e1f9e2f3a4b5c6d7e8f90"
 URL = "https://gpt-oss-120b-abc.us-east-1.aws.endpoints.huggingface.cloud"
-SERVING = {"mode": "inference_endpoint", "endpoint_url": URL, "engine": "vllm", "namespace": "adi-labs",
-           "endpoint_name": "gpt-oss-120b-abc"}
+SERVING = {
+    "mode": "inference_endpoint",
+    "endpoint_url": URL,
+    "engine": "vllm",
+    "namespace": "adi-labs",
+    "endpoint_name": "gpt-oss-120b-abc",
+}
 HF_API = {
     "name": "gpt-oss-120b-abc",
-    "model": {"repository": "openai/gpt-oss-120b", "revision": PIN, "task": "text-generation",
-              "framework": "pytorch", "image": {"vllm": {"url": "vllm/vllm-openai:v0.10.1"}}},
+    "model": {
+        "repository": "openai/gpt-oss-120b",
+        "revision": PIN,
+        "task": "text-generation",
+        "framework": "pytorch",
+        "image": {"vllm": {"url": "vllm/vllm-openai:v0.10.1"}},
+    },
     "status": {"state": "running", "url": URL},
 }
-MODELS = {"object": "list", "data": [{"id": "openai/gpt-oss-120b", "object": "model", "owned_by": "vllm",
-                                      "root": "openai/gpt-oss-120b", "max_model_len": 131072}]}
-CHAT = {"id": "chatcmpl-1", "model": "openai/gpt-oss-120b",
-        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "{\"ok\": true}"}}],
-        "usage": {"prompt_tokens": 120, "completion_tokens": 8, "total_tokens": 128}}
+MODELS = {
+    "object": "list",
+    "data": [
+        {
+            "id": "openai/gpt-oss-120b",
+            "object": "model",
+            "owned_by": "vllm",
+            "root": "openai/gpt-oss-120b",
+            "max_model_len": 131072,
+        }
+    ],
+}
+CHAT = {
+    "id": "chatcmpl-1",
+    "model": "openai/gpt-oss-120b",
+    "choices": [
+        {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": '{"ok": true}'},
+        }
+    ],
+    "usage": {"prompt_tokens": 120, "completion_tokens": 8, "total_tokens": 128},
+}
 
 
 def fake(api=HF_API, models=(200, MODELS), chat=(200, CHAT)):
@@ -49,50 +78,85 @@ def fake(api=HF_API, models=(200, MODELS), chat=(200, CHAT)):
     def handler(r):
         seen.append((r.method, str(r.url), r.headers.get("authorization")))
         if r.url.host == "api.endpoints.huggingface.cloud":
-            return httpx.Response(200, json=api) if api is not None else httpx.Response(404, json={})
+            return (
+                httpx.Response(200, json=api) if api is not None else httpx.Response(404, json={})
+            )
         if r.url.path == "/v1/models":
             code, body = models_answers.pop(0) if len(models_answers) > 1 else models_answers[0]
-            return httpx.Response(code, json=body) if body is not None else httpx.Response(code, text="waking")
+            return (
+                httpx.Response(code, json=body)
+                if body is not None
+                else httpx.Response(code, text="waking")
+            )
         if r.url.path == "/v1/chat/completions":
             return httpx.Response(chat[0], json=chat[1])
         return httpx.Response(404, json={})
 
-    g = gw.Gateway(transport=httpx.MockTransport(handler), credentials={"huggingface": SecretStr("hf_test")})
+    g = gw.Gateway(
+        transport=httpx.MockTransport(handler), credentials={"huggingface": SecretStr("hf_test")}
+    )
     return g, seen
 
 
 def complete(g, revision=PIN, serving=SERVING, model_id="openai/gpt-oss-120b"):
-    return g.complete("huggingface", model_id, [{"role": "user", "content": "hi"}], max_output_tokens=64,
-                      serving=serving, hf_revision=revision)
+    return g.complete(
+        "huggingface",
+        model_id,
+        [{"role": "user", "content": "hi"}],
+        max_output_tokens=64,
+        serving=serving,
+        hf_revision=revision,
+    )
 
 
 def test_a_matching_endpoint_is_called_through_vllm_chat():
     g, seen = fake()
     out = complete(g)
     assert out.text == '{"ok": true}' and out.tokens_in == 120 and out.tokens_out == 8
-    assert out.endpoint == {"engine": "vllm", "repository": "openai/gpt-oss-120b", "revision": PIN,
-                            "revision_source": "HF Endpoints API", "served_model": "openai/gpt-oss-120b",
-                            "max_model_len": 131072, "state": "running"}
+    assert out.endpoint == {
+        "engine": "vllm",
+        "repository": "openai/gpt-oss-120b",
+        "revision": PIN,
+        "revision_source": "HF Endpoints API",
+        "served_model": "openai/gpt-oss-120b",
+        "max_model_len": 131072,
+        "state": "running",
+    }
     chat = [s for s in seen if s[1].endswith("/v1/chat/completions")]
     assert chat and chat[0][1] == URL + "/v1/chat/completions"
-    assert seen[0][1] == "https://api.endpoints.huggingface.cloud/v2/endpoint/adi-labs/gpt-oss-120b-abc"
+    assert (
+        seen[0][1]
+        == "https://api.endpoints.huggingface.cloud/v2/endpoint/adi-labs/gpt-oss-120b-abc"
+    )
 
 
 def test_the_token_goes_only_to_the_hf_api_and_the_allowlisted_endpoint():
     g, seen = fake()
     complete(g)
     hosts = {httpx.URL(u).host for _, u, _ in seen}
-    assert hosts == {"api.endpoints.huggingface.cloud", "gpt-oss-120b-abc.us-east-1.aws.endpoints.huggingface.cloud"}
+    assert hosts == {
+        "api.endpoints.huggingface.cloud",
+        "gpt-oss-120b-abc.us-east-1.aws.endpoints.huggingface.cloud",
+    }
     assert all(a == "Bearer hf_test" for _, _, a in seen)
 
 
-@pytest.mark.parametrize("api", [
-    {**HF_API, "model": {**HF_API["model"], "revision": "f" * 40}},                    # another commit
-    {**HF_API, "model": {**HF_API["model"], "repository": "openai/gpt-oss-20b"}},       # another model
-    {**HF_API, "status": {**HF_API["status"], "url": URL.replace("abc", "xyz")}},       # another endpoint's URL
-    {**HF_API, "model": {"repository": "openai/gpt-oss-120b"}},                          # no revision reported
-    {"name": "x"},                                                                       # nothing reported
-])
+@pytest.mark.parametrize(
+    "api",
+    [
+        {**HF_API, "model": {**HF_API["model"], "revision": "f" * 40}},  # another commit
+        {
+            **HF_API,
+            "model": {**HF_API["model"], "repository": "openai/gpt-oss-20b"},
+        },  # another model
+        {
+            **HF_API,
+            "status": {**HF_API["status"], "url": URL.replace("abc", "xyz")},
+        },  # another endpoint's URL
+        {**HF_API, "model": {"repository": "openai/gpt-oss-120b"}},  # no revision reported
+        {"name": "x"},  # nothing reported
+    ],
+)
 def test_any_mismatch_or_missing_field_blocks_before_the_model_is_called(api):
     g, seen = fake(api=api)
     with pytest.raises(GymError) as e:
@@ -165,7 +229,11 @@ def test_serving_names_the_engine_and_the_endpoint():
     assert "engine" not in service.hf_serving({"endpoint_url": URL})
     s = service.hf_serving(SERVING)
     assert s == SERVING
-    for bad in ({**SERVING, "namespace": ""}, {**SERVING, "endpoint_name": "../x"}, {**SERVING, "engine": "sglang"}):
+    for bad in (
+        {**SERVING, "namespace": ""},
+        {**SERVING, "endpoint_name": "../x"},
+        {**SERVING, "engine": "sglang"},
+    ):
         with pytest.raises(GymError):
             service.hf_serving(bad)
 
@@ -176,7 +244,9 @@ def test_endpoint_limits_feed_the_new_model_clamp():
     g, _ = fake()
     limits = g.hf_limits(SERVING)
     assert limits == {"engine": "vllm", "max_total": 131072, "served_model": "openai/gpt-oss-120b"}
-    c = prefill.clamp_output(50000, max_input=prefill.VLLM_INPUT_RESERVE, max_total=limits["max_total"])
+    c = prefill.clamp_output(
+        50000, max_input=prefill.VLLM_INPUT_RESERVE, max_total=limits["max_total"]
+    )
     assert c["max_output_tokens"] == 50000  # 131072 - 65536 leaves room for 50000
     c = prefill.clamp_output(50000, max_input=prefill.VLLM_INPUT_RESERVE, max_total=98304)
     assert c["max_output_tokens"] == 32768 and "clamped" in c["note"]
@@ -206,7 +276,9 @@ def test_the_hf_api_host_is_fixed():
 def test_the_form_records_the_engine_and_the_endpoint_names():
     from pathlib import Path
 
-    src = (Path(__file__).resolve().parents[4] / "apps/web/src/components/rlgym/Models.tsx").read_text()
+    src = (
+        Path(__file__).resolve().parents[4] / "apps/web/src/components/rlgym/Models.tsx"
+    ).read_text()
     assert "engine, namespace: namespace.trim(), endpoint_name: endpointName.trim()" in src
     assert "/systems/endpoint-limits?endpoint_url=" in src
     # A model created on the TGI path (e.g. the owner's gpt-oss row, 26 Nov) moves to vLLM as a new version.
@@ -222,11 +294,15 @@ def test_read_limits_is_offered_on_edit_as_new_version_too():
     for new models only. On a new version the limits are read too and the clamp applies in the form."""
     from pathlib import Path
 
-    src = (Path(__file__).resolve().parents[4] / "apps/web/src/components/rlgym/Models.tsx").read_text()
+    src = (
+        Path(__file__).resolve().parents[4] / "apps/web/src/components/rlgym/Models.tsx"
+    ).read_text()
     i = src.index("Read limits from the endpoint")
-    block = src[src.rindex("{hf &&", 0, i):i]
+    block = src[src.rindex("{hf &&", 0, i) : i]
     assert "!initial.edit" not in block and "engine === 'vllm'" in block
-    assert "clampLocal(" in src  # on a new version the clamp is applied in the form (no form-defaults call)
+    assert (
+        "clampLocal(" in src
+    )  # on a new version the clamp is applied in the form (no form-defaults call)
 
 
 def test_a_failed_revision_check_keeps_what_hf_reported(monkeypatch):
@@ -239,19 +315,28 @@ def test_a_failed_revision_check_keeps_what_hf_reported(monkeypatch):
     g, _ = fake(api={**HF_API, "status": {**HF_API["status"], "url": URL.replace("abc", "xyz")}})
     with pytest.raises(GymError) as e:
         complete(g)
-    assert e.value.details["reported"]["url"].endswith("xyz.us-east-1.aws.endpoints.huggingface.cloud")
+    assert e.value.details["reported"]["url"].endswith(
+        "xyz.us-east-1.aws.endpoints.huggingface.cloud"
+    )
     assert e.value.details["mismatch"] == ["url"]
 
 
 def test_a_failed_check_records_the_responses_key_names_only():
     """If HF's response differs from the documented shape, the probe shows its key names (never values): top level and
     under model and status, so the right field can be read."""
-    other = {"name": "x", "modelInfo": {"repo": "openai/gpt-oss-120b", "sha": PIN, "token": "hf_SECRETVALUE123"},
-             "status": {"state": "running", "urls": [URL]}}
+    other = {
+        "name": "x",
+        "modelInfo": {"repo": "openai/gpt-oss-120b", "sha": PIN, "token": "hf_SECRETVALUE123"},
+        "status": {"state": "running", "urls": [URL]},
+    }
     g, _ = fake(api=other)
     with pytest.raises(GymError) as e:
         complete(g)
     shape = e.value.details["shape"]
-    assert shape == {"top": ["modelInfo", "name", "status"], "model": [], "status": ["state", "urls"],
-                     "nested": {"modelInfo": ["repo", "sha", "token"]}}
+    assert shape == {
+        "top": ["modelInfo", "name", "status"],
+        "model": [],
+        "status": ["state", "urls"],
+        "nested": {"modelInfo": ["repo", "sha", "token"]},
+    }
     assert "hf_SECRETVALUE123" not in json.dumps(e.value.details)

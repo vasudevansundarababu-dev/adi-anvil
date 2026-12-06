@@ -33,7 +33,13 @@ def test_the_driver_passes_notices_through_and_adds_nothing_otherwise():
 
 
 def test_the_agent_sees_one_notice_line_before_the_observation():
-    obs = {"ok": True, "state": "completed", "output": {"records": []}, "sequence": 2, "notices": [NOTICE]}
+    obs = {
+        "ok": True,
+        "state": "completed",
+        "output": {"records": []},
+        "sequence": 2,
+        "notices": [NOTICE],
+    }
     content, total, shown = agent.observation_message(obs)
     assert content.startswith("Notice: " + NOTICE + "\nObservation: ")
     assert content.count(NOTICE) == 1  # one line, not repeated inside the JSON
@@ -52,6 +58,12 @@ def test_two_notices_are_one_line_and_none_is_unchanged():
 
 
 def test_the_bundle_records_notices_shown():
-    transcript = [{"step": 6, "tool": "application.read", "observation": {"ok": True, "sequence": 6, "notices": [NOTICE]}}]
+    transcript = [
+        {
+            "step": 6,
+            "tool": "application.read",
+            "observation": {"ok": True, "sequence": 6, "notices": [NOTICE]},
+        }
+    ]
     out = events.scenario_events({"end": {}}, transcript)
     assert out["notices_shown"] == [{"notice_id": None, "shown_at_sequence": 6, "text": NOTICE}]

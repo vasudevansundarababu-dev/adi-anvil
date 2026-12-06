@@ -35,47 +35,57 @@ export function EnvironmentSummary({
               {b.rule_label?.toLowerCase().includes('pinned')
                 ? `pinned to this version`
                 : 'follows the newest qualified version of this data'}
-              {o?.experiment && <Badge state="draft" label="Experiment: not leaderboard-eligible" />}
+              {o?.experiment && (
+                <Badge state="draft" label="Experiment: not leaderboard-eligible" />
+              )}
               {o?.legacy_pin && <Badge state="draft" label="Experiment?" />}
             </p>
             {o?.legacy_pin && (
               <small>
-                This suite pins a version from before experiments were marked. It is left as it is; it isn&rsquo;t
-                counted as an experiment unless you pin again here.
+                This suite pins a version from before experiments were marked. It is left as it is;
+                it isn&rsquo;t counted as an experiment unless you pin again here.
               </small>
             )}
             {anyUnbound && !b.ok && (
               <p className="no">
-                The project rule can&rsquo;t bind: {b.reason_unbound}. See Advanced: binding rules below.
+                The project rule can&rsquo;t bind: {b.reason_unbound}. See Advanced: binding rules
+                below.
               </p>
             )}
             <details>
               <summary>Experiment: pin another environment version</summary>
               <small>
-                One person, with a reason. Only versions that are built and qualified and need no re-authoring can be
-                chosen. Pinning marks this suite &ldquo;Experiment: not leaderboard-eligible&rdquo;. Changing the
-                project&rsquo;s own rule stays a two-person override. Not checked yet: {o?.not_checked}.
+                One person, with a reason. Only versions that are built and qualified and need no
+                re-authoring can be chosen. Pinning marks this suite &ldquo;Experiment: not
+                leaderboard-eligible&rdquo;. Changing the project&rsquo;s own rule stays a
+                two-person override. Not checked yet: {o?.not_checked}.
               </small>
-                <ClientRows rows={o?.versions ?? []} name={'versions'} text={(x: any) => JSON.stringify(x)} placeholder="Search versions" wrap="table-wrap">
-                  {(vis9: any[]) => (
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Version</th>
-                          <th>Cases</th>
-                          <th>Can be used?</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {vis9.map((raw: any) => {
-                          const held = HELD_VERSIONS[raw.version_id];
-                          const v = held
-                            ? { ...raw, selectable: false, reasons: [held, ...raw.reasons] }
-                            : raw;
-                          const ruleNow = (data.header?.environment ?? []).find(
-                            (e: any) => e.alias === b.alias,
-                          );
-                          return (
+              <ClientRows
+                rows={o?.versions ?? []}
+                name={'versions'}
+                text={(x: any) => JSON.stringify(x)}
+                placeholder="Search versions"
+                wrap="table-wrap"
+              >
+                {(vis9: any[]) => (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Version</th>
+                        <th>Cases</th>
+                        <th>Can be used?</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {vis9.map((raw: any) => {
+                        const held = HELD_VERSIONS[raw.version_id];
+                        const v = held
+                          ? { ...raw, selectable: false, reasons: [held, ...raw.reasons] }
+                          : raw;
+                        const ruleNow = (data.header?.environment ?? []).find(
+                          (e: any) => e.alias === b.alias,
+                        );
+                        return (
                           <tr key={v.version_id} className={v.selectable ? '' : 'muted'}>
                             <td style={{ textAlign: 'left' }}>
                               <label className="row">
@@ -100,18 +110,22 @@ export function EnvironmentSummary({
                             </td>
                             <td className="nowrap">{v.cases ?? '—'}</td>
                             <td style={{ textAlign: 'left' }}>
-                              {v.selectable ? 'Yes' : <small className="no">{v.reasons.join('; ')}</small>}
+                              {v.selectable ? (
+                                'Yes'
+                              ) : (
+                                <small className="no">{v.reasons.join('; ')}</small>
+                              )}
                               {v.warnings.map((w: string) => (
                                 <small key={w}>{w}</small>
                               ))}
                             </td>
                           </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  )}
-                </ClientRows>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </ClientRows>
               {draft && (
                 <div className="row">
                   <input
@@ -165,8 +179,8 @@ export function EnvironmentSummary({
         );
       })}
       <small>
-        Graders: each criterion&rsquo;s &ldquo;Scored by&rdquo; and how it&rsquo;s scored is on the project page
-        (Evaluators) and, for a run, on its run page and report.
+        Graders: each criterion&rsquo;s &ldquo;Scored by&rdquo; and how it&rsquo;s scored is on the
+        project page (Evaluators) and, for a run, on its run page and report.
       </small>
     </section>
   );

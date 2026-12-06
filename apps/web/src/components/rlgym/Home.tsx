@@ -23,16 +23,19 @@ export default function Home() {
       : null,
   );
   const b = board.data;
-  const list = useClientList<any>(b?.rows, { name: 'board', text: (r) => `${r.model} ${r.gate ?? ''}` });
+  const list = useClientList<any>(b?.rows, {
+    name: 'board',
+    text: (r) => `${r.model} ${r.gate ?? ''}`,
+  });
   return (
     <main className="page">
       <div className="between">
         <div>
           <h2>Leaderboard</h2>
           <small>
-            Only runs ticked &ldquo;Count this run on the leaderboard&rdquo; at New run are ranked, and
-            only systems in the same frozen cohort (suite, environment and evaluator versions) are
-            ranked together.
+            Only runs ticked &ldquo;Count this run on the leaderboard&rdquo; at New run are ranked,
+            and only systems in the same frozen cohort (suite, environment and evaluator versions)
+            are ranked together.
           </small>
         </div>
         <Loading data={home.data} error={home.error}>

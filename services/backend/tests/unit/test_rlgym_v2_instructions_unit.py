@@ -133,7 +133,9 @@ def test_live_agent_refuses_empty_instructions_and_sends_the_built_text():
         return R()
 
     text = instructions.build({"sections": SECTIONS})["text"]
-    assert next(live_agent(call, text, [], application_id="kyc-1", max_tool_calls=100)) == {"final": {"decision": "x"}}
+    assert next(live_agent(call, text, [], application_id="kyc-1", max_tool_calls=100)) == {
+        "final": {"decision": "x"}
+    }
     user = sent[0][1]["content"]
     assert user.startswith(text) and "Application under review: kyc-1" in user
     assert "Review the application and return a decision with findings." not in user

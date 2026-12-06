@@ -10,7 +10,9 @@ from anvil.rlgym.scoring import service as scoring
 
 def test_pass_persists_admission_lookup_and_distinct_scored_cases(owner, ws):
     case_ids = [f"c{i}" for i in range(10)]
-    run_id = seed_run(owner, ws, models=[("model", "mock")], cases=case_ids, attempts=2, laned=False)
+    run_id = seed_run(
+        owner, ws, models=[("model", "mock")], cases=case_ids, attempts=2, laned=False
+    )
     suite_id = owner.execute(
         "SELECT suite_version_id FROM runs.runs WHERE id=%s", (run_id,)
     ).fetchone()["suite_version_id"]
@@ -18,16 +20,25 @@ def test_pass_persists_admission_lookup_and_distinct_scored_cases(owner, ws):
         "environment": {"version_id": "test-env@1"},
         "suite": {"id": str(suite_id)},
         "models": [{"system_id": "model", "version": 1, "name": "Model"}],
-        "tasks": [{"task_id": "t1", "revision": 1, "scoring": {
-            "source": "rubric", "skills": {"decision": "decisioning"},
-        }}],
+        "tasks": [
+            {
+                "task_id": "t1",
+                "revision": 1,
+                "scoring": {
+                    "source": "rubric",
+                    "skills": {"decision": "decisioning"},
+                },
+            }
+        ],
     }
 
     def publish_lookup(case_ids):
         lookup_id = f"lb-{uuid4().hex[:12]}"
         report = {
             "environment": "test-env@1",
-            "cases": [{"task_id": "t1", "case_id": cid, "decision_right": False} for cid in case_ids],
+            "cases": [
+                {"task_id": "t1", "case_id": cid, "decision_right": False} for cid in case_ids
+            ],
         }
         owner.execute(
             """INSERT INTO verification.lookup_runs(id,workspace_id,suite_version_id,report,report_sha256,requested_by)
@@ -58,5 +69,9 @@ def test_pass_persists_admission_lookup_and_distinct_scored_cases(owner, ws):
     stored = finished["skill_profile"]
     assert stored["lookup_run"] == original and stored["discriminating_cases"] == 10
     assert stored["profile"]["model@1"]["decisioning"] == {
-        "value": 100.0, "measured": True, "n": 10, "checks": 20, "excluded_checks": {},
+        "value": 100.0,
+        "measured": True,
+        "n": 10,
+        "checks": 20,
+        "excluded_checks": {},
     }

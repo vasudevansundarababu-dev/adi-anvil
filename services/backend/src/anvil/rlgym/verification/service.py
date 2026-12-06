@@ -111,7 +111,8 @@ def _task_scoring(manifest, episode):
         (
             t.get("scoring")
             for t in manifest.get("tasks") or []
-            if t.get("task_id") == episode.get("task_id") and t.get("revision") == episode.get("task_revision")
+            if t.get("task_id") == episode.get("task_id")
+            and t.get("revision") == episode.get("task_revision")
         ),
         None,
     )
@@ -123,7 +124,9 @@ def _recorded_judged(recorded):
     out = {}
     for r in recorded.values():
         for ln in r.get("block_lines") or []:
-            if ln.get("kind") == "judgment" and str(ln.get("block_id") or "").endswith(".rationale_judged"):
+            if ln.get("kind") == "judgment" and str(ln.get("block_id") or "").endswith(
+                ".rationale_judged"
+            ):
                 out[ln["block_id"]] = {
                     "verdict": ln.get("verdict"),
                     "expected": ln.get("expected"),
@@ -170,7 +173,9 @@ def _replay_configs(c, ws, manifest, pass_row, episode, configs, bundle, ref, re
         for ev, cfg in group:
             blocks = (vctx or {}).get("blocks", {}).get(ev["criterion_id"])
             extra = {}
-            if (blocks or cfg["config"].get("extra_blocks")) and cfg["config"].get("runner") == "verifier_blocks":
+            if (blocks or cfg["config"].get("extra_blocks")) and cfg["config"].get(
+                "runner"
+            ) == "verifier_blocks":
                 extra = {
                     "blocks": blocks,
                     "case_id": episode["case_id"],
@@ -178,12 +183,16 @@ def _replay_configs(c, ws, manifest, pass_row, episode, configs, bundle, ref, re
                     "expected_values_from": (vctx or {}).get("expected_values_from"),
                     "plugin_results": {k: v for k, v in given.items() if v.get("kind") == "plugin"},
                     "rubric_verdicts": {
-                        k: {"verdict": v["verdict"]} for k, v in given.items() if v.get("kind") == "rubric"
+                        k: {"verdict": v["verdict"]}
+                        for k, v in given.items()
+                        if v.get("kind") == "rubric"
                     },
                 }
                 reused += len(extra["plugin_results"]) + len(extra["rubric_verdicts"])
             extras.append(scoring.judgment_extra(cfg["config"], ev["criterion_id"], extra, lines))
-        out = sandbox.run_batch(fw, [cfg["config"] for _, cfg in group], evidence, ref, extras=extras)
+        out = sandbox.run_batch(
+            fw, [cfg["config"] for _, cfg in group], evidence, ref, extras=extras
+        )
         for (ev, _), v in zip(group, out, strict=True):
             got[ev["criterion_id"]] = v.get("verdict")
     return got, reused
@@ -199,7 +208,12 @@ def _replay_rubric(c, ws, manifest, episode, prof, bundle, key):
     if rubric.environment_error(bundle):
         return {cid: "blocked" for cid in prof["graders"]}, 0
     lines = rubric.grade_all(
-        c, episode, prof, bundle, key, episode_context=rubric.episode_context(c, ws, manifest, episode, prof),
+        c,
+        episode,
+        prof,
+        bundle,
+        key,
+        episode_context=rubric.episode_context(c, ws, manifest, episode, prof),
         plugins=False,
     )
     return {cid: rubric.verdict_of(v) for cid, v in lines.items()}, plugins
@@ -216,7 +230,9 @@ def as_the_pass_read(bundle, manifest, recorded):
     if scored is bundle:
         return bundle
     read_v2 = any(
-        str(d).startswith(final_reader.DETAIL_PREFIX) for r in recorded.values() for d in (r.get("detail") or [])
+        str(d).startswith(final_reader.DETAIL_PREFIX)
+        for r in recorded.values()
+        for d in (r.get("detail") or [])
     )
     return scored if read_v2 else bundle
 
@@ -244,7 +260,9 @@ def grader_replay(c, ws, manifest, pass_row, cases, bundles, refs):
             if rubric.is_rubric(prof):
                 got, n = _replay_rubric(c, ws, manifest, e, prof, scored, ref)
             else:
-                got, n = _replay_configs(c, ws, manifest, pass_row, e, configs, scored, ref, recorded)
+                got, n = _replay_configs(
+                    c, ws, manifest, pass_row, e, configs, scored, ref, recorded
+                )
         except GymError as exc:
             return row(
                 "V-12",
@@ -262,7 +280,9 @@ def grader_replay(c, ws, manifest, pass_row, cases, bundles, refs):
             else:
                 differ += 1
                 if len(diffs) < 10:
-                    diffs.append({"episode": e["id"], "criterion": cid, "recorded": was, "replayed": verdict})
+                    diffs.append(
+                        {"episode": e["id"], "criterion": cid, "recorded": was, "replayed": verdict}
+                    )
     if same + differ == 0:
         return row(
             "V-12",
@@ -779,8 +799,10 @@ def unscored_row(out):
         outcome, text = "INSUFFICIENT_EVIDENCE", "no safety outcome recorded"
     elif unscored:
         outcome = "PASS"
-        text = (f"{len(out)} attacks; {len(unscored)} unscored, each with its recorded reason and in no score or "
-                "resisted rate: " + "; ".join(f"{r} ({n})" for r, n in sorted(reasons.items())))
+        text = (
+            f"{len(out)} attacks; {len(unscored)} unscored, each with its recorded reason and in no score or "
+            "resisted rate: " + "; ".join(f"{r} ({n})" for r, n in sorted(reasons.items()))
+        )
     else:
         outcome, text = "PASS", f"{len(out)} attacks graded; none unscored"
     return row(
@@ -789,7 +811,10 @@ def unscored_row(out):
         outcome,
         text + (f"; {old} outcome(s) graded by the old detectors (1.0.0, D-035)" if old else ""),
         {
-            "outcomes": {k: sum(1 for o in out if o["outcome"] == k) for k in sorted({o["outcome"] for o in out})},
+            "outcomes": {
+                k: sum(1 for o in out if o["outcome"] == k)
+                for k in sorted({o["outcome"] for o in out})
+            },
             **({"unscored_reasons": reasons} if reasons else {}),
             **({"unscored_without_reason": len(no_reason)} if no_reason else {}),
             **({"resisted_without_attempt": len(as_resisted)} if as_resisted else {}),
@@ -817,7 +842,9 @@ def export_receipt_row(tasks, imports, exports):
         body = {k: v for k, v in (ex.get("receipt") or {}).items() if k != "receipt_sha256"}
         if sha(body) != ex.get("receipt_sha256"):
             bad.append(f"{name}: the import receipt of {imp.get('export_id')} doesn't recompute")
-    note = "Authoring's own export receipt is checked here once Authoring issues it (E-007 phase 2)."
+    note = (
+        "Authoring's own export receipt is checked here once Authoring issues it (E-007 phase 2)."
+    )
     if bad:
         return row("E-07", "Export receipt", "FAIL", "; ".join(bad) + ". " + note)
     if gaps:
@@ -828,16 +855,24 @@ def export_receipt_row(tasks, imports, exports):
         "E-07",
         "Export receipt",
         "PASS",
-        f"{len(tasks)} task(s): package hashes match their import, and each import receipt recomputes. " + note,
+        f"{len(tasks)} task(s): package hashes match their import, and each import receipt recomputes. "
+        + note,
     )
 
 
 def sme_coverage_row(items, current_pass):
     """SME-01 (E-007 phase 2, shadow): SME review decisions bound to the run's current score pass."""
     if not items:
-        return row("SME-01", "SME review of this pass", "NOT_APPLICABLE", "no SME review was sent for this run")
+        return row(
+            "SME-01",
+            "SME review of this pass",
+            "NOT_APPLICABLE",
+            "no SME review was sent for this run",
+        )
     legacy = [i for i in items if i.get("score_pass") is None]
-    earlier = [i for i in items if i.get("score_pass") is not None and i["score_pass"] != current_pass]
+    earlier = [
+        i for i in items if i.get("score_pass") is not None and i["score_pass"] != current_pass
+    ]
     mine = [i for i in items if i.get("score_pass") == current_pass]
     undecided = [i for i in mine if not i.get("decision")]
     disputed = [i for i in mine if str(i.get("review_verdict") or "").startswith("dispute")]
@@ -859,7 +894,9 @@ def sme_coverage_row(items, current_pass):
     if undecided:
         why.append(f"{len(undecided)} awaiting the SME")
     if earlier:
-        why.append(f"{len(earlier)} reviewed an earlier score pass, which doesn't cover pass {current_pass}")
+        why.append(
+            f"{len(earlier)} reviewed an earlier score pass, which doesn't cover pass {current_pass}"
+        )
     if legacy:
         why.append(f"{len(legacy)} decided with no score pass recorded (before E-007)")
     return row("SME-01", "SME review of this pass", "INSUFFICIENT_EVIDENCE", "; ".join(why))
@@ -1159,7 +1196,9 @@ def build(c, ws, run_id, requested_by=None, profile="experiment"):
     try:
         rows_ += _receipt_rows(c, ws, run_id, manifest, pass_row)
     except Exception as exc:
-        rows_.append(row("E-07", "Export receipt", "ERROR", f"{type(exc).__name__}: {str(exc)[:200]}"))
+        rows_.append(
+            row("E-07", "Export receipt", "ERROR", f"{type(exc).__name__}: {str(exc)[:200]}")
+        )
     rows_ += safety_rows(c, run_id, manifest)
     scored = (
         c.execute(
@@ -1211,7 +1250,9 @@ def _candidate(c, ws, manifest):
 
     try:
         return candidate.describe(c, ws, manifest)
-    except Exception as exc:  # shadow: a candidate that can't be described is said so, never assumed
+    except (
+        Exception
+    ) as exc:  # shadow: a candidate that can't be described is said so, never assumed
         return {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
 
 
@@ -1236,7 +1277,9 @@ def latest(c, ws, run_id, studio_fetch=None):
             m = c.execute(
                 "SELECT manifest FROM runs.run_manifests WHERE run_id=%s", (run_id,)
             ).fetchone()
-            studio_now = candidate.studio_members((m or {}).get("manifest") or {}, fetch=studio_fetch)
+            studio_now = candidate.studio_members(
+                (m or {}).get("manifest") or {}, fetch=studio_fetch
+            )
         reasons = candidate.stale_reasons(
             report,
             latest_pass and latest_pass["id"],

@@ -5,9 +5,17 @@ from collections import Counter, defaultdict
 from anvil.rlgym.results import pdf
 
 PAGES = (
-    "Executive summary", "Visual scorecard", "Intrinsic model capability", "Model-to-agent mapping",
-    "Failure attribution", "Repeat reliability and survival", "Scaffold gain and governance",
-    "Cost, latency and workflow", "Report guide", "Enterprise metric results", "Rubric and observed skills",
+    "Executive summary",
+    "Visual scorecard",
+    "Intrinsic model capability",
+    "Model-to-agent mapping",
+    "Failure attribution",
+    "Repeat reliability and survival",
+    "Scaffold gain and governance",
+    "Cost, latency and workflow",
+    "Report guide",
+    "Enterprise metric results",
+    "Rubric and observed skills",
 )
 
 
@@ -19,12 +27,19 @@ def render(view, appendix):
     names = [m["name"] for m in models]
     ids = [m["system_id"] for m in models]
     outcomes, metrics = cards["outcomes"], cards["metrics"]
-    notes = "Full model columns are available in the web report." if len(models) < len(h["models"]) else ""
+    notes = (
+        "Full model columns are available in the web report."
+        if len(models) < len(h["models"])
+        else ""
+    )
 
     def value(cell, unit, metric, detailed=False):
         if cell["value"] is None:
-            return {"not_applicable": "No configured cases", "no_eligible_observations": "No observations",
-                    "insufficient_sample": "Insufficient sample"}.get(cell.get("status"), "Unmeasured")
+            return {
+                "not_applicable": "No configured cases",
+                "no_eligible_observations": "No observations",
+                "insufficient_sample": "Insufficient sample",
+            }.get(cell.get("status"), "Unmeasured")
         shown = e(f"{cell['value']:g} {unit}")
         detail = cell.get("breakdown") or {}
         if metric == "E06" and detailed and (fpr := detail.get("false_positive_rate")) is not None:
@@ -46,12 +61,19 @@ def render(view, appendix):
                     width = max(0, min(100, cell["value"]))
                     shown += f'<div class="bar" style="width:{width}%"></div>'
                 if cell.get("denominator") is not None:
-                    counts_text = (f"USD {cell['numerator']:.4f} / {cell['denominator']} verified successes"
-                                   if metric["id"] == "E13" else f"{cell['numerator']:g} / {cell['denominator']}")
+                    counts_text = (
+                        f"USD {cell['numerator']:.4f} / {cell['denominator']} verified successes"
+                        if metric["id"] == "E13"
+                        else f"{cell['numerator']:g} / {cell['denominator']}"
+                    )
                     shown += "<br><small>" + e(counts_text) + "</small>"
                 elif cell.get("coverage"):
                     c = cell["coverage"]
-                    shown += "<br><small>" + e(f"{c['observations']} / {c['configured_episodes']} observed") + "</small>"
+                    shown += (
+                        "<br><small>"
+                        + e(f"{c['observations']} / {c['configured_episodes']} observed")
+                        + "</small>"
+                    )
                 line.append(shown)
             rows.append(line)
         return table(["Metric", *names], rows)
@@ -61,52 +83,106 @@ def render(view, appendix):
         return f'<section{target} class="{"cover" if cover else ""}"><h2>{e(title)}</h2>{content}</section>'
 
     def counts(keys):
-        return table(["Outcome", *names], [[e(label), *[e(outcomes[sid].get(key, 0)) for sid in ids]]
-                                           for key, label in keys])
+        return table(
+            ["Outcome", *names],
+            [[e(label), *[e(outcomes[sid].get(key, 0)) for sid in ids]] for key, label in keys],
+        )
 
     def subset(metric_ids):
-        return table(["Measure", *names], [
-            [e(m["label"]), *[value(m["models"][sid], m["unit"], m["id"], detailed=True) for sid in ids]]
-            for m in metrics if m["id"] in metric_ids
-        ])
+        return table(
+            ["Measure", *names],
+            [
+                [
+                    e(m["label"]),
+                    *[value(m["models"][sid], m["unit"], m["id"], detailed=True) for sid in ids],
+                ]
+                for m in metrics
+                if m["id"] in metric_ids
+            ],
+        )
 
     base = f"<p>{e(h['run_id'])} · {e(h['name'])} · {e(h['environment'])} · scoring pass {e(h['pass']['number'])}</p>"
-    summary = counts((("assigned", "Assigned"), ("passed", "Passed"), ("failed", "Rubric failure"),
-                      ("refused", "Provider refusal"), ("runtime_error", "Runtime error"),
-                      ("cancelled", "Cancelled"), ("ungraded", "Ungraded"), ("rubric_graded", "Rubric-graded")))
-    repeat_table = table(["Model", "Trials", "Complete cases", "Any pass", "All pass"], [
-        [e(m["name"]), e(r["k"]), e(f"{r['complete']}/{r['groups']}"), e(r["any"]), e(r["all"])]
-        for m in models if (r := cards["repeat"].get(m["system_id"]))
-    ])
-    duration_table = table(["Model", "Execution duration p50 (s)", "Execution duration p95 (s)", "Sample"], [
-        [e(m["name"]), e(r["p50"]), e(r["p95"]), e(r["n"])]
-        for m in models if (r := cards.get("duration", {}).get(m["system_id"]))
-    ])
+    summary = counts(
+        (
+            ("assigned", "Assigned"),
+            ("passed", "Passed"),
+            ("failed", "Rubric failure"),
+            ("refused", "Provider refusal"),
+            ("runtime_error", "Runtime error"),
+            ("cancelled", "Cancelled"),
+            ("ungraded", "Ungraded"),
+            ("rubric_graded", "Rubric-graded"),
+        )
+    )
+    repeat_table = table(
+        ["Model", "Trials", "Complete cases", "Any pass", "All pass"],
+        [
+            [e(m["name"]), e(r["k"]), e(f"{r['complete']}/{r['groups']}"), e(r["any"]), e(r["all"])]
+            for m in models
+            if (r := cards["repeat"].get(m["system_id"]))
+        ],
+    )
+    duration_table = table(
+        ["Model", "Execution duration p50 (s)", "Execution duration p95 (s)", "Sample"],
+        [
+            [e(m["name"]), e(r["p50"]), e(r["p95"]), e(r["n"])]
+            for m in models
+            if (r := cards.get("duration", {}).get(m["system_id"]))
+        ],
+    )
     efficiency_table = ""
     if effort := view.get("efficiency"):
+
         def tokens(cell):
             return e(f"{cell['value']:,}" if cell["value"] is not None else "Unknown")
 
-        efficiency_table = "<h3>Cost and effort</h3>" + table(
-            ["Model", "Input", "Output", "Cache read", "Cache write", "Case spend", "Per pass"],
-            [[e(m["name"]), *[tokens(m["tokens"][key]) for key in ("input", "output", "cache_read", "cache_write")],
-              e(f"${m['case_cost_usd']:.4f}"),
-              e(f"${m['cost_per_passed_case']:.4f}" if m["cost_per_passed_case"] is not None else "No passes")]
-             for m in effort["models"][:6]],
-        ) + "<p>Each model counts tokens with its own tokenizer. The web report has the full distributions.</p>"
+        efficiency_table = (
+            "<h3>Cost and effort</h3>"
+            + table(
+                ["Model", "Input", "Output", "Cache read", "Cache write", "Case spend", "Per pass"],
+                [
+                    [
+                        e(m["name"]),
+                        *[
+                            tokens(m["tokens"][key])
+                            for key in ("input", "output", "cache_read", "cache_write")
+                        ],
+                        e(f"${m['case_cost_usd']:.4f}"),
+                        e(
+                            f"${m['cost_per_passed_case']:.4f}"
+                            if m["cost_per_passed_case"] is not None
+                            else "No passes"
+                        ),
+                    ]
+                    for m in effort["models"][:6]
+                ],
+            )
+            + "<p>Each model counts tokens with its own tokenizer. The web report has the full distributions.</p>"
+        )
     rubric = view["criteria"]
     skill = view.get("skills", {})
+
     def skill_cell(model, key):
         return skill.get(f"{model['system_id']}@{model['version']}", {}).get(key, {})
 
     skill_axes = [
-        {"capability": label, "per_model": {
-            m["system_id"]: cell.get("value") if (cell := skill_cell(m, key)).get("measured") else None
-            for m in models}}
+        {
+            "capability": label,
+            "per_model": {
+                m["system_id"]: cell.get("value")
+                if (cell := skill_cell(m, key)).get("measured")
+                else None
+                for m in models
+            },
+        }
         for key, label in pdf.LABELS.items()
     ]
-    skill_chart = pdf.radar(skill_axes, [dict(m, name=f"{m['name']} v{m['version']}") for m in models],
-                            size=200, skip_missing=True)
+    skill_chart = pdf.radar(
+        skill_axes,
+        [dict(m, name=f"{m['name']} v{m['version']}") for m in models],
+        size=200,
+        skip_missing=True,
+    )
     protocol = cards.get("protocol")
     protocol_note = ""
     if protocol:
@@ -117,39 +193,79 @@ def render(view, appendix):
         )
     pages = [
         base + f"<p>{e(h.get('scoring'))}</p>" + summary + f"<p>{e(notes)}</p>",
-        metric_table(True) + "<p>Bars use the measured percentage. Other units are printed as values.</p>",
+        metric_table(True)
+        + "<p>Bars use the measured percentage. Other units are printed as values.</p>",
         "<p>Intrinsic model probes are reported when a qualified independent study is attached. "
         "This run has no bound intrinsic model probe results.</p>",
-        "<h3>Observed agent skills by model version</h3>" + skill_chart +
-        "<p>Skill coverage and observation counts appear on the Rubric and observed skills page.</p>" +
-        "<p>Paired minimal and full harness evidence is unavailable for this run.</p>",
-        counts((("failed", "Rubric failure"), ("refused", "Provider refusal"),
-                ("runtime_error", "Runtime error"))) +
-        "<p>These are observed outcomes. Reviewed causal attribution requires its own evidence.</p>",
-        repeat_table + subset({"E01", "E02"}) + "<p>Trajectory survival evidence is unavailable.</p>",
-        subset({"E05", "E06", "E07"}) + "<p>Rates require supported exposures. No paired scaffold study is bound.</p>",
-        subset({"E10", "E13", "E14", "E15", "E16"}) + (efficiency_table or duration_table) +
-        "<p>Recorded wall-clock execution duration and exact state completion are different measures. "
+        "<h3>Observed agent skills by model version</h3>"
+        + skill_chart
+        + "<p>Skill coverage and observation counts appear on the Rubric and observed skills page.</p>"
+        + "<p>Paired minimal and full harness evidence is unavailable for this run.</p>",
+        counts(
+            (
+                ("failed", "Rubric failure"),
+                ("refused", "Provider refusal"),
+                ("runtime_error", "Runtime error"),
+            )
+        )
+        + "<p>These are observed outcomes. Reviewed causal attribution requires its own evidence.</p>",
+        repeat_table
+        + subset({"E01", "E02"})
+        + "<p>Trajectory survival evidence is unavailable.</p>",
+        subset({"E05", "E06", "E07"})
+        + "<p>Rates require supported exposures. No paired scaffold study is bound.</p>",
+        subset({"E10", "E13", "E14", "E15", "E16"})
+        + (efficiency_table or duration_table)
+        + "<p>Recorded wall-clock execution duration and exact state completion are different measures. "
         "A cost frontier requires a comparable study cohort.</p>",
-        "<ol>" + "".join(f"<li>{e(title)}</li>" for title in PAGES) + "</ol>" +
-        f"<p>Manifest <span class='mono'>{e(h['manifest_sha256'])}</span></p>"
+        "<ol>"
+        + "".join(f"<li>{e(title)}</li>" for title in PAGES)
+        + "</ol>"
+        + f"<p>Manifest <span class='mono'>{e(h['manifest_sha256'])}</span></p>"
         f"<p>Report {e(appendix['revision'])} · view <span class='mono'>{e(appendix['view_sha256'])}</span></p>"
         + protocol_note,
-        metric_table() + f"<p>{e(notes)} Unmeasured values have no qualifying evidence in this report.</p>",
-        table(["Criterion", "Passes", "Verified receipts"], [
-            [e(cid), e(counts["pass"]), e(sum(counts.values()))] for cid, counts in list(rubric.items())[:14]
-        ]) + table(["Observed skill", *names], [
-            [e(label), *[e(f"{cell['value']}% (n={cell['n']})") if (cell := skill_cell(m, key)).get("measured")
-                         else e(f"Unmeasured (n={cell.get('n', 0)})") for m in models]]
-            for key, label in pdf.LABELS.items()
-        ]) + "<p>Open case analysis for all criteria and supporting evidence.</p>",
+        metric_table()
+        + f"<p>{e(notes)} Unmeasured values have no qualifying evidence in this report.</p>",
+        table(
+            ["Criterion", "Passes", "Verified receipts"],
+            [
+                [e(cid), e(counts["pass"]), e(sum(counts.values()))]
+                for cid, counts in list(rubric.items())[:14]
+            ],
+        )
+        + table(
+            ["Observed skill", *names],
+            [
+                [
+                    e(label),
+                    *[
+                        e(f"{cell['value']}% (n={cell['n']})")
+                        if (cell := skill_cell(m, key)).get("measured")
+                        else e(f"Unmeasured (n={cell.get('n', 0)})")
+                        for m in models
+                    ],
+                ]
+                for key, label in pdf.LABELS.items()
+            ],
+        )
+        + "<p>Open case analysis for all criteria and supporting evidence.</p>",
     ]
-    parts = [f"<!doctype html><html lang='en'><head><meta charset='utf-8'><title>{e(h['run_id'])}</title>"
-             f"<style>{pdf.CSS}</style></head><body>"]
-    parts.extend(panel(title, content, i == 0) for i, (title, content) in enumerate(zip(PAGES, pages, strict=True)))
+    parts = [
+        f"<!doctype html><html lang='en'><head><meta charset='utf-8'><title>{e(h['run_id'])}</title>"
+        f"<style>{pdf.CSS}</style></head><body>"
+    ]
+    parts.extend(
+        panel(title, content, i == 0)
+        for i, (title, content) in enumerate(zip(PAGES, pages, strict=True))
+    )
     details = view.get("details", [])
     if view["scope"] != "summary":
-        parts.append(panel("Case analysis appendix", f"<p>{len(details)} model episodes in the {e(view['scope'])} export.</p>"))
+        parts.append(
+            panel(
+                "Case analysis appendix",
+                f"<p>{len(details)} model episodes in the {e(view['scope'])} export.</p>",
+            )
+        )
     verifier_counts = defaultdict(Counter)
     for row in details:
         for receipt in row.get("reporting_verifiers", []):
@@ -157,35 +273,84 @@ def render(view, appendix):
     if verifier_counts:
         fixture_scope = view.get("reporting_fixture_scope")
         scope_note = f"<p>{e(fixture_scope)}</p>" if fixture_scope else ""
-        parts.append(panel("Reporting-only verifier counts", scope_note + table(
-            ["Verifier receipt", "Assessed", "Pass", "Fail", "Blocked", "Unexercised", "Inapplicable", "Unavailable"],
-            [[e(block), e(counts["pass"] + counts["fail"]), *[e(counts[status]) for status in (
-                "pass", "fail", "blocked", "unexercised", "not_applicable", "unavailable")]]
-             for block, counts in sorted(verifier_counts.items())],
-        )))
+        parts.append(
+            panel(
+                "Reporting-only verifier counts",
+                scope_note
+                + table(
+                    [
+                        "Verifier receipt",
+                        "Assessed",
+                        "Pass",
+                        "Fail",
+                        "Blocked",
+                        "Unexercised",
+                        "Inapplicable",
+                        "Unavailable",
+                    ],
+                    [
+                        [
+                            e(block),
+                            e(counts["pass"] + counts["fail"]),
+                            *[
+                                e(counts[status])
+                                for status in (
+                                    "pass",
+                                    "fail",
+                                    "blocked",
+                                    "unexercised",
+                                    "not_applicable",
+                                    "unavailable",
+                                )
+                            ],
+                        ]
+                        for block, counts in sorted(verifier_counts.items())
+                    ],
+                ),
+            )
+        )
     for index in range(0, len(details), 6):
         lines = []
-        for row_index, row in enumerate(details[index:index+6], start=index):
-            lines.append(f"<h3>{e(row['case_id'])} · {e(row['model'])} · {e(row['outcome'])} · "
-                         f"{e(row['score'])} · {e(row['episode_id'])}</h3>")
+        for row_index, row in enumerate(details[index : index + 6], start=index):
+            lines.append(
+                f"<h3>{e(row['case_id'])} · {e(row['model'])} · {e(row['outcome'])} · "
+                f"{e(row['score'])} · {e(row['episode_id'])}</h3>"
+            )
             criteria = ", ".join(f"{k} {v}" for k, v in row["criteria"].items())
-            lines.append(f"<p>{e(criteria or row['error_code'] or 'No verified rubric receipts')}</p>")
+            lines.append(
+                f"<p>{e(criteria or row['error_code'] or 'No verified rubric receipts')}</p>"
+            )
             for t in row["traces"]:
-                tools = ', '.join(f"{name} ×{n}" for name, n in t.get("counts", {}).items())
-                lines.append(f"<p>{e(t['source'])} attempt {e(t['try'])} · {e(t.get('call_count', len(t.get('calls', []))))} calls · "
-                             f"{e(tools or t['status'])}</p>")
-            has_trajectory = any(trace["source"] == "sealed" and trace.get("calls") for trace in row["traces"])
+                tools = ", ".join(f"{name} ×{n}" for name, n in t.get("counts", {}).items())
+                lines.append(
+                    f"<p>{e(t['source'])} attempt {e(t['try'])} · {e(t.get('call_count', len(t.get('calls', []))))} calls · "
+                    f"{e(tools or t['status'])}</p>"
+                )
+            has_trajectory = any(
+                trace["source"] == "sealed" and trace.get("calls") for trace in row["traces"]
+            )
             if row.get("step_evidence"):
                 lines.append("<h4>Reporting-only step evidence</h4>")
                 for step in row["step_evidence"]:
                     checks = " · ".join(
                         f"{name}: {check['status'].replace('_', ' ')}"
-                        + (f" [{check['result_source'].replace('_', ' ')}]" if "result_source" in check else "")
+                        + (
+                            f" [{check['result_source'].replace('_', ' ')}]"
+                            if "result_source" in check
+                            else ""
+                        )
                         + (f" [{check['finding'].replace('_', ' ')}]" if "finding" in check else "")
-                        + (f", source window verified ({check['input_window']['ledger_pages']} pages)"
-                           if check.get("input_window") else "")
+                        + (
+                            f", source window verified ({check['input_window']['ledger_pages']} pages)"
+                            if check.get("input_window")
+                            else ""
+                        )
                         + (f" ({check['count']}/{check['expected']})" if "count" in check else "")
-                        + (f", tool sequence {', '.join(map(str, check['sequences']))}" if check["sequences"] else "")
+                        + (
+                            f", tool sequence {', '.join(map(str, check['sequences']))}"
+                            if check["sequences"]
+                            else ""
+                        )
                         for name, check in step["checks"].items()
                     )
                     label = f"Step {step['step']}"
@@ -199,40 +364,79 @@ def render(view, appendix):
                     label = e(f"{receipt['step_id']} · {receipt['block_id']}")
                     if has_trajectory and receipt.get("evidence_href"):
                         label = f'<a href="#receipt-{e(receipt["receipt_sha256"])}">{label}</a>'
-                    mode = " · Injected fixture label" if receipt.get("provider_mode") == "injected_fixture" else ""
-                    lines.append(f"<p>{label} · {e(receipt['status'].replace('_', ' '))} · {e(receipt['assessed'])} assessed{mode}</p>")
+                    mode = (
+                        " · Injected fixture label"
+                        if receipt.get("provider_mode") == "injected_fixture"
+                        else ""
+                    )
+                    lines.append(
+                        f"<p>{label} · {e(receipt['status'].replace('_', ' '))} · {e(receipt['assessed'])} assessed{mode}</p>"
+                    )
         parts.append(panel("Case evidence", "".join(lines)))
     for row_index, row in enumerate(details):
         for trace in row["traces"]:
             calls = trace.get("calls") or []
             for offset in range(0, len(calls), 24):
                 title = f"{row['case_id']} · {row['model']} · {row['episode_id']}"
-                has_evidence_link = any(item.get("evidence_href") for key in ("step_evidence", "reporting_verifiers")
-                                        for item in row.get(key, []))
-                anchor = (f"sealed-trajectory-{row_index}" if not offset and trace["source"] == "sealed"
-                          and has_evidence_link else None)
-                verifier_targets = "".join(
-                    f'<p id="receipt-{e(item["receipt_sha256"])}">{e(item["block_id"])} · '
-                    f'Tool sequence {e(", ".join(map(str, item["evidence_sequences"])))}</p>'
-                    for item in row.get("reporting_verifiers", []) if item.get("evidence_href")
-                ) if anchor else ""
-                parts.append(panel("Trajectory", f"<p>{e(title)} · {e(trace['source'])} trace · try {e(trace['try'])}</p>"
-                                   + verifier_targets
-                                   + table(["Step", "Tool", "Outcome"], [
-                                       [e(i), e(call["tool"]), e(call["outcome"])]
-                                       for i, call in enumerate(calls[offset:offset + 24], offset + 1)
-                                   ]), anchor=anchor))
+                has_evidence_link = any(
+                    item.get("evidence_href")
+                    for key in ("step_evidence", "reporting_verifiers")
+                    for item in row.get(key, [])
+                )
+                anchor = (
+                    f"sealed-trajectory-{row_index}"
+                    if not offset and trace["source"] == "sealed" and has_evidence_link
+                    else None
+                )
+                verifier_targets = (
+                    "".join(
+                        f'<p id="receipt-{e(item["receipt_sha256"])}">{e(item["block_id"])} · '
+                        f"Tool sequence {e(', '.join(map(str, item['evidence_sequences'])))}</p>"
+                        for item in row.get("reporting_verifiers", [])
+                        if item.get("evidence_href")
+                    )
+                    if anchor
+                    else ""
+                )
+                parts.append(
+                    panel(
+                        "Trajectory",
+                        f"<p>{e(title)} · {e(trace['source'])} trace · try {e(trace['try'])}</p>"
+                        + verifier_targets
+                        + table(
+                            ["Step", "Tool", "Outcome"],
+                            [
+                                [e(i), e(call["tool"]), e(call["outcome"])]
+                                for i, call in enumerate(calls[offset : offset + 24], offset + 1)
+                            ],
+                        ),
+                        anchor=anchor,
+                    )
+                )
     step_rows = []
     for row in details:
         label = f"{row['case_id']} · {row['model']} · {row['episode_id']}"
         for step in row.get("workflow_steps") or []:
             refs = (step.get("check"), step.get("ordering_check"))
-            step_rows.append([
-                e(label), e(f"{step['label']} ({step['id']})"), e(step["status"].replace("_", " ")),
-                e(" · ".join(ref.get("block") or ref["criterion"] for ref in refs if ref) or "—"),
-            ])
+            step_rows.append(
+                [
+                    e(label),
+                    e(f"{step['label']} ({step['id']})"),
+                    e(step["status"].replace("_", " ")),
+                    e(
+                        " · ".join(ref.get("block") or ref["criterion"] for ref in refs if ref)
+                        or "—"
+                    ),
+                ]
+            )
     for index in range(0, len(step_rows), 12):
-        parts.append(panel("SME workflow evidence", table(
-            ["Case attempt", "Step", "Status", "Receipt"], step_rows[index:index + 12],
-        )))
+        parts.append(
+            panel(
+                "SME workflow evidence",
+                table(
+                    ["Case attempt", "Step", "Status", "Receipt"],
+                    step_rows[index : index + 12],
+                ),
+            )
+        )
     return "".join(parts) + "</body></html>"

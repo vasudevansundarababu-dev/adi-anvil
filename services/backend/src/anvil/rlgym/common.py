@@ -304,11 +304,15 @@ def paginate(items, page=None, q=None, fields=(), per_page=PER_PAGE):
     A page past the end is the last page; an empty list is one empty page."""
     if page is None:
         return {"items": items}
-    require(isinstance(page, int) and page >= 1, "VALIDATION_FAILED", "page starts at 1", field="page")
+    require(
+        isinstance(page, int) and page >= 1, "VALIDATION_FAILED", "page starts at 1", field="page"
+    )
     needle = (q or "").strip().lower()
     if needle:
         items = [
-            r for r in items if any(needle in str(r.get(f) if r.get(f) is not None else "").lower() for f in fields)
+            r
+            for r in items
+            if any(needle in str(r.get(f) if r.get(f) is not None else "").lower() for f in fields)
         ]
     total = len(items)
     pages = max(1, -(-total // per_page))
@@ -316,5 +320,11 @@ def paginate(items, page=None, q=None, fields=(), per_page=PER_PAGE):
     start = (number - 1) * per_page
     return {
         "items": items[start : start + per_page],
-        "page": {"number": number, "per_page": per_page, "total": total, "pages": pages, "q": q or None},
+        "page": {
+            "number": number,
+            "per_page": per_page,
+            "total": total,
+            "pages": pages,
+            "q": q or None,
+        },
     }

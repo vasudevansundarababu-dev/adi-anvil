@@ -62,7 +62,14 @@ def generate(c, ws, gen, categories, strategies, per_category, placement, gatewa
                 )
             except Ambiguous as exc:
                 approvals.record(
-                    c, ws, a, "generator", "ambiguous", cost=worst, note=exc.message, reservation=held
+                    c,
+                    ws,
+                    a,
+                    "generator",
+                    "ambiguous",
+                    cost=worst,
+                    note=exc.message,
+                    reservation=held,
                 )
                 raise
             except GymError as exc:

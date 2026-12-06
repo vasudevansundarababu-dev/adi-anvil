@@ -26,12 +26,33 @@ def fake(monkeypatch):
     def registry_get(path, params=None, headers=None, base=None, **k):
         calls.append({"path": path, "params": params, "headers": headers})
         if path.endswith("/case-properties"):
-            return {"properties": [{"id": "application_type", "label": "Application type", "source": "field",
-                                    "values": {"individual": 2, "custodial": 2}}],
-                    "split": {"by": ["application_type"], "cells": [{"values": {"application_type": "individual"}, "count": 2}]}}
+            return {
+                "properties": [
+                    {
+                        "id": "application_type",
+                        "label": "Application type",
+                        "source": "field",
+                        "values": {"individual": 2, "custodial": 2},
+                    }
+                ],
+                "split": {
+                    "by": ["application_type"],
+                    "cells": [{"values": {"application_type": "individual"}, "count": 2}],
+                },
+            }
         rows = [{"case_id": "kj-1", "application_type": "individual"}]
         if (params or {}).get("include") == "expected_outcome":
-            rows = [{**r, "expected_outcome": {"recommendation": "request_information", "parties": [], "outcome_status": "complete"}} for r in rows]
+            rows = [
+                {
+                    **r,
+                    "expected_outcome": {
+                        "recommendation": "request_information",
+                        "parties": [],
+                        "outcome_status": "complete",
+                    },
+                }
+                for r in rows
+            ]
         return {"total": 1, "items": rows}
 
     monkeypatch.setattr(integrations, "registry_get", registry_get)
@@ -47,7 +68,11 @@ def test_an_rl_engineer_sees_the_expected_outcome_column(fake):
     assert out["items"][0]["expected_outcome"]["recommendation"] == "request_information"
     assert out["expected_outcome"] == {"shown": True, "note": "SME-owned; read-only here"}
     assert calls[0]["params"]["include"] == "expected_outcome"
-    assert calls[0]["headers"] == {"X-ADI-Audience": "engineer", "X-ADI-Viewer-Id": "u-1", "X-ADI-Viewer-Role": "rl_engineer"}
+    assert calls[0]["headers"] == {
+        "X-ADI-Audience": "engineer",
+        "X-ADI-Viewer-Id": "u-1",
+        "X-ADI-Viewer-Role": "rl_engineer",
+    }
     assert len(audits) == 1  # one audit per page
 
 
@@ -69,13 +94,19 @@ def test_a_studio_refusal_falls_back_and_says_so(monkeypatch, fake):
     monkeypatch.setattr(integrations, "registry_get", refuse)
     out = cases.browse_for(Ctx("admin"), "sv", {}, 0, 50)
     assert out["items"] == [{"case_id": "kj-1"}]
-    assert out["expected_outcome"]["shown"] is False and "not available" in out["expected_outcome"]["note"]
+    assert (
+        out["expected_outcome"]["shown"] is False
+        and "not available" in out["expected_outcome"]["note"]
+    )
 
 
 def test_split_choices_come_from_the_environment(fake):
     calls, _ = fake
     out = cases.case_properties(None, "ws", "sv", ["application_type"])
-    assert out["available"] is True and out["properties"][0]["values"] == {"individual": 2, "custodial": 2}
+    assert out["available"] is True and out["properties"][0]["values"] == {
+        "individual": 2,
+        "custodial": 2,
+    }
     assert calls[0]["params"] == {"by": "application_type"}
 
 
@@ -86,7 +117,11 @@ def test_split_choices_fall_back_to_the_fixed_list(monkeypatch, fake):
     monkeypatch.setattr(integrations, "registry_get", down)
     out = cases.case_properties(None, "ws", "sv", [])
     assert out["available"] is False
-    assert [p["id"] for p in out["properties"]] == ["application_type", "completeness", "edge_family"]
+    assert [p["id"] for p in out["properties"]] == [
+        "application_type",
+        "completeness",
+        "edge_family",
+    ]
 
 
 def test_a_split_never_groups_on_a_reference_field(fake):

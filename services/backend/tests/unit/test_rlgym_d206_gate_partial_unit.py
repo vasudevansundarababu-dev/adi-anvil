@@ -21,8 +21,15 @@ REFERENCE = {"case_id": "case-1", "expected": "synthetic"}
 
 
 def _profile(critical=()):
-    prof, why = s7.profile({"criteria": [{"id": cid, "weight": 5, **({"critical": True} if cid in critical else {})}
-                                         for cid in CRITERIA], "scoringRule": RULE})
+    prof, why = s7.profile(
+        {
+            "criteria": [
+                {"id": cid, "weight": 5, **({"critical": True} if cid in critical else {})}
+                for cid in CRITERIA
+            ],
+            "scoringRule": RULE,
+        }
+    )
     assert why is None
     return prof
 
@@ -39,7 +46,11 @@ class Cursor:
             row = {"reference": REFERENCE, "reference_sha256": sha(REFERENCE)}
             return type("R", (), {"fetchone": staticmethod(lambda: row)})
         if text.startswith("INSERT INTO scoring.criterion_receipts"):
-            self.receipts[params[3]] = {"verdict": params[6], "points": params[7], "weight": params[8]}
+            self.receipts[params[3]] = {
+                "verdict": params[6],
+                "points": params[7],
+                "weight": params[8],
+            }
         elif text.startswith("INSERT INTO scoring.episode_scores"):
             self.scores.append({"score": params[3], "passed": params[4], "failed": params[6]})
         return type("R", (), {"fetchone": staticmethod(lambda: None)})
@@ -47,11 +58,31 @@ class Cursor:
 
 def score(monkeypatch, verdicts, gate_rule=scoring.GATE_FAIL_ONLY, critical=(), invented=()):
     """Score one synthetic episode whose criteria get `verdicts` ({criterion: verdict}, the rest pass)."""
-    evaluators = [{"criterion_id": cid, "configuration_id": f"cfg-{cid}", "version": 1, "weight": 5,
-                   "is_gate": cid == GATE} for cid in CRITERIA]
-    configs = [(ev, {"framework_id": "fw", "runtime_id": "rt", "installed_locally": True, "framework_state": "ready",
-                     "config": {"runner": "synthetic"}, "config_sha256": "c" * 64, "evidence_type": "final_output"})
-               for ev in evaluators]
+    evaluators = [
+        {
+            "criterion_id": cid,
+            "configuration_id": f"cfg-{cid}",
+            "version": 1,
+            "weight": 5,
+            "is_gate": cid == GATE,
+        }
+        for cid in CRITERIA
+    ]
+    configs = [
+        (
+            ev,
+            {
+                "framework_id": "fw",
+                "runtime_id": "rt",
+                "installed_locally": True,
+                "framework_state": "ready",
+                "config": {"runner": "synthetic"},
+                "config_sha256": "c" * 64,
+                "evidence_type": "final_output",
+            },
+        )
+        for ev in evaluators
+    ]
     monkeypatch.setattr(scoring, "read_sealed", lambda sealed: {"final_output": {"decision": "x"}})
     monkeypatch.setattr(scoring.final_reader, "scored_bundle", lambda bundle, manifest: bundle)
     monkeypatch.setattr(scoring, "verifier_context", lambda *a: None)
@@ -59,19 +90,45 @@ def score(monkeypatch, verdicts, gate_rule=scoring.GATE_FAIL_ONLY, critical=(), 
     monkeypatch.setattr(scoring, "judgment_results", lambda *a, **k: {})
     monkeypatch.setattr(rationale_judge, "scorer_call", lambda *a, **k: None)
     monkeypatch.setattr(
-        scoring.sandbox, "run_batch",
+        scoring.sandbox,
+        "run_batch",
         lambda framework, cfgs, evidence, reference, extras=None: [
-            {"verdict": verdicts.get(ev["criterion_id"], "pass"), "points": None, "detail": [],
-             **({"critical": True} if ev["criterion_id"] in invented else {})}
-            for ev in evaluators])
-    manifest = {"tasks": [{"task_id": "T1", "revision": 1, "scoring": _profile(critical)}],
-                "template": {"pass_mark": 84}, "environment": {"version_id": "env@1"}}
-    episode = {"id": "ep-1", "task_id": "T1", "task_revision": 1, "case_id": "case-1", "run_id": "run-x"}
-    pass_row = {"id": "pass-1", "evaluator_versions": evaluators, "draft": None,
-                **({"gate_rule": gate_rule} if gate_rule else {})}
+            {
+                "verdict": verdicts.get(ev["criterion_id"], "pass"),
+                "points": None,
+                "detail": [],
+                **({"critical": True} if ev["criterion_id"] in invented else {}),
+            }
+            for ev in evaluators
+        ],
+    )
+    manifest = {
+        "tasks": [{"task_id": "T1", "revision": 1, "scoring": _profile(critical)}],
+        "template": {"pass_mark": 84},
+        "environment": {"version_id": "env@1"},
+    }
+    episode = {
+        "id": "ep-1",
+        "task_id": "T1",
+        "task_revision": 1,
+        "case_id": "case-1",
+        "run_id": "run-x",
+    }
+    pass_row = {
+        "id": "pass-1",
+        "evaluator_versions": evaluators,
+        "draft": None,
+        **({"gate_rule": gate_rule} if gate_rule else {}),
+    }
     c = Cursor()
-    out = scoring.score_case(c, "ws", episode, pass_row, manifest, {"bundle_ref": "local-evidence://x",
-                                                                    "sealed_sha256": "e" * 64})
+    out = scoring.score_case(
+        c,
+        "ws",
+        episode,
+        pass_row,
+        manifest,
+        {"bundle_ref": "local-evidence://x", "sealed_sha256": "e" * 64},
+    )
     assert c.scores[-1]["passed"] == out["passed"]
     return out, c
 
@@ -113,11 +170,17 @@ def test_a_pass_from_before_d206_keeps_its_gate_rule(monkeypatch):
     assert out["score"] == 94.0 and out["passed"] is False
 
 
-@pytest.mark.parametrize("rule, verdict, fails", [
-    (scoring.GATE_FAIL_ONLY, "pass", False), (scoring.GATE_FAIL_ONLY, "partial", False),
-    (scoring.GATE_FAIL_ONLY, "fail", True),
-    (None, "pass", False), (None, "partial", True), (None, "fail", True),
-])
+@pytest.mark.parametrize(
+    "rule, verdict, fails",
+    [
+        (scoring.GATE_FAIL_ONLY, "pass", False),
+        (scoring.GATE_FAIL_ONLY, "partial", False),
+        (scoring.GATE_FAIL_ONLY, "fail", True),
+        (None, "pass", False),
+        (None, "partial", True),
+        (None, "fail", True),
+    ],
+)
 def test_the_gate_rule_by_pass(rule, verdict, fails):
     assert scoring.gate_fails({"gate_rule": rule}, verdict) is fails
 
@@ -145,7 +208,12 @@ class Data:
 def test_the_reports_gate_note_follows_its_pass(monkeypatch):
     episode = {"id": "ep-1", "task_id": "T1", "task_revision": 1, "failed_criteria": [GATE, "C02"]}
     # D-206 pass: a gate partial is not a gate failure; a gate fail is.
-    assert Data(scoring.GATE_FAIL_ONLY, {GATE: "partial", "C02": "fail"}).failed_gates(episode) == set()
-    assert Data(scoring.GATE_FAIL_ONLY, {GATE: "fail", "C02": "partial"}).failed_gates(episode) == {GATE}
+    assert (
+        Data(scoring.GATE_FAIL_ONLY, {GATE: "partial", "C02": "fail"}).failed_gates(episode)
+        == set()
+    )
+    assert Data(scoring.GATE_FAIL_ONLY, {GATE: "fail", "C02": "partial"}).failed_gates(episode) == {
+        GATE
+    }
     # A pass from before D-206 reads as it did: any gate that didn't pass.
     assert Data(None, {GATE: "partial", "C02": "fail"}).failed_gates(episode) == {GATE}

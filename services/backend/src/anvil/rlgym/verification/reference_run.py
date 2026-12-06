@@ -294,7 +294,9 @@ def _score(c, ws, project, evaluators, task, ep, ref, judgment=None):
             }
     from anvil.rlgym.runs import sections as by_kind
 
-    s7_section = by_kind.find((((task["private"] or {}).get("authored") or {}).get("sections")) or {}, "rubric")
+    s7_section = by_kind.find(
+        (((task["private"] or {}).get("authored") or {}).get("sections")) or {}, "rubric"
+    )
     prof, _ = s7.profile(s7_section) if s7_section else (None, None)
     counted = {
         k: v["verdict"]
@@ -353,7 +355,9 @@ def run(c, ws, sv_id, requested_by, replay=True, max_cases_per_task=3):
         out = {}
         try:
             session = openenv.OpenEnvSession(
-                container, rec, time.monotonic() + 3000,
+                container,
+                rec,
+                time.monotonic() + 3000,
                 library_revision=lp.with_library(pin, jctx),
             )
             for t in tasks:

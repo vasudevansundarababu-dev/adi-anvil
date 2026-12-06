@@ -113,7 +113,10 @@ def test_the_wrapper_is_read_as_before_and_unflagged():
 
 @pytest.mark.parametrize("wrapped", [True, False])
 def test_v4_transaction_claim_is_optional_and_shape_checked(wrapped):
-    schema = {**SCHEMA, "properties": {**SCHEMA["properties"], "transaction_claim": {"type": "object"}}}
+    schema = {
+        **SCHEMA,
+        "properties": {**SCHEMA["properties"], "transaction_claim": {"type": "object"}},
+    }
     claim = {"record_id": "fixture-row", "status": "BOOK", "direction": "CRDT", "rail": "p2p"}
     for value in (ANSWER, {**ANSWER, "transaction_claim": claim}):
         reply = json.dumps({"final": value} if wrapped else value)

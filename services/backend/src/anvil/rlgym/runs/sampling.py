@@ -53,7 +53,11 @@ def own_selection_shape_problem(sel):
         return None
     if isinstance(sel, dict) and "ordered_case_ids" in sel and len(sel) != 1:
         return "Ordered case ids cannot be combined with another own-case selection"
-    if not isinstance(sel, dict) or len(sel) != 1 or not ({"per_variant", "case_ids", "ordered_case_ids"} & set(sel)):
+    if (
+        not isinstance(sel, dict)
+        or len(sel) != 1
+        or not ({"per_variant", "case_ids", "ordered_case_ids"} & set(sel))
+    ):
         return 'Own cases is every case (null), {"per_variant": n} or {"case_ids": [...]}'
     if "per_variant" in sel:
         n = sel["per_variant"]
@@ -61,8 +65,11 @@ def own_selection_shape_problem(sel):
             return f"Cases per variation is a whole number from 1 to {OWN_PER_VARIANT_MAX}"
         return None
     ids = sel.get("ordered_case_ids", sel.get("case_ids"))
-    if not (isinstance(ids, list) and 1 <= len(ids) <= OWN_CASE_IDS_MAX
-            and all(isinstance(i, str) and i.strip() for i in ids)):
+    if not (
+        isinstance(ids, list)
+        and 1 <= len(ids) <= OWN_CASE_IDS_MAX
+        and all(isinstance(i, str) and i.strip() for i in ids)
+    ):
         return f"Case ids are a list of 1 to {OWN_CASE_IDS_MAX} task case ids"
     if len({i.strip().lower() for i in ids}) != len(ids):
         return "Each case id is listed once (ignoring case)"
@@ -76,19 +83,36 @@ def ordered_case_ids(plan, tasks):
         return None
     problem = own_selection_shape_problem(selection)
     require(not problem, "VALIDATION_FAILED", problem, field="own_cases")
-    require(len(tasks or []) == 1 and task_case_ids(tasks[0]), "VALIDATION_FAILED",
-            "Ordered case ids require exactly one imported task that brings its own cases", field="own_cases")
-    require(not plan.get("untagged_cases"), "VALIDATION_FAILED",
-            "Ordered case ids cannot be combined with untagged catalog sampling", field="own_cases")
+    require(
+        len(tasks or []) == 1 and task_case_ids(tasks[0]),
+        "VALIDATION_FAILED",
+        "Ordered case ids require exactly one imported task that brings its own cases",
+        field="own_cases",
+    )
+    require(
+        not plan.get("untagged_cases"),
+        "VALIDATION_FAILED",
+        "Ordered case ids cannot be combined with untagged catalog sampling",
+        field="own_cases",
+    )
     by_id = {}
     for case_id in task_case_ids(tasks[0]):
         by_id.setdefault(case_id.lower(), []).append(case_id)
     ordered = []
     for raw_id in selection["ordered_case_ids"]:
         matches = by_id.get(raw_id.strip().lower(), [])
-        require(matches, "VALIDATION_FAILED", f"The imported task does not bring case {raw_id.strip()}", field="own_cases")
-        require(len(matches) == 1, "VALIDATION_FAILED", f"Case id {raw_id.strip()} is ambiguous in the import",
-                field="own_cases")
+        require(
+            matches,
+            "VALIDATION_FAILED",
+            f"The imported task does not bring case {raw_id.strip()}",
+            field="own_cases",
+        )
+        require(
+            len(matches) == 1,
+            "VALIDATION_FAILED",
+            f"Case id {raw_id.strip()} is ambiguous in the import",
+            field="own_cases",
+        )
         ordered.append(matches[0])
     return ordered
 
@@ -130,7 +154,11 @@ def own_selection_label(plan):
         return f"the first {n} case{'s' if n != 1 else ''} of each variation"
     if "ordered_case_ids" in sel:
         ids = sel["ordered_case_ids"]
-        return f"{len(ids)} cases in listed order" if isinstance(ids, list) else "cases in listed order"
+        return (
+            f"{len(ids)} cases in listed order"
+            if isinstance(ids, list)
+            else "cases in listed order"
+        )
     n = len(sel.get("case_ids") or [])
     return f"{n} listed case{'s' if n != 1 else ''}"
 
@@ -165,8 +193,11 @@ def own_selection_problems(plan, tasks):
     else:
         bare = sorted(t["task_id"] for t in mine if not case_variants(t))
         if bare:
-            out.append("Cases per variation needs each case's variation, and these tasks' cases name none: "
-                       + ", ".join(bare) + " (import them again from Authoring)")
+            out.append(
+                "Cases per variation needs each case's variation, and these tasks' cases name none: "
+                + ", ".join(bare)
+                + " (import them again from Authoring)"
+            )
     if not out and not any(chosen_case_ids(t, plan) for t in mine):
         out.append("The selection takes no case")
     return out
@@ -179,7 +210,10 @@ def own_cases(task, plan=None, *, ids=None):
     (E-023), only the cases it takes."""
     refs = ((task or {}).get("case_selector") or {}).get("case_refs")
     refs = refs if isinstance(refs, dict) else {}
-    return [{"case_id": i, "case_ref": refs.get(i)} for i in (chosen_case_ids(task, plan) if ids is None else ids)]
+    return [
+        {"case_id": i, "case_ref": refs.get(i)}
+        for i in (chosen_case_ids(task, plan) if ids is None else ids)
+    ]
 
 
 def per_task(tasks):
@@ -407,7 +441,11 @@ def match_task(case, tasks, seed, untagged=False):
     own = case.get(OWN)
     if own:
         return next(
-            (t for t in tasks if t["task_id"] == own["task_id"] and t.get("revision") == own.get("revision")),
+            (
+                t
+                for t in tasks
+                if t["task_id"] == own["task_id"] and t.get("revision") == own.get("revision")
+            ),
             None,
         )
     if any(task_case_ids(t) for t in tasks):

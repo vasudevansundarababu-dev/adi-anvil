@@ -160,7 +160,11 @@ export async function send<T = any>(
     const err =
       e instanceof GymApiError
         ? e
-        : new GymApiError({ code: 'CLIENT_ERROR', message: String((e as Error)?.message ?? e), status: 0 });
+        : new GymApiError({
+            code: 'CLIENT_ERROR',
+            message: String((e as Error)?.message ?? e),
+            status: 0,
+          });
     if (err.error.code === NO_ANSWER) pinned.set(sig, { key: idem, until: Date.now() + PIN_MS });
     else pinned.delete(sig);
     if (!opts.quiet) report({ id, phase: 'error', method, path, error: err.error });
@@ -231,7 +235,15 @@ export function followAction(ws: string, job: any, opts: { pollMs?: number } = {
       }
     }
     if (cur.state === 'done') {
-      report({ id: job.id, phase: 'done', method: 'POST', path, data: cur.result, href: cur.href, label: name });
+      report({
+        id: job.id,
+        phase: 'done',
+        method: 'POST',
+        path,
+        data: cur.result,
+        href: cur.href,
+        label: name,
+      });
       return cur.result;
     }
     const error: ApiError = {
@@ -255,7 +267,9 @@ export async function startAction(
   opts: { pollMs?: number } = {},
 ): Promise<any> {
   // quiet: the job itself is reported (queued, running, done or failed), not the POST that queues it.
-  const job = await send('POST', `${wsBase(ws)}/actions`, { kind, subject, params }, undefined, { quiet: true });
+  const job = await send('POST', `${wsBase(ws)}/actions`, { kind, subject, params }, undefined, {
+    quiet: true,
+  });
   return followAction(ws, job, opts);
 }
 

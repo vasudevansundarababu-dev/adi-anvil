@@ -81,7 +81,10 @@ function Frame({
         <p>
           <small>
             At most {header.tool_limit.tool_calls} tool calls per episode (
-            {header.tool_limit.source === 'template' ? 'from the template' : header.tool_limit.source}).
+            {header.tool_limit.source === 'template'
+              ? 'from the template'
+              : header.tool_limit.source}
+            ).
           </small>
         </p>
       )}
@@ -128,19 +131,23 @@ function Frame({
       {view && (
         <nav className="tabs" aria-label="Report views">
           {/* E-020 §6.6: a run of tasks graded by their own rubric also has its readiness gate. */}
-          {[...VIEWS, ...(header.readiness_gate ? [['readiness', 'Readiness gate']] : [])].map(([key, label]) => (
-            <Link
-              key={key}
-              href={`/gym/runs/${id}/report/${key}`}
-              aria-current={key === view ? 'page' : undefined}
-            >
-              {label}
-            </Link>
-          ))}
+          {[...VIEWS, ...(header.readiness_gate ? [['readiness', 'Readiness gate']] : [])].map(
+            ([key, label]) => (
+              <Link
+                key={key}
+                href={`/gym/runs/${id}/report/${key}`}
+                aria-current={key === view ? 'page' : undefined}
+              >
+                {label}
+              </Link>
+            ),
+          )}
         </nav>
       )}
       {children}
-      <p><Link href={'/gym/runs/' + id + '/report/cases'}>Case analysis</Link></p>
+      <p>
+        <Link href={'/gym/runs/' + id + '/report/cases'}>Case analysis</Link>
+      </p>
       <small>{header.footer}</small>
     </section>
   );
@@ -349,7 +356,10 @@ function ModelTable({
   resetKey?: string;
 }) {
   const name = `t${useId().replace(/[^a-z0-9]/gi, '')}`;
-  const list = useClientList<React.ReactNode[]>(all, { name, text: (r) => r.map(nodeText).join(' ') });
+  const list = useClientList<React.ReactNode[]>(all, {
+    name,
+    text: (r) => r.map(nodeText).join(' '),
+  });
   const seen = useRef(resetKey);
   useEffect(() => {
     if (seen.current === resetKey) return;
@@ -362,26 +372,26 @@ function ModelTable({
     <>
       {list.toolbar('Search this table', filters)}
       <div className="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            {head.map((h, i) => (
-              <th key={i}>{h}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r, i) => (
-            <tr key={i}>
-              {r.map((cell, j) => (
-                <td key={j} style={j === 0 ? { textAlign: 'left' } : undefined}>
-                  {cell}
-                </td>
+        <table>
+          <thead>
+            <tr>
+              {head.map((h, i) => (
+                <th key={i}>{h}</th>
               ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={i}>
+                {r.map((cell, j) => (
+                  <td key={j} style={j === 0 ? { textAlign: 'left' } : undefined}>
+                    {cell}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
       {list.empty}
       {list.pager}
@@ -389,7 +399,7 @@ function ModelTable({
   );
 }
 
-const drill =(id: string, kind: string, key = '') =>
+const drill = (id: string, kind: string, key = '') =>
   `/gym/runs/${id}/report/drill/${kind}${key ? `/${encodeURIComponent(key)}` : ''}`;
 
 function OverviewView({ id, v, models }: { id: string; v: any; models: Model[] }) {
@@ -539,14 +549,25 @@ function TasksView({ id, v, models }: { id: string; v: any; models: Model[] }) {
         ]}
         rows={criteria.slice((page - 1) * 10, page * 10).map((c: any) => [
           c.criterion_id,
-          c.capability ? <Link key="c" href={drill(id, 'capability', c.capability)}>
-            {c.capability}
-          </Link> : '—',
+          c.capability ? (
+            <Link key="c" href={drill(id, 'capability', c.capability)}>
+              {c.capability}
+            </Link>
+          ) : (
+            '—'
+          ),
           ...models.map((m) => {
             const count = c.per_model_counts?.[m.system_id];
-            return <span key={m.system_id}>{pct(c.per_model[m.system_id])}
-              {count && <small className="block">{count.passed} / {count.scorable} scorable</small>}
-            </span>;
+            return (
+              <span key={m.system_id}>
+                {pct(c.per_model[m.system_id])}
+                {count && (
+                  <small className="block">
+                    {count.passed} / {count.scorable} scorable
+                  </small>
+                )}
+              </span>
+            );
           }),
           c.blocked,
           c.evaluator,
@@ -724,7 +745,10 @@ function FailuresView({ id, v, models }: { id: string; v: any; models: Model[] }
             <small>
               errored {p.errored} · timed out {p.timed_out}
               {p.final_wrapper_missing ? (
-                <> · final answers without their wrapper {p.final_wrapper_missing} (graded in full)</>
+                <>
+                  {' '}
+                  · final answers without their wrapper {p.final_wrapper_missing} (graded in full)
+                </>
               ) : null}
             </small>
           </section>
@@ -785,51 +809,51 @@ function FailuresView({ id, v, models }: { id: string; v: any; models: Model[] }
       {/* D-197: one toolbar (search, then these filters) and one pager, 10 a page, under the table. */}
       <ModelTable
         filters={
-      <>
-        <label>
-          Model{' '}
-          <select value={model} onChange={(e) => setModel(e.target.value)}>
-            <option value="">All</option>
-            {models.map((m) => (
-              <option key={m.system_id} value={m.system_id}>
-                {m.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        {(['complexity', 'archetype'] as const).map((dim) => {
-          const values = Array.from(
-            new Set((v.episodes as any[]).map((e) => e[dim]).filter(Boolean)),
-          ) as string[];
-          if (!values.length) return null;
-          const [value, setValue] =
-            dim === 'complexity' ? [complexity, setComplexity] : [archetype, setArchetype];
-          return (
-            <label key={dim}>
-              {dim === 'complexity' ? 'Complexity' : 'Archetype'}{' '}
-              <select value={value} onChange={(e) => setValue(e.target.value)}>
+          <>
+            <label>
+              Model{' '}
+              <select value={model} onChange={(e) => setModel(e.target.value)}>
                 <option value="">All</option>
-                {values.map((x) => (
-                  <option key={x} value={x}>
-                    {x}
+                {models.map((m) => (
+                  <option key={m.system_id} value={m.system_id}>
+                    {m.name}
                   </option>
                 ))}
               </select>
             </label>
-          );
-        })}
-        <label>
-          Cause{' '}
-          <select value={cause} onChange={(e) => setCause(e.target.value)}>
-            <option value="">All</option>
-            {v.by_cause.map((r: any) => (
-              <option key={r.cause} value={r.cause}>
-                {r.cause}
-              </option>
-            ))}
-          </select>
-        </label>
-      </>
+            {(['complexity', 'archetype'] as const).map((dim) => {
+              const values = Array.from(
+                new Set((v.episodes as any[]).map((e) => e[dim]).filter(Boolean)),
+              ) as string[];
+              if (!values.length) return null;
+              const [value, setValue] =
+                dim === 'complexity' ? [complexity, setComplexity] : [archetype, setArchetype];
+              return (
+                <label key={dim}>
+                  {dim === 'complexity' ? 'Complexity' : 'Archetype'}{' '}
+                  <select value={value} onChange={(e) => setValue(e.target.value)}>
+                    <option value="">All</option>
+                    {values.map((x) => (
+                      <option key={x} value={x}>
+                        {x}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              );
+            })}
+            <label>
+              Cause{' '}
+              <select value={cause} onChange={(e) => setCause(e.target.value)}>
+                <option value="">All</option>
+                {v.by_cause.map((r: any) => (
+                  <option key={r.cause} value={r.cause}>
+                    {r.cause}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
         }
         resetKey={`${model}|${cause}|${complexity}|${archetype}`}
         head={['Episode', 'Model', 'Score', 'Likely cause', 'Failed criteria', 'SME', '']}
@@ -845,7 +869,8 @@ function FailuresView({ id, v, models }: { id: string; v: any; models: Model[] }
           e.model,
           e.score ?? e.state,
           e.likely_cause ?? '—',
-          e.failed_criteria.join(', ') + (e.final_wrapper_missing ? ' · final sent without its wrapper' : ''),
+          e.failed_criteria.join(', ') +
+            (e.final_wrapper_missing ? ' · final sent without its wrapper' : ''),
           e.sme,
           <Link key="d" href={drill(id, 'review', e.episode_id)}>
             {e.diagnosis ?? 'Diagnose'}
@@ -1416,7 +1441,13 @@ function PdfPreview({ id }: { id: string }) {
   const [details, setDetails] = useState(false);
   const [appendix, setAppendix] = useState<'failed' | 'all'>('failed');
   const base = wsBase(ws) + '/runs/' + id + '/report';
-  type Job = { id: string; scope: string; state: string; revision: number | null; error: string | null };
+  type Job = {
+    id: string;
+    scope: string;
+    state: string;
+    revision: number | null;
+    error: string | null;
+  };
   const jobList = useData<Job[]>(base + '/jobs');
   const active = jobList.data?.some((job) => job.state === 'queued' || job.state === 'running');
   useEffect(() => {
@@ -1428,8 +1459,9 @@ function PdfPreview({ id }: { id: string }) {
   const summary = jobList.data?.find((job) => job.scope === 'summary' && job.state === 'done');
   const shown = revision ?? summary?.revision;
   const href = shown ? base + '/pdf/' + shown : '';
-  const count = useData<{ total: number }>(details
-    ? base + '/cases?outcome=' + (appendix === 'failed' ? 'unsuccessful' : 'all') : null);
+  const count = useData<{ total: number }>(
+    details ? base + '/cases?outcome=' + (appendix === 'failed' ? 'unsuccessful' : 'all') : null,
+  );
   const [blob, setBlob] = useState<string | null>(null);
   useEffect(() => {
     setBlob(null);
@@ -1445,7 +1477,10 @@ function PdfPreview({ id }: { id: string }) {
         if (controller.signal.aborted) return;
         url = URL.createObjectURL(body);
         setBlob(url);
-      }).catch(() => { if (!controller.signal.aborted) setBlob(null); });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setBlob(null);
+      });
     return () => {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
@@ -1479,16 +1514,30 @@ function PdfPreview({ id }: { id: string }) {
         <h3>Report exports</h3>
         <div className="row">
           <Link href={'/gym/runs/' + id + '/report'}>Back to report</Link>
-          {href && <a className="primary" href={href} download>Download PDF</a>}
+          {href && (
+            <a className="primary" href={href} download>
+              Download PDF
+            </a>
+          )}
         </div>
       </div>
       <p>The standard report contains 11 pages. The case appendix is optional.</p>
-      <label><input type="checkbox" checked={details} onChange={(event) => setDetails(event.target.checked)} />
-        Include detailed case analysis</label>
+      <label>
+        <input
+          type="checkbox"
+          checked={details}
+          onChange={(event) => setDetails(event.target.checked)}
+        />
+        Include detailed case analysis
+      </label>
       {details && (
         <div className="row">
-          <label>Appendix scope
-            <select value={appendix} onChange={(event) => setAppendix(event.target.value as 'failed' | 'all')}>
+          <label>
+            Appendix scope
+            <select
+              value={appendix}
+              onChange={(event) => setAppendix(event.target.value as 'failed' | 'all')}
+            >
               <option value="failed">Failed cases only</option>
               <option value="all">All cases</option>
             </select>
@@ -1496,19 +1545,32 @@ function PdfPreview({ id }: { id: string }) {
           {count.data && <small>{count.data.total} model episodes</small>}
         </div>
       )}
-      <button onClick={enqueue}>{details ? 'Generate detailed PDF' : 'Generate standard PDF'}</button>
+      <button onClick={enqueue}>
+        {details ? 'Generate detailed PDF' : 'Generate standard PDF'}
+      </button>
       <Failure error={failure} />
       <Failure error={jobList.error} />
-      <ul>{jobList.data?.slice(0, 10).map((job) => (
-        <li key={job.id}>
-          {job.scope === 'summary' ? 'Standard report' : job.scope === 'failed' ? 'Failed cases' : 'All cases'} · {job.state}
-          {job.error && ' · ' + job.error}
-          {job.revision && <button onClick={() => setRevision(job.revision)}>Preview revision {job.revision}</button>}
-          {job.scope !== 'summary' && (job.state === 'queued' || job.state === 'running') && (
-            <button onClick={() => cancel(job)}>Cancel export</button>
-          )}
-        </li>
-      ))}</ul>
+      <ul>
+        {jobList.data?.slice(0, 10).map((job) => (
+          <li key={job.id}>
+            {job.scope === 'summary'
+              ? 'Standard report'
+              : job.scope === 'failed'
+                ? 'Failed cases'
+                : 'All cases'}{' '}
+            · {job.state}
+            {job.error && ' · ' + job.error}
+            {job.revision && (
+              <button onClick={() => setRevision(job.revision)}>
+                Preview revision {job.revision}
+              </button>
+            )}
+            {job.scope !== 'summary' && (job.state === 'queued' || job.state === 'running') && (
+              <button onClick={() => cancel(job)}>Cancel export</button>
+            )}
+          </li>
+        ))}
+      </ul>
       {blob && <iframe title="Report PDF" src={blob} className="pdf" />}
     </section>
   );
@@ -1526,7 +1588,9 @@ function errorCodes(codes: Record<string, number> | undefined) {
 // Query breadth (owner, 3 Dec 2026): rows matched, broad queries and rows matched per decisive record, from the
 // environment's call log (breadth.ts); unknown when the call log doesn't say, never estimated.
 function shownOf(x: any) {
-  return x?.decisive === null || x?.decisive === undefined ? '—' : `${x.decisive_shown} of ${x.decisive}`;
+  return x?.decisive === null || x?.decisive === undefined
+    ? '—'
+    : `${x.decisive_shown} of ${x.decisive}`;
 }
 
 function DataSearchView({ id, d }: { id: string; d: any }) {
@@ -1649,12 +1713,16 @@ function skillCell(x: any) {
     return (
       <span>
         {x.measured ? x.value + '%' : 'Not measured'}
-        <small>{x.n} cases · {x.checks} checks</small>
+        <small>
+          {x.n} cases · {x.checks} checks
+        </small>
         {!x.measured && <small>{x.note.replace(/^not measured: /i, '')}</small>}
         {x.excluded_checks?.not_exercised > 0 && (
           <small>{x.excluded_checks.not_exercised} checks not exercised</small>
         )}
-        {x.excluded_checks?.unscored > 0 && <small>{x.excluded_checks.unscored} checks unscored</small>}
+        {x.excluded_checks?.unscored > 0 && (
+          <small>{x.excluded_checks.unscored} checks unscored</small>
+        )}
       </span>
     );
   }
@@ -1720,7 +1788,9 @@ function SkillsView({ id, d }: { id: string; d: any }) {
         />
       )}
       {/* D-194 A ("F: flag only"): instruction-following misses, counted and shown, with no score effect. */}
-      {Object.values(d.instruction_following ?? {}).some((x: any) => x.final_wrapper_missing > 0) && (
+      {Object.values(d.instruction_following ?? {}).some(
+        (x: any) => x.final_wrapper_missing > 0,
+      ) && (
         <ModelTable
           head={['Model', 'Instruction following: final answers without their wrapper']}
           rows={Object.entries(d.instruction_following).map(([m, x]: [string, any]) => [
@@ -1803,12 +1873,15 @@ function SkillsView({ id, d }: { id: string; d: any }) {
           {Object.entries(cmp.version_notes ?? {}).map(([system, n]: [string, any]) => (
             <p key={system} className="banner" role="note">
               <strong>
-                {system}: v{n.first_version} ({cmp.first.run_id}) vs v{n.second_version} ({cmp.second.run_id})
+                {system}: v{n.first_version} ({cmp.first.run_id}) vs v{n.second_version} (
+                {cmp.second.run_id})
               </strong>
               {' · '}
               {n.differs.length
                 ? 'settings that differ: ' +
-                  n.differs.map((x: any) => `${x.setting} ${x.first ?? '—'} → ${x.second ?? '—'}`).join('; ')
+                  n.differs
+                    .map((x: any) => `${x.setting} ${x.first ?? '—'} → ${x.second ?? '—'}`)
+                    .join('; ')
                 : 'no setting differs'}
             </p>
           ))}

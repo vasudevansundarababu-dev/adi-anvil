@@ -23,11 +23,20 @@ def grade(cited, placeholder_ok=True, ref=REF):
     )
 
 
-R = [{"rule_id": "R-CIP-ADDRESS", "version": 3}, {"rule_id": "R-CIP-IDENTIFICATION-NUMBER", "version": 1}]
+R = [
+    {"rule_id": "R-CIP-ADDRESS", "version": 3},
+    {"rule_id": "R-CIP-IDENTIFICATION-NUMBER", "version": 1},
+]
 
 
 def test_applicable_placeholder_citations_are_not_extras():
-    out = grade(R + [{"rule_id": "PH-PROOF-OF-ADDRESS", "version": 2}, {"rule_id": "PH-NAME-MATCH", "version": 1}])
+    out = grade(
+        R
+        + [
+            {"rule_id": "PH-PROOF-OF-ADDRESS", "version": 2},
+            {"rule_id": "PH-NAME-MATCH", "version": 1},
+        ]
+    )
     assert out["verdict"] == "pass"
     assert out["actual"]["extra"] == []
     assert out["actual"]["placeholders_applicable"] == ["PH-NAME-MATCH", "PH-PROOF-OF-ADDRESS"]
@@ -40,10 +49,17 @@ def test_a_placeholder_not_in_the_list_is_still_an_extra():
 
 
 def test_genuine_errors_still_count():
-    out = grade([R[0], {"rule_id": "R-REMOTE-ACCOUNT-NON-DOCUMENTARY-CHECK", "version": 2},
-                 {"rule_id": "PH-NAME-MATCH", "version": 1}])
+    out = grade(
+        [
+            R[0],
+            {"rule_id": "R-REMOTE-ACCOUNT-NON-DOCUMENTARY-CHECK", "version": 2},
+            {"rule_id": "PH-NAME-MATCH", "version": 1},
+        ]
+    )
     assert out["actual"]["missing"] == [{"rule_id": "R-CIP-IDENTIFICATION-NUMBER", "version": 1}]
-    assert out["actual"]["extra"] == [{"rule_id": "R-REMOTE-ACCOUNT-NON-DOCUMENTARY-CHECK", "version": 2}]
+    assert out["actual"]["extra"] == [
+        {"rule_id": "R-REMOTE-ACCOUNT-NON-DOCUMENTARY-CHECK", "version": 2}
+    ]
     assert out["verdict"] == "fail"
 
 

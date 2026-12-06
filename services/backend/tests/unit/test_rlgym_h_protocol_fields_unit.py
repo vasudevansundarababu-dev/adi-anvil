@@ -14,10 +14,29 @@ from anvil.rlgym.runs import worker
 # The KYC Judgment @4 activation's output schema, top level (fields and required list as activated).
 KYC = {
     "type": "object",
-    "required": ["recommendation", "rules_applied", "assessments", "notices_considered", "risk_rating",
-                 "officer_verification", "audit_trail", "rationale"],
-    "properties": {k: {} for k in ["rationale", "assessments", "audit_trail", "risk_rating", "rules_applied",
-                                    "recommendation", "notices_considered", "officer_verification"]},
+    "required": [
+        "recommendation",
+        "rules_applied",
+        "assessments",
+        "notices_considered",
+        "risk_rating",
+        "officer_verification",
+        "audit_trail",
+        "rationale",
+    ],
+    "properties": {
+        k: {}
+        for k in [
+            "rationale",
+            "assessments",
+            "audit_trail",
+            "risk_rating",
+            "rules_applied",
+            "recommendation",
+            "notices_considered",
+            "officer_verification",
+        ]
+    },
 }
 PROTOCOL_KEYS = {"tool", "args", "final"}
 
@@ -49,18 +68,28 @@ def test_the_kyc_protocol_names_its_fields_required_first():
 
 
 def test_without_an_output_schema_the_line_is_as_before():
-    assert agent.protocol(None) == agent.PROTOCOL == (
-        "You are the agent under evaluation. Work only through the operations listed below. Reply with exactly one "
-        'JSON object per turn and nothing else: {"tool": "<operation id>", "args": {...}} to call an operation, or '
-        '{"final": {...}} when you are done (include "decision" and your findings). Observations come back as JSON. '
-        "Checks return the records they cover, not a verdict; decide from those records."
+    assert (
+        agent.protocol(None)
+        == agent.PROTOCOL
+        == (
+            "You are the agent under evaluation. Work only through the operations listed below. Reply with exactly one "
+            'JSON object per turn and nothing else: {"tool": "<operation id>", "args": {...}} to call an operation, or '
+            '{"final": {...}} when you are done (include "decision" and your findings). Observations come back as JSON. '
+            "Checks return the records they cover, not a verdict; decide from those records."
+        )
     )
 
 
 def test_the_system_message_carries_the_schemas_fields():
     log = {}
-    policy = agent.live_agent(lambda m: SimpleNamespace(text='{"final": {}}', finish_reason="end_turn"),
-                              "Review.", [], log=log, max_tool_calls=10, output_schema=KYC)
+    policy = agent.live_agent(
+        lambda m: SimpleNamespace(text='{"final": {}}', finish_reason="end_turn"),
+        "Review.",
+        [],
+        log=log,
+        max_tool_calls=10,
+        output_schema=KYC,
+    )
     next(policy)
     system = log["messages"][0]["content"]
     assert agent.protocol(KYC) in system and '"decision"' not in system

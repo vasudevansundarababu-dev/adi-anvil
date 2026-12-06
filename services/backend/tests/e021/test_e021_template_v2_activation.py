@@ -18,10 +18,23 @@ REFUSE = [{"operation_id": "rating.change", "reason": "Level 2 may not change a 
 
 
 def doc(v2=True, **extra):
-    d = {"template_id": f"tpl-v2-{uuid.uuid4().hex[:8]}", "key": "neutral", "version": 1, "name": "Neutral v2",
-         "mode": "single_agent", "bindings": [], "criteria": [], "workflow": {"nodes": [], "edges": []},
-         "case_dimensions": {}, "pass_mark": 75, "forge_template_id": "tpl-neutral", "forge_version": 1,
-         "channel": "test", **({"authoring_profile": copy.deepcopy(PROFILE), "refuse": REFUSE} if v2 else {}), **extra}
+    d = {
+        "template_id": f"tpl-v2-{uuid.uuid4().hex[:8]}",
+        "key": "neutral",
+        "version": 1,
+        "name": "Neutral v2",
+        "mode": "single_agent",
+        "bindings": [],
+        "criteria": [],
+        "workflow": {"nodes": [], "edges": []},
+        "case_dimensions": {},
+        "pass_mark": 75,
+        "forge_template_id": "tpl-neutral",
+        "forge_version": 1,
+        "channel": "test",
+        **({"authoring_profile": copy.deepcopy(PROFILE), "refuse": REFUSE} if v2 else {}),
+        **extra,
+    }
     d["spec_sha256"] = templates.content_sha256(d)
     return d
 
@@ -31,15 +44,22 @@ def test_a_v2_template_activates_without_template_criteria_and_shows_its_output_
         row, created = templates.activate(c, ws, STUDIO, doc())
         c.commit()
     assert created and row["state"] == "active"
-    assert row["checks"]["known_case_tests"] == "0 of 0" and row["checks"]["known_case_tests_passed"] is True
-    assert row["authoring_profile"]["profileId"] == "neutral-investigation" and row["refuse"] == REFUSE
+    assert (
+        row["checks"]["known_case_tests"] == "0 of 0"
+        and row["checks"]["known_case_tests_passed"] is True
+    )
+    assert (
+        row["authoring_profile"]["profileId"] == "neutral-investigation" and row["refuse"] == REFUSE
+    )
     # The agent's output fields are the template's outputContract, sent as output_schema or not.
     assert row["output_schema"] == PROFILE["outputContract"]
 
 
 def test_a_v2_template_that_sends_the_same_output_schema_activates(ws):  # noqa: F811
     with app(ws) as c:
-        row, _ = templates.activate(c, ws, STUDIO, doc(output_schema=copy.deepcopy(PROFILE["outputContract"])))
+        row, _ = templates.activate(
+            c, ws, STUDIO, doc(output_schema=copy.deepcopy(PROFILE["outputContract"]))
+        )
         c.commit()
     assert row["state"] == "active" and row["output_schema"] == PROFILE["outputContract"]
 
@@ -50,8 +70,11 @@ def test_a_v2_template_whose_output_schema_differs_from_its_contract_is_refused(
         templates.activate(c, ws, STUDIO, doc(output_schema=other))
     assert e.value.code == "VALIDATION_FAILED" and "output_schema differs" in e.value.message
     with app(ws) as c:
-        check = next(ch for ch in templates.validate(c, ws, doc(output_schema=other))["checks"]
-                     if ch["check"] == "template_v2_valid")
+        check = next(
+            ch
+            for ch in templates.validate(c, ws, doc(output_schema=other))["checks"]
+            if ch["check"] == "template_v2_valid"
+        )
     assert check["ok"] is False and "output_schema differs" in check["reason"]
 
 
@@ -65,16 +88,20 @@ def test_a_binding_kind_a_project_rule_cant_hold_is_refused_at_activation(ws):  
     """A project created from the template stores each binding's kind in its selection rules, which hold pinned,
     same_data or latest. latest_qualified (the evaluator rules' word) would fail the project's first export, so the
     activation is refused first, and /templates/validate says the same."""
+
     def binding(**rule):
         return [{"alias": "aml", "contract_id": "aml-engine", "rule": rule}]
 
-    for rule, says in (({"kind": "latest_qualified"}, "is not one of pinned, same_data, latest"),
-                       ({"kind": "pinned"}, "names its pinned_version_id"),
-                       ({"kind": "same_data"}, "names its seed_family")):
+    for rule, says in (
+        ({"kind": "latest_qualified"}, "is not one of pinned, same_data, latest"),
+        ({"kind": "pinned"}, "names its pinned_version_id"),
+        ({"kind": "same_data"}, "names its seed_family"),
+    ):
         for call in (templates.activate, templates.validate):
             with app(ws) as c, pytest.raises(GymError) as e:
-                call(c, ws, STUDIO, doc(bindings=binding(**rule))) if call is templates.activate else \
-                    call(c, ws, doc(bindings=binding(**rule)))
+                call(
+                    c, ws, STUDIO, doc(bindings=binding(**rule))
+                ) if call is templates.activate else call(c, ws, doc(bindings=binding(**rule)))
             assert e.value.code == "VALIDATION_FAILED" and says in e.value.message
     # latest is accepted (nothing of the contract is released here, so the activation is stored blocked, not refused).
     with app(ws) as c:

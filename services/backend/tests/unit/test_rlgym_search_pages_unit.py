@@ -10,8 +10,15 @@ import pytest
 
 from anvil.rlgym.common import GymError, paginate
 
-ROWS = [{"id": f"m-{i:02d}", "name": f"Model {i}", "provider": "anthropic" if i % 2 else "together",
-         "state": "active" if i % 3 else "revoked"} for i in range(60)]
+ROWS = [
+    {
+        "id": f"m-{i:02d}",
+        "name": f"Model {i}",
+        "provider": "anthropic" if i % 2 else "together",
+        "state": "active" if i % 3 else "revoked",
+    }
+    for i in range(60)
+]
 FIELDS = ("id", "name", "provider", "state")
 
 
@@ -68,7 +75,7 @@ def test_each_list_route_pages(module, route):
 
     src = inspect.getsource(importlib.import_module(module))
     start = src.index(f"@r.get(W + {route})")
-    body = src[start:src.index("@r.", start + 10)]
+    body = src[start : src.index("@r.", start + 10)]
     assert "page: int | None = None" in body and "paginate(" in body
 
 
@@ -77,10 +84,10 @@ def test_approvals_filter_by_state_and_keys_stay_masked():
 
     src = inspect.getsource(routes)
     start = src.index('@r.get(W + "/live/approvals")')
-    body = src[start:src.index("@r.", start + 10)]
+    body = src[start : src.index("@r.", start + 10)]
     assert "state: str | None = None" in body and 'r["state"] == state' in body
     start = src.index('@r.get(W + "/keys")')
-    body = src[start:src.index("@r.", start + 10)]
+    body = src[start : src.index("@r.", start + 10)]
     assert "service.list_keys(" in body and "secret" not in body.replace("secrets", "")
 
 
@@ -91,8 +98,11 @@ def test_the_six_pages_have_search_pager_and_url_state():
     admin = (web / "Admin.tsx").read_text()
     models = (web / "Models.tsx").read_text()
     live = (web / "Live.tsx").read_text()
-    for name, src, count in (("Admin (environments, evaluators, templates)", admin, 3), ("Models (models, keys)", models, 2),
-                             ("Live approvals", live, 1)):
+    for name, src, count in (
+        ("Admin (environments, evaluators, templates)", admin, 3),
+        ("Models (models, keys)", models, 2),
+        ("Live approvals", live, 1),
+    ):
         assert src.count("useListQuery(") >= count, name
         assert src.count("<Pager ") >= count, name
     assert "Search approvals" in live and "Search keys" in models

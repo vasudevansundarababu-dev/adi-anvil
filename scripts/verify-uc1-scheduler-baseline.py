@@ -23,10 +23,14 @@ SIGNED = [f"TRG-US-{n}" for n in (1015, 1064, 1022, 1118, 1007, 1062, 1097, 1130
 
 
 def connect():
-    for delay in (.4, .8, 1.6, None):
+    for delay in (0.4, 0.8, 1.6, None):
         try:
-            return psycopg.connect(setting("MIGRATION_DATABASE_URL"), row_factory=dict_row,
-                                   options="-c default_transaction_read_only=on", connect_timeout=5)
+            return psycopg.connect(
+                setting("MIGRATION_DATABASE_URL"),
+                row_factory=dict_row,
+                options="-c default_transaction_read_only=on",
+                connect_timeout=5,
+            )
         except psycopg.OperationalError:
             if delay is None:
                 raise
@@ -53,12 +57,16 @@ def main(approved_path, plan_path, authoring_path):
         assert sha(body["plan"]["enterprise_metrics"]) == approved["protocol_sha256"]
         native_plan = body["plan"]["own_cases"]
         assert set(native_plan) == {"case_ids"} and set(native_plan["case_ids"]) == set(SIGNED)
-        task, = db.execute(
+        (task,) = db.execute(
             """SELECT t.id, t.task_id, t.revision, t.package_sha256, t.case_selector
                FROM suites.suite_tasks s JOIN projects.task_imports t ON t.id=s.task_import_id
-               WHERE s.suite_version_id=%s AND t.workspace_id=%s""", (SUITE, workspace_id)
+               WHERE s.suite_version_id=%s AND t.workspace_id=%s""",
+            (SUITE, workspace_id),
         ).fetchall()
-        assert str(task["id"]) == baseline["task_import_id"] and task["revision"] == baseline["task_revision"] == 9
+        assert (
+            str(task["id"]) == baseline["task_import_id"]
+            and task["revision"] == baseline["task_revision"] == 9
+        )
         assert task["package_sha256"] == baseline["package_sha256"]
         imported = sampling.task_case_ids(task)
         assert task["package_sha256"] == authoring["pins"]["package_sha256"]
@@ -76,20 +84,44 @@ def main(approved_path, plan_path, authoring_path):
         ).fetchone()
         assert historical
         prior_activity = approved["live_activity_before_after"]
-        activity = db.execute("""SELECT (SELECT count(*) FROM runs.runs) AS runs,
+        activity = db.execute(
+            """SELECT (SELECT count(*) FROM runs.runs) AS runs,
                                      count(*) AS ledger_rows, count(*) FILTER (WHERE use='judge') AS judge_rows,
                                      coalesce(sum(cost_usd),0)::text AS spend_usd
-                                 FROM systems.live_calls WHERE workspace_id=%s""", (workspace_id,)).fetchone()
+                                 FROM systems.live_calls WHERE workspace_id=%s""",
+            (workspace_id,),
+        ).fetchone()
         assert activity == prior_activity
-    print(json.dumps({"milestone": "M0", "status": "PASS", "suite_id": SUITE, "suite_version": 12,
-                      "suite_sha256": row["suite_sha256"], "protocol_sha256": approved["protocol_sha256"],
-                      "task_import_id": str(task["id"]), "task_id": task["task_id"], "revision": task["revision"],
-                      "import_sha256": task["package_sha256"], "imported_case_count": len(imported),
-                      "authoring_comparison_sha256": AUTHORING, "import_selector_order_sha256": sha(imported),
-                      "signed": SIGNED, "signed_sha256": sha(SIGNED), "native": effective, "native_sha256": sha(effective),
-                      "run_0277_manifest_sha256": historical["manifest_sha256"],
-                      "serving_counts_match_m4": {key: activity[key] for key in ("runs", "ledger_rows", "judge_rows")},
-                      "provider_calls": 0, "ledger_delta": 0}, indent=2))
+    print(
+        json.dumps(
+            {
+                "milestone": "M0",
+                "status": "PASS",
+                "suite_id": SUITE,
+                "suite_version": 12,
+                "suite_sha256": row["suite_sha256"],
+                "protocol_sha256": approved["protocol_sha256"],
+                "task_import_id": str(task["id"]),
+                "task_id": task["task_id"],
+                "revision": task["revision"],
+                "import_sha256": task["package_sha256"],
+                "imported_case_count": len(imported),
+                "authoring_comparison_sha256": AUTHORING,
+                "import_selector_order_sha256": sha(imported),
+                "signed": SIGNED,
+                "signed_sha256": sha(SIGNED),
+                "native": effective,
+                "native_sha256": sha(effective),
+                "run_0277_manifest_sha256": historical["manifest_sha256"],
+                "serving_counts_match_m4": {
+                    key: activity[key] for key in ("runs", "ledger_rows", "judge_rows")
+                },
+                "provider_calls": 0,
+                "ledger_delta": 0,
+            },
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

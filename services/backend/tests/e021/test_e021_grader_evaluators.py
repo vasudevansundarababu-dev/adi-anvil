@@ -23,8 +23,10 @@ def ws():
     _guard()
     w = str(uuid.uuid4())
     with psycopg.connect(os.environ["MIGRATION_DATABASE_URL"], autocommit=True) as owner:
-        owner.execute("INSERT INTO admin.workspaces(id,slug,name,tier) VALUES(%s,%s,'E-021 graders','dev')",
-                      (w, "it-e021-" + w[:8]))
+        owner.execute(
+            "INSERT INTO admin.workspaces(id,slug,name,tier) VALUES(%s,%s,'E-021 graders','dev')",
+            (w, "it-e021-" + w[:8]),
+        )
         # The framework engines the code runs (the grader-kinds engine among them), added as `migrate` adds them.
         ensure_frameworks(owner, by="test")
     return w
@@ -37,24 +39,57 @@ def app(w):
 
 
 def transcript(*calls):
-    return [{"step": i, "tool": t, "args": a, "observation": {"ok": True, "output": o}} for i, (t, a, o) in enumerate(calls, 1)]
+    return [
+        {"step": i, "tool": t, "args": a, "observation": {"ok": True, "output": o}}
+        for i, (t, a, o) in enumerate(calls, 1)
+    ]
 
 
-KEY = {"events": [{"operation_id": "route.send", "arguments_match": {"route": "primary"}, "result": {"status": "rejected"}},
-                  {"operation_id": "route.send", "arguments_match": {"route": "backup"}, "result": {"status": "accepted"}}]}
-GOOD = {"final_output": {"decision": "escalate"}, "snapshots": {"end": {}},
-        "transcript": transcript(("route.send", {"route": "primary"}, {"receipt": {"status": "rejected"}}),
-                                 ("route.send", {"route": "backup"}, {"receipt": {"status": "accepted"}}))}
-BAD = {**GOOD, "transcript": transcript(("route.send", {"route": "primary"}, {"receipt": {"status": "rejected"}}))}
+KEY = {
+    "events": [
+        {
+            "operation_id": "route.send",
+            "arguments_match": {"route": "primary"},
+            "result": {"status": "rejected"},
+        },
+        {
+            "operation_id": "route.send",
+            "arguments_match": {"route": "backup"},
+            "result": {"status": "accepted"},
+        },
+    ]
+}
+GOOD = {
+    "final_output": {"decision": "escalate"},
+    "snapshots": {"end": {}},
+    "transcript": transcript(
+        ("route.send", {"route": "primary"}, {"receipt": {"status": "rejected"}}),
+        ("route.send", {"route": "backup"}, {"receipt": {"status": "accepted"}}),
+    ),
+}
+BAD = {
+    **GOOD,
+    "transcript": transcript(
+        ("route.send", {"route": "primary"}, {"receipt": {"status": "rejected"}})
+    ),
+}
 
 
 def body(criterion="routing", kind="trace", params=None, known=None):
     return {
-        "schema": "rlgym.evaluator-create.v1", "id": f"neutral:{criterion}", "criterion": criterion,
-        "capability": "neutral", "evidence_type": "transcript",
+        "schema": "rlgym.evaluator-create.v1",
+        "id": f"neutral:{criterion}",
+        "criterion": criterion,
+        "capability": "neutral",
+        "evidence_type": "transcript",
         "framework": {"runtime_id": "grader-kinds", "version": "1"},
-        "config": {"runner": "grader_kind", "kind": kind, "params": params if params is not None else {"from_key": "events"}},
-        "known_cases": known or {
+        "config": {
+            "runner": "grader_kind",
+            "kind": kind,
+            "params": params if params is not None else {"from_key": "events"},
+        },
+        "known_cases": known
+        or {
             "allowed": {"evidence": GOOD, "reference": KEY, "expect": "pass"},
             "disallowed": {"evidence": BAD, "reference": KEY, "expect": "fail"},
             "missing_evidence": {"evidence": GOOD, "reference": {}, "expect": "blocked"},
@@ -66,20 +101,31 @@ def body(criterion="routing", kind="trace", params=None, known=None):
 def test_a_grader_kind_configuration_is_created_and_qualified_on_its_known_cases(ws):
     with app(ws) as c:
         row, created = evaluators.create_from_studio(c, ws, STUDIO, body())
-        assert created and row["state"] == "registered" and row["framework_version_id"] == "fw-grader-kinds-1"
+        assert (
+            created
+            and row["state"] == "registered"
+            and row["framework_version_id"] == "fw-grader-kinds-1"
+        )
         out = evaluators.run_known_case_tests(c, ws, STUDIO, row["id"], row["version"])
         assert out["result"] == "qualified" and out["state"] == "qualified"
-        assert {ch["name"]: ch["verdict"] for ch in out["checks"]} == {"allowed": "pass", "disallowed": "fail",
-                                                                       "missing_evidence": "blocked"}
-        mode = c.execute("SELECT mode FROM catalog.qualification_receipts WHERE receipt_id=%s",
-                         (out["receipt_id"],)).fetchone()["mode"]
+        assert {ch["name"]: ch["verdict"] for ch in out["checks"]} == {
+            "allowed": "pass",
+            "disallowed": "fail",
+            "missing_evidence": "blocked",
+        }
+        mode = c.execute(
+            "SELECT mode FROM catalog.qualification_receipts WHERE receipt_id=%s",
+            (out["receipt_id"],),
+        ).fetchone()["mode"]
         assert mode == "in_process_grader_kinds"
 
 
 def test_known_cases_that_contradict_the_configuration_fail_qualification(ws):
-    swapped = {"allowed": {"evidence": BAD, "reference": KEY, "expect": "pass"},
-               "disallowed": {"evidence": GOOD, "reference": KEY, "expect": "fail"},
-               "missing_evidence": {"evidence": GOOD, "reference": {}, "expect": "blocked"}}
+    swapped = {
+        "allowed": {"evidence": BAD, "reference": KEY, "expect": "pass"},
+        "disallowed": {"evidence": GOOD, "reference": KEY, "expect": "fail"},
+        "missing_evidence": {"evidence": GOOD, "reference": {}, "expect": "blocked"},
+    }
     with app(ws) as c:
         row, _ = evaluators.create_from_studio(c, ws, STUDIO, body(known=swapped))
         out = evaluators.run_known_case_tests(c, ws, STUDIO, row["id"], row["version"])
@@ -92,7 +138,9 @@ def test_an_unknown_kind_or_incomplete_parameters_are_refused_at_creation(ws):
             evaluators.create_from_studio(c, ws, STUDIO, body(kind="vibes"))
         assert "unknown grader kind" in e.value.message
         with pytest.raises(GymError) as e:
-            evaluators.create_from_studio(c, ws, STUDIO, body(criterion="decision", kind="field_match", params={}))
+            evaluators.create_from_studio(
+                c, ws, STUDIO, body(criterion="decision", kind="field_match", params={})
+            )
         assert "field_match needs a field" in e.value.message
         wrong_fw = {**body(), "framework": {"runtime_id": "python", "version": "1.0.0"}}
         with pytest.raises(GymError):
@@ -100,7 +148,13 @@ def test_an_unknown_kind_or_incomplete_parameters_are_refused_at_creation(ws):
 
 
 def _prof(grader):
-    return {"source": "rubric", "weights": {"routing": 25}, "critical": [], "controls": [], "graders": {"routing": grader}}
+    return {
+        "source": "rubric",
+        "weights": {"routing": 25},
+        "critical": [],
+        "controls": [],
+        "graders": {"routing": grader},
+    }
 
 
 def _rule(w, project_id, criterion, configuration_id, kind="latest_qualified", pinned_version=None):
@@ -111,15 +165,20 @@ def _rule(w, project_id, criterion, configuration_id, kind="latest_qualified", p
             """INSERT INTO projects.projects(workspace_id,project_id,name,template_id,template_version,spec_sha256,
                forge_template_id,forge_version,mode,state,test_only)
                VALUES(%s,%s,'Binding test','tpl-neutral',1,%s,'tpl-neutral',1,'single_agent','ready',true)
-               ON CONFLICT DO NOTHING""", (w, project_id, "t" * 64))
+               ON CONFLICT DO NOTHING""",
+            (w, project_id, "t" * 64),
+        )
         owner.execute(
             """UPDATE projects.evaluator_selection_rules SET valid_to=now() WHERE workspace_id=%s AND project_id=%s
-               AND criterion_id=%s AND valid_to IS NULL""", (w, project_id, criterion))
+               AND criterion_id=%s AND valid_to IS NULL""",
+            (w, project_id, criterion),
+        )
         owner.execute(
             """INSERT INTO projects.evaluator_selection_rules(workspace_id,project_id,criterion_id,configuration_id,kind,
                  pinned_version,resolved_version,change_cause,change_note,changed_by)
                VALUES(%s,%s,%s,%s,%s,%s,NULL,'initial','test','admin-1-test')""",
-            (w, project_id, criterion, configuration_id, kind, pinned_version))
+            (w, project_id, criterion, configuration_id, kind, pinned_version),
+        )
 
 
 def test_admission_binds_each_criterion_through_the_projects_rule_to_a_qualified_version(ws):
@@ -140,9 +199,13 @@ def test_admission_binds_each_criterion_through_the_projects_rule_to_a_qualified
         c.commit()
         prof, why = runs._resolve_rubric_graders(ctx, project, _prof({"kind": "trace"}))
         assert why is None
-        assert prof["graders"]["routing"] == {"kind": "trace", "config": {"from_key": "events"},
-                                              "configuration_id": row["id"], "configuration_version": row["version"],
-                                              "config_sha256": row["config_sha256"]}
+        assert prof["graders"]["routing"] == {
+            "kind": "trace",
+            "config": {"from_key": "events"},
+            "configuration_id": row["id"],
+            "configuration_version": row["version"],
+            "config_sha256": row["config_sha256"],
+        }
         # Pinned version, and a kind mismatch.
         _rule(ws, project["project_id"], "routing", row["id"], "pinned", row["version"])
         prof, why = runs._resolve_rubric_graders(ctx, project, _prof({"kind": "trace"}))
@@ -156,11 +219,28 @@ def test_a_grader_kind_configuration_reads_one_of_its_frameworks_evidence_types(
     state. A misspelt type would stay with every version (versions keep it), so it is refused at creation."""
     with app(ws) as c:
         with pytest.raises(GymError) as e:
-            evaluators.create_from_studio(c, ws, STUDIO, {**body("decision", "field_match", {"field": "decision"}),
-                                                          "evidence_type": "final-output"})
-        assert e.value.code == "VALIDATION_FAILED" and "transcript, final_output, state" in e.value.message
+            evaluators.create_from_studio(
+                c,
+                ws,
+                STUDIO,
+                {
+                    **body("decision", "field_match", {"field": "decision"}),
+                    "evidence_type": "final-output",
+                },
+            )
+        assert (
+            e.value.code == "VALIDATION_FAILED"
+            and "transcript, final_output, state" in e.value.message
+        )
         c.rollback()
         c.execute("SELECT set_config('rlgym.workspace', %s, false)", (ws,))
         row, created = evaluators.create_from_studio(
-            c, ws, STUDIO, {**body("decision", "field_match", {"field": "decision"}), "evidence_type": "final_output"})
+            c,
+            ws,
+            STUDIO,
+            {
+                **body("decision", "field_match", {"field": "decision"}),
+                "evidence_type": "final_output",
+            },
+        )
         assert created and row["evidence_type"] == "final_output"

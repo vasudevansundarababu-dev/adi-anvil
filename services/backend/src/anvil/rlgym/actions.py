@@ -71,7 +71,12 @@ def _system_probe(ctx, subject, params):
     from anvil.rlgym.systems import service
 
     sid, _, v = subject.rpartition("@")
-    require(sid and v.isdigit(), "VALIDATION_FAILED", "subject must be system_id@version", field="subject")
+    require(
+        sid and v.isdigit(),
+        "VALIDATION_FAILED",
+        "subject must be system_id@version",
+        field="subject",
+    )
     return service.probe_system(ctx, sid, int(v))
 
 
@@ -100,7 +105,9 @@ def href(kind, subject, result):
         return f"/gym/runs/{subject}"
     if kind in ("evaluator_fix", "evaluator_test"):
         v = result.get("version", (result.get("configuration") or {}).get("version"))
-        return f"/gym/admin/evaluators/{quote(subject, safe='')}" + (f"/{v}" if v is not None else "")
+        return f"/gym/admin/evaluators/{quote(subject, safe='')}" + (
+            f"/{v}" if v is not None else ""
+        )
     if kind == "system_probe":
         return "/gym/admin/models"
     if kind == "key_test":
@@ -125,11 +132,23 @@ def view(row):
         return None
     out = {
         k: row.get(k)
-        for k in ("id", "kind", "subject", "params", "state", "result", "error", "error_code", "requested_by")
+        for k in (
+            "id",
+            "kind",
+            "subject",
+            "params",
+            "state",
+            "result",
+            "error",
+            "error_code",
+            "requested_by",
+        )
     }
     out.update(
         label=KINDS.get(row["kind"], {}).get("label", row["kind"]),
-        href=href(row["kind"], row["subject"], row.get("result")) if row.get("state") == "done" else None,
+        href=href(row["kind"], row["subject"], row.get("result"))
+        if row.get("state") == "done"
+        else None,
         created_at=row.get("created_at"),
         started_at=row.get("started_at"),
         finished_at=row.get("finished_at"),
@@ -209,7 +228,9 @@ def finish(c, job, result=None, error=None, code=None):
 
 
 def _workspace(c, ws):
-    row = c.execute("SELECT id, slug, name, tier FROM admin.workspaces WHERE id=%s", (ws,)).fetchone()
+    row = c.execute(
+        "SELECT id, slug, name, tier FROM admin.workspaces WHERE id=%s", (ws,)
+    ).fetchone()
     require(row, "NOT_FOUND", "Workspace not found")
     return row
 
@@ -218,11 +239,22 @@ def _actor(c, ws, user_id):
     """The person who asked, as they are now: still an active member, with their current profile."""
     member = c.execute("SELECT * FROM admin.membership(%s,%s)", (ws, user_id)).fetchone()
     if not member or member.get("status") != "active":
-        raise GymError("FORBIDDEN", "The person who started this action is no longer an active member")
-    user = c.execute(
-        "SELECT name FROM admin.users WHERE workspace_id=%s AND id=%s", (ws, user_id)
-    ).fetchone() or {}
-    return Actor(str(user_id), "person", user.get("name") or str(user_id), member["profile"], member["binding_approver"])
+        raise GymError(
+            "FORBIDDEN", "The person who started this action is no longer an active member"
+        )
+    user = (
+        c.execute(
+            "SELECT name FROM admin.users WHERE workspace_id=%s AND id=%s", (ws, user_id)
+        ).fetchone()
+        or {}
+    )
+    return Actor(
+        str(user_id),
+        "person",
+        user.get("name") or str(user_id),
+        member["profile"],
+        member["binding_approver"],
+    )
 
 
 def execute(job):
@@ -234,7 +266,9 @@ def execute(job):
             actor = _actor(c, ws, job["requested_by"])
             ctx = JobCtx(c, _workspace(c, ws), actor, job_id=job["id"])
             out = KINDS[job["kind"]]["run"](ctx, job["subject"], job["params"] or {})
-            result = _summary(c, job["kind"], job["subject"], jsonable_encoder(out), job["params"] or {})
+            result = _summary(
+                c, job["kind"], job["subject"], jsonable_encoder(out), job["params"] or {}
+            )
             result = {**(result or {}), "href": href(job["kind"], job["subject"], result)}
     except GymError as exc:
         error, code = exc.message, exc.code
@@ -248,7 +282,9 @@ def execute(job):
 
 def _workspaces():
     with system_scope() as c:
-        return [r["id"] for r in c.execute("SELECT id FROM admin.workspaces ORDER BY slug").fetchall()]
+        return [
+            r["id"] for r in c.execute("SELECT id FROM admin.workspaces ORDER BY slug").fetchall()
+        ]
 
 
 def claim(ws):
@@ -306,7 +342,11 @@ def tick():
 
 def start_action_runner(interval=1.0):
     global _started
-    if _started or os.environ.get("RLGYM_V2") != "1" or os.environ.get("RLGYM_RUNNER", "on") != "on":
+    if (
+        _started
+        or os.environ.get("RLGYM_V2") != "1"
+        or os.environ.get("RLGYM_RUNNER", "on") != "on"
+    ):
         return
     from anvil.rlgym.runs import worker
 

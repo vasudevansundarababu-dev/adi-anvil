@@ -199,14 +199,25 @@ def own_library_pins(c, sv_id):
         (sv_id,),
     ).fetchall():
         private = r["content"] if isinstance(r["content"], dict) else {}
-        pin = (private.get("pins") or {}).get("library_revision") if task_keys.is_v2(private) else None
+        pin = (
+            (private.get("pins") or {}).get("library_revision")
+            if task_keys.is_v2(private)
+            else None
+        )
         if isinstance(pin, dict) and pin.get("sha256"):
-            out.append({"task_id": r["task_id"], "revision": r["revision"],
-                        "pin": {k: pin.get(k) for k in ("id", "version", "sha256")}})
+            out.append(
+                {
+                    "task_id": r["task_id"],
+                    "revision": r["revision"],
+                    "pin": {k: pin.get(k) for k in ("id", "version", "sha256")},
+                }
+            )
     return out
 
 
-OWN_LIBRARY_PINNED = "The suite pins a library revision, but its tasks each pin their own; remove the suite's pin"
+OWN_LIBRARY_PINNED = (
+    "The suite pins a library revision, but its tasks each pin their own; remove the suite's pin"
+)
 
 
 def library_state(c, ws, sv, with_revisions=False):
@@ -231,18 +242,26 @@ def library_state(c, ws, sv, with_revisions=False):
     own = own_library_pins(c, sv["id"])
     if own:
         out["own"] = [
-            {"task_id": o["task_id"], "revision": o["revision"], **o["pin"],
-             "label": f"Revision {o['pin']['version']} · {lp.short(o['pin']['sha256'])}"}
+            {
+                "task_id": o["task_id"],
+                "revision": o["revision"],
+                **o["pin"],
+                "label": f"Revision {o['pin']['version']} · {lp.short(o['pin']['sha256'])}",
+            }
             for o in own
         ]
         if pin:
             out["problem"] = OWN_LIBRARY_PINNED
         elif env and not accepts:
-            out["problem"] = ("The tasks pin their own library revision, but the environment loads none at reset (no "
-                              "accepts_library)")
+            out["problem"] = (
+                "The tasks pin their own library revision, but the environment loads none at reset (no "
+                "accepts_library)"
+            )
         elif (accepts or {}).get("project_id"):
-            out["problem"] = ("The environment loads one project's library (its accepts_library names a project): tasks "
-                              "that pin their own revision need it without one")
+            out["problem"] = (
+                "The environment loads one project's library (its accepts_library names a project): tasks "
+                "that pin their own revision need it without one"
+            )
         return out
     if not accepts and not pin:
         return out
@@ -382,7 +401,8 @@ def validate_plan(plan):
             Profile.model_validate(plan["enterprise_metrics"])
         except ValidationError:
             raise GymError(
-                "VALIDATION_FAILED", "Invalid enterprise metric protocol. Check the v1 file shape and unique case/check references.",
+                "VALIDATION_FAILED",
+                "Invalid enterprise metric protocol. Check the v1 file shape and unique case/check references.",
                 {"field": "enterprise_metrics"},
             ) from None
 
@@ -1253,8 +1273,10 @@ def save(c, ws, actor, sv_id):
 
         ordered = sampling.ordered_case_ids(plan, _suite_tasks(c, sv_id))
         selection = {"ordered_case_ids": ordered}
-        c.execute("UPDATE suites.data_plans SET own_cases=%s WHERE workspace_id=%s AND suite_version_id=%s",
-                  (Jsonb(selection), ws, sv_id))
+        c.execute(
+            "UPDATE suites.data_plans SET own_cases=%s WHERE workspace_id=%s AND suite_version_id=%s",
+            (Jsonb(selection), ws, sv_id),
+        )
         plan["own_cases"] = selection
         plan["case_ids_sha256"] = sha(ordered)
     h = sha(frozen)
@@ -1886,7 +1908,9 @@ def view(c, ws, sv_id):
         except GymError:
             pass  # The checklist and detailed preview show the exact validation error.
     else:
-        selected_counts = {t["task_id"]: len(chosen_case_ids(t, plan)) for t in tasks if task_case_ids(t)}
+        selected_counts = {
+            t["task_id"]: len(chosen_case_ids(t, plan)) for t in tasks if task_case_ids(t)
+        }
 
     unmatched = [
         t["task_id"]
@@ -1946,8 +1970,11 @@ def view(c, ws, sv_id):
             "own_cases": {t["task_id"]: task_case_ids(t) for t in tasks if task_case_ids(t)},
             # E-023: how many variations each task's own cases name, and how many cases the plan's own-case selection
             # takes from each task (all of them without one).
-            "own_variations": {t["task_id"]: len(set(case_variants(t).values())) for t in tasks
-                               if task_case_ids(t) and case_variants(t)},
+            "own_variations": {
+                t["task_id"]: len(set(case_variants(t).values()))
+                for t in tasks
+                if task_case_ids(t) and case_variants(t)
+            },
             "own_selected": selected_counts,
             "by_application_type": {
                 k: sum(1 for t in tasks if k in _sel_types(t["case_selector"]))
@@ -1993,8 +2020,11 @@ def selector_label(sel):
     sel = sel or {}
     own = sel.get("case_ids")
     if isinstance(own, list) and own:
-        return f"{len(own)} own case{'s' if len(own) != 1 else ''}: " + ", ".join(map(str, own[:6])) + (
-            " …" if len(own) > 6 else "")
+        return (
+            f"{len(own)} own case{'s' if len(own) != 1 else ''}: "
+            + ", ".join(map(str, own[:6]))
+            + (" …" if len(own) > 6 else "")
+        )
     types = sel.get("application_types") or sel.get("application_type")
     first = ", ".join(types) if isinstance(types, list) else str(types)
     return " · ".join(

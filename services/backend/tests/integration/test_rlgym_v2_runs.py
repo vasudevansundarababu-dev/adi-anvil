@@ -408,7 +408,10 @@ def test_lanes_and_serial_give_the_same_results(small_suite, monkeypatch):
         t.start()
     end = time.time() + 900
     run_path = base + f"/runs/{laned['run']['id']}"
-    while time.time() < end and admin.get(run_path).json()["data"]["state"] in ("admitted", "running"):
+    while time.time() < end and admin.get(run_path).json()["data"]["state"] in (
+        "admitted",
+        "running",
+    ):
         time.sleep(0.5)
     stop.set()
     done = admin.get(run_path).json()["data"]

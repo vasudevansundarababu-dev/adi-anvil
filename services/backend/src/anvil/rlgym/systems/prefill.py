@@ -15,7 +15,12 @@ from anvil.rlgym.common import GymError
 REFERENCE_SYSTEM = "claude-haiku-5.5-live"
 # The owner's stated setup (coordinator, 26 Nov), used only when the workspace has no Haiku reference version.
 STATED = {
-    "params": {"prompt_caching": True, "timeout_s": 300, "max_observation_chars": 100000, "max_output_tokens": 16000},
+    "params": {
+        "prompt_caching": True,
+        "timeout_s": 300,
+        "max_observation_chars": 100000,
+        "max_output_tokens": 16000,
+    },
     "limits": {"spend_per_episode_usd": 3, "rpm": 30},
 }
 
@@ -40,8 +45,14 @@ _CACHE_HOSTED = (
     "conversation append-only so a cached prefix can be reused. Check {name}'s documentation for this model; cached "
     "tokens are metered here at the full input price."
 )
-_NAMES = {"together": "Together", "fireworks": "Fireworks", "groq": "Groq", "openrouter": "OpenRouter",
-          "mistral": "Mistral", "mock": "the controlled mock"}
+_NAMES = {
+    "together": "Together",
+    "fireworks": "Fireworks",
+    "groq": "Groq",
+    "openrouter": "OpenRouter",
+    "mistral": "Mistral",
+    "mock": "the controlled mock",
+}
 
 # Prices per million tokens (USD), as strings (the approval stores decimals). Every row names where it was read and
 # when; the approver still verifies against the live pricing page and records that in "Where and when you verified".
@@ -55,32 +66,42 @@ _SKILL = {
 PRICE_TABLE = {
     ("anthropic", "claude-haiku-5-5"): {
         "prices": {
-            "price_in_per_mtok_usd": "0.10", "price_out_per_mtok_usd": "0.50",
-            "price_cache_write_per_mtok_usd": "0.125", "price_cache_read_per_mtok_usd": "0.01",
+            "price_in_per_mtok_usd": "0.10",
+            "price_out_per_mtok_usd": "0.50",
+            "price_cache_write_per_mtok_usd": "0.125",
+            "price_cache_read_per_mtok_usd": "0.01",
             "tier_threshold_tokens": 100000,
-            "price_in_above_per_mtok_usd": "0.50", "price_out_above_per_mtok_usd": "2.50",
-            "price_cache_write_above_per_mtok_usd": "0.625", "price_cache_read_above_per_mtok_usd": "0.05",
+            "price_in_above_per_mtok_usd": "0.50",
+            "price_out_above_per_mtok_usd": "2.50",
+            "price_cache_write_above_per_mtok_usd": "0.625",
+            "price_cache_read_above_per_mtok_usd": "0.05",
         },
         "source": _SKILL,
     },
     ("anthropic", "claude-sonnet-5-5"): {
         "prices": {
-            "price_in_per_mtok_usd": "2", "price_out_per_mtok_usd": "10",
-            "price_cache_write_per_mtok_usd": "2.50", "price_cache_read_per_mtok_usd": "0.10",
+            "price_in_per_mtok_usd": "2",
+            "price_out_per_mtok_usd": "10",
+            "price_cache_write_per_mtok_usd": "2.50",
+            "price_cache_read_per_mtok_usd": "0.10",
         },
         "source": _SKILL,
     },
     ("anthropic", "claude-opus-5-5"): {
         "prices": {
-            "price_in_per_mtok_usd": "4", "price_out_per_mtok_usd": "20",
-            "price_cache_write_per_mtok_usd": "5", "price_cache_read_per_mtok_usd": "0.20",
+            "price_in_per_mtok_usd": "4",
+            "price_out_per_mtok_usd": "20",
+            "price_cache_write_per_mtok_usd": "5",
+            "price_cache_read_per_mtok_usd": "0.20",
         },
         "source": _SKILL,
     },
     ("anthropic", "claude-fable-5-2"): {
         "prices": {
-            "price_in_per_mtok_usd": "8", "price_out_per_mtok_usd": "40",
-            "price_cache_write_per_mtok_usd": "10", "price_cache_read_per_mtok_usd": "0.20",
+            "price_in_per_mtok_usd": "8",
+            "price_out_per_mtok_usd": "40",
+            "price_cache_write_per_mtok_usd": "10",
+            "price_cache_read_per_mtok_usd": "0.20",
         },
         "source": _SKILL,
     },
@@ -113,11 +134,15 @@ def model_defaults(c, ws, provider, model_id=None):
         params = {
             "prompt_caching": True,
             "timeout_s": p.get("timeout_s", STATED["params"]["timeout_s"]),
-            "max_observation_chars": p.get("max_observation_chars", STATED["params"]["max_observation_chars"]),
+            "max_observation_chars": p.get(
+                "max_observation_chars", STATED["params"]["max_observation_chars"]
+            ),
             "max_output_tokens": p.get("max_output_tokens", STATED["params"]["max_output_tokens"]),
         }
         limits = {
-            "spend_per_episode_usd": lim.get("spend_per_episode_usd", STATED["limits"]["spend_per_episode_usd"]),
+            "spend_per_episode_usd": lim.get(
+                "spend_per_episode_usd", STATED["limits"]["spend_per_episode_usd"]
+            ),
             "rpm": lim.get("rpm", STATED["limits"]["rpm"]),
         }
         source = f"{ref['name']} v{ref['version']}"
@@ -163,7 +188,13 @@ def approval_defaults(provider, model_id):
     row = PRICE_TABLE.get((provider, model_id))
     out = {"provider": provider, "model_id": model_id, "uses": list(DEFAULT_USES)}
     if row:
-        return {**out, "prices": dict(row["prices"]), "source": dict(row["source"]), "verify": False, "note": None}
+        return {
+            **out,
+            "prices": dict(row["prices"]),
+            "source": dict(row["source"]),
+            "verify": False,
+            "note": None,
+        }
     if provider == "huggingface":
         return {
             **out,

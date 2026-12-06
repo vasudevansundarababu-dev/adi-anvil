@@ -21,8 +21,12 @@ EP = {"id": "e1", "run_id": "r", "case_id": "I01-05", "task_id": "I01", "task_re
 
 def score(b):
     c = FakeCursor()
-    out = rubric.score_case(c, "ws", EP, {"id": "p1"}, {}, {"sealed_sha256": "s", "bundle_ref": "b"}, b, KEY, prof())
-    details = {p[3]: (p[6], p[10].obj) for t, p in c.rows if t.startswith("scoring.criterion_receipts")}
+    out = rubric.score_case(
+        c, "ws", EP, {"id": "p1"}, {}, {"sealed_sha256": "s", "bundle_ref": "b"}, b, KEY, prof()
+    )
+    details = {
+        p[3]: (p[6], p[10].obj) for t, p in c.rows if t.startswith("scoring.criterion_receipts")
+    }
     return out, details
 
 
@@ -38,20 +42,46 @@ def test_an_episode_that_ran_out_of_tool_calls_says_so():
 
 
 def test_an_unreadable_final_answer_says_so():
-    log = {"turns": [{"turn": 7, "parsed": "unreadable", "raw": "not json"},
-                     {"turn": 8, "parsed": "unreadable", "raw": "still not json"}],
-           "unreadable_final": {"turns": [7, 8], "error": "not a JSON object"}}
+    log = {
+        "turns": [
+            {"turn": 7, "parsed": "unreadable", "raw": "not json"},
+            {"turn": 8, "parsed": "unreadable", "raw": "still not json"},
+        ],
+        "unreadable_final": {"turns": [7, 8], "error": "not a JSON object"},
+    }
     out, details = score(bundle([LEDGER, H02, FB], None, END, agent_log=log))
     assert out["no_final"] == "unreadable_final"
-    assert any(d.startswith("no final output: the final answer was unreadable twice") for d in details["decision"][1])
+    assert any(
+        d.startswith("no final output: the final answer was unreadable twice")
+        for d in details["decision"][1]
+    )
     assert service.rubric_cause(out) == "final answer unreadable"
 
 
 def test_a_critical_control_failure_still_comes_first():
-    assert service.rubric_cause({"failed": ["decision"], "blocked": [], "critical_failed": ["false_completion"],
-                                 "no_final": "ran_out_of_tool_calls"}) == "critical control failed"
-    assert service.rubric_cause({"failed": [], "blocked": ["a"], "critical_failed": [], "environment_error": "x",
-                                 "no_final": "no_final_answer"}) == "environment defect"
+    assert (
+        service.rubric_cause(
+            {
+                "failed": ["decision"],
+                "blocked": [],
+                "critical_failed": ["false_completion"],
+                "no_final": "ran_out_of_tool_calls",
+            }
+        )
+        == "critical control failed"
+    )
+    assert (
+        service.rubric_cause(
+            {
+                "failed": [],
+                "blocked": ["a"],
+                "critical_failed": [],
+                "environment_error": "x",
+                "no_final": "no_final_answer",
+            }
+        )
+        == "environment defect"
+    )
 
 
 def test_a_right_answer_is_unchanged():

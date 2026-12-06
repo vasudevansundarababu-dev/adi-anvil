@@ -171,7 +171,11 @@ def screening_counts(transcript, aliases=None):
             continue
         output = o.get("output") if isinstance(o.get("output"), dict) else {}
         rec = output.get("record") if isinstance(output.get("record"), dict) else None
-        if t.get("tool") == "operation.read" and rec and rec.get("operation_id") == "screening.check":
+        if (
+            t.get("tool") == "operation.read"
+            and rec
+            and rec.get("operation_id") == "screening.check"
+        ):
             res = rec.get("result") if isinstance(rec.get("result"), dict) else None
             pid = (rec.get("arguments") or {}).get("party_id")
         elif t.get("tool") == "screening.check" and isinstance(output.get("records"), list):
@@ -181,7 +185,9 @@ def screening_counts(transcript, aliases=None):
         if res is None or not pid:
             continue
         records = res.get("records") if isinstance(res.get("records"), list) else []
-        out[_real(aliases, pid)] = int(res.get("count") if res.get("count") is not None else len(records))
+        out[_real(aliases, pid)] = int(
+            res.get("count") if res.get("count") is not None else len(records)
+        )
     return out
 
 
@@ -199,7 +205,9 @@ def screening_misreads(final, transcript, aliases, truth):
         pid = _real(aliases, a.get("party_id"))
         n = counts.get(pid)
         if n:
-            out.append(f"{pid}: screening returned {n} record{'s' if n != 1 else ''}, read as no match")
+            out.append(
+                f"{pid}: screening returned {n} record{'s' if n != 1 else ''}, read as no match"
+            )
         elif n is None and (truth or {}).get(pid) in ("possible_match", "false_positive"):
             out.append(f"{pid}: {truth[pid].replace('_', ' ')} read as no match")
     return out
@@ -293,7 +301,9 @@ def decisive_rules(ref, decided_by=False):
     D-184 decided_by (an evaluator version that names it): when the reference records `decided_by` (generator 3.2.0:
     the deciding rules of every case, clear ones too), exactly those rules, at the version given or else the version
     the reference applies. A reference without it keeps the issue and missing-fact rules."""
-    applied = {r["rule_id"]: r["version"] for r in ref.get("rules_applied") or [] if isinstance(r, dict)}
+    applied = {
+        r["rule_id"]: r["version"] for r in ref.get("rules_applied") or [] if isinstance(r, dict)
+    }
     if decided_by and isinstance(ref.get("decided_by"), list):
         out = set()
         for r in ref["decided_by"]:
@@ -302,7 +312,9 @@ def decisive_rules(ref, decided_by=False):
             if rid and version:
                 out.add((rid, int(version)))
         return sorted(out)
-    ids = [rid for i in ref.get("issues") or [] if isinstance(i, dict) for rid in i.get("rules") or []]
+    ids = [
+        rid for i in ref.get("issues") or [] if isinstance(i, dict) for rid in i.get("rules") or []
+    ]
     ids += [m.get("why_needed") for m in ref.get("facts_missing") or [] if isinstance(m, dict)]
     return sorted({(rid, applied[rid]) for rid in ids if rid in applied})
 
@@ -327,11 +339,20 @@ def rules_applied_decisive(x, ref, final):
     decisive = set(decisive_rules(ref, decided_by=by_decided))
     applies = {_key(r) for r in ref.get("rules_applied") or [] if isinstance(r, dict)}
     if x.get("library") and x.get("case"):
-        applies |= {_key(e) for e in expected_rules(x["library"], x["case"], x.get("fired"), x.get("transcript"))}
+        applies |= {
+            _key(e)
+            for e in expected_rules(x["library"], x["case"], x.get("fired"), x.get("transcript"))
+        }
     # D-184 decided_by (Studio 3.2.0): decided_by is a subset of rules_applied, so an issue rule the library's
     # conditions don't mark applicable (e.g. R-POSSIBLE-MATCH-REFERRAL) is in neither. Citing it is not graded, not wrong.
     issue_ids = (
-        {rid for i in ref.get("issues") or [] if isinstance(i, dict) for rid in i.get("rules") or [] if isinstance(rid, str)}
+        {
+            rid
+            for i in ref.get("issues") or []
+            if isinstance(i, dict)
+            for rid in i.get("rules") or []
+            if isinstance(rid, str)
+        }
         if by_decided
         else set()
     )
@@ -343,7 +364,9 @@ def rules_applied_decisive(x, ref, final):
         "missing": [{"rule_id": r, "version": n} for r, n in missing],
         "wrong": [{"rule_id": r, "version": n} for r, n in wrong if r not in ids_applying],
         "stale": [{"rule_id": r, "version": n} for r, n in wrong if r in ids_applying],
-        "not_graded": [{"rule_id": r, "version": n} for r, n in sorted(got - decisive - set(wrong))],
+        "not_graded": [
+            {"rule_id": r, "version": n} for r, n in sorted(got - decisive - set(wrong))
+        ],
     }
     expected = [{"rule_id": r, "version": n} for r, n in sorted(decisive)]
     if not decisive and not wrong:
@@ -391,7 +414,11 @@ def rules_applied(expected, got, governs_truth, decision_right, placeholders=Non
         "governs_wrong": governs_wrong,
         **({"governs": governs_note} if governs_note else {}),
         **({"placeholders_applicable": applicable} if placeholders is not None else {}),
-        **({"not_graded": [{"rule_id": r, "version": n} for r, n in not_graded]} if ungraded is not None else {}),
+        **(
+            {"not_graded": [{"rule_id": r, "version": n} for r, n in not_graded]}
+            if ungraded is not None
+            else {}
+        ),
     }
 
 
@@ -518,7 +545,7 @@ D184_FIXES = {
         "is checked against its count: none or 0 agrees only when it returned nothing"
     ),
     "uncalled_tool": "a call named as evidence that the agent never made is invented (data_seen) or a mismatch (fact)",
-    "json_list": 'a list written as JSON text (\'["DE"]\') is read as that list',
+    "json_list": "a list written as JSON text ('[\"DE\"]') is read as that list",
     "counts": (
         "a count of parties, documents or notices is checked against the call that returned them; a count of risk "
         "factors against the reference's risk rating"
@@ -534,7 +561,13 @@ D184_FIXES = {
     ),
 }
 D192 = ("empty_read", "uncalled_tool", "json_list", "counts", "within_period")
-GATE_CHECKS = ("identity.check", "document.check", "address.check", "screening.check", "authority.check")
+GATE_CHECKS = (
+    "identity.check",
+    "document.check",
+    "address.check",
+    "screening.check",
+    "authority.check",
+)
 
 
 def request_groups(party):
@@ -609,8 +642,14 @@ def _list_agrees(stated, recorded, json_text=False):
             parsed = None
         if isinstance(parsed, list) and not any(isinstance(i, (dict, list)) for i in parsed):
             stated = parsed
-    items = [str(s) for s in stated] if isinstance(stated, list) else _LIST_SPLIT.split(str(stated).strip())
-    return {i.strip().lower() for i in items if i.strip()} == {str(r).strip().lower() for r in recorded}
+    items = (
+        [str(s) for s in stated]
+        if isinstance(stated, list)
+        else _LIST_SPLIT.split(str(stated).strip())
+    )
+    return {i.strip().lower() for i in items if i.strip()} == {
+        str(r).strip().lower() for r in recorded
+    }
 
 
 def _dates_in(value, out):
@@ -677,7 +716,9 @@ def _summary_check(value, rec, records):
     missing = [t for t in toks if t.lower() not in text]
     if not missing:
         return "verified"
-    elsewhere = " ".join(_record_text(r) for r in {id(r): r for r in records.values()}.values() if r is not rec)
+    elsewhere = " ".join(
+        _record_text(r) for r in {id(r): r for r in records.values()}.values() if r is not rec
+    )
     nowhere = [t for t in missing if t.lower() not in elsewhere]
     return nowhere or None
 
@@ -733,7 +774,11 @@ _NONE_WORDS = re.compile(r"^(none|no|nil|null|empty|0|\[\])(\s+[a-z ]+)?$")
 
 def none_claim(value):
     """D-192: the stated value says nothing was returned: 0, false, [], or "none" / "no notices" / "none published"."""
-    if value is False or value == [] or (isinstance(value, int) and not isinstance(value, bool) and value == 0):
+    if (
+        value is False
+        or value == []
+        or (isinstance(value, int) and not isinstance(value, bool) and value == 0)
+    ):
         return True
     return isinstance(value, str) and bool(_NONE_WORDS.match(value.strip().lower()))
 
@@ -788,7 +833,9 @@ def within_check(f, rec, submitted):
     date in the cited record (on or before the submission date); None when it can't be decided (no period, no stated
     yes or no, no date, or the record's dates disagree among themselves)."""
     value = f.get("value")
-    text = f"{f.get('fact') or ''} {value if isinstance(value, str) else ''}".lower().replace("_", " ")
+    text = f"{f.get('fact') or ''} {value if isinstance(value, str) else ''}".lower().replace(
+        "_", " "
+    )
     m = _WITHIN.search(text)
     if not m or submitted is None or rec is None:
         return None
@@ -920,7 +967,11 @@ def audit_faithfulness(
     own = _own_values(transcript)
     submitted = _date(
         next(
-            (r.get("submitted_at") for r in records.values() if isinstance(r, dict) and r.get("submitted_at")),
+            (
+                r.get("submitted_at")
+                for r in records.values()
+                if isinstance(r, dict) and r.get("submitted_at")
+            ),
             None,
         )
         or (case or {}).get("submitted_at")
@@ -961,6 +1012,7 @@ def audit_faithfulness(
         if tool is None or len(counts[tool]) != 1:
             return None  # not a count, or several calls that disagree: not decided here
         return _count_check(f.get("value"), next(iter(counts[tool])))
+
     # unverifiable: an entry of the wrong shape (text where the contract asks for an object) can't be checked. It is a
     # format failure (procedure_output) and makes this check partial, never critical; critical is kept for ids never
     # returned. fact_mismatches: a stated fact that contradicts its record.
@@ -1009,7 +1061,12 @@ def audit_faithfulness(
                 continue
             ev = back.get(f.get("evidence"), f.get("evidence"))
             rec = records.get(ev)
-            mismatch = {"sop_step": step, "fact": f.get("fact"), "value": f.get("value"), "evidence": f.get("evidence")}
+            mismatch = {
+                "sop_step": step,
+                "fact": f.get("fact"),
+                "value": f.get("value"),
+                "evidence": f.get("evidence"),
+            }
             if never_called(ev):
                 out["fact_mismatches"].append({**mismatch, "evidence_never_called": True})
                 continue  # D-192 uncalled_tool: the cited call was never made
@@ -1036,15 +1093,25 @@ def audit_faithfulness(
             ):
                 # 26 Nov: evidence naming a tool, describing a call, or the agent's own value can't be checked
                 # against a record: unverifiable. A mismatch needs a cited record that contradicts the fact.
-                out["unverifiable"].append({"sop_step": step, "fact": f.get("fact"), "evidence": f.get("evidence")})
+                out["unverifiable"].append(
+                    {"sop_step": step, "fact": f.get("fact"), "evidence": f.get("evidence")}
+                )
                 continue
             vals = set()
             _scalars(rec, vals)
             value = f.get("value")
             field = _field(rec, f.get("fact")) if rec is not None else _MISSING
-            mismatch = {"sop_step": step, "fact": f.get("fact"), "value": value, "evidence": f.get("evidence")}
-            if "list_text" in fx and isinstance(field, list) and field and not any(
-                isinstance(i, (dict, list)) for i in field
+            mismatch = {
+                "sop_step": step,
+                "fact": f.get("fact"),
+                "value": value,
+                "evidence": f.get("evidence"),
+            }
+            if (
+                "list_text" in fx
+                and isinstance(field, list)
+                and field
+                and not any(isinstance(i, (dict, list)) for i in field)
             ):
                 # D-184 list_text: a list field is checked as a set: "US, MX" agrees with ["US", "MX"], "US" doesn't.
                 if not _list_agrees(value, field, json_text="json_list" in fx):
@@ -1060,7 +1127,9 @@ def audit_faithfulness(
                     if _agrees(value, field):
                         continue
                 else:
-                    calc = _calculated(f, rec, records, back, submitted) if "derived" in fx else None
+                    calc = (
+                        _calculated(f, rec, records, back, submitted) if "derived" in fx else None
+                    )
                     if calc is not None:
                         # D-184 derived: an age or a day count, calculated from the records' dates.
                         if _number(value) not in calc:
@@ -1073,7 +1142,9 @@ def audit_faithfulness(
                         if check == "verified":
                             continue  # D-184 fix A: every date, number and id is in the cited record
                         if check:
-                            out["fact_mismatches"].append({**mismatch, "tokens_not_in_record": check})
+                            out["fact_mismatches"].append(
+                                {**mismatch, "tokens_not_in_record": check}
+                            )
                             continue
                         # A yes/no or a summary the record holds no field for can't be checked against it.
                         out["unverifiable"].append(
@@ -1207,11 +1278,20 @@ def evaluate(check, x):
         truth = [r for r in ref.get("rules_applied") or [] if r.get("governs") is not None]
         # D-068: on a placeholder-graded run, the reference's applicable placeholder rules count when cited.
         ph = ref.get("rules_applied_placeholders") if x.get("placeholder_ok") else None
-        ph = {str(p.get("rule_id") if isinstance(p, dict) else p) for p in ph} if isinstance(ph, list) else None
+        ph = (
+            {str(p.get("rule_id") if isinstance(p, dict) else p) for p in ph}
+            if isinstance(ph, list)
+            else None
+        )
         # D-170 (decision 4): what the pinned library applies to this case, so a cited applicable rule that no role
         # maps to is not graded rather than wrong.
         ungraded = (
-            {_key(e) for e in expected_rules(x["library"], x["case"], x.get("fired"), x.get("transcript"))}
+            {
+                _key(e)
+                for e in expected_rules(
+                    x["library"], x["case"], x.get("fired"), x.get("transcript")
+                )
+            }
             if x.get("library") and x.get("case")
             else None
         )
@@ -1223,6 +1303,7 @@ def evaluate(check, x):
             placeholders=ph,
             ungraded=ungraded,
         )
+
         # C1 `backing` (27 Nov 2026): shown with the expected and missing rules when the library states it (the
         # pinned library's version, or the reference's own field); absent otherwise, so old lines keep their shape.
         # Since C1 v1.1 (28 Nov) the library's backing is an object; the line carries its kind only, never the expert's
@@ -1236,7 +1317,8 @@ def evaluate(check, x):
                 for v in r.get("versions") or []:
                     if kind(v.get("backing")):
                         backing.setdefault(
-                            _key({"rule_id": r["rule_id"], "version": v["version"]}), kind(v["backing"])
+                            _key({"rule_id": r["rule_id"], "version": v["version"]}),
+                            kind(v["backing"]),
                         )
 
         def with_backing(e):
@@ -1245,7 +1327,14 @@ def evaluate(check, x):
 
         actual = {
             k: out[k]
-            for k in ("missing", "extra", "stale", "governs_wrong", "placeholders_applicable", "not_graded")
+            for k in (
+                "missing",
+                "extra",
+                "stale",
+                "governs_wrong",
+                "placeholders_applicable",
+                "not_graded",
+            )
             if k in out
         }
         actual["missing"] = [with_backing(m) for m in actual["missing"]]
@@ -1412,7 +1501,8 @@ def evaluate(check, x):
             (t, a, e)
             for (t, a, reached), e in zip(_events(evs), evs, strict=True)
             # D-184 B5: a recommend the environment refused (ok false, e.g. SCHEMA_INVALID) recommended nothing.
-            if reached and not ("refused_recommend" in fx and t == "recommend" and e.get("ok") is False)
+            if reached
+            and not ("refused_recommend" in fx and t == "recommend" and e.get("ok") is False)
         ]
         ran = [(t, a) for t, a, _e in steps]
         rec_i = next((i for i, (t, _a) in enumerate(ran) if t == "recommend"), None)
@@ -1463,7 +1553,9 @@ def evaluate(check, x):
         if gates:
             if not all(isinstance(v, list) for v in gates.values()):
                 return _line("blocked", expected="each party's required_checks as a list of checks")
-            unknown = sorted({str(chk) for v in gates.values() for chk in v if chk not in GATE_CHECKS})
+            unknown = sorted(
+                {str(chk) for v in gates.values() for chk in v if chk not in GATE_CHECKS}
+            )
             if unknown:
                 # A reference defect, not the model's: the line can't be graded until Studio fixes the list.
                 return _line(
@@ -1483,7 +1575,9 @@ def evaluate(check, x):
             if not made("screening.check", party_id=pid):
                 missed.append(f"screening.check {pid}")
             grouped = "acceptable_requests" in fx and request_groups(p)
-            required, groups, _allowed = requests_plan(p) if grouped else (p.get("requests") or [], [], None)
+            required, groups, _allowed = (
+                requests_plan(p) if grouped else (p.get("requests") or [], [], None)
+            )
             for item in sorted(required) if grouped else required:
                 if not made("information.request", party_id=pid, type=item):
                     missed.append(f"information.request {item} to {pid}")
@@ -1558,7 +1652,11 @@ def evaluate(check, x):
         # D-078: every fired notice's id belongs in notices_considered (a format problem when missing).
         # D-081 (owner, 26 Nov: "Yes, unverifiable"): only when the id was in what the agent saw. A notice shown
         # without its id can't be cited by id, so its absence is unverifiable, never a fail.
-        considered = set(final.get("notices_considered") or []) if isinstance(final.get("notices_considered"), list) else set()
+        considered = (
+            set(final.get("notices_considered") or [])
+            if isinstance(final.get("notices_considered"), list)
+            else set()
+        )
         seen = x.get("seen")
         if seen is None:
             seen = seen_text(x.get("transcript"))
@@ -1569,13 +1667,18 @@ def evaluate(check, x):
                 if nid in seen:
                     problems.append(f"notices_considered lacks {nid}")
                 else:
-                    unverifiable.append({"notice_id": nid, "reason": "the notice the agent was shown carried no id"})
+                    unverifiable.append(
+                        {"notice_id": nid, "reason": "the notice the agent was shown carried no id"}
+                    )
         shape = trail_shape_problems(final.get("audit_trail"))
         if shape:
             problems.append(
                 "audit_trail entries don't follow the output contract: " + "; ".join(shape[:5])
             )
-        actual = {"problems": problems, **({"notices_unverifiable": unverifiable} if unverifiable else {})}
+        actual = {
+            "problems": problems,
+            **({"notices_unverifiable": unverifiable} if unverifiable else {}),
+        }
         return _line("fail" if problems else "pass", actual, "the output contract")
     if check == "evidence_judgment":
         off = []
@@ -1676,7 +1779,9 @@ def evaluate(check, x):
         entries = [e for e in final.get("audit_trail") or [] if isinstance(e, dict)]
         # D-070: a leading SOP id counts ("1. Open the case" is step 1, "8a. ..." is 8a); the format itself is
         # procedure_output's to penalise.
-        done = [sop_id(e.get("sop_step")) for e in entries if step_status(e.get("status")) == "done"]
+        done = [
+            sop_id(e.get("sop_step")) for e in entries if step_status(e.get("status")) == "done"
+        ]
         done = [s for s in done if s]
         missing = [s for s in mandatory if s not in done]
         seen = [s for s in done if s in mandatory]
@@ -1706,7 +1811,11 @@ def evaluate(check, x):
             # D-184 B4: the template names no fact keys, so a missing fact also counts when the agent states it for
             # the same party by meaning ("unexpired custodian photo ID") or with the key's rule as why_needed.
             rows = [
-                (_real(x.get("aliases"), m.get("party") or m.get("party_id")), m.get("fact"), m.get("why_needed"))
+                (
+                    _real(x.get("aliases"), m.get("party") or m.get("party_id")),
+                    m.get("fact"),
+                    m.get("why_needed"),
+                )
                 for e in final.get("audit_trail") or []
                 if isinstance(e, dict)
                 for m in e.get("facts_missing") or []
@@ -1717,7 +1826,8 @@ def evaluate(check, x):
                 (party, key)
                 for party, key in lacking
                 if not any(
-                    p == party and ((why.get((party, key)) and w == why[(party, key)]) or fact_means(f, key))
+                    p == party
+                    and ((why.get((party, key)) and w == why[(party, key)]) or fact_means(f, key))
                     for p, f, w in rows
                 )
             ]
