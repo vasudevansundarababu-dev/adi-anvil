@@ -1,5 +1,6 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 
 // RL Gym v2 (RLGYM_V2=1) on the local Studio and ADI Forge stubs. Synthetic Golden KYC V8 only; no model is called.
 test.skip(process.env.RLGYM_V2 !== '1', 'RL Gym v2 is behind RLGYM_V2=1');
@@ -28,10 +29,22 @@ test.beforeAll(async ({ request }) => {
   // Studio releases Golden KYC V8 and ADI Forge exports KYC November (idempotent stub controls).
   const studio = await request.post('http://127.0.0.1:8211/stub/bootstrap', { timeout: 240000 });
   expect(studio.ok()).toBeTruthy();
+  const fixture = await studio.json();
+  expect(fixture.versions['golden-kyc-openenv@v3']).toBe('qualified');
+  expect(fixture.activation.state).toBe('active');
+  expect(fixture.evaluators).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: 'golden-kyc:screening', version: 1, state: 'qualified' }),
+    ]),
+  );
   const forge = await request.post(`http://127.0.0.1:8212/stub/projects/${PROJECT}/export`, {
     data: {},
   });
   expect([200, 201]).toContain((await forge.json()).status);
+});
+
+test.afterEach(async ({ browser }) => {
+  await Promise.all(browser.contexts().map((context) => context.close()));
 });
 
 test('entry, projects, project page, tasks and exports', async ({ browser }) => {
@@ -41,12 +54,7 @@ test('entry, projects, project page, tasks and exports', async ({ browser }) => 
     await expect(page.getByRole('link', { name: menu, exact: true })).toBeVisible();
   }
   await expect(page.getByRole('heading', { name: 'Leaderboard' })).toBeVisible();
-  // Empty until a run completes; afterwards the latest completed run's cohort is ranked.
-  await expect(
-    page
-      .getByText('No completed benchmark results for this Project.')
-      .or(page.getByRole('cell', { name: '1', exact: true })),
-  ).toBeVisible();
+  await expect(page.getByText(/No leaderboard runs yet/)).toBeVisible();
   await page.getByRole('link', { name: 'Projects', exact: true }).click();
   const row = page.getByRole('row', { name: /KYC November/ });
   await expect(row).toContainText('Project ID prj_7f3a91c2');
@@ -58,9 +66,12 @@ test('entry, projects, project page, tasks and exports', async ({ browser }) => 
   await row.getByRole('link', { name: 'KYC November' }).click();
   await expect(page.getByRole('heading', { name: 'KYC November' })).toBeVisible();
   await expect(page.getByRole('row', { name: /task-kyc-0001 · r1/ })).toBeVisible();
+  await page.getByPlaceholder('Search tasks').fill('task-kyc-0013');
   await page.getByRole('link', { name: /task-kyc-0013 · r1/ }).click();
-  await expect(page.getByText('As the agent sees it')).toBeVisible();
-  await expect(page.getByText('Reviewer only · view audited')).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'As the agent sees it', exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText('Reviewer only · view audited', { exact: true })).toBeVisible();
   await page.goto(`/gym/projects/${PROJECT}/exports`);
   await expect(page.getByRole('row', { name: /exp-0001/ })).toContainText(
     '40 new · 0 superseding · 0 unchanged · 0 blocked',
@@ -141,6 +152,7 @@ test('admin environments, evaluators and templates', async ({ browser }) => {
   await expect(page.getByText('state_cleared')).toBeVisible();
   await expect(page.getByText('Dataset kyc_cases', { exact: false })).toBeVisible();
   await page.goto('/gym/admin/evaluators');
+  await page.getByPlaceholder('Search configurations').fill('golden-kyc:screening');
   await expect(page.getByRole('row', { name: /golden-kyc:screening · v1/ })).toContainText(
     'Qualified',
   );
@@ -170,6 +182,7 @@ test('admin environments, evaluators and templates', async ({ browser }) => {
   await sections.getByRole('link', { name: 'Plugins' }).click();
   await expect(page.getByRole('button', { name: 'Install plug-in version…' })).toBeVisible();
   await sections.getByRole('link', { name: 'Eval configurations' }).click();
+  await page.getByPlaceholder('Search configurations').fill('golden-kyc:screening');
   await page.getByRole('link', { name: 'golden-kyc:screening · v1' }).click();
   await expect(page.getByText('Studio S7 binding', { exact: false })).toBeVisible();
   await page.goto('/gym/admin/templates');
@@ -204,26 +217,25 @@ test('models, model sets and keys use the controlled mock locally', async ({ bro
   await page.screenshot({ path: 'artifacts/test-runs/rlgym-v2-keys.png', fullPage: true });
 });
 
-test('short data plan: lower one cell, send more data to Studio, save the suite', async ({
-  browser,
-}) => {
+test('short data plan: request more data, lower one cell, save the suite', async ({ browser }) => {
   const page = await signIn(browser, 'researcher');
   await page.goto(`/gym/projects/${PROJECT}/suites`);
-  await expect(page.getByRole('row', { name: /KYC November default/ })).toContainText('v1');
-  await page
-    .getByRole('button', { name: /New suite version|Open draft/ })
-    .first()
+  const suite = page.getByRole('row', { name: /KYC November default/ });
+  await expect(suite).toContainText('v1');
+  await suite
+    .getByRole('link', { name: /^Draft v\d+$/ })
+    .or(suite.getByRole('button', { name: 'New suite version', exact: true }))
     .click();
-  await expect(page.getByRole('heading', { name: 'Can this suite run?' })).toBeVisible();
+  await expect(page.locator('summary').filter({ hasText: 'Can this suite run?' })).toBeVisible();
   await page.getByRole('link', { name: '2 Data plan' }).click();
   await page.getByLabel('Sample size (cases per run, per model and attempt)').fill('400');
-  await page.getByLabel('minor_without_tin').fill('40');
+  await page.getByPlaceholder('Search families').fill('minor_without_tin');
+  await page.getByLabel('At least N cases of minor_without_tin', { exact: true }).fill('40');
   // A fresh sampling seed makes this suite version new on every run, so the test can repeat on the same database.
-  await page.getByLabel('Sampling seed').fill(String(Date.now() % 1000000000));
+  await page.getByRole('button', { name: 'New set', exact: true }).click();
   await page.getByRole('button', { name: 'Apply data plan' }).click();
   await expect(page.getByText('the plan asks for 40; the data has 33')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Save suite version' })).toBeDisabled();
-  await page.getByRole('button', { name: 'Lower to what exists' }).first().click();
   await page.getByRole('button', { name: 'Send to Studio inbox (more data)' }).click();
   const form = page.getByRole('dialog', { name: 'Send to Studio inbox (more data)' });
   for (const box of await form.locator('textarea').all()) {
@@ -231,6 +243,11 @@ test('short data plan: lower one cell, send more data to Studio, save the suite'
   }
   await form.getByRole('button', { name: 'Send to Studio inbox' }).click();
   await expect(page.getByText(/More-data item .* queued/)).toBeVisible();
+  await page
+    .locator('.check')
+    .filter({ hasText: 'the plan asks for 40; the data has 33' })
+    .getByRole('button', { name: 'Lower to what exists', exact: true })
+    .click();
   await expect(page.getByRole('button', { name: 'Save suite version' })).toBeEnabled();
   await page.screenshot({ path: 'artifacts/test-runs/rlgym-v2-suite-short.png', fullPage: true });
   await page.getByRole('button', { name: 'Save suite version' }).click();
@@ -247,20 +264,36 @@ test('new run: admission checklist, start, episodes run in the local container, 
   await page.goto(`/gym/runs/new?project=${PROJECT}`);
   await expect(page.getByRole('heading', { name: 'Admission checklist' })).toBeVisible();
   await page.getByLabel('Suite').selectOption({ label: 'KYC November default · v1' });
+  await page.getByRole('combobox', { name: 'Model set', exact: true }).selectOption('custom');
+  for (const model of ['diligent', 'erratic', 'skips screening']) {
+    await page.getByRole('checkbox', { name: new RegExp(`^Mock agent · ${model} `) }).check();
+  }
   await page.getByLabel('Budget cap (USD)').fill('0.5');
   await expect(page.getByText(/BUDGET_EXCEEDED: projected \$1\.2/)).toBeVisible();
   await page.getByLabel('Budget cap (USD)').fill('5');
   await expect(page.getByText('Passed', { exact: true })).toBeVisible({ timeout: 30000 });
   await expect(page.getByText(/120 episodes · projected/)).toBeVisible();
   await expect(page.getByText(/not model performance/).first()).toBeVisible();
+  await expect(page.getByText(/agent model\(s\) are mocks, not live/)).toBeVisible();
+  await expect(
+    page.getByRole('checkbox', { name: /Count this run on the leaderboard/ }),
+  ).toBeDisabled();
   await page.screenshot({ path: 'artifacts/test-runs/rlgym-v2-new-run.png', fullPage: true });
+  const admission = page.waitForResponse(
+    (response) => response.url().endsWith('/runs') && response.request().method() === 'POST',
+    { timeout: 120000 },
+  );
   await page.getByRole('button', { name: 'Start run' }).click();
-  await expect(page).toHaveURL(/\/gym\/runs\/run-\d{4}$/);
+  const admitted = await admission;
+  expect(admitted.ok(), 'Start should admit the exact controlled-mock plan').toBeTruthy();
+  await expect(page).toHaveURL(/\/gym\/runs\/run-\d{4}$/, { timeout: 15000 });
   await expect(page.getByRole('heading', { name: /Completed/ })).toBeVisible({ timeout: 360000 });
-  await expect(page.getByText('What this run used')).toBeVisible();
-  await expect(page.getByText(/golden-kyc-openenv v3 · Follow project rules/)).toBeVisible();
-  await expect(page.getByText(/rlgym-local\/golden-kyc-openenv:v3-/)).toBeVisible();
-  await expect(page.getByText(/Scored 120/)).toBeVisible();
+  const manifest = page.locator('details').filter({ hasText: 'What this run used' });
+  await manifest.locator('summary').click();
+  await expect(manifest.getByText(/golden-kyc-openenv v3 · Follow project rules/)).toBeVisible();
+  await expect(manifest.getByText(/rlgym-local\/golden-kyc-openenv:v3-/)).toBeVisible();
+  await expect(page.getByText('Finished 120', { exact: true })).toBeVisible();
+  await expect(page.getByText(/40 scored/)).toHaveCount(3);
   await page.screenshot({ path: 'artifacts/test-runs/rlgym-v2-run-overview.png', fullPage: true });
   await page.getByRole('link', { name: 'Episodes', exact: true }).click();
   await expect(page.getByText('Showing 1–10 of 120 episodes')).toBeVisible();
@@ -339,13 +372,35 @@ test('report: five views, drill-downs, diagnosis and PDF export', async ({ brows
   await expect(page.getByRole('cell', { name: /Possible screening match/ })).toBeVisible();
   await page.goto(`/gym/runs/${run.id}/report`);
   await page.getByRole('link', { name: 'Export PDF' }).click();
-  await expect(page.getByRole('heading', { name: /PDF preview · \d+ pages \(A4\)/ })).toBeVisible({
+  await expect(page.getByRole('heading', { name: 'Report exports', exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('listitem').filter({ hasText: 'Standard report · done' }).first(),
+  ).toBeVisible({
     timeout: 60000,
   });
-  await expect(page.locator('iframe.pdf')).toBeVisible();
+  await expect(page.getByTitle('Report PDF', { exact: true })).toBeVisible();
   const download = page.waitForEvent('download');
   await page.getByRole('link', { name: 'Download PDF' }).click();
-  expect((await download).suggestedFilename()).toMatch(new RegExp(`report-${run.id}-r\\d+\\.pdf`));
+  const pdf = await download;
+  expect(pdf.suggestedFilename()).toMatch(new RegExp(`report-${run.id}-r\\d+\\.pdf`));
+  const path = await pdf.path();
+  expect(path).not.toBeNull();
+  const pageSizes = JSON.parse(
+    execFileSync(
+      'services/backend/.venv/bin/python',
+      [
+        '-c',
+        'import json, sys; from pypdf import PdfReader; print(json.dumps([[round(float(p.mediabox.width)), round(float(p.mediabox.height))] for p in PdfReader(sys.argv[1]).pages]))',
+        path!,
+      ],
+      { encoding: 'utf8' },
+    ),
+  );
+  expect(pageSizes).toHaveLength(11);
+  for (const [width, height] of pageSizes) {
+    expect(Math.abs(width - 595)).toBeLessThanOrEqual(2);
+    expect(Math.abs(height - 842)).toBeLessThanOrEqual(2);
+  }
   await page.screenshot({ path: 'artifacts/test-runs/rlgym-v2-report-pdf.png', fullPage: true });
 });
 
@@ -401,16 +456,14 @@ test('episode viewer and SME review through the ADI Forge stub', async ({ browse
   await expect(page.getByText(/2 of 2 decided by SMEs in Authoring/)).toBeVisible();
 });
 
-test('leaderboard ranks the latest cohort and an admin invites and removes a viewer', async ({
+test('synthetic runs stay off the leaderboard and an admin invites and removes a viewer', async ({
   browser,
 }) => {
   const page = await signIn(browser, 'admin-1');
   await page.goto(`/gym?project=${PROJECT}`);
   await expect(page.getByRole('heading', { name: 'Leaderboard' })).toBeVisible();
-  const first = page.getByRole('row').nth(1);
-  await expect(first).toContainText('Mock agent · diligent');
-  await expect(first).toContainText('PASSED');
-  await expect(page.getByLabel('Cohort')).toBeVisible();
+  await expect(page.getByText(/No leaderboard runs yet/)).toBeVisible();
+  await expect(page.getByRole('row', { name: /Mock agent · diligent/ })).toHaveCount(0);
   await page.screenshot({ path: 'artifacts/test-runs/rlgym-v2-leaderboard.png', fullPage: true });
   await page.goto('/gym/admin/users');
   await page.getByRole('button', { name: 'Invite user' }).click();
@@ -427,4 +480,38 @@ test('leaderboard ranks the latest cohort and an admin invites and removes a vie
   page.once('dialog', (d) => d.accept());
   await row.getByRole('button', { name: 'Remove access' }).click();
   await expect(row).toContainText('removed');
+});
+
+test('leaderboard renders an eligible ranked cohort response', async ({ browser }) => {
+  const page = await signIn(browser, 'researcher');
+  const cohort = { key: 'browser-fixture', label: 'Synthetic browser cohort', runs: 1 };
+  // Exercise the ranked presentation without persisting a mock as a leaderboard-eligible run.
+  await page.route(`**/projects/${PROJECT}/leaderboard`, (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          run: { id: 'fixture-run', name: 'Synthetic leaderboard response' },
+          cohort,
+          cohorts: [cohort],
+          rows: [
+            {
+              system_id: 'fixture-model-a',
+              rank: 1,
+              model: 'Ranked model fixture',
+              score: 85,
+              gate: 'PASSED',
+              gate_notes: [],
+              executed_cells: 40,
+              unresolved: 0,
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await page.goto(`/gym?project=${PROJECT}`);
+  await expect(page.getByLabel('Cohort')).toHaveValue(cohort.key);
+  const ranked = page.getByRole('row', { name: /Ranked model fixture/ });
+  await expect(ranked.getByRole('cell', { name: '1', exact: true })).toBeVisible();
+  await expect(ranked).toContainText('PASSED');
 });

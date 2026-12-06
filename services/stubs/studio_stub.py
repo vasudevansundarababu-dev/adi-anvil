@@ -230,6 +230,40 @@ def case_catalog(vid: str, request: Request):
     return PUBLIC[vid]["case_catalog"]
 
 
+@app.get("/api/v1/registry/environments/{contract_id}/edge-case-catalog")
+def edge_case_catalog(contract_id: str, request: Request):
+    _check_rlgym_key(request)
+    if contract_id != g.CONTRACT:
+        raise HTTPException(404, "unknown environment")
+    families, variants = [], []
+    for edge in g.S4_EDGE_CASES:
+        family = edge["archetype"]
+        title = edge["tag"].replace("_", " ").capitalize()
+        families.append(
+            {
+                "family_id": family,
+                "name": title,
+                "description": g.EDGE_CASES[edge["tag"]],
+                "state": "active",
+                "products": edge["products"],
+            }
+        )
+        variants.append(
+            {
+                "family_id": family,
+                "tag": edge["tag"],
+                "kind": "variant",
+                "name": title,
+                "state": "active",
+                "products": edge["products"],
+                "context": edge["scenario_context"],
+                "twist": edge["twist"],
+                "outcome_status": "confirmed",
+            }
+        )
+    return {"revision": 1, "families": families, "variants": variants}
+
+
 @app.get("/api/v1/registry/versions/{vid}/cases")
 def cases(vid: str, request: Request):
     """Actor-visible case records only (no reference answers): used by data plans and runs."""
