@@ -93,6 +93,17 @@ def render(view, appendix):
         ) + "<p>Each model counts tokens with its own tokenizer. The web report has the full distributions.</p>"
     rubric = view["criteria"]
     skill = view.get("skills", {})
+    def skill_cell(model, key):
+        return skill.get(f"{model['system_id']}@{model['version']}", {}).get(key, {})
+
+    skill_axes = [
+        {"capability": label, "per_model": {
+            m["system_id"]: cell.get("value") if (cell := skill_cell(m, key)).get("measured") else None
+            for m in models}}
+        for key, label in pdf.LABELS.items()
+    ]
+    skill_chart = pdf.radar(skill_axes, [dict(m, name=f"{m['name']} v{m['version']}") for m in models],
+                            size=200, skip_missing=True)
     protocol = cards.get("protocol")
     protocol_note = ""
     if protocol:
@@ -106,8 +117,8 @@ def render(view, appendix):
         metric_table(True) + "<p>Bars use the measured percentage. Other units are printed as values.</p>",
         "<p>Intrinsic model probes are reported when a qualified independent study is attached. "
         "This run has no bound intrinsic model probe results.</p>",
-        table(["Model", "Version", "Environment"], [[e(m["name"]), e(m["version"]), e(h["environment"])]
-                                                      for m in models]) +
+        "<h3>Observed agent skills by model version</h3>" + skill_chart +
+        "<p>Skill coverage and observation counts appear on the Rubric and observed skills page.</p>" +
         "<p>Paired minimal and full harness evidence is unavailable for this run.</p>",
         counts((("failed", "Rubric failure"), ("refused", "Provider refusal"),
                 ("runtime_error", "Runtime error"))) +
@@ -125,9 +136,8 @@ def render(view, appendix):
         table(["Criterion", "Passes", "Verified receipts"], [
             [e(cid), e(counts["pass"]), e(sum(counts.values()))] for cid, counts in list(rubric.items())[:14]
         ]) + table(["Observed skill", *names], [
-            [e(label), *[e(f"{cell['value']}% (n={cell['n']})")
-                         if (cell := skill.get(f"{m['system_id']}@{m['version']}", {}).get(key, {})).get("measured")
-                         else "Unmeasured" for m in models]]
+            [e(label), *[e(f"{cell['value']}% (n={cell['n']})") if (cell := skill_cell(m, key)).get("measured")
+                         else e(f"Unmeasured (n={cell.get('n', 0)})") for m in models]]
             for key, label in pdf.LABELS.items()
         ]) + "<p>Open case analysis for all criteria and supporting evidence.</p>",
     ]
@@ -146,9 +156,19 @@ def render(view, appendix):
             lines.append(f"<p>{e(criteria or row['error_code'] or 'No verified rubric receipts')}</p>")
             for t in row["traces"]:
                 tools = ', '.join(f"{name} ×{n}" for name, n in t.get("counts", {}).items())
-                lines.append(f"<p>{e(t['source'])} attempt {e(t['try'])} · {e(t.get('call_count', 0))} calls · "
+                lines.append(f"<p>{e(t['source'])} attempt {e(t['try'])} · {e(t.get('call_count', len(t.get('calls', []))))} calls · "
                              f"{e(tools or t['status'])}</p>")
         parts.append(panel("Case evidence", "".join(lines)))
+    for row in details:
+        for trace in row["traces"]:
+            calls = trace.get("calls") or []
+            for offset in range(0, len(calls), 24):
+                title = f"{row['case_id']} · {row['model']} · {row['episode_id']}"
+                parts.append(panel("Trajectory", f"<p>{e(title)} · {e(trace['source'])} trace · try {e(trace['try'])}</p>"
+                                   + table(["Step", "Tool", "Outcome"], [
+                                       [e(i), e(call["tool"]), e(call["outcome"])]
+                                       for i, call in enumerate(calls[offset:offset + 24], offset + 1)
+                                   ])))
     step_rows = []
     for row in details:
         label = f"{row['case_id']} · {row['model']} · {row['episode_id']}"

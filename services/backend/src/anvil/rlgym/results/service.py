@@ -238,7 +238,8 @@ def render_pdf(c, ws, actor, run_id, export_scope="summary", *, pass_id=None, be
 
     rows = benchmark.index(d)
     view = {
-        "schema": "enterprise-report.v1", "scope": export_scope, "header": report.header(d),
+        "schema": "enterprise-report.v1", "presentation_revision": "skills-trajectories.v1",
+        "scope": export_scope, "header": report.header(d),
         "benchmark": benchmark.scorecard(d, rows), "skills": (d.pass_row.get("skill_profile") or {}).get("profile", {}),
         "criteria": {},
     }
@@ -251,10 +252,9 @@ def render_pdf(c, ws, actor, run_id, export_scope="summary", *, pass_id=None, be
     if export_scope != "summary":
         selected, _ = benchmark.search(rows, d.models, state="unsuccessful" if export_scope == "failed" else "all")
         view["details"] = benchmark.evidence(d, selected)
-        # The web trace endpoint returns operation order; the PDF freezes compact per-attempt inventories.
         for row in view["details"]:
             for trace in row["traces"]:
-                trace["call_count"] = len(trace.pop("calls", []))
+                trace["call_count"] = len(trace.get("calls", []))
     from fastapi.encoders import jsonable_encoder
 
     view = jsonable_encoder(view)

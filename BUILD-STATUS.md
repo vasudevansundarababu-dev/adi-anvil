@@ -1,5 +1,9 @@
 # Build status
 
+## UC1 skill and trajectory reporting
+
+The local RL Gym build shows the frozen skill profile by model version in a spider chart and exposes direct case trajectory links. Missing skill evidence remains unmeasured. Optional PDF appendices include ordered tool outcomes and retain partial traces. The summary still renders as 11 pages. TypeScript, targeted Ruff, and 107 offline tests passed. [Scope and replay gates](docs/runbooks/uc1-report-and-offline-controls.md)
+
 ## UC1 E11 citation opportunity — 5 December 2026
 
 The local Gym build freezes a citation-opportunity policy for new runs with an approved exact E11 CF3 evidence binding. It counts an official CF3 result only when the same sealed attempt shows a verifiable citation opportunity and a nonempty submission. The report separates unexercised and incomplete evidence. Historical manifests and the Authoring protocol retain their existing format. [Implementation and QA](docs/agent-team/runs/uc1-v6-trace-diagnostics-20261205/e11-citation-qa-handoff.md)

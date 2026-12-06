@@ -96,7 +96,7 @@ def bars(per_model, models, scale=100, fmt=lambda v: e(v)):
     return "".join(out)
 
 
-def radar(axes, models, size=230):
+def radar(axes, models, size=230, *, skip_missing=False):
     """Inline SVG radar chart: one polygon per model over the capability axes (0-100)."""
     n = len(axes)
     if n < 3:
@@ -119,9 +119,16 @@ def radar(axes, models, size=230):
             f'<text x="{x:.1f}" y="{y:.1f}" font-size="7" text-anchor="middle" fill="#536779">{e(a["capability"])}</text>'
         )
     for j, m in enumerate(models):
-        vals = [a["per_model"].get(m["system_id"]) or 0 for a in axes]
-        poly = " ".join(f"{x:.1f},{y:.1f}" for x, y in (pts(i, v) for i, v in enumerate(vals)))
+        vals = [a["per_model"].get(m["system_id"]) for a in axes]
         color = COLORS[j % len(COLORS)]
+        if skip_missing and any(v is None for v in vals):
+            for i, value in enumerate(vals):
+                if value is not None:
+                    x, y = pts(i, value)
+                    svg.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="2.5" fill="{color}"/>')
+            continue
+        vals = [v if v is not None else 0 for v in vals]
+        poly = " ".join(f"{x:.1f},{y:.1f}" for x, y in (pts(i, v) for i, v in enumerate(vals)))
         svg.append(
             f'<polygon points="{poly}" fill="{color}" fill-opacity="0.12" stroke="{color}" stroke-width="1.2"/>'
         )
