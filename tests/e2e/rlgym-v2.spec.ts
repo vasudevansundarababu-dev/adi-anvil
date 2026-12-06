@@ -288,8 +288,11 @@ test('new run: admission checklist, start, episodes run in the local container, 
   expect(admitted.ok(), 'Start should admit the exact controlled-mock plan').toBeTruthy();
   await expect(page).toHaveURL(/\/gym\/runs\/run-\d{4}$/, { timeout: 15000 });
   await expect(page.getByRole('heading', { name: /Completed/ })).toBeVisible({ timeout: 360000 });
-  const manifest = page.locator('details').filter({ hasText: 'What this run used' });
-  await manifest.locator('summary').click();
+  const manifestSummary = page.locator('summary').filter({
+    hasText: /^What this run used \(suite, environment, evaluators, data, models\)$/,
+  });
+  const manifest = page.locator('details').filter({ has: manifestSummary });
+  await manifestSummary.click();
   await expect(manifest.getByText(/golden-kyc-openenv v3 · Follow project rules/)).toBeVisible();
   await expect(manifest.getByText(/rlgym-local\/golden-kyc-openenv:v3-/)).toBeVisible();
   await expect(page.getByText('Finished 120', { exact: true })).toBeVisible();
