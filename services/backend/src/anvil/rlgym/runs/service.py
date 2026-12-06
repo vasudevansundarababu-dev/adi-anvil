@@ -203,6 +203,13 @@ def _live_judge_of(ctx, e):
     return judge if isinstance(judge, dict) and judge.get("model_id") else None
 
 
+def _check_frozen_order(ctx, suite, plan, selected):
+    effective_ids = [case["case_id"] for case in selected]
+    require(effective_ids == plan["own_cases"]["ordered_case_ids"]
+            and sha(suites._content(ctx.c, suite["id"])) == suite["suite_sha256"],
+            "BINDING_INCOMPATIBLE", "The resolved case order must match the frozen suite", field="own_cases")
+
+
 def admission_check(ctx, body):
     """Every item of the checklist (SCREENS 3.18), plus everything Start run freezes into the manifest."""
     from anvil.rlgym.projects import service as projects
@@ -583,7 +590,8 @@ def admission_check(ctx, body):
         ).fetchall()
         selected, unmatched, short = [], [], []
         if env and plan:
-            case_list = catalog_cases(env["version"], resolved.get("tasks") or None)
+            ordered = "ordered_case_ids" in (sampling.own_selection(plan) or {})
+            case_list = [] if ordered else catalog_cases(env["version"], resolved.get("tasks") or None)
             # D-059: with untagged cases on, each selected untagged case needs a reference answer from Studio's
             # scorer; one without is excluded (and counted in the manifest) and the selection made again.
             from anvil.rlgym.suites import cases as suite_cases
@@ -608,13 +616,15 @@ def admission_check(ctx, body):
                     ),
                     skipped=awaiting,
                 )
+                if ordered:
+                    _check_frozen_order(ctx, sv, plan, selected)
             except GymError as exc:
                 selected, short, no_ref = [], [], []
                 item(
-                    "references",
+                    "own_cases" if ordered else "references",
                     False,
-                    "Untagged cases have reference answers",
-                    f"Studio's scorer could not be read: {exc.message}",
+                    "Frozen ordered case selection" if ordered else "Untagged cases have reference answers",
+                    exc.message if ordered else f"Studio's scorer could not be read: {exc.message}",
                 )
             resolved["untagged_without_reference"] = no_ref
             resolved["skipped_awaiting"] = awaiting
@@ -1639,6 +1649,37 @@ def _fetch_references(ctx, vid, case_ids):
         )
 
 
+def _queue_episodes(ctx, run_id, specs, *, ordered=False):
+    # Within one admission all rows share queued_at. Uniform padding preserves numeric order for long opt-in queues.
+    width = max(4, len(str(len(specs)))) if ordered else 4
+    for n, spec in enumerate(specs, start=1):
+        case, task, prompt = spec["case"], spec["task"], spec["prompt"]
+        ctx.c.execute(
+            """INSERT INTO runs.episodes(id,run_id,workspace_id,kind,task_import_id,task_id,task_revision,case_id,application_type,
+                 completeness,edge_cases,ts_prompt_id,ts_category,system_id,system_version,attempt,state)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued')""",
+            (
+                f"{run_id}-e{n:0{width}d}",
+                run_id,
+                ctx.ws,
+                spec["kind"],
+                task["id"],
+                task["task_id"],
+                task["revision"],
+                case["case_id"],
+                # Imported cases need not carry the catalog's stratum dimensions.
+                case.get("application_type") or "n/a",
+                case.get("completeness") or "n/a",
+                case.get("edge_cases") or [],
+                prompt["id"] if prompt else None,
+                prompt["category_key"] if prompt else None,
+                spec["system_id"],
+                spec["system_version"],
+                spec["attempt"],
+            ),
+        )
+
+
 def start(ctx, body):
     _can_run(ctx.actor)
     check = admission_check(ctx, body)
@@ -1751,32 +1792,8 @@ def start(ctx, body):
         (run_id, ctx.ws, Jsonb(manifest), manifest_sha),
     )
     scoring.create_pass(ctx.c, ctx.ws, run_id, "initial", manifest["evaluators"], ctx.actor.id)
-    for n, spec in enumerate(r["specs"], start=1):
-        case, task, prompt = spec["case"], spec["task"], spec["prompt"]
-        ctx.c.execute(
-            """INSERT INTO runs.episodes(id,run_id,workspace_id,kind,task_import_id,task_id,task_revision,case_id,application_type,
-                 completeness,edge_cases,ts_prompt_id,ts_category,system_id,system_version,attempt,state)
-               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued')""",
-            (
-                f"{run_id}-e{n:04d}",
-                run_id,
-                ctx.ws,
-                spec["kind"],
-                task["id"],
-                task["task_id"],
-                task["revision"],
-                case["case_id"],
-                # E-020: per-task cases need not carry KYC's strata dimensions; "n/a" says so (KYC rows always do).
-                case.get("application_type") or "n/a",
-                case.get("completeness") or "n/a",
-                case.get("edge_cases") or [],
-                prompt["id"] if prompt else None,
-                prompt["category_key"] if prompt else None,
-                spec["system_id"],
-                spec["system_version"],
-                spec["attempt"],
-            ),
-        )
+    ordered = "ordered_case_ids" in (sampling.own_selection(r["plan"]) or {})
+    _queue_episodes(ctx, run_id, r["specs"], ordered=ordered)
     audit(
         ctx.c,
         ctx.ws,

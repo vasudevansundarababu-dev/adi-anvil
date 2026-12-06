@@ -16,6 +16,8 @@ the same case id, each graded with its own key and reset with its own content.
 
 import hashlib
 
+from anvil.rlgym.common import GymError, require
+
 
 def _key(seed, *parts):
     return hashlib.sha256(":".join([str(seed), *map(str, parts)]).encode()).hexdigest()
@@ -33,13 +35,14 @@ def task_case_ids(task):
 # - {"per_variant": n}: the first n cases of each variation, in Authoring's order, so each variation's document case
 #   comes first;
 # - {"case_ids": [...]}: the listed task case ids, ignoring case.
+# - {"ordered_case_ids": [...]}: an exact sequence of canonical cases for one imported task.
 # Without it (null; every plan saved before) a task runs every case it brings.
 OWN_PER_VARIANT_MAX = 1000
 OWN_CASE_IDS_MAX = 2000
 
 
 def own_selection(plan):
-    """The plan's own-case selection ({"per_variant": n} or {"case_ids": [...]}), or None for every case."""
+    """The plan's own-case selection, or None for every case."""
     sel = (plan or {}).get("own_cases")
     return sel if isinstance(sel, dict) and sel else None
 
@@ -48,20 +51,46 @@ def own_selection_shape_problem(sel):
     """Why an own-case selection isn't one the RL Gym reads (None when it is, or when it's absent)."""
     if sel is None:
         return None
-    if not isinstance(sel, dict) or len(sel) != 1 or not ({"per_variant", "case_ids"} & set(sel)):
+    if isinstance(sel, dict) and "ordered_case_ids" in sel and len(sel) != 1:
+        return "Ordered case ids cannot be combined with another own-case selection"
+    if not isinstance(sel, dict) or len(sel) != 1 or not ({"per_variant", "case_ids", "ordered_case_ids"} & set(sel)):
         return 'Own cases is every case (null), {"per_variant": n} or {"case_ids": [...]}'
     if "per_variant" in sel:
         n = sel["per_variant"]
         if not (isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= OWN_PER_VARIANT_MAX):
             return f"Cases per variation is a whole number from 1 to {OWN_PER_VARIANT_MAX}"
         return None
-    ids = sel["case_ids"]
+    ids = sel.get("ordered_case_ids", sel.get("case_ids"))
     if not (isinstance(ids, list) and 1 <= len(ids) <= OWN_CASE_IDS_MAX
             and all(isinstance(i, str) and i.strip() for i in ids)):
         return f"Case ids are a list of 1 to {OWN_CASE_IDS_MAX} task case ids"
     if len({i.strip().lower() for i in ids}) != len(ids):
         return "Each case id is listed once (ignoring case)"
     return None
+
+
+def ordered_case_ids(plan, tasks):
+    """Return canonical IDs in the requested order, or None for a native-order plan."""
+    selection = own_selection(plan)
+    if not selection or "ordered_case_ids" not in selection:
+        return None
+    problem = own_selection_shape_problem(selection)
+    require(not problem, "VALIDATION_FAILED", problem, field="own_cases")
+    require(len(tasks or []) == 1 and task_case_ids(tasks[0]), "VALIDATION_FAILED",
+            "Ordered case ids require exactly one imported task that brings its own cases", field="own_cases")
+    require(not plan.get("untagged_cases"), "VALIDATION_FAILED",
+            "Ordered case ids cannot be combined with untagged catalog sampling", field="own_cases")
+    by_id = {}
+    for case_id in task_case_ids(tasks[0]):
+        by_id.setdefault(case_id.lower(), []).append(case_id)
+    ordered = []
+    for raw_id in selection["ordered_case_ids"]:
+        matches = by_id.get(raw_id.strip().lower(), [])
+        require(matches, "VALIDATION_FAILED", f"The imported task does not bring case {raw_id.strip()}", field="own_cases")
+        require(len(matches) == 1, "VALIDATION_FAILED", f"Case id {raw_id.strip()} is ambiguous in the import",
+                field="own_cases")
+        ordered.append(matches[0])
+    return ordered
 
 
 def case_variants(task):
@@ -72,12 +101,13 @@ def case_variants(task):
 
 
 def chosen_case_ids(task, plan=None):
-    """The task's own case ids a run takes under the plan's selection, in Authoring's order. Cases that name no variation
-    count as one variation."""
+    """Case IDs in requested order for ordered mode and import order otherwise."""
     ids = task_case_ids(task)
     sel = own_selection(plan)
     if not sel:
         return ids
+    if "ordered_case_ids" in sel:
+        return ordered_case_ids(plan, [task])
     if "case_ids" in sel:
         wanted = {str(i).strip().lower() for i in sel.get("case_ids") or []}
         return [i for i in ids if i.lower() in wanted]
@@ -98,6 +128,9 @@ def own_selection_label(plan):
     if "per_variant" in sel:
         n = sel.get("per_variant")
         return f"the first {n} case{'s' if n != 1 else ''} of each variation"
+    if "ordered_case_ids" in sel:
+        ids = sel["ordered_case_ids"]
+        return f"{len(ids)} cases in listed order" if isinstance(ids, list) else "cases in listed order"
     n = len(sel.get("case_ids") or [])
     return f"{n} listed case{'s' if n != 1 else ''}"
 
@@ -113,6 +146,12 @@ def own_selection_problems(plan, tasks):
     shape = own_selection_shape_problem(sel)
     if shape:
         return [shape]
+    if "ordered_case_ids" in sel:
+        try:
+            ordered_case_ids(plan, tasks)
+        except GymError as exc:
+            return [exc.message]
+        return []
     mine = [t for t in tasks or [] if task_case_ids(t)]
     if not mine:
         return ["Own cases applies to tasks that bring their own cases, and this suite has none"]
@@ -133,14 +172,14 @@ def own_selection_problems(plan, tasks):
     return out
 
 
-def own_cases(task, plan=None):
-    """The cases a task brings itself, in Authoring's order: [{"case_id", "case_ref"}]. `case_ref` names the Studio
+def own_cases(task, plan=None, *, ids=None):
+    """The selected cases a task brings itself: [{"case_id", "case_ref"}]. `case_ref` names the Studio
     dataset case the engine loads for it ({dataset_alias, dataset_version, case_id, sha256}); the task's case id and
     the dataset's case id are separate, and only the task's is the episode's. With the plan's own-case selection
     (E-023), only the cases it takes."""
     refs = ((task or {}).get("case_selector") or {}).get("case_refs")
     refs = refs if isinstance(refs, dict) else {}
-    return [{"case_id": i, "case_ref": refs.get(i)} for i in chosen_case_ids(task, plan)]
+    return [{"case_id": i, "case_ref": refs.get(i)} for i in (chosen_case_ids(task, plan) if ids is None else ids)]
 
 
 def per_task(tasks):
@@ -158,8 +197,9 @@ def own_pairs(tasks, plan=None):
     admission) and never merged across tasks: two tasks may each list a case "C-01", each with its own key.
     E-023: only the cases the plan's own-case selection takes. Returns (pairs, per-task counts)."""
     pairs, counts = [], {}
+    ordered = ordered_case_ids(plan, tasks)
     for t in sorted((t for t in tasks or [] if task_case_ids(t)), key=lambda t: t["task_id"]):
-        mine = own_cases(t, plan)
+        mine = own_cases(t, plan, ids=ordered)
         counts[f"task:{t['task_id']}"] = len(mine)
         pairs += [
             {

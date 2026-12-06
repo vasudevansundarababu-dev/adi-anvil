@@ -822,11 +822,15 @@ function DataPlan({
   const [untagged, setUntagged] = useState<boolean>(Boolean(plan.untagged_cases));
   // E-023: tasks that bring their own cases run every one of them, or only some for a pilot (the plan's `own_cases`).
   const ownTasks: string[] = Object.keys(data.tasks?.own_cases ?? {});
+  const canOrder = ownTasks.length === 1 && data.tasks.count === 1;
   const [ownMode, setOwnMode] = useState<OwnMode>(ownModeOf(plan.own_cases));
   const [perVariant, setPerVariant] = useState<string>(String(plan.own_cases?.per_variant ?? 10));
-  const [ownIds, setOwnIds] = useState<string>((plan.own_cases?.case_ids ?? []).join('\n'));
+  const [ownIds, setOwnIds] = useState<string>((plan.own_cases?.ordered_case_ids ?? plan.own_cases?.case_ids ?? []).join('\n'));
   const [metricError, setMetricError] = useState('');
-  const own = ownSelection(ownMode, perVariant, ownIds);
+  const own =
+    ownMode === 'ordered_case_ids' && (!canOrder || untagged)
+      ? { value: undefined, problem: 'Listed order requires one imported task and untagged sampling off' }
+      : ownSelection(ownMode, perVariant, ownIds);
   const [mix, setMix] = useState<any>(null);
   // E-005 §3: split by one or two properties; the seed is a named case set.
   const [split1, setSplit1] = useState<string>((plan.stratify_by ?? ['application_type'])[0]);
@@ -1138,8 +1142,20 @@ function DataPlan({
               />{' '}
               Listed case ids
             </label>
+            {(canOrder || ownMode === 'ordered_case_ids') && (
+              <label>
+                <input
+                  type="radio"
+                  name="own_cases"
+                  checked={ownMode === 'ordered_case_ids'}
+                  onChange={() => setOwnMode('ordered_case_ids')}
+                  disabled={!draft || !canOrder}
+                />{' '}
+                Run case ids in listed order
+              </label>
+            )}
           </div>
-          {ownMode === 'case_ids' && (
+          {(ownMode === 'case_ids' || ownMode === 'ordered_case_ids') && (
             <textarea
               rows={4}
               value={ownIds}

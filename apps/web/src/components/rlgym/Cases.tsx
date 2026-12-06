@@ -153,7 +153,13 @@ export function CasesPanel({
           {cs.every_case_matches_a_task ? 'every case matches a task' : 'some cases match no task'}
         </p>
       ) : (
-        <p>{set.error ? 'The case set could not be read from Studio’s registry.' : 'Reading the case set…'}</p>
+        <p>
+          {set.error
+            ? plan.own_cases?.ordered_case_ids
+              ? set.error.message
+              : 'The case set could not be read from Studio’s registry.'
+            : 'Reading the case set…'}
+        </p>
       )}
       <div className="row">
         <button onClick={() => setShow(show === 'set' ? '' : 'set')} disabled={!cs}>

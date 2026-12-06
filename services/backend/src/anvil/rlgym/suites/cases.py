@@ -10,7 +10,7 @@
 """
 
 from anvil.rlgym import integrations
-from anvil.rlgym.common import GymError, audit, require
+from anvil.rlgym.common import GymError, audit, require, sha
 from anvil.rlgym.suites import header
 
 VIEWERS = ("rl_engineer", "admin")
@@ -144,6 +144,7 @@ def case_set(c, ws, sv_id):
         "SELECT * FROM suites.data_plan_cells WHERE suite_version_id=%s ORDER BY cell_key", (sv_id,)
     ).fetchall()
     tasks = _suite_tasks(c, sv_id)
+    ordered = "ordered_case_ids" in (sampling.own_selection(plan) or {})
     # The same checked selection admission makes (D-059: untagged cases need a reference answer).
     project = c.execute(
         "SELECT test_only FROM projects.projects WHERE workspace_id=%s AND project_id=%s",
@@ -154,7 +155,7 @@ def case_set(c, ws, sv_id):
         plan,
         cells,
         # E-020 / E-022: tasks that bring their own cases never touch the catalog (a shared engine has none).
-        _rows(env) if sampling.needs_catalog(tasks or None) else [],
+        _rows(env) if not ordered and sampling.needs_catalog(tasks or None) else [],
         tasks or None,
         reference_checker(c, ws, env["id"], env.get("registry")),
         gradable_for=gradable_checker(
@@ -185,6 +186,7 @@ def case_set(c, ws, sv_id):
         or header.default_case_set_name(c, ws, sv, plan["sampling_seed"]),
         "sampling_seed": plan["sampling_seed"],
         "cases": out,
+        **({"case_ids_sha256": sha([case["case_id"] for case in out])} if ordered else {}),
         "short": short,
         **({"untagged_cases": True, "untagged_without_reference": excluded} if untagged else {}),
         # Cases skipped because their reference can't be graded yet (awaiting the SME / PM), replaced in their cell.

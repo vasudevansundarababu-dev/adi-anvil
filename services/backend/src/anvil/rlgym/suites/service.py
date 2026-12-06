@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from anvil.rlgym.catalog import inbox, selection
 from anvil.rlgym.common import GymError, audit, emit, require, sha
 from anvil.rlgym.enterprise_metrics import Profile
+from anvil.rlgym.runs import sampling
 from anvil.rlgym.suites import header, trust_safety
 
 SLUG = re.compile(r"[^a-z0-9-]+")
@@ -81,21 +82,20 @@ def _project(c, ws, pid):
     return row
 
 
-def _sv(c, ws, sv_id):
+def _sv(c, ws, sv_id, *, lock=False):
     try:
         uuid.UUID(str(sv_id))
     except ValueError:
         raise GymError("NOT_FOUND", "Suite version not found") from None
-    row = c.execute(
-        "SELECT * FROM suites.suite_versions WHERE workspace_id=%s AND id=%s", (ws, sv_id)
-    ).fetchone()
+    sql = "SELECT * FROM suites.suite_versions WHERE workspace_id=%s AND id=%s"
+    row = c.execute(sql + (" FOR UPDATE" if lock else ""), (ws, sv_id)).fetchone()
     if not row:
         raise GymError("NOT_FOUND", "Suite version not found")
     return row
 
 
 def _draft(c, ws, sv_id):
-    row = _sv(c, ws, sv_id)
+    row = _sv(c, ws, sv_id, lock=True)
     require(row["state"] == "draft", "CONFLICT", "A saved suite version is final; create a draft")
     return row
 
@@ -669,18 +669,14 @@ def checklist(c, ws, sv):
                 )
         # E-023: an own-case selection must name cases the suite's tasks bring, and take at least one.
         if plan.get("own_cases"):
-            from anvil.rlgym.runs.sampling import own_selection_label, own_selection_problems
+            from anvil.rlgym.suites.cases import _suite_tasks
 
-            why = own_selection_problems(plan, c.execute(
-                """SELECT t.task_id, t.revision, t.case_selector FROM suites.suite_tasks s
-                   JOIN projects.task_imports t ON t.id=s.task_import_id WHERE s.suite_version_id=%s ORDER BY t.task_id""",
-                (sv["id"],),
-            ).fetchall())
+            why = sampling.own_selection_problems(plan, _suite_tasks(c, sv["id"]))
             items.append(
                 {
                     "key": "own_cases",
                     "ok": not why,
-                    "label": f"Own cases: {own_selection_label(plan)}",
+                    "label": f"Own cases: {sampling.own_selection_label(plan)}",
                     "detail": "; ".join(why) or None,
                 }
             )
@@ -780,7 +776,8 @@ def sync_drafts(c, ws, pid):
     ready = {t["id"] for t in _ready_tasks(c, ws, pid)}
     out = {}
     for d in c.execute(
-        "SELECT id FROM suites.suite_versions WHERE workspace_id=%s AND project_id=%s AND state='draft'",
+        """SELECT id FROM suites.suite_versions WHERE workspace_id=%s AND project_id=%s AND state='draft'
+           ORDER BY id FOR UPDATE""",
         (ws, pid),
     ).fetchall():
         current = {
@@ -1184,6 +1181,8 @@ def plan_content(plan):
     # E-023: likewise the own-case selection, hashed in only when set.
     if plan.get("own_cases"):
         out["own_cases"] = plan["own_cases"]
+        if "ordered_case_ids" in plan["own_cases"]:
+            out["case_ids_sha256"] = sha(plan["own_cases"]["ordered_case_ids"])
     if plan.get("enterprise_metrics"):
         out["enterprise_metrics"] = plan["enterprise_metrics"]
     return out
@@ -1247,7 +1246,18 @@ def save(c, ws, actor, sv_id):
             "The suite cannot run yet: resolve every item first",
             {"items": [i for i in check["items"] if not i["ok"]]},
         )
-    h = sha(_content(c, sv_id))
+    frozen = _content(c, sv_id)
+    plan = frozen["plan"]
+    if "ordered_case_ids" in (plan.get("own_cases") or {}):
+        from anvil.rlgym.suites.cases import _suite_tasks
+
+        ordered = sampling.ordered_case_ids(plan, _suite_tasks(c, sv_id))
+        selection = {"ordered_case_ids": ordered}
+        c.execute("UPDATE suites.data_plans SET own_cases=%s WHERE workspace_id=%s AND suite_version_id=%s",
+                  (Jsonb(selection), ws, sv_id))
+        plan["own_cases"] = selection
+        plan["case_ids_sha256"] = sha(ordered)
+    h = sha(frozen)
     latest = c.execute(
         """SELECT version, suite_sha256 FROM suites.suite_versions WHERE workspace_id=%s AND project_id=%s AND suite_id=%s
                           AND state='saved' ORDER BY version DESC LIMIT 1""",
@@ -1866,6 +1876,18 @@ def view(c, ws, sv_id):
     edges = {} if own else edge_counts(env) or {}
     from anvil.rlgym.runs.sampling import case_variants, chosen_case_ids, task_case_ids
 
+    ordered_mode = "ordered_case_ids" in (sampling.own_selection(plan) or {})
+    selected_counts = {}
+    if ordered_mode:
+        # Drafts follow the project's imports. A later import can block the old selection while it is being revised.
+        try:
+            ordered = sampling.ordered_case_ids(plan, tasks)
+            selected_counts = {tasks[0]["task_id"]: len(ordered)}
+        except GymError:
+            pass  # The checklist and detailed preview show the exact validation error.
+    else:
+        selected_counts = {t["task_id"]: len(chosen_case_ids(t, plan)) for t in tasks if task_case_ids(t)}
+
     unmatched = [
         t["task_id"]
         for t in tasks
@@ -1926,7 +1948,7 @@ def view(c, ws, sv_id):
             # takes from each task (all of them without one).
             "own_variations": {t["task_id"]: len(set(case_variants(t).values())) for t in tasks
                                if task_case_ids(t) and case_variants(t)},
-            "own_selected": {t["task_id"]: len(chosen_case_ids(t, plan)) for t in tasks if task_case_ids(t)},
+            "own_selected": selected_counts,
             "by_application_type": {
                 k: sum(1 for t in tasks if k in _sel_types(t["case_selector"]))
                 for k in sorted(set().union(*(_sel_types(t["case_selector"]) for t in tasks)))

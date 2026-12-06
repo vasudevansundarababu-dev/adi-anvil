@@ -2730,3 +2730,9 @@ Latest evidence (03:16 UTC): `python3 scripts/local.py migrate && python3 script
 Runtime URLs: web http://127.0.0.1:3202; API http://127.0.0.1:8200; Keycloak http://127.0.0.1:8180. Credentials: `.local/demo-accounts.md` (owner-only). Logs and process registry in `.local/`. No model calls made.
 
 Environment issues: optional Playwright Chromium download failed (network timeout/DNS); tests use installed Chrome with isolated profiles. Turbopack production build failed on subprocess port permission; supported webpack build being tested. Resume: review restart/dispute tests, graph projection/fallback, report/downloads, provider mocks, remaining P0 hardening.
+
+### UC1 ordered Scheduler
+
+- M0 verified signed membership against all 240 imported r9 cases, saved native v12 and the historical run-0277 manifest read-only. M1 froze the opt-in order through preview, save and admission while preserving the native selector and digest. New isolated branch `codex/uc1-ordered-scheduler` from serving `3689481`. Separate reporting worktree preserved.
+- M2 passed disposable PostgreSQL native and ordered admission-selector, queue and retry checks. Each mode covered two lanes, two repeats, 32 ordinary positions and four identical E07 assignments. Studio independently verified reset isolation. Zero provider activity or new serving suite/run writes.
+- Targeted tests 90 passed. TypeScript, Ruff and Git whitespace checks passed. Evidence and setup-skill contract in [Scheduler handoff](docs/agent-team/runs/uc1-ordered-scheduler/handoff.md). M3 review, deployment and first use remain separate gates.

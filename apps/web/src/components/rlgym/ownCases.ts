@@ -2,7 +2,7 @@
 // cases can run only some of them, for a pilot. The selection is either the first N cases of each variation, in
 // Authoring's order, or listed case ids. The API applies the same rules (runs/sampling.py).
 
-export type OwnMode = 'all' | 'per_variant' | 'case_ids';
+export type OwnMode = 'all' | 'per_variant' | 'case_ids' | 'ordered_case_ids';
 
 export const PER_VARIANT_MAX = 1000;
 export const CASE_IDS_MAX = 2000;
@@ -10,6 +10,7 @@ export const CASE_IDS_MAX = 2000;
 export function ownModeOf(sel: any): OwnMode {
   if (sel && typeof sel.per_variant === 'number') return 'per_variant';
   if (sel && Array.isArray(sel.case_ids)) return 'case_ids';
+  if (sel && Array.isArray(sel.ordered_case_ids)) return 'ordered_case_ids';
   return 'all';
 }
 
@@ -37,10 +38,14 @@ export function ownSelection(mode: OwnMode, perVariant: string, ids: string): { 
     }
     return { value: { per_variant: n }, problem: null };
   }
-  const list = parseCaseIds(ids);
+  const ordered = mode === 'ordered_case_ids';
+  const list = ordered ? ids.split(/[\s,;]+/).filter(Boolean) : parseCaseIds(ids);
   if (list.length === 0) return { value: undefined, problem: 'List at least one case id' };
   if (list.length > CASE_IDS_MAX) return { value: undefined, problem: `List at most ${CASE_IDS_MAX} case ids` };
-  return { value: { case_ids: list }, problem: null };
+  if (ordered && new Set(list.map((id) => id.toLowerCase())).size !== list.length) {
+    return { value: undefined, problem: 'List each case id once (ignoring case)' };
+  }
+  return { value: { [mode]: list }, problem: null };
 }
 
 // The selection in words (the API's checklist says the same).
@@ -54,5 +59,6 @@ export function ownSelectionLabel(sel: any): string {
     const n = sel.case_ids.length;
     return `${n} listed case${n === 1 ? '' : 's'}`;
   }
+  if (mode === 'ordered_case_ids') return `${sel.ordered_case_ids.length} cases in listed order`;
   return 'every case each task brings';
 }
