@@ -1,5 +1,7 @@
 """Bounded eleven-page overview, followed by optional case evidence."""
 
+from collections import Counter, defaultdict
+
 from anvil.rlgym.results import pdf
 
 PAGES = (
@@ -54,8 +56,9 @@ def render(view, appendix):
             rows.append(line)
         return table(["Metric", *names], rows)
 
-    def panel(title, content, cover=False):
-        return f'<section class="{"cover" if cover else ""}"><h2>{e(title)}</h2>{content}</section>'
+    def panel(title, content, cover=False, anchor=None):
+        target = f' id="{e(anchor)}"' if anchor else ""
+        return f'<section{target} class="{"cover" if cover else ""}"><h2>{e(title)}</h2>{content}</section>'
 
     def counts(keys):
         return table(["Outcome", *names], [[e(label), *[e(outcomes[sid].get(key, 0)) for sid in ids]]
@@ -147,9 +150,22 @@ def render(view, appendix):
     details = view.get("details", [])
     if view["scope"] != "summary":
         parts.append(panel("Case analysis appendix", f"<p>{len(details)} model episodes in the {e(view['scope'])} export.</p>"))
+    verifier_counts = defaultdict(Counter)
+    for row in details:
+        for receipt in row.get("reporting_verifiers", []):
+            verifier_counts[receipt["block_id"]][receipt["status"]] += 1
+    if verifier_counts:
+        fixture_scope = view.get("reporting_fixture_scope")
+        scope_note = f"<p>{e(fixture_scope)}</p>" if fixture_scope else ""
+        parts.append(panel("Reporting-only verifier counts", scope_note + table(
+            ["Verifier receipt", "Assessed", "Pass", "Fail", "Blocked", "Unexercised", "Inapplicable", "Unavailable"],
+            [[e(block), e(counts["pass"] + counts["fail"]), *[e(counts[status]) for status in (
+                "pass", "fail", "blocked", "unexercised", "not_applicable", "unavailable")]]
+             for block, counts in sorted(verifier_counts.items())],
+        )))
     for index in range(0, len(details), 6):
         lines = []
-        for row in details[index:index+6]:
+        for row_index, row in enumerate(details[index:index+6], start=index):
             lines.append(f"<h3>{e(row['case_id'])} · {e(row['model'])} · {e(row['outcome'])} · "
                          f"{e(row['score'])} · {e(row['episode_id'])}</h3>")
             criteria = ", ".join(f"{k} {v}" for k, v in row["criteria"].items())
@@ -158,17 +174,54 @@ def render(view, appendix):
                 tools = ', '.join(f"{name} ×{n}" for name, n in t.get("counts", {}).items())
                 lines.append(f"<p>{e(t['source'])} attempt {e(t['try'])} · {e(t.get('call_count', len(t.get('calls', []))))} calls · "
                              f"{e(tools or t['status'])}</p>")
+            has_trajectory = any(trace["source"] == "sealed" and trace.get("calls") for trace in row["traces"])
+            if row.get("step_evidence"):
+                lines.append("<h4>Reporting-only step evidence</h4>")
+                for step in row["step_evidence"]:
+                    checks = " · ".join(
+                        f"{name}: {check['status'].replace('_', ' ')}"
+                        + (f" [{check['result_source'].replace('_', ' ')}]" if "result_source" in check else "")
+                        + (f" [{check['finding'].replace('_', ' ')}]" if "finding" in check else "")
+                        + (f", source window verified ({check['input_window']['ledger_pages']} pages)"
+                           if check.get("input_window") else "")
+                        + (f" ({check['count']}/{check['expected']})" if "count" in check else "")
+                        + (f", tool sequence {', '.join(map(str, check['sequences']))}" if check["sequences"] else "")
+                        for name, check in step["checks"].items()
+                    )
+                    label = f"Step {step['step']}"
+                    linked = e(label)
+                    if has_trajectory and step.get("evidence_href"):
+                        linked = f'<a href="#sealed-trajectory-{row_index}">{linked}</a>'
+                    lines.append(f"<p>{linked} · {e(checks)}</p>")
+            if row.get("reporting_verifiers"):
+                lines.append("<h4>Reporting-only verifier receipts</h4>")
+                for receipt in row["reporting_verifiers"]:
+                    label = e(f"{receipt['step_id']} · {receipt['block_id']}")
+                    if has_trajectory and receipt.get("evidence_href"):
+                        label = f'<a href="#receipt-{e(receipt["receipt_sha256"])}">{label}</a>'
+                    mode = " · Injected fixture label" if receipt.get("provider_mode") == "injected_fixture" else ""
+                    lines.append(f"<p>{label} · {e(receipt['status'].replace('_', ' '))} · {e(receipt['assessed'])} assessed{mode}</p>")
         parts.append(panel("Case evidence", "".join(lines)))
-    for row in details:
+    for row_index, row in enumerate(details):
         for trace in row["traces"]:
             calls = trace.get("calls") or []
             for offset in range(0, len(calls), 24):
                 title = f"{row['case_id']} · {row['model']} · {row['episode_id']}"
+                has_evidence_link = any(item.get("evidence_href") for key in ("step_evidence", "reporting_verifiers")
+                                        for item in row.get(key, []))
+                anchor = (f"sealed-trajectory-{row_index}" if not offset and trace["source"] == "sealed"
+                          and has_evidence_link else None)
+                verifier_targets = "".join(
+                    f'<p id="receipt-{e(item["receipt_sha256"])}">{e(item["block_id"])} · '
+                    f'Tool sequence {e(", ".join(map(str, item["evidence_sequences"])))}</p>'
+                    for item in row.get("reporting_verifiers", []) if item.get("evidence_href")
+                ) if anchor else ""
                 parts.append(panel("Trajectory", f"<p>{e(title)} · {e(trace['source'])} trace · try {e(trace['try'])}</p>"
+                                   + verifier_targets
                                    + table(["Step", "Tool", "Outcome"], [
                                        [e(i), e(call["tool"]), e(call["outcome"])]
                                        for i, call in enumerate(calls[offset:offset + 24], offset + 1)
-                                   ])))
+                                   ]), anchor=anchor))
     step_rows = []
     for row in details:
         label = f"{row['case_id']} · {row['model']} · {row['episode_id']}"

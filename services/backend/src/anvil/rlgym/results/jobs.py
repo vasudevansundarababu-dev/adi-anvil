@@ -104,7 +104,8 @@ def start():
     global _started
     from anvil.rlgym.runs import worker
 
-    if (_started or os.environ.get("RLGYM_V2") != "1" or worker.runner_mode() != "on"
+    report_only = os.environ.get("RLGYM_REPORT_JOBS_ONLY") == "1" and worker.runner_mode() == "off"
+    if (_started or os.environ.get("RLGYM_V2") != "1" or (worker.runner_mode() != "on" and not report_only)
             or not worker.hold_coordinator_lock()):
         return
     _started = True

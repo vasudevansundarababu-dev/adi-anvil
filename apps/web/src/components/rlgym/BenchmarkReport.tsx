@@ -231,6 +231,21 @@ export function CaseAnalysis({ id }: { id: string }) {
     criteria: Record<string, string>;
     gates: string[];
     workflow_steps?: WorkflowStep[];
+    reporting_fixture_scope?: string;
+    reporting_supplement?: 'unavailable';
+    step_evidence?: {
+      step: number;
+      evidence_href?: string;
+      checks: Record<string, {
+        status: string; count?: number; expected?: number; sequences: number[]; result_source?: string;
+        finding?: string; input_window?: { ledger_pages: number };
+      }>;
+    }[];
+    reporting_verifiers?: {
+      step_id: string; diagnostic_id: string; block_id: string; status: string;
+      assessed: number; receipt_sha256?: string; provider_mode?: string;
+      evidence_href?: string; evidence_sequences?: number[];
+    }[];
     traces: { status: string; source: string; try: number; calls?: { tool: string; outcome: string }[]; sha256?: string }[];
   }>(selected ? base + '/' + encodeURIComponent(selected) : null);
 
@@ -349,7 +364,49 @@ export function CaseAnalysis({ id }: { id: string }) {
                 {Object.entries(evidence.data!.criteria).map(([key, value]) => <li key={key}>{key} · {value}</li>)}
               </ul>
               {evidence.data!.workflow_steps && <WorkflowSteps rows={evidence.data!.workflow_steps} episode={selected} />}
+              {evidence.data!.reporting_fixture_scope && <p>{evidence.data!.reporting_fixture_scope}</p>}
+              {evidence.data!.reporting_supplement === 'unavailable' && <p>Reporting-only verifiers are unavailable for this run.</p>}
+              {!!evidence.data!.step_evidence?.length && (
+                <section aria-label="Reporting-only step evidence">
+                  <h5>Reporting-only step evidence</h5>
+                  <ul>
+                    {evidence.data!.step_evidence.map((step) => (
+                      <li key={step.step}>
+                        {step.evidence_href ? <Link href={step.evidence_href}>Step {step.step}</Link> : <>Step {step.step}</>}
+                        <ul>
+                          {Object.entries(step.checks).map(([name, check]) => (
+                            <li key={name}>
+                              {name} · {check.status.replaceAll('_', ' ')}
+                              {check.result_source && <> · {check.result_source.replaceAll('_', ' ')}</>}
+                              {check.finding && <> · {check.finding.replaceAll('_', ' ')}</>}
+                              {check.input_window && <> · Source window verified ({check.input_window.ledger_pages} pages)</>}
+                              {check.count !== undefined && <> · {check.count}/{check.expected}</>}
+                              {!!check.sequences.length && <> · Tool sequence {check.sequences.join(', ')}</>}
+                            </li>
+                          ))}
+                        </ul>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
               {!evidence.data!.traces.length && <p>No retained trace.</p>}
+              {!!evidence.data!.reporting_verifiers?.length && (
+                <section aria-label="Reporting-only verifier receipts">
+                  <h5>Reporting-only verifier receipts</h5>
+                  <ul>
+                    {evidence.data!.reporting_verifiers.map((receipt) => (
+                      <li key={`${receipt.diagnostic_id}:${receipt.block_id}`} data-reporting-receipt={receipt.receipt_sha256}>
+                        {receipt.evidence_href ? <Link href={receipt.evidence_href}>{receipt.block_id}</Link> : receipt.block_id}
+                        {' · '}{receipt.status.replaceAll('_', ' ')}
+                        {' · '}{receipt.assessed} assessed
+                        {receipt.provider_mode === 'injected_fixture' && ' · Injected fixture label'}
+                        {!!receipt.evidence_sequences?.length && <> · Tool sequence {receipt.evidence_sequences.join(', ')}</>}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
               {evidence.data!.traces.map((trace, i) => (
                 <details key={i} open>
                   <summary>Attempt {trace.try} · {trace.source} · {trace.status}</summary>

@@ -37,9 +37,17 @@ export function stateLabel(state: string): string {
 
 export default function Episode({ runId, episodeId }: { runId: string; episodeId: string }) {
   const { ws, me, say } = useGym();
-  const from = useSearchParams().get('from');
+  const params = useSearchParams();
+  const from = params.get('from');
+  const receiptSha = params.get('reporting_receipt');
   const base = wsBase(ws);
   const data = useData<any>(`${base}/episodes/${episodeId}`);
+  const receiptData = useData<{ reporting_verifiers?: { receipt_sha256?: string; block_id: string;
+    status: string; evidence_sequences?: number[]; evidence_href?: string }[] }>(
+    receiptSha && /^[a-f0-9]{64}$/.test(receiptSha)
+      ? `${base}/runs/${encodeURIComponent(runId)}/report/cases/${encodeURIComponent(episodeId)}` : null,
+  );
+  const receipt = receiptData.data?.reporting_verifiers?.find(item => item.receipt_sha256 === receiptSha && item.evidence_href);
   const [selected, setSelected] = useState<string | null>(null);
   const [failure, setFailure] = useState<GymApiError | null>(null);
   const back =
@@ -68,6 +76,20 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
         return (
           <section className="viewer">
             <Link href={back.href}>← {back.label}</Link>
+            {receiptSha && (
+              <section className="card" aria-label="Selected reporting verifier receipt">
+                {receipt && e.run_id === runId ? (
+                  <>
+                    <h4>{receipt.block_id}</h4>
+                    <p>{receipt.status.replaceAll('_', ' ')} · Tool sequence {receipt.evidence_sequences?.join(', ')}</p>
+                    <a href="#episode-timeline">View sealed timeline</a>
+                  </>
+                ) : (
+                  <p>{receiptData.data || receiptData.error || !/^[a-f0-9]{64}$/.test(receiptSha)
+                    ? 'Reporting verifier receipt unavailable.' : 'Loading reporting verifier receipt…'}</p>
+                )}
+              </section>
+            )}
             {v.efficiency && <EpisodeEfficiency data={v.efficiency} />}
             <small>
               {e.project_name} · {e.run_name} ({e.run_id}) · Episodes · {v.model} v
@@ -354,7 +376,7 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                 <Failure error={failure} />
               </section>
             </div>
-            <details className="card">
+            <details className="card" id="episode-timeline" open={receipt ? true : undefined}>
               <summary>Timeline ({v.timeline.length} steps)</summary>
                 <ClientRows rows={v.timeline} name={'timeline'} text={(x: any) => JSON.stringify(x)} placeholder="Search the timeline" wrap="table-wrap">
                   {(vis1: any[]) => (
@@ -394,7 +416,7 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                 {v.tokens.in}/{v.tokens.out}
                 {v.attempts.length > 1 &&
                   ` · ${v.attempts.length} tries: ${v.attempts.map((a: any) => `${a.try} ${a.outcome}${a.note ? ` (${a.note})` : ''}`).join('; ')}`}
-              </small>
+            </small>
             </details>
             <section className="card">
               <h4>Final output</h4>

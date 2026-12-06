@@ -255,8 +255,19 @@ def search(rows, models, query="", systems=(), state="all", skill="", operator="
                       "threshold": threshold, "missing_skill": sum(skill not in r["skills"] for r in eligible) if skill else 0}
 
 
-def evidence(d, rows):
+def evidence(d, rows, *, step_manifest=None, reporting_bundle=None):
     """Read the selected episodes' immutable traces. Expose operation names and outcomes only."""
+    from anvil.rlgym.results import reporting_attachment
+
+    trusted_steps, trusted_bundle = reporting_attachment.load(d) if (
+        step_manifest is None and reporting_bundle is None
+    ) else (None, None)
+    if trusted_steps is not None:
+        step_manifest, reporting_bundle = trusted_steps, trusted_bundle
+    if step_manifest is None:
+        step_manifest = getattr(d, "disposable_step_manifest", None)
+    if reporting_bundle is None:
+        reporting_bundle = getattr(d, "disposable_reporting_bundle", None)
     ids = {r["episode_id"] for r in rows}
     if not ids:
         return []
@@ -274,7 +285,7 @@ def evidence(d, rows):
     cases = {case.key: case for case in enterprise_metrics.Profile.model_validate(protocol).cases} if protocol else {}
     result = []
     for row in rows:
-        eid, traces = row["episode_id"], []
+        eid, traces, sealed_bundle = row["episode_id"], [], None
         episode = by_id[eid]
         sources = [("partial", p) for p in partial[eid]]
         if episode.get("bundle_ref"):
@@ -286,11 +297,19 @@ def evidence(d, rows):
             except (GymError, OSError, ValueError):
                 traces.append({"source": source, "status": "unavailable", "try": ref.get("attempt")})
                 continue
+            if source == "sealed":
+                sealed_bundle = data
+            events = data.get("tool_events") or []
+            if not events and reporting_bundle is not None and source == "sealed":
+                # Disposable reporting replays can carry their Studio transcript without runner tool summaries.
+                events = [{"tool": event.get("tool"), "ok": (event.get("observation") or {}).get("ok"),
+                           "blocked": event.get("blocked")} for event in data.get("transcript", [])
+                          if isinstance(event, dict) and event.get("tool")]
             calls = [
                 {"tool": tool if isinstance(tool := event.get("tool"), str)
                           and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", tool) else "unknown",
                  "outcome": "blocked" if event.get("blocked") else "ok" if event.get("ok") else "error"}
-                for event in data.get("tool_events") or [] if isinstance(event, dict)
+                for event in events if isinstance(event, dict)
             ]
             traces.append({"source": source, "status": "available", "try": data.get("try"),
                            "sha256": ref["sealed_sha256"], "calls": calls, "counts": dict(Counter(
@@ -298,6 +317,24 @@ def evidence(d, rows):
                            ))})
         case = cases.get((row["task_id"], row["task_revision"], row["case_id"]))
         steps = enterprise_metrics.workflow_evidence(case, d.metric_receipts.get(eid, {}), row["outcome"]) if case else []
+        supplemental = []
+        if step_manifest is not None:
+            from anvil.rlgym.results import step_evidence
+
+            supplemental = step_evidence.project(
+                step_manifest, data=d, episode=episode, bundle=sealed_bundle,
+                receipts=d.metric_receipts.get(eid, {}),
+            )
+        verifier_rows = reporting_bundle.project(d, episode) if reporting_bundle is not None else []
+        uc1_live = d.manifest.get("execution_mode") == "live" and (
+            d.manifest.get("environment", {}).get("version_id", "").startswith("uc1-us-a2@")
+        )
         result.append({**row, "error_code": codes.get(eid), "traces": traces,
-                       **({"workflow_steps": steps} if steps else {})})
+                       **({"workflow_steps": steps} if steps else {}),
+                       **({"step_evidence": supplemental} if supplemental else {}),
+                       **({"reporting_verifiers": verifier_rows} if verifier_rows else {}),
+                       **({"reporting_fixture_scope": reporting_attachment.FIXTURE_NOTE
+                           if trusted_bundle.pins.mode == "provider_free_fixture"
+                           else reporting_attachment.DETERMINISTIC_NOTE} if trusted_steps else {}),
+                       **({"reporting_supplement": "unavailable"} if uc1_live and not verifier_rows else {})})
     return result

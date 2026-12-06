@@ -2740,3 +2740,9 @@ Environment issues: optional Playwright Chromium download failed (network timeou
 - M0 verified signed membership against all 240 imported r9 cases, saved native v12 and the historical run-0277 manifest read-only. M1 froze the opt-in order through preview, save and admission while preserving the native selector and digest. New isolated branch `codex/uc1-ordered-scheduler` from serving `3689481`. Separate reporting worktree preserved.
 - M2 passed disposable PostgreSQL native and ordered admission-selector, queue and retry checks. Each mode covered two lanes, two repeats, 32 ordinary positions and four identical E07 assignments. Studio independently verified reset isolation. Zero provider activity or new serving suite/run writes.
 - Targeted tests 90 passed. TypeScript, Ruff and Git whitespace checks passed. Evidence and setup-skill contract in [Scheduler handoff](docs/agent-team/runs/uc1-ordered-scheduler/handoff.md). M3 review, deployment and first use remain separate gates.
+
+### UC1 combined local release candidate
+
+- Scheduler and the newest accepted reporting source are combined. The Steps 3–5 source hash comes from M2, which superseded the P4 snapshot for that file. Exact reruns reproduced 16 M2 receipts, 72 Steps 3–5 statuses and 64 unchanged official criterion receipts. The three source-evidence gaps remain blocked.
+- The authenticated report and PDF routes now read a private, exact-pass server attachment. Fixture Promptfoo labels are restricted to approved controlled replays. Real deterministic attachment accepts GoRules ZEN only through the network-disabled runner after a separately pinned post-run qualification. The PDF jobs can run with the model and execution workers disabled.
+- Both Scheduler modes passed authenticated suite readback, offline admission, persisted per-lane order and retry tests. The E07 mapping matched. Release and retained gates are tracked in the local deployment receipt.

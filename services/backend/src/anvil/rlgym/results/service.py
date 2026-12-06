@@ -253,6 +253,8 @@ def render_pdf(c, ws, actor, run_id, export_scope="summary", *, pass_id=None, be
         selected, _ = benchmark.search(rows, d.models, state="unsuccessful" if export_scope == "failed" else "all")
         view["details"] = benchmark.evidence(d, selected)
         for row in view["details"]:
+            if scope_note := row.get("reporting_fixture_scope"):
+                view["reporting_fixture_scope"] = scope_note
             for trace in row["traces"]:
                 trace["call_count"] = len(trace.get("calls", []))
     from fastapi.encoders import jsonable_encoder
