@@ -243,11 +243,24 @@ test('short data plan: request more data, lower one cell, save the suite', async
   }
   await form.getByRole('button', { name: 'Send to Studio inbox' }).click();
   await expect(page.getByText(/More-data item .* queued/)).toBeVisible();
-  await page
+  const save = page.getByRole('button', { name: 'Save suite version' });
+  await expect(save, 'Studio request should resolve the draft shortage').toBeEnabled();
+
+  // Return the sample to its normal size so only the explicit edge quota needs lowering.
+  await page.getByLabel('Sample size (cases per run, per model and attempt)').fill('40');
+  await page.getByRole('button', { name: 'New set', exact: true }).click();
+  await page.getByRole('button', { name: 'Apply data plan' }).click();
+  await expect(save, 'The new plan should have an unresolved shortage').toBeDisabled();
+  const shortCell = page
     .locator('.check')
-    .filter({ hasText: 'the plan asks for 40; the data has 33' })
-    .getByRole('button', { name: 'Lower to what exists', exact: true })
-    .click();
+    .filter({ hasText: 'edge:minor_without_tin: the plan asks for 40; the data has 33' });
+  const lower = shortCell.getByRole('button', { name: 'Lower to what exists', exact: true });
+  await expect(lower, 'Expected the exact unresolved 40/33 edge quota').toBeVisible();
+  await lower.click();
+  const edge = page.getByRole('row').filter({
+    has: page.getByLabel('At least N cases of minor_without_tin', { exact: true }),
+  });
+  await expect(edge.getByText('33 / 33', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Save suite version' })).toBeEnabled();
   await page.screenshot({ path: 'artifacts/test-runs/rlgym-v2-suite-short.png', fullPage: true });
   await page.getByRole('button', { name: 'Save suite version' }).click();
@@ -270,7 +283,24 @@ test('new run: admission checklist, start, episodes run in the local container, 
   }
   await page.getByLabel('Budget cap (USD)').fill('0.5');
   await expect(page.getByText(/BUDGET_EXCEEDED: projected \$1\.2/)).toBeVisible();
+  const raisedBudget = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/runs/admission-check') &&
+      response.request().method() === 'POST' &&
+      Number(response.request().postDataJSON()?.budget_usd) === 5,
+    { timeout: 30000 },
+  );
   await page.getByLabel('Budget cap (USD)').fill('5');
+  const checked = await raisedBudget;
+  expect(checked.ok(), `$5 admission check returned HTTP ${checked.status()}`).toBeTruthy();
+  const { data: checklist } = await checked.json();
+  const blockers = checklist.items
+    .filter((item: { ok: boolean }) => !item.ok)
+    .map((item: { key: string; label: string; detail?: string }) =>
+      [item.key, item.label, item.detail].filter(Boolean).join(' · '),
+    );
+  expect(blockers, 'The exact $5 fixture plan must pass every admission gate').toEqual([]);
+  expect(checklist.passed).toBe(true);
   await expect(page.getByText('Passed', { exact: true })).toBeVisible({ timeout: 30000 });
   await expect(page.getByText(/120 episodes · projected/)).toBeVisible();
   await expect(page.getByText(/not model performance/).first()).toBeVisible();

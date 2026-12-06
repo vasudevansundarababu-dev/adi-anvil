@@ -38,6 +38,12 @@ jobs:
               test -r /opt/keycloak/data/import/anvil-realm.json ||
                 { echo "Keycloak cannot read the fixture realm import" >&2; exit 1; }'
           pnpm setup:local
+      - name: Load the pinned Golden KYC fixture base
+        run: |
+          fixture_base="$(services/backend/.venv/bin/python -c 'from anvil.rlgym.runs.images import base_image; print(base_image())')"
+          # Admission never pulls images. Load the runner's architecture from the pinned image index.
+          docker pull "$fixture_base"
+          docker image inspect "$fixture_base" >/dev/null
       - run: python3 scripts/secret_scan.py
       - run: pnpm check
       - run: pnpm test:unit
