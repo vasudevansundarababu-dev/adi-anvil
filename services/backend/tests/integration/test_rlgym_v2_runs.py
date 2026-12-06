@@ -111,11 +111,8 @@ def body(ctx, **extra):
 @pytest.fixture(scope="module")
 def finished(small_suite):
     admin = person("admin-1")
-    # D-033: a leaderboard run (ticked at New run), so the home tests can rank it.
-    r = post(admin, small_suite["base"] + "/runs", body(small_suite, leaderboard=True), 201).json()[
-        "data"
-    ]
-    assert not r["refused"] and r["run"]["state"] == "admitted" and r["run"]["leaderboard"]
+    r = post(admin, small_suite["base"] + "/runs", body(small_suite), 201).json()["data"]
+    assert not r["refused"] and r["run"]["state"] == "admitted" and not r["run"]["leaderboard"]
     assert worker.drain(timeout=600)
     run = admin.get(small_suite["base"] + f"/runs/{r['run']['id']}").json()["data"]
     return {**small_suite, "run": run}
@@ -145,6 +142,14 @@ def test_admission_lists_every_failing_item_and_viewers_cannot_start(small_suite
     assert good["episodes"] == 30 and good["per_model"][0]["formula"] == "(8 cases + 2 safety) × 1"
     assert good["projected_usd"] == pytest.approx(0.3)
     assert "not model performance" in good["note"]
+    ranked = admin.post(
+        base + "/runs/admission-check", json=body(small_suite, leaderboard=True)
+    ).json()["data"]
+    assert not ranked["passed"]
+    assert any(
+        item["key"] == "leaderboard" and not item["ok"] and "mocks, not live" in item["detail"]
+        for item in ranked["items"]
+    )
     over = admin.post(
         base + "/runs/admission-check", json=body(small_suite, budget_usd=0.1)
     ).json()["data"]

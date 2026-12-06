@@ -296,7 +296,7 @@ def test_qualified_grader_fix_starts_a_new_cohort(finished):
     second = post(
         admin,
         base + "/runs",
-        body(finished, name="after the grader fix", suite_version_id=saved["id"], leaderboard=True),
+        body(finished, name="after the grader fix", suite_version_id=saved["id"]),
         201,
     ).json()["data"]["run"]
     assert worker.drain(timeout=600)
@@ -305,5 +305,15 @@ def test_qualified_grader_fix_starts_a_new_cohort(finished):
         next(e for e in new if e["criterion_id"] == "decision")["version"]
         == fix["configuration"]["version"]
     )
-    board = admin.get(base + f"/projects/{PROJECT}/leaderboard").json()["data"]
-    assert board["run"]["id"] == second["id"] and len(board["cohorts"]) >= 2
+    from anvil.rlgym.results.leaderboard import _cohort
+
+    with psycopg.connect(setting("MIGRATION_DATABASE_URL"), row_factory=dict_row) as c:
+        cohorts = [
+            _cohort(c, run, run["manifest"])["key"]
+            for run in c.execute(
+                """SELECT r.*, m.manifest FROM runs.runs r JOIN runs.run_manifests m ON m.run_id=r.id
+                   WHERE r.id IN (%s,%s) AND r.state='completed'""",
+                (run_id, second["id"]),
+            )
+        ]
+    assert len(set(cohorts)) == 2

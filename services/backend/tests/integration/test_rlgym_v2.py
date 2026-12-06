@@ -578,7 +578,18 @@ def test_urgent_path_when_a_selected_version_fails_requalification(exported):
         ]["qualification"]
         assert receipts["result"] == "failed" and receipts["checks"][-1]["name"] == "known_fixtures"
         assert stub.post(STUDIO + "/stub/scenarios/release-v5").json()["state"] == "qualified"
-        # Pin this test workspace's project on v4 (another seed family: needs the cohort acknowledgement).
+        # Studio updates its state before the webhook arrives in the Gym mirror.
+        deadline = time.monotonic() + 15
+        path = ws["base"] + "/catalog/environments/golden-kyc-openenv@v5"
+        while True:
+            mirrored = admin1.get(path)
+            assert mirrored.status_code == 200, mirrored.text
+            state = mirrored.json()["data"]["state"]
+            if state == "qualified" or time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
+        assert state == "qualified", f"Studio v5 qualified but the Gym mirror is still {state}"
+        # Pin v5 (another seed family: needs the cohort acknowledgement).
         req = post(
             admin1,
             ws["base"] + "/rule-overrides",

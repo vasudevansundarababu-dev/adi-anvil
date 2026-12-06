@@ -281,10 +281,20 @@ def test_cancelled_durable_review_cannot_be_resumed(monkeypatch):
 def test_episode_updates_enqueue_canonical_graph_projection():
     job = prepared_job(GRAPH_VERSION)
     with transaction(job["project_id"], worker=True) as c:
-        before = one(c, "SELECT count(*) n FROM anvil.graph_outbox")["n"]
+        resource = one(
+            c,
+            """SELECT r.resource_id FROM anvil.episodes e
+               JOIN anvil.revisions r ON r.id = e.task_revision_id WHERE e.id = %s""",
+            (job["target_id"],),
+        )
+        count = """SELECT count(*) n FROM anvil.graph_outbox
+                   WHERE project_id = %s AND resource_id = %s
+                   AND xmin = pg_current_xact_id()::xid"""
+        scope = (job["project_id"], resource["resource_id"])
+        before = one(c, count, scope)["n"]
         c.execute("UPDATE anvil.episodes SET state='cancelled' WHERE id=%s", (job["target_id"],))
-        after = one(c, "SELECT count(*) n FROM anvil.graph_outbox")["n"]
+        after = one(c, count, scope)["n"]
         assert after == before + 1
         c.execute("UPDATE anvil.episodes SET state='cancelled' WHERE id=%s", (job["target_id"],))
-        assert one(c, "SELECT count(*) n FROM anvil.graph_outbox")["n"] == after
+        assert one(c, count, scope)["n"] == after
         c.execute("UPDATE anvil.jobs SET status='cancelled' WHERE id=%s", (job["id"],))

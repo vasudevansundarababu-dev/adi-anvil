@@ -48,7 +48,9 @@ def test_keys_are_admin_only_write_only_and_never_stored_in_clear(ws):
     assert (
         key["last4"] == secret[-4:]
         and key["status"] == "untested"
-        and "secret" not in json.dumps(key).lower().replace("secret_ref", "")
+        and "secret" not in key
+        and "secret_ref" not in key
+        and secret not in json.dumps(key)
     )
     listed = admin.get(ws["base"] + "/keys").json()["data"]["items"]
     assert secret not in json.dumps(listed)
@@ -166,6 +168,7 @@ def test_open_weight_needs_a_pinned_commit_and_hub_lookup_is_off(ws):
         "name": "Qwen3.6-35B-A3B",
         "model_id": "Qwen/Qwen3.6-35B-A3B",
         "hf_revision": "main",
+        "serving": {"endpoint_url": "https://synthetic.us-east-1.endpoints.huggingface.cloud"},
         "limits": {"rpm": 30, "spend_per_episode_usd": 0.2},
     }
     r = post(admin, ws["base"] + "/systems", body, expected=None)
@@ -174,6 +177,7 @@ def test_open_weight_needs_a_pinned_commit_and_hub_lookup_is_off(ws):
         "data"
     ]
     assert ok["system"]["latest"]["hf_revision"] == "345d467b" * 5
+    assert ok["probe"]["result"] == "live_disabled"
     lookup = admin.get(ws["base"] + "/hf/models/Qwen/Qwen3.6-35B-A3B/revisions/latest")
     assert lookup.status_code == 422
 

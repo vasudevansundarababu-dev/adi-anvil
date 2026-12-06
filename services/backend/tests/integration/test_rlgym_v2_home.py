@@ -33,25 +33,14 @@ def _todo(client, base):
     return {i["kind"]: i for g in groups for i in g["items"]}
 
 
-def test_leaderboard_ranks_one_cohort(finished):
+def test_leaderboard_excludes_finished_controlled_mock_run(finished):
     base, viewer = finished["base"], person("sales")
     board = viewer.get(base + f"/projects/{PROJECT}/leaderboard").json()["data"]
-    assert board["run"]["id"] == finished["run"]["id"]
-    rows = board["rows"]
-    assert [r["rank"] for r in rows] == [1, 2, 3]
-    assert rows[0]["model"].startswith("diligent") and rows[0]["score"] == 100
-    assert all(r["executed_cells"] == 8 for r in rows)
-    assert (
-        board["cohort"]["environment"] == "golden-kyc-openenv@v3"
-        and board["cohort"]["evaluators"] == 20
-    )
-    assert len(board["cohorts"]) >= 1 and board["cohorts"][0]["key"] == board["cohort"]["key"]
-    same = viewer.get(
-        base + f"/projects/{PROJECT}/leaderboard?cohort={board['cohort']['key']}"
-    ).json()["data"]
-    assert same["run"]["id"] == board["run"]["id"]
+    assert finished["run"]["state"] == "completed" and finished["run"]["manifest"]["synthetic"]
+    assert board["run"] is None and board["rows"] == [] and board["cohorts"] == []
     home = viewer.get(base + "/home").json()["data"]
-    assert any(p["project_id"] == PROJECT and p["has_results"] for p in home["projects"])
+    project = next(p for p in home["projects"] if p["project_id"] == PROJECT)
+    assert project["latest_run"] is None and not project["has_results"]
     assert viewer.get(base + "/projects/prj_nosuch1/leaderboard").status_code == 404
 
 
@@ -92,10 +81,9 @@ def test_todo_cards_follow_run_and_sme_events(finished):
         200,
     )
     assert "sme_waiting" not in _todo(admin, base)
-    board = admin.get(base + f"/projects/{PROJECT}/leaderboard").json()["data"]
-    assert any(
-        r["reviewed"] for r in board["rows"]
-    )  # a decided batch: the leaderboard shows reviewed scores
+    report = admin.get(base + f"/runs/{finished['run']['id']}/report").json()["data"]
+    assert report["header"]["reviewed"]
+    assert any(card["reviewed"] for card in report["view"]["cards"])
 
 
 def test_invite_remove_and_history(ws):
