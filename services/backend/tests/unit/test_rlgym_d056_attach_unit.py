@@ -6,13 +6,14 @@ and report show what the map did. Synthetic data only."""
 
 import inspect
 
+from export_source import export_source  # noqa: E402
+
 from anvil.rlgym.common import sha
 from anvil.rlgym.projects import service as projects
 from anvil.rlgym.results import episodes, report
 from anvil.rlgym.runs import policy_ids
 from anvil.rlgym.runs import service as runs
 from anvil.rlgym.suites import service as suites
-from export_source import export_source  # noqa: E402
 
 MAP = {"environment_version": "golden-kyc-openenv@12", "map": {"doc": ["KYC-01"]}, "policies": {}}
 

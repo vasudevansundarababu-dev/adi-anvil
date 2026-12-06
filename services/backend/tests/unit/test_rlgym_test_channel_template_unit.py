@@ -8,12 +8,12 @@ import inspect
 from pathlib import Path
 
 import pytest
+from export_source import export_source  # noqa: E402
 
 from anvil.rlgym.catalog import templates
 from anvil.rlgym.common import GymError
 from anvil.rlgym.projects import service as projects
 from anvil.rlgym.runs import service as runs
-from export_source import export_source  # noqa: E402
 
 
 def test_the_channel_is_not_part_of_the_content_hash():

@@ -13,7 +13,6 @@ Fixed:
 Synthetic data, fake sessions and fake model calls; no model is called and no database is used."""
 
 import inspect
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -338,7 +337,7 @@ def test_the_migration_is_additive_and_the_note_append_only():
     assert "ALTER TABLE catalog.template_activations ADD COLUMN execution_limits jsonb" in sql
     assert "CREATE TABLE runs.run_validity_notes" in sql
     assert "GRANT SELECT, INSERT ON runs.run_validity_notes TO anvil_app" in sql
-    body = "\n".join(l for l in sql.splitlines() if not l.strip().startswith("--")).upper()
+    body = "\n".join(line for line in sql.splitlines() if not line.strip().startswith("--")).upper()
     for word in ("UPDATE ", "DELETE ", "DROP ", "TRUNCATE"):
         assert word not in body, word
     assert "'run-0249'" in sql and "cut at 40 turns, D-169" in sql

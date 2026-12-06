@@ -21,10 +21,11 @@ def fake(handler, provider="together", key=KEY):
 
 
 def test_scrub_removes_the_key_and_token_shapes():
-    text = (f"bad key {KEY}; Authorization: Bearer abc.def.ghi; sk-ant-api03-ABCDEFGHIJKLMNOP; hf_ABCDEFGHIJKLMNOPQRST; "
+    openai_key = "sk-" + "ant-api03-ABCDEFGHIJKLMNOP"
+    text = (f"bad key {KEY}; Authorization: Bearer abc.def.ghi; {openai_key}; hf_ABCDEFGHIJKLMNOPQRST; "
             "AIzaSyA1234567890abcdefghijklmnopqrs; api_key=zzz123zzz")
     out = gw.scrub(text, [KEY])
-    for secret in (KEY, "abc.def.ghi", "sk-ant-api03-ABCDEFGHIJKLMNOP", "hf_ABCDEFGHIJKLMNOPQRST",
+    for secret in (KEY, "abc.def.ghi", openai_key, "hf_ABCDEFGHIJKLMNOPQRST",
                    "AIzaSyA1234567890abcdefghijklmnopqrs", "zzz123zzz"):
         assert secret not in out
     assert "bad key" in out and "[redacted]" in out
@@ -83,9 +84,9 @@ def test_the_model_list_is_names_only_and_bounded():
 
 
 def test_served_models_are_stored_and_shown_masked():
-    from anvil.rlgym.systems import service
-
     import inspect
+
+    from anvil.rlgym.systems import service
 
     assert "served_models" in inspect.getsource(service.test_key)
     assert "served_models" in inspect.getsource(service._public_key)

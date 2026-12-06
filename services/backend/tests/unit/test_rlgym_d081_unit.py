@@ -9,8 +9,9 @@ the agent was shown (the observation's head), the transcript's raw notice, and t
 
 import json
 
-from anvil.rlgym.scoring import judgment
 from test_rlgym_g2_judgment_graders_unit import FINAL, check
+
+from anvil.rlgym.scoring import judgment
 
 REF = {"status": "complete", "gradable": True, "parties": []}
 

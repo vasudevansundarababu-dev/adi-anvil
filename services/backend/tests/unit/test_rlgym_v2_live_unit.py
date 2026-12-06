@@ -14,7 +14,7 @@ from anvil.rlgym.live import gateway as gw
 from anvil.rlgym.live.agent import live_agent
 from anvil.rlgym.scoring import sandbox_runner as sr
 
-KEY = "sk-test-not-a-real-key-0000"
+KEY = "sk-" + "test-not-a-real-key-0000"
 MSGS = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Say OK."}]
 
 

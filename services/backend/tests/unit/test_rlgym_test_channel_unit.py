@@ -5,11 +5,12 @@ TEST. Versions without a channel (every release so far) are unchanged."""
 import inspect
 from pathlib import Path
 
+from export_source import export_source  # noqa: E402
+
 from anvil.rlgym.catalog import registry
 from anvil.rlgym.results import report
 from anvil.rlgym.runs import service as runs
 from anvil.rlgym.suites import service as suites
-from export_source import export_source  # noqa: E402
 
 TEST_V = {"id": "kyc-judgment-openenv-test@1", "channel": "test", "state": "registered"}
 REAL_V = {"id": "kyc-judgment-openenv@1", "state": "qualified"}
@@ -134,7 +135,6 @@ def test_a_new_project_is_marked_test_only_before_its_first_rules_resolve():
 
 
 def test_project_created_is_audited_once_for_every_new_project():
-    from anvil.rlgym.projects import service as projects
 
     src = export_source()
     created = src.index('"project.created"')

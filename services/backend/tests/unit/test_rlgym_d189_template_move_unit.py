@@ -11,12 +11,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from export_source import calls_in_order, export_source  # noqa: E402
 
 from anvil.rlgym.common import Actor
 from anvil.rlgym.projects import service as projects
 from anvil.rlgym.runs import service as runs
 from anvil.rlgym.suites import service as suites
-from export_source import calls_in_order, export_source  # noqa: E402
 
 T0 = datetime(2026, 11, 28, 17, 36, tzinfo=timezone.utc)
 PROJECT = {

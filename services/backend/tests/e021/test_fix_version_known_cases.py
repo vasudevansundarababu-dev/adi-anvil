@@ -8,7 +8,17 @@ import copy
 
 import pytest
 from test_e021_grader_evaluators import STUDIO, app, ws  # noqa: F401 (fixture)
-from test_e032_evidence_parts import C2, C2_CASES, PLAIN_KEY, SEARCHED, TODAY, TXN_ROWS, TXN_SQL, body, run
+from test_e032_evidence_parts import (
+    C2,
+    C2_CASES,
+    PLAIN_KEY,
+    SEARCHED,
+    TODAY,
+    TXN_ROWS,
+    TXN_SQL,
+    body,
+    run,
+)
 
 from anvil.rlgym.catalog import evaluators
 from anvil.rlgym.common import Actor, GymError

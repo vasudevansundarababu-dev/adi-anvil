@@ -6,8 +6,9 @@ import copy
 import hashlib
 import inspect
 
-from anvil.rlgym.runs import instructions, policy_ids, worker
 from export_source import export_source  # noqa: E402
+
+from anvil.rlgym.runs import instructions, policy_ids, worker
 
 DOC = "54e00852-42c6-4f43-a7b9-732cf7fd0882"
 ENV = "golden-kyc-openenv@12"
@@ -190,7 +191,6 @@ def test_the_worker_without_a_map_records_nothing():
 
 
 def test_import_keeps_the_map_and_the_manifest_freezes_it():
-    from anvil.rlgym.projects import service as projects
     from anvil.rlgym.runs import service as runs
 
     assert (

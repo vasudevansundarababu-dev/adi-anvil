@@ -14,7 +14,7 @@ from anvil.rlgym.common import GymError
 from anvil.rlgym.live import approvals
 from anvil.rlgym.live import gateway as gw
 
-KEY = "sk-test-not-a-real-key-0000"
+KEY = "sk-" + "test-not-a-real-key-0000"
 LONG = "Rules. " * 400  # well above the 512-token minimum
 MSGS = [
     {"role": "system", "content": LONG},

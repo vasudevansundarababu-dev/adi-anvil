@@ -8,12 +8,12 @@
 import inspect
 from pathlib import Path
 
+from export_source import export_source  # noqa: E402
+
 from anvil.rlgym import routes
-from anvil.rlgym.projects import service as projects
 from anvil.rlgym.results import leaderboard, report, skills
 from anvil.rlgym.runs import service as runs
 from anvil.rlgym.suites import service as suites
-from export_source import export_source  # noqa: E402
 
 
 def test_the_field_and_the_column():
