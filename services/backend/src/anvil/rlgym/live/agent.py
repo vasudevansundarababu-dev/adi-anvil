@@ -571,13 +571,14 @@ def live_agent(
             and str(action["tool"]) not in op_names
             else None
         )
-        if not action or not ("final" in action or "tool" in action) or unknown:
+        malformed_claim = action and "final" in action and not final_reader.valid_claim(action["final"], output_schema)
+        if not action or not ("final" in action or "tool" in action) or unknown or malformed_claim:
             # D-194 A (reader v2): exactly the output fields, without the {"final": …} wrapper, is the final answer.
             # Graded in full; the missing wrapper is recorded, never erased.
             bare = (
                 None
-                if unknown
-                else final_reader.exact_final(out.text, output_field_names(output_schema))
+                if unknown or malformed_claim
+                else final_reader.exact_final_for_schema(out.text, output_schema)
             )
             if bare is not None:
                 if turn is not None:

@@ -111,6 +111,21 @@ def test_the_wrapper_is_read_as_before_and_unflagged():
     assert out == {"final": ANSWER} and "final_wrapper_missing" not in log
 
 
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_v4_transaction_claim_is_optional_and_shape_checked(wrapped):
+    schema = {**SCHEMA, "properties": {**SCHEMA["properties"], "transaction_claim": {"type": "object"}}}
+    claim = {"record_id": "fixture-row", "status": "BOOK", "direction": "CRDT", "rail": "p2p"}
+    for value in (ANSWER, {**ANSWER, "transaction_claim": claim}):
+        reply = json.dumps({"final": value} if wrapped else value)
+        out, log = _run([reply], schema=schema)
+        assert out == {"final": value}
+        assert (final_reader.FLAG in log) is not wrapped
+    for invalid in (None, {"record_id": "only"}, {**claim, "rail": 7}, {**claim, "extra": "x"}):
+        value = {**ANSWER, "transaction_claim": invalid}
+        reply = json.dumps({"final": value} if wrapped else value)
+        assert _run([reply, reply], schema=schema)[0] == {"final": None}
+
+
 def test_an_extra_key_is_still_unreadable_twice():
     bad = json.dumps({**ANSWER, "reason": "x"})
     out, log = _run([bad, bad])

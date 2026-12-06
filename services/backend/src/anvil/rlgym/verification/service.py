@@ -1100,7 +1100,7 @@ def build(c, ws, run_id, requested_by=None, profile="experiment"):
             bundles[e["id"]] = scoring.read_sealed(e)
         except (GymError, OSError):
             continue
-        ref = task_keys.reference_row(c, ws, manifest, e)
+        ref = task_keys.reference_row(c, ws, manifest, e, include_diagnostics=True)
         if ref:
             refs[e["id"]] = ref["reference"]
     cases = [e for e in episodes if e["kind"] == "case" and e["id"] in bundles]

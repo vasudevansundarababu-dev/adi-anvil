@@ -603,6 +603,7 @@ def finish_export(c, ws, actor, project_id, body, counts, blocked, bindable, mov
         # D-189: only when this export moved the project, so other receipts keep their shape.
         **({"template_moved": moved} if moved else {}),
         **({"pilot_preparation": pilot_preparation} if pilot_preparation else {}),
+        **({"protected_diagnostics": True} if any("diagnostic_references" in t for t in body["tasks"]) else {}),
     }
     receipt["receipt_sha256"] = sha(receipt)
     c.execute(
@@ -1430,7 +1431,7 @@ def check_fit(criterion, check, kind, criterion_id, params, reserved=None, *, di
     from anvil.rlgym.catalog import template_v2
     from anvil.rlgym.scoring import kinds as grader_kinds
 
-    if grader_kinds.diagnostic_trace(params):
+    if grader_kinds.diagnostic_scope(params):
         if not diagnostic or criterion_id != criterion:
             return "it is only for its own reporting-only diagnostic"
         return None
@@ -1582,7 +1583,7 @@ def _bind_rubric_criterion(c, ws, actor, pid, criterion, body, current, reason):
             f"The tasks' rubrics carry different checks for {criterion}; one evaluator version can't grade both")
     params = cfg.get("params")
     diagnostic = False
-    if grader_kinds.diagnostic_trace(params):
+    if grader_kinds.diagnostic_scope(params):
         diagnostic = all(item["diagnostic"] for _, _, item in _rubric_items(c, ws, pid)
                          if item["criterion_id"] == criterion)
         require(kind == "pinned", "BINDING_INCOMPATIBLE", f"{criterion}: pin the exact diagnostic configuration version")
@@ -1980,7 +1981,7 @@ def task_v2_view(c, ws, pid, row, actor_part, private, output_schema=None):
     where = task_keys.scope(export_v2.environment_version_id(pins), row["task_id"], row["revision"]) if pins.get(
         "environment") else None
     keys = {
-        k["case_id"]: k["reference"].get("key")
+        k["case_id"]: task_keys.public_reference(k["reference"]).get("key")
         for k in (c.execute(
             "SELECT case_id, reference FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s",
             (ws, where),
@@ -2025,7 +2026,8 @@ def task_v2_view(c, ws, pid, row, actor_part, private, output_schema=None):
 def exports(c, ws, pid):
     get_project_row(c, ws, pid)
     return c.execute(
-        """SELECT export_id, export_sha256, received_at, new_count, superseding_count, unchanged_count, blocked_count, reason, blocked,
+        """SELECT export_id, CASE WHEN receipt->>'protected_diagnostics' = 'true' THEN NULL ELSE export_sha256 END
+                    AS export_sha256, received_at, new_count, superseding_count, unchanged_count, blocked_count, reason, blocked,
                   receipt_sha256, coalesce((receipt->>'map_attached')::int, 0) map_attached_count
                   FROM projects.project_exports WHERE workspace_id=%s AND project_id=%s ORDER BY received_at DESC""",
         (ws, pid),

@@ -774,11 +774,14 @@ def admission_check(ctx, body):
                 bound.add((cid, None))
                 bound.update((cid, block["id"]) for block in criteria.get(cid, {}).get("verifier_blocks") or [])
             available = {}
-            scoring_by_task = {(task["task_id"], task["revision"]): task.get("scoring") or {} for task in tasks}
+            by_task = {(task["task_id"], task["revision"]): task for task in tasks}
             for case in profile.cases:
-                prof = scoring_by_task.get((case.task_id, case.revision), {})
+                task = by_task.get((case.task_id, case.revision), {})
+                prof = task.get("scoring") or {}
+                index = (task.get("private_v2") or {}).get("diagnostic_reference_index") or {}
                 available[case.key] = (
-                    grader_receipts(prof["graders"], case.case_id) if prof.get("source") == "rubric"
+                    grader_receipts(prof["graders"], case.case_id, index.get(case.case_id) or ())
+                    if prof.get("source") == "rubric"
                     else bound | grader_receipts(prof.get("diagnostic_graders") or {}, case.case_id)
                 )
             coverage, gaps = readiness(profile, resolved.get("specs", []), available)
@@ -1126,7 +1129,7 @@ def _resolve_rubric_graders(ctx, project, prof, activation=None, rubric=None):
             continue
         params = cfg.get("params") or {}
         check = graded_checks.get(cid)
-        if grader_kinds.diagnostic_trace(params) and (
+        if grader_kinds.diagnostic_scope(params) and (
             cid not in prof.get("diagnostics", ()) or pick.get("criterion_id") != cid or rule["kind"] != "pinned"
         ):
             bad.append(f"{cid}: {label} requires a pinned binding to its own reporting-only diagnostic")
@@ -1150,7 +1153,7 @@ def _resolve_rubric_graders(ctx, project, prof, activation=None, rubric=None):
                            f"{check.get('kind')}, criterion {pick.get('criterion_id')} vs {want_criterion}, params "
                            f"{have[:12]}… vs {want[:12]}…)")
                 continue
-        elif grader_kinds.has_mode(params) and not grader_kinds.diagnostic_trace(params):
+        elif grader_kinds.has_mode(params) and not grader_kinds.diagnostic_scope(params):
             bad.append(f"{cid}: {label} is a control's check configuration; {cid} carries no check")
             continue
         graders[cid] = {

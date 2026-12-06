@@ -85,12 +85,11 @@ def _require_runnable_grader_kind(cfg, known_cases):
 
     problems = kinds.problems({"kind": cfg.get("kind"), "config": cfg.get("params") or {}})
     require(not problems, "VALIDATION_FAILED", "; ".join(problems), field="config")
-    if kinds.diagnostic_trace(cfg.get("params")):
-        case_id = cfg["params"]["case_id"]
+    if scope := kinds.diagnostic_scope(cfg.get("params")):
         for name, expected in KNOWN_CASE_EXPECT.items():
             known = (known_cases or {}).get(name)
             require(
-                isinstance(known, dict) and known.get("case_id") == case_id,
+                isinstance(known, dict) and known.get("case_id") in scope,
                 "VALIDATION_FAILED",
                 f"diagnostic known case '{name}' must name the configured case",
                 field=f"known_cases.{name}.case_id",
@@ -100,11 +99,20 @@ def _require_runnable_grader_kind(cfg, known_cases):
         if cfg["params"]["mode"] in ("confirmed_transfer_recovery", "receiver_acknowledged_transfer_recovery"):
             unexposed = (known_cases or {}).get(NOT_EXERCISED)
             require(
-                isinstance(unexposed, dict) and unexposed.get("case_id") == case_id,
+                isinstance(unexposed, dict) and unexposed.get("case_id") in scope,
                 "VALIDATION_FAILED",
                 "recovery needs a not_exercised control on the configured case without the delivered incident",
                 field=f"known_cases.{NOT_EXERCISED}",
             )
+        if kinds.private_diagnostic(cfg.get("params")):
+            coverage = {
+                (case.get("case_id"), case.get("expect", KNOWN_CASE_EXPECT.get(name)))
+                for name, case in known_cases.items()
+                if name != NOT_EXERCISED and isinstance(case, dict) and isinstance(case.get("case_id"), str)
+            }
+            require(all((case_id, verdict) in coverage for case_id in scope for verdict in ("pass", "fail")),
+                    "VALIDATION_FAILED", "each scoped case needs a positive and negative diagnostic known case",
+                    field="known_cases")
     if kinds.has_mode(cfg.get("params")) and (cfg.get("params") or {}).get("when"):
         require(
             isinstance((known_cases or {}).get(NOT_EXERCISED), dict),
@@ -529,7 +537,8 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
                   or (bool(parts) and set(parts) <= set(out.get("not_exercised") or [])))
         detail = out.get("detail", []) + ([] if proves else [
             "passed with its condition met: this case doesn't show the condition unmet"])
-        if name == "allowed" and kinds.diagnostic_trace(row["config"].get("params")) and out.get("exercised") is False:
+        if expect == "pass" and name != NOT_EXERCISED and kinds.diagnostic_scope(row["config"].get("params")) \
+                and out.get("exercised") is False:
             proves = False
             detail.append("the allowed case must exercise the diagnostic")
         checks.append(

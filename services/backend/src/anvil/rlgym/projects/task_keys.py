@@ -12,6 +12,8 @@ from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import sha
 from anvil.rlgym.runs import sections as by_kind
+from anvil.rlgym.scoring.diagnostic_references import KEY as DIAGNOSTIC_REFERENCES
+from anvil.rlgym.scoring.diagnostic_references import public as public_reference
 
 # The private part a v2 task is stored with (export_v2.private_part).
 PRIVATE_V2 = "rlgym.task-private.v2"
@@ -37,13 +39,25 @@ def reference_scope(manifest, episode):
     return env
 
 
-def reference_row(c, ws, manifest, episode):
+def reference_row(c, ws, manifest, episode, *, include_diagnostics=False):
     """The episode's reference row: Studio's (the environment version's), or the task's own key for a task graded with
     its own rubric. For grading and the audited human views only; the runner never reads references."""
-    return c.execute(
+    row = c.execute(
         "SELECT reference FROM scoring.case_references WHERE workspace_id=%s AND environment_version_id=%s AND case_id=%s",
         (ws, reference_scope(manifest, episode), episode["case_id"]),
     ).fetchone()
+    if row and not include_diagnostics:
+        return {**row, "reference": public_reference(row["reference"])}
+    return row
+
+
+def matches_diagnostic_references(c, ws, environment, task_id, revision, protected):
+    rows = c.execute(
+        """SELECT case_id, reference->%s::text AS diagnostic_references FROM scoring.case_references
+           WHERE workspace_id=%s AND environment_version_id=%s AND reference ? %s""",
+        (DIAGNOSTIC_REFERENCES, ws, scope(environment, task_id, revision), DIAGNOSTIC_REFERENCES),
+    ).fetchall()
+    return {row["case_id"]: row["diagnostic_references"] for row in rows} == protected
 
 
 def is_v2(private):

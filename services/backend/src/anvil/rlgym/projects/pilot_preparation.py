@@ -50,7 +50,9 @@ def _prepare(c, ws, project_id, activation, entries, profile, raw):
     specs = [{"system_id": "pilot", "kind": "standard", "attempt": 1, "task": ready[0],
               "case": {"case_id": case_id}} for case_id in case_ids]
     _, gaps = readiness(profile, specs, {
-        case.key: grader_receipts(scoring["graders"], case.case_id) for case in profile.cases
+        case.key: grader_receipts(scoring["graders"], case.case_id,
+                                  (entry.get("diagnostic_references") or {}).get(case.case_id) or ())
+        for case in profile.cases
     })
     require(not gaps, "VALIDATION_FAILED", "The pilot metrics reference checks without matching grader receipts.")
 

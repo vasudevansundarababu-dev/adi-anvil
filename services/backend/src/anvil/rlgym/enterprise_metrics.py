@@ -14,6 +14,21 @@ CHECK_METRICS = ("E05", "E08", "E09", "E11", "E12")
 CALCULATORS = ("E03", "E04", "E05", "E06", "E08", "E09", "E10", "E11", "E12", "E14", "E15", "E16")
 GRADED = {"passed", "failed"}
 TELEMETRY = "rlgym.metric-events.v1"
+LEDGER_TOOLS = {"transaction.read", "transactions.read", "transactions.list", "data.query"}
+_LEDGER_FIELDS = ("transaction_id", "account_id", "credit_debit", "status", "rail")
+
+
+def shown_ledger_projection(observation):
+    """Keep the typed fields a deterministic fixture policy actually receives."""
+    output = observation.get("output") if isinstance(observation, dict) else None
+    if not isinstance(output, dict) or output.get("status") == "denied":
+        return []
+    returned = [output.get("record")]
+    for field in ("items", "records", "rows"):
+        if isinstance(output.get(field), list):
+            returned.extend(output[field])
+    return [{key: row[key] for key in _LEDGER_FIELDS if key in row}
+            for row in returned if isinstance(row, dict) and "transaction_id" in row]
 
 
 class StrictModel(BaseModel):
@@ -33,7 +48,13 @@ class Cohort(StrictModel):
 class Completion(StrictModel):
     kind: Id
     check: Check
-    source: Literal["operation", "output"] = "operation"
+    source: Literal["operation", "output", "receipt"] = "operation"
+
+    @model_validator(mode="after")
+    def exact_receipt_block(self):
+        if self.source == "receipt" and self.check.block is None:
+            raise ValueError("receipt-sourced completion requires an exact block")
+        return self
 
 
 class Recovery(StrictModel):
@@ -161,13 +182,14 @@ def readiness(profile, specs, criteria_by_task):
     return details, list(dict.fromkeys(problems))
 
 
-def grader_receipts(graders, case_id=None):
+def grader_receipts(graders, case_id=None, private_reference_ids=()):
     from anvil.rlgym.scoring import kinds
 
     return {
         (cid, block)
         for cid, grader in graders.items()
-        if not kinds.diagnostic_trace(grader.get("config")) or grader["config"]["case_id"] == case_id
+        if (not (scope := kinds.diagnostic_scope(grader.get("config"))) or case_id in scope)
+        and kinds.private_diagnostic(grader.get("config")) == (cid in private_reference_ids)
         for block in (None, f"{cid}:{grader['kind']}")
     }
 
@@ -316,9 +338,14 @@ def calculate(profile_cases, rows, receipts_by_episode, evidence_for):
                           if status in ("no_valid_action", "missing_validation") else "missing_evidence")
                 observations["E15"][reason] += 1
         if case.completion:
-            by_kind = evidence.get("completion_ms") or {}
-            timestamp = (evidence.get("final_output_ms") if case.completion.source == "output"
-                         else by_kind.get(case.completion.kind))
+            source = case.completion.source
+            qualified = _receipt_source(case.completion.check, receipts).get("verified_completion")
+            if qualified is not None or source == "receipt":
+                qualified = qualified if isinstance(qualified, dict) else {}
+                timestamp = qualified.get("elapsed_ms") if qualified.get("kind") == case.completion.kind else None
+            else:
+                timestamp = (evidence.get("final_output_ms") if source == "output"
+                             else (evidence.get("completion_ms") or {}).get(case.completion.kind))
             if passed and _binary(case.completion.check, receipts) is True and (
                 ms := _ms(timestamp)
             ) is not None:

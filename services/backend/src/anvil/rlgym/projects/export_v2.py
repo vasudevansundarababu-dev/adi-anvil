@@ -104,6 +104,41 @@ def environment_version_id(pins):
     return f"{pins['environment']['id']}@{int(pins['environment']['version'])}"
 
 
+def _contains_diagnostic_references(value):
+    if isinstance(value, dict):
+        return "diagnostic_references" in value or any(_contains_diagnostic_references(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_contains_diagnostic_references(v) for v in value)
+    return False
+
+
+def _diagnostic_references(entry, cases, rubric):
+    from anvil.rlgym.scoring import diagnostic_references as refs
+    from anvil.rlgym.scoring import s7
+
+    if refs.KEY not in entry:
+        return {}
+    protected = entry[refs.KEY]
+    require(isinstance(protected, dict) and protected, "VALIDATION_FAILED", "diagnostic references need a nonempty case map")
+    rows = cases.get("cases") if isinstance(cases, dict) else None
+    require(isinstance(rows, list) and isinstance(rubric, dict), "VALIDATION_FAILED",
+            "diagnostic references require an approved rubric and case list")
+    case_ids = {row["case_id"] for row in rows
+                if isinstance(row, dict) and isinstance(row.get("case_id"), str)}
+    diagnostics, why = s7.diagnostic_rows(rubric)
+    allowed = {row["id"]: row["grader"]["kind"] for row in diagnostics}
+    require(not why and protected.keys() <= case_ids, "VALIDATION_FAILED",
+            "diagnostic references must belong to cases in this approved task revision")
+    for scoped in protected.values():
+        require(isinstance(scoped, dict) and scoped and scoped.keys() <= allowed.keys(), "VALIDATION_FAILED",
+                "diagnostic references must name declared reporting-only checks")
+        for diagnostic_id, value in scoped.items():
+            ref = refs.parse(value)
+            require(ref is not None and refs.KINDS[ref.kind] == allowed[diagnostic_id], "VALIDATION_FAILED",
+                    "diagnostic reference has the wrong protected shape for the declared grader")
+    return protected
+
+
 def _prepare(c, ws, entry):
     """Verify one task entry before anything is written; fetch and store its profiles and library revision by hash."""
     require(isinstance(entry, dict), "VALIDATION_FAILED", "each task is an object of envelopes and pins")
@@ -118,13 +153,16 @@ def _prepare(c, ws, entry):
     require(str(cases_env["version"]) == ver and str(rubric_env["version"]) == ver, "VALIDATION_FAILED",
             f"task {tid}: its task, cases and rubric are one approved version (v{ver})")
     require(ver.isdigit() and int(ver) >= 1, "VALIDATION_FAILED", f"task {tid}: version must be a positive integer")
+    require(not any(_contains_diagnostic_references(env["body"]) for env in (task_env, cases_env, rubric_env)),
+            "VALIDATION_FAILED", "diagnostic references belong only in the protected export sidecar")
+    protected = _diagnostic_references(entry, cases_env["body"], rubric_env["body"])
     pins = _pins(entry.get("pins"))
     profiles = [content.fetch(c, OWNER, "profile", p, ws, fetched_by="export") for p in pins["profiles"]]
     library = content.fetch(c, OWNER, "library_revision", pins["library_revision"], ws, fetched_by="export")
     bundle = {"task": task_env["sha256"], "task_cases": cases_env["sha256"], "rubric": rubric_env["sha256"],
               "pins": pins}
     return {"task_id": tid, "revision": int(ver), "task": task_env, "task_cases": cases_env, "rubric": rubric_env,
-            "pins": pins, "profiles": profiles, "library": library,
+            "pins": pins, "profiles": profiles, "library": library, "diagnostic_references": protected,
             # One identity for everything the revision was approved with: a change to any part or pin is a new package.
             "package_sha256": content.content_sha256(bundle)}
 
@@ -365,6 +403,8 @@ def private_part(p, bound, engine_cases):
         "pins": p["pins"],
         "bound_profile": content.ref(bound) if bound else None,
         "rubric": p["rubric"]["body"],
+        **({"diagnostic_reference_index": {case: sorted(scoped) for case, scoped in protected.items()}}
+           if (protected := p.get("diagnostic_references")) else {}),
         "cases": engine_cases,
     }
 
@@ -380,6 +420,10 @@ def _check(project_id, p, profile):
                      f"of {', '.join(template_v2.LIBRARY_FORMATS)}"]
     problems["TASK_SECTIONS_INVALID"] = why + join_problems
     engine, keys, case_problems = _cases(p["task_cases"]["body"], p["pins"], bound, profile)
+    protected = p.get("diagnostic_references") or {}
+    for item in keys:
+        if isinstance(item["key"], dict) and (scoped := protected.get(item["case_id"])):
+            item["key"] = {**item["key"], task_keys.DIAGNOSTIC_REFERENCES: scoped}
     problems["TASK_CASES_INVALID"] = case_problems
     problems["TASK_RUBRIC_INVALID"] = _rubric_problems(p["rubric"]["body"], profile)
     actor = {"schema": ACTOR_V2, "sections": sections, "task": body}
@@ -403,8 +447,11 @@ def receive(c, ws, actor, project_id, body):
 
     projects.check_export_fields(body, project_id)
     expected = export_sha256(body)
+    restrict_digest = isinstance(body["tasks"], list) and any(
+        isinstance(task, dict) and "diagnostic_references" in task for task in body["tasks"]
+    )
     require(body["export_sha256"] == expected, "HASH_MISMATCH", "export_sha256 does not match the export body",
-            expected=expected, got=body["export_sha256"])
+            **({} if restrict_digest else {"expected": expected, "got": body["export_sha256"]}))
     replayed = projects.replayed_export(c, ws, project_id, body)
     if replayed:
         return replayed
@@ -449,6 +496,9 @@ def _import_task(c, ws, project_id, body, p, profile, bindable, counts, blocked)
     if same_rev:
         require(same_rev["package_sha256"] == p["package_sha256"], "VALIDATION_FAILED",
                 f"{p['task_id']} r{p['revision']} already exists with other content; a correction is a new revision")
+        require(task_keys.matches_diagnostic_references(c, ws, environment_version_id(p["pins"]),
+                                                       p["task_id"], p["revision"], p["diagnostic_references"]),
+                "VALIDATION_FAILED", "diagnostic references for this approved task revision cannot be changed")
         counts["unchanged"] += 1
         return
     latest = existing[0] if existing else None

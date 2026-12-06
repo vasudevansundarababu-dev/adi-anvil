@@ -33,6 +33,7 @@ import json
 import re
 
 from anvil.rlgym.enterprise_metrics import TELEMETRY
+from anvil.rlgym.scoring import diagnostic_references, reporting_checks
 
 KINDS_VERSION = 1
 IN_PROCESS = ("field_match", "trace", "state", "evidence", "rules_cited")
@@ -221,7 +222,9 @@ def evidence_of(bundle):
                     "ok": bool(obs.get("ok", True)) and not t.get("blocked"),
                     "receipt": receipt_of(t),
                     "observation": obs,
-                    **{name: t[name] for name in ("studio_trace_identity", "metric_observation") if name in t},
+                    **{name: t[name] for name in ("studio_trace_identity", "metric_observation", "metric_elapsed_ms",
+                                                 "metric_shown_ledger")
+                       if name in t},
                 }
             )
     returned = set()
@@ -232,6 +235,8 @@ def evidence_of(bundle):
     return {
         "final": bundle.get("final_output"),
         "events": events,
+        "shown_replies": _shown_replies(bundle, len(entries)),
+        "shown_id_aliases": (bundle.get("id_aliases") or {}).get("aliases"),
         # A1: a null transcript can't be read (blocked); an empty one is a clean run with no calls.
         "transcript_present": bundle.get("transcript") is not None,
         "studio_trace_reset": bundle.get("studio_trace_reset"),
@@ -1815,12 +1820,25 @@ DIAGNOSTIC_TRACE_FIELDS = {
 
 
 def diagnostic_trace(params):
-    return has_mode(params) and params["mode"] in DIAGNOSTIC_TRACE_FIELDS
+    return has_mode(params) and isinstance(params["mode"], str) and params["mode"] in DIAGNOSTIC_TRACE_FIELDS
+
+
+def private_diagnostic(params):
+    return has_mode(params) and isinstance(params["mode"], str) and params["mode"] in diagnostic_references.KINDS
+
+
+def diagnostic_scope(params):
+    if diagnostic_trace(params):
+        return (params["case_id"],)
+    if private_diagnostic(params):
+        return tuple(params["case_ids"])
+    return None
 
 
 def needs_end_state(grader):
     return (grader["kind"] in ("state", "rule_engine")
-            or (grader.get("config") or {}).get("mode") == "accepted_route_and_final_referral")
+            or (grader.get("config") or {}).get("mode") in ("accepted_route_and_final_referral",
+                                                          "targeted_clarification"))
 
 
 def _trace_reset(ev):
@@ -2109,7 +2127,15 @@ def _values(v):
 def mode_problems(kind, cfg):
     """Why a control's check {kind, params with a mode} can't be run (checked at activation and when configured)."""
     mode = cfg.get("mode")
-    if (kind, mode) not in MODES:
+    if private_diagnostic(cfg):
+        ids = cfg.get("case_ids")
+        if (kind != diagnostic_references.KINDS[mode] or set(cfg) != {"mode", "case_ids"}
+                or not isinstance(ids, list) or not 1 <= len(ids) <= 240
+                or not all(isinstance(case, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", case)
+                           for case in ids) or len(ids) != len(set(ids))):
+            return ["reporting-only mode needs its matching grader kind and unique scoped case_ids"]
+        return []
+    if not isinstance(mode, str) or (kind, mode) not in MODES:
         return [f"{kind} has no mode {mode!r} (one of: {', '.join(m for k, m in MODES if k == kind) or 'none'})"]
     if mode in DIAGNOSTIC_TRACE_FIELDS:
         fields = DIAGNOSTIC_TRACE_FIELDS[mode]
@@ -2202,6 +2228,16 @@ def grade(grader, ev, key, context=None):
     if not fn:
         return _line("blocked", None, None, f"unknown grader kind {kind!r} (kinds v{KINDS_VERSION})")
     cfg = grader.get("config") or {}
+    if private_diagnostic(cfg):
+        why = mode_problems(kind, cfg)
+        if why:
+            return _line("blocked", None, None, *why)
+        context = context or {}
+        if not context.get("case_id"):
+            return _line("blocked", None, None, "the scoring case identity is missing")
+        if context["case_id"] not in diagnostic_scope(cfg):
+            return {**_line("pass", None, None, "diagnostic does not apply to this case"), "exercised": False}
+        return reporting_checks.grade(cfg["mode"], ev, key, context)
     if diagnostic_trace(cfg):
         why = mode_problems(kind, cfg)
         return _line("blocked", None, None, *why) if why else _grade_mode(kind, cfg, ev, key, context or {})

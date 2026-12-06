@@ -1,5 +1,11 @@
 # Build status
 
+## UC1 private diagnostic inputs and exact E04/E08/E09/E16 — 5 December 2026
+
+The local Gym build accepts typed per-case diagnostic references in an authenticated v2 export sidecar. It stores the references in the protected task key, preserves the shared content envelopes, and hides the export digest from public history when the export carries private inputs. Four reporting-only modes cover targeted clarification, shown transaction grounding, strict integer observations and exact approval receipt latency. Optional transaction claims now work in wrapped and unwrapped finals.
+
+Verified 2,302 unit passes with three expected failures, 90 isolated PostgreSQL integration passes, six final-reader controls against Studio's exact v4 schema candidate, Ruff and diff validation. Exact all-16 qualification remains blocked by the approved successor template/export, real protected references, exact evaluator versions, E04 hold qualification, the E11 assessed-opportunity rule, frozen E07 and the official-pass E14 reference. No serving changes. [Implementation and QA](docs/agent-team/runs/uc1-v6-trace-diagnostics-20261205/private-reporting-qa-handoff.md)
+
 ## UC1 SME revision for acknowledgment and referral — 5 December 2026
 
 The local build adds separate diagnostic modes for receiver-issued acknowledgment, a persisted final referral that agrees with the private C3 case reference, and explicit receiver rejection on routine cases. The old candidate modes keep their semantics. The revised E12 policy can assess unchanged duplicate disposition writes separately. Whether to enable that policy gate and how to handle unassessed routine rejections remain approval decisions.

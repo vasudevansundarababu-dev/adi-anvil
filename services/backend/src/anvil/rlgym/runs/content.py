@@ -212,7 +212,7 @@ def reset_content(
     return content, sent
 
 
-KEY_FIELDS = ("expected", "key", "critical_controls")
+KEY_FIELDS = ("expected", "key", "critical_controls", "diagnostic_references")
 # Studio v6 §2: a v2 script is an object of objects; none of its members anywhere is named like a key part.
 SCRIPT_KEY_MEMBERS = frozenset({*KEY_FIELDS, "keys", "answer"})
 

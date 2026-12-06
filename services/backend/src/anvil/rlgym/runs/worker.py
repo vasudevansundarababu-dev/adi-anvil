@@ -18,7 +18,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import GymError, emit, set_scope, system_scope
-from anvil.rlgym.enterprise_metrics import TELEMETRY
+from anvil.rlgym.enterprise_metrics import LEDGER_TOOLS, TELEMETRY, shown_ledger_projection
 from anvil.rlgym.runs import (
     aliasing,
     clauses,
@@ -947,6 +947,7 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
             made += 1
             proposed_at = time.monotonic_ns() if metric_protocol else None
             trace_identity = None
+            metric_elapsed = None
             if offered and tool not in offered:
                 obs = {"ok": False, "error": "tool not offered by this task"}
                 metadata = {"schema": TELEMETRY, "validation": "invalid"}
@@ -969,7 +970,8 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                         unknown_validation = True
                 if obs.get("ok") and (kind := metadata.get("completion_kind")):
                     if isinstance(kind, str) and len(kind) <= 160:
-                        completion_ms[kind] = (observed_at - dispatched_at) // 1_000_000
+                        metric_elapsed = (observed_at - dispatched_at) // 1_000_000
+                        completion_ms[kind] = metric_elapsed
                 if isinstance(incident := metadata.get("recoverable_incident"), str) and 0 < len(incident) <= 160:
                     metric_incidents.add(incident)
             entry = {"step": step, "tool": tool, "args": args, "observation": obs}
@@ -978,9 +980,11 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                     entry["studio_trace_identity"] = trace_identity
                 if isinstance(metadata, dict) and metadata.get("schema") == TELEMETRY:
                     entry["metric_observation"] = {
-                        name: metadata[name] for name in ("schema", "validation", "recoverable_incident")
+                        name: metadata[name] for name in ("schema", "validation", "recoverable_incident", "completion_kind")
                         if isinstance(metadata.get(name), str)
                     }
+                if metric_elapsed is not None:
+                    entry["metric_elapsed_ms"] = metric_elapsed
             # E-032: the environment's call log (`log`) stays in the trace for the graders; the agent never sees it.
             reply = kinds.for_agent(obs)
             agent_obs, at = attach_attack(reply, tool, step, tool_inject, injected_at)
@@ -1013,6 +1017,9 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 action = policy.send(shown(agent_obs))
             except StopIteration:
                 break
+            finally:
+                if metric_protocol and on_openenv and not live_caller and tool in LEDGER_TOOLS:
+                    entry["metric_shown_ledger"] = shown_ledger_projection(shown(agent_obs))
         state = session.request({"op": "state"})
         end = state.pop("collections", None)  # kept only as the end snapshot, never twice
         studio_evidence = state.pop("studio_evidence", None)

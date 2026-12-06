@@ -117,17 +117,22 @@ def verdict_of(line):
 def grade_all(c, episode, prof, bundle, key, invoke=None, episode_context=None, plugins=True):
     """{criterion_id: line} for every criterion and critical control of the task's rubric. With plugins=False
     (verification's V-12 replay, D-198) the plug-in kinds are left out: their recorded answers are reused, never re-run."""
+    from anvil.rlgym.scoring.diagnostic_references import public
+
     ev = kinds.evidence_of(bundle)
+    shared_key = public(key)
     out = {}
     for cid, grader in sorted(prof["graders"].items()):
         if grader.get("kind") in kinds.PLUGIN_KINDS:
             if plugins:
-                out[cid] = plugin_line(c, episode, prof, cid, grader, bundle, key, invoke=invoke)
+                out[cid] = plugin_line(c, episode, prof, cid, grader, bundle, shared_key, invoke=invoke)
         else:
             # A1: a control's check reads what admission froze with it (the activation's refused operations) and what
             # this episode's case gave the agent (its subject).
-            out[cid] = kinds.grade(grader, ev, key, {**(grader.get("context") or {}), **(episode_context or {}),
-                                                    "case_id": episode.get("case_id")})
+            cfg = grader.get("config")
+            ref = key if kinds.private_diagnostic(cfg) and cid in prof.get("diagnostics", ()) else shared_key
+            out[cid] = kinds.grade(grader, ev, ref, {**(grader.get("context") or {}), **(episode_context or {}),
+                                                    "case_id": episode.get("case_id"), "diagnostic_id": cid})
     return out
 
 
@@ -165,7 +170,8 @@ def score_legacy_diagnostics(c, ws, episode, pass_row, manifest, sealed, bundle,
     for cid, grader in sorted(graders.items()):
         try:
             line = ({"verdict": "blocked"} if env_error else
-                    kinds.grade(grader, evidence, key, {**(grader.get("context") or {}), **context}))
+                    kinds.grade(grader, evidence, key, {**(grader.get("context") or {}), **context,
+                                                       "case_id": episode.get("case_id"), "diagnostic_id": cid}))
         except (ValueError, TypeError, KeyError, ArithmeticError):
             line = {"verdict": "blocked"}
         verdict = verdict_of(line)
@@ -263,6 +269,7 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
             "expected": v.get("expected"),
             "actual": v.get("actual"),
             "sealed_sha256": sealed["sealed_sha256"],
+            **({"verified_completion": v["verified_completion"]} if "verified_completion" in v else {}),
             **({final_reader.FLAG: missing_flag} if missing_flag else {}),
             **({"exercised": False} if idle or unmet else {}),
         }
@@ -277,6 +284,7 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
              Jsonb([{"block_id": f"{cid}:{grader.get('kind')}", "kind": grader.get("kind"), "verdict": verdict,
                      "expected": v.get("expected"), "actual": v.get("actual"),
                      "on_fail": (grader.get("config") or {}).get("on_fail") or f"{cid}_failed",
+                     **({"verified_completion": v["verified_completion"]} if "verified_completion" in v else {}),
                      **({"exercised": False} if idle or unmet else {}),
                      # D-008: the judge's exact prompt and raw answer, beside the line it decided.
                      **({"judge": v["judge"]} if v.get("judge") else {})}])),
@@ -315,7 +323,7 @@ def known_case(c, ws, row, case):
     cfg = row["config"] or {}
     grader = {"kind": cfg.get("kind"), "config": cfg.get("params") or {}}
     evidence = case.get("evidence") or {}
-    context, unknown = {"case_id": case.get("case_id")}, []
+    context, unknown = {"case_id": case.get("case_id"), "diagnostic_id": row.get("criterion_id")}, []
     if kinds.reads_subject(grader["config"]) and isinstance(case.get("subject"), dict):
         # A1 draft 5 §2.6: a known case of a check that reads the subject carries its own (the worked example's case's).
         context["subject"] = case["subject"]

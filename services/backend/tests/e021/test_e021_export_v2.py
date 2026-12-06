@@ -325,6 +325,43 @@ def test_a_correction_is_a_new_revision(ws, owner):
         assert states == {1: "superseded", 2: "ready"}
 
 
+def test_protected_diagnostic_sidecar_is_immutable_and_absent_from_public_views(ws, owner):
+    template = activate(ws)
+    project = "prj_" + uuid.uuid4().hex[:12]
+    diag = "diag-exact-credit-count"
+    rubric_body = {**RUBRIC, "diagnostic_checks": [
+        {"id": diag, "text": "Synthetic numeric observation", "grader": {"kind": "field_match"}},
+    ]}
+    entry = task_entry(owner, project, "us", "America/Chicago", "Synthetic Bank", rubric=rubric_body)
+    protected = {"C-01": {diag: {"kind": "exact_integer", "trigger_check_id": "fixture-count", "expected_integer": 777}}}
+    payload = export(project, template, [{**entry, "diagnostic_references": protected}])
+    task_id = entry["task"]["id"]
+    with app(ws) as c:
+        receipt = projects.receive_export(c, ws, FORGE, project, payload)
+        assert receipt["new"] == 1 and not receipt["blocked"] and "777" not in json.dumps(receipt)
+        assert projects.exports(c, ws, project)[0]["export_sha256"] is None
+        imported = rows(c, "SELECT * FROM projects.task_imports WHERE workspace_id=%s AND task_id=%s", ws, task_id)[0]
+        actor, private = [c.execute(
+            "SELECT content FROM projects.task_payloads WHERE workspace_id=%s AND package_sha256=%s AND part=%s",
+            (ws, imported["package_sha256"], part),
+        ).fetchone()["content"] for part in ("actor", "private")]
+        assert "diagnostic_references" not in json.dumps(actor)
+        assert "777" not in json.dumps(private)
+        assert private["diagnostic_reference_index"] == {"C-01": [diag]}
+        assert private["envelopes"]["task_cases"]["sha256"] == entry["task_cases"]["sha256"]
+        match = task_keys.matches_diagnostic_references
+        assert match(c, ws, "aml-engine@1", task_id, 1, protected)
+        view = projects.task_v2_view(c, ws, project, imported, actor, private)
+        assert "diagnostic_references" not in json.dumps(view)
+        c.commit()
+        for variant in ({**entry, "diagnostic_references": {"C-01": {diag: {
+            **protected["C-01"][diag], "expected_integer": 778,
+        }}}}, entry):
+            with pytest.raises(GymError, match="cannot be changed"):
+                projects.receive_export(c, ws, FORGE, project, export(project, template, [variant]))
+            c.rollback()
+
+
 def test_a_v1_export_is_received_as_before(ws, owner, monkeypatch):
     t = activate(ws, template_id="tpl-kyc-like", version=1, profile=None)
     pid = "prj_" + uuid.uuid4().hex[:12]
