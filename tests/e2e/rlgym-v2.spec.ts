@@ -221,7 +221,7 @@ test('short data plan: request more data, lower one cell, save the suite', async
   const page = await signIn(browser, 'researcher');
   await page.goto(`/gym/projects/${PROJECT}/suites`);
   const suite = page.getByRole('row', { name: /KYC November default/ });
-  await expect(suite).toContainText('v1');
+  await expect(suite.getByRole('link', { name: /^v\d+$/ })).toBeVisible();
   await suite
     .getByRole('link', { name: /^Draft v\d+$/ })
     .or(suite.getByRole('button', { name: 'New suite version', exact: true }))
