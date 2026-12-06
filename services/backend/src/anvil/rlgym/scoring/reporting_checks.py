@@ -1,4 +1,4 @@
-"""In-process evaluators of the private UC1 reporting predicates."""
+"""In-process assessments for UC1 reporting."""
 
 import json
 import re
@@ -7,6 +7,99 @@ from anvil.rlgym.enterprise_metrics import LEDGER_TOOLS, shown_ledger_projection
 from anvil.rlgym.scoring import diagnostic_references as inputs
 
 CLOSURE_MARKER = "closure-request-recorded"
+
+
+def _live_citation_reply(turn):
+    text = turn.get("observation_shown")
+    if turn.get("observation_cut") is not False or not isinstance(text, str):
+        return None
+    if text.startswith("Observation: "):
+        reply = text.removeprefix("Observation: ")
+    elif text.startswith("Notice: ") and "\nObservation: " in text:
+        # Any notices precede the rendered JSON, whose embedded newlines are escaped.
+        reply = text.rsplit("\nObservation: ", 1)[1]
+    else:
+        return None
+    try:
+        value, _ = json.JSONDecoder().raw_decode(reply)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) and value.get("ok") is True else None
+
+
+def citation_opportunity(bundle, subject, official):
+    """Assess model-facing evidence separately from the official known-ID verdict."""
+    from anvil.rlgym.scoring import kinds
+
+    missing = "missing_evidence"
+    subject_shown = bundle.get("citation_subject_shown")
+    if type(subject_shown) is not bool or official.get("verdict") not in ("pass", "fail"):
+        return missing
+    final, transcript = bundle.get("final_output"), bundle.get("transcript")
+    citations = final.get("evidence_ids") if isinstance(final, dict) else None
+    if not isinstance(citations, list) or not all(isinstance(item, str) and item.strip() for item in citations):
+        return missing
+    if not isinstance(transcript, list) or not transcript:
+        return missing
+    *events, answer = transcript
+    telemetry = bundle.get("enterprise_metric_evidence")
+    if (not isinstance(telemetry, dict) or telemetry.get("schema") != kinds.TELEMETRY
+            or type(telemetry.get("tool_steps")) is not int or telemetry["tool_steps"] != len(events)):
+        return missing
+    if (not isinstance(answer, dict) or answer.get("final_output") != final
+            or answer.get("step") != len(transcript)):
+        return missing
+    for step, entry in enumerate(events, 1):
+        if not isinstance(entry, dict) or entry.get("step") != step or not entry.get("tool"):
+            return missing
+    reset = kinds._trace_reset({"transcript_present": True, "studio_trace_reset": bundle.get("studio_trace_reset"),
+                                "studio_trace_seal": (bundle.get("environment_state") or {}).get("studio_sealed")})
+    if reset is None:
+        return missing
+    log = bundle.get("agent_log")
+    if not isinstance(log, dict):
+        return missing
+    if log.get("kind") == "live":
+        turns = log.get("turns")
+        if not isinstance(turns, list) or not all(isinstance(turn, dict) for turn in turns):
+            return missing
+        replies = [turn for turn in turns if turn.get("parsed") == "tool"]
+        if len(replies) != len(events) or not all("observation_shown" in turn for turn in replies):
+            return missing
+    elif log.get("kind") == "mock" and log.get("synthetic") is True:
+        replies = [None] * len(events)
+    else:
+        return missing
+    known = set()
+    aliases = (bundle.get("id_aliases") or {}).get("aliases") or {}
+    original_ids = {alias: original for original, alias in aliases.items()}
+    for event, turn in zip(events, replies, strict=True):
+        obs = event.get("observation")
+        if not isinstance(obs, dict) or type(obs.get("ok")) is not bool:
+            return missing
+        if not obs["ok"]:
+            continue
+        if not kinds._same_reset(event, reset):
+            return missing
+        if turn is not None:
+            reply = _live_citation_reply(turn)
+            if reply is None:
+                return missing
+            ids = kinds.shown_citation_ids(reply)
+        else:
+            ids = event.get("metric_shown_citation_ids")
+            if not isinstance(ids, list) or not all(isinstance(item, str) and item.strip() for item in ids):
+                return missing
+        known.update(original_ids.get(item, item) for item in ids)
+    if subject_shown:
+        if not isinstance(subject, dict) or not (identifier := kinds._id_text(subject.get("id"))):
+            return missing
+        known.add(identifier)
+    if not known or not citations:
+        return "not_exercised"
+    # An incomplete visibility record cannot contradict the facts behind an official receipt.
+    shown_verdict = "fail" if set(citations) - known else "pass"
+    return "assessed" if shown_verdict == official["verdict"] else missing
 
 
 def _line(verdict, detail, **metadata):

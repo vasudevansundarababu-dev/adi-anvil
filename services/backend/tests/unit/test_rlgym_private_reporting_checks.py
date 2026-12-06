@@ -177,7 +177,9 @@ def test_worker_retains_completion_at_the_exact_operation_and_mock_shown_row(mon
         }}}
 
     run_manifest = manifest()
-    run_manifest["manifest"].update(enterprise_metrics={"scope": "pilot"}, tasks=[
+    run_manifest["manifest"].update(enterprise_metrics={"scope": "pilot"}, e11_citation_opportunity={
+        "schema": "rlgym.e11-citation-opportunity.v1", "cases": [[EPISODE["task_id"], EPISODE["task_revision"], CASE]],
+    }, tasks=[
         {"task_id": EPISODE["task_id"], "revision": EPISODE["task_revision"], "end_state": True},
     ])
     monkeypatch.setattr(worker.mock_provider, "agent", lambda *args, **kwargs: policy())
@@ -188,6 +190,8 @@ def test_worker_retains_completion_at_the_exact_operation_and_mock_shown_row(mon
     assert bundle["enterprise_metric_evidence"]["completion_ms"]["closure-request-recorded"] == 600
     assert score(CLOSE, bundle)["verified_completion"]["elapsed_ms"] == 400
     assert score(GROUND, bundle)["verdict"] == "pass"
+    assert bundle["citation_subject_shown"] is False
+    assert bundle["transcript"][0]["metric_shown_citation_ids"] == ["account-x", "txn-x"]
 
 
 def test_receipt_sourced_latency_excludes_unverified_or_officially_failed_episodes():

@@ -117,6 +117,7 @@ def scorecard(d, rows=None):
     protocol = d.manifest.get("enterprise_metrics")
     if protocol:
         cases = {case.key: case for case in enterprise_metrics.Profile.model_validate(protocol).cases}
+        citation_cases = enterprise_metrics.citation_opportunity_cases(d.manifest)
         episodes = {e["id"]: e for e in d.cases}
     for model in d.models:
         sid = model["system_id"]
@@ -132,6 +133,7 @@ def scorecard(d, rows=None):
             vals.update(enterprise_metrics.calculate(
                 cases, [{**r, "timed_out": episodes[r["episode_id"]]["state"] == "timed_out"} for r in mine],
                 d.metric_receipts, lambda episode_id: _metric_evidence(d, episodes, episode_id),
+                citation_cases=citation_cases,
             ))
         k = d.manifest.get("attempts", 1)
         if k >= 2:

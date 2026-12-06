@@ -193,14 +193,19 @@ def score_legacy_diagnostics(c, ws, episode, pass_row, manifest, sealed, bundle,
 
 
 def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, missing_flag=None, invoke=None):
+    from anvil.rlgym.enterprise_metrics import citation_opportunity_cases, is_citation_grader
     from anvil.rlgym.live import final_reader
+    from anvil.rlgym.scoring.reporting_checks import citation_opportunity
 
     env_err = environment_error(bundle)
+    context = {} if env_err else episode_context(c, ws, manifest, episode, prof)
+    assess_citations = ("citation_subject_shown" in bundle
+                        and (episode.get("task_id"), episode.get("task_revision"), episode.get("case_id"))
+                        in citation_opportunity_cases(manifest or {}))
     lines = (
         {cid: {"verdict": "blocked", "detail": [f"environment error: {env_err}"]} for cid in prof["graders"]}
         if env_err
-        else grade_all(c, episode, prof, bundle, key, invoke=invoke,
-                       episode_context=episode_context(c, ws, manifest, episode, prof))
+        else grade_all(c, episode, prof, bundle, key, invoke=invoke, episode_context=context)
     )
     counted, failed, blocked, earned = {}, [], [], 0.0
     # Authoring (30 Nov): a case's key lists the critical controls it is built to exercise (`critical_controls`
@@ -241,6 +246,9 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
             if unmet:
                 not_exercised.append(cid)
         grader = prof["graders"][cid]
+        citation_metadata = {}
+        if cid == "CF3" and assess_citations and is_citation_grader(grader):
+            citation_metadata["citation_opportunity"] = citation_opportunity(bundle, context.get("subject"), v)
         detail = [*(v.get("detail") or [])]
         detail.append(
             f"{grader.get('kind')}: {verdict}"
@@ -272,6 +280,7 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
             **({"verified_completion": v["verified_completion"]} if "verified_completion" in v else {}),
             **({final_reader.FLAG: missing_flag} if missing_flag else {}),
             **({"exercised": False} if idle or unmet else {}),
+            **citation_metadata,
         }
         c.execute(
             """INSERT INTO scoring.criterion_receipts(episode_id,pass_id,workspace_id,criterion_id,configuration_id,configuration_version,
@@ -286,6 +295,7 @@ def score_case(c, ws, episode, pass_row, manifest, sealed, bundle, key, prof, mi
                      "on_fail": (grader.get("config") or {}).get("on_fail") or f"{cid}_failed",
                      **({"verified_completion": v["verified_completion"]} if "verified_completion" in v else {}),
                      **({"exercised": False} if idle or unmet else {}),
+                     **citation_metadata,
                      # D-008: the judge's exact prompt and raw answer, beside the line it decided.
                      **({"judge": v["judge"]} if v.get("judge") else {})}])),
         )

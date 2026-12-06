@@ -18,7 +18,12 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import GymError, emit, set_scope, system_scope
-from anvil.rlgym.enterprise_metrics import LEDGER_TOOLS, TELEMETRY, shown_ledger_projection
+from anvil.rlgym.enterprise_metrics import (
+    LEDGER_TOOLS,
+    TELEMETRY,
+    citation_opportunity_cases,
+    shown_ledger_projection,
+)
 from anvil.rlgym.runs import (
     aliasing,
     clauses,
@@ -767,6 +772,9 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
     live_caller = None
     policy_map = None
     metric_protocol = episode["kind"] == "case" and bool(m.get("enterprise_metrics"))
+    capture_citations = (metric_protocol and on_openenv
+                         and (episode["task_id"], episode["task_revision"], episode["case_id"])
+                         in citation_opportunity_cases(m))
     measure_efficiency = bool(m.get("efficiency_schema"))
     tool_seconds = 0.0
     dispatched_at = first_valid_ms = final_output_ms = None
@@ -1013,13 +1021,16 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                     "blocked": bool(obs.get("blocked")),
                 }
             )
+            visible_reply = shown(agent_obs)
             try:
-                action = policy.send(shown(agent_obs))
+                action = policy.send(visible_reply)
             except StopIteration:
                 break
             finally:
                 if metric_protocol and on_openenv and not live_caller and tool in LEDGER_TOOLS:
-                    entry["metric_shown_ledger"] = shown_ledger_projection(shown(agent_obs))
+                    entry["metric_shown_ledger"] = shown_ledger_projection(visible_reply)
+                if capture_citations and not live_caller:
+                    entry["metric_shown_citation_ids"] = kinds.shown_citation_ids(visible_reply)
         state = session.request({"op": "state"})
         end = state.pop("collections", None)  # kept only as the end snapshot, never twice
         studio_evidence = state.pop("studio_evidence", None)
@@ -1142,6 +1153,7 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
            if metric_protocol and on_openenv else {}),
         # D-008: the reset message the agent saw, and the conversation (live) or a mock label.
         "reset": {"user_message": reset.get("user_message")},
+        **({"citation_subject_shown": bool(content.subject_line({"subject": subject_ref}))} if capture_citations else {}),
         "agent_log": agent_log,
         # D-056: how the policy ids were shown (absent for a task without a map, so its bundle is as before).
         **({"policy_id_map": policy_map} if policy_map else {}),

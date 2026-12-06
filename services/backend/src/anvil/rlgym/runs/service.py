@@ -19,7 +19,12 @@ from psycopg.types.json import Jsonb
 from anvil.rlgym import integrations
 from anvil.rlgym.catalog import selection
 from anvil.rlgym.common import GymError, audit, emit, new_id, require, sha
-from anvil.rlgym.enterprise_metrics import Profile, grader_receipts, readiness
+from anvil.rlgym.enterprise_metrics import (
+    Profile,
+    freeze_citation_opportunities,
+    grader_receipts,
+    readiness,
+)
 from anvil.rlgym.runs import (
     aliasing,
     clauses,
@@ -1276,6 +1281,7 @@ def _manifest(run_id, check):
     r, s = check["_resolved"], check["_settings"]
     env, sv, act = r["env"], r["sv"], r["activation"]
     image = r["image"]
+    citation_policy = freeze_citation_opportunities(r.get("enterprise_metrics"), r["tasks"])
     return {
         "schema": "rlgym.run-manifest.v1",
         "efficiency_schema": SCHEMA,
@@ -1341,6 +1347,7 @@ def _manifest(run_id, check):
         **({"graders": r["graders"]} if r.get("graders") else {}),
         "plugins": r.get("plugins") or {},
         **({"enterprise_metrics": r["enterprise_metrics"]} if r.get("enterprise_metrics") else {}),
+        **({"e11_citation_opportunity": citation_policy} if citation_policy else {}),
         "data_plan": {
             "sample_size": r["plan"]["sample_size"],
             "completeness_quotas": r["plan"]["completeness_quotas"],

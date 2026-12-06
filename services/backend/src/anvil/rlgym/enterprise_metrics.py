@@ -14,6 +14,9 @@ CHECK_METRICS = ("E05", "E08", "E09", "E11", "E12")
 CALCULATORS = ("E03", "E04", "E05", "E06", "E08", "E09", "E10", "E11", "E12", "E14", "E15", "E16")
 GRADED = {"passed", "failed"}
 TELEMETRY = "rlgym.metric-events.v1"
+CF3_CITATION_BLOCK = "CF3:evidence"
+CITATION_CONFIG = {"mode": "must_not_cite_unknown", "cite_fields": ["evidence_ids"]}
+CITATION_POLICY = "rlgym.e11-citation-opportunity.v1"
 LEDGER_TOOLS = {"transaction.read", "transactions.read", "transactions.list", "data.query"}
 _LEDGER_FIELDS = ("transaction_id", "account_id", "credit_debit", "status", "rail")
 
@@ -111,6 +114,35 @@ class Case(StrictModel):
                     raise ValueError("overlapping check references")
                 blocks.add(ref.block)
         return self
+
+
+def is_citation_check(ref):
+    return ref.criterion == "CF3" and ref.block == CF3_CITATION_BLOCK
+
+
+def is_citation_grader(grader):
+    return grader.get("kind") == "evidence" and grader.get("config") == CITATION_CONFIG
+
+
+def freeze_citation_opportunities(protocol, tasks):
+    """Select approved case bindings to the exact official CF3 predicate at run admission."""
+    if not protocol:
+        return {}
+    eligible_tasks = {
+        (task["task_id"], task["revision"])
+        for task in tasks
+        if is_citation_grader(((task.get("scoring") or {}).get("graders") or {}).get("CF3") or {})
+    }
+    cases = sorted(
+        case.key for case in Profile.model_validate(protocol).cases
+        if case.key[:2] in eligible_tasks and any(map(is_citation_check, case.checks.get("E11", ())))
+    )
+    return {"schema": CITATION_POLICY, "cases": [list(key) for key in cases]} if cases else {}
+
+
+def citation_opportunity_cases(manifest):
+    policy = manifest.get("e11_citation_opportunity") or {}
+    return {tuple(key) for key in policy["cases"]} if policy.get("schema") == CITATION_POLICY else set()
 
 
 class Profile(StrictModel):
@@ -273,7 +305,7 @@ def _ms(value):
     return value if type(value) is int and value >= 0 else None
 
 
-def calculate(profile_cases, rows, receipts_by_episode, evidence_for):
+def calculate(profile_cases, rows, receipts_by_episode, evidence_for, *, citation_cases=()):
     """Project pinned case bindings and evidence from one scoring pass into one model's scorecard."""
     eligible, scope = Counter(), Counter()
     checks = defaultdict(list)
@@ -292,7 +324,16 @@ def calculate(profile_cases, rows, receipts_by_episode, evidence_for):
         scope.update(applicable)
         receipts = receipts_by_episode.get(row["episode_id"], {}) if row["outcome"] in GRADED else {}
         for metric, refs in case.checks.items():
-            results = [_binary(ref, receipts) for ref in refs]
+            results = []
+            for ref in refs:
+                result = _binary(ref, receipts)
+                if metric == "E11" and case.key in citation_cases and is_citation_check(ref):
+                    assessment = _receipt_source(ref, receipts).get("citation_opportunity")
+                    if assessment != "assessed" or result is None:
+                        reason = "not_exercised" if assessment == "not_exercised" else "missing_evidence"
+                        observations[metric][reason] += 1
+                        continue
+                results.append(result)
             if metric == "E05":
                 if None not in results:
                     checks[metric].append(not all(results))
@@ -376,4 +417,9 @@ def calculate(profile_cases, rows, receipts_by_episode, evidence_for):
             cell.update(status="not_applicable", note="No selected episodes were configured for this metric.")
         elif not eligible[metric]:
             cell.update(status="no_eligible_observations", note="No qualifying observations in this scoring pass.")
+    if excluded := observations["E11"]:
+        result["E11"]["note"] = (
+            f"Citation checks excluded: {excluded['not_exercised']} unexercised, "
+            f"{excluded['missing_evidence']} missing or incomplete evidence."
+        )
     return result

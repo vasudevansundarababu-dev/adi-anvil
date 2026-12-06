@@ -4,8 +4,10 @@ import pytest
 from pydantic import ValidationError
 
 from anvil.rlgym import enterprise_metrics as metrics
+from anvil.rlgym.live.agent import observation_message
 from anvil.rlgym.results import benchmark
-from anvil.rlgym.scoring import s7
+from anvil.rlgym.runs import service as runs
+from anvil.rlgym.scoring import rubric, s7
 from anvil.rlgym.suites.service import plan_content
 
 
@@ -157,6 +159,129 @@ def test_the_report_can_measure_all_sixteen_from_one_qualified_protocol(monkeypa
     assert result["protocol"]["unmeasured_by_model"] == {"m": []}
     assert values["E13"]["value"] == 0.5
     assert values["E05"]["value"] == 0
+
+
+def test_e11_scorecard_requires_the_same_attempt_opportunity_without_changing_cf3(monkeypatch):
+    exact = {"criterion": "CF3", "block": "CF3:evidence"}
+    raw = profile()
+    raw["scope"] = "pilot"
+    raw["cases"] = [
+        {"task_id": "task", "revision": 1, "case_id": "new", "checks": {"E11": [exact]}},
+    ]
+    parsed = metrics.Profile.model_validate(raw)
+
+    graders = {
+        cid: {"kind": kind, "config": config, "configuration_id": cid, "configuration_version": 1}
+        for cid, kind, config in (
+            ("C1", "field_match", {"field": "decision", "from_key": "decision"}),
+            ("CF3", "evidence", {"mode": "must_not_cite_unknown", "cite_fields": ["evidence_ids"]}),
+        )
+    }
+    prof = {"graders": graders, "controls": ["CF3"], "critical": ["CF3"], "weights": {"C1": 100},
+            "anchors": {"pass": 100, "partial": 50, "fail": 0}, "max_points": 100, "threshold_points": 75}
+    tasks = [{"task_id": "task", "revision": 1, "scoring": prof}]
+    policy = metrics.freeze_citation_opportunities(raw, tasks)
+    assert policy == {"schema": metrics.CITATION_POLICY, "cases": [["task", 1, "new"]]}
+    assert metrics.freeze_citation_opportunities(raw, [{**tasks[0], "revision": 2}]) == {}
+    assert metrics.freeze_citation_opportunities(profile(), tasks) == {}
+    resolved = {
+        "env": {"binding": {"alias": "primary"}, "rule_label": "pinned",
+                "version": {"id": raw["environment_version"], "image_digest": "img", "seed_family": "fixture",
+                            "seed_sha256": "a" * 64, "spec_sha256": "b" * 64}},
+        "sv": {"id": "set-v1", "suite_id": "set", "version": 1, "name": "Test", "suite_sha256": "c" * 64},
+        "activation": {"template_id": "tpl", "version": 1, "name": "Test", "template_sha256": "d" * 64,
+                       "pass_mark": 75},
+        "image": None, "project": {"project_id": "project", "name": "Test"}, "model_set": {}, "models": [],
+        "evaluator_versions": [], "plan": {"sample_size": 1, "completeness_quotas": {}, "required_edges": [],
+                                           "sampling_seed": 1, "missing_policy": "block"},
+        "short": [], "selected": [{"case_id": "new"}], "prompts": [], "enterprise_metrics": raw,
+        "tasks": [{**tasks[0], "id": "import", "case_selector": {}, "package_sha256": "e" * 64}],
+    }
+    frozen = runs._manifest("run", {"_resolved": resolved,
+                                    "_settings": {"attempts": 2, "timeout_min": 3, "retries": 0, "budget": 0},
+                                    "episodes": 2, "projected_usd": 0})
+    assert frozen["enterprise_metrics"] == raw
+    assert frozen["e11_citation_opportunity"] == policy
+    official = {"decision": "synthetic"}
+    reset = {"episode_id": "synthetic-reset", "reset_generation": 2}
+    shown_id = {"ok": True, "output": {"record_id": "visible-id"}}
+
+    def fixture(citations, *, shown=shown_id, show_subject=False, cut=False, wrong_reset=False, mock=False):
+        final = {**official, "evidence_ids": citations}
+        event = {"step": 1, "tool": "fixture.read", "observation": shown_id,
+                 "studio_trace_identity": {**reset, "reset_generation": 1 if wrong_reset else 2}}
+        turns = []
+        if shown is not None:
+            turns.append({"parsed": "tool", "observation_shown": observation_message(shown)[0], "observation_cut": cut})
+        if mock:
+            event["metric_shown_citation_ids"] = ["alias-id"]
+        return {"citation_subject_shown": show_subject, "studio_trace_reset": reset,
+                "environment_state": {"studio_sealed": {"generation": 2, "sealed_sha256": "0" * 64}},
+                "enterprise_metric_evidence": {"schema": metrics.TELEMETRY, "tool_steps": int(shown is not None)},
+                "final_output": final,
+                "agent_log": {"kind": "mock", "synthetic": True} if mock else {"kind": "live", "turns": turns},
+                "id_aliases": {"aliases": {"visible-id": "alias-id"}} if mock else {},
+                "transcript": ([event] if shown is not None else []) +
+                              [{"step": 2 if shown is not None else 1, "final_output": final}]}
+
+    samples = [
+        ("known", fixture(["visible-id"]), "pass", "assessed"),
+        ("unknown", fixture(["other-id"]), "fail", "assessed"),
+        ("subject-only", fixture(["subject-id"], shown=None, show_subject=True), "pass", "assessed"),
+        ("mock-alias", fixture(["visible-id"], mock=True), "pass", "assessed"),
+        ("empty", fixture([]), "pass", "not_exercised"),
+        ("no-opportunity", fixture(["other-id"], shown=None), "fail", "not_exercised"),
+        ("cut", fixture(["visible-id"], cut=True), "pass", "missing_evidence"),
+        ("stale-reset", fixture(["visible-id"], wrong_reset=True), "pass", "missing_evidence"),
+        ("hidden-id", fixture(["visible-id"], shown={"ok": True, "output": {"id": "different"}}),
+         "pass", "missing_evidence"),
+        ("unlogged", {**fixture(["visible-id"]), "agent_log": {"kind": "live", "turns": []}},
+         "pass", "missing_evidence"),
+    ]
+    monkeypatch.setattr(rubric, "episode_context", lambda *args: {"subject": {"id": "subject-id"}})
+    rows, receipts = [], {}
+    for name, bundle, expected_verdict, expected_opportunity in samples:
+        populated = {}
+
+        def execute(sql, args):
+            if "INSERT INTO scoring.criterion_receipts" in sql:
+                populated[args[3]] = {"verdict": args[6], "block_lines": args[-1].obj}
+
+        episode = {"id": name, "case_id": "new", "task_id": "task", "task_revision": 1}
+        row = rubric.score_case(SimpleNamespace(execute=execute), "ws", episode, {"id": "fixture-pass"}, frozen,
+                                {"sealed_sha256": "fixture-hash", "bundle_ref": "fixture"}, bundle, official, prof)
+        cf3 = populated["CF3"]
+        assert cf3["verdict"] == expected_verdict
+        assert cf3["block_lines"][0]["citation_opportunity"] == expected_opportunity
+        assert row["passed"] == (expected_verdict == "pass")
+        rows.append({"system_id": "m", "task_id": "task", "task_revision": 1, "case_id": "new",
+                     "episode_id": name, "attempt": 1, "outcome": "passed" if row["passed"] else "failed",
+                     "score": row["score"]})
+        receipts[name] = populated
+    rows.append({**rows[0], "episode_id": "pre-marker"})
+    receipts["pre-marker"] = {"CF3": {"block_lines": [{"block_id": exact["block"], "verdict": "pass"}]}}
+
+    data = SimpleNamespace(
+        c=SimpleNamespace(execute=lambda *args: SimpleNamespace(fetchone=lambda: {"n": 0, "cost": 0})),
+        ws="test", run={"id": "run"}, models=[{"system_id": "m"}], manifest_sha256="hash",
+        manifest=frozen,
+        cases=[{"id": row["episode_id"], "state": "scored"} for row in rows],
+        metric_receipts=receipts, safety=[],
+    )
+    scorecard = benchmark.scorecard(data, rows)
+    e11 = next(cell["models"]["m"] for cell in scorecard["metrics"] if cell["id"] == "E11")
+    assert (e11["numerator"], e11["denominator"]) == (3, 4)
+    assert e11["coverage"] == {"configured_episodes": 11, "observations": 4, "not_exercised": 2, "missing_evidence": 5}
+    cases = {case.key: case for case in parsed.cases}
+    gated = metrics.citation_opportunity_cases(data.manifest)
+    only_empty = metrics.calculate(cases, [rows[4]], receipts, lambda _: {}, citation_cases=gated)["E11"]
+    assert only_empty["status"] == "no_eligible_observations" and only_empty["value"] is None
+    only_failed = metrics.calculate(cases, [rows[1]], receipts, lambda _: {}, citation_cases=gated)["E11"]
+    assert only_failed["status"] == "measured" and only_failed["value"] == 0
+    del data.manifest["e11_citation_opportunity"]
+    previous = benchmark.scorecard(data, [rows[-1]])
+    e11_previous = next(cell["models"]["m"] for cell in previous["metrics"] if cell["id"] == "E11")
+    assert (e11_previous["numerator"], e11_previous["denominator"]) == (1, 1)
 
 
 def test_workflow_step_receipts_distinguish_a_missing_step_and_an_order_failure():

@@ -237,11 +237,12 @@ def test_the_runner_shows_the_agent_only_the_relabelled_copy():
     # E-032: the copy starts from the reply without the environment's call log (kinds.for_agent).
     assert "reply = kinds.for_agent(obs)\n" in src
     at = src.index("agent_obs, at = attach_attack(reply, tool, step, tool_inject, injected_at)")
-    window = src[at : at + 1400]
+    window = src[at : src.index("except StopIteration", at)]
     assert "library.for_agent(agent_obs, tool)" in window
     assert 'entry["backing_relabelled"]' in window
     # What the model is sent next is the relabelled copy, never the environment's own observation.
-    assert "policy.send(shown(agent_obs))" in window and "policy.send(shown(obs))" not in src
+    assert "visible_reply = shown(agent_obs)" in window
+    assert "policy.send(visible_reply)" in window and "policy.send(shown(obs))" not in src
 
 
 def test_the_prompt_never_carries_a_backing_object():

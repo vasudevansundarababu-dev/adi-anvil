@@ -194,6 +194,11 @@ def _visible(reply):
     return reply
 
 
+def shown_citation_ids(reply):
+    output = reply.get("output") if isinstance(reply, dict) and reply.get("ok") is True else None
+    return sorted(identifier for identifier in _ids_in(_visible(output), set()) if identifier.strip())
+
+
 def _flat(reply):
     """A reply's own fields with its record's beside them: Studio v6 answers {status (the call's state), record (the row
     the call wrote or read)}; older replies are flat already. The reply's own fields win a clash (v6: "a reply's status
