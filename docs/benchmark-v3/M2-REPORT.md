@@ -127,3 +127,13 @@ exit 0
 ```
 
 An independent local transport replay used Studio fixture bytes at `c4166f0`. All eight saved receipts matched their GET readbacks across ten case identities and forty component reads. All eight preserved Studio's E06 block, and seven also preserved its E04 block. Replay receipt SHA-256 `2eaa456d5a92e08cf47b71b33b3728534e71e3d8b582aebb606b56d636a1bbd5`. Zero provider calls and zero benchmark starts. Successor exposures, project and suite binding, native scoring and report verification remain open.
+
+### Native fixture project and suite
+
+The fixture harness now creates test-only projects from active compiled receipts. It binds the exact template, bundle, and protocol identity, keeps compiled grading inputs private, and calls the native suite save routine. For the first A-28 successor set, eight saved suites carried all 40 case identities. Readback checked each stored `suites.data_plans.enterprise_metrics` against the activated protocol and independent SHA, and checked the saved environment version and idempotent second setup. Fixture suite receipt SHA-256 `70aa64d6dbbba756553a1baae0064747857ea26d0f42d16034ee128ebadd6802`. Zero run and provider rows at this checkpoint. Full runtime wiring beyond the dry run is deferred to M3-T7/M4-T5.
+
+```text
+PYTHONPATH=services/backend/src ../rlgym/services/backend/.venv/bin/python -m pytest -q -p no:cacheprovider --tb=short services/backend/tests/contract/test_req_t7_compiled_bundle_pull.py services/backend/tests/unit/test_req_v4_plan_validate.py
+18 passed, 3 warnings in 2.63s
+exit 0
+```

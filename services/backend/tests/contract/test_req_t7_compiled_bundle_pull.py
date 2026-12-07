@@ -151,7 +151,14 @@ def test_req_i4_v3_activation_is_persisted_and_immutable(documents, monkeypatch)
     key = uuid4().hex
     monkeypatch.setenv("RLGYM_STUDIO_CLIENT_KEY", key)
     _, bundle, protocol = documents
-    artifact = {"test": True}
+    artifact = {
+        "dry_run": {
+            "synthetic_control": True,
+            "task": {"id": "fixture-task", "revision": 1},
+            "ordinary_cases": [{"case_id": "fixture-case"}],
+            "environment_version": "fixture@1",
+        }
+    }
     artifact_sha = jcs_sha256(artifact)
     ref = f"/api/v1/compiled-bundle-artifacts/{artifact_sha}"
     bundle.update(readable_tables_ref=ref, pddl_domain={"sha256": artifact_sha, "ref": ref})
@@ -209,3 +216,25 @@ def test_req_i4_v3_activation_is_persisted_and_immutable(documents, monkeypatch)
         ).fetchall() == [(bundle, protocol, {artifact_sha: artifact})]
         set_scope(db, str(uuid4()))
         assert not db.execute("SELECT receipt FROM catalog.compiled_bundles").fetchall()
+    from anvil.rlgym.common import Actor
+    from anvil.rlgym.v3.fixture_suite import prepare
+    from psycopg.rows import dict_row
+
+    with psycopg.connect(dsn, row_factory=dict_row) as db:
+        db.execute("SET LOCAL ROLE anvil_app")
+        set_scope(db, str(ws))
+        actor = Actor("fixture-harness", "service", "Fixture harness")
+        suite = prepare(db, ws, actor, first["activation_id"])
+        saved = prepare(db, ws, actor, first["activation_id"])
+        assert suite["suite_sha256"] == saved["suite_sha256"]
+        stored = db.execute(
+            """SELECT p.enterprise_metrics, v.planned_on_env_version, v.state
+                  FROM suites.suite_versions v JOIN suites.data_plans p ON p.suite_version_id=v.id
+                  WHERE v.id=%s""",
+            (suite["id"],),
+        ).fetchone()
+        assert stored == {
+            "enterprise_metrics": protocol,
+            "planned_on_env_version": "fixture@1",
+            "state": "saved",
+        }
