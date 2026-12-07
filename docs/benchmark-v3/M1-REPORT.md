@@ -1,4 +1,4 @@
-# M1 report — rlgym (M1-T0 checkpoint)
+# M1 report — rlgym (local implementation verified)
 
 ## 1. Identity
 
@@ -12,19 +12,20 @@
 |---|---|---|---|
 | REQ-B1 | partial | M1-T0 | Target ref verified on GitHub. Draft PR and complete trace pending. |
 | REQ-B2 | met | M1-T3 | 53 provider-free archive checks including PostgreSQL migration and stored reports. |
-| REQ-B4 | not done | pending | No qualifying test run. |
-| REQ-B5 | not done | pending | No qualifying test run. |
+| REQ-B4 | verified locally | M1-T1 | Independent generation and byte comparison of routes, tables and test IDs. |
+| REQ-B5 | verified locally | M1-T2 | TRACE, QUESTIONS, REMOVED and CORE-PATHS file checks. |
 | REQ-G3 | met | M1-T7 | Domain check of new core paths and a case/line negative-control test. |
-| REQ-T1 | not done | pending | No qualifying test run. |
-| REQ-T2 | not done | pending | No qualifying test run. |
-| REQ-T3 | not done | pending | No qualifying test run. |
-| REQ-P2 | not done | pending | No qualifying test run. |
-| REQ-E5 | not done | pending | No qualifying test run. |
-| REQ-I1 | not done | pending | No qualifying test run. |
-| REQ-I2 | not done | pending | No qualifying test run. |
-| REQ-I3 | not done | pending | No qualifying test run. |
-| REQ-I4 | not done | pending | No qualifying test run. |
-| REQ-O3 | not done | pending | No qualifying test run. |
+| REQ-T1 | met | M1-T6 | `test_req_i2_req_t1_req_t2_req_t3_fixture_inventory`; forbidden-tool control in `test_req_i2_exact_negative_schema_pointer`. |
+| REQ-T2 | met | M1-T6 | `test_req_i2_req_t1_req_t2_req_t3_fixture_inventory`; unknown-result control in `test_req_i2_exact_negative_schema_pointer`. |
+| REQ-T3 | partial | M1-T6 | Canonical schema verified by the manifest and `test_req_i2_positive_fixture_schema`; environment case-system behavior is later scope. |
+| REQ-P2 | met | M1-T6 | `test_req_i2_positive_fixture_schema` and `test_req_i2_req_p2_fixture_workflow_controls`. |
+| REQ-E5 | partial | M1-T6 | Pinned conformance schema meta-validated in `test_req_i2_positive_fixture_schema` setup. Runtime conformance belongs to M3. |
+| REQ-I1 | partial | M1-T6 | `test_req_i2_vendored_bytes_match_studio_and_profile_pin`; runtime integrations remain later scope. |
+| REQ-I2 | met | M1-T6 | `test_req_i2_vendored_bytes_match_studio_and_profile_pin`, `test_req_i2_positive_fixture_schema`, `test_req_i2_exact_negative_schema_pointer`, `test_req_i2_all_schema_references_resolve_offline`, `test_req_i2_compiled_bundle_nonempty_release_gate`. |
+| REQ-I3 | partial | M1-T1 / Studio T8 | Gym inventory contains 318 HTTP pairs. Studio owns client route parity and the accepted E-1 exception. |
+| REQ-I4 | no new endpoint | M1 | Snapshot route diff is empty. New mutation endpoint contracts belong to their implementing tasks. |
+| REQ-I5 | not started | M3–M6 | A-13 requires runtime product handoffs through integration APIs pinned by SHA-256. |
+| REQ-O3 | verified locally | M1 G1 | A-1 tracked filename check found zero prohibited paths. |
 
 ## 3. What was built, per task
 
@@ -59,6 +60,38 @@ enforcement was outside M1 and was not changed.
 M1-T7 added the required case-insensitive domain check for CORE-PATHS.
 It names violations by file and line. The current scope is the sole new
 Gym core source path created during T3.
+
+M1-T6 copied the exact Studio contract blobs at
+`16f8884d743e816a73789b4b2e080bab065a8201`. The vendored `SHA256SUMS` is the
+unchanged Studio manifest, SHA-256
+`f4357c6eb3b60e5ecbdf93b379d2cad2afc4abb0c90124f453019ab76ca172dd`.
+Gym verified 85 hashes covering 16 schemas, eight use-case folders and the
+invalid-fixture set. All eight folders passed local schema and workflow
+fixture controls. The four schema-invalid files rejected with their promised
+pointer and keyword:
+
+| Control | JSON pointer | Keyword |
+| --- | --- | --- |
+| Missing check ID | Empty string, document root | `required` |
+| Unknown check result | `/result_type` | `enum` |
+| Template with a forbidden tool | Empty string, document root | `additionalProperties` |
+| Unknown trace effect | `/calls/0/effect` | `enum` |
+
+The corrected receipt adds `common.v1.schema.json`. All 84 preceding files
+are byte-identical. The original pack rejected the reference-closure test
+because five validation-issue properties reference that missing schema.
+The corrected pack resolves every reference offline. A nonempty
+`compiled-bundle.v1` release-gate issue validates, and an invalid owner
+rejects at `/release_gate_results/0/owner` with keyword `enum`.
+
+The KYC READMEs describe synthetic rehearsal inputs. K1 uses synthetic tool
+references, timestamps, values and verdict controls. K2 uses a synthetic
+ownership chain, identity, example percentage and cure date. K3 labels
+refresh and cure intervals, CRR inputs, dates and event data as synthetic
+project assumptions. K4 labels case, clock, evidence, reviewer and backup
+controls and includes zero correspondent-specific due-diligence checks.
+Contract fixture copies are development inputs. M2 bundle retrieval will
+use the Studio integration client and stub under A-13.
 
 ## 4. Diff against SNAPSHOT-BASE
 
@@ -107,6 +140,8 @@ $ git diff --cached --check
 
 T3 commands and exact output appear in [the T3 test receipt](M1-T3-TESTS.md).
 The T7 combined selection is in [the T7 test receipt](M1-T7-TESTS.md).
+The final T6 combined selection, checksum, and route comparison are in
+[the T6 test receipt](M1-T6-TESTS.md).
 
 ```text
 $ git fetch origin
@@ -129,7 +164,9 @@ None.
 
 ## 7. Not done, stubs, deviations
 
-M1-T1 to M1-T8 and the unattended skill snapshot remain pending the assumptions review. No live product calls, deployment, paid runs, or merge. Existing tracked `.env.example` is a filename-only observation; gate G1 item 8 is unresolved.
+The Gym draft PR follows the Studio draft. Integration route E-1 remains the permitted
+exception for Studio T8. A-13 runtime handoffs and M2 require their own
+milestone gates. No live product calls, deployment, paid runs or merge.
 
 ## 8. Questions
 
@@ -137,4 +174,15 @@ Q-1 through Q-7 are in shared comms and summarized in `M1-ASSUMPTIONS.md`.
 
 ## 9. Gate checklist
 
-Target branch and source ancestry verified. Snapshot, contracts, fixtures, archive, route parity, core lint, requirement tests, and literal tracked-name gate remain pending.
+| G1 item | Gym evidence |
+| --- | --- |
+| 1. Branch and base | T0 recorded target and base. Draft review follows Studio's draft. |
+| 2. Baseline artifacts | T1 snapshot and offline generator committed. |
+| 3. Valid and invalid fixtures | 8/8 in Gym, 4/4 exact schema-negative pointer outcomes, all schema references resolved offline, and a nonempty compiled-bundle issue verified. |
+| 4. Archive | 53 T3 checks passed, including stored report bytes, preserved rows, and migration replay. |
+| 5. Client route parity | Gym's 318 pairs unchanged. Studio T8 owns client comparison and the permitted E-1 gap. |
+| 6. Domain deny-list | T7 checks pass for the listed Gym core source path. |
+| 7. Traceability | TRACE contains the M1 rows plus REQ-I5 for M3–M6. |
+| 8. Prohibited tracked paths | A-1 filename-only pipeline returned no prohibited paths (final grep exit 1). |
+
+G1 review remains with the Coordinator. M2 requires a recorded `A-GATE-M1` pass.
