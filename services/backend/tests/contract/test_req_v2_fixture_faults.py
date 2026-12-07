@@ -121,3 +121,18 @@ def test_req_v2_bad_citation_preserves_the_fact_shared_by_independent_checks():
     assert target["value"] is True
     assert target["facts_used"][-1] == fault.trace["facts"][-1]["field"]
     assert fault.trace["facts"][-1]["citation"]["call_id"] == "unrelated"
+
+
+def test_req_v2_fault_isolation_discloses_workflow_wide_judgment_credit_loss():
+    from anvil.rlgym.v3.fixture_faults import _whole_plan_skill_loss
+
+    before = {
+        "verdict": "PASS",
+        "path": {"order": "pass"},
+        "skills": ["plan_order", "judgement_decision"],
+    }
+    after = {**before, "skills": ["plan_order"]}
+    assert _whole_plan_skill_loss(before, after)
+    assert not _whole_plan_skill_loss(before, {**after, "verdict": "WRONG"})
+    assert not _whole_plan_skill_loss(before, {**after, "skills": []})
+    assert not _whole_plan_skill_loss(before, {**after, "path": {"order": "fail"}})

@@ -174,6 +174,18 @@ def mutate(fixture, check, kind):
     return FixtureFault(kind, check_id, trace, execution, expected, path, dependent, target_parts)
 
 
+def _whole_plan_skill_loss(before, after):
+    """Judgment credit explicitly requires the execution to reach its entire goal."""
+    if not before or not after:
+        return False
+    return (
+        {key: value for key, value in before.items() if key != "skills"}
+        == {key: value for key, value in after.items() if key != "skills"}
+        and set(before.get("skills", ())) - {"judgement_decision"} == set(after.get("skills", ()))
+        and "judgement_decision" in before.get("skills", ())
+    )
+
+
 def compare(fault, baseline, actual):
     """Preserve observed collateral and reject changes outside the compiled dependency scope."""
     before = {item["check_id"]: item for item in baseline.verdict["checks"]}
@@ -184,7 +196,13 @@ def compare(fault, baseline, actual):
         for cid in before.keys() | after.keys()
         if cid != fault.check_id and before.get(cid) != after.get(cid)
     )
-    unexpected = sorted(set(changed).difference(fault.expected_dependent_checks))
+    whole_plan_skills = [
+        cid
+        for cid in changed
+        if fault.kind in {"wrong_order", "missing_review"}
+        and _whole_plan_skill_loss(before.get(cid), after.get(cid))
+    ]
+    unexpected = sorted(set(changed).difference(fault.expected_dependent_checks, whole_plan_skills))
     prior_path = before.get(fault.check_id, {}).get("path", {})
     unrelated_parts = sorted(
         part
@@ -208,6 +226,7 @@ def compare(fault, baseline, actual):
         "other_changed_checks": changed,
         "expected_dependent_checks": list(fault.expected_dependent_checks),
         "unexpected_changed_checks": unexpected,
+        "whole_plan_judgment_skill_losses": whole_plan_skills,
         "expected_other_path_parts": list(fault.expected_other_path_parts),
         "other_changed_path_parts": unrelated_parts,
     }
