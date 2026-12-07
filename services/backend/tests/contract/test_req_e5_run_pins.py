@@ -191,6 +191,8 @@ def test_req_e5_conformance_sends_the_immutable_authoring_policy_and_registry_pi
     binding["project"]["id"] = project_id
     policy, registry = "a" * 64, execution_capabilities()["registry_sha256"]
 
+    echoed_values_sha = binding["project"]["values_sha256"]
+
     def handler(request):
         assert dict(request.url.params) == {
             "template_key": "fixture",
@@ -199,16 +201,22 @@ def test_req_e5_conformance_sends_the_immutable_authoring_policy_and_registry_pi
             "bundle_sha256": binding["template"]["bundle_sha256"],
             "project_id": project_id,
             "policy_sha256": policy,
+            "project_values_revision": str(binding["project"]["values_revision"]),
+            "project_values_sha256": binding["project"]["values_sha256"],
             "evaluator_registry_sha256": registry,
         }
         response = signed(document)
         response.headers["X-ADI-Bundle-SHA256"] = binding["template"]["bundle_sha256"]
+        response.headers["X-ADI-Project-Values-SHA256"] = echoed_values_sha
         return response
 
     install_studio(monkeypatch, handler)
     assert check_conformance(
         binding, policy_sha256=policy, evaluator_registry_sha256=registry
     ) == jcs_sha256(document)
+    echoed_values_sha = "1" * 64
+    with pytest.raises(GymError, match="did not bind the requested project values"):
+        check_conformance(binding, policy_sha256=policy, evaluator_registry_sha256=registry)
     with pytest.raises(GymError, match="requires both"):
         check_conformance(binding, policy_sha256=policy)
     with pytest.raises(GymError, match="registry is not installed"):
@@ -253,8 +261,12 @@ def test_req_e5_req_i7_mint_independent_effective_documents_for_each_verified_mo
         observed.append(request.url.path)
         if request.url.path == "/api/v1/conformance":
             assert request.url.params["project_id"] == project
+            assert (
+                request.url.params["project_values_sha256"] == binding["project"]["values_sha256"]
+            )
             response = signed(conformance)
             response.headers["X-ADI-Bundle-SHA256"] = binding["template"]["bundle_sha256"]
+            response.headers["X-ADI-Project-Values-SHA256"] = binding["project"]["values_sha256"]
             return response
         return signed(truth)
 

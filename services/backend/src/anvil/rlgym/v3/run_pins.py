@@ -16,14 +16,21 @@ from anvil.rlgym.common import GymError, require
 from anvil.rlgym.plugins.contract import jcs
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=5)
 def _validator(schema):
-    directory = "studio-v3-supplements" if schema == "case-truth.v1.1" else "studio-v3/schemas"
+    supplements = {"case-truth.v1.1", "effective-binding.v2.release-bound"}
+    directory = "studio-v3-supplements" if schema in supplements else "studio-v3/schemas"
     path = ROOT / "contracts" / directory / f"{schema}.schema.json"
     return Draft202012Validator(json.loads(path.read_bytes()))
 
 
 def _validate(schema, document):
+    if (
+        schema == "effective-binding.v2"
+        and isinstance(document, dict)
+        and {"release_sha256", "manifest_sha256"}.intersection(document)
+    ):
+        schema = "effective-binding.v2.release-bound"
     require(
         _validator(schema).is_valid(document), "VALIDATION_FAILED", f"Invalid {schema} document"
     )
@@ -67,6 +74,8 @@ def check_conformance(binding, *, policy_sha256=None, evaluator_registry_sha256=
         pins = {
             "project_id": str(project),
             "policy_sha256": policy_sha256,
+            "project_values_revision": binding["project"]["values_revision"],
+            "project_values_sha256": binding["project"]["values_sha256"],
             "evaluator_registry_sha256": evaluator_registry_sha256,
         }
     report, digest = integrations.studio_conformance(template, version, policy_pins=pins)
@@ -100,7 +109,16 @@ def preload_truth(binding, case_ids, *, expected_pins=None):
     for case_id in case_ids:
         if case_id in pins:
             continue
-        body, digest = integrations.studio_case_truth(version, case_id)
+        if binding.get("release_sha256"):
+            require(
+                expected_pins and case_id in expected_pins,
+                "ADMISSION_REFUSED",
+                "The release lacks a pinned truth artifact",
+            )
+            digest = expected_pins[case_id]
+            body = integrations.studio_release_case_artifact("case-truth", digest)
+        else:
+            body, digest = integrations.studio_case_truth(version, case_id)
         _validate("case-truth.v1.1", body)
         expected_split = "held_out" if case_id in held_out else "eval"
         require(
@@ -149,6 +167,8 @@ def qualify_bindings(
     held_out_set_sha256,
     evaluator_registry_sha256,
     memory_snapshot=None,
+    release_sha256=None,
+    manifest_sha256=None,
 ):
     """Mint v3 documents from verified admission sources, then resolve private truth once."""
     import hashlib
@@ -214,6 +234,8 @@ def qualify_bindings(
         "memory_snapshot": memory_snapshot,
         "held_out_set_sha256": held_out_set_sha256,
     }
+    if release_sha256 is not None or manifest_sha256 is not None:
+        common.update(release_sha256=release_sha256, manifest_sha256=manifest_sha256)
     documents = {}
     for model in models:
         identity = {key: model[key] for key in ("system_id", "version")}

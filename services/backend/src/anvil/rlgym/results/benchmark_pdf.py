@@ -271,10 +271,17 @@ def render(view, appendix):
             if isinstance(variants, dict)
             else variants
         )
+        origins = governed.get("case_origin_counts")
+        origin_note = (
+            ", ".join(f"{key.replace('_', ' ')} {count}" for key, count in origins.items())
+            if origins
+            else None
+        )
         parts.append(
             panel(
                 "Governed grading",
                 (f"<p>Variant cohorts · {e(variant_note)}</p>" if variant_note else "")
+                + (f"<p>Case origins · {e(origin_note)}</p>" if origin_note else "")
                 + table(
                     ["Verdict", "Checks"],
                     [[e(status), count] for status, count in governed["verdict_counts"].items()],

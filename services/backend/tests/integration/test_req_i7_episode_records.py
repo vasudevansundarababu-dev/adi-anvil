@@ -12,6 +12,7 @@ from anvil.config import ROOT, setting
 from anvil.rlgym.common import GymError, set_scope
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3 import episode_records as records
+from anvil.rlgym.v3 import governed_worker
 
 
 def _new_episode(c, ws, suite, task, run, episode):
@@ -91,7 +92,8 @@ def test_req_i7_episode_records_are_schema_checked_scoped_and_readable_by_run_an
         with pytest.raises(GymError, match="Invalid episode document"):
             records.store(c, ws, episode, {records.BINDING: {}})
         qualified = SimpleNamespace(
-            for_episode=lambda system, version, attempt: documents[records.BINDING]
+            for_episode=lambda system, version, attempt: documents[records.BINDING],
+            truth=SimpleNamespace(case_digests={"fixture-case": "a" * 64}),
         )
         binding_pins = records.store_admission_bindings(c, ws, run, qualified)
         episode_row = {"id": episode, "system_id": "scripted", "system_version": 1, "attempt": 1}
@@ -101,6 +103,17 @@ def test_req_i7_episode_records_are_schema_checked_scoped_and_readable_by_run_an
         )
         with pytest.raises(GymError, match="does not describe this model"):
             records.bound_episode(c, ws, {**episode_row, "attempt": 2}, binding_pins[episode])
+        worker_episode = {**episode_row, "case_id": "fixture-case"}
+
+        def mocked_execute(session, provider, *, binding, case_id):
+            assert binding == documents[records.BINDING] and case_id == "fixture-case"
+            assert provider() == "mocked-provider"
+            return {"trace_v1": documents[records.TRACE]}
+
+        monkeypatch.setattr(governed_worker, "execute", mocked_execute)
+        governed_worker.execute_pinned(
+            c, ws, worker_episode, binding_pins[episode], None, lambda: "mocked-provider"
+        )
         records.store(c, ws, episode, documents)
         records.store(c, ws, episode, documents)
         with pytest.raises(GymError, match="Episode record is immutable"):

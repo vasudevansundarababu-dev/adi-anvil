@@ -219,9 +219,11 @@ def content_by_identity(owner, content_type, content_id, version, timeout=15):
     )
 
 
-def _studio_benchmark_document(path, headers, *, params=None, bound_bundle=None):
+def _studio_benchmark_document(
+    path, headers, *, params=None, bound_bundle=None, bound_values=None, exact_wire=False
+):
     """Read a Studio benchmark record and verify its canonical response digest."""
-    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.plugins.contract import jcs, jcs_sha256
 
     try:
         with httpx.Client(timeout=15, trust_env=False) as client:
@@ -247,21 +249,50 @@ def _studio_benchmark_document(path, headers, *, params=None, bound_bundle=None)
         raise GymError("REGISTRY_UNAVAILABLE", "Studio answered with invalid JSON") from None
     if response.headers.get("X-ADI-Content-SHA256") != actual:
         raise GymError("HASH_MISMATCH", "Studio's benchmark document failed digest verification")
+    if exact_wire and jcs(document).encode("utf-8") != response.content:
+        raise GymError("HASH_MISMATCH", "Studio did not provide the exact canonical case bytes")
     if bound_bundle and response.headers.get("X-ADI-Bundle-SHA256") != bound_bundle:
         raise GymError("HASH_MISMATCH", "Studio conformance did not bind the requested bundle")
+    if bound_values and response.headers.get("X-ADI-Project-Values-SHA256") != bound_values:
+        raise GymError(
+            "HASH_MISMATCH", "Studio conformance did not bind the requested project values"
+        )
     return document, actual
+
+
+def _grader_headers():
+    grader = os.environ.get("RLGYM_STUDIO_GRADER_KEY")
+    if not grader or grader == os.environ.get("RLGYM_ANVIL_KEY"):
+        raise GymError("FORBIDDEN", "A distinct Studio grader credential is required")
+    return {"Authorization": f"Bearer {grader}"}
 
 
 def studio_case_truth(environment_version, case_id):
     """Read truth with the grader credential. Actor credentials never authorize this path."""
-    grader = os.environ.get("RLGYM_STUDIO_GRADER_KEY")
-    if not grader or grader == os.environ.get("RLGYM_ANVIL_KEY"):
-        raise GymError("FORBIDDEN", "A distinct Studio grader credential is required")
     version = quote(str(environment_version), safe="")
     case = quote(case_id, safe="")
     return _studio_benchmark_document(
-        f"/registry/versions/{version}/cases/{case}/truth", {"Authorization": f"Bearer {grader}"}
+        f"/registry/versions/{version}/cases/{case}/truth", _grader_headers()
     )
+
+
+def studio_case_manifest(release_sha256):
+    _require_digest(release_sha256)
+    return _studio_benchmark_document(
+        f"/releases/{release_sha256}/case-manifest", _grader_headers(), exact_wire=True
+    )
+
+
+def studio_release_case_artifact(kind, digest):
+    _require_digest(digest)
+    if kind not in {"planning-problems", "case-truth"}:
+        raise GymError("VALIDATION_FAILED", "Unknown private case artifact kind")
+    document, observed = _studio_benchmark_document(
+        f"/{kind}/{digest}", _grader_headers(), exact_wire=True
+    )
+    if observed != digest:
+        raise GymError("HASH_MISMATCH", "Studio returned a different private case artifact")
+    return document
 
 
 def studio_conformance(template, environment_version, *, policy_pins=None):
@@ -276,6 +307,7 @@ def studio_conformance(template, environment_version, *, policy_pins=None):
             **(policy_pins or {}),
         },
         bound_bundle=template["bundle_sha256"],
+        bound_values=(policy_pins or {}).get("project_values_sha256"),
     )
 
 

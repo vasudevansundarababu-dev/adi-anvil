@@ -103,3 +103,29 @@ def test_req_e5_refuses_unqualified_or_mismatched_mapping_before_session_access(
     with pytest.raises(GymError, match="qualified environment and dataset pins"):
         _adapter((qualified[0], {**pins, "dataset_sha256": "f" * 64}, parts, session))
     session.request.assert_not_called()
+
+
+def test_req_e5_selects_only_schema_pinned_arguments_by_reset_case(qualified):
+    artifact, _, parts, session = qualified
+    action = artifact["environment_action_bindings"]["by_type"]["example"]["inspect"]
+    action.pop("arguments")
+    action["arguments_by_case"] = {
+        "CASE-TEST": {"case_id": "CASE-TEST", "document_id": "declared"},
+        "OTHER": {"case_id": "OTHER", "document_id": "other"},
+    }
+    adapter = _adapter(qualified)
+    with pytest.raises(GymError, match="No exact compiled arguments"):
+        adapter.reset("UNBOUND", parts, case_sha256="e" * 64)
+    session.request.assert_not_called()
+    adapter.reset("CASE-TEST", parts, case_sha256="e" * 64)
+    adapter.step("inspect")
+    session.request.assert_called_with(
+        {
+            "op": "call",
+            "tool": "opaque-alias",
+            "args": {"case_id": "CASE-TEST", "document_id": "declared"},
+        }
+    )
+    action["arguments"] = {"case_id": "CASE-TEST"}
+    with pytest.raises(GymError, match="invalid simulator operation"):
+        _adapter(qualified)

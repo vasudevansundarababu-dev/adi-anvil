@@ -22,9 +22,9 @@ def test_req_p1_req_i7_worker_uses_bound_action_map_and_only_calls_mock_provider
         "environment": {
             "version": "fixture@1",
             "image_digest": "sha256:" + "f" * 64,
-            "seed_snapshot_sha256": "a" * 64,
+            "seed_snapshot_sha256": env["dataset_sha256"],
         },
-        "dataset": {"alias": "fixture", "version": 1, "sha256": env["dataset_sha256"]},
+        "dataset": {"alias": "fixture", "version": 1, "sha256": "f" * 64},
         "evaluator_versions": {"state": 1},
         "harness_version": 1,
         "model": {"system_id": "mocked", "version": 1},

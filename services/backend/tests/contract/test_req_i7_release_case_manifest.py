@@ -1,0 +1,125 @@
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from anvil.rlgym.common import GymError
+from anvil.rlgym.plugins.contract import jcs, jcs_sha256
+from anvil.rlgym.v3 import case_manifest
+
+
+@pytest.fixture
+def release_document():
+    dataset = {"alias": "verified-dataset", "version": 2, "sha256": "d" * 64}
+    problem = {"initial_facts": ["available-status"], "goal_routes": ["complete"]}
+    cases = [
+        {
+            "case_id": case,
+            "coverage_row_id": "row",
+            "seed_id": "seed-" + case,
+            "split": "eval",
+            "variant": "original",
+            "application_type": "case-type",
+            "reset_digest": "b" * 64,
+            "planning_problem_digest": jcs_sha256(problem),
+            "truth_digest": "c" * 64,
+        }
+        for case in ("C2", "C1")
+    ]
+    manifest = {
+        "schema_version": "adi.case-manifest.v1",
+        "release_sha256": "e" * 64,
+        "bundle_sha256": "f" * 64,
+        "canonical_model": {"ref": "aml@2", "sha256": "1" * 64, "status": "approved"},
+        "dataset": dataset,
+        "coverage_verification_sha256": "a" * 64,
+        "coverage_approval_id": "approval",
+        "cases": cases,
+    }
+    return manifest, problem
+
+
+def test_req_i7_a62_case_manifest_and_private_plans_are_verified_with_grader_only(
+    monkeypatch, release_document
+):
+    document, problem = release_document
+    release = document["release_sha256"]
+    requested = []
+    real_client = httpx.Client
+    monkeypatch.setenv("RLGYM_STUDIO_GRADER_KEY", "fictional-grader")
+    monkeypatch.setenv("RLGYM_ANVIL_KEY", "fictional-actor")
+
+    def studio(request):
+        assert request.headers["authorization"] == "Bearer fictional-grader"
+        requested.append(request.url.path)
+        body = document if request.url.path.endswith("/case-manifest") else problem
+        return httpx.Response(
+            200, content=jcs(body).encode(), headers={"X-ADI-Content-SHA256": jcs_sha256(body)}
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(studio), **kwargs),
+    )
+    manifest, digest = case_manifest.load(
+        release, bundle_digest=document["bundle_sha256"], dataset=document["dataset"]
+    )
+    assert digest == jcs_sha256(document)
+    assert [row.case_id for row in manifest.cases] == ["C2", "C1"]
+    assert requested == [f"/api/v1/releases/{release}/case-manifest"]
+    problem_digest = jcs_sha256(problem)
+    scoped = [case for case in manifest.cases if case.case_id == "C2"]
+    single = manifest.model_copy(update={"cases": scoped})
+    truth = SimpleNamespace(
+        by_hash=lambda _: {"coverage_row_id": "row", "seed_id": "seed-C2", "split": "eval"}
+    )
+    assert case_manifest.planning_cases(
+        single, {"domains": {"case-type": {"actions": {}}}}, truth
+    ) == {"C2": problem}
+    assert requested[-1] == f"/api/v1/planning-problems/{problem_digest}"
+    monkeypatch.setenv("RLGYM_STUDIO_GRADER_KEY", "fictional-actor")
+    with pytest.raises(GymError, match="distinct Studio grader"):
+        case_manifest.load(
+            release, bundle_digest=document["bundle_sha256"], dataset=document["dataset"]
+        )
+
+
+def test_req_e5_a62_manifest_refuses_changed_release_proposed_model_and_train_case(
+    monkeypatch, release_document
+):
+    document, _ = release_document
+    release = document["release_sha256"]
+    monkeypatch.setattr(
+        case_manifest.integrations,
+        "studio_case_manifest",
+        lambda _: (document, jcs_sha256(document)),
+    )
+    with pytest.raises(GymError, match="does not match the release"):
+        case_manifest.load(
+            "2" * 64, bundle_digest=document["bundle_sha256"], dataset=document["dataset"]
+        )
+    document["canonical_model"]["status"] = "proposed"
+    with pytest.raises(GymError, match="proposed Studio"):
+        case_manifest.load(
+            release, bundle_digest=document["bundle_sha256"], dataset=document["dataset"]
+        )
+    document["canonical_model"]["status"] = "approved"
+    document["cases"][0]["split"] = "train"
+    with pytest.raises(GymError, match="eval or held-out"):
+        case_manifest.load(
+            release, bundle_digest=document["bundle_sha256"], dataset=document["dataset"]
+        )
+
+
+def test_req_i7_a63_counts_approved_origins_and_marks_unavailable(release_document):
+    document, _ = release_document
+    document["cases"][0].update(origin="sourced", synthetic_fields=["signed.date"])
+    document["cases"].append({**document["cases"][1], "case_id": "C3", "origin": "generated"})
+    manifest = case_manifest.CaseManifest.model_validate(document)
+    assert case_manifest.provenance_counts(manifest) == {
+        "sourced": 1,
+        "generated": 1,
+        "unavailable": 1,
+        "with_synthetic_fields": 1,
+    }

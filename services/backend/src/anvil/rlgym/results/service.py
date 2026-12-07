@@ -263,6 +263,8 @@ def benchmark_view(d, export_scope="summary"):
 
     if d.manifest.get("bundle_sha256") or d.manifest.get("effective_binding"):
         view["governed"] = governed.project(d)
+        if origins := d.manifest.get("case_origin_counts"):
+            view["governed"]["case_origin_counts"] = origins
         if bundle_digest := d.manifest.get("bundle_sha256"):
             from anvil.rlgym.v3.compiled_bundle import review_tables, variant_counts
 

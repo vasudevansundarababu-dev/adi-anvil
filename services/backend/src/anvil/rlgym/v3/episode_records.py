@@ -32,12 +32,24 @@ def _validators():
     }
 
 
+def binding_valid(document):
+    if not isinstance(document, dict):
+        return False
+    if not {"release_sha256", "manifest_sha256"}.intersection(document):
+        return _validators()[BINDING].is_valid(document)
+    from anvil.rlgym.v3.run_pins import _validator
+
+    return _validator("effective-binding.v2.release-bound").is_valid(document)
+
+
 def store(c, ws, episode_id, documents):
     """Append verifier-validated records for the exact workspace episode."""
     for schema_id, document in documents.items():
         validator = _validators().get(schema_id)
         require(
-            validator and validator.is_valid(document),
+            binding_valid(document)
+            if schema_id == BINDING
+            else validator and validator.is_valid(document),
             "VALIDATION_FAILED",
             f"Invalid episode document {schema_id}",
         )
@@ -139,11 +151,16 @@ def by_hash(ctx, digest):
 def store_admission_bindings(c, ws, run_id, qualified):
     """Pin every scheduled episode to its exact model and attempt before worker dispatch."""
     rows = c.execute(
-        """SELECT id,system_id,system_version,attempt FROM runs.episodes
+        """SELECT id,case_id,system_id,system_version,attempt FROM runs.episodes
            WHERE workspace_id=%s AND run_id=%s ORDER BY id""",
         (ws, run_id),
     ).fetchall()
     require(rows, "ADMISSION_REFUSED", "A governed run must contain a scheduled episode")
+    require(
+        all(row["case_id"] in qualified.truth.case_digests for row in rows),
+        "ADMISSION_REFUSED",
+        "A scheduled case is outside the frozen grading inputs",
+    )
     documents = {
         row["id"]: qualified.for_episode(row["system_id"], row["system_version"], row["attempt"])
         for row in rows
