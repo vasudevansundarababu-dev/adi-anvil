@@ -139,7 +139,18 @@ def test_req_e5_a59_mechanical_preflight_checks_exact_registry_receipt_before_ca
         "collections": {"case": [{"case_id": case.case_id}]},
     }
     row["case"].update({"case_id": case.case_id, "type": case.application_type})
-    row["truth"].update({"split": "eval", "coverage_row_id": "row", "seed_id": "seed"})
+    row["truth"].update(
+        {
+            "case_id": case.case_id,
+            "split": "eval",
+            "coverage_row_id": "row",
+            "seed_id": "seed",
+            "template": {"key": "fixture", "version": 1},
+            "values_revision": 1,
+            "routes": ["read"],
+            "planted": [],
+        }
+    )
     case_document = Case(
         case_id=case.case_id,
         coverage_row_id="row",

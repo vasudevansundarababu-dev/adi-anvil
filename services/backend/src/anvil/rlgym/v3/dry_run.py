@@ -321,6 +321,25 @@ def fixture_approval(tables, bundle_digest, reference):
             "The fixture policy simulation needs an explicitly labelled ISO calendar date",
         )
         source_pins["simulation"] = simulation
+    if "source_gaps" in proof:
+        gaps = proof["source_gaps"]
+        require(
+            isinstance(gaps, list)
+            and all(
+                isinstance(gap, dict)
+                and set(gap) == {"clause_id", "reason", "dependency_ref"}
+                and gap["reason"] == "source_gap"
+                and isinstance(gap["clause_id"], str)
+                and bool(gap["clause_id"])
+                and isinstance(gap["dependency_ref"], str)
+                and bool(gap["dependency_ref"])
+                for gap in gaps
+            )
+            and len(gaps) == len({gap["clause_id"] for gap in gaps}),
+            "VALIDATION_FAILED",
+            "Fixture policy source gaps must have distinct clauses and explicit pilot dependencies",
+        )
+        source_pins["source_gaps"] = gaps
     approvals = proof.get("approvals") or []
     require(
         isinstance(approvals, list)
