@@ -251,3 +251,27 @@ def test_req_e5_a59_mechanical_preflight_checks_exact_registry_receipt_before_ca
     with pytest.raises(GymError, match="does not match the current qualified Gym OpenEnv receipt"):
         activate()
     assert reads.call_count == 2
+
+
+@pytest.mark.parametrize("observed", ["read", "unrelated", None])
+def test_req_e5_mechanical_route_requires_the_observed_semantic_target(configured_case, observed):
+    artifact, case, row, prepared, session, step = configured_case
+    action = artifact["domains"]["case"]["actions"]["inspect"]
+    action.update(effect_class="CASE_ACTION", target_type="route", target="read")
+    operation = artifact["environment_action_bindings"]["by_type"]["case"]["inspect"]
+    operation.update(effect_class="CASE_ACTION", result_paths={"case.route": "/record/route"})
+    step["output"] = {"record": {"route": observed}}
+    proof = {"_artifact": artifact, "_artifact_sha256": jcs_sha256(artifact)}
+    if observed == "read":
+        assert (
+            mechanical_replay._exercise_case(
+                "container", {}, proof, case, {"attempt": 1}, row, prepared
+            )["tool_count"]
+            == 1
+        )
+    else:
+        with pytest.raises(GymError, match="divergent fact"):
+            mechanical_replay._exercise_case(
+                "container", {}, proof, case, {"attempt": 1}, row, prepared
+            )
+    session.close.assert_called_once()
