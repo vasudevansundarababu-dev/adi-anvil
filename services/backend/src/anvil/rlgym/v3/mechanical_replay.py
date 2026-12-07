@@ -98,7 +98,7 @@ def prepare(c, activation, tables, release_sha256, approvals):
     releases = []
     truth_by_case = {}
     for case, line in zip(manifest.cases, ordinary, strict=True):
-        reset = case_manifest.actor_case(case.case_id, case.reset_digest)
+        reset = case_manifest.actor_case(c, manifest.dataset, case.case_id, case.reset_digest)
         truth = integrations.studio_release_case_artifact("case-truth", case.truth_digest)
         run_pins._validate("case-truth.v1.1", truth)
         problem = integrations.studio_release_case_artifact(

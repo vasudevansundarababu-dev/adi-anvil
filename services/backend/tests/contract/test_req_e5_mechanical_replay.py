@@ -200,8 +200,9 @@ def test_req_e5_a59_mechanical_preflight_checks_exact_registry_receipt_before_ca
         return {
             "schema_version": content.ENVELOPE_SCHEMA,
             "content_type": kind,
-            "id": kind,
+            "id": f"fixture.{case.case_id}" if kind == "dataset_case" else kind,
             "version": 1,
+            "owner_app": "studio",
             "body_schema": content.BODY_SCHEMA.format(
                 type=kind, major=max(content.SUPPORTED[kind])
             ),
@@ -210,10 +211,13 @@ def test_req_e5_a59_mechanical_preflight_checks_exact_registry_receipt_before_ca
             "sha256": content.content_sha256(body, kind),
         }
 
-    reads = Mock(
-        side_effect=[envelope("environment_spec", spec), envelope("dataset_case", case_body)]
-    )
+    exact_case = envelope("dataset_case", case_body)
+    reads = Mock(side_effect=[envelope("environment_spec", spec), {**exact_case, "version": 0}])
+    identities = Mock(return_value=exact_case)
     monkeypatch.setattr(mechanical_replay.integrations, "content_by_hash", reads)
+    monkeypatch.setattr(mechanical_replay.integrations, "content_by_identity", identities)
+    monkeypatch.setattr(content, "get", lambda *_: None)
+    monkeypatch.setattr(content, "put", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         mechanical_replay.integrations,
         "studio_release_case_artifact",
@@ -247,6 +251,7 @@ def test_req_e5_a59_mechanical_preflight_checks_exact_registry_receipt_before_ca
     assert verified["conformance_sha256"] == "1" * 64
     assert conformance.call_args.args[2]["fixture_approval_sha256"] == "7" * 64
     assert reads.call_count == 2
+    identities.assert_called_once_with("studio", "dataset_case", f"fixture.{case.case_id}", "1")
     receipt_row["receipt"] = {**wire_receipt, "mode": "changed"}
     with pytest.raises(GymError, match="does not match the current qualified Gym OpenEnv receipt"):
         activate()

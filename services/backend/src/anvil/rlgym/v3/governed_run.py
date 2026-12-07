@@ -388,7 +388,9 @@ def release_inputs(ctx, project, body, activation, tables, provenance):
     )
     reset_by_case = {}
     for row in manifest.cases:
-        expected_case = case_manifest.actor_case(row.case_id, row.reset_digest)
+        expected_case = case_manifest.actor_case(
+            ctx.c, manifest.dataset, row.case_id, row.reset_digest
+        )
         reset_by_case[row.case_id] = content.reset_content(
             environment_spec=spec, case=expected_case
         )
