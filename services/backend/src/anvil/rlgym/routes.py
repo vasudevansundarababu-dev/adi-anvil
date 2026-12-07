@@ -783,8 +783,37 @@ def routes():
     @r.post(W + "/templates/activations", status_code=201)
     def template_activate(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws, services=STUDIO, people=False) as ctx:
+            compiled = "bundle_sha256" in body or "metric_protocol_ref" in body
+            if compiled:
+                ctx.c.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (f"compiled-activation:{ctx.ws}:{request.headers.get('idempotency-key')}",),
+                )
 
             def run():
+                # Both activation formats share the public (workspace, template, version) identity.
+                template_key = (
+                    f"template-version:{ctx.ws}:{body.get('template_id')}:{body.get('version')}"
+                )
+                ctx.c.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (template_key,)
+                )
+                if compiled:
+                    from anvil.rlgym.v3 import compiled_bundle
+
+                    prior = ctx.c.execute(
+                        "SELECT 1 FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version::text=%s",
+                        (ctx.ws, str(body.get("template_id")), str(body.get("version"))),
+                    ).fetchone()
+                    require(
+                        not prior, "CONFLICT", "Template version already has a legacy activation"
+                    )
+                    return compiled_bundle.activate(ctx.c, ctx.ws, ctx.actor, body)
+                prior = ctx.c.execute(
+                    "SELECT 1 FROM catalog.compiled_bundles WHERE workspace_id=%s AND template_id=%s AND version::text=%s",
+                    (ctx.ws, str(body.get("template_id")), str(body.get("version"))),
+                ).fetchone()
+                require(not prior, "CONFLICT", "Template version already has a compiled activation")
                 row, created = templates.activate(ctx.c, ctx.ws, ctx.actor, body)
                 return {
                     "template_id": row["template_id"],
@@ -815,6 +844,12 @@ def routes():
     @r.get(W + "/templates/{tid}/versions/{version}")
     def template_get(ws: str, tid: str, version: int, request: Request):
         with scope(request, ws, services=STUDIO) as ctx:
+            compiled = ctx.c.execute(
+                "SELECT receipt FROM catalog.compiled_bundles WHERE workspace_id=%s AND template_id=%s AND version=%s",
+                (ctx.ws, tid, version),
+            ).fetchone()
+            if compiled:
+                return ok(compiled["receipt"], request)
             return ok(templates.get_template(ctx.c, ctx.ws, tid, version), request)
 
     @r.get(W + "/templates/{tid}/versions/{version}/workflow")

@@ -2,6 +2,11 @@
 
 import httpx
 import pytest
+import os
+from uuid import uuid4
+
+import psycopg
+from fastapi.testclient import TestClient
 
 from anvil.rlgym import integrations
 from anvil.rlgym.common import GymError
@@ -100,3 +105,107 @@ def test_req_i2_req_t7_rejects_tampered_compile_documents(documents, studio, cha
         compiled_bundle.pull(digest)
     assert rejected.value.code == code
     assert len(studio) == reads
+
+
+def test_req_i5_artifacts_require_local_digest_paths(documents, monkeypatch):
+    _, bundle, _ = documents
+    body = {"domains": {}}
+    digest = jcs_sha256(body)
+    path = f"/api/v1/compiled-bundle-artifacts/{digest}"
+    bundle.update(pddl_domain={"sha256": digest, "ref": path}, readable_tables_ref=path)
+    reads = []
+
+    def read(resource, requested):
+        reads.append((resource, requested))
+        return body
+
+    monkeypatch.setattr(integrations, "studio_compile_get", read)
+    assert compiled_bundle.pull_artifacts(bundle) == {digest: body}
+    assert reads == [("compiled-bundle-artifacts", digest)]
+    body["domains"] = {"wrong": True}
+    with pytest.raises(GymError, match="digest mismatch"):
+        compiled_bundle.pull_artifacts(bundle)
+    bundle["pddl_domain"]["ref"] = "https://untrusted.example/" + digest
+    with pytest.raises(GymError, match="Invalid Studio artifact"):
+        compiled_bundle.pull_artifacts(bundle)
+
+
+def test_req_i4_v3_activation_is_persisted_and_immutable(documents, monkeypatch):
+    """Exercise the native auth, request transaction, migration, replay and scoped readback."""
+    from anvil.api import app
+    from anvil.rlgym.common import set_scope
+
+    dsn = os.environ.get("ANVIL_M2_TEST_DSN")
+    if not dsn:
+        pytest.skip("requires a disposable migrated M2 database")
+    ws, source_id = uuid4(), str(uuid4())
+    slug = f"fixture-{ws.hex}"
+    with psycopg.connect(dsn) as db:
+        assert db.info.dbname == "gym_m2_fixture"
+        db.execute(
+            "INSERT INTO admin.workspaces(id,slug,name,tier) VALUES (%s,%s,'M2','dev')", (ws, slug)
+        )
+    from psycopg.conninfo import make_conninfo
+
+    monkeypatch.setenv("DATABASE_URL", make_conninfo(dsn, options="-c role=anvil_app"))
+    key = uuid4().hex
+    monkeypatch.setenv("RLGYM_STUDIO_CLIENT_KEY", key)
+    _, bundle, protocol = documents
+    artifact = {"test": True}
+    artifact_sha = jcs_sha256(artifact)
+    ref = f"/api/v1/compiled-bundle-artifacts/{artifact_sha}"
+    bundle.update(readable_tables_ref=ref, pddl_domain={"sha256": artifact_sha, "ref": ref})
+    bundle_sha = compiled_bundle.bundle_sha256(bundle)
+    protocol["studio_evidence_sha256"] = bundle_sha
+    bundle["metric_protocol_ref"] = {"sha256": jcs_sha256(protocol)}
+    resources = {
+        "compiled-bundles": bundle,
+        "metric-protocols": protocol,
+        "compiled-bundle-artifacts": artifact,
+    }
+    monkeypatch.setattr(integrations, "studio_compile_get", lambda kind, digest: resources[kind])
+    doc = {
+        "template_id": "fixture",
+        "key": "fixture",
+        "version": 2,
+        "template_sha256": bundle["template"]["sha256"],
+        "template_version_id": source_id,
+        "bundle_sha256": bundle_sha,
+        "metric_protocol_ref": bundle["metric_protocol_ref"],
+    }
+    http = TestClient(app)
+    path = f"/api/v1/workspaces/{slug}/templates/activations"
+    headers = {"Authorization": "Bearer " + key, "Idempotency-Key": "one"}
+    assert http.post(path, json=doc).status_code == 401
+    res = http.post(path, json=doc, headers=headers)
+    assert res.status_code == 201, res.text
+    first = res.json()["data"]
+    assert first["state"] == "active" and first["created"] is True
+    assert first["template_version_id"] == source_id
+    assert first["bundle_sha256"] == bundle_sha
+    assert first["metric_protocol_ref"] == doc["metric_protocol_ref"]
+    readback = http.get(f"/api/v1/workspaces/{slug}/templates/fixture/versions/2", headers=headers)
+    assert readback.json()["data"] == {k: v for k, v in first.items() if k != "created"}
+    assert http.post(path, json=doc, headers=headers).json()["data"] == first
+    headers["Idempotency-Key"] = "two"
+    assert http.post(path, json=doc, headers=headers).json()["data"] == {**first, "created": False}
+    headers["Idempotency-Key"] = "three"
+    assert (
+        http.post(
+            path, json={**doc, "template_version_id": str(uuid4())}, headers=headers
+        ).status_code
+        == 409
+    )
+    headers["Idempotency-Key"] = "legacy"
+    assert (
+        http.post(path, json={"template_id": "fixture", "version": 2}, headers=headers).status_code
+        == 409
+    )
+    with psycopg.connect(dsn) as db:
+        db.execute("SET LOCAL ROLE anvil_app")
+        set_scope(db, str(ws))
+        assert db.execute(
+            "SELECT envelope,protocol,artifacts FROM catalog.compiled_bundles"
+        ).fetchall() == [(bundle, protocol, {artifact_sha: artifact})]
+        set_scope(db, str(uuid4()))
+        assert not db.execute("SELECT receipt FROM catalog.compiled_bundles").fetchall()

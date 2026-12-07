@@ -1,15 +1,18 @@
 """Read and verify Studio's independently addressed v3 compile documents."""
 
 import json
+import re
 from functools import lru_cache
+from uuid import UUID, uuid4
 
 from jsonschema import Draft202012Validator
+from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 from referencing import Registry, Resource
 
 from anvil.config import ROOT
 from anvil.rlgym import integrations
-from anvil.rlgym.common import GymError
+from anvil.rlgym.common import GymError, audit, require
 from anvil.rlgym.enterprise_metrics import Profile
 from anvil.rlgym.plugins.contract import jcs_sha256
 
@@ -63,3 +66,103 @@ def pull(bundle_digest):
             "HASH_MISMATCH", "Studio metric protocol does not match its bundle and digest"
         )
     return envelope, document
+
+
+_ARTIFACT_PATH = re.compile(r"/api/v1/compiled-bundle-artifacts/([0-9a-f]{64})")
+
+
+def pull_artifacts(envelope):
+    """Resolve refs only through the configured Studio service, and verify the bytes before use."""
+    resources = [*envelope["gozen_graphs"], envelope["pddl_domain"]]
+    resources.append({"ref": envelope["readable_tables_ref"]})
+    artifacts = {}
+    for ref in resources:
+        match = _ARTIFACT_PATH.fullmatch(ref["ref"])
+        require(match is not None, "VALIDATION_FAILED", "Invalid Studio artifact reference")
+        digest = match.group(1)
+        require(
+            ref.get("sha256", digest) == digest, "HASH_MISMATCH", "Artifact ref differs from pin"
+        )
+        if digest not in artifacts:
+            value = integrations.studio_compile_get("compiled-bundle-artifacts", digest)
+            require(isinstance(value, dict), "VALIDATION_FAILED", "Expected a Studio JSON artifact")
+            require(jcs_sha256(value) == digest, "HASH_MISMATCH", "Studio artifact digest mismatch")
+            artifacts[digest] = value
+    return artifacts
+
+
+def activate(c, ws, actor, doc):
+    """Persist a Studio v3 activation and its verified components in the request transaction."""
+    try:
+        source_id = str(UUID(doc["template_version_id"]))
+    except (KeyError, ValueError, TypeError, AttributeError):
+        raise GymError("VALIDATION_FAILED", "A Studio template version UUID is required") from None
+    digest = doc.get("bundle_sha256")
+    envelope, protocol = pull(digest)
+    template = envelope["template"]
+    ref = envelope["metric_protocol_ref"]
+    require(doc.get("metric_protocol_ref") == ref, "HASH_MISMATCH", "Activation protocol differs")
+    require(
+        doc.get("template_sha256") == template["sha256"], "HASH_MISMATCH", "Template digest differs"
+    )
+    require(
+        doc.get("key") == template["key"] and doc.get("version") == template["version"],
+        "HASH_MISMATCH",
+        "Studio template key or version differs",
+    )
+    tid, version = doc.get("template_id"), doc["version"]
+    require(
+        isinstance(tid, str) and bool(tid) and type(version) is int and version > 0,
+        "VALIDATION_FAILED",
+        "Expected a template ID and positive version",
+    )
+    artifacts = pull_artifacts(envelope)
+    issues = envelope["release_gate_results"]
+    receipt = {
+        "activation_id": str(uuid4()),
+        "template_version_id": source_id,
+        "template_id": tid,
+        "version": version,
+        "template_sha256": template["sha256"],
+        "bundle_sha256": digest,
+        "metric_protocol_ref": ref,
+        "state": "blocked" if any(issue["blocking"] for issue in issues) else "active",
+        "checks": [{"ok": not issue["blocking"], **issue} for issue in issues],
+    }
+    row = c.execute(
+        """INSERT INTO catalog.compiled_bundles(workspace_id,activation_id,template_id,version,
+               template_version_id,bundle_sha256,protocol_sha256,envelope,protocol,artifacts,receipt)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+           ON CONFLICT DO NOTHING RETURNING receipt""",
+        (
+            ws,
+            receipt["activation_id"],
+            tid,
+            version,
+            source_id,
+            digest,
+            ref["sha256"],
+            Jsonb(envelope),
+            Jsonb(protocol),
+            Jsonb(artifacts),
+            Jsonb(receipt),
+        ),
+    ).fetchone()
+    if row:
+        audit(
+            c,
+            ws,
+            actor,
+            "template.compiled_bundle_received",
+            receipt["activation_id"],
+            details={"bundle_sha256": digest, "protocol_sha256": ref["sha256"]},
+        )
+        return {**row["receipt"], "created": True}
+    existing = c.execute(
+        """SELECT receipt FROM catalog.compiled_bundles WHERE workspace_id=%s
+             AND template_id=%s AND version=%s AND template_version_id=%s
+             AND bundle_sha256=%s AND protocol_sha256=%s""",
+        (ws, tid, version, source_id, digest, ref["sha256"]),
+    ).fetchone()
+    require(existing, "CONFLICT", "This template version already has a different compile binding")
+    return {**existing["receipt"], "created": False}

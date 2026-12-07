@@ -104,4 +104,18 @@ exit 0
 
 From the Coordinator workspace, `bash /private/tmp/m2-verify-compile.sh` compiled the eight Studio T7 fixture pins using the cached Zen wheel and passed them to an in-process mock of the Studio API. Exit 0. The exact SHA pairs matched Studio's report. Final output: `8 verified API pulls, 10 case identities`. Fixture serialization was confined to the test setup. The Gym consumer used the mocked HTTP interface.
 
-Open: persistent activation, v3 project and suite binding, real database migration verification, and the A-28 successor fixtures. Docker access returned permission denied, so this verification used no container or deployed service.
+The initial pull-only check used no container. The A-34 follow-up below exercised storage on the owner's Mac.
+
+### A-34 activation and receipt readback
+
+Applied migrations 001–096 to a disposable PostgreSQL 17.6 instance. Exercised the normal Studio-authenticated Gym POST and GET using the application database role. The activation pins the template version UUID, template digest, bundle digest and metric protocol digest. An identical retry reuses its activation ID. A conflicting version is rejected. The stored envelope, protocol and resolved artifacts are append-only and workspace-scoped.
+
+From the isolated checkout with the disposable database selected via `ANVIL_M2_TEST_DSN`:
+
+```text
+../rlgym/services/backend/.venv/bin/python -m pytest -q -p no:cacheprovider --tb=short services/backend/tests/contract/test_req_t7_compiled_bundle_pull.py services/backend/tests/contract/test_req_i2_studio_contracts.py
+80 passed, 3 warnings in 3.08s
+exit 0
+```
+
+An independent local transport replay used Studio fixture bytes at `c4166f0`. All eight saved receipts matched their GET readbacks across ten case identities and forty component reads. All eight preserved Studio's E06 block, and seven also preserved its E04 block. Replay receipt SHA-256 `2eaa456d5a92e08cf47b71b33b3728534e71e3d8b582aebb606b56d636a1bbd5`. Zero provider calls and zero benchmark starts. Successor exposures, project and suite binding, native scoring and report verification remain open.
