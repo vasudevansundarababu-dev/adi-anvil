@@ -167,7 +167,10 @@ def grade_case(
                 if line["verdict"] == "blocked":
                     excluded = True
                     break
-                if line["verdict"] != "pass":
+                mismatched_review = check["result_type"] == "human_review" and jcs(
+                    result["value"]
+                ) != jcs(declared.get("value"))
+                if line["verdict"] != "pass" or mismatched_review:
                     verdict = "WRONG"
                 else:
                     verdict = "RIGHT_FOR_WRONG_REASON" if "fail" in path.values() else "PASS"
@@ -175,7 +178,9 @@ def grade_case(
             "check_id": cid,
             "verdict": verdict,
             "result": {
-                "expected": declared.get("value"),
+                "expected": case_truth["decision"]
+                if check["result_type"] == "decision"
+                else declared.get("value"),
                 "actual": result["value"] if result else None,
                 "compare": comparison,
             },
