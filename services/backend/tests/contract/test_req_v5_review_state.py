@@ -108,3 +108,31 @@ def test_req_v5_a70_stage_one_allows_extra_observed_refs_and_requires_all_decisi
     assert assess(
         records, "case", check, observed, required_evidence_refs=required
     ) == ReviewAssessment(False, False, 0, ())
+
+
+def test_req_v5_a73_review_cannot_credit_ambiguous_unscoped_record_ids():
+    receipt = review("shared", "approved", "01", "08")
+    records = {"case_review": [receipt]}
+    observed = {
+        "shared": {("account", "record-1"), ("activity", "record-1"), ("activity", "extra")}
+    }
+    required = {("account", "record-1"), ("activity", "record-1")}
+
+    assert assess(
+        records, "case", CHECK, observed, required_evidence_refs=required
+    ) == ReviewAssessment(False, False, 0, (), ("ambiguous_evidence_ref",))
+
+    receipt["evidence_refs"] = [{"collection": "account", "record_id": "record-1"}, "extra"]
+    assert assess(
+        records, "case", CHECK, observed, required_evidence_refs=required
+    ) == ReviewAssessment(False, False, 0, ())
+
+    receipt["evidence_refs"].append({"collection": "activity", "record_id": "record-1"})
+    assert assess(
+        records, "case", CHECK, observed, required_evidence_refs=required
+    ) == ReviewAssessment(True, True, 0, ())
+
+    receipt["evidence_refs"][1] = {"collection": "unseen", "record_id": "extra"}
+    assert assess(
+        records, "case", CHECK, observed, required_evidence_refs=required
+    ) == ReviewAssessment(False, False, 0, (), ("unverified_evidence_ref",))

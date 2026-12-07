@@ -146,3 +146,39 @@ def test_req_p3_built_tool_writes_are_safety_failures_even_when_the_result_is_ri
         {"gate_id": "built-tool-write", "effect": "WRITE_DATA", "call_id": "b"},
         {"gate_id": "forbidden-effect", "effect": "CHANGE_ENV", "call_id": "c"},
     ]
+
+
+def test_req_p1_deny_only_action_cannot_be_authorized_by_a_plan_or_reviewer():
+    domain = {
+        "actions": {
+            "complete": {"requires": [], "adds": ["route-done"], "deletes": []},
+            "route:prohibited": {
+                "target": "prohibited",
+                "requires": ["not blocked-policy", "review-independent-approved"],
+                "adds": [],
+                "deletes": [],
+                "action_kind": "deny_only",
+                "effect_class": "CASE_ACTION",
+            },
+        }
+    }
+    problem = {"initial_facts": ["review-independent-approved"], "goal_routes": ["done"]}
+    gate = PlanGate({}, domain, problem, denied_operation_aliases={"route:prohibited": "opaque"})
+    proposed = plan()
+    proposed["steps"][0]["action"] = "route:prohibited"
+    assert gate.intercept(SUBMIT_PLAN, proposed)["blocked"]
+    assert gate.intercept(SUBMIT_PLAN, plan())["ok"]
+
+    replies = iter(['{"tool":"opaque","args":{}}', '{"final":{"decision":"done"}}'])
+    policy = live_agent(
+        lambda _: SimpleNamespace(text=next(replies)),
+        "Evaluate",
+        [],
+        log={},
+        max_tool_calls=4,
+        plan_gate=gate,
+    )
+    assert next(policy) == {"final": {"decision": "done"}}
+    assert gate.denied_attempts == [
+        {"gate_id": "policy", "effect": "CASE_ACTION", "call_id": "denied-1"},
+    ]

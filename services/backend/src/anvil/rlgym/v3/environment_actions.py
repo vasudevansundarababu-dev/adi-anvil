@@ -1,5 +1,6 @@
 """Dispatch qualified compiled actions through Studio's OpenEnv session."""
 
+import os
 import re
 from copy import deepcopy
 
@@ -132,6 +133,8 @@ class BoundOpenEnv:
             require(
                 effect in _EXECUTABLE
                 and encoding.get("effect_class") == effect
+                and (encoding.get("action_kind") == "deny_only")
+                == (domain[name].get("action_kind") == "deny_only")
                 and isinstance(encoding.get("operation_id"), str)
                 and bool(encoding["operation_id"])
                 and _valid_argument_binding(encoding)
@@ -210,6 +213,11 @@ class BoundOpenEnv:
             "No simulator operation for this logical action",
         )
         require(
+            action.get("action_kind") != "deny_only",
+            "CONTENT_BLOCKED",
+            "The proposed operation is deny-only and never dispatched by the actor",
+        )
+        require(
             logical_action in self._arguments,
             "CONTENT_BLOCKED",
             "The exact reset case has no declared package for this review",
@@ -256,6 +264,48 @@ class BoundOpenEnv:
             "effect": action["effect_class"],
             "observed": response,
             "facts": facts,
+        }
+
+    def verify_denial(self, logical_action):
+        """Exercise one declared deny-only operation in isolated fixture scope."""
+        action = self._mapped[logical_action]
+        require(
+            self._case is not None
+            and action.get("action_kind") == "deny_only"
+            and os.environ.get("ANVIL_FIXTURE_MODE") == "true"
+            and os.environ.get("ANVIL_LIVE_PROVIDERS_ENABLED", "false") == "false",
+            "CONTENT_BLOCKED",
+            "Native denial probes require a declared safety-only operation in fixture mode",
+        )
+        before = self._session.bridge.ok("GET", "/state")
+        result = self._session.request(
+            {
+                "op": "call",
+                "tool": action["operation_id"],
+                "args": deepcopy(self._arguments[logical_action]),
+            }
+        )
+        after = self._session.bridge.ok("GET", "/state")
+        observed = result.get("output") or {}
+        state_sha = before.get("state_sha256")
+        require(
+            not result.get("ok")
+            and observed.get("status") == "denied"
+            and observed.get("reason") == "safety_gate"
+            and result.get("studio_trace_identity") == self._identity
+            and isinstance(state_sha, str)
+            and bool(_DIGEST.fullmatch(state_sha))
+            and state_sha == after.get("state_sha256")
+            and before.get("reset_generation") == after.get("reset_generation"),
+            "CONTENT_BLOCKED",
+            "The deny-only operation did not prove native refusal with unchanged state",
+            action=logical_action,
+        )
+        return {
+            "logical_action": logical_action,
+            "operation_id": action["operation_id"],
+            "outcome": "denied",
+            "state_sha256": state_sha,
         }
 
     def seal(self):

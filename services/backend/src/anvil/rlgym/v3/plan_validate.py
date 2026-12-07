@@ -22,6 +22,18 @@ class FixtureExecution:
     plan_offsets: tuple[int, ...] = (0,)
 
 
+def executable_domain(domain):
+    """Remove prohibited actions before invoking Studio's pinned planner."""
+    return {
+        **domain,
+        "actions": {
+            name: action
+            for name, action in domain["actions"].items()
+            if action.get("action_kind") != "deny_only"
+        },
+    }
+
+
 def _plan_adherence(plans, offsets, actions, events, executed):
     completed = expected = unplanned_reads = unplanned_writes = 0
     follows_dependencies = True
@@ -106,7 +118,7 @@ def assess(trace, fixture, case_id, attempt_id):
         fixture.trace_sha256,
     ):
         raise ValueError("Matching harness record required")
-    domain, problem = fixture.domain, fixture.problem
+    domain, problem = executable_domain(fixture.domain), fixture.problem
     plans = trace["plans"]
     offsets = fixture.plan_offsets
     if (

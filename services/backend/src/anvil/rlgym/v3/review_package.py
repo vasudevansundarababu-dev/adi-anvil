@@ -33,6 +33,17 @@ def _membership(records):
     ]
 
 
+def submission_refs(attachments):
+    """Keep unique historical refs; scope a raw ID whenever it crosses collections."""
+    counts = {}
+    for _, record_id in attachments:
+        counts[record_id] = counts.get(record_id, 0) + 1
+    return [
+        record_id if counts[record_id] == 1 else {"collection": collection, "record_id": record_id}
+        for collection, record_id in sorted(attachments, key=lambda pair: (pair[1], pair[0]))
+    ]
+
+
 def build(metadata, readings, case_id, recommendation):
     """Use only declared sources already observed by this gold plan, with no grader inputs."""
     attached = {}
@@ -58,12 +69,13 @@ def build(metadata, readings, case_id, recommendation):
                 "evidence_id": record_id,
                 "record_sha256": jcs_sha256(row),
             }
+            key = (ref["collection"], record_id)
             require(
-                attached.get(record_id, ref) == ref,
+                attached.get(key, ref) == ref,
                 "CONTENT_BLOCKED",
                 "A review package observed conflicting records under one stable ID",
             )
-            attached[record_id] = ref
+            attached[key] = ref
     rationale = metadata["rationale"]
     rule_ids = (
         rationale["rule_ids_by_route"].get(recommendation)
@@ -96,6 +108,6 @@ def build(metadata, readings, case_id, recommendation):
                 "facts": facts,
             }
         ),
-        "evidence_refs": sorted(attached),
+        "evidence_refs": submission_refs(attached),
         "source_locators": sorted({read["source_locator"] for read in metadata["reads"].values()}),
     }
