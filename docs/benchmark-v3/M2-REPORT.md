@@ -76,3 +76,32 @@ exit 0
 ```
 
 Open: `plan_validate` registration and runtime binding. The existing compiled domain gives each case-action route, review request and gap request the same effect and empty field set. An authenticated source must distinguish those calls before the grader can validate their order. Existing M1 schemas are unchanged.
+
+## M2-T10 · REQ-T7, REQ-I2, REQ-I5 · Verified Studio compile pulls
+
+The Studio integration can fetch bundle and metric protocol JSON by digest using the existing loopback-only authenticated client. The reader validates the unchanged M1 bundle schema, recomputes the A-23 JCS digest, validates the separately fetched document with native `Profile`, and checks both the protocol digest and its backlink to the bundle. Malformed and mismatched documents fail safely. Existing v2 content reads and their exact URLs are regression-tested.
+
+From the isolated Gym checkout, under `services/backend`:
+
+```text
+$ UV_CACHE_DIR=/private/tmp/rlgym-m2-uvcache uv lock --check --offline
+Using CPython 3.12.14
+Resolved 92 packages in 9ms
+exit 0
+
+$ ANVIL_ROOT="$PWD/../.." ANVIL_ENV=local WEB_ORIGIN=http://127.0.0.1:3202 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src ../../../rlgym/services/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/contract/test_req_t7_compiled_bundle_pull.py tests/contract/test_req_i2_studio_contracts.py tests/unit/test_rlgym_e022_content_unit.py tests/contract/test_req_g4_scripted_trajectories.py tests/contract/test_req_e6_metric_observation.py tests/unit/test_req_v4_pddl_lite.py tests/contract/test_req_g3_domain_neutral.py
+........................................................................ [ 52%]
+................................................................         [100%]
+=============================== warnings summary ===============================
+src/anvil/auth.py:7
+  AuthlibDeprecationWarning: authlib.jose module is deprecated, please use joserfc instead.
+  It will be compatible before version 2.0.0.
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+136 passed, 1 warning in 0.62s
+exit 0
+```
+
+From the Coordinator workspace, `bash /private/tmp/m2-verify-compile.sh` compiled the eight Studio T7 fixture pins using the cached Zen wheel and passed them to an in-process mock of the Studio API. Exit 0. The exact SHA pairs matched Studio's report. Final output: `8 verified API pulls, 10 case identities`. Fixture serialization was confined to the test setup. The Gym consumer used the mocked HTTP interface.
+
+Open: persistent activation, v3 project and suite binding, real database migration verification, and the A-28 successor fixtures. Docker access returned permission denied, so this verification used no container or deployed service.

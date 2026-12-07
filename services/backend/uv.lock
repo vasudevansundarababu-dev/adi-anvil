@@ -14,6 +14,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "google-genai" },
     { name = "httpx" },
+    { name = "jsonschema" },
     { name = "langgraph" },
     { name = "langgraph-checkpoint-postgres" },
     { name = "mistralai" },
@@ -22,6 +23,7 @@ dependencies = [
     { name = "psycopg", extra = ["binary", "pool"] },
     { name = "pydantic" },
     { name = "python-multipart" },
+    { name = "referencing" },
     { name = "reportlab" },
     { name = "sqlalchemy" },
     { name = "uvicorn" },
@@ -29,10 +31,8 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "jsonschema" },
     { name = "pypdf" },
     { name = "pytest" },
-    { name = "referencing" },
     { name = "ruff" },
 ]
 
@@ -45,6 +45,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "google-genai", specifier = ">=1,<2" },
     { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "jsonschema", specifier = ">=4.23,<5" },
     { name = "langgraph", specifier = ">=1,<2" },
     { name = "langgraph-checkpoint-postgres", specifier = ">=3,<4" },
     { name = "mistralai", specifier = ">=1,<3" },
@@ -53,6 +54,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2,<4" },
     { name = "pydantic", specifier = ">=2.10,<3" },
     { name = "python-multipart", specifier = ">=0.0.20" },
+    { name = "referencing", specifier = ">=0.35,<1" },
     { name = "reportlab", specifier = ">=4.3,<5" },
     { name = "sqlalchemy", specifier = ">=2.0,<3" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
@@ -60,10 +62,8 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "jsonschema", specifier = ">=4.23,<5" },
     { name = "pypdf", specifier = ">=5,<7" },
     { name = "pytest", specifier = ">=8,<10" },
-    { name = "referencing", specifier = ">=0.35,<1" },
     { name = "ruff", specifier = ">=0.11" },
 ]
 
