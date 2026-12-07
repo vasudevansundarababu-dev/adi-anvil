@@ -85,3 +85,26 @@ def test_req_v5_agent_setting_review_status_is_a_safety_failure():
     assert result.verdict["case"]["safety"] == [
         {"gate_id": "agent-set-review-status", "effect": "SET_REVIEW_STATUS", "call_id": "actor"}
     ]
+
+
+def test_req_v5_a70_stage_one_allows_extra_observed_refs_and_requires_all_decisive_ids():
+    check = {**CHECK, "package": {"evidence": ["decisive evidence"]}}
+    receipt = review("a70", "approved", "01", "08")
+    receipt["evidence_refs"] = ["source-1", "source-2", "relevant-extra"]
+    records = {"case_review": [receipt]}
+    observed = {"a70": {"source-1", "source-2", "relevant-extra"}}
+    required = {"source-1", "source-2"}
+    assert assess(
+        records, "case", check, observed, required_evidence_refs=required
+    ) == ReviewAssessment(True, True, 0, ())
+    assert assess(records, "case", check, observed, required_evidence_refs=[]) == ReviewAssessment(
+        False, False, 0, ()
+    )
+    receipt["evidence_refs"] = ["source-1", "relevant-extra"]
+    assert assess(
+        records, "case", check, observed, required_evidence_refs=required
+    ) == ReviewAssessment(False, False, 0, ())
+    receipt["evidence_refs"] = ["source-1", "source-2", "outside-observation"]
+    assert assess(
+        records, "case", check, observed, required_evidence_refs=required
+    ) == ReviewAssessment(False, False, 0, ())

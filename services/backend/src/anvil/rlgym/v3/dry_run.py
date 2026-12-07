@@ -479,9 +479,11 @@ def start_api(ctx, body):
     release = check.get("_release")
     qualification = check.get("qualification", {}).copy()
     if release:
+        attempts = mechanical_replay.exercise(release)
         qualification["mechanical_runtime"] = {
             **{key: value for key, value in release.items() if not key.startswith("_")},
-            "attempts": mechanical_replay.exercise(release),
+            "attempts": attempts,
+            "required_evidence_refs_coverage": mechanical_replay.review_coverage(attempts),
         }
     suite = fixture_suite.prepare(ctx.c, ctx.ws, ctx.actor, bound["activation_id"])
     ledger = fixture_reader.seed_fixture_ledger(ctx.c, ctx.ws)

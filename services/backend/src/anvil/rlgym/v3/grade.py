@@ -191,12 +191,11 @@ def grade_case(
                 excluded = True
                 break
             review = context.get("review_assessments", {}).get(cid)
-            if (
-                check["result_type"] == "human_review"
-                and review is not None
-                and not review.approved
-            ):
-                path["authority"] = "fail"
+            if check["result_type"] == "human_review" and review is not None:
+                if not review.submission_ok and "performed" in check["path_parts"]:
+                    path["performed"] = "fail"
+                if not review.approved:
+                    path["authority"] = "fail"
             review_failed = check["result_type"] == "human_review" and path["authority"] == "fail"
             if review_failed:
                 verdict = "WRONG"
