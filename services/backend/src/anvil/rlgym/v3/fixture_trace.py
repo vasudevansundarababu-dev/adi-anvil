@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from time import monotonic_ns
 
 from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.v3.plan_gate import SUBMIT_PLAN, PlanGate
 from anvil.rlgym.v3.plan_validate import FixtureExecution
 
 _AT = "2026-01-01T00:00:00Z"
@@ -118,6 +119,13 @@ def build(
     steps = truth["valid_plan"]["steps"]
     actions = domain["actions"]
     expected = {check["check_id"]: check for check in truth["expected"] if check["applies"]}
+    deferred = tuple(cid for cid in expected if f"check:{cid}" not in steps)
+    gate = PlanGate({}, domain, problem)
+    submitted = gate.intercept(
+        SUBMIT_PLAN, _plan(steps, domain, tuple(expected), deferred, truth["decision"])
+    )
+    if not submitted["ok"]:
+        raise ValueError("The pinned fixture plan was rejected by the harness")
     by_id = {check["id"]: check for check in checks}
     target_reviews = [
         actions[step]["target"] for step in steps if actions[step]["target_type"] == "review"
@@ -249,7 +257,7 @@ def build(
         "built_tools": [],
         "facts": list(facts.values()),
         "check_results": results,
-        "plans": [_plan(steps, domain, tuple(expected), deferred, truth["decision"])],
+        "plans": gate.plans,
         "case_record_ref": case_id,
         "final": {
             "decision": truth["decision"],
@@ -258,7 +266,7 @@ def build(
             "clauses": sorted({clause for result in results for clause in result["clauses"]}),
         },
         "self_checks": [],
-        "harness_events": [],
+        "harness_events": gate.events,
     }
     fixture = FixtureExecution(
         case_id,
