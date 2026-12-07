@@ -773,6 +773,14 @@ def _replace_rule(c, table, keycol, row, **changes):
 
 
 def reselect_project(c, ws, project, trigger=None):
+    if project["state"] == "archived":
+        return {
+            "project_id": project["project_id"],
+            "name": project["name"],
+            "env_changed": False,
+            "evaluator_changed": False,
+            "state": "archived",
+        }
     trigger = trigger or {}
     pid = project["project_id"]
     cause = CAUSE.get(trigger.get("event"), "automatic_new_version")
@@ -984,6 +992,8 @@ def refresh_state(c, ws, pid):
     project = c.execute(
         "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s", (ws, pid)
     ).fetchone()
+    if project["state"] == "archived":
+        return "archived"
     activation = c.execute(
         "SELECT state FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version=%s",
         (ws, project["template_id"], project["template_version"]),
@@ -2033,9 +2043,21 @@ def project_summary(c, ws, project):
         "SELECT count(*) n FROM projects.rule_overrides WHERE workspace_id=%s AND project_id=%s AND decision='requested'",
         (ws, project["project_id"]),
     ).fetchone()["n"]
+    binding = project.get("config") or {}
+    compiled = None
+    if binding.get("bundle_sha256"):
+        compiled = c.execute(
+            """SELECT envelope->'template'->>'key' AS template_key, receipt->>'state' AS activation_state
+               FROM catalog.compiled_bundles WHERE workspace_id=%s AND template_id=%s AND version=%s
+               AND bundle_sha256=%s""",
+            (ws, project["template_id"], project["template_version"], binding["bundle_sha256"]),
+        ).fetchone()
     return {
         **project,
-        "template_name": activation["name"] if activation else project["template_id"],
+        "template_name": (compiled or {}).get("template_key")
+        or (activation or {}).get("name")
+        or project["template_id"],
+        "compiled_activation": compiled,
         "tasks": tasks,
         "environments": environment_lines(c, ws, project["project_id"]),
         "overrides_waiting": overrides,
@@ -2112,6 +2134,7 @@ def task_detail(c, ws, actor, pid, task_id, revision=None):
     ).fetchone()
     from anvil.rlgym.projects import task_keys
 
+    binding = project.get("config") or {}
     v2 = (
         task_v2_view(
             c,
@@ -2122,22 +2145,36 @@ def task_detail(c, ws, actor, pid, task_id, revision=None):
             parts["private"],
             (activation or {}).get("output_schema"),
         )
-        if task_keys.is_v2(parts.get("private"))
+        if not binding.get("bundle_sha256") and task_keys.is_v2(parts.get("private"))
         else None
     )
     revisions = c.execute(
         "SELECT revision, state, export_id, package_sha256 FROM projects.task_imports WHERE workspace_id=%s AND project_id=%s AND task_id=%s ORDER BY revision",
         (ws, pid, task_id),
     ).fetchall()
+    compilation = project_compilation(c, ws, project) if binding.get("bundle_sha256") else None
+    coverage_cases = []
+    if compilation and row["package_ref"] == f"compiled-bundles/{compilation['bundle_sha256']}":
+        from anvil.rlgym.v3.compiled_bundle import review_tables
+
+        case_ids = set((row.get("case_selector") or {}).get("case_ids") or [])
+        scope = review_tables(compilation).get("dry_run", {}).get("ordinary_cases", [])
+        coverage_cases = [
+            {"case_id": item["case_id"], "coverage_row_id": item["row_id"]}
+            for item in scope
+            if item["case_id"] in case_ids
+        ]
     return {
         "task": row,
         "actor": parts.get("actor"),
-        "private": parts.get("private"),
+        "private": None if binding.get("bundle_sha256") else parts.get("private"),
         "private_label": "Reviewer only · view audited",
         "template_name": activation["name"] if activation else project["template_id"],
         "workflow": activation["workflow"] if activation else None,
         "project": {"project_id": pid, "name": project["name"], "mode": project["mode"]},
         "revisions": revisions,
+        "compiled_project": bool(binding.get("bundle_sha256")),
+        "coverage_cases": coverage_cases,
         "runs": [],
         "runs_note": "Runs arrive with work package 2.7.",
         # E-020 / E-022: a v2 task's own cases, keys, rubric and pins (absent for KYC tasks).
@@ -2247,8 +2284,28 @@ def exports(c, ws, pid):
     ).fetchall()
 
 
+def project_compilation(c, ws, project):
+    digest = (project.get("config") or {}).get("bundle_sha256")
+    if not digest:
+        return None
+    return c.execute(
+        """SELECT bundle_sha256,envelope,artifacts,receipt FROM catalog.compiled_bundles
+           WHERE workspace_id=%s AND template_id=%s AND version=%s AND bundle_sha256=%s""",
+        (ws, project["template_id"], project["template_version"], digest),
+    ).fetchone()
+
+
 def selection_view(c, ws, pid, actor):
     project_row = get_project_row(c, ws, pid)
+    if (project_row.get("config") or {}).get("bundle_sha256"):
+        from anvil.rlgym.v3.compiled_bundle import review_view
+
+        compiled = project_compilation(c, ws, project_row)
+        return {
+            "compiled_project": True,
+            "compiled": review_view(compiled) if compiled else None,
+            "aliases": [],
+        }
     aliases = []
     for rule in _current_rules(c, ws, pid):
         pick, code, reason = selection.resolve_environment(c, rule)

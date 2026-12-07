@@ -1716,6 +1716,35 @@ def tab(c, ws, run_id, name):
         raise GymError(
             "VALIDATION_FAILED", "Unknown report view", {"tabs": list(TABS + OPTIONAL_TABS)}
         )
+    archived = c.execute(
+        """SELECT r.name, r.state, stored.view, stored.view_sha256
+           FROM runs.runs r JOIN projects.projects p
+             ON p.workspace_id=r.workspace_id AND p.project_id=r.project_id
+           LEFT JOIN LATERAL (
+             SELECT view, view_sha256 FROM results.reports
+             WHERE workspace_id=r.workspace_id AND run_id=r.id
+             ORDER BY revision DESC LIMIT 1
+           ) stored ON true
+           WHERE r.workspace_id=%s AND r.id=%s AND p.state='archived'""",
+        (ws, run_id),
+    ).fetchone()
+    if archived:
+        view = archived["view"]
+        if view is None:
+            return {
+                "header": {"run_id": run_id, "name": archived["name"], "state": archived["state"]},
+                "ready": False,
+                "message": "No report was saved for this archived run.",
+            }
+        if name not in view:
+            raise GymError("NOT_FOUND", "This tab is not in the stored report")
+        return {
+            "header": view["header"],
+            "ready": True,
+            "tab": name,
+            "view": view[name],
+            "view_sha256": archived["view_sha256"],
+        }
     d, view = build(c, ws, run_id)
     if not available(d.run, d.pass_row):
         return {
@@ -1794,6 +1823,8 @@ def delivered_as(c, manifest):
 
 def scoring_note(m):
     """One line on the scale the run used. D-036: S7's points and threshold when its tasks carry a profile."""
+    if m.get("synthetic_control") is True and m.get("provider_mode") == "not_invoked":
+        return "Scripted fixture case verdict: pass 100, fail 0. Excluded cases have no score."
     profs = [t["scoring"] for t in m.get("tasks") or [] if t.get("scoring")]
     unread = [t for t in m.get("tasks") or [] if t.get("scoring_unreadable")]
     if not profs:
