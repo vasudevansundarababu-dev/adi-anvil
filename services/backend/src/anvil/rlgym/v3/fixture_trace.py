@@ -17,6 +17,7 @@ class FixtureTrace:
     review_actions_by_check: dict
     metric_observations: tuple[dict, ...]
     deferred_checks: tuple[str, ...]
+    deferred_reasons: dict[str, str]
 
 
 def _plan(steps, domain, check_ids, deferred, decision):
@@ -243,7 +244,14 @@ def build(
         measurements.append(observed)
 
     completed = {row["check_id"] for row in results}
-    deferred = tuple(cid for cid in expected if cid not in completed)
+    deferred_reasons = {
+        row["check_id"]: row["reason"]
+        for row in truth["expected"]
+        if row.get("status") == "deferred"
+    }
+    deferred = tuple(
+        dict.fromkeys((*deferred_reasons, *(cid for cid in expected if cid not in completed)))
+    )
     trace = {
         "calls": calls,
         "built_tools": [],
@@ -270,4 +278,6 @@ def build(
         tuple(events),
         (state.review,) if state.review is not None else (),
     )
-    return FixtureTrace(trace, outputs, fixture, review_actions, tuple(measurements), deferred)
+    return FixtureTrace(
+        trace, outputs, fixture, review_actions, tuple(measurements), deferred, deferred_reasons
+    )

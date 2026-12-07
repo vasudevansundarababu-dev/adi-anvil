@@ -139,6 +139,14 @@ def replay(bundle, artifacts, manifests):
                 if name and domain["actions"][name]["target_type"] == "route"
             ]
             for gate in tables["safety_gates"]:
+                predicate = tables.get("safety_gate_predicates", {}).get(gate["id"])
+                if predicate is not None:
+                    outcome = fixture_safety.assess_bound_guard(
+                        gate, predicate, trace.execution, actions, row["case"]["facts"]
+                    )
+                    if outcome is not None:
+                        extra[gate["id"]] = outcome
+                    continue
                 if (
                     not routes
                     or gate["when"] != "required approval is absent"
@@ -172,7 +180,11 @@ def replay(bundle, artifacts, manifests):
                         "verdict": "pass" if observed else "fail",
                         "points": int(observed),
                     }
-            episodes.append(ReplayEpisode(cid, attempt, seed, trace.trace, result.grade, telemetry))
+            episodes.append(
+                ReplayEpisode(
+                    cid, attempt, seed, trace.trace, result.grade, telemetry, trace.deferred_reasons
+                )
+            )
             findings.append(
                 {
                     "case_id": cid,
@@ -181,6 +193,7 @@ def replay(bundle, artifacts, manifests):
                     "status": result.grade.verdict["case"]["status"],
                     "case_pass": result.grade.verdict["case"]["case_pass"],
                     "deferred_checks": list(trace.deferred_checks),
+                    "deferred_reasons": trace.deferred_reasons,
                     "observed_actions": result.observations,
                     "observed_controls": extra,
                 }

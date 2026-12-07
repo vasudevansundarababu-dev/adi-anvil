@@ -87,6 +87,7 @@ def main():
         ],
         "faults": faults,
         "excluded_episodes": report["excluded_episodes"],
+        "deferred_by_information_request": report["deferred_by_information_request"],
     }
     args.output.mkdir(parents=True, exist_ok=True)
     out = args.output / "dry-run-receipt.json"

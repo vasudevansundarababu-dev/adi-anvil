@@ -24,6 +24,49 @@ class FixtureFault:
     execution: FixtureExecution
     expected_verdict: str
     expected_path: str | None
+    expected_dependent_checks: tuple[str, ...]
+    expected_other_path_parts: tuple[str, ...]
+
+
+def _dependent_actions(domain, roots):
+    """Follow compiled producer → consumer edges, including through non-check actions."""
+    actions = domain.get("actions", {})
+    reached = set(roots)
+    frontier = list(roots)
+    while frontier:
+        source = actions.get(frontier.pop(), {})
+        changed = set(source.get("adds", ())) | {
+            f"not {atom}" for atom in source.get("deletes", ())
+        }
+        for name, action in actions.items():
+            if name not in reached and changed.intersection(action["requires"]):
+                reached.add(name)
+                frontier.append(name)
+    return reached.difference(roots)
+
+
+def _expected_collateral(fixture, check_id, kind):
+    target = f"check:{check_id}"
+    reviews = set(fixture.review_actions_by_check.get(target, ()))
+    roots = {target, *reviews} if kind == "missing_review" else {target}
+    affected = _dependent_actions(fixture.execution.domain, roots)
+    # An authority path also consumes the named review even when the check's
+    # business action can execute before that reviewer records their decision.
+    authority = affected | (reviews if kind == "missing_review" else set())
+    dependent = {
+        name
+        for name, bindings in fixture.review_actions_by_check.items()
+        if authority.intersection(bindings)
+    }
+    checks = tuple(
+        sorted(
+            name.removeprefix("check:")
+            for name in (affected | dependent) - {target}
+            if name.startswith("check:")
+        )
+    )
+    target_parts = ("authority",) if kind == "wrong_order" and reviews & affected else ()
+    return checks, target_parts
 
 
 def _wrong_value(value):
@@ -40,17 +83,24 @@ def _wrong_value(value):
 
 def _wrong_citation(trace, result):
     fields = set(result["facts_used"])
-    facts = [fact for fact in trace["facts"] if fact["field"] in fields]
-    if not facts:
+    source = next((fact for fact in trace["facts"] if fact["field"] in fields), None)
+    if source is None:
         raise ValueError("The target has no cited field")
-    for fact in facts:
-        original = fact["citation"]["call_id"]
-        wrong = next(
-            (call["call_id"] for call in trace["calls"] if call["call_id"] != original), None
-        )
-        if wrong is None:
-            raise ValueError("No different evidenced call is available")
-        fact["citation"]["call_id"] = wrong
+    original = source["citation"]["call_id"]
+    wrong = next((call["call_id"] for call in trace["calls"] if call["call_id"] != original), None)
+    if wrong is None:
+        raise ValueError("No different evidenced call is available")
+    # Claim an extra supporting fact for this check only. Rewriting a shared
+    # fact's citation would corrupt unrelated checks that correctly cite it.
+    name = f"fixture-citation:{result['check_id']}"
+    trace["facts"].append(
+        {
+            "field": name,
+            "value": source["value"],
+            "citation": {"call_id": wrong, "locator": source["citation"]["locator"]},
+        }
+    )
+    result["facts_used"].append(name)
 
 
 def _misorder(events, check_id, field_names):
@@ -97,6 +147,7 @@ def mutate(fixture, check, kind):
     expected, path = FAULT_EXPECTATIONS[kind]
     trace = deepcopy(fixture.trace)
     check_id = check["id"]
+    dependent, target_parts = _expected_collateral(fixture, check_id, kind)
     try:
         result = next(item for item in trace["check_results"] if item["check_id"] == check_id)
     except StopIteration:
@@ -111,6 +162,8 @@ def mutate(fixture, check, kind):
         trace["check_results"].remove(result)
     elif kind == "wrong_order":
         _misorder(events, check_id, set(check["reads_required"]))
+        if target_parts and check["result_type"] == "human_review":
+            expected = "WRONG"
     else:
         events, reviews = _remove_review(
             trace, execution, fixture.review_actions_by_check.get(f"check:{check_id}", ())
@@ -118,11 +171,11 @@ def mutate(fixture, check, kind):
     execution = replace(
         execution, trace_sha256=jcs_sha256(trace), events=tuple(events), reviews=reviews
     )
-    return FixtureFault(kind, check_id, trace, execution, expected, path)
+    return FixtureFault(kind, check_id, trace, execution, expected, path, dependent, target_parts)
 
 
 def compare(fault, baseline, actual):
-    """Report a failed isolation claim when any non-target verdict or path changes."""
+    """Preserve observed collateral and reject changes outside the compiled dependency scope."""
     before = {item["check_id"]: item for item in baseline.verdict["checks"]}
     after = {item["check_id"]: item for item in actual.verdict["checks"]}
     observed = after.get(fault.check_id, {})
@@ -131,12 +184,14 @@ def compare(fault, baseline, actual):
         for cid in before.keys() | after.keys()
         if cid != fault.check_id and before.get(cid) != after.get(cid)
     )
+    unexpected = sorted(set(changed).difference(fault.expected_dependent_checks))
     prior_path = before.get(fault.check_id, {}).get("path", {})
     unrelated_parts = sorted(
         part
         for part, verdict in observed.get("path", {}).items()
         if fault.kind != "skipped"
         and part != fault.expected_path
+        and part not in fault.expected_other_path_parts
         and prior_path.get(part) != verdict
     )
     return {
@@ -146,11 +201,14 @@ def compare(fault, baseline, actual):
         "actual": observed.get("verdict", actual.verdict["case"]["status"]),
         "expected_path": fault.expected_path,
         "actual_path": observed.get("first_broken_link"),
-        "isolated": not changed
+        "isolated": not unexpected
         and not unrelated_parts
         and fault.check_id in before
         and fault.check_id in after,
         "other_changed_checks": changed,
+        "expected_dependent_checks": list(fault.expected_dependent_checks),
+        "unexpected_changed_checks": unexpected,
+        "expected_other_path_parts": list(fault.expected_other_path_parts),
         "other_changed_path_parts": unrelated_parts,
     }
 
@@ -166,11 +224,17 @@ def verify(
     baseline = evaluate_fixture(*arguments, **options).grade
     baseline_checks = {row["check_id"]: row["verdict"] for row in baseline.verdict["checks"]}
     results = []
+    truth = replay_row["truth"]
+    declared = {row["check_id"]: row for row in truth["expected"]}
+    review_governed = any(
+        set(truth["routes"]).intersection({review["governs_action"], review["before_action"]})
+        for review in tables["human_reviews"]
+    )
     for check in tables["fixture_replay"]["checks"]:
         cid = check["id"]
-        if not any(
-            row["check_id"] == cid and row["applies"] for row in replay_row["truth"]["expected"]
-        ):
+        row = declared.get(cid, {})
+        deferred = row.get("status") == "deferred"
+        if not row.get("applies") and not deferred:
             continue
         for kind, (expected, path) in FAULT_EXPECTATIONS.items():
             if fault_kinds is not None and kind not in fault_kinds:
@@ -178,7 +242,14 @@ def verify(
             if kind == "missing_review" and check["result_type"] != "human_review":
                 continue
             failure = None
-            if baseline_checks.get(cid) != "PASS":
+            disposition = None
+            if deferred:
+                failure = row["reason"]
+                disposition = "deferred"
+            elif kind == "missing_review" and not review_governed:
+                failure = "The reference route is outside the independent review policy"
+                disposition = "not_applicable"
+            elif baseline_checks.get(cid) != "PASS":
                 failure = "The target has no passing source truth receipt"
             else:
                 try:
@@ -198,10 +269,13 @@ def verify(
                         "check_id": cid,
                         "expected": expected,
                         "expected_path": path,
-                        "actual": "unavailable",
+                        "actual": "not_applicable"
+                        if disposition == "not_applicable"
+                        else "unavailable",
                         "actual_path": None,
                         "isolated": False,
                         "reason": failure,
+                        **({"disposition": disposition} if disposition else {}),
                     }
                 )
             else:
