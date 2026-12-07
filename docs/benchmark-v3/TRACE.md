@@ -22,4 +22,4 @@
 | REQ-I5 | M3–M6 | — | — | not started |
 | REQ-O3 | M1 G1 | M1-REPORT.md | A-1 tracked filename gate | partial |
 
-| REQ-V4 | M2-T8 | services/backend/src/anvil/rlgym/v3/pddl_lite.py | test_req_v4_vendored_planner_matches_studio_pin, test_req_v4_pinned_planner_rejects_authored_wrong_order | partial |
+| REQ-V4 | M2-T8 | services/backend/src/anvil/rlgym/v3/pddl_lite.py and plan_validate.py | test_req_v4_vendored_planner_matches_studio_pin, test_req_v4_actual_order_and_goal_from_harness, test_req_v4_observation_and_authority_are_independent_of_overall_verdict | native checks tested; full fixture replay pending |

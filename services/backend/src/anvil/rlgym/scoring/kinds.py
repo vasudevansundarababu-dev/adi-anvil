@@ -34,9 +34,10 @@ import re
 
 from anvil.rlgym.enterprise_metrics import TELEMETRY
 from anvil.rlgym.scoring import diagnostic_references, reporting_checks
+from anvil.rlgym.v3 import plan_validate
 
 KINDS_VERSION = 1
-IN_PROCESS = ("field_match", "trace", "state", "evidence", "rules_cited", "query_result_equivalence")
+IN_PROCESS = ("field_match", "trace", "state", "evidence", "rules_cited", "query_result_equivalence", "plan_validate")
 PLUGIN_KINDS = {
     "rule_engine": "gorules-zen",
     "judge": "promptfoo",
@@ -1856,6 +1857,7 @@ def rules_cited(config, ev, key):
 
 
 GRADERS = {
+    "plan_validate": plan_validate.grade,
     "field_match": field_match,
     "trace": trace,
     "state": state,
@@ -2953,6 +2955,8 @@ def grade(grader, ev, key, context=None):
         return _line(
             "blocked", None, None, f"unknown grader kind {kind!r} (kinds v{KINDS_VERSION})"
         )
+    if kind == "plan_validate":
+        return fn(cfg, ev, key, context or {})
     if private_diagnostic(cfg):
         why = mode_problems(kind, cfg)
         if why:

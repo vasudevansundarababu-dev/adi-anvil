@@ -77,6 +77,14 @@ exit 0
 
 Open: `plan_validate` registration and runtime binding. The existing compiled domain gives each case-action route, review request and gap request the same effect and empty field set. An authenticated source must distinguish those calls before the grader can validate their order. Existing M1 schemas are unchanged.
 
+The A-32 follow-up registers `plan_validate` in the native grader. The fixture caller supplies its execution record separately from the candidate trace and binds ordered calls to case, attempt, trace digest, effect, fields and semantic parameters. Reviewer action additionally requires the persisted approved row, matching reviewer role and preceding submitted row. The result retains each plan version, first invalid action, goal status and unmapped positions. Per-check order is scoped to the target's preconditions. A performed route can contribute an observed action even when the submitted plan fails. The full producer-to-harness replay remains part of T14.
+
+```text
+PYTHONPATH=services/backend/src ../rlgym/services/backend/.venv/bin/python -m pytest -q -p no:cacheprovider --tb=short services/backend/tests/unit/test_req_v4_plan_validate.py services/backend/tests/unit/test_req_v4_pddl_lite.py services/backend/tests/contract/test_req_g3_domain_neutral.py
+22 passed, 1 warning in 0.36s
+exit 0
+```
+
 ## M2-T10 · REQ-T7, REQ-I2, REQ-I5 · Verified Studio compile pulls
 
 The Studio integration can fetch bundle and metric protocol JSON by digest using the existing loopback-only authenticated client. The reader validates the unchanged M1 bundle schema, recomputes the A-23 JCS digest, validates the separately fetched document with native `Profile`, and checks both the protocol digest and its backlink to the bundle. Malformed and mismatched documents fail safely. Existing v2 content reads and their exact URLs are regression-tested.
