@@ -14,7 +14,7 @@
 | REQ-B2 | met | M1-T3 | 53 provider-free archive checks including PostgreSQL migration and stored reports. |
 | REQ-B4 | not done | pending | No qualifying test run. |
 | REQ-B5 | not done | pending | No qualifying test run. |
-| REQ-G3 | not done | pending | No qualifying test run. |
+| REQ-G3 | met | M1-T7 | Domain check of new core paths and a case/line negative-control test. |
 | REQ-T1 | not done | pending | No qualifying test run. |
 | REQ-T2 | not done | pending | No qualifying test run. |
 | REQ-T3 | not done | pending | No qualifying test run. |
@@ -55,6 +55,10 @@ paths. Archived report tabs return their stored view and digest. If no report
 was saved, the response explicitly marks it unavailable. Archived PDF downloads
 continue to verify the stored bytes. Comparison persistence outside archive
 enforcement was outside M1 and was not changed.
+
+M1-T7 added the required case-insensitive domain check for CORE-PATHS.
+It names violations by file and line. The current scope is the sole new
+Gym core source path created during T3.
 
 ## 4. Diff against SNAPSHOT-BASE
 
@@ -102,6 +106,7 @@ $ git diff --cached --check
 ```
 
 T3 commands and exact output appear in [the T3 test receipt](M1-T3-TESTS.md).
+The T7 combined selection is in [the T7 test receipt](M1-T7-TESTS.md).
 
 ```text
 $ git fetch origin
