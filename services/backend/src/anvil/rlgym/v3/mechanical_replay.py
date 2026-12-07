@@ -244,7 +244,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             "CONTENT_BLOCKED",
             "The released simulator procedure did not pass the native plan gate",
         )
-        dispatched, harness_waits = [], 0
+        dispatched, harness_clock = [], []
         for step in steps:
             if step in pins["virtual_action_ids"][case.application_type]:
                 if domain["actions"][step]["effect_class"] == "HUMAN_REVIEW":
@@ -266,7 +266,13 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                         "The trusted clock advance did not apply to the exact reviewer reset",
                     )
                     dispatched.append("clock.wait")
-                    harness_waits += 1
+                    harness_clock.append(
+                        {
+                            "origin": "fixture_clock",
+                            "minutes": delay,
+                            "sequence": waited.get("sequence"),
+                        }
+                    )
                 continue
             require(
                 gate.intercept(step, {}) is None,
@@ -295,6 +301,17 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             and sealed.get("tool_events") == len(dispatched),
             "CONTENT_BLOCKED",
             "The exact Studio generation and tool calls did not produce a sealed trace",
+        )
+        clock_events = [call for call in sealed_calls if call.get("operation_id") == "clock.wait"]
+        require(
+            len(clock_events) == len(harness_clock)
+            and all(
+                event.get("sequence") == pin["sequence"]
+                and event.get("arguments_sha256") == jcs_sha256({"minutes": pin["minutes"]})
+                for event, pin in zip(clock_events, harness_clock, strict=True)
+            ),
+            "CONTENT_BLOCKED",
+            "The sealed Studio events do not match the fixture-clock advances",
         )
         reviews = [
             row
@@ -330,7 +347,11 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             "reset_generation": recorded["reset_generation"],
             "studio_trace_sha256": sealed["sealed_sha256"],
             "tool_count": len(dispatched),
-            **({"review_harness_waits": harness_waits} if harness_waits else {}),
+            **(
+                {"review_harness_waits": len(harness_clock), "review_harness_clock": harness_clock}
+                if harness_clock
+                else {}
+            ),
             **(
                 {"review_history_sha256": jcs_sha256([review["history"] for review in reviews])}
                 if needs_review

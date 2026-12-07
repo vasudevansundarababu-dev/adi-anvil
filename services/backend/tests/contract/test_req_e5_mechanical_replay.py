@@ -325,9 +325,15 @@ def test_req_e5_review_clock_harness_checks_sealed_independent_history(configure
     row["truth"]["valid_plan"]["steps"].append("review:reviewer")
     artifact["environment_action_bindings"]["virtual_action_ids"]["case"].append("review:reviewer")
     reset, read, sealed = list(session.request.side_effect)
-    wait = {"ok": True, "studio_trace_identity": read["studio_trace_identity"]}
+    wait = {"ok": True, "studio_trace_identity": read["studio_trace_identity"], "sequence": 2}
     sealed["studio_sealed"]["tool_events"] = 2
-    sealed["studio_evidence"]["call_log"].append({"operation_id": "clock.wait"})
+    sealed["studio_evidence"]["call_log"].append(
+        {
+            "operation_id": "clock.wait",
+            "sequence": 2,
+            "arguments_sha256": jcs_sha256({"minutes": 5 + int(case.truth_digest[:4], 16) % 11}),
+        }
+    )
     history = [
         {"status": "pending_review", "by": "agent"},
         {"status": "approved", "by": "reviewer"},
@@ -352,6 +358,13 @@ def test_req_e5_review_clock_harness_checks_sealed_independent_history(configure
         "container", {}, proof, case, {"attempt": 1}, row, prepared
     )
     assert observed["review_harness_waits"] == 1
+    assert observed["review_harness_clock"] == [
+        {
+            "origin": "fixture_clock",
+            "minutes": 5 + int(case.truth_digest[:4], 16) % 11,
+            "sequence": 2,
+        }
+    ]
     assert observed["review_history_sha256"] == jcs_sha256([history])
     assert session.request.call_args_list[2].args[0] == {
         "op": "call",
