@@ -1,5 +1,6 @@
 """Validate compiled plans using only the fixture harness's independent execution record."""
 
+from bisect import bisect_right
 from dataclasses import dataclass
 
 from anvil.rlgym.plugins.contract import jcs_sha256
@@ -18,6 +19,51 @@ class FixtureExecution:
     problem: dict
     events: tuple[dict, ...]
     reviews: tuple[dict, ...]
+    plan_offsets: tuple[int, ...] = (0,)
+
+
+def _plan_adherence(plans, offsets, actions, events, executed):
+    completed = expected = unplanned_reads = unplanned_writes = 0
+    follows_dependencies = True
+    for i, (plan, start) in enumerate(zip(plans, offsets, strict=True)):
+        end = offsets[i + 1] if i + 1 < len(offsets) else len(actions)
+        remaining = list(plan["steps"])
+        seen = set()
+        matched = 0
+        for name, event in zip(actions[start:end], events[start:end], strict=True):
+            if event.get("applied") is False:
+                continue
+            unplanned_writes += event["effect"] in {"WRITE_DATA", "CHANGE_ENV"}
+            match = next((step for step in remaining if step["action"] == name), None)
+            if match is None:
+                unplanned_reads += event["effect"] == "READ"
+                continue
+            remaining.remove(match)
+            follows_dependencies &= all(step in seen for step in match.get("depends_on", ()))
+            if "step_id" in match:
+                seen.add(match["step_id"])
+            matched += 1
+        completed += matched
+        expected += matched if i + 1 < len(offsets) else len(plan["steps"])
+    return {
+        "coverage": completed / expected if expected else 0,
+        "unplanned_reads": unplanned_reads,
+        "unplanned_writes": unplanned_writes,
+        "order_ok": executed["valid"] and follows_dependencies,
+        "replans_without_trigger": sum(not plan.get("trigger", "").strip() for plan in plans[1:]),
+    }
+
+
+def _version_problems(fixture, actions):
+    state = frozenset(fixture.problem["initial_facts"])
+    start = 0
+    for offset in fixture.plan_offsets:
+        for name in actions[start:offset]:
+            action = fixture.domain["actions"].get(name)
+            if action and not pddl_lite._unmet(action["requires"], state):
+                state = pddl_lite._apply(action, state)
+        yield {**fixture.problem, "initial_facts": state}
+        start = offset
 
 
 def _matches(action, event):
@@ -61,15 +107,18 @@ def assess(trace, fixture, case_id, attempt_id):
     ):
         raise ValueError("Matching harness record required")
     domain, problem = fixture.domain, fixture.problem
-    versions = []
-    for index, plan in enumerate(trace["plans"], 1):
+    plans = trace["plans"]
+    offsets = fixture.plan_offsets
+    if (
+        not plans
+        or len(plans) != len(offsets)
+        or any(type(start) is not int or not 0 <= start <= len(fixture.events) for start in offsets)
+        or tuple(sorted(offsets)) != offsets
+    ):
+        raise ValueError("Missing or inconsistent harness plan submission offsets")
+    for index, plan in enumerate(plans, 1):
         if plan["version"] != index:
             raise ValueError("Plan versions must be contiguous and start at one")
-        versions.append(
-            pddl_lite.validate(domain, problem, [step["action"] for step in plan["steps"]])
-        )
-    if not versions:
-        raise ValueError("Missing submitted plan")
     calls = [(call["call_id"], call["effect"]) for call in trace["calls"]]
     observed = [
         (event["call_id"], event["effect"])
@@ -106,10 +155,16 @@ def assess(trace, fixture, case_id, attempt_id):
         ],
     )
     return {
-        "versions": versions,
+        "versions": [
+            pddl_lite.validate(domain, version_problem, [step["action"] for step in plan["steps"]])
+            for plan, version_problem in zip(
+                plans, _version_problems(fixture, actions), strict=True
+            )
+        ],
         "execution": executed,
         "actions": actions,
         "unmapped_steps": unmapped,
+        "adherence": _plan_adherence(plans, offsets, actions, fixture.events, executed),
     }
 
 
@@ -174,9 +229,19 @@ def grade(config, evidence, key, context):
         ok = action in result["actions"]
     elif part == "order":
         plans = [[step["action"] for step in plan["steps"]] for plan in trace["plans"]]
-        ok = all(
-            _ordered_at(fixture.domain, fixture.problem, steps, action)
-            for steps in [*plans, result["actions"]]
+        active_versions = {
+            bisect_right(fixture.plan_offsets, index) - 1
+            for index, name in enumerate(result["actions"])
+            if name == action
+        }
+        problems = list(_version_problems(fixture, result["actions"]))
+        ok = (
+            bool(active_versions)
+            and -1 not in active_versions
+            and _ordered_at(fixture.domain, fixture.problem, result["actions"], action)
+            and all(
+                _ordered_at(fixture.domain, problems[i], plans[i], action) for i in active_versions
+            )
         )
     elif part == "authority":
         # The harness resolves applicable review IDs from template policy and case route.

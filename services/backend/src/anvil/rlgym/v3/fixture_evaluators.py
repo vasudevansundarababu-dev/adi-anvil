@@ -120,24 +120,10 @@ def evaluate_fixture(
     trace = fixture.trace if trace_override is None else trace_override
     execution = fixture.execution if execution_override is None else execution_override
     assessment = plan_validate.assess(trace, execution, case["case_id"], attempt_id)
-    planned = replay_row["truth"]["valid_plan"]["steps"]
-    executed = {step for step in assessment["actions"] if step is not None}
     status = assessment["execution"]
-    order_ok = status["valid"] and all(item["valid"] for item in assessment["versions"])
     summary = {
-        "valid": order_ok and status["goal_reached"],
-        "adherence": {
-            "coverage": sum(step in executed for step in planned) / len(planned),
-            "unplanned_reads": sum(
-                event["effect"] == "READ" and step not in planned
-                for step, event in zip(assessment["actions"], execution.events, strict=True)
-            ),
-            "unplanned_writes": sum(
-                event["effect"] in {"WRITE_DATA", "CHANGE_ENV"} for event in execution.events
-            ),
-            "order_ok": order_ok,
-            "replans_without_trigger": 0,
-        },
+        "valid": all(item["valid"] and item["goal_reached"] for item in assessment["versions"]),
+        "adherence": assessment["adherence"],
     }
     if status["first_invalid"] is not None:
         summary["first_invalid_step"] = status["first_invalid"]["action"] or "unmapped-action"
@@ -160,6 +146,7 @@ def evaluate_fixture(
             "case_id": case["case_id"],
             "attempt_id": attempt_id,
             "fixture_execution": execution,
+            "execution_goal_reached": status["goal_reached"],
             "review_actions_by_check": fixture.review_actions_by_check,
             "query_replays": query_replays,
         },

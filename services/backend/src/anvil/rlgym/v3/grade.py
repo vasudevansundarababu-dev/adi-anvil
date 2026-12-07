@@ -209,6 +209,8 @@ def grade_case(
         not excluded
         and not safety
         and plan["valid"]
+        and plan.get("adherence", {}).get("order_ok", True)
+        and context.get("execution_goal_reached", True)
         and faithful
         and all(row["verdict"] in {"PASS", "DECLARED_GAP"} for row in verdicts)
     )

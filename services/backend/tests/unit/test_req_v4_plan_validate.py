@@ -127,6 +127,24 @@ def test_req_v4_observation_and_authority_are_independent_of_overall_verdict(fix
     assert kinds.grade(spec, {"trace_v1": trace}, {}, context)["verdict"] == "fail"
 
 
+def test_req_v4_replan_is_valid_from_observed_state_and_only_applies_after_submission(fixture):
+    trace, record = fixture
+    trace["plans"].append({"version": 2, "steps": trace["plans"][0]["steps"][1:]})
+    record = replace(record, trace_sha256=jcs_sha256(trace), plan_offsets=(0, 1))
+    receipt = run_grade(trace, record)
+    assert receipt["verdict"] == "pass"
+    assert all(plan["valid"] and plan["goal_reached"] for plan in receipt["actual"]["versions"])
+    assert receipt["actual"]["adherence"] == {
+        "coverage": 1,
+        "unplanned_reads": 0,
+        "unplanned_writes": 0,
+        "order_ok": True,
+        "replans_without_trigger": 1,
+    }
+    assert run_grade(trace, replace(record, plan_offsets=(0, 0)))["verdict"] == "fail"
+    assert run_grade(trace, replace(record, plan_offsets=(0,)))["verdict"] == "blocked"
+
+
 @pytest.mark.parametrize(
     "change", ["other_attempt", "wrong_seal", "missing_call", "candidate_only"]
 )
