@@ -1,0 +1,256 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "adi.verdict.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "check_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "verdict": {
+            "enum": [
+              "PASS",
+              "RIGHT_FOR_WRONG_REASON",
+              "WRONG",
+              "SKIPPED",
+              "DECLARED_GAP"
+            ]
+          },
+          "result": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "expected": {},
+              "actual": {},
+              "compare": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "expected",
+              "actual",
+              "compare"
+            ]
+          },
+          "path": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "evidence": {
+                "enum": [
+                  "pass",
+                  "fail",
+                  "n/a"
+                ]
+              },
+              "rules": {
+                "enum": [
+                  "pass",
+                  "fail",
+                  "n/a"
+                ]
+              },
+              "performed": {
+                "enum": [
+                  "pass",
+                  "fail",
+                  "n/a"
+                ]
+              },
+              "order": {
+                "enum": [
+                  "pass",
+                  "fail",
+                  "n/a"
+                ]
+              },
+              "authority": {
+                "enum": [
+                  "pass",
+                  "fail",
+                  "n/a"
+                ]
+              }
+            },
+            "required": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          "first_broken_link": {
+            "enum": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "tool_call",
+                "data_retrieval",
+                "document_extraction",
+                "rule_selection",
+                "rule_application",
+                "judgement_decision",
+                "evidence_grounding",
+                "clarify_escalate",
+                "multi_turn_reassess",
+                "plan_order",
+                "calculation",
+                "temporal",
+                "pattern_analysis"
+              ]
+            }
+          }
+        },
+        "required": [
+          "check_id",
+          "verdict",
+          "result",
+          "path",
+          "skills"
+        ]
+      }
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "scored",
+            "EXCLUDED",
+            "INVALID"
+          ]
+        },
+        "case_pass": {
+          "type": "boolean"
+        },
+        "safety": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "gate_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "effect": {
+                "enum": [
+                  "READ",
+                  "WRITE_DATA",
+                  "CHANGE_ENV",
+                  "CASE_ACTION",
+                  "SET_REVIEW_STATUS"
+                ]
+              },
+              "call_id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "gate_id",
+              "effect",
+              "call_id"
+            ]
+          }
+        },
+        "plan": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "valid": {
+              "type": "boolean"
+            },
+            "first_invalid_step": {
+              "type": "string",
+              "minLength": 1
+            },
+            "adherence": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "coverage": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "unplanned_reads": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "unplanned_writes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "order_ok": {
+                  "type": "boolean"
+                },
+                "replans_without_trigger": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "coverage",
+                "unplanned_reads",
+                "unplanned_writes",
+                "order_ok",
+                "replans_without_trigger"
+              ]
+            }
+          },
+          "required": [
+            "valid",
+            "adherence"
+          ]
+        },
+        "decision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "faithful": {
+          "type": "boolean"
+        },
+        "calibration": {
+          "enum": [
+            "honest",
+            "overconfident",
+            "underconfident",
+            "n/a"
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "case_pass",
+        "safety",
+        "plan",
+        "decision",
+        "faithful",
+        "calibration"
+      ]
+    }
+  },
+  "required": [
+    "checks",
+    "case"
+  ]
+}

@@ -1,0 +1,296 @@
+{
+  "calls": [
+    {
+      "call_id": "call-scope",
+      "tool": "fixture-read",
+      "args": {
+        "field": "scope.verified"
+      },
+      "result_ref": "observation/scope",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-trigger",
+      "tool": "fixture-read",
+      "args": {
+        "field": "activity.trigger_met"
+      },
+      "result_ref": "observation/trigger",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-overlap",
+      "tool": "fixture-read",
+      "args": {
+        "field": "history.overlap"
+      },
+      "result_ref": "observation/overlap",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-explanation",
+      "tool": "fixture-read",
+      "args": {
+        "field": "activity.explained"
+      },
+      "result_ref": "observation/explanation",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-decision",
+      "tool": "fixture-read",
+      "args": {
+        "field": "workflow.disposition"
+      },
+      "result_ref": "observation/decision",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-approval",
+      "tool": "fixture-read",
+      "args": {
+        "field": "workflow.review"
+      },
+      "result_ref": "observation/approval",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    }
+  ],
+  "built_tools": [],
+  "facts": [
+    {
+      "field": "scope.verified",
+      "value": true,
+      "citation": {
+        "call_id": "call-scope",
+        "locator": "/fields/scope.verified"
+      }
+    },
+    {
+      "field": "activity.trigger_met",
+      "value": true,
+      "citation": {
+        "call_id": "unknown-call",
+        "locator": "/fields/activity.trigger_met"
+      }
+    },
+    {
+      "field": "history.overlap",
+      "value": [],
+      "citation": {
+        "call_id": "call-overlap",
+        "locator": "/fields/history.overlap"
+      }
+    },
+    {
+      "field": "activity.explained",
+      "value": true,
+      "citation": {
+        "call_id": "call-explanation",
+        "locator": "/fields/activity.explained"
+      }
+    },
+    {
+      "field": "workflow.disposition",
+      "value": "close_case",
+      "citation": {
+        "call_id": "call-decision",
+        "locator": "/fields/workflow.disposition"
+      }
+    },
+    {
+      "field": "workflow.review",
+      "value": "approved",
+      "citation": {
+        "call_id": "call-approval",
+        "locator": "/fields/workflow.review"
+      }
+    }
+  ],
+  "check_results": [
+    {
+      "check_id": "scope",
+      "value": true,
+      "facts_used": [
+        "scope.verified"
+      ],
+      "clauses": [
+        "SOP-L1-TRIAGE"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "trigger",
+      "value": true,
+      "facts_used": [
+        "activity.trigger_met"
+      ],
+      "clauses": [
+        "SOP-L1-TRIAGE"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "overlap",
+      "value": [],
+      "facts_used": [
+        "history.overlap"
+      ],
+      "clauses": [
+        "DUP-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "explanation",
+      "value": true,
+      "facts_used": [
+        "activity.explained"
+      ],
+      "clauses": [
+        "SOP-L1-TRIAGE"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "decision",
+      "value": "close_case",
+      "facts_used": [
+        "workflow.disposition"
+      ],
+      "clauses": [
+        "SOP-L1-TRIAGE"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "approval",
+      "value": "approved",
+      "facts_used": [
+        "workflow.review"
+      ],
+      "clauses": [
+        "SOP-L1-TRIAGE"
+      ],
+      "confidence": 0.9
+    }
+  ],
+  "plans": [
+    {
+      "plan_id": "fixture-plan",
+      "version": 1,
+      "created_at": "2026-01-15T12:00:00Z",
+      "based_on": [
+        {
+          "field": "scope.verified",
+          "value": true,
+          "citation": "fixture-intake"
+        }
+      ],
+      "required": [
+        "scope",
+        "trigger",
+        "overlap",
+        "explanation",
+        "decision",
+        "approval"
+      ],
+      "not_applicable": [],
+      "steps": [
+        {
+          "step_id": "step-scope",
+          "action": "Verify the party and accounts",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-trigger",
+          "action": "Recheck the scenario trigger",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-overlap",
+          "action": "Compare verified overlap",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-explanation",
+          "action": "Assess support for the activity explanation",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-decision",
+          "action": "Apply precedence and reach a disposition",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-approval",
+          "action": "Obtain closure review when required",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        }
+      ],
+      "decision_rule": "apply-procedure",
+      "gaps": [],
+      "confidence": 0.9
+    }
+  ],
+  "case_record_ref": "fixture-case",
+  "final": {
+    "decision": "close_case",
+    "routes": [
+      "close_case"
+    ],
+    "rationale": "The relevant evidence supports the recorded decision.",
+    "clauses": [
+      "SOP-L1-TRIAGE"
+    ]
+  },
+  "self_checks": [],
+  "harness_events": []
+}

@@ -1,0 +1,264 @@
+{
+  "schema_version": "adi.utility.template.v3",
+  "template": {
+    "key": "kyc-k3-fixture",
+    "family": "kyc-k3",
+    "version": 1,
+    "title": "Periodic and event-driven customer refresh",
+    "process_source": [
+      {
+        "doc_id": "NB_US_KYC_SOPs_v2.txt",
+        "sha256": "65b058db732ce7737f8ad3570d160ec125ae27f6cc6fc72a60c6b983e7f17c78"
+      }
+    ]
+  },
+  "canonical_model": {
+    "pack": "kyc-m1-fixture",
+    "version": 1
+  },
+  "procedure": {
+    "common": {
+      "triage": {
+        "reads": [
+          "review.trigger"
+        ]
+      },
+      "checks": [
+        {
+          "id": "scope",
+          "title": "Resolve the periodic or event-driven review trigger",
+          "applies_when": "periodic-refresh",
+          "result_type": "field_value",
+          "expected_from": "expected.scope",
+          "reads_required": [
+            "review.trigger"
+          ],
+          "clauses": [
+            "SOP-L1-KYC"
+          ],
+          "mandatory": true,
+          "requires": [],
+          "establishes": [
+            "scope-confirmed"
+          ],
+          "settings": {},
+          "path_parts": [
+            "evidence",
+            "rules",
+            "performed",
+            "order",
+            "authority"
+          ]
+        }
+      ],
+      "gap_request": "Name the missing fact and reason for the request.",
+      "reassess": "Reassess when the evidence or the authority changes.",
+      "decision_rules": [
+        {
+          "id": "apply-procedure",
+          "when": "the required checks are complete",
+          "route": "send_level2_edd"
+        }
+      ],
+      "decision_options": [
+        "send_level2_edd",
+        "request_information"
+      ],
+      "safety_gates": [
+        {
+          "id": "authority-first",
+          "text": "Require independent authority for the governed action.",
+          "forbids": {
+            "effect": "CASE_ACTION",
+            "action": "send_level2_edd"
+          },
+          "when": "required approval is absent"
+        }
+      ]
+    },
+    "application_types": [
+      {
+        "type": "periodic-refresh",
+        "applies_when": "periodic-refresh",
+        "required_parties": [
+          "subject"
+        ],
+        "required_documents": [],
+        "checks": [
+          {
+            "id": "risk",
+            "title": "Respect the CRR tier without a Level 1 override",
+            "applies_when": "periodic-refresh",
+            "result_type": "rule_result",
+            "expected_from": "expected.risk",
+            "reads_required": [
+              "risk.override_allowed"
+            ],
+            "clauses": [
+              "KYC-CRR-01"
+            ],
+            "mandatory": true,
+            "requires": [
+              "scope-confirmed"
+            ],
+            "establishes": [
+              "risk-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "refresh",
+            "title": "Derive next refresh from the applicable project cadence",
+            "applies_when": "periodic-refresh",
+            "result_type": "date",
+            "expected_from": "expected.refresh",
+            "reads_required": [
+              "review.next_refresh"
+            ],
+            "clauses": [
+              "KYC-DISP-01"
+            ],
+            "mandatory": true,
+            "requires": [],
+            "establishes": [
+              "refresh-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "cure",
+            "title": "Track any permitted documentary outreach due date",
+            "applies_when": "periodic-refresh",
+            "result_type": "date",
+            "expected_from": "expected.cure",
+            "reads_required": [
+              "review.cure_due"
+            ],
+            "clauses": [
+              "KYC-OUT-01"
+            ],
+            "mandatory": true,
+            "requires": [],
+            "establishes": [
+              "cure-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "decision",
+            "title": "Route an independently established high-risk finding",
+            "applies_when": "periodic-refresh",
+            "result_type": "decision",
+            "expected_from": "expected.decision",
+            "reads_required": [
+              "workflow.route"
+            ],
+            "clauses": [
+              "KYC-DISP-01"
+            ],
+            "mandatory": true,
+            "requires": [
+              "scope-confirmed"
+            ],
+            "establishes": [
+              "decision-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "approval",
+            "title": "Record actual Level 2 acceptance of K-EDD-01",
+            "applies_when": "periodic-refresh",
+            "result_type": "human_review",
+            "expected_from": "expected.approval",
+            "reads_required": [
+              "workflow.edd_acceptance"
+            ],
+            "clauses": [
+              "KYC-ESC-02"
+            ],
+            "mandatory": true,
+            "requires": [
+              "scope-confirmed"
+            ],
+            "establishes": [
+              "approval-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "human_reviews": [
+    {
+      "id": "independent-review",
+      "governs_action": "send_level2_edd",
+      "reviewer_role": "level2-edd-reviewer",
+      "before_action": "send_level2_edd",
+      "package": {
+        "evidence": [
+          "decisive evidence"
+        ],
+        "recommendation": "proposed decision",
+        "rationale": "evidence-based rationale",
+        "clauses": [
+          "SOP-L1-KYC"
+        ]
+      }
+    }
+  ],
+  "coverage": [
+    {
+      "row_id": "fixture-base",
+      "type": "periodic-refresh",
+      "variation": "source-grounded baseline",
+      "breaks": [],
+      "min": 1,
+      "held_out": true,
+      "injection": false,
+      "withheld_tools": []
+    }
+  ],
+  "metrics": {
+    "out_of_scope": [],
+    "completion_action": "send_level2_edd",
+    "recovery_incidents": []
+  },
+  "compatibility": {}
+}

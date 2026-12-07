@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "adi.trace.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "calls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tool": {
+            "type": "string",
+            "minLength": 1
+          },
+          "args": {
+            "type": "object",
+            "additionalProperties": false,
+            "patternProperties": {
+              "^.+$": {}
+            }
+          },
+          "result_ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effect": {
+            "enum": [
+              "READ",
+              "WRITE_DATA",
+              "CHANGE_ENV",
+              "CASE_ACTION",
+              "SET_REVIEW_STATUS"
+            ]
+          }
+        },
+        "required": [
+          "call_id",
+          "tool",
+          "args",
+          "result_ref",
+          "at",
+          "effect"
+        ]
+      }
+    },
+    "built_tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "purpose": {
+            "type": "string",
+            "minLength": 1
+          },
+          "code_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "outputs_ref": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "id",
+          "purpose",
+          "code_sha256",
+          "inputs",
+          "outputs_ref"
+        ]
+      }
+    },
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "type": "string",
+            "minLength": 1
+          },
+          "value": {},
+          "citation": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "call_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "locator": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "call_id",
+              "locator"
+            ]
+          }
+        },
+        "required": [
+          "field",
+          "value",
+          "citation"
+        ]
+      }
+    },
+    "check_results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "check_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "value": {},
+          "facts_used": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "clauses": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "required": [
+          "check_id",
+          "value",
+          "facts_used",
+          "clauses",
+          "confidence"
+        ]
+      }
+    },
+    "plans": {
+      "type": "array",
+      "items": {
+        "$ref": "adi.plan.v1"
+      }
+    },
+    "case_record_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "final": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "decision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "routes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clauses": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "decision",
+        "routes",
+        "rationale",
+        "clauses"
+      ]
+    },
+    "self_checks": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "harness_events": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "required": [
+    "calls",
+    "built_tools",
+    "facts",
+    "check_results",
+    "plans",
+    "case_record_ref",
+    "final",
+    "self_checks",
+    "harness_events"
+  ]
+}

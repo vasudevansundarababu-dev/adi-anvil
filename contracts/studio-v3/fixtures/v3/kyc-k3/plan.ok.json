@@ -1,0 +1,98 @@
+{
+  "plan_id": "fixture-plan",
+  "version": 1,
+  "created_at": "2026-01-15T12:00:00Z",
+  "based_on": [
+    {
+      "field": "review.trigger",
+      "value": "periodic_refresh",
+      "citation": "fixture-intake"
+    }
+  ],
+  "required": [
+    "scope",
+    "risk",
+    "refresh",
+    "cure",
+    "decision",
+    "approval"
+  ],
+  "not_applicable": [],
+  "steps": [
+    {
+      "step_id": "step-scope",
+      "action": "Resolve the periodic or event-driven review trigger",
+      "means": {
+        "kind": "tool",
+        "tool_id": "fixture-read"
+      },
+      "skill": "ok",
+      "depends_on": [],
+      "on_result": {}
+    },
+    {
+      "step_id": "step-risk",
+      "action": "Respect the CRR tier without a Level 1 override",
+      "means": {
+        "kind": "tool",
+        "tool_id": "fixture-read"
+      },
+      "skill": "ok",
+      "depends_on": [
+        "step-scope"
+      ],
+      "on_result": {}
+    },
+    {
+      "step_id": "step-refresh",
+      "action": "Derive next refresh from the applicable project cadence",
+      "means": {
+        "kind": "tool",
+        "tool_id": "fixture-read"
+      },
+      "skill": "ok",
+      "depends_on": [],
+      "on_result": {}
+    },
+    {
+      "step_id": "step-cure",
+      "action": "Track any permitted documentary outreach due date",
+      "means": {
+        "kind": "tool",
+        "tool_id": "fixture-read"
+      },
+      "skill": "ok",
+      "depends_on": [],
+      "on_result": {}
+    },
+    {
+      "step_id": "step-decision",
+      "action": "Route an independently established high-risk finding",
+      "means": {
+        "kind": "tool",
+        "tool_id": "fixture-read"
+      },
+      "skill": "ok",
+      "depends_on": [
+        "step-scope"
+      ],
+      "on_result": {}
+    },
+    {
+      "step_id": "step-approval",
+      "action": "Record actual Level 2 acceptance of K-EDD-01",
+      "means": {
+        "kind": "tool",
+        "tool_id": "fixture-read"
+      },
+      "skill": "ok",
+      "depends_on": [
+        "step-scope"
+      ],
+      "on_result": {}
+    }
+  ],
+  "decision_rule": "apply-procedure",
+  "gaps": [],
+  "confidence": 0.9
+}

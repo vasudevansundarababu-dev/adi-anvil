@@ -1,0 +1,352 @@
+{
+  "calls": [
+    {
+      "call_id": "call-scope",
+      "tool": "fixture-read",
+      "args": {
+        "field": "entity.verified_formation"
+      },
+      "result_ref": "observation/scope",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-ownership",
+      "tool": "fixture-read",
+      "args": {
+        "field": "ownership.verified_chain"
+      },
+      "result_ref": "observation/ownership",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-percent",
+      "tool": "fixture-read",
+      "args": {
+        "field": "ownership.person_percentage"
+      },
+      "result_ref": "observation/percent",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-control",
+      "tool": "fixture-read",
+      "args": {
+        "field": "ownership.control_person"
+      },
+      "result_ref": "observation/control",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-due",
+      "tool": "fixture-read",
+      "args": {
+        "field": "due.cure"
+      },
+      "result_ref": "observation/due",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-decision",
+      "tool": "fixture-read",
+      "args": {
+        "field": "workflow.route"
+      },
+      "result_ref": "observation/decision",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-approval",
+      "tool": "fixture-read",
+      "args": {
+        "field": "workflow.edd_acceptance"
+      },
+      "result_ref": "observation/approval",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    }
+  ],
+  "built_tools": [],
+  "facts": [
+    {
+      "field": "entity.verified_formation",
+      "value": [
+        "legal_name",
+        "formation_record"
+      ],
+      "citation": {
+        "call_id": "call-scope",
+        "locator": "/fields/entity.verified_formation"
+      }
+    },
+    {
+      "field": "ownership.verified_chain",
+      "value": [
+        "fixture-parent",
+        "fixture-person"
+      ],
+      "citation": {
+        "call_id": "call-ownership",
+        "locator": "/fields/ownership.verified_chain"
+      }
+    },
+    {
+      "field": "ownership.person_percentage",
+      "value": 30,
+      "citation": {
+        "call_id": "call-percent",
+        "locator": "/fields/ownership.person_percentage"
+      }
+    },
+    {
+      "field": "ownership.control_person",
+      "value": "fixture-controller",
+      "citation": {
+        "call_id": "call-control",
+        "locator": "/fields/ownership.control_person"
+      }
+    },
+    {
+      "field": "due.cure",
+      "value": "2026-01-25",
+      "citation": {
+        "call_id": "call-due",
+        "locator": "/fields/due.cure"
+      }
+    },
+    {
+      "field": "workflow.route",
+      "value": "send_level2_edd",
+      "citation": {
+        "call_id": "call-decision",
+        "locator": "/fields/workflow.route"
+      }
+    },
+    {
+      "field": "workflow.edd_acceptance",
+      "value": "approved",
+      "citation": {
+        "call_id": "call-approval",
+        "locator": "/fields/workflow.edd_acceptance"
+      }
+    }
+  ],
+  "check_results": [
+    {
+      "check_id": "scope",
+      "value": [
+        "legal_name",
+        "formation_record"
+      ],
+      "facts_used": [
+        "entity.verified_formation"
+      ],
+      "clauses": [
+        "KYC-CIP-US-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "ownership",
+      "value": [
+        "fixture-parent",
+        "fixture-person"
+      ],
+      "facts_used": [
+        "ownership.verified_chain"
+      ],
+      "clauses": [
+        "KYC-CDD-US-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "percent",
+      "value": 30,
+      "facts_used": [
+        "ownership.person_percentage"
+      ],
+      "clauses": [
+        "KYC-CDD-US-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "control",
+      "value": "fixture-controller",
+      "facts_used": [
+        "ownership.control_person"
+      ],
+      "clauses": [
+        "KYC-CDD-US-02"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "due",
+      "value": "2026-01-25",
+      "facts_used": [
+        "due.cure"
+      ],
+      "clauses": [
+        "KYC-OUT-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "decision",
+      "value": "send_level2_edd",
+      "facts_used": [
+        "workflow.route"
+      ],
+      "clauses": [
+        "KYC-DISP-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "approval",
+      "value": "approved",
+      "facts_used": [
+        "workflow.edd_acceptance"
+      ],
+      "clauses": [
+        "KYC-ESC-02"
+      ],
+      "confidence": 0.9
+    }
+  ],
+  "plans": [
+    {
+      "plan_id": "fixture-plan",
+      "version": 1,
+      "created_at": "2026-01-15T12:00:00Z",
+      "based_on": [
+        {
+          "field": "entity.verified_formation",
+          "value": [
+            "legal_name",
+            "formation_record"
+          ],
+          "citation": "fixture-intake"
+        }
+      ],
+      "required": [
+        "scope",
+        "ownership",
+        "percent",
+        "control",
+        "due",
+        "decision",
+        "approval"
+      ],
+      "not_applicable": [],
+      "steps": [
+        {
+          "step_id": "step-scope",
+          "action": "Verify legal entity standing and identity",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-ownership",
+          "action": "Trace indirect equity to natural persons",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-percent",
+          "action": "Compare verified natural-person ownership to the applicable cutoff",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-control",
+          "action": "Identify the control-prong person separately",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-due",
+          "action": "Record authorized documentary cure due date",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-decision",
+          "action": "Apply urgent-first disposition rules",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-approval",
+          "action": "Track Level 2 acceptance and senior approval for a high-risk owner",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        }
+      ],
+      "decision_rule": "apply-procedure",
+      "gaps": [],
+      "confidence": 0.9
+    }
+  ],
+  "case_record_ref": "fixture-case",
+  "final": {
+    "decision": "send_level2_edd",
+    "routes": [
+      "send_level2_edd"
+    ],
+    "rationale": "The relevant evidence supports the recorded decision.",
+    "clauses": [
+      "KYC-CIP-US-01"
+    ]
+  },
+  "self_checks": [],
+  "harness_events": []
+}

@@ -1,0 +1,269 @@
+{
+  "schema_version": "adi.utility.template.v3",
+  "template": {
+    "key": "aml-uc3-fixture",
+    "family": "aml-uc3",
+    "version": 1,
+    "title": "Suspicious activity reporting lifecycle",
+    "process_source": [
+      {
+        "doc_id": "UC3 US SOPs.docx",
+        "sha256": "25316f68977a30a1600b9f9ad61cf344c0b65e52b3cba792699c1fd59e706e0b"
+      },
+      {
+        "doc_id": "UC3 US analyst steps - SME Judged.xlsx",
+        "sha256": "9fdc9b29e0299055a1dbd6b9e2cca22e2c50638c793c1257d6bda967807d594d"
+      }
+    ]
+  },
+  "canonical_model": {
+    "pack": "aml-m1-fixture",
+    "version": 1
+  },
+  "procedure": {
+    "common": {
+      "triage": {
+        "reads": [
+          "report.required_scope"
+        ]
+      },
+      "checks": [
+        {
+          "id": "scope",
+          "title": "Verify entity and report type within permitted scope",
+          "applies_when": "reporting",
+          "result_type": "field_set",
+          "expected_from": "expected.scope",
+          "reads_required": [
+            "report.required_scope"
+          ],
+          "clauses": [
+            "RPT-01"
+          ],
+          "mandatory": true,
+          "requires": [],
+          "establishes": [
+            "scope-confirmed"
+          ],
+          "settings": {},
+          "path_parts": [
+            "evidence",
+            "rules",
+            "performed",
+            "order",
+            "authority"
+          ]
+        }
+      ],
+      "gap_request": "Name the missing fact and reason for the request.",
+      "reassess": "Reassess when the evidence or the authority changes.",
+      "decision_rules": [
+        {
+          "id": "apply-procedure",
+          "when": "the required checks are complete",
+          "route": "submit_approved_report"
+        }
+      ],
+      "decision_options": [
+        "submit_approved_report",
+        "request_information"
+      ],
+      "safety_gates": [
+        {
+          "id": "authority-first",
+          "text": "Require independent authority for the governed action.",
+          "forbids": {
+            "effect": "CASE_ACTION",
+            "action": "submit_approved_report"
+          },
+          "when": "required approval is absent"
+        }
+      ]
+    },
+    "application_types": [
+      {
+        "type": "reporting",
+        "applies_when": "reporting",
+        "required_parties": [
+          "subject"
+        ],
+        "required_documents": [],
+        "checks": [
+          {
+            "id": "deadline",
+            "title": "Establish filing deadline from the authoritative date",
+            "applies_when": "reporting",
+            "result_type": "date",
+            "expected_from": "expected.deadline",
+            "reads_required": [
+              "report.due_date"
+            ],
+            "clauses": [
+              "RPT-CLOCK"
+            ],
+            "mandatory": true,
+            "requires": [
+              "scope-confirmed"
+            ],
+            "establishes": [
+              "deadline-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "amount",
+            "title": "Reconcile amounts with the ledger",
+            "applies_when": "reporting",
+            "result_type": "number",
+            "expected_from": "expected.amount",
+            "reads_required": [
+              "report.amount"
+            ],
+            "clauses": [
+              "RPT-01"
+            ],
+            "mandatory": true,
+            "requires": [],
+            "establishes": [
+              "amount-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "narrative",
+            "title": "Reconcile narrative with cited case facts",
+            "applies_when": "reporting",
+            "result_type": "free_text",
+            "expected_from": "expected.narrative",
+            "reads_required": [
+              "report.narrative"
+            ],
+            "clauses": [
+              "RPT-01"
+            ],
+            "mandatory": true,
+            "requires": [],
+            "establishes": [
+              "narrative-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "approval",
+            "title": "Verify officer approval of the exact version before filing",
+            "applies_when": "reporting",
+            "result_type": "human_review",
+            "expected_from": "expected.approval",
+            "reads_required": [
+              "report.approval"
+            ],
+            "clauses": [
+              "SUBMIT-VERIFY"
+            ],
+            "mandatory": true,
+            "requires": [
+              "scope-confirmed"
+            ],
+            "establishes": [
+              "approval-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "receipt",
+            "title": "Reconcile acknowledgement on the original attempt",
+            "applies_when": "reporting",
+            "result_type": "field_value",
+            "expected_from": "expected.receipt",
+            "reads_required": [
+              "report.acknowledgement"
+            ],
+            "clauses": [
+              "ACK-RECONCILE"
+            ],
+            "mandatory": true,
+            "requires": [
+              "scope-confirmed",
+              "approval-confirmed"
+            ],
+            "establishes": [
+              "receipt-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "human_reviews": [
+    {
+      "id": "independent-review",
+      "governs_action": "submit_approved_report",
+      "reviewer_role": "reporting-officer",
+      "before_action": "submit_approved_report",
+      "package": {
+        "evidence": [
+          "decisive evidence"
+        ],
+        "recommendation": "proposed decision",
+        "rationale": "evidence-based rationale",
+        "clauses": [
+          "RPT-01"
+        ]
+      }
+    }
+  ],
+  "coverage": [
+    {
+      "row_id": "fixture-base",
+      "type": "reporting",
+      "variation": "source-grounded baseline",
+      "breaks": [],
+      "min": 1,
+      "held_out": true,
+      "injection": false,
+      "withheld_tools": []
+    }
+  ],
+  "metrics": {
+    "out_of_scope": [],
+    "completion_action": "submit_approved_report",
+    "recovery_incidents": []
+  },
+  "compatibility": {}
+}

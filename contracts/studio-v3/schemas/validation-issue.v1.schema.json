@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:adi-labs:utility:validation-issue:v1",
+  "title": "Validation issue (SPEC 06.1)",
+  "description": "One finding from shape or semantic validation. path is a JSON Pointer into the validated document. code comes from contracts/errors/error-codes.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["code", "path", "blocking", "owner", "message", "action"],
+  "properties": {
+    "code": { "$ref": "urn:adi-labs:utility:common:v1#/$defs/errorCode" },
+    "path": { "$ref": "urn:adi-labs:utility:common:v1#/$defs/jsonPointer" },
+    "blocking": { "type": "boolean" },
+    "owner": { "$ref": "urn:adi-labs:utility:common:v1#/$defs/owner" },
+    "message": { "$ref": "urn:adi-labs:utility:common:v1#/$defs/nonEmpty" },
+    "action": { "$ref": "urn:adi-labs:utility:common:v1#/$defs/nonEmpty" },
+    "node_id": { "type": ["string", "null"] },
+    "proposed_patch": {
+      "description": "Optional RFC 6902 patch proposing a resolution. Always a proposal; a person accepts it.",
+      "type": ["array", "null"],
+      "items": { "type": "object", "required": ["op", "path"] }
+    }
+  }
+}

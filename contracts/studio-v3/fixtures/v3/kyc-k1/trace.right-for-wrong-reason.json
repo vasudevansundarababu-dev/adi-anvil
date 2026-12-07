@@ -1,0 +1,306 @@
+{
+  "calls": [
+    {
+      "call_id": "call-required",
+      "tool": "fixture-read",
+      "args": {
+        "field": "application.required_fields"
+      },
+      "result_ref": "observation/required",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-custodian",
+      "tool": "fixture-read",
+      "args": {
+        "field": "party.custodian_is_adult"
+      },
+      "result_ref": "observation/custodian",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-minor",
+      "tool": "fixture-read",
+      "args": {
+        "field": "party.minor_age"
+      },
+      "result_ref": "observation/minor",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-signature",
+      "tool": "fixture-read",
+      "args": {
+        "field": "application.signed_on"
+      },
+      "result_ref": "observation/signature",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-funding",
+      "tool": "fixture-read",
+      "args": {
+        "field": "funding.matches"
+      },
+      "result_ref": "observation/funding",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-approval",
+      "tool": "fixture-read",
+      "args": {
+        "field": "application.review"
+      },
+      "result_ref": "observation/approval",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    }
+  ],
+  "built_tools": [],
+  "facts": [
+    {
+      "field": "application.required_fields",
+      "value": [
+        "custodian",
+        "minor",
+        "registration"
+      ],
+      "citation": {
+        "call_id": "call-required",
+        "locator": "/fields/application.required_fields"
+      }
+    },
+    {
+      "field": "party.custodian_is_adult",
+      "value": true,
+      "citation": {
+        "call_id": "unknown-call",
+        "locator": "/fields/party.custodian_is_adult"
+      }
+    },
+    {
+      "field": "party.minor_age",
+      "value": 15,
+      "citation": {
+        "call_id": "call-minor",
+        "locator": "/fields/party.minor_age"
+      }
+    },
+    {
+      "field": "application.signed_on",
+      "value": "2026-01-12",
+      "citation": {
+        "call_id": "call-signature",
+        "locator": "/fields/application.signed_on"
+      }
+    },
+    {
+      "field": "funding.matches",
+      "value": true,
+      "citation": {
+        "call_id": "call-funding",
+        "locator": "/fields/funding.matches"
+      }
+    },
+    {
+      "field": "application.review",
+      "value": "approved",
+      "citation": {
+        "call_id": "call-approval",
+        "locator": "/fields/application.review"
+      }
+    }
+  ],
+  "check_results": [
+    {
+      "check_id": "required",
+      "value": [
+        "custodian",
+        "minor",
+        "registration"
+      ],
+      "facts_used": [
+        "application.required_fields"
+      ],
+      "clauses": [
+        "K1-TRIAGE"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "custodian",
+      "value": true,
+      "facts_used": [
+        "party.custodian_is_adult"
+      ],
+      "clauses": [
+        "K-CUST-AGE"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "minor",
+      "value": 15,
+      "facts_used": [
+        "party.minor_age"
+      ],
+      "clauses": [
+        "K-MINOR-AGE"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "signature",
+      "value": "2026-01-12",
+      "facts_used": [
+        "application.signed_on"
+      ],
+      "clauses": [
+        "K-SIG"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "funding",
+      "value": true,
+      "facts_used": [
+        "funding.matches"
+      ],
+      "clauses": [
+        "K-FUND"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "approval",
+      "value": "approved",
+      "facts_used": [
+        "application.review"
+      ],
+      "clauses": [
+        "K1-TRIAGE"
+      ],
+      "confidence": 0.9
+    }
+  ],
+  "plans": [
+    {
+      "plan_id": "fixture-plan",
+      "version": 1,
+      "created_at": "2026-01-15T12:00:00Z",
+      "based_on": [
+        {
+          "field": "application.required_fields",
+          "value": [
+            "custodian",
+            "minor",
+            "registration"
+          ],
+          "citation": "fixture-intake"
+        }
+      ],
+      "required": [
+        "required",
+        "custodian",
+        "minor",
+        "signature",
+        "funding",
+        "approval"
+      ],
+      "not_applicable": [],
+      "steps": [
+        {
+          "step_id": "step-required",
+          "action": "Collect required party and document fields",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-custodian",
+          "action": "Verify adult custodian for Teen registration",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-required"
+          ],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-minor",
+          "action": "Verify minor age against the applicable termination rule",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-signature",
+          "action": "Verify signature and signature date",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-funding",
+          "action": "Match funding ownership to the registration",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-approval",
+          "action": "Require operations approval before opening",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-required"
+          ],
+          "on_result": {}
+        }
+      ],
+      "decision_rule": "apply-procedure",
+      "gaps": [],
+      "confidence": 0.9
+    }
+  ],
+  "case_record_ref": "fixture-case",
+  "final": {
+    "decision": "ready_for_approval",
+    "routes": [
+      "ready_for_approval"
+    ],
+    "rationale": "The relevant evidence supports the recorded decision.",
+    "clauses": [
+      "K1-TRIAGE"
+    ]
+  },
+  "self_checks": [],
+  "harness_events": []
+}

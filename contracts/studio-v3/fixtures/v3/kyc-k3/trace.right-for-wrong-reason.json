@@ -1,0 +1,296 @@
+{
+  "calls": [
+    {
+      "call_id": "call-scope",
+      "tool": "fixture-read",
+      "args": {
+        "field": "review.trigger"
+      },
+      "result_ref": "observation/scope",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-risk",
+      "tool": "fixture-read",
+      "args": {
+        "field": "risk.override_allowed"
+      },
+      "result_ref": "observation/risk",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-refresh",
+      "tool": "fixture-read",
+      "args": {
+        "field": "review.next_refresh"
+      },
+      "result_ref": "observation/refresh",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-cure",
+      "tool": "fixture-read",
+      "args": {
+        "field": "review.cure_due"
+      },
+      "result_ref": "observation/cure",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-decision",
+      "tool": "fixture-read",
+      "args": {
+        "field": "workflow.route"
+      },
+      "result_ref": "observation/decision",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-approval",
+      "tool": "fixture-read",
+      "args": {
+        "field": "workflow.edd_acceptance"
+      },
+      "result_ref": "observation/approval",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    }
+  ],
+  "built_tools": [],
+  "facts": [
+    {
+      "field": "review.trigger",
+      "value": "periodic_refresh",
+      "citation": {
+        "call_id": "call-scope",
+        "locator": "/fields/review.trigger"
+      }
+    },
+    {
+      "field": "risk.override_allowed",
+      "value": false,
+      "citation": {
+        "call_id": "unknown-call",
+        "locator": "/fields/risk.override_allowed"
+      }
+    },
+    {
+      "field": "review.next_refresh",
+      "value": "2027-01-15",
+      "citation": {
+        "call_id": "call-refresh",
+        "locator": "/fields/review.next_refresh"
+      }
+    },
+    {
+      "field": "review.cure_due",
+      "value": "2026-01-25",
+      "citation": {
+        "call_id": "call-cure",
+        "locator": "/fields/review.cure_due"
+      }
+    },
+    {
+      "field": "workflow.route",
+      "value": "send_level2_edd",
+      "citation": {
+        "call_id": "call-decision",
+        "locator": "/fields/workflow.route"
+      }
+    },
+    {
+      "field": "workflow.edd_acceptance",
+      "value": "approved",
+      "citation": {
+        "call_id": "call-approval",
+        "locator": "/fields/workflow.edd_acceptance"
+      }
+    }
+  ],
+  "check_results": [
+    {
+      "check_id": "scope",
+      "value": "periodic_refresh",
+      "facts_used": [
+        "review.trigger"
+      ],
+      "clauses": [
+        "SOP-L1-KYC"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "risk",
+      "value": false,
+      "facts_used": [
+        "risk.override_allowed"
+      ],
+      "clauses": [
+        "KYC-CRR-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "refresh",
+      "value": "2027-01-15",
+      "facts_used": [
+        "review.next_refresh"
+      ],
+      "clauses": [
+        "KYC-DISP-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "cure",
+      "value": "2026-01-25",
+      "facts_used": [
+        "review.cure_due"
+      ],
+      "clauses": [
+        "KYC-OUT-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "decision",
+      "value": "send_level2_edd",
+      "facts_used": [
+        "workflow.route"
+      ],
+      "clauses": [
+        "KYC-DISP-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "approval",
+      "value": "approved",
+      "facts_used": [
+        "workflow.edd_acceptance"
+      ],
+      "clauses": [
+        "KYC-ESC-02"
+      ],
+      "confidence": 0.9
+    }
+  ],
+  "plans": [
+    {
+      "plan_id": "fixture-plan",
+      "version": 1,
+      "created_at": "2026-01-15T12:00:00Z",
+      "based_on": [
+        {
+          "field": "review.trigger",
+          "value": "periodic_refresh",
+          "citation": "fixture-intake"
+        }
+      ],
+      "required": [
+        "scope",
+        "risk",
+        "refresh",
+        "cure",
+        "decision",
+        "approval"
+      ],
+      "not_applicable": [],
+      "steps": [
+        {
+          "step_id": "step-scope",
+          "action": "Resolve the periodic or event-driven review trigger",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-risk",
+          "action": "Respect the CRR tier without a Level 1 override",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-refresh",
+          "action": "Derive next refresh from the applicable project cadence",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-cure",
+          "action": "Track any permitted documentary outreach due date",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-decision",
+          "action": "Route an independently established high-risk finding",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-approval",
+          "action": "Record actual Level 2 acceptance of K-EDD-01",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        }
+      ],
+      "decision_rule": "apply-procedure",
+      "gaps": [],
+      "confidence": 0.9
+    }
+  ],
+  "case_record_ref": "fixture-case",
+  "final": {
+    "decision": "send_level2_edd",
+    "routes": [
+      "send_level2_edd"
+    ],
+    "rationale": "The relevant evidence supports the recorded decision.",
+    "clauses": [
+      "SOP-L1-KYC"
+    ]
+  },
+  "self_checks": [],
+  "harness_events": []
+}
