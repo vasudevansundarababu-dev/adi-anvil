@@ -232,11 +232,15 @@ def reset_content(
     for name in ENVELOPE_PARTS:
         env = given[name]
         if env:
-            content[name] = {k: env[k] for k in ("id", "version", "sha256", "body")}
+            content[name] = {
+                **{k: env[k] for k in ("id", "sha256", "body")},
+                "version": str(env["version"]),
+            }
             sent[name] = env["sha256"]
     if profiles:
         content["profiles"] = [
-            {k: p[k] for k in ("id", "version", "sha256", "body")} for p in profiles
+            {**{k: p[k] for k in ("id", "sha256", "body")}, "version": str(p["version"])}
+            for p in profiles
         ]
         sent["profiles"] = [p["sha256"] for p in profiles]
     for name, value in (("script", script), ("clock", clock), ("refuse", refuse)):

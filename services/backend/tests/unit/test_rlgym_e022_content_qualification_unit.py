@@ -868,3 +868,14 @@ def test_req_e5_qualification_uses_pinned_clock_and_requires_emitted_digest_echo
     accepted["qualification"]["clock"]["now"] = "2026-12-08"
     with pytest.raises(GymError, match="exact local ISO timestamp"):
         content.qualification(accepted, ENV, load)
+
+
+def test_req_e5_qualification_normalizes_integer_envelope_versions_for_native_runtime():
+    qualified = content.qualification(
+        ACCEPTS,
+        ENV,
+        lambda kind, pin: {**load(kind, pin), "version": 1},
+    )
+    assert qualified["block"]["environment_spec"]["version"] == "1"
+    assert qualified["block"]["case"]["version"] == "1"
+    assert qualified["block"]["profiles"][0]["version"] == "1"
