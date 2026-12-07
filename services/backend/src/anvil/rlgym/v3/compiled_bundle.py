@@ -38,6 +38,71 @@ def bundle_sha256(envelope):
     )
 
 
+def review_tables(row):
+    envelope = row["envelope"]
+    digest = row["bundle_sha256"]
+    receipt = row["receipt"]
+    require(
+        digest == bundle_sha256(envelope) == receipt["bundle_sha256"],
+        "HASH_MISMATCH",
+        "Stored activation does not match the compiled bundle",
+    )
+    ref = envelope["readable_tables_ref"].rsplit("/", 1)[-1]
+    tables = row["artifacts"].get(ref)
+    require(
+        tables and jcs_sha256(tables) == ref,
+        "HASH_MISMATCH",
+        "Compiled review tables failed verification",
+    )
+    return tables
+
+
+def review_view(row):
+    """Expose compiled check metadata for members without grader payloads."""
+    envelope = row["envelope"]
+    tables = review_tables(row)
+    procedure = tables.get("authoring_procedure", {}).get("bindings", [])
+    checks_meta = procedure or tables.get("fixture_replay", {}).get("checks", [])
+    result_types = {check["id"]: check["result_type"] for check in checks_meta}
+    path_parts = {}
+    for path in envelope["path_configs"]:
+        path_parts.setdefault(path["check_id"], []).append(path["part"])
+    receipt = row["receipt"]
+    return {
+        **{
+            key: receipt[key]
+            for key in (
+                "activation_id",
+                "template_id",
+                "version",
+                "bundle_sha256",
+                "template_sha256",
+                "metric_protocol_ref",
+                "state",
+            )
+        },
+        "checks": [
+            {key: issue[key] for key in ("ok", "path", "message") if key in issue}
+            for issue in receipt["checks"]
+        ],
+        "template_key": envelope["template"]["key"],
+        "criteria": [
+            {
+                "check_id": config["check_id"],
+                "result_type": result_types.get(config["check_id"]),
+                "kind": config["kind"],
+                "kind_version": config["kind_version"],
+                "path_parts": path_parts.get(config["check_id"], []),
+            }
+            for config in envelope["evaluator_configs"]
+        ],
+        "safety_gates": [
+            {key: gate[key] for key in ("id", "text", "forbids", "when")}
+            for gate in tables["safety_gates"]
+        ],
+    }
+
+
 def pull(bundle_digest):
     """Fetch and verify the bundle and the separate metric protocol before import."""
     envelope = integrations.studio_compile_get("compiled-bundles", bundle_digest)

@@ -130,6 +130,71 @@ def test_req_i5_artifacts_require_local_digest_paths(documents, monkeypatch):
         compiled_bundle.pull_artifacts(bundle)
 
 
+def test_req_b3_compiled_review_exposes_checks_and_guards_without_grader_data(documents):
+    _, bundle, _ = documents
+    tables = {
+        "authoring_procedure": {"bindings": [{"id": "check", "result_type": "date"}]},
+        "fixture_replay": {"cases": [{"truth": "private-answer-sentinel"}]},
+        "safety_gates": [
+            {
+                "id": "gate",
+                "text": "Review first",
+                "when": "unauthorized",
+                "forbids": {"action": "write", "effect": "CASE_ACTION"},
+            },
+        ],
+    }
+    ref = jcs_sha256(tables)
+    bundle["readable_tables_ref"] = f"/api/v1/compiled-bundle-artifacts/{ref}"
+    bundle["evaluator_configs"] = [
+        {
+            "check_id": "check",
+            "kind": "field_match",
+            "kind_version": 1,
+            "config": {"answer": "private-answer-sentinel"},
+        },
+    ]
+    bundle["path_configs"] = [{"check_id": "check", "part": "order"}]
+    digest = compiled_bundle.bundle_sha256(bundle)
+    row = {
+        "bundle_sha256": digest,
+        "envelope": bundle,
+        "artifacts": {ref: tables},
+        "receipt": {
+            "activation_id": "activation",
+            "template_id": "template",
+            "version": 2,
+            "bundle_sha256": digest,
+            "template_sha256": bundle["template"]["sha256"],
+            "metric_protocol_ref": bundle["metric_protocol_ref"],
+            "state": "active",
+            "checks": [
+                {
+                    "ok": True,
+                    "path": "coverage",
+                    "message": "Verified",
+                    "evidence": "private-answer-sentinel",
+                }
+            ],
+        },
+    }
+    result = compiled_bundle.review_view(row)
+    assert result["criteria"] == [
+        {
+            "check_id": "check",
+            "result_type": "date",
+            "kind": "field_match",
+            "kind_version": 1,
+            "path_parts": ["order"],
+        }
+    ]
+    assert result["safety_gates"] == tables["safety_gates"]
+    assert "private-answer-sentinel" not in str(result)
+    tables["safety_gates"] = []
+    with pytest.raises(GymError, match="failed verification"):
+        compiled_bundle.review_view(row)
+
+
 def test_req_i4_v3_activation_is_persisted_and_immutable(documents, monkeypatch):
     """Exercise the native auth, request transaction, migration, replay and scoped readback."""
     from anvil.api import app

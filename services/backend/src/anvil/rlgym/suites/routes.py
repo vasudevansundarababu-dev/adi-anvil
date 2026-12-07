@@ -146,6 +146,9 @@ def routes():
         from anvil.rlgym.verification import reference, reference_run
 
         with scope(request, ws) as ctx:
+            compiled = service.compiled_reference(ctx.c, ctx.ws, ctx.actor, sv)
+            if compiled is not None:
+                return ok({"compiled": compiled}, request)
             tasks = ctx.c.execute(
                 """SELECT t.id, t.task_id, t.revision, t.package_sha256, a.content actor FROM suites.suite_tasks s
                    JOIN projects.task_imports t ON t.id=s.task_import_id
@@ -294,6 +297,23 @@ def routes():
     def patch(ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)):
         return write(
             ws, request, body, lambda ctx: service.patch(ctx.c, ctx.ws, ctx.actor, sv, body)
+        )
+
+    @r.post(W + "/suite-versions/{sv}/metric-protocol")
+    def metric_protocol(
+        ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)
+    ):
+        digest = body.get("bundle_sha256")
+        require(
+            set(body) == {"bundle_sha256"} and isinstance(digest, str) and len(digest) == 64,
+            "VALIDATION_FAILED",
+            "Pass only the hash of the project's Studio compiled bundle",
+        )
+        return write(
+            ws,
+            request,
+            body,
+            lambda ctx: service.load_studio_metric_protocol(ctx.c, ctx.ws, sv, digest),
         )
 
     @r.post(W + "/suite-versions/{sv}/save")
