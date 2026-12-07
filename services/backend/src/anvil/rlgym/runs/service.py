@@ -13,6 +13,7 @@ so, and its scores are synthetic, never model performance.
 import datetime as dt
 import logging
 import statistics
+from collections import Counter
 from decimal import Decimal
 
 from fastapi.encoders import jsonable_encoder
@@ -2488,8 +2489,33 @@ def episodes(
 
     kept = [e for e in rows if keep(e)]
     page, size = max(1, int(page)), min(200, max(1, int(size)))
+    items = kept[(page - 1) * size : page * size]
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.v3.episode_records import VERDICT
+
+    by_id = (
+        {
+            row["episode_id"]: row
+            for row in ctx.c.execute(
+                """SELECT episode_id,document,record_sha256 FROM runs.episode_records
+           WHERE workspace_id=%s AND episode_id=ANY(%s) AND schema_id=%s""",
+                (ctx.ws, [item["id"] for item in items], VERDICT),
+            ).fetchall()
+        }
+        if items
+        else {}
+    )
+    for item in items:
+        row = by_id.get(item["id"])
+        if row and jcs_sha256(row["document"]) == row["record_sha256"]:
+            document = row["document"]
+            item["case_status"] = document["case"]["status"]
+            item["plan_status"] = "valid" if document["case"]["plan"]["valid"] else "invalid"
+            item["verdict_counts"] = dict(Counter(check["verdict"] for check in document["checks"]))
+        elif item["provider_refused"] or item["state"] in {"errored", "timed_out", "cancelled"}:
+            item["case_status"] = "EXCLUDED"
     return {
-        "items": kept[(page - 1) * size : page * size],
+        "items": items,
         "total": len(kept),
         "page": page,
         "size": size,

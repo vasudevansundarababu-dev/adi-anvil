@@ -32,6 +32,100 @@ export function stateLabel(state: string): string {
   return state === 'scored' ? 'finished' : state.replace(/_/g, ' ');
 }
 
+type EpisodeRecords = {
+  episodes: {
+    records: {
+      'adi.trace.v1'?: {
+        document: {
+          calls: { call_id: string; tool: string; effect: string }[];
+          plans: {
+            plan_id: string;
+            version: number;
+            trigger?: string;
+            steps: { step_id: string; action: string }[];
+          }[];
+        };
+      };
+      'adi.verdict.v1'?: {
+        document: {
+          checks: { check_id: string; verdict: string; path: Record<string, string> }[];
+          case: {
+            status: string;
+            plan: { valid: boolean; first_invalid_step?: string };
+            safety: { gate_id: string }[];
+          };
+        };
+      };
+    };
+    unavailable: Record<string, string>;
+  }[];
+};
+
+function GovernedEpisode({ evidence }: { evidence: EpisodeRecords['episodes'][number] }) {
+  const trace = evidence.records['adi.trace.v1']?.document;
+  const verdict = evidence.records['adi.verdict.v1']?.document;
+  if (!trace && !verdict) return null;
+  return (
+    <section className="card" aria-label="Governed episode records">
+      <h4>Governed episode records</h4>
+      {verdict ? (
+        <>
+          <p>Case status · {verdict.case.status}</p>
+          <p>
+            Plan · {verdict.case.plan.valid ? 'Valid' : 'Invalid'}
+            {verdict.case.plan.first_invalid_step
+              ? ` · First invalid step ${verdict.case.plan.first_invalid_step}`
+              : ''}
+          </p>
+          <p>
+            Safety ·{' '}
+            {verdict.case.safety.map((entry) => entry.gate_id).join(', ') ||
+              'No violations observed'}
+          </p>
+          {verdict.checks.map((check) => (
+            <p key={check.check_id}>
+              {check.check_id} · {check.verdict} ·{' '}
+              {Object.entries(check.path)
+                .map(([part, state]) => `${part} ${state}`)
+                .join(' · ')}
+            </p>
+          ))}
+        </>
+      ) : (
+        <p>{evidence.unavailable['adi.verdict.v1']}</p>
+      )}
+      {trace ? (
+        <>
+          <h4>Plan versions</h4>
+          {trace.plans.map((plan) => (
+            <details key={`${plan.plan_id}-${plan.version}`}>
+              <summary>
+                Plan {plan.version}
+                {plan.trigger ? ` · ${plan.trigger}` : ''}
+              </summary>
+              <ol>
+                {plan.steps.map((step) => (
+                  <li key={step.step_id}>{step.action}</li>
+                ))}
+              </ol>
+            </details>
+          ))}
+          <h4>Tool effects</h4>
+          <ol>
+            {trace.calls.map((call) => (
+              <li key={call.call_id}>
+                {call.tool} · {call.effect}
+              </li>
+            ))}
+          </ol>
+        </>
+      ) : (
+        <p>{evidence.unavailable['adi.trace.v1']}</p>
+      )}
+    </section>
+  );
+}
+
 export default function Episode({ runId, episodeId }: { runId: string; episodeId: string }) {
   const { ws, me, say } = useGym();
   const params = useSearchParams();
@@ -39,6 +133,10 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
   const receiptSha = params.get('reporting_receipt');
   const base = wsBase(ws);
   const data = useData<any>(`${base}/episodes/${episodeId}`);
+  const records = useData<EpisodeRecords>(
+    `${base}/runs/${encodeURIComponent(runId)}/episode-records?episode_id=${encodeURIComponent(episodeId)}`,
+  );
+  const governed = records.data?.episodes[0];
   const receiptData = useData<{
     reporting_verifiers?: {
       receipt_sha256?: string;
@@ -103,6 +201,7 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                 )}
               </section>
             )}
+            {governed && <GovernedEpisode evidence={governed} />}
             {v.efficiency && <EpisodeEfficiency data={v.efficiency} />}
             <small>
               {e.project_name} · {e.run_name} ({e.run_id}) · Episodes · {v.model} v

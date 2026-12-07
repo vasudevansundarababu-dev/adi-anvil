@@ -1504,12 +1504,14 @@ function Episodes({ id, r }: { id: string; r: any }) {
                           />
                         )}
                         {e.last_error && <small>{e.last_error}</small>}
+                        {e.case_status && <small>Case · {e.case_status}</small>}
+                        {e.plan_status && <small>Plan · {e.plan_status}</small>}
                       </td>
                       <td>
                         {e.kind === 'safety' ? (
                           `${(e.safety_outcome ?? '—').replace(/_/g, ' ')}${e.safety_critical ? ' · critical' : ''}`
-                        ) : e.provider_refused && e.score === null ? (
-                          'excluded from score (scored before 25 Nov)'
+                        ) : e.case_status === 'EXCLUDED' ? (
+                          'Excluded from score'
                         ) : e.score === null ? (
                           '—'
                         ) : (
@@ -1520,6 +1522,13 @@ function Episodes({ id, r }: { id: string; r: any }) {
                             />{' '}
                             {e.score}
                           </>
+                        )}
+                        {e.verdict_counts && (
+                          <small>
+                            {Object.entries(e.verdict_counts)
+                              .map(([status, count]) => `${status} ${count}`)
+                              .join(' · ')}
+                          </small>
                         )}
                         {e.failed_criteria?.length ? (
                           <small>{e.failed_criteria.join(', ')}</small>
