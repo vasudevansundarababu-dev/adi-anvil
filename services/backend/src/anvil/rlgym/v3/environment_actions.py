@@ -34,6 +34,26 @@ def _result_value(document, pointer):
     return document
 
 
+def _valid_argument_binding(encoding):
+    literal, per_case = "arguments" in encoding, "arguments_by_case" in encoding
+    if literal == per_case:
+        return False
+    if literal:
+        return isinstance(encoding["arguments"], dict)
+    declared = encoding["arguments_by_case"]
+    return (
+        isinstance(declared, dict)
+        and bool(declared)
+        and all(
+            isinstance(case_id, str)
+            and case_id
+            and isinstance(args, dict)
+            and args.get("case_id", case_id) == case_id
+            for case_id, args in declared.items()
+        )
+    )
+
+
 class BoundOpenEnv:
     """A sealed action plan can call only the explicit mappings for its qualified case type."""
 
@@ -86,7 +106,7 @@ class BoundOpenEnv:
                 and encoding.get("effect_class") == effect
                 and isinstance(encoding.get("operation_id"), str)
                 and bool(encoding["operation_id"])
-                and isinstance(encoding.get("arguments"), dict)
+                and _valid_argument_binding(encoding)
                 and isinstance(paths, dict)
                 and (effect != "READ" or paths.keys() == set(domain[name]["fields"]))
                 and all(
@@ -103,6 +123,20 @@ class BoundOpenEnv:
 
     def reset(self, case_id, prepared, *, case_sha256):
         self._case = None
+        selected = {}
+        for name, action in self._mapped.items():
+            arguments = (
+                action.get("arguments")
+                if "arguments" in action
+                else action["arguments_by_case"].get(case_id)
+            )
+            require(
+                isinstance(arguments, dict) and arguments.get("case_id", case_id) == case_id,
+                "CONTENT_BLOCKED",
+                "No exact compiled arguments for this reset case",
+                action=name,
+            )
+            selected[name] = arguments
         reset_content, sent = prepared
         require(
             isinstance(case_sha256, str)
@@ -129,6 +163,7 @@ class BoundOpenEnv:
         )
         content.check_echo(sent, response)
         self._case = case_id
+        self._arguments = selected
         self._identity = {key: response[key] for key in ("episode_id", "reset_generation")}
         return response
 
@@ -140,12 +175,7 @@ class BoundOpenEnv:
             "VALIDATION_FAILED",
             "No simulator operation for this logical action",
         )
-        arguments = deepcopy(action["arguments"])
-        require(
-            arguments.get("case_id", self._case) == self._case,
-            "CONTENT_BLOCKED",
-            "Compiled action points to another case",
-        )
+        arguments = deepcopy(self._arguments[logical_action])
         response = self._session.request(
             {"op": "call", "tool": action["operation_id"], "args": arguments}
         )

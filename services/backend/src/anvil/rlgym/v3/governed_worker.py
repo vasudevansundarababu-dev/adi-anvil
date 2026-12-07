@@ -32,13 +32,13 @@ def execute(
         "The approved task has no actor instructions",
     )
     require(
-        episode_records._validators()[episode_records.BINDING].is_valid(binding),
+        episode_records.binding_valid(binding),
         "CONTENT_BLOCKED",
         "The worker requires a verified effective binding",
     )
     require(
         binding["environment"]["version"] == environment_pins["environment_version_id"]
-        and binding["dataset"]["sha256"] == environment_pins["dataset_sha256"],
+        and binding["environment"]["seed_snapshot_sha256"] == environment_pins["dataset_sha256"],
         "CONTENT_BLOCKED",
         "The episode's effective binding does not identify this simulator dataset",
     )
@@ -142,3 +142,159 @@ def execute(
         "review_evidence": (sealed.get("collections") or {}).get("case_review"),
         "studio_sealed": sealed["studio_sealed"],
     }
+
+
+def execute_pinned(c, ws, episode, binding_sha256, session, provider, **case_inputs):
+    """Verify the admission seal before calling the model and persist the observed trace."""
+    binding = episode_records.bound_episode(c, ws, episode, binding_sha256)
+    observed = execute(
+        session, provider, binding=binding, case_id=episode["case_id"], **case_inputs
+    )
+    episode_records.store(c, ws, episode["id"], {episode_records.TRACE: observed["trace_v1"]})
+    return observed
+
+
+# Test harnesses can inject a language-model reply source without model network access.
+PROVIDER_FACTORY = None
+
+
+def provider_available(models):
+    return (
+        PROVIDER_FACTORY is not None
+        and GRADER_FACTORY is not None
+        and all(model.get("provider") == "mock" for model in models)
+    )
+
+
+def store_inputs(c, ws, run_id, document):
+    """Freeze protected case inputs in the workspace transaction, outside the public manifest."""
+    from fastapi.encoders import jsonable_encoder
+    from psycopg.types.json import Jsonb
+
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    document = jsonable_encoder(document)
+    digest = jcs_sha256(document)
+    c.execute(
+        "INSERT INTO runs.governed_run_inputs(workspace_id,run_id,inputs_sha256,document) VALUES(%s,%s,%s,%s)",
+        (ws, run_id, digest, Jsonb(document)),
+    )
+    return digest
+
+
+def read_inputs(c, ws, run_id, digest):
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    row = c.execute(
+        "SELECT inputs_sha256,document FROM runs.governed_run_inputs WHERE workspace_id=%s AND run_id=%s",
+        (ws, run_id),
+    ).fetchone()
+    require(
+        row and row["inputs_sha256"] == jcs_sha256(row["document"]) == digest,
+        "CONTENT_BLOCKED",
+        "The sealed governed run inputs no longer match admission",
+    )
+    return row["document"]
+
+
+GRADER_FACTORY = None
+
+
+def perform(c, ws, episode, manifest, actor, session, max_tool_calls):
+    """Execute only an admitted governed case. The private grader is called after the model has exited."""
+    pins = manifest["governed_v3"]
+    model = next(
+        item
+        for item in manifest["models"]
+        if item["system_id"] == episode["system_id"]
+        and item["version"] == episode["system_version"]
+    )
+    require(
+        provider_available([model]),
+        "CONTENT_BLOCKED",
+        "The governed provider or grader is unavailable",
+    )
+    data = read_inputs(c, ws, episode["run_id"], pins["inputs_sha256"])
+    case = data["cases"][episode["case_id"]]
+    artifact = data["artifact"]
+    provider = PROVIDER_FACTORY(model)
+    binding = episode_records.bound_episode(
+        c, ws, episode, pins["episode_bindings"].get(episode["id"])
+    )
+    observed = execute(
+        session,
+        provider,
+        binding=binding,
+        case_id=episode["case_id"],
+        artifact=artifact,
+        artifact_sha256=data["artifact_sha256"],
+        environment_pins=artifact["environment_action_bindings"],
+        case_type=case["application_type"],
+        prepared=data["reset_by_case"][case["case_id"]],
+        case_sha256=case["reset_digest"],
+        planning_problem=data["planning_problems"][case["case_id"]],
+        actor_assignment=actor["assignment"],
+        max_tool_calls=max_tool_calls,
+    )
+    grade = GRADER_FACTORY(observed, data["truth"][case["case_id"]], artifact)
+    require(
+        episode_records._validators()[episode_records.VERDICT].is_valid(grade),
+        "CONTENT_BLOCKED",
+        "The governed grader did not return a valid verdict",
+    )
+    observed["governed_verdict"] = grade
+    return observed
+
+
+def persist_verdict(c, ws, episode, bundle, evidence_ref):
+    """Record the governed verdict into the existing scoring pass without opening a legacy grading path."""
+    from psycopg.types.json import Jsonb
+
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.scoring import service as scoring
+
+    verdict = bundle["governed_verdict"]
+    episode_records.store(
+        c,
+        ws,
+        episode["id"],
+        {episode_records.TRACE: bundle["trace_v1"], episode_records.VERDICT: verdict},
+    )
+    active_pass = scoring.latest_pass(c, episode["run_id"])
+    require(active_pass, "CONTENT_BLOCKED", "The run has no governed scoring pass")
+    applicable = [check for check in verdict["checks"] if check["verdict"] != "DECLARED_GAP"]
+    successes = sum(check["verdict"] == "PASS" for check in applicable)
+    scored = verdict["case"]["status"] == "scored" and bool(applicable)
+    for check in applicable:
+        cid = check["check_id"]
+        passed = check["verdict"] == "PASS"
+        c.execute(
+            """INSERT INTO scoring.criterion_receipts(episode_id,pass_id,workspace_id,criterion_id,
+                    configuration_id,configuration_version,verdict,points,weight,evidence_refs,detail,receipt_sha256,block_lines)
+               VALUES(%s,%s,%s,%s,%s,1,%s,%s,1,%s,%s,%s,'[]')""",
+            (
+                episode["id"],
+                active_pass["id"],
+                ws,
+                cid,
+                "governed-v3",
+                "pass" if passed else "fail",
+                int(passed),
+                Jsonb([evidence_ref]),
+                Jsonb({"governed_verdict": check["verdict"]}),
+                jcs_sha256(check),
+            ),
+        )
+    c.execute(
+        """INSERT INTO scoring.episode_scores(episode_id,pass_id,workspace_id,score,passed,blocked_reasons,failed_criteria)
+           VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+        (
+            episode["id"],
+            active_pass["id"],
+            ws,
+            100 * successes / len(applicable) if scored else None,
+            verdict["case"]["case_pass"] if scored else False,
+            Jsonb([] if scored else ["governed: " + verdict["case"]["status"]]),
+            [check["check_id"] for check in applicable if check["verdict"] != "PASS"],
+        ),
+    )

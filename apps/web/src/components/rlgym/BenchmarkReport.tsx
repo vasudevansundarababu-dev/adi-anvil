@@ -289,6 +289,7 @@ type GovernedReport = {
   rows: GovernedRow[];
   verdict_counts: Record<string, number>;
   variant_cohorts?: Record<string, number> | Unavailable;
+  case_origin_counts?: Record<string, number>;
   plan_matrix: { valid: boolean; followed: boolean; episodes: number }[];
 };
 
@@ -307,6 +308,14 @@ function GovernedResults({ run, view }: { run: string; view: GovernedReport }) {
             : Object.entries(view.variant_cohorts)
                 .map(([kind, count]) => `${kind} ${count}`)
                 .join(' · ')}
+        </p>
+      )}
+      {view.case_origin_counts && (
+        <p>
+          Case origins ·{' '}
+          {Object.entries(view.case_origin_counts)
+            .map(([origin, count]) => `${origin.replaceAll('_', ' ')} ${count}`)
+            .join(' · ')}
         </p>
       )}
       <h4>Result and path</h4>
