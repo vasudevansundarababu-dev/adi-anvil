@@ -11,7 +11,7 @@ from anvil.rlgym.live.gateway import Completion
 from anvil.rlgym.runs import service as runs
 from anvil.rlgym.runs.worker import seal
 from anvil.rlgym.scoring import service as scoring
-from anvil.rlgym.v3 import trace_skills
+from anvil.rlgym.v3 import episode_records, trace_skills
 from anvil.rlgym.v3.fixture_reader import check_database
 from anvil.rlgym.v3.fixture_safety import SafetyReceipt
 from anvil.rlgym.v3.grade import GradedCase
@@ -190,6 +190,15 @@ def store(c, ws, actor, suite_id, episodes, *, ledger_id, safety_results=()):
             """INSERT INTO runs.sealed_evidence(episode_id,workspace_id,try,bundle_ref,sealed_sha256,
                    tokens_in,tokens_out,cost_usd,timings,synthetic) VALUES(%s,%s,1,%s,%s,0,0,0,'{}',true)""",
             (eid, ws, ref, digest),
+        )
+        episode_records.store(
+            c,
+            ws,
+            eid,
+            {
+                episode_records.TRACE: e.trace,
+                episode_records.VERDICT: e.graded.verdict,
+            },
         )
         case = e.graded.verdict["case"]
         excluded = case["status"] == "EXCLUDED"
