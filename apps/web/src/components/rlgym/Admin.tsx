@@ -1,7 +1,6 @@
 'use client';
 
 import Link from 'next/link';
-import { EdgeCaseForm, edgeBody, edgeReady, emptyEdge, type EdgeParts } from './EdgeCase';
 import { useEffect, useState } from 'react';
 import LiveApprovals from './Live';
 import PluginsPanel from './Plugins';
@@ -1553,14 +1552,8 @@ function Templates() {
 }
 
 function TemplatePage({ tid, version }: { tid: string; version: string }) {
-  const { ws, say } = useGym();
-  const { data, error, reload } = useData<any>(
-    `${wsBase(ws)}/templates/${tid}/versions/${version}`,
-  );
-  const [summary, setSummary] = useState('');
-  const [evidence, setEvidence] = useState('');
-  const [edge, setEdge] = useState<EdgeParts>(emptyEdge);
-  const [failure, setFailure] = useState<GymApiError | null>(null);
+  const { ws } = useGym();
+  const { data, error } = useData<any>(`${wsBase(ws)}/templates/${tid}/versions/${version}`);
   const list_tcrit = useClientList<any>(data?.criteria, {
     name: 'tcrit',
     text: (r) => `${r.criterion_id ?? ''} ${r.rule ?? ''}`,
@@ -1707,45 +1700,6 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
                   ))}
                 </>
               )}
-              <h4>Send to Studio inbox (new case kind)</h4>
-              <small>
-                The current template version is final: the item changes nothing now and reaches
-                tasks only as a new template version.
-              </small>
-              <label>
-                Summary
-                <textarea value={summary} onChange={(e) => setSummary(e.target.value)} rows={2} />
-              </label>
-              <label>
-                Evidence (episodes, the case and why it is a new kind)
-                <input value={evidence} onChange={(e) => setEvidence(e.target.value)} />
-              </label>
-              <EdgeCaseForm value={edge} onChange={setEdge} lists={data.slice_lists ?? undefined} />
-              <button
-                disabled={!summary.trim() || !edgeReady(edge, true)}
-                onClick={async () => {
-                  setFailure(null);
-                  try {
-                    const item = await send('POST', `${wsBase(ws)}/inbox-items`, {
-                      kind: 'new_case_kind',
-                      template_id: data.template_id,
-                      version: data.version,
-                      summary,
-                      evidence: { why: evidence },
-                      edge_case: edgeBody(edge),
-                    });
-                    say(`New case kind item ${item.id} queued for Studio.`);
-                    setSummary('');
-                    setEdge(emptyEdge);
-                    reload();
-                  } catch (e) {
-                    setFailure(e as GymApiError);
-                  }
-                }}
-              >
-                Send to Studio inbox
-              </button>
-              <Failure error={failure} />
             </section>
           </main>
         </div>

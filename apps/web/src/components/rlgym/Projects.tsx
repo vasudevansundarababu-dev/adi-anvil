@@ -18,8 +18,6 @@ import {
   useGym,
 } from './ui';
 import { HowScored, ScoredBy } from './Scoring';
-import { GraderWorkbench } from './Workbench';
-import { RubricCriteria, TaskV2 } from './RubricViews';
 import { PageHelp } from './help';
 
 function caseText(sel: any) {
@@ -418,22 +416,15 @@ function TaskDetail({ project, taskId }: { project: string; taskId: string }) {
                 <Hash value={data.task.package_sha256} />
               </dd>
             </dl>
-            {data.v2 ? (
-              <TaskV2 project={project} v2={data.v2} />
-            ) : (
-              <>
-                <section className="card">
-                  <h4>As the agent sees it</h4>
-                  <PartView value={data.actor} labels={ACTOR_LABELS} />
-                </section>
-                <section className="card">
-                  <h4>
-                    Rubric and expected result{' '}
-                    <Badge state="deprecated" label={data.private_label} />
-                  </h4>
-                  <PartView value={data.private} labels={PRIVATE_LABELS} />
-                </section>
-              </>
+            <section className="card">
+              <h4>As the agent sees it</h4>
+              <PartView value={data.actor} labels={ACTOR_LABELS} />
+            </section>
+            {data.private && (
+              <section className="card">
+                <h4>Stored expected result</h4>
+                <PartView value={data.private} labels={PRIVATE_LABELS} />
+              </section>
             )}
             {data.workflow && (data.workflow.nodes ?? []).length > 0 && (
               <section className="card">
@@ -770,11 +761,7 @@ function SelectionRules({
                 </ul>
               </details>
             )}
-            <GraderWorkbench project={project} criteria={view.data.criteria} />
           </section>
-          {view.data.rubric_criteria && (
-            <RubricCriteria project={project} rows={view.data.rubric_criteria} reload={reload} />
-          )}
           <section className="card">
             <h4>Overrides</h4>
             <>

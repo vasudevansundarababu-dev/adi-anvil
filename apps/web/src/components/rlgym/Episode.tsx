@@ -4,8 +4,6 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { GymApiError, send, wsBase } from './api';
-import { PolicyMapRecord } from './PolicyMap';
-import { EpisodeRubric } from './RubricViews';
 import { EpisodeEfficiency } from './Efficiency';
 import { Badge, Failure, Hash, Loading, useData, useGym, ClientRows, ShowMore } from './ui';
 
@@ -224,7 +222,6 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                 ) : null}
               </section>
             )}
-            <PolicyMapRecord record={v.policy_map} />
             {/* A template without a workflow (e.g. a v2 template) has no path to show. */}
             {v.path.nodes.length > 0 && (
               <section className="card">
@@ -262,7 +259,6 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                 )}
               </section>
             )}
-            {v.rubric && <EpisodeRubric r={v.rubric} />}
             <div className="grid2">
               {!v.rubric && (
                 <section className="card">

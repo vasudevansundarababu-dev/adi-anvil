@@ -7,7 +7,6 @@ import { GymApiError, send, short, startAction, when, wsBase } from './api';
 import Episode from './Episode';
 import Report from './Report';
 import Sme from './Sme';
-import { PolicyMapSummary } from './PolicyMap';
 import {
   Badge,
   Failure,
@@ -25,7 +24,6 @@ import {
 import { HowScored, ScoredBy } from './Scoring';
 import { Verification } from './Verification';
 import { PageHelp } from './help';
-import { RunDrafts } from './Workbench';
 import { EfficiencyReport } from './Efficiency';
 
 // Runs (SCREENS 3.17-3.21): list, New run with the admission checklist, Compare, and the run page (Overview, Report,
@@ -952,7 +950,6 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
                 }
               />
               {tab === 'overview' && <Overview r={r} />}
-              {tab === 'overview' && <RunDrafts run={r} />}
               {tab === 'report' && <Report id={id} rest={rest} />}
               {tab === 'episodes' &&
                 (rest[0] ? <Episode runId={id} episodeId={rest[0]} /> : <Episodes id={id} r={r} />)}
@@ -1184,7 +1181,6 @@ function Overview({ r }: { r: any }) {
           ))}
         </section>
       )}
-      <PolicyMapSummary summary={r.policy_maps} />
       {r.statistics.systems.length > 0 && (
         <div className="grid3">
           {r.statistics.systems.map((s: any) => (

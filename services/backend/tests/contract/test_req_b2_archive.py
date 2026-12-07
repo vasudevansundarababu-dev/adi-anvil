@@ -25,17 +25,13 @@ MUTATIONS = [
     ("DELETE", f"suite-versions/{ROW}", {}),
     ("PATCH", f"suite-versions/{ROW}", {}),
     ("POST", "actions", {"kind": "rescore", "subject": RUN}),
-    ("POST", "actions", {"kind": "draft_rescore", "subject": RUN}),
     ("POST", "comparisons", {"baseline": RUN, "compared": "run-1002"}),
     ("POST", "comparisons", {"baseline": "run-1002", "compared": RUN}),
     ("POST", f"episodes/{RUN}-e0001/inbox-items", {}),
-    ("POST", "grader-drafts/draft-fixture/propose", {}),
-    ("POST", "grader-promotions/promotion-fixture/decide", {}),
     ("POST", "inbox-items", {"project_id": PROJECT}),
     ("POST", "inbox-items", {"suite_version_id": ROW}),
     ("POST", "packages", {"run_ids": ["run-1002", RUN]}),
     ("POST", f"projects/{PROJECT}/exports", {}),
-    ("POST", f"projects/{PROJECT}/grader-drafts", {}),
     ("POST", f"projects/{PROJECT}/suites", {}),
     ("POST", "rule-overrides", {"project_id": PROJECT}),
     ("POST", "rule-overrides/ov-0001/decision", {}),
@@ -43,7 +39,6 @@ MUTATIONS = [
     ("POST", "runs", {"project_id": PROJECT, "suite_version_id": ROW}),
     ("POST", "runs", {"project_id": "prj_active", "suite_version_id": ROW}),
     ("POST", f"runs/{RUN}/cancel", {}),
-    ("POST", f"runs/{RUN}/draft-rescore", {}),
     ("POST", f"runs/{RUN}/report/jobs", {}),
     ("POST", f"runs/{RUN}/report/jobs/{ROW}/cancel", {}),
     ("POST", f"runs/{RUN}/report/pdf", {}),
@@ -172,6 +167,22 @@ def test_req_b2_archived_write_refused_and_active_path_unchanged(
         baseline.json()["error"]["code"],
     )
     assert active.status_code < 500
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", f"projects/{PROJECT}/grader-drafts"),
+        ("POST", f"projects/{PROJECT}/grader-drafts"),
+        ("POST", "grader-drafts/draft-fixture/propose"),
+        ("POST", "grader-promotions/promotion-fixture/decide"),
+        ("POST", f"runs/{RUN}/draft-rescore"),
+        ("GET", f"runs/{RUN}/draft-passes/pass-fixture"),
+    ],
+)
+def test_req_b3_retired_workbench_routes_return_404(client, method, path):
+    http, _ = client
+    assert http.request(method, f"{BASE}/{path}").status_code == 404
 
 
 def test_req_b2_archive_report_is_read_from_storage(client, monkeypatch):

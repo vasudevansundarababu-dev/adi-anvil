@@ -23,16 +23,6 @@ _ENTITIES = {
            ON r.id=e.run_id AND r.workspace_id=e.workspace_id WHERE e.workspace_id=%s AND e.id=%s""",
         False,
     ),
-    "grader-drafts": (
-        "draft_id",
-        "SELECT project_id FROM catalog.grader_drafts WHERE workspace_id=%s AND id=%s",
-        False,
-    ),
-    "grader-promotions": (
-        "promotion_id",
-        "SELECT project_id FROM catalog.grader_promotions WHERE workspace_id=%s AND id=%s",
-        False,
-    ),
     "rule-overrides": (
         "oid",
         "SELECT project_id FROM projects.rule_overrides WHERE workspace_id=%s AND short_id=%s",
