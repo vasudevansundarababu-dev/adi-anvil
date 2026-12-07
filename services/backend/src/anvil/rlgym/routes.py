@@ -3,8 +3,9 @@ webhook and qualification routes. People use an OIDC session or a personal Admin
 CSRF. Studio and ADI Forge use client keys. Every POST/PUT carries an Idempotency-Key."""
 
 import json
+from typing import Annotated
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
@@ -573,6 +574,15 @@ def routes():
                 ),
                 request,
             )
+
+    @r.get(W + "/catalog/execution-capabilities")
+    def execution_capabilities(
+        ws: str,
+        request: Request,
+        sha256: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None,
+    ):
+        with scope(request, ws, services=STUDIO):
+            return ok(evaluators.execution_capabilities(sha256), request)
 
     @r.get(W + "/catalog/evaluators")
     def evaluator_list(
