@@ -242,3 +242,35 @@ def test_req_i7_a69_review_mount_pull_uses_only_grader_and_exact_canonical_relea
     with pytest.raises(GymError, match="distinct Studio grader credential"):
         integrations.studio_fixture_review(release)
     assert len(read) == 1
+
+
+def test_req_e5_a68_observation_gap_is_reported_separately_and_blocks_normal_release(
+    monkeypatch, release_document
+):
+    document, _ = release_document
+    document["cases"][0]["review_evidence_sha256"] = "7" * 64
+    document["source_observation_gaps"] = [
+        {
+            "check_id": "pattern",
+            "id": "rapid_movement_classification",
+            "reason": "source_gap",
+            "dependency_ref": "A68 RAPID-MOVEMENT",
+            "source_locators": ["INV-01 step 2"],
+            "source_sha256": "8" * 64,
+        }
+    ]
+    manifest = case_manifest.CaseManifest.model_validate(document)
+    assert manifest.cases[0].review_evidence_sha256 == "7" * 64
+    proof = case_manifest.fixture_provenance(manifest, {"C2": {"expected": []}})
+    assert proof["source_gap_count"] == 0 and proof["source_observation_gap_count"] == 1
+    monkeypatch.setattr(
+        case_manifest.integrations,
+        "studio_case_manifest",
+        lambda _: (document, jcs_sha256(document)),
+    )
+    with pytest.raises(GymError, match="unresolved policy source gaps"):
+        case_manifest.load(
+            document["release_sha256"],
+            bundle_digest=document["bundle_sha256"],
+            dataset=document["dataset"],
+        )
