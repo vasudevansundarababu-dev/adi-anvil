@@ -6,8 +6,7 @@ import pytest
 
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.scoring import kinds
-from anvil.rlgym.v3.plan_validate import FixtureExecution
-from anvil.rlgym.v3.plan_validate import observed_action
+from anvil.rlgym.v3.plan_validate import FixtureExecution, observed_action
 
 
 @pytest.fixture

@@ -1,11 +1,11 @@
 """Verify immutable Studio compile documents over the existing local integration."""
 
-import httpx
-import pytest
 import os
 from uuid import uuid4
 
+import httpx
 import psycopg
+import pytest
 from fastapi.testclient import TestClient
 
 from anvil.rlgym import integrations
@@ -216,9 +216,10 @@ def test_req_i4_v3_activation_is_persisted_and_immutable(documents, monkeypatch)
         ).fetchall() == [(bundle, protocol, {artifact_sha: artifact})]
         set_scope(db, str(uuid4()))
         assert not db.execute("SELECT receipt FROM catalog.compiled_bundles").fetchall()
+    from psycopg.rows import dict_row
+
     from anvil.rlgym.common import Actor
     from anvil.rlgym.v3.fixture_suite import prepare
-    from psycopg.rows import dict_row
 
     with psycopg.connect(dsn, row_factory=dict_row) as db:
         db.execute("SET LOCAL ROLE anvil_app")

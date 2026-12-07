@@ -5,14 +5,15 @@ import json
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft202012Validator, FormatChecker
+from referencing import Registry, Resource
+
 from anvil.rlgym.v3.scripted import (
     EXPECTED_VERDICTS,
     fault_trajectory,
     replay,
     truth_trajectory,
 )
-from jsonschema import Draft202012Validator, FormatChecker
-from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parents[4]
 CONTRACTS = ROOT / "contracts/studio-v3/schemas"
