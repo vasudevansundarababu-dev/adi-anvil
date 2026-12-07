@@ -298,6 +298,13 @@ def studio_case_manifest(release_sha256):
     )
 
 
+def studio_fixture_review(release_sha256):
+    _require_digest(release_sha256)
+    return _studio_benchmark_document(
+        f"/releases/{release_sha256}/fixture-review", _grader_headers(), exact_wire=True
+    )
+
+
 def studio_release_case_artifact(kind, digest):
     _require_digest(digest)
     if kind not in {"planning-problems", "case-truth"}:

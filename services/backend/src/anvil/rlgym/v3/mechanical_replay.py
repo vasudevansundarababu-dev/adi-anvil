@@ -2,11 +2,13 @@
 
 import re
 import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from anvil.rlgym import integrations
 from anvil.rlgym.common import require
-from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.plugins.contract import jcs, jcs_sha256
 from anvil.rlgym.runs import content, images, openenv
 from anvil.rlgym.v3 import case_manifest, fixture_trace, run_pins
 from anvil.rlgym.v3.environment_actions import BoundOpenEnv
@@ -122,6 +124,7 @@ def prepare(c, activation, tables, release_sha256, approvals):
                 content.reset_content(environment_spec=spec, case=reset),
             )
         )
+    review = _review_inputs(release_sha256, activation["envelope"]["template"], artifact, releases)
     return {
         "release_sha256": release_sha256,
         "manifest_sha256": digest,
@@ -137,22 +140,68 @@ def prepare(c, activation, tables, release_sha256, approvals):
         "_cases": releases,
         "_artifact": artifact,
         "_artifact_sha256": artifact_digest,
+        **({"review_inputs_sha256": review[1], "_review": review} if review else {}),
     }
+
+
+def _review_inputs(release, template, artifact, cases):
+    expected = {}
+    for case, _, row, _ in cases:
+        actions = artifact["domains"][case.application_type]["actions"]
+        review_ids = {
+            actions[step]["target"]
+            for step in row["truth"]["valid_plan"]["steps"]
+            if actions[step]["effect_class"] == "HUMAN_REVIEW"
+        }
+        require(len(review_ids) <= 1, "CONTENT_BLOCKED", "A simulator case can pin one reviewer")
+        if review_ids:
+            expected[case.case_id] = {
+                "case_truth_ref": case.truth_digest,
+                "template_ref": template["sha256"],
+                "review_check_id": next(iter(review_ids)),
+            }
+    if not expected:
+        return None
+    documents = {
+        pin[key] for pin in expected.values() for key in ("case_truth_ref", "template_ref")
+    }
+    payload, digest = integrations.studio_fixture_review(release)
+    require(
+        set(payload) == {"schema_version", "cases", "documents"}
+        and payload["schema_version"] == "adi.fixture-review-inputs.v1"
+        and payload["cases"] == expected
+        and isinstance(payload["documents"], dict)
+        and payload["documents"].keys() == documents
+        and all(jcs_sha256(body) == sha for sha, body in payload["documents"].items()),
+        "HASH_MISMATCH",
+        "The protected Studio reviewer inputs differ from the released case and template pins",
+    )
+    return payload, digest
 
 
 def exercise(proof):
     env = proof["_environment"]
     recipe = openenv.recipe(env, True)
     image = openenv.check_image(env, recipe)
-    container, _ = openenv.start_instance(f"g3rm-{uuid4().hex[:16]}", env, image, True)
-    try:
-        return [
-            _exercise_case(container, recipe, proof, case, attempt, row, reset)
-            for case, line, row, reset in proof["_cases"]
-            for attempt in line["attempts"]
-        ]
-    finally:
-        images.stop_instance(container)
+    with TemporaryDirectory(prefix="adi-fixture-review-") as private:
+        options = {}
+        if review := proof.get("_review"):
+            path = Path(private, "inputs.json")
+            path.write_bytes(jcs(review[0]).encode("utf-8"))
+            # The non-root simulator can read the one file. The host directory stays private.
+            path.chmod(0o444)
+            options["fixture_review"] = (path, review[1])
+        container, _ = openenv.start_instance(
+            f"g3rm-{uuid4().hex[:16]}", env, image, True, **options
+        )
+        try:
+            return [
+                _exercise_case(container, recipe, proof, case, attempt, row, reset)
+                for case, line, row, reset in proof["_cases"]
+                for attempt in line["attempts"]
+            ]
+        finally:
+            images.stop_instance(container)
 
 
 def _matches_observation(action, result, expected_facts):
@@ -195,9 +244,29 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             "CONTENT_BLOCKED",
             "The released simulator procedure did not pass the native plan gate",
         )
-        dispatched = []
+        dispatched, harness_waits = [], 0
         for step in steps:
             if step in pins["virtual_action_ids"][case.application_type]:
+                if domain["actions"][step]["effect_class"] == "HUMAN_REVIEW":
+                    review = proof.get("_review")
+                    require(
+                        review and case.case_id in review[0]["cases"],
+                        "CONTENT_BLOCKED",
+                        "The virtual review has no verified private fixture source",
+                    )
+                    delay = 5 + int(case.truth_digest[:4], 16) % 11
+                    waited = session.request(
+                        {"op": "call", "tool": "clock.wait", "args": {"minutes": delay}}
+                    )
+                    require(
+                        waited.get("ok")
+                        and waited.get("studio_trace_identity")
+                        == {key: recorded[key] for key in ("episode_id", "reset_generation")},
+                        "CONTENT_BLOCKED",
+                        "The trusted clock advance did not apply to the exact reviewer reset",
+                    )
+                    dispatched.append("clock.wait")
+                    harness_waits += 1
                 continue
             require(
                 gate.intercept(step, {}) is None,
@@ -261,6 +330,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             "reset_generation": recorded["reset_generation"],
             "studio_trace_sha256": sealed["sealed_sha256"],
             "tool_count": len(dispatched),
+            **({"review_harness_waits": harness_waits} if harness_waits else {}),
             **(
                 {"review_history_sha256": jcs_sha256([review["history"] for review in reviews])}
                 if needs_review
