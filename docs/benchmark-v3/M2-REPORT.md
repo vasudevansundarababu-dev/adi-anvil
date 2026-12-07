@@ -1,6 +1,6 @@
 # M2 RL Gym verification
 
-Topic `automation/m2-report-dry-run-rlgym` starts at M1 `90e3af1ba2fc4bed5d95f73b0d80a6be6a3e0fd9`. This report is in progress. The eight-fixture G2 acceptance requires the E01–E16 scorecard, 13-skill profile, and isolated faults.
+Topic `codex/m2-report-dry-run-rlgym` starts at M1 `90e3af1ba2fc4bed5d95f73b0d80a6be6a3e0fd9`. This report is in progress. The eight-fixture G2 acceptance requires the E01–E16 scorecard, 13-skill profile, and isolated faults.
 
 ## M2-T9 · REQ-V1, REQ-G3
 
@@ -35,3 +35,26 @@ $ python -m pytest -p no:cacheprovider -q services/backend/tests/contract/test_r
 2 passed in 0.40s
 exit 0
 ```
+
+## M2-T11 · REQ-G4
+
+The fixture-only scripted replay validates case truth against an exact applicable-check set and the corresponding results. It also checks the final decision, route, exact pinned plan step IDs and that each fact citation resolves to a call in the trace. It can construct all six specified isolated mutations only when the required provenance binding is explicit. Wrong-order dependencies, false citation call IDs, human-review checks, and safety call bindings are never inferred from operation names. The replay envelope says `provider_mode=not_invoked`; this synthetic path is not model performance.
+
+The existing `anvil.fixtures.trusted` loader verifies fixed v1 fixture bytes at `services/backend/src/anvil/fixtures.py:27–38`. The v2 reset-content verifier at `services/backend/src/anvil/rlgym/runs/content.py:6–16,26–38` validates pinned content, not trace.v1 replay. The new helper is therefore an isolated no-provider replay path, not a call through the production inference worker.
+
+```text
+$ PYTHONPATH=services/backend/src UV_CACHE_DIR=/private/tmp/rlgym-m2-uvcache uv run --offline --project services/backend python -m pytest -p no:cacheprovider -q services/backend/tests/contract/test_req_g4_scripted_trajectories.py
+.............                                                            [100%]
+13 passed in 0.05s
+exit 0
+
+$ UV_CACHE_DIR=/private/tmp/rlgym-m2-uvcache RUFF_CACHE_DIR=/private/tmp/rlgym-m2-ruffcache uv run --offline --project services/backend ruff check --isolated --line-length 100 --target-version py312 services/backend/src/anvil/rlgym/v3/scripted.py services/backend/tests/contract/test_req_g4_scripted_trajectories.py
+All checks passed!
+exit 0
+
+$ UV_CACHE_DIR=/private/tmp/rlgym-m2-uvcache RUFF_CACHE_DIR=/private/tmp/rlgym-m2-ruffcache uv run --offline --project services/backend ruff format --isolated --line-length 100 --check services/backend/src/anvil/rlgym/v3/scripted.py services/backend/tests/contract/test_req_g4_scripted_trajectories.py
+2 files already formatted
+exit 0
+```
+
+T11 structural controls use one existing UC1 fixture only. Studio's eight-family T5 exposure manifests and the actual compile artifacts remain separate acceptance inputs; these nine tests do not qualify G2 or establish any live model outcome.
