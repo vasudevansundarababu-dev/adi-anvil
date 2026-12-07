@@ -134,3 +134,42 @@ def by_hash(ctx, digest):
     ).fetchone()
     require(row, "NOT_FOUND", "Episode record not found")
     return _disclose(ctx, row)
+
+
+def store_admission_bindings(c, ws, run_id, qualified):
+    """Pin every scheduled episode to its exact model and attempt before worker dispatch."""
+    rows = c.execute(
+        """SELECT id,system_id,system_version,attempt FROM runs.episodes
+           WHERE workspace_id=%s AND run_id=%s ORDER BY id""",
+        (ws, run_id),
+    ).fetchall()
+    require(rows, "ADMISSION_REFUSED", "A governed run must contain a scheduled episode")
+    documents = {
+        row["id"]: qualified.for_episode(row["system_id"], row["system_version"], row["attempt"])
+        for row in rows
+    }
+    for episode, binding in documents.items():
+        store(c, ws, episode, {BINDING: binding})
+    return {episode: jcs_sha256(binding) for episode, binding in documents.items()}
+
+
+def bound_episode(c, ws, episode, expected):
+    row = c.execute(
+        """SELECT document,record_sha256 FROM runs.episode_records
+           WHERE workspace_id=%s AND episode_id=%s AND schema_id=%s""",
+        (ws, episode["id"], BINDING),
+    ).fetchone()
+    require(
+        row and expected and jcs_sha256(row["document"]) == row["record_sha256"] == expected,
+        "CONTENT_BLOCKED",
+        "The admitted episode has no matching sealed effective binding",
+    )
+    binding = row["document"]
+    require(
+        binding["model"]
+        == {"system_id": episode["system_id"], "version": episode["system_version"]}
+        and binding["attempt"] == episode["attempt"],
+        "CONTENT_BLOCKED",
+        "The sealed binding does not describe this model and attempt",
+    )
+    return binding

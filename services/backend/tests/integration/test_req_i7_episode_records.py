@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 from uuid import uuid4
 
 import psycopg
@@ -89,6 +90,17 @@ def test_req_i7_episode_records_are_schema_checked_scoped_and_readable_by_run_an
         set_scope(c, ws)
         with pytest.raises(GymError, match="Invalid episode document"):
             records.store(c, ws, episode, {records.BINDING: {}})
+        qualified = SimpleNamespace(
+            for_episode=lambda system, version, attempt: documents[records.BINDING]
+        )
+        binding_pins = records.store_admission_bindings(c, ws, run, qualified)
+        episode_row = {"id": episode, "system_id": "scripted", "system_version": 1, "attempt": 1}
+        assert (
+            records.bound_episode(c, ws, episode_row, binding_pins[episode])
+            == documents[records.BINDING]
+        )
+        with pytest.raises(GymError, match="does not describe this model"):
+            records.bound_episode(c, ws, {**episode_row, "attempt": 2}, binding_pins[episode])
         records.store(c, ws, episode, documents)
         records.store(c, ws, episode, documents)
         with pytest.raises(GymError, match="Episode record is immutable"):
