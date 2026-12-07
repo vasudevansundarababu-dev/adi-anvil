@@ -23,6 +23,11 @@ from anvil.rlgym.common import (
     verify_signature,
 )
 from anvil.rlgym.projects import service as projects
+from anvil.rlgym.v3.archive import (
+    require_writable_project,
+    require_writable_runs,
+    require_writable_suite,
+)
 
 W = "/api/v1/workspaces/{ws}"
 STUDIO = ("studio",)
@@ -215,6 +220,7 @@ def routes():
     @r.post(W + "/rule-overrides", status_code=201)
     def override_request(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws) as ctx:
+            require_writable_project(ctx.c, ctx.ws, body.get("project_id"))
             return ok(
                 idempotent(
                     ctx,
@@ -369,6 +375,8 @@ def routes():
     def inbox_create(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws) as ctx:
             ctx.actor.require_person()
+            require_writable_project(ctx.c, ctx.ws, body.get("project_id"))
+            require_writable_suite(ctx.c, ctx.ws, body.get("suite_version_id"))
             if (
                 body.get("kind") == "environment_defect"
                 and body.get("environment_version")
@@ -433,6 +441,8 @@ def routes():
         from anvil.rlgym import actions
 
         with scope(request, ws) as ctx:
+            if body.get("kind") in ("rescore", "draft_rescore"):
+                require_writable_runs(ctx.c, ctx.ws, body.get("subject"))
             return ok(
                 idempotent(
                     ctx,

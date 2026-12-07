@@ -13,7 +13,7 @@ import psycopg
 import pytest
 from psycopg.rows import dict_row
 from pydantic import SecretStr
-from test_rlgym_v2 import PROJECT, exported, person, post, ws  # noqa: F401
+from test_rlgym_v2 import PROJECT, activated, exported, person, post, ws  # noqa: F401
 from test_rlgym_v2_runs import lineup, small_suite  # noqa: F401
 
 from anvil.config import setting
@@ -185,7 +185,7 @@ def test_a_live_run_records_spend_and_stops_at_its_cap(live_model):
     over = next(i for i in check["items"] if i["key"] == "live_approval")
     assert (
         not over["ok"] and "above the per-run cap" in over["detail"]
-    )  # 8 × $0.02 projected > $0.01
+    )  # Ten episodes at $0.02 each exceed $0.01.
     post(
         person("admin-2"),
         base + f"/live/approvals/{a['id']}/revoke",
@@ -221,7 +221,7 @@ def test_a_live_run_records_spend_and_stops_at_its_cap(live_model):
 
 def test_admission_refuses_when_the_total_cap_has_too_little_left(live_model):
     base = live_model["base"]
-    a = approve(base, "admin-2", per_run_cap_usd=0.16, total_cap_usd=0.16).json()["data"]
+    a = approve(base, "admin-2", per_run_cap_usd=0.25, total_cap_usd=0.25).json()["data"]
     with psycopg.connect(setting("MIGRATION_DATABASE_URL"), row_factory=dict_row) as c:
         c.execute(
             """INSERT INTO systems.live_calls(workspace_id,approval_id,use,provider,model_id,status,cost_usd,note)
@@ -234,38 +234,25 @@ def test_admission_refuses_when_the_total_cap_has_too_little_left(live_model):
         .json()["data"]
     )
     item = next(i for i in check["items"] if i["key"] == "live_approval")
+    assert check["projected_usd"] == 0.20
     assert not item["ok"] and "left of the total cap" in item["detail"]
 
 
 def test_the_run_stops_at_its_cap_and_starts_nothing_more(live_model):
     base, admin = live_model["base"], person("admin-1")
-    out = post(
-        admin,
-        base + "/systems",
-        {
-            "kind": "frontier",
-            "provider": "anthropic",
-            "model_id": MODEL,
-            "name": f"claude-tight-{uuid.uuid4().hex[:6]}",
-            "params": {"max_output_tokens": 64, "timeout_s": 30},
-            # Below one call's worst case: the first call would cross the episode limit, so nothing is sent.
-            "limits": {"rpm": 60, "spend_per_episode_usd": 0.0001},
-        },
-    ).json()["data"]
-    ms = post(
-        admin,
-        base + "/model-sets",
-        {
-            "name": f"Tight {uuid.uuid4().hex[:6]}",
-            "members": [{"system_id": out["system"]["system_id"], "system_version": 1}],
-        },
-    ).json()["data"]
-    approve(base, "admin-2", per_run_cap_usd=0.01, total_cap_usd=0.01)
-    body = {**run_body(live_model), "model_set": {"id": ms["id"], "version": ms["version"]}}
-    r = post(admin, base + "/runs", body, 201).json()["data"]
+    a = approve(base, "admin-2", per_run_cap_usd=0.25, total_cap_usd=1).json()["data"]
+    r = post(admin, base + "/runs", run_body(live_model), 201).json()["data"]
     assert not r["refused"], r["check"]
-    assert worker.drain(timeout=600)
     run_id = r["run"]["id"]
+    # Model spend that settled after admission. Leave room under the total
+    # approval and episode caps so the per-run cap is the one that stops the queue.
+    with psycopg.connect(setting("MIGRATION_DATABASE_URL")) as c:
+        c.execute(
+            """INSERT INTO systems.live_calls(workspace_id,approval_id,use,provider,model_id,status,cost_usd,note,run_id)
+               VALUES(%s,%s,'agent','anthropic',%s,'ok',0.25,'prior per-run spend (test)',%s)""",
+            (live_model["id"], a["id"], MODEL, run_id),
+        )
+    assert worker.drain(timeout=600)
     with psycopg.connect(setting("MIGRATION_DATABASE_URL"), row_factory=dict_row) as c:
         eps = c.execute(
             "SELECT state, last_error FROM runs.episodes WHERE run_id=%s", (run_id,)
@@ -274,9 +261,9 @@ def test_the_run_stops_at_its_cap_and_starts_nothing_more(live_model):
             "SELECT count(*) n FROM systems.live_calls WHERE run_id=%s", (run_id,)
         ).fetchone()["n"]
     assert all(e["state"] == "errored" for e in eps)
-    assert any("episode spend limit" in (e["last_error"] or "") for e in eps)
+    assert any("per-run or total cap" in (e["last_error"] or "") for e in eps)
     assert sum(1 for e in eps if (e["last_error"] or "").startswith("not run:")) == len(eps) - 1
-    assert calls == 0  # stopped before sending
+    assert calls == 1  # Only the synthetic settled call, with no further dispatch.
 
 
 def test_live_probe_and_key_test_only_with_flag_and_approval(live_model, monkeypatch):
@@ -337,7 +324,12 @@ def test_live_judge_and_generator_need_their_own_approval(live_model):
         got = judge.rubric_verdicts(
             c, live_model["id"], spec, [block], evidence, gateway_factory=judging
         )
-        assert got["r"] == {"verdict": "pass", "reason": "specific", "judge": f"anthropic:{MODEL}"}
+        verdict = got["r"]
+        assert verdict["verdict"] == "pass" and verdict["reason"] == "specific"
+        assert verdict["judge"] == f"anthropic:{MODEL}"
+        assert verdict["score"] >= verdict["threshold"]
+        assert json.loads(verdict["record"]["raw"]) == {"verdict": "pass", "reason": "specific"}
+        assert (verdict["record"]["tokens_in"], verdict["record"]["tokens_out"]) == (50, 10)
         from anvil.rlgym.common import GymError
 
         with pytest.raises(GymError) as refused:
