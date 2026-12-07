@@ -475,6 +475,7 @@ function TaskDetail({ project, taskId }: { project: string; taskId: string }) {
             {data.private && (
               <section className="card">
                 <h4>Stored expected result</h4>
+                <Badge state="deprecated" label={data.private_label} />
                 <PartView value={data.private} labels={PRIVATE_LABELS} />
               </section>
             )}
