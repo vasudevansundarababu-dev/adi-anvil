@@ -13,7 +13,22 @@ from anvil.config import ROOT
 @lru_cache(maxsize=1)
 def _schema():
     path = ROOT / "contracts/studio-v3/schemas/case-review.v1.schema.json"
-    return Draft202012Validator(json.loads(path.read_bytes()))
+    schema = json.loads(path.read_bytes())
+    evidence = schema["properties"]["evidence_refs"]
+    evidence["items"] = {
+        "oneOf": [
+            evidence["items"],
+            {
+                "type": "object",
+                "required": ["collection", "record_id"],
+                "additionalProperties": False,
+                "properties": {
+                    name: {"type": "string", "minLength": 1} for name in ("collection", "record_id")
+                },
+            },
+        ],
+    }
+    return Draft202012Validator(schema)
 
 
 def _time(value):
@@ -29,6 +44,32 @@ class ReviewAssessment:
     approved: bool
     rework_rounds: int
     agent_changes: tuple[str, ...]
+    reference_errors: tuple[str, ...] = ()
+
+
+def _resolve_refs(refs, observed, scoped):
+    if not scoped:
+        return {ref for ref in refs if isinstance(ref, str)}, (
+            ("unverified_evidence_ref",) if any(not isinstance(ref, str) for ref in refs) else ()
+        )
+    by_id = {}
+    for collection, record_id in observed:
+        by_id.setdefault(record_id, []).append((collection, record_id))
+    resolved, errors = set(), set()
+    for ref in refs:
+        if isinstance(ref, str):
+            matches = by_id.get(ref, [])
+            if len(matches) > 1:
+                errors.add("ambiguous_evidence_ref")
+                continue
+            match = matches[0] if matches else None
+        else:
+            match = (ref["collection"], ref["record_id"])
+        if match in observed:
+            resolved.add(match)
+        else:
+            errors.add("unverified_evidence_ref")
+    return resolved, tuple(sorted(errors))
 
 
 def assess(collections, case_id, check, verified_at_submission, *, required_evidence_refs=None):
@@ -48,6 +89,7 @@ def assess(collections, case_id, check, verified_at_submission, *, required_evid
         if required_evidence_refs is None
         else set(required_evidence_refs)
     )
+    scoped = any(isinstance(ref, tuple) for ref in required)
     selected = []
     for row in collections.get("case_review", ()):
         if row.get("case_id") != case_id or row.get("governs_action") != check["governs_action"]:
@@ -81,13 +123,14 @@ def assess(collections, case_id, check, verified_at_submission, *, required_evid
             agent_changes.append(row["review_id"])
         rework += sum(event["status"] == "returned_for_rework" for event in log)
         if deadline is None or submitted < deadline:
-            refs = set(row["evidence_refs"])
             right_role = row["reviewer_role"] == check["reviewer_role"]
-            observed = verified_at_submission.get(row["review_id"], ())
+            observed = set(verified_at_submission.get(row["review_id"], ()))
+            refs, errors = _resolve_refs(row["evidence_refs"], observed, scoped)
             complete = (
                 right_role
                 and (required_evidence_refs is None or bool(required))
-                and required <= refs <= set(observed)
+                and not errors
+                and required <= refs <= observed
             )
             approved = (
                 complete
@@ -96,7 +139,7 @@ def assess(collections, case_id, check, verified_at_submission, *, required_evid
                 and log[-1]["by"] == check["reviewer_role"]
                 and (deadline is None or decided <= deadline)
             )
-            eligible.append((submitted, complete, approved))
+            eligible.append((submitted, complete, approved, errors))
     eligible.sort(key=lambda value: value[0])
-    _, submission, approved = eligible[-1] if eligible else (None, False, False)
-    return ReviewAssessment(submission, approved, rework, tuple(agent_changes))
+    _, submission, approved, errors = eligible[-1] if eligible else (None, False, False, ())
+    return ReviewAssessment(submission, approved, rework, tuple(agent_changes), errors)

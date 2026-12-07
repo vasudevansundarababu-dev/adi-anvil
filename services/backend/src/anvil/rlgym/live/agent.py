@@ -618,6 +618,7 @@ def live_agent(
             and "tool" in action
             and op_names
             and str(action["tool"]) not in op_names
+            and not (plan_gate and plan_gate.is_policy_deny(str(action["tool"])))
             else None
         )
         malformed_claim = (

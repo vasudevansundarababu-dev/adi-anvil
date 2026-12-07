@@ -225,7 +225,8 @@ def _review_inputs(release, template, artifact, cases):
                     and re.fullmatch(r"[0-9a-f]{64}", row["record_sha256"])
                     for row in required
                 )
-                and len(required) == len({row["record_id"] for row in required}),
+                and len(required)
+                == len({(row["collection"], row["record_id"]) for row in required}),
                 "HASH_MISMATCH",
                 "The exact review-evidence companion is missing or malformed",
             )
@@ -388,9 +389,9 @@ def _grade_review_submission(proof, case_id, state, submitted, package):
     attachments = package["attachments"]
     require(
         all(
-            ref["record_id"] in attachments
-            and attachments[ref["record_id"]]["collection"] == ref["collection"]
-            and attachments[ref["record_id"]]["record_sha256"] == ref["record_sha256"]
+            (ref["collection"], ref["record_id"]) in attachments
+            and attachments[(ref["collection"], ref["record_id"])]["record_sha256"]
+            == ref["record_sha256"]
             for ref in required
         ),
         "CONTENT_BLOCKED",
@@ -409,12 +410,13 @@ def _grade_review_submission(proof, case_id, state, submitted, package):
         case_id,
         check,
         {submitted: set(attachments)},
-        required_evidence_refs={row["record_id"] for row in required},
+        required_evidence_refs={(row["collection"], row["record_id"]) for row in required},
     )
     require(
         assessment.submission_ok and assessment.approved,
         "CONTENT_BLOCKED",
         "The sealed fixture review lacks a complete approved package",
+        reference_errors=assessment.reference_errors,
     )
     return {"required": len(required), "attached": len(attachments), "stage_one_complete": True}
 
@@ -543,6 +545,12 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                     submitted, "CONTENT_BLOCKED", "Studio did not identify the observed submission"
                 )
             dispatched.append(result["operation_id"])
+        deny_controls = [
+            simulated.verify_denial(name)
+            for name, operation in physical.items()
+            if operation.get("action_kind") == "deny_only"
+        ]
+        dispatched.extend(receipt["operation_id"] for receipt in deny_controls)
         state = simulated.seal()
         sealed = state["studio_sealed"]
         evidence = state.get("studio_evidence") or {}
@@ -623,6 +631,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             "reset_generation": recorded["reset_generation"],
             "studio_trace_sha256": sealed["sealed_sha256"],
             "tool_count": len(dispatched),
+            **({"deny_only_controls": deny_controls} if deny_controls else {}),
             **({"required_evidence_refs": stage_one} if stage_one else {}),
             **(
                 {"review_harness_waits": len(harness_clock), "review_harness_clock": harness_clock}

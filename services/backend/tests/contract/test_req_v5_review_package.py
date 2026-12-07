@@ -36,7 +36,9 @@ def test_req_v5_a70_gold_review_uses_only_observed_records_and_the_planned_rule(
         },
     }
     package = build(authority, actor, "case", "review")
-    assert package["attachments"]["leg-one"]["record_sha256"] == jcs_sha256(rows[0])
+    assert package["attachments"]["activity_records", "leg-one"]["record_sha256"] == jcs_sha256(
+        rows[0]
+    )
     assert package["evidence_refs"] == ["decoy", "leg-one", "leg-two"]
     assert package["source_locators"] == ["INVEST-LINK step 2"]
     assert json.loads(package["rationale"]) == {
@@ -44,6 +46,22 @@ def test_req_v5_a70_gold_review_uses_only_observed_records_and_the_planned_rule(
         "rule_ids": ["rule-1"],
         "facts": {"movement": [{"id": "movement-1", "members": ["leg-one", "leg-two"]}]},
     }
+    authority["reads"]["read:related"] = {
+        **authority["reads"]["read:movement"],
+        "collection": "related_records",
+    }
+    actor["read:related"] = {"records": [{"id": "leg-one", "kind": "evidence"}]}
+    repeated = build(authority, actor, "case", "review")
+    assert repeated["evidence_refs"] == [
+        "decoy",
+        {"collection": "activity_records", "record_id": "leg-one"},
+        {"collection": "related_records", "record_id": "leg-one"},
+        "leg-two",
+    ]
+    assert repeated["attachments"]["related_records", "leg-one"]["record_sha256"] == jcs_sha256(
+        actor["read:related"]["records"][0]
+    )
+    assert len(repeated["attachments"]) == 4
     with pytest.raises(GymError, match="not observed"):
         build(authority, {}, "case", "review")
     with pytest.raises(GymError, match="no authored review rules"):

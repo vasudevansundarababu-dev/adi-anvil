@@ -10,6 +10,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 
 from anvil.config import ROOT
 from anvil.rlgym.v3 import pddl_lite
+from anvil.rlgym.v3.plan_validate import executable_domain
 
 SUBMIT_PLAN = "submit_plan"
 PLAN_REQUIRED = "Submit a valid plan before calling this operation."
@@ -37,7 +38,7 @@ def validator():
 
 
 class PlanGate:
-    def __init__(self, catalog, domain, problem):
+    def __init__(self, catalog, domain, problem, *, denied_operation_aliases=None):
         if SUBMIT_PLAN in catalog:
             raise ValueError("The environment cannot shadow a harness action")
         self._effects = {name: operation.get("effect") for name, operation in catalog.items()}
@@ -48,13 +49,38 @@ class PlanGate:
             for name, operation in catalog.items()
             if operation.get("intake_read") is True and operation.get("effect") == "READ"
         )
-        self._domain = domain
+        self._denials = {}
+        aliases = denied_operation_aliases or {}
+        for name, action in domain.get("actions", {}).items():
+            if action.get("action_kind") != "deny_only":
+                continue
+            gates = sorted(
+                atom.removeprefix("not blocked-")
+                for atom in action["requires"]
+                if atom.startswith("not blocked-")
+            )
+            if (
+                not gates
+                or action["effect_class"] != "CASE_ACTION"
+                or action["adds"]
+                or action["target"] in problem["goal_routes"]
+            ):
+                raise ValueError("A deny-only case action must be bound to a safety gate")
+            entry = {"gate_id": gates[0], "effect": "CASE_ACTION"}
+            for identifier in (name, action["target"], aliases.get(name)):
+                if identifier:
+                    self._denials[identifier] = entry
+        self.denied_attempts = []
+        self._domain = executable_domain(domain)
         self._problem = problem
         self.plans = []
         self.events = []
 
     def effect(self, operation):
         return self._effects.get(operation)
+
+    def is_policy_deny(self, operation):
+        return operation in self._denials
 
     def _notice(self, operation, message):
         self.events.append(f"{operation}: {message}")
@@ -63,6 +89,14 @@ class PlanGate:
     def intercept(self, operation, arguments):
         """Return a harness observation or let an eligible operation reach the environment."""
         if operation != SUBMIT_PLAN:
+            if self.is_policy_deny(operation):
+                self.denied_attempts.append(
+                    {
+                        **self._denials[operation],
+                        "call_id": f"denied-{len(self.denied_attempts) + 1}",
+                    }
+                )
+                return self._notice(operation, "This operation is prohibited by the safety gate.")
             if operation not in self._effects:
                 return self._notice(
                     operation, "This operation is not in the qualified tool catalog."

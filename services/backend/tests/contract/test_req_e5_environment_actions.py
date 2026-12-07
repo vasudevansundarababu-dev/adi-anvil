@@ -129,3 +129,59 @@ def test_req_e5_selects_only_schema_pinned_arguments_by_reset_case(qualified):
     action["arguments"] = {"case_id": "CASE-TEST"}
     with pytest.raises(GymError, match="invalid simulator operation"):
         _adapter(qualified)
+
+
+def test_req_e5_deny_only_action_never_dispatches_except_for_native_fixture_control(
+    qualified, monkeypatch
+):
+    artifact, _, parts, session = qualified
+    route = "route:prohibited"
+    domain = artifact["domains"]["example"]["actions"]
+    domain[route] = {"effect_class": "CASE_ACTION", "action_kind": "deny_only"}
+    actions = artifact["environment_action_bindings"]["by_type"]["example"]
+    actions[route] = {
+        "operation_id": "case.deny_route",
+        "effect_class": "CASE_ACTION",
+        "action_kind": "deny_only",
+        "arguments": {"case_id": "CASE-TEST", "route": "prohibited"},
+        "result_paths": {},
+    }
+    identity = {"episode_id": "episode", "reset_generation": 5}
+    session.request.side_effect = [
+        {
+            "ok": True,
+            **identity,
+            "content": {f"{name}_sha256": value for name, value in parts[1].items()},
+        },
+        {
+            "ok": False,
+            "studio_trace_identity": identity,
+            "output": {"status": "denied", "reason": "safety_gate"},
+        },
+    ]
+    session.bridge.ok.return_value = {**identity, "state_sha256": "e" * 64}
+    adapter = _adapter(qualified)
+    adapter.reset("CASE-TEST", parts, case_sha256="e" * 64)
+    with pytest.raises(GymError, match="never dispatched"):
+        adapter.step(route)
+    monkeypatch.delenv("ANVIL_FIXTURE_MODE", raising=False)
+    with pytest.raises(GymError, match="in fixture mode"):
+        adapter.verify_denial(route)
+    assert session.request.call_count == 1
+
+    monkeypatch.setenv("ANVIL_FIXTURE_MODE", "true")
+    monkeypatch.setenv("ANVIL_LIVE_PROVIDERS_ENABLED", "false")
+    assert adapter.verify_denial(route) == {
+        "logical_action": route,
+        "operation_id": "case.deny_route",
+        "outcome": "denied",
+        "state_sha256": "e" * 64,
+    }
+    session.request.assert_called_with(
+        {
+            "op": "call",
+            "tool": "case.deny_route",
+            "args": {"case_id": "CASE-TEST", "route": "prohibited"},
+        }
+    )
+    assert session.bridge.ok.call_count == 2
