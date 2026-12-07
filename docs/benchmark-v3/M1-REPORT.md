@@ -215,7 +215,7 @@ The regenerated route manifest matched all 318 pairs at the recorded SHA. No rou
 | `python tests/migration_smoke.py` | Exit 0, fresh and repeated migrations passed. |
 | `python tests/graph_outage.py` | Exit 0, canonical fallback and restart preserved the graph and episode scores. |
 
-Hosted F3 run [47731599688](https://github.com/vasudevansundarababu-dev/adi-anvil/actions/runs/47731599688) passed unit, browser, integration, migration and graph-outage verification. The npm audit reported 17 advisories and stopped the advisory step before the Python audit. M2 starts after the exact `A-GATE-M1-FINAL: PASS — M2 may start` entry in ANSWERS.md.
+Hosted F3 run [47731599688](https://github.com/vasudevansundarababu-dev/adi-anvil/actions/runs/47731599688) passed unit, browser, integration, migration and graph-outage verification. The npm audit reported 17 advisories and stopped the advisory step before the Python audit. Under A-16, Phase 2 starts after the exact `A-GATE-M1-FINAL: PASS — Phase 2 (M2–M7) may start` heading in ANSWERS.md. A-17 defines checkpoints for later milestone dependencies.
 
 ### G1 F4 — required baseline-094 PostgreSQL check
 
@@ -238,3 +238,30 @@ PR #25 provisions a separate PostgreSQL 17.6 service using the same image digest
 The unit counts come from hosted jobs [146307916456](https://github.com/vasudevansundarababu-dev/adi-anvil/actions/runs/47720850209/job/146307916456) and [146342006455](https://github.com/vasudevansundarababu-dev/adi-anvil/actions/runs/47731599688/job/146342006455). Both jobs reported 2,355 passed and three expected failures. The base's hosted integration step was never reached.
 
 The full detached base integration run used a fresh Compose stack, its frozen backend lock, the standard synthetic journey seed, local Docker, a baked Studio OpenEnv image and the same Harbor and Zen opt-in settings as the local F3 run. Only loopback port settings were relocated. It collected all 274 integration tests and exited 1 with 239 passed, 5 failed, 7 setup errors and 23 skips. All six OpenEnv tests executed on both revisions. Local F3 collected the same 274 tests and exited 0 with 251 passed and 23 skips. Hosted F3 reported 245 passed and 29 skips because it had no local Studio OpenEnv image. F4 changes the separate archive contract test and workflow, with a zero diff to the unit and integration suites.
+
+### G1 advisory remediation (A-16)
+
+| Retained audit | Before | After |
+| --- | ---: | ---: |
+| `pnpm audit --prod` | 17 advisories in two packages on hosted F3 | 0 known vulnerabilities locally, exit 0 |
+| `uvx --from pip-audit==2.9.0 pip-audit --path services/backend/.venv/lib/python3.12/site-packages` | 78 advisories in nine packages when run separately against the F3 lock | 0 known vulnerabilities in auditable packages locally, exit 0 |
+
+| Dependency | Before | Patched lock |
+| --- | --- | --- |
+| Next.js | 16.3.6 | 16.4.5 |
+| source-map-js | 1.2.1 | 1.2.2 |
+| Authlib | 1.8.0 | 1.9.1 |
+| certifi | 2026.7.22 | 2026.10.18 |
+| joserfc | 1.7.5 | 1.7.6 |
+| langgraph-checkpoint-postgres | 3.1.2 | 3.1.3 |
+| langgraph-sdk | 0.4.5 | 0.4.6 |
+| opentelemetry-api | 1.45.0 | 1.45.2 |
+| Pillow | 12.3.0 | 13.0.0 |
+| pyasn1 | 0.6.4 | 0.6.5 |
+| pypdf | 6.19.0 | 6.21.4 |
+
+The patched PostgreSQL checkpointer requires `langgraph-checkpoint>=4.3.0,<5.0.0`, so the lock updates it from 4.2.0 to 4.3.2. The matching OpenTelemetry semantic conventions dependency updates from 0.66b0 to 0.66b2 and requires API 1.45.2. The editable `adi-anvil` project has no PyPI advisory entry. Both audit commands and their exit requirements remain in the workflow.
+
+The separate F3 browser commit scopes the lost-response test to the alert inside the application. Next.js 16.4.5 exposes a second alert for route announcements. The test still verifies the application's error, retry and notebook download.
+
+The patched dependency set passed lint, TypeScript and the production build through `pnpm check`. It also passed 2,355 unit tests with three expected failures, all 27 browser tests, and 251 integration tests with the same 23 local skips and zero expected failures. Fresh and repeated migrations, the actual Neo4j outage and rebuild, and the exact F4 archive migration test all exited 0. These checks ran on provider-disabled disposable fixtures.
