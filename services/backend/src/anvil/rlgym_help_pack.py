@@ -803,6 +803,12 @@ PAGES = {
                 "why": "A template that is missing parts cannot run.",
                 "next": "Read the activation checks. All of them should be green.",
             },
+            {
+                "term": "Compiled scoring",
+                "what": "A compiled activation lists each check's result type, evaluator and path parts.",
+                "why": "The displayed checks come from the exact Studio bundle.",
+                "next": "Open the activation receipt to inspect the bundle and its separate safety gates.",
+            },
         ],
     },
     "admin-users": {

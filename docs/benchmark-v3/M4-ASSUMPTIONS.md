@@ -23,3 +23,17 @@
 - UI action union and activity links: `apps/web/src/components/rlgym/api.ts:181`, `Activity.tsx:13,46`. Help entries for archived task content and template edge authoring are at `services/backend/src/anvil/rlgym_help_pack.py:116,807`.
 - Removal regression and archives: `services/backend/tests/contract/test_req_b2_archive.py:24-68` covers existing inactive archive writes. `services/backend/tests/unit/test_rlgym_d082_actions_unit.py:64,227` covers visible background actions. `services/backend/tests/unit/test_rlgym_e004_workbench_unit.py:11` only targets the retired workbench. `docs/benchmark-v3/REMOVED.md:1` is the existing inventory.
 - Tables and historical archive state stay intact. Kept report/API, compare, task revisions, Verification and Reference. The active route removal uses 404. Historical job records keep their observed state and remain readable.
+
+## M4-T9 compiled review projections
+
+- Existing signed-in workspace routes are in `services/backend/src/anvil/rlgym/routes.py:157-215,859-899`. Studio service keeps its activation receipt response. Member views read the exact stored compiled activation.
+- Immutable compile storage and exact uniqueness are in `services/backend/migrations/096_compiled_bundles.sql:1-17`. The hash and artifact checks reuse `services/backend/src/anvil/rlgym/v3/compiled_bundle.py:34-85`. Studio's pinned readable tables carry coverage, safety and result-type declarations at `api/utility/compile/bundle.py:181-201` and `api/utility/compile/authoring_projection.py:22-53`.
+- Template catalogue and legacy detail remain at `services/backend/src/anvil/rlgym/catalog/templates.py:713-797`. Project summaries and task revision paths come from `services/backend/src/anvil/rlgym/projects/service.py:2029-2180`; the compiled Scoring view uses the existing selection-rules API. Compiled activation, result kind and path metadata are read-only, with no grader payload returned.
+- The v3 project binding values and policy revision must come from A-56 Authoring export provenance. Conformance remains unavailable on projects without a qualified record. No new mutation was added by the readback and screen change.
+
+### M4-T9 suite, Verification and Reference
+
+- Existing suite draft state and lock are in `services/backend/src/anvil/rlgym/suites/service.py:85-100`. Data plan mutation and existing immutability are exercised there and in `suites/routes.py:293-305`. The new Test Guide §4 route loads only the exact immutable compiled protocol stored at activation. It checks the bundle and protocol digests and refuses a different environment or saved suite. The legacy upload remains available for legacy suites.
+- `apps/web/src/components/rlgym/Suites.tsx:220-294,1292-1330` renders the draft protocol and ordered list. It preserves the existing reference, coverage and data-plan panes.
+- `apps/web/src/components/rlgym/Verification.tsx:19-38` retains the archived verification read and adds exact T12 trace/verdict list readback from `services/backend/src/anvil/rlgym/results/routes.py:19-38` and `v3/episode_records.py:87-126`. It shows reasons when a record is missing or excluded.
+- `apps/web/src/components/rlgym/Reference.tsx:54-100` and `suites/routes.py:143-175` keep the Reference tab. Compiled expected truth is exposed only to workspace Admins, audited, and hashed from verified scoped fixture artifacts. An actual suite without authoritative protected case truth reports it unavailable.

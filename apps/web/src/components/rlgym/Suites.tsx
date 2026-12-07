@@ -1294,9 +1294,50 @@ function DataPlan({
         <p>
           {plan.enterprise_metrics
             ? `${plan.enterprise_metrics.scope === 'full' ? 'Full coverage' : 'Pilot'} · ${plan.enterprise_metrics.cases.length} case bindings`
-            : 'Standard coverage. Add a reviewed protocol to run the additional metric checks.'}
+            : data.compiled_bundle_sha256
+              ? 'The metric protocol has not been loaded for this draft.'
+              : 'Standard coverage. Add a reviewed protocol to run the additional metric checks.'}
         </p>
-        {draft && (
+        {data.compiled_bundle_sha256 && (
+          <>
+            <small>
+              Studio bundle <Hash value={data.compiled_bundle_sha256} />
+            </small>
+            <small>Memory snapshot · none for the pilot</small>
+            {plan.enterprise_metrics?.cases?.length > 0 && (
+              <details>
+                <summary>Case order pinned by the protocol</summary>
+                <ol>
+                  {plan.enterprise_metrics.cases.map(
+                    (
+                      item: { task_id: string; revision: number; case_id: string },
+                      index: number,
+                    ) => (
+                      <li key={`${index}:${item.case_id}`}>
+                        {item.case_id} · {item.task_id} r{item.revision}
+                      </li>
+                    ),
+                  )}
+                </ol>
+              </details>
+            )}
+            {draft && (
+              <button
+                onClick={() =>
+                  act(
+                    'POST',
+                    `${path}/metric-protocol`,
+                    { bundle_sha256: data.compiled_bundle_sha256 },
+                    'Loaded the metric protocol from the Studio bundle.',
+                  )
+                }
+              >
+                Load protocol from Studio bundle
+              </button>
+            )}
+          </>
+        )}
+        {draft && !data.compiled_bundle_sha256 && (
           <>
             <label>
               Load approved metric protocol

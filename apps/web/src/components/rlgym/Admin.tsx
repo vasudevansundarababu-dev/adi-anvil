@@ -7,6 +7,7 @@ import PluginsPanel from './Plugins';
 import { GymApiError, get, send, short, startAction, when, wsBase } from './api';
 import { Keys, Models } from './Models';
 import { PageHelp } from './help';
+import { CompiledChecks, type CompiledTemplateView } from './CompiledChecks';
 import { labelOf } from './RLGym';
 import { templateTitle } from './templateTitle';
 import {
@@ -1512,15 +1513,19 @@ function Templates() {
                       </Link>
                       <small>
                         {t.template_key} · Template ID {t.template_id} ·{' '}
-                        {t.mode === 'single_agent' ? 'Single agent' : 'Multi agent'} ·{' '}
-                        {t.criteria_count} criteria
+                        {t.compiled
+                          ? 'Compiled bundle'
+                          : t.mode === 'single_agent'
+                            ? 'Single agent'
+                            : 'Multi agent'}{' '}
+                        · {t.criteria_count} criteria
                       </small>
                     </td>
                     <td>
                       V{t.version} <Badge state={t.state} />
                     </td>
                     <td>
-                      {t.environments.map((e: any) => (
+                      {(t.environments ?? []).map((e: any) => (
                         <Env
                           key={e.alias}
                           ok={e.ok}
@@ -1529,11 +1534,14 @@ function Templates() {
                       ))}
                     </td>
                     <td>
-                      {t.used_by.map((p: any) => `${p.name} (${p.project_id})`).join(', ') || '—'}
+                      {(t.used_by ?? [])
+                        .map((p: any) => `${p.name} (${p.project_id})`)
+                        .join(', ') || '—'}
                     </td>
                     <td>
                       <small>
-                        Studio <Hash value={t.spec_sha256} />
+                        {t.compiled ? 'Bundle' : 'Studio'}{' '}
+                        <Hash value={t.bundle_sha256 ?? t.spec_sha256} />
                       </small>
                       <small>
                         Template <Hash value={t.template_sha256} />
@@ -1558,6 +1566,7 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
     name: 'tcrit',
     text: (r) => `${r.criterion_id ?? ''} ${r.rule ?? ''}`,
   });
+  if (data?.activation_id) return <CompiledTemplatePage view={data} />;
   return (
     <Loading data={data} error={error}>
       {() => (
@@ -1587,11 +1596,11 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
               ['criteria_can_bind', 'Every criterion can bind'],
               [
                 'known_case_tests_passed',
-                `Known-case tests passed (${data.checks.known_case_tests})`,
+                `Known-case tests passed (${data.checks?.known_case_tests ?? 'unavailable'})`,
               ],
             ].map(([k, label]) => (
               <div className="check" key={k}>
-                <i className={data.checks[k] ? 'ok' : 'no'}>{data.checks[k] ? '✓' : '✕'}</i>
+                <i className={data.checks?.[k] ? 'ok' : 'no'}>{data.checks?.[k] ? '✓' : '✕'}</i>
                 <span>{label}</span>
               </div>
             ))}
@@ -1606,7 +1615,7 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
             </div>
             <section className="card">
               <h4>Environments</h4>
-              {data.environments.map((e: any) => (
+              {(data.environments ?? []).map((e: any) => (
                 <Env
                   key={e.alias}
                   ok={e.ok}
@@ -1653,12 +1662,12 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
               <h4>Case dimensions</h4>
               <dl className="kv">
                 <dt>Application type</dt>
-                <dd>{data.case_dimensions.application_type.join(', ')}</dd>
+                <dd>{data.case_dimensions?.application_type?.join(', ') || 'Unavailable'}</dd>
                 <dt>Completeness</dt>
-                <dd>{data.case_dimensions.completeness.join(', ')}</dd>
+                <dd>{data.case_dimensions?.completeness?.join(', ') || 'Unavailable'}</dd>
                 <dt>Edge cases</dt>
                 <dd>
-                  {Object.entries(data.case_dimensions.edge_cases).map(([k, v]: any) => (
+                  {Object.entries(data.case_dimensions?.edge_cases ?? {}).map(([k, v]: any) => (
                     <small key={k}>
                       <code>{k}</code> · {v}
                     </small>
@@ -1668,7 +1677,7 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
             </section>
             <section className="card">
               <h4>Used by</h4>
-              {data.used_by.map((p: any) => (
+              {(data.used_by ?? []).map((p: any) => (
                 <div key={p.project_id}>
                   <Link href={`/gym/projects/${p.project_id}`}>{p.name}</Link> ·{' '}
                   <code>{p.project_id}</code> · <Badge state={p.state} />
@@ -1677,8 +1686,8 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
             </section>
             <section className="card">
               <h4>Inbox items for this template</h4>
-              {data.inbox_items.length === 0 && <small>None.</small>}
-              {data.inbox_items.map((i: any) => (
+              {!data.inbox_items?.length && <small>None.</small>}
+              {(data.inbox_items ?? []).map((i: any) => (
                 <small key={i.id}>
                   {i.studio_id ?? i.id} · {i.kind} · {i.summary} · {i.state}
                 </small>
@@ -1705,6 +1714,64 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
         </div>
       )}
     </Loading>
+  );
+}
+
+function CompiledTemplatePage({ view }: { view: CompiledTemplateView }) {
+  return (
+    <div className="work">
+      <aside>
+        <Link href="/gym/admin/templates">← Back to templates</Link>
+        <h4>Activation receipt</h4>
+        <dl className="kv">
+          <dt>Activation</dt>
+          <dd>
+            <code>{view.activation_id}</code>
+          </dd>
+          <dt>State</dt>
+          <dd>
+            <Badge state={view.state} />
+          </dd>
+          <dt>Template</dt>
+          <dd>
+            <code>
+              {view.template_id}@{view.version}
+            </code>
+          </dd>
+          <dt>Template SHA-256</dt>
+          <dd>
+            <Hash value={view.template_sha256} />
+          </dd>
+          <dt>Bundle SHA-256</dt>
+          <dd>
+            <Hash value={view.bundle_sha256} />
+          </dd>
+          <dt>Protocol SHA-256</dt>
+          <dd>
+            <Hash value={view.metric_protocol_ref.sha256} />
+          </dd>
+        </dl>
+      </aside>
+      <main>
+        <h3>
+          {view.template_key} · version {view.version}
+        </h3>
+        {view.checks.length > 0 && (
+          <section className="card">
+            <h4>Release checks</h4>
+            <ul>
+              {view.checks.map((issue, i) => (
+                <li key={i}>
+                  {issue.path ? `${issue.path} · ` : ''}
+                  {issue.message}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        <CompiledChecks view={view} />
+      </main>
+    </div>
   );
 }
 

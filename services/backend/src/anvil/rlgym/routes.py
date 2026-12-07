@@ -918,7 +918,12 @@ def routes():
         page: int | None = None,
     ):
         with scope(request, ws, services=STUDIO) as ctx:
-            out = paginate(templates.list_templates(ctx.c, ctx.ws, q, state), page)  # B
+            out = paginate(
+                templates.list_templates(
+                    ctx.c, ctx.ws, q, state, include_compiled=ctx.actor.kind == "person"
+                ),
+                page,
+            )
             if "page" in out:
                 out["page"]["q"] = q or None
             return ok(out, request)
@@ -927,11 +932,19 @@ def routes():
     def template_get(ws: str, tid: str, version: int, request: Request):
         with scope(request, ws, services=STUDIO) as ctx:
             compiled = ctx.c.execute(
-                "SELECT receipt FROM catalog.compiled_bundles WHERE workspace_id=%s AND template_id=%s AND version=%s",
+                """SELECT receipt, bundle_sha256, envelope, artifacts FROM catalog.compiled_bundles
+                   WHERE workspace_id=%s AND template_id=%s AND version=%s""",
                 (ctx.ws, tid, version),
             ).fetchone()
             if compiled:
-                return ok(compiled["receipt"], request)
+                from anvil.rlgym.v3 import compiled_bundle
+
+                return ok(
+                    compiled["receipt"]
+                    if ctx.actor.kind == "service"
+                    else compiled_bundle.review_view(compiled),
+                    request,
+                )
             return ok(templates.get_template(ctx.c, ctx.ws, tid, version), request)
 
     @r.get(W + "/templates/{tid}/versions/{version}/workflow")
