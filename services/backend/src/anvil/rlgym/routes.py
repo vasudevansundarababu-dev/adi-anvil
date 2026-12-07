@@ -108,6 +108,31 @@ def routes():
             # Test-only projects (Authoring's marker) are kept off the cross-project board, listed apart as TEST.
             test_projects = [p for p in board if p["test_only"]]
             board = [p for p in board if not p["test_only"]]
+            counts = ctx.c.execute(
+                """SELECT
+                   (SELECT count(*) FROM runs.runs WHERE workspace_id=%s AND state IN ('admitted','running')) active_runs,
+                   (SELECT count(*) FROM runs.runs r JOIN projects.projects p USING (workspace_id,project_id)
+                    LEFT JOIN LATERAL (
+                        SELECT finished_at FROM scoring.scoring_passes s
+                        WHERE s.workspace_id=r.workspace_id AND s.run_id=r.id AND s.reason<>'draft'
+                        ORDER BY s.pass DESC LIMIT 1
+                    ) latest ON true
+                    WHERE r.workspace_id=%s AND r.state IN ('completed','failed','cancelled')
+                      AND ((p.state<>'archived' AND latest.finished_at IS NOT NULL) OR
+                           (p.state='archived' AND EXISTS (SELECT 1 FROM results.reports s
+                             WHERE s.workspace_id=r.workspace_id AND s.run_id=r.id)))) reports_ready,
+                   (SELECT count(*) FROM projects.task_imports WHERE workspace_id=%s AND state='blocked') blocked_imports""",
+                (ctx.ws, ctx.ws, ctx.ws),
+            ).fetchone()
+            dry_runs = ctx.c.execute(
+                """SELECT r.id,r.name,r.state,m.manifest_sha256,r.finished_at,p.name project_name
+                   FROM runs.runs r JOIN runs.run_manifests m ON m.workspace_id=r.workspace_id AND m.run_id=r.id
+                   JOIN projects.projects p ON p.workspace_id=r.workspace_id AND p.project_id=r.project_id
+                   WHERE r.workspace_id=%s AND m.manifest->>'synthetic_control'='true'
+                     AND m.manifest->>'provider_mode'='not_invoked' AND m.manifest ? 'bundle_sha256'
+                   ORDER BY r.finished_at DESC NULLS LAST, r.id DESC LIMIT 5""",
+                (ctx.ws,),
+            ).fetchall()
             return ok(
                 {
                     "workspace": ctx.workspace,
@@ -115,6 +140,8 @@ def routes():
                     "todo_count": todo.list_open(ctx.c, ctx.ws, ctx.actor)["count"],
                     "projects": board,
                     "test_projects": test_projects,
+                    "counts": counts,
+                    "dry_runs": dry_runs,
                 },
                 request,
             )

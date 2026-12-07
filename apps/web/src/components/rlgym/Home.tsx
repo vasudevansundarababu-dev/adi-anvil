@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { wsBase } from './api';
-import { Badge, Loading, useClientList, useData, useGym } from './ui';
+import { Badge, Hash, Loading, useClientList, useData, useGym } from './ui';
 import { PageHelp } from './help';
 
 // Home · Leaderboard (SCREENS 3.3): the latest completed benchmark run of one project, in one frozen cohort.
@@ -29,6 +29,51 @@ export default function Home() {
   });
   return (
     <main className="page">
+      {home.data?.counts && (
+        <section className="grid4" aria-label="Workspace status">
+          <div className="stat">
+            <small>Active runs</small>
+            <strong>{home.data.counts.active_runs}</strong>
+          </div>
+          <div className="stat">
+            <small>Reports ready</small>
+            <strong>{home.data.counts.reports_ready}</strong>
+          </div>
+          <div className="stat">
+            <small>Blocked imports</small>
+            <strong>{home.data.counts.blocked_imports}</strong>
+          </div>
+          <div className="stat">
+            <small>To do</small>
+            <strong>{home.data.todo_count}</strong>
+          </div>
+        </section>
+      )}
+      {home.data?.dry_runs?.length > 0 && (
+        <section className="card" aria-label="Provider-free dry runs">
+          <h3>Provider-free dry runs</h3>
+          <ul>
+            {home.data.dry_runs.map(
+              (run: {
+                id: string;
+                project_name: string;
+                state: string;
+                manifest_sha256: string;
+              }) => (
+                <li key={run.id}>
+                  <Link href={`/gym/runs/${run.id}/report`}>
+                    {run.project_name} · {run.id}
+                  </Link>{' '}
+                  · <Badge state={run.state} />
+                  <small>
+                    Manifest receipt <Hash value={run.manifest_sha256} />
+                  </small>
+                </li>
+              ),
+            )}
+          </ul>
+        </section>
+      )}
       <div className="between">
         <div>
           <h2>Leaderboard</h2>

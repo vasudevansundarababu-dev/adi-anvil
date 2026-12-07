@@ -380,6 +380,11 @@ function EnvironmentPage({ vid }: { vid: string }) {
                     {q.failure_class ? ` · ${q.failure_class.replace('_', ' ')}` : ''} · mode{' '}
                     {q.mode.replace(/_/g, ' ')}
                   </small>
+                  {q.receipt_sha256 && (
+                    <small>
+                      Receipt SHA-256 <Hash value={q.receipt_sha256} />
+                    </small>
+                  )}
                   {data.can_requalify && <button onClick={requalify}>Re-qualify</button>}
                 </>
               ) : (
@@ -399,6 +404,10 @@ function EnvironmentPage({ vid }: { vid: string }) {
                 <small>From Studio&apos;s registry</small>
               </div>
               <dl className="kv">
+                <dt>Environment specification</dt>
+                <dd>
+                  <Hash value={data.spec_sha256} />
+                </dd>
                 <dt>Image</dt>
                 <dd>
                   <Hash value={data.image_digest} />
@@ -746,6 +755,12 @@ function useUrlFilter(name: string): [string, (v: string) => void] {
 }
 
 function Evaluators() {
+  const { ws } = useGym();
+  const registry = useData<{
+    registry_version: number;
+    registry_sha256: string;
+    evaluator_kinds: { kind: string; major_version: number }[];
+  }>(`${wsBase(ws)}/catalog/execution-capabilities`);
   const [tab, setTab] = useEvaluatorTab();
   return (
     <>
@@ -754,6 +769,28 @@ function Evaluators() {
         configuration versions arrive from Studio&apos;s S7 bindings; fix versions are made on a
         configuration&apos;s page. A run binds configurations by its project&apos;s rules.
       </small>
+      <section className="card">
+        <h4>Evaluator kind registry</h4>
+        <Loading data={registry.data} error={registry.error}>
+          {() =>
+            registry.data && (
+              <>
+                <p>
+                  Version {registry.data.registry_version} ·{' '}
+                  <Hash value={registry.data.registry_sha256} />
+                </p>
+                <ul>
+                  {registry.data.evaluator_kinds.map((kind) => (
+                    <li key={kind.kind}>
+                      <code>{kind.kind}</code> · major version {kind.major_version}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )
+          }
+        </Loading>
+      </section>
       <nav className="tabs" aria-label="Evaluator sections">
         {EVALUATOR_TABS.map((t) => (
           <a
