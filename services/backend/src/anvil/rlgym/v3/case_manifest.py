@@ -21,6 +21,24 @@ class CanonicalModel(BaseModel):
     approval_id: NonEmpty | None = None
 
 
+class FixtureParameter(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    field: NonEmpty
+    origin: Literal["fixture_synthetic"]
+    approver_kind: Literal["fixture"]
+    source_locator: NonEmpty
+    source_sha256: Digest
+    recipe_sha256: Digest
+
+
+class SourceGap(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    clause_id: NonEmpty
+    reason: Literal["source_gap"]
+    dependency_ref: NonEmpty
+    check_ids: list[NonEmpty]
+
+
 class Case(BaseModel):
     model_config = ConfigDict(extra="forbid")
     case_id: NonEmpty
@@ -34,6 +52,7 @@ class Case(BaseModel):
     truth_digest: Digest
     origin: Literal["sourced", "generated"] | None = None
     synthetic_fields: list[NonEmpty] | None = None
+    fixture_parameters: list[FixtureParameter] | None = None
 
 
 class CaseManifest(BaseModel):
@@ -47,6 +66,7 @@ class CaseManifest(BaseModel):
     coverage_approval_id: NonEmpty
     cases: list[Case]
     approval: dict | None = None
+    source_gaps: list[SourceGap] | None = None
 
 
 def load(release_digest, *, bundle_digest, dataset, expected_manifest_sha256=None, fixture=False):
@@ -70,6 +90,18 @@ def load(release_digest, *, bundle_digest, dataset, expected_manifest_sha256=Non
         "HASH_MISMATCH",
         "The private case manifest does not match the release, bundle and approved dataset",
     )
+    if not fixture:
+        require(
+            not any(case.fixture_parameters for case in doc.cases),
+            "ADMISSION_REFUSED",
+            "Fixture-synthetic authority parameters can run only through dry_run",
+        )
+    if not fixture:
+        require(
+            not doc.source_gaps,
+            "ADMISSION_REFUSED",
+            "The Studio release has unresolved policy source gaps",
+        )
     if fixture:
         approval = doc.approval or {}
         require(
@@ -131,6 +163,8 @@ def actor_case(case_id, digest):
 
 def planning_cases(manifest, artifact, truth):
     """Resolve protected planning inputs once. Match each readback to the declared case and domain."""
+    from anvil.rlgym.v3.grade import source_deferral
+
     rows = {}
     domains = artifact["domains"]
     for case in manifest.cases:
@@ -143,6 +177,14 @@ def planning_cases(manifest, artifact, truth):
             and private.get("split") == case.split,
             "HASH_MISMATCH",
             "Protected case facts disagree with release coverage and application type",
+        )
+        require(
+            not any(
+                row.get("status") == "deferred" and source_deferral(row.get("reason"))
+                for row in private.get("expected", ())
+            ),
+            "ADMISSION_REFUSED",
+            "A release case is deferred because it has an unresolved source or fact gap",
         )
         problem = integrations.studio_release_case_artifact(
             "planning-problems", case.planning_problem_digest
@@ -171,4 +213,43 @@ def provenance_counts(manifest):
         "generated": sum(case.origin == "generated" for case in cases),
         "unavailable": sum(case.origin is None for case in cases),
         "with_synthetic_fields": sum(bool(case.synthetic_fields) for case in cases),
+    }
+
+
+def fixture_provenance(manifest, truth_by_case):
+    """Account for release-declared fixture authority and verified truth deferrals by family."""
+    declared = {cid for gap in manifest.source_gaps or () for cid in gap.check_ids}
+    source_gap_cases, missing_fact_cases = set(), set()
+    missing_facts, observed_source_gaps = set(), set()
+    for case_id, truth in truth_by_case.items():
+        for line in truth["expected"]:
+            if line.get("status") != "deferred":
+                continue
+            reason = line.get("reason", "")
+            if reason == "source_gap":
+                require(
+                    line["check_id"] in declared and not line["applies"] and line["value"] is None,
+                    "VALIDATION_FAILED",
+                    "A source-gap case must have an explicit release dependency and excluded truth",
+                )
+                observed_source_gaps.add(line["check_id"])
+                source_gap_cases.add(case_id)
+            elif isinstance(reason, str) and reason.startswith("missing_fact:"):
+                missing_facts.add(reason.removeprefix("missing_fact:"))
+                missing_fact_cases.add(case_id)
+    require(
+        observed_source_gaps == declared,
+        "VALIDATION_FAILED",
+        "Declared release source gaps do not match deferred case truth",
+    )
+    fixture_parameters = [
+        parameter.field for case in manifest.cases for parameter in case.fixture_parameters or ()
+    ]
+    return {
+        "source_gap_count": len(manifest.source_gaps or ()),
+        "source_gap_case_count": len(source_gap_cases),
+        "missing_fact_count": len(missing_facts),
+        "missing_fact_case_count": len(missing_fact_cases),
+        "fixture_parameter_count": len(set(fixture_parameters)),
+        "fixture_parameter_instances": len(fixture_parameters),
     }

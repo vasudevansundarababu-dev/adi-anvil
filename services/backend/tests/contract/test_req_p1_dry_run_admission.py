@@ -53,6 +53,9 @@ def test_req_i5_a59_dry_run_requires_exact_authoring_fixture_approval(monkeypatc
         "project_values": {"revision": 2, "sha256": "d" * 64},
         "supplemental_policy_library": {"revision": 1, "sha256": "e" * 64},
         "simulation": {"epoch": "2026-01-01", "policy_date_source": "fixture"},
+        "source_gaps": [
+            {"clause_id": "funding", "reason": "source_gap", "dependency_ref": "A64.kyc-k1.funding"}
+        ],
         "approvals": [
             {
                 "scope": scope,
@@ -89,6 +92,7 @@ def test_req_i5_a59_dry_run_requires_exact_authoring_fixture_approval(monkeypatc
     pull.assert_called_once_with(project, proof_digest)
     assert qualified["qualification"]["project_values"]["revision"] == 2
     assert qualified["qualification"]["simulation"]["policy_date_source"] == "fixture"
+    assert qualified["qualification"]["source_gaps"] == proof["source_gaps"]
     proof["simulation"]["epoch"] = "2026-02-30"
     invalid_date = dry_run.admission(ctx, command)
     assert not invalid_date["passed"] and "ISO calendar date" in invalid_date["items"][0]["detail"]

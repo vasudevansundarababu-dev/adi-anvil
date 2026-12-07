@@ -150,3 +150,60 @@ def test_req_e5_a59_proposed_model_requires_dedicated_fixture_on_dry_run(
     assert release_manifest.canonical_model.status == "proposed"
     with pytest.raises(GymError, match="proposed Studio"):
         case_manifest.load(release, bundle_digest=bundle, dataset=document["dataset"])
+
+
+def test_req_e5_a67_normal_admission_refuses_fixture_parameters_without_other_markers(
+    monkeypatch, release_document
+):
+    document, _ = release_document
+    fixture = {
+        "field": "authority.product_rules",
+        "origin": "fixture_synthetic",
+        "approver_kind": "fixture",
+        "source_locator": "SOP clause 7",
+        "source_sha256": "2" * 64,
+        "recipe_sha256": "3" * 64,
+    }
+    document["cases"][0]["fixture_parameters"] = [fixture]
+    monkeypatch.setattr(
+        case_manifest.integrations,
+        "studio_case_manifest",
+        lambda _: (document, jcs_sha256(document)),
+    )
+    with pytest.raises(
+        GymError, match="Fixture-synthetic authority parameters can run only through dry_run"
+    ):
+        case_manifest.load(
+            document["release_sha256"],
+            bundle_digest=document["bundle_sha256"],
+            dataset=document["dataset"],
+        )
+    document["cases"][1]["fixture_parameters"] = [fixture]
+    document["source_gaps"] = [
+        {
+            "clause_id": "funding",
+            "reason": "source_gap",
+            "dependency_ref": "PILOT-DEPENDENCIES.md#funding",
+            "check_ids": ["funding-check"],
+        }
+    ]
+    manifest = case_manifest.CaseManifest.model_validate(document)
+    deferred = {
+        "check_id": "funding-check",
+        "status": "deferred",
+        "reason": "source_gap",
+        "applies": False,
+        "value": None,
+    }
+    truth = {"C2": {"expected": [deferred]}, "C1": {"expected": []}}
+    assert case_manifest.fixture_provenance(manifest, truth) == {
+        "source_gap_count": 1,
+        "source_gap_case_count": 1,
+        "missing_fact_count": 0,
+        "missing_fact_case_count": 0,
+        "fixture_parameter_count": 1,
+        "fixture_parameter_instances": 2,
+    }
+    deferred["applies"] = True
+    with pytest.raises(GymError, match="explicit release dependency and excluded truth"):
+        case_manifest.fixture_provenance(manifest, truth)

@@ -22,6 +22,12 @@ def prepare(c, activation, tables, release_sha256, approvals):
         "HASH_MISMATCH",
         "The released fixture approval differs from the compiled coverage approval",
     )
+    require(
+        {(gap.clause_id, gap.dependency_ref) for gap in manifest.source_gaps or ()}
+        == {(gap["clause_id"], gap["dependency_ref"]) for gap in approvals.get("source_gaps", ())},
+        "HASH_MISMATCH",
+        "The released source gaps differ from the approved Authoring pilot dependencies",
+    )
     artifact_digest = activation["envelope"]["pddl_domain"]["sha256"]
     artifact = activation["artifacts"].get(artifact_digest) or {}
     pins = artifact.get("environment_action_bindings") or {}
@@ -88,9 +94,11 @@ def prepare(c, activation, tables, release_sha256, approvals):
         pins["spec_sha256"],
     )
     releases = []
+    truth_by_case = {}
     for case, line in zip(manifest.cases, ordinary, strict=True):
         reset = case_manifest.actor_case(case.case_id, case.reset_digest)
         truth = integrations.studio_release_case_artifact("case-truth", case.truth_digest)
+        run_pins._validate("case-truth.v1.1", truth)
         problem = integrations.studio_release_case_artifact(
             "planning-problems", case.planning_problem_digest
         )
@@ -105,6 +113,7 @@ def prepare(c, activation, tables, release_sha256, approvals):
             "HASH_MISMATCH",
             "The compiled fixture trace does not use the exact released case, plan and truth",
         )
+        truth_by_case[case.case_id] = truth
         releases.append(
             (
                 case,
@@ -123,6 +132,7 @@ def prepare(c, activation, tables, release_sha256, approvals):
         "conformance_sha256": conformance,
         "dataset_sha256": manifest.dataset.sha256,
         "case_origin_counts": case_manifest.provenance_counts(manifest),
+        "fixture_provenance": case_manifest.fixture_provenance(manifest, truth_by_case),
         "_environment": env,
         "_cases": releases,
         "_artifact": artifact,
