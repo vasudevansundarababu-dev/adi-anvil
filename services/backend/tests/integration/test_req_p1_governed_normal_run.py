@@ -28,7 +28,7 @@ def test_req_p1_req_i7_normal_v3_admits_binding_and_uses_only_governed_mock_work
     dsn = setting("MIGRATION_DATABASE_URL")
     workspace, suite_id, task_id = uuid4(), uuid4(), uuid4()
     project = f"prj_{uuid4().hex[:12]}"
-    bundle, release, manifest_hash = (digit * 64 for digit in "123")
+    bundle, release = (digit * 64 for digit in "12")
     published_data = {"alias": "case-dataset", "version": 2, "sha256": "5" * 64}
     spec = {"name": "mock-schema"}
     env = {
@@ -242,10 +242,12 @@ def test_req_p1_req_i7_normal_v3_admits_binding_and_uses_only_governed_mock_work
     monkeypatch.setattr(
         integrations, "content_by_hash", lambda owner, digest: stored_content[digest]
     )
+    manifest_for_read = approved_manifest.model_dump()
+    manifest_hash = jcs_sha256(manifest_for_read)
     monkeypatch.setattr(
         integrations,
         "studio_case_manifest",
-        lambda _: (approved_manifest.model_dump(), manifest_hash),
+        lambda _: (manifest_for_read, jcs_sha256(manifest_for_read)),
     )
     monkeypatch.setattr(
         integrations,
@@ -367,17 +369,37 @@ def test_req_p1_req_i7_normal_v3_admits_binding_and_uses_only_governed_mock_work
 
     monkeypatch.setattr(routes, "scope", scoped)
     api = TestClient(app)
-    response = api.post(
-        f"/api/v1/workspaces/{workspace}/runs",
-        json={
-            "project_id": project,
-            "suite_version_id": str(suite_id),
-            "name": "Normal governed fixture proof",
-            "budget_usd": 1,
-            "release_sha256": release,
-        },
-        headers={"Idempotency-Key": str(uuid4())},
-    )
+    route = f"/api/v1/workspaces/{workspace}/runs"
+    command = {
+        "project_id": project,
+        "suite_version_id": str(suite_id),
+        "name": "Normal governed fixture proof",
+        "budget_usd": 1,
+        "release_sha256": release,
+    }
+    manifest_for_read["cases"][0]["fixture_parameters"] = [
+        {
+            "field": "authority.product_rules",
+            "origin": "fixture_synthetic",
+            "approver_kind": "fixture",
+            "source_locator": "SOP clause 7",
+            "source_sha256": "2" * 64,
+            "recipe_sha256": "3" * 64,
+        }
+    ]
+    denied = api.post(route, json=command, headers={"Idempotency-Key": str(uuid4())})
+    assert denied.status_code == 409 and "Fixture-synthetic authority parameters" in denied.text
+    assert not calls
+    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+        assert (
+            conn.execute(
+                "SELECT count(*) n FROM runs.runs WHERE workspace_id=%s", (workspace,)
+            ).fetchone()["n"]
+            == 0
+        )
+
+    manifest_for_read = approved_manifest.model_dump()
+    response = api.post(route, json=command, headers={"Idempotency-Key": str(uuid4())})
     assert response.status_code == 201, response.text
     run_id = response.json()["data"]["run"]["id"]
     assert not calls
