@@ -4,6 +4,7 @@ Base URLs come from RLGYM_STUDIO_URL / RLGYM_FORGE_URL and must be loopback: thi
 Studio, registry or ADI Forge.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -141,7 +142,7 @@ CONTENT_OWNERS = {
 }
 
 
-def _content_read(owner, path, what, timeout):
+def _content_read(owner, path, what, timeout, *, exact_sha256=None):
     """One read of an owner's API: the document, as JSON. NOT_FOUND when the
     owner has none; HASH_MISMATCH when it holds a body that no longer matches its hash; the owner's unavailability code
     when it doesn't answer (the caller then refuses, never guesses)."""
@@ -163,11 +164,23 @@ def _content_read(owner, path, what, timeout):
     if r.status_code >= 400:
         raise GymError(unavailable, f"{name} answered {r.status_code} for {what}")
     try:
-        return r.json()
+        document = r.json()
     except ValueError:
         raise GymError(
             unavailable, f"{name} answered {what} with something that isn't JSON"
         ) from None
+    if exact_sha256 is not None:
+        from anvil.rlgym.plugins.contract import jcs
+
+        if (
+            r.headers.get("X-ADI-Content-SHA256") != exact_sha256
+            or hashlib.sha256(r.content).hexdigest() != exact_sha256
+            or jcs(document).encode("utf-8") != r.content
+        ):
+            raise GymError(
+                "HASH_MISMATCH", f"{name}'s {what} did not match its immutable canonical bytes"
+            )
+    return document
 
 
 def _require_digest(sha256):
@@ -290,6 +303,12 @@ def studio_compile_get(resource, sha256, timeout=15):
     return _content_read("studio", f"/api/v1/{resource}/{sha256}", resource, timeout)
 
 
+def authoring_project_export(project_id, digest):
+    _require_digest(digest)
+    path = f"/api/v1/integrations/anvil/exports/projects/{quote(str(project_id), safe='')}/{digest}"
+    return _content_read("authoring", path, "project export", 15, exact_sha256=digest)
+
+
 DESTINATIONS = {
     # topic → (destination base, path)
     "inbox_item.send": ("studio", "/api/v1/inbox-items"),
@@ -301,6 +320,7 @@ DESTINATIONS = {
         "/api/v1/integrations/anvil/templates/qualifications",
     ),
     "forge.run_review": ("forge", None),
+    "forge.export_receipt": ("forge", "/api/v1/integrations/rl-gym/export-receipts"),
 }
 
 

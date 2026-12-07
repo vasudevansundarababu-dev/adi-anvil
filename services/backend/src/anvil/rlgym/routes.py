@@ -5,9 +5,9 @@ CSRF. Studio and ADI Forge use client keys. Every POST/PUT carries an Idempotenc
 import json
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Query, Request
+from fastapi import APIRouter, Body, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from anvil import auth
@@ -24,6 +24,8 @@ from anvil.rlgym.common import (
     system_scope,
     verify_signature,
 )
+from anvil.rlgym.plugins.contract import jcs
+from anvil.rlgym.projects import export_v3
 from anvil.rlgym.projects import service as projects
 from anvil.rlgym.v3.archive import (
     require_writable_project,
@@ -137,6 +139,17 @@ def routes():
         ws: str, pid: str, request: Request, body: dict = Body(default_factory=dict)
     ):
         with scope(request, ws, services=FORGE, people=False) as ctx:
+            current = ctx.c.execute(
+                "SELECT config FROM projects.projects WHERE workspace_id=%s AND project_id=%s",
+                (ctx.ws, pid),
+            ).fetchone()
+            if body.get("schema_version") == "adi.forge.project-export.v3" or (
+                current and current["config"].get("bundle_sha256")
+            ):
+                raise GymError(
+                    "USE_API_HANDOFF",
+                    "Pull a v3 Authoring export by project ID and SHA-256",
+                )
             if "pilot_protocol" in body:
                 # Serialize before the receipt lookup, including a first export without a project row.
                 ctx.c.execute(
@@ -152,6 +165,45 @@ def routes():
                 ),
                 request,
                 201,
+            )
+
+    @r.post(W + "/projects/{pid}/exports/pull", status_code=201)
+    @r.post(W + "/projects/{pid}/bind", status_code=201)
+    def pull_v3_export(
+        ws: str,
+        request: Request,
+        body: export_v3.PullRequest,
+        pid: Annotated[str, Path(pattern=r"^prj_[a-z0-9]{4,40}$")],
+    ):
+        with scope(request, ws) as ctx:
+            ctx.actor.require_person()
+            require(
+                ctx.actor.profile == "admin",
+                "FORBIDDEN",
+                "Only a workspace Admin may bind a project",
+            )
+            result = idempotent(
+                ctx, request, body.model_dump(mode="json"), lambda: export_v3.pull(ctx, pid, body)
+            )
+            return ok(result, request, 201)
+
+    @r.get(W + "/projects/{pid}/exports/{export_sha256}/receipt")
+    def v3_export_receipt(
+        ws: str,
+        pid: str,
+        request: Request,
+        export_sha256: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")],
+    ):
+        with scope(request, ws, services=FORGE, people=False) as ctx:
+            result = export_v3.receipt(ctx.c, ctx.ws, pid, export_sha256)
+            require(result, "NOT_FOUND", "No verified receipt for this Authoring export")
+            return Response(
+                jcs(result["receipt"]),
+                media_type="application/json",
+                headers={
+                    "X-ADI-Content-SHA256": result["receipt_sha256"],
+                    "Cache-Control": "no-store",
+                },
             )
 
     @r.get(W + "/projects")
