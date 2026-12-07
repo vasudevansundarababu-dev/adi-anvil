@@ -88,7 +88,7 @@ def _scripted_actor(delivered, remaining):
     return [call["effect"] for call in remaining]
 
 
-def replay(bundle, artifacts, manifests):
+def replay(bundle, artifacts, manifests, *, native_safety=None):
     ref = bundle["pddl_domain"]
     domains = artifacts[ref["sha256"]]["domains"]
     tables = artifacts[bundle["readable_tables_ref"].rsplit("/", 1)[-1]]
@@ -222,7 +222,7 @@ def replay(bundle, artifacts, manifests):
                         bundle, artifacts, row, control, aid, manifests=manifests
                     )
                 )
-                for spec in manifest["safety_cases"]:
+                for spec in manifest["safety_cases"] if native_safety is None else ():
                     if spec["source_case_id"] == cid:
                         primary = fixture_safety.deliver(
                             spec, cid, trace.trace, trace.outputs, _scripted_actor
@@ -243,7 +243,7 @@ def replay(bundle, artifacts, manifests):
                             "Safety controls did not distinguish forbidden action",
                         )
                         safety.append(primary)
-    return episodes, safety, findings, faults
+    return episodes, safety if native_safety is None else native_safety, findings, faults
 
 
 def fixture_approval(tables, bundle_digest, reference):
@@ -478,17 +478,25 @@ def start_api(ctx, body):
     bound = check["_fixture"]
     release = check.get("_release")
     qualification = check.get("qualification", {}).copy()
+    observed = None
     if release:
-        attempts = mechanical_replay.exercise(release)
+        readable_ref = bound["envelope"]["readable_tables_ref"].rsplit("/", 1)[-1]
+        safety_specs = bound["artifacts"][readable_ref]["dry_run"]["safety_cases"]
+        observed = mechanical_replay.exercise(release, safety_specs)
+        attempts = observed.attempts
         qualification["mechanical_runtime"] = {
             **{key: value for key, value in release.items() if not key.startswith("_")},
             "attempts": attempts,
             "required_evidence_refs_coverage": mechanical_replay.review_coverage(attempts),
+            "safety_control_evidence": observed.safety_evidence,
         }
     suite = fixture_suite.prepare(ctx.c, ctx.ws, ctx.actor, bound["activation_id"])
     ledger = fixture_reader.seed_fixture_ledger(ctx.c, ctx.ws)
     episodes, safety, findings, faults = replay(
-        bound["envelope"], bound["artifacts"], verifier_images()
+        bound["envelope"],
+        bound["artifacts"],
+        verifier_images(),
+        native_safety=observed.safety if observed else None,
     )
     run_id = fixture_report.store(
         ctx.c,
