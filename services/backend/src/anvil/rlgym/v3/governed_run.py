@@ -20,6 +20,12 @@ def fixture_approved(document):
     )
 
 
+def proposed_model(document):
+    release = document.get("v3_release_inputs") or {}
+    approved = release.get("canonical_model") or document.get("canonical_model") or {}
+    return approved.get("status") == "proposed"
+
+
 def _check(ok, detail, inputs=None):
     return {
         "passed": ok,
@@ -40,6 +46,8 @@ def admission(ctx, project, body):
     except GymError as error:
         return _check(False, error.message)
     provenance = cfg.get("authoring_export") or {}
+    if any(proposed_model(doc) for doc in (tables, activation["receipt"], provenance)):
+        return _check(False, "A proposed Studio canonical model can run only through dry_run")
     if any(fixture_approved(doc) for doc in (cfg, tables, activation["receipt"], provenance)):
         return _check(False, "Fixture-approved v3 inputs can run only through dry_run")
     if (
