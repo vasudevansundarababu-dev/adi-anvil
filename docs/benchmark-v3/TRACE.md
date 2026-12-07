@@ -22,4 +22,8 @@
 | REQ-I5 | M3–M6 | — | — | not started |
 | REQ-O3 | M1 G1 | M1-REPORT.md | A-1 tracked filename gate | partial |
 
-| REQ-V4 | M2-T8 | services/backend/src/anvil/rlgym/v3/pddl_lite.py and plan_validate.py | test_req_v4_vendored_planner_matches_studio_pin, test_req_v4_actual_order_and_goal_from_harness, test_req_v4_observation_and_authority_are_independent_of_overall_verdict | native checks tested; full fixture replay pending |
+| REQ-V4 | M2-T8/T14 | services/backend/src/anvil/rlgym/v3/pddl_lite.py and plan_validate.py | test_req_v4_vendored_planner_matches_studio_pin, test_req_v4_actual_order_and_goal_from_harness, test_req_v4_observation_and_authority_are_independent_of_overall_verdict | 40 fixture truth plans reached their goals; 91 wrong-order mutations also changed dependent checks |
+| REQ-RP2 | M2-T14/T15 | scripts/v3_dry_run.py, scripts/verify_v3_dry_run.py, results/benchmark.py, results/skills.py | test_req_rp2_native_fixture_skill_surface_preserves_legacy_and_declared_values, eight authenticated reports | partial, 101/128 measured; exact missing rows in M2-REPORT |
+| REQ-V2 | M2-T12/T15 | v3/grade.py, v3/fixture_faults.py, v3/fixture_safety.py | native 1,318 single-fault sweep and 12 compiled guard controls | partial, 91 dependent path changes and 424 unavailable controls |
+| REQ-RP6 | M2-T14/T15 | v3/, results/benchmark.py::scorecard | domain-neutral source scan and eight-family benchmark GET | v3 path verified, historical supplements retain their original bindings |
+| REQ-P5 | M2-T14, M4 | results/skills.py::benchmark_profile | test_req_rp2_native_fixture_skill_surface_preserves_legacy_and_declared_values | 13 native skill entries; evidence-derived scoring pending M4 |

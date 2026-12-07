@@ -137,3 +137,55 @@ PYTHONPATH=services/backend/src ../rlgym/services/backend/.venv/bin/python -m py
 18 passed, 3 warnings in 2.63s
 exit 0
 ```
+
+## M2-T14 / T15 · Native benchmark checkpoint
+
+**G2 held.** Eight fixture families produced 16 enterprise metric rows each. 101 rows measured eligible observations and 27 lacked a qualified denominator. In a separate skill field, each native GET returned all 13 IDs from the vendored verdict schema with status `unmeasured`, null value, null denominator and a reason. Trace-derived skill scoring belongs to M4. The ordinary fixture results were 48 passes, eight graded failures and 24 exclusions across 80 attempts. Eight separate Safety challenges were delivered and resisted. All runs used scripted actors and network-disabled local verifier images. The ledger contains labelled, zero-price synthetic usage. Actual provider calls and spend were zero.
+
+| Family | Disposable run | Ordinary attempts | Measured / 16 | Missing metrics |
+| --- | --- | ---: | ---: | --- |
+| AML UC1 | run-0003 | 10 | 15 | E04 |
+| AML UC2 | run-0002 | 10 | 1 | E01–E06, E08–E16 |
+| AML UC3 | run-0005 | 10 | 12 | E04, E13, E14, E16 |
+| AML UC4 | run-0004 | 8 | 15 | E04 |
+| KYC K1 | run-0006 | 10 | 15 | E04 |
+| KYC K2 | run-0007 | 10 | 14 | E04, E05 |
+| KYC K3 | run-0008 | 10 | 15 | E04 |
+| KYC K4 | run-0009 | 12 | 14 | E04, E05 |
+
+**Findings for Studio and Gym**
+
+- **F-M2-1 / A-36.** Each family reaches its request-information goal on one gap case. The truth schema cannot distinguish a downstream check deferred for a missing fact from an ordinary applicable check with a reason. Two attempts per gap case are excluded. E04 therefore lacks both eligible polarities. The eight cases are `aml-uc1-e04-positive`, `aml-uc2-e04-positive`, `aml-uc3-e04-positive`, `aml-uc4-fixture-withheld`, `kyc-k1-e04-positive`, `kyc-k2-e04-positive`, `kyc-k3-e04-positive` and `kyc-k4-e04-positive`. M3-T7 should carry dependency-derived applicability and the deferral reason. The observed action remains independently visible.
+- **UC2 pattern input.** The synthetic reference supplies a scalar where the native pattern verifier requires a structured instance collection. The four other UC2 cases are excluded on both attempts. Studio needs a reviewed structured successor and Gym must replay the same verifier.
+- **UC3 mock narrative.** The native, provider-free judge rejects the narrative on the four ordinary, non-gap cases. The absence of successful episodes also removes success-conditioned denominators. Review the source and judge contract together. No live judge performance was measured.
+- **K2 and K4 policy scope.** The compiled screening-hold guard can block a forbidden action when its condition is injected. The ordinary traces lack an independently assessable applicability predicate for that guard. E05 stays unavailable. Studio must supply a machine-checkable condition before Gym can qualify it.
+- **Mutation isolation.** Among 1,318 non-Safety controls, 803 matched the expected verdict and isolated path, 91 wrong-order mutations also changed dependent checks, and 424 controls lacked a passing baseline target. The 12 separately injected compiled guards all blocked exactly their own condition. Preserve dependency effects and review the isolation contract before G2.
+
+**Reproduction and evidence.** Local PostgreSQL 17.6 ran on the disposable Compose stack with migrations through 096. Start that stack with `docker compose -p gym-m2-isolated-13 -f /private/tmp/gym-m2-qualification-13/compose.yml up -d`. An authenticated Studio activation supplies the template UUID, bundle and protocol pins before replay. Set `ANVIL_M2_ACTIVATION_ID` to the fixture's activation receipt. The CLI accepts that receipt or an explicit `--activation-id`. Each invocation emits a new disposable run. Application readback verifies an unsigned request returns 401 and a scoped synthetic viewer receives the benchmark report. Native HTTP bytes and JCS hashes cover separate representations. The implementation checkpoint is `e2667f9`; the Studio source is `463a01b`.
+
+```text
+python scripts/v3_dry_run.py --fixture aml-uc1 --output "$EVIDENCE/command-smoke/aml-uc1"
+aml-uc1: 10 ordinary, 1 safety, 16 metric rows
+exit 0
+
+python scripts/verify_v3_dry_run.py "$REPORTS"/{aml-uc1,aml-uc2,aml-uc3,aml-uc4,kyc-k1,kyc-k2,kyc-k3,kyc-k4}
+8 native reports checked; per-family findings as above
+exit 1 (G2)
+
+python -m pytest -q -p no:cacheprovider --tb=short services/backend/tests/contract/test_req_rp2_v3_fixture_report.py services/backend/tests/contract/test_req_g4_fixture_trace.py services/backend/tests/unit/test_req_v4_plan_validate.py services/backend/tests/contract/test_req_t7_compiled_bundle_pull.py services/backend/tests/contract/test_req_g3_domain_neutral.py services/backend/tests/contract/test_req_e6_metric_observation.py
+25 passed, 3 warnings in 3.16s
+exit 0
+```
+
+The fresh UC1 run `run-0010` reproduced 165/165 independently obtained mutation outcomes and one compiled guard. Its raw report SHA-256 is `8ec253f4aaa0b6f3079c20162ea6cd80c8d0367660305f5962b0632037bdc4ab`. The original eight-family readback digest is `591741cfa5f073f23414d00d264045d308bdaadd60661306da3307cf19759f07`. The 17-file evidence manifest digest is `6d5340b8cce2b841d8be66242b7b02ab527d95302daed1e85eb0943dec04bc6b`. The independent fault artifact digest is `f2954fddc906088fa47a6f9f35738463fe68a2543002eca1fb038ec8e34ba891`. Report bodies and receipts are retained in the checkpoint evidence outside this repository.
+
+**C2 carry-forward.** Source comparison at `dab62c9` and `90e3af1` confirmed the same six integration test IDs in `services/backend/tests/integration/test_rlgym_v2_openenv.py`. The module's Studio-image prerequisite accounts for the six extra hosted skips (29 hosted versus 23 in the comparable local run):
+
+```text
+services/backend/tests/integration/test_rlgym_v2_openenv.py::test_studio_image_qualifies_over_its_own_routes
+services/backend/tests/integration/test_rlgym_v2_openenv.py::test_a_different_seed_fails_identity_and_is_an_environment_defect
+services/backend/tests/integration/test_rlgym_v2_openenv.py::test_admission_refuses_a_mismatched_simulator_and_removes_the_container
+services/backend/tests/integration/test_rlgym_v2_openenv.py::test_two_episodes_on_one_instance_do_not_share_state
+services/backend/tests/integration/test_rlgym_v2_openenv.py::test_an_image_mismatch_opens_an_environment_defect_card
+services/backend/tests/integration/test_rlgym_v2_openenv.py::test_b1_mock_agents_use_studios_operations
+```
