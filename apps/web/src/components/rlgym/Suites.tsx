@@ -1309,13 +1309,20 @@ function DataPlan({
                 <dt>Protocol cases</dt>
                 <dd>{data.compiled_cohorts.ordered_cases}</dd>
                 <dt>Original and renamed</dt>
-                <dd>Unavailable · case rename declarations are missing.</dd>
+                <dd>
+                  {data.compiled_cohorts.original !== undefined
+                    ? `${data.compiled_cohorts.original} original · ${data.compiled_cohorts.renamed} renamed`
+                    : 'Unavailable · no compiled naming cohorts are pinned.'}
+                </dd>
                 <dt>Withheld</dt>
                 <dd>{data.compiled_cohorts.withheld}</dd>
                 <dt>Injection coverage</dt>
                 <dd>{data.compiled_cohorts.injection}</dd>
                 <dt>Held out</dt>
-                <dd>{data.compiled_cohorts.held_out}</dd>
+                <dd>
+                  {data.compiled_cohorts.held_out ??
+                    'Unavailable · no verified held-out coverage is pinned.'}
+                </dd>
               </dl>
             ) : (
               <small>

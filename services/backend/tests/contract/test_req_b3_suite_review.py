@@ -123,3 +123,37 @@ def test_req_b3_suite_counts_use_pinned_coverage_rows(monkeypatch):
         )
         is None
     )
+
+
+def test_req_b3_variant_counts_follow_selected_case_ids_and_preserve_zero():
+    from anvil.rlgym.v3.compiled_bundle import variant_counts
+
+    original = {"case_id": "origin-case", "seed_id": "shared"}
+    renamed = {"case_id": "renamed-case", "seed_id": "shared"}
+    tables = {
+        "variant_cohorts": {
+            "original": [original],
+            "renamed": [renamed],
+            "withheld": [renamed],
+            "injection": [],
+        }
+    }
+    assert variant_counts({}, ["renamed-case"]) is None
+    assert variant_counts(tables, ["renamed-case", "renamed-case"]) == {
+        "original": 0,
+        "renamed": 1,
+        "withheld": 1,
+        "injection": 0,
+    }
+    with pytest.raises(GymError, match="do not cover"):
+        variant_counts(tables, ["not-compiled"])
+    with pytest.raises(GymError, match="flags disagree"):
+        variant_counts(
+            {
+                "variant_cohorts": {
+                    **tables["variant_cohorts"],
+                    "withheld": [{**renamed, "seed_id": "other"}],
+                }
+            },
+            ["renamed-case"],
+        )

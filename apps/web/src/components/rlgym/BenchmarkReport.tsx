@@ -288,6 +288,7 @@ type GovernedRow = {
 type GovernedReport = {
   rows: GovernedRow[];
   verdict_counts: Record<string, number>;
+  variant_cohorts?: Record<string, number> | Unavailable;
   plan_matrix: { valid: boolean; followed: boolean; episodes: number }[];
 };
 
@@ -298,6 +299,16 @@ function evidenceLabel(value: string | Unavailable) {
 function GovernedResults({ run, view }: { run: string; view: GovernedReport }) {
   return (
     <section aria-label="Governed grading">
+      {view.variant_cohorts && (
+        <p>
+          Variant cohorts ·{' '}
+          {typeof view.variant_cohorts.reason === 'string'
+            ? `Unavailable · ${view.variant_cohorts.reason}`
+            : Object.entries(view.variant_cohorts)
+                .map(([kind, count]) => `${kind} ${count}`)
+                .join(' · ')}
+        </p>
+      )}
       <h4>Result and path</h4>
       <p>
         {Object.entries(view.verdict_counts)

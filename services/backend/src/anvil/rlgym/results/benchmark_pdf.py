@@ -265,10 +265,17 @@ def render(view, appendix):
                 return f"Unavailable — {value['reason']}"
             return value
 
+        variants = label(governed.get("variant_cohorts"))
+        variant_note = (
+            ", ".join(f"{key} {count}" for key, count in variants.items())
+            if isinstance(variants, dict)
+            else variants
+        )
         parts.append(
             panel(
                 "Governed grading",
-                table(
+                (f"<p>Variant cohorts · {e(variant_note)}</p>" if variant_note else "")
+                + table(
                     ["Verdict", "Checks"],
                     [[e(status), count] for status, count in governed["verdict_counts"].items()],
                 )

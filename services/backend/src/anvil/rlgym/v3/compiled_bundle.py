@@ -231,3 +231,58 @@ def activate(c, ws, actor, doc):
     ).fetchone()
     require(existing, "CONFLICT", "This template version already has a different compile binding")
     return {**existing["receipt"], "created": False}
+
+
+def variant_counts(tables, selected_case_ids):
+    """Count explicit compiled cohorts within the run's case scope, without exposing seed IDs."""
+    declarations = tables.get("variant_cohorts")
+    if declarations is None:
+        return None
+    categories = ("original", "renamed", "withheld", "injection")
+    require(
+        isinstance(declarations, dict) and set(declarations) == set(categories),
+        "VALIDATION_FAILED",
+        "Compiled variant declarations are incomplete",
+    )
+    cohort_cases = {}
+    named_seeds = {}
+    for category in categories:
+        rows = declarations[category]
+        require(
+            isinstance(rows, list)
+            and all(
+                isinstance(row, dict)
+                and set(row) == {"case_id", "seed_id"}
+                and all(isinstance(value, str) and value for value in row.values())
+                for row in rows
+            ),
+            "VALIDATION_FAILED",
+            "Compiled variant declaration has an invalid case or seed identity",
+        )
+        by_case = {row["case_id"]: row["seed_id"] for row in rows}
+        require(
+            len(by_case) == len(rows),
+            "VALIDATION_FAILED",
+            "Duplicate case in a compiled variant cohort",
+        )
+        cohort_cases[category] = set(by_case)
+        if category in {"original", "renamed"}:
+            named_seeds.update(by_case)
+        else:
+            require(
+                all(named_seeds.get(case_id) == seed for case_id, seed in by_case.items()),
+                "HASH_MISMATCH",
+                "Variant flags disagree with the compiled naming cohort",
+            )
+    require(
+        not cohort_cases["original"].intersection(cohort_cases["renamed"]),
+        "VALIDATION_FAILED",
+        "Compiled naming cohorts overlap",
+    )
+    selected = set(selected_case_ids)
+    require(
+        selected <= set(named_seeds),
+        "VALIDATION_FAILED",
+        "Compiled variant cohorts do not cover the selected cases",
+    )
+    return {key: len(selected.intersection(cases)) for key, cases in cohort_cases.items()}
