@@ -122,3 +122,118 @@ def test_req_e5_a59_mechanical_case_refuses_divergence_and_closes_session(config
         )
     assert session.request.call_count == 2
     session.close.assert_called_once()
+
+
+def test_req_e5_a59_mechanical_preflight_checks_exact_registry_receipt_before_case_reads(
+    monkeypatch, configured_case
+):
+    from anvil.rlgym.runs import content
+    from anvil.rlgym.v3.case_manifest import Case, CaseManifest
+
+    artifact, case, row, prepared, _, _ = configured_case
+    pins = artifact["environment_action_bindings"]
+    spec = prepared[0]["environment_spec"]["body"]
+    release, bundle = "8" * 64, "9" * 64
+    case_body = {"case_id": case.case_id}
+    row["case"].update({"case_id": case.case_id, "type": case.application_type})
+    row["truth"].update({"split": "eval", "coverage_row_id": "row", "seed_id": "seed"})
+    case_document = Case(
+        case_id=case.case_id,
+        coverage_row_id="row",
+        seed_id="seed",
+        split="eval",
+        variant="original",
+        application_type=case.application_type,
+        reset_digest=content.content_sha256(case_body, "dataset_case"),
+        planning_problem_digest=case.planning_problem_digest,
+        truth_digest=jcs_sha256(row["truth"]),
+    )
+    approval = {"approver_kind": "fixture", "role": "fixture_admin", "actor_id": "fixture"}
+    manifest = CaseManifest(
+        schema_version="adi.case-manifest.v1",
+        release_sha256=release,
+        bundle_sha256=bundle,
+        canonical_model={"ref": "aml@2", "sha256": "4" * 64, "status": "proposed"},
+        dataset={"alias": "fixture", "version": 1, "sha256": "3" * 64},
+        coverage_verification_sha256="2" * 64,
+        coverage_approval_id="coverage",
+        cases=[case_document],
+        approval=approval,
+    )
+    wire_receipt = {"receipt_id": "qr-1", "subject": {"id": pins["environment_version_id"]}}
+    pins["registry_receipt_sha256"] = jcs_sha256(wire_receipt)
+    env = {
+        "id": pins["environment_version_id"],
+        "state": "qualified",
+        "image_recipe": {"kind": "studio-openenv"},
+        "spec_sha256": pins["spec_sha256"],
+        "seed_sha256": pins["dataset_sha256"],
+    }
+    receipt_row = {
+        "receipt_id": "qr-1",
+        "result": "qualified",
+        "mode": "openenv_http",
+        "receipt": {**wire_receipt, "_base": "irrelevant private delivery field"},
+    }
+    c = Mock()
+    c.execute.return_value.fetchone.side_effect = [env, receipt_row, env, receipt_row]
+    manifest_read = Mock(return_value=(manifest, "2" * 64))
+    monkeypatch.setattr(mechanical_replay.case_manifest, "load", manifest_read)
+    conformance = Mock(return_value="1" * 64)
+    monkeypatch.setattr(mechanical_replay.run_pins, "verified_conformance", conformance)
+
+    def envelope(kind, body):
+        return {
+            "schema_version": content.ENVELOPE_SCHEMA,
+            "content_type": kind,
+            "id": kind,
+            "version": 1,
+            "body_schema": content.BODY_SCHEMA.format(
+                type=kind, major=max(content.SUPPORTED[kind])
+            ),
+            "approval": {"state": "approved"},
+            "body": body,
+            "sha256": content.content_sha256(body, kind),
+        }
+
+    reads = Mock(
+        side_effect=[envelope("environment_spec", spec), envelope("dataset_case", case_body)]
+    )
+    monkeypatch.setattr(mechanical_replay.integrations, "content_by_hash", reads)
+    monkeypatch.setattr(
+        mechanical_replay.integrations,
+        "studio_release_case_artifact",
+        Mock(side_effect=[row["truth"], row["problem"]]),
+    )
+    activation = {
+        "bundle_sha256": bundle,
+        "envelope": {"template": {"key": "fixture", "version": 1}},
+    }
+    tables = {
+        "coverage_approvals": {"approver": approval},
+        "fixture_replay": {"cases": [row]},
+        "dry_run": {"ordinary_cases": [{"case_id": case.case_id, "attempts": [{"attempt": 1}]}]},
+    }
+    authoring = {
+        "authoring_project_id": "fixture-project",
+        "project_values": {"revision": 1, "sha256": "5" * 64},
+        "policy_sha256": "6" * 64,
+        "authoring_approval_sha256": "7" * 64,
+        "evaluator_registry_sha256": "a" * 64,
+    }
+
+    def activate():
+        digest = jcs_sha256(artifact)
+        activation["envelope"]["pddl_domain"] = {"sha256": digest}
+        activation["artifacts"] = {digest: artifact}
+        return mechanical_replay.prepare(c, activation, tables, release, authoring)
+
+    verified = activate()
+    assert verified["registry_receipt_sha256"] == pins["registry_receipt_sha256"]
+    assert verified["conformance_sha256"] == "1" * 64
+    assert conformance.call_args.args[2]["fixture_approval_sha256"] == "7" * 64
+    assert reads.call_count == 2
+    receipt_row["receipt"] = {**wire_receipt, "mode": "changed"}
+    with pytest.raises(GymError, match="does not match the current qualified Gym OpenEnv receipt"):
+        activate()
+    assert reads.call_count == 2

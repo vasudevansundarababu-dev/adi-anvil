@@ -420,9 +420,12 @@ def admission(ctx, body):
                 "A mechanical Studio replay requires the exact Authoring fixture approval"
             )
         from anvil.rlgym.v3 import mechanical_replay
+        from anvil.rlgym.v3.compiled_bundle import review_tables
 
         try:
-            release_proof = mechanical_replay.prepare(ctx.c, bound, readable, release, proof)
+            release_proof = mechanical_replay.prepare(
+                ctx.c, bound, review_tables(bound), release, proof
+            )
         except GymError as error:
             return refused(error.message)
     return {
