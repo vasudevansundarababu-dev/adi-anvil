@@ -71,6 +71,8 @@ class PlanGate:
                 return self._notice(
                     operation, "The agent cannot write data or change the environment."
                 )
+            if self.effect(operation) == "SET_REVIEW_STATUS":
+                return self._notice(operation, "Only an independent reviewer may decide a review.")
             if self.plans or operation in self._intake:
                 return None
             return self._notice(operation, PLAN_REQUIRED)

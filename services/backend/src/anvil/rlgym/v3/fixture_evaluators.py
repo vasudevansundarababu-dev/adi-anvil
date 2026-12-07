@@ -135,6 +135,11 @@ def evaluate_fixture(
                     assessment, execution, control["observed"]
                 )
     query_replays, reference_extras, states = _state_inputs(bundle, replay_row, execution)
+    independent_review_calls = {
+        event["call_id"]
+        for action, event in zip(assessment["actions"], execution.events, strict=True)
+        if action and execution.domain["actions"][action]["target_type"] == "review"
+    }
     result = grade.grade_case(
         trace,
         replay_row["truth"],
@@ -147,6 +152,7 @@ def evaluate_fixture(
             "attempt_id": attempt_id,
             "fixture_execution": execution,
             "execution_goal_reached": status["goal_reached"],
+            "independent_review_calls": independent_review_calls,
             "review_actions_by_check": fixture.review_actions_by_check,
             "query_replays": query_replays,
         },
