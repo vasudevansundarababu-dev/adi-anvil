@@ -206,6 +206,61 @@ def content_by_identity(owner, content_type, content_id, version, timeout=15):
     )
 
 
+def _studio_benchmark_document(path, headers, *, params=None):
+    """Read a Studio benchmark record and verify its canonical response digest."""
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    try:
+        with httpx.Client(timeout=15, trust_env=False) as client:
+            response = client.get(f"{studio_url()}/api/v1{path}", headers=headers, params=params)
+    except httpx.HTTPError as exc:
+        raise GymError(
+            "REGISTRY_UNAVAILABLE",
+            "Studio's registry is not answering",
+            {"cause": type(exc).__name__},
+        ) from None
+    if response.status_code in (401, 403):
+        raise GymError("FORBIDDEN", "Studio refused the benchmark document read")
+    if response.status_code == 404:
+        raise GymError("NOT_FOUND", "Studio has no matching benchmark document")
+    if response.status_code == 409:
+        raise GymError("CONFLICT", "Studio could not resolve a unique, verified benchmark document")
+    if response.status_code != 200:
+        raise GymError("REGISTRY_UNAVAILABLE", f"Studio answered {response.status_code}")
+    try:
+        document = response.json()
+        actual = jcs_sha256(document)
+    except (ValueError, TypeError):
+        raise GymError("REGISTRY_UNAVAILABLE", "Studio answered with invalid JSON") from None
+    if response.headers.get("X-ADI-Content-SHA256") != actual:
+        raise GymError("HASH_MISMATCH", "Studio's benchmark document failed digest verification")
+    return document, actual
+
+
+def studio_case_truth(environment_version, case_id):
+    """Read truth with the grader credential. Actor credentials never authorize this path."""
+    grader = os.environ.get("RLGYM_STUDIO_GRADER_KEY")
+    if not grader or grader == os.environ.get("RLGYM_ANVIL_KEY"):
+        raise GymError("FORBIDDEN", "A distinct Studio grader credential is required")
+    version = quote(str(environment_version), safe="")
+    case = quote(case_id, safe="")
+    return _studio_benchmark_document(
+        f"/registry/versions/{version}/cases/{case}/truth", {"Authorization": f"Bearer {grader}"}
+    )
+
+
+def studio_conformance(template, environment_version):
+    return _studio_benchmark_document(
+        "/conformance",
+        _headers(),
+        params={
+            "template_key": template["key"],
+            "template_version": str(template["version"]),
+            "environment_version": str(environment_version),
+        },
+    )
+
+
 def studio_compile_get(resource, sha256, timeout=15):
     """Read an approved Studio compile resource by digest through the local service integration."""
     if resource not in ("compiled-bundles", "metric-protocols", "compiled-bundle-artifacts"):
