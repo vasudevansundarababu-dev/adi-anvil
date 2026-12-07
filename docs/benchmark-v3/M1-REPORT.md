@@ -32,11 +32,41 @@ M1-T0 created the requested branch exactly at the freshly fetched main commit. A
 
 ## 4. Diff against SNAPSHOT-BASE
 
-M1-T1 has not started. No product source changes.
+M1-T1 generated the baseline from the module-level FastAPI app and checked it byte-for-byte
+in a second run. No routes were added or removed. Baseline migration range ends at 094.
+
+| File | Count | SHA-256 |
+|---|---:|---|
+| SNAPSHOT-BASE/routes.json | 318 method/path pairs | af62c636226d193e99d24d96a68e0dc968ae73861dc8fdb1c6bd40a8c7c09f0b |
+| SNAPSHOT-BASE/tables.txt | 163 table names | e3a2cfb7953cb5485bc959495db4c4e22d231fed77f8391283f37a492fb093ee |
+| SNAPSHOT-BASE/tests.txt | 2762 backend pytest IDs | 80b4f09cfdf557701cdcd8f3c7f145d7076ae4b8685a8197c0201fb98f54148e |
+
+Studio schema source: `dab62c9fc8c8baa2b4fdb457c0184358e2c4b2a7`,
+`services/backend/src/anvil/rlgym/enterprise_metrics.py:169`, `Profile.model_json_schema()`.
 
 ## 5. Tests run (exact)
 
-Product tests run: **0**. Read-only baseline and branch commands exited 0.
+Product tests run during T0/T1: **0**. Collection ran with fixture-only configuration,
+without app lifespan or network. Collecting all suites together first exited 2 inside
+pytest with 11 duplicate module-name collection errors. Separate collection processes
+closed all 11. The final artifact comparison exited 0:
+
+```text
+$ "$runtime/venv/bin/ruff" check --isolated docs/benchmark-v3/SNAPSHOT-BASE/make_snapshot.py
+All checks passed!
+$ "$runtime/venv/bin/python" -BI docs/benchmark-v3/SNAPSHOT-BASE/make_snapshot.py --output "$runtime/recheck"
+/Users/vasudevansundarababu/Documents/Codex/2026-12-05/this-chat-is-named-coordinator-wait/work/benchmark-v3/rlgym/services/backend/src/anvil/auth.py:7: AuthlibDeprecationWarning: authlib.jose module is deprecated, please use joserfc instead.
+It will be compatible before version 2.0.0.
+  from authlib.jose import JsonWebToken
+318 HTTP method/path pairs
+163 SQL table names
+2762 pytest test IDs collected, zero executed
+$ diff -u docs/benchmark-v3/SNAPSHOT-BASE/routes.json "$runtime/recheck/routes.json"
+$ diff -u docs/benchmark-v3/SNAPSHOT-BASE/tables.txt "$runtime/recheck/tables.txt"
+$ diff -u docs/benchmark-v3/SNAPSHOT-BASE/tests.txt "$runtime/recheck/tests.txt"
+```
+
+Read-only T0 branch commands exited 0.
 
 ```text
 $ git fetch origin
