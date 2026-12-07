@@ -1,0 +1,157 @@
+{
+  "schema_version": "adi.utility.canonical-vectors.v1",
+  "rule": "RFC 8785 JCS; UTF-8; lower-case hex SHA-256; |number| <= 2^53-1; template hash excludes /workflow/layout",
+  "vectors": [
+    {
+      "kind": "canonical",
+      "name": "empty-object",
+      "input_text": "{}",
+      "canonical": "{}",
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "kind": "canonical",
+      "name": "empty-array",
+      "input_text": "[]",
+      "canonical": "[]",
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    {
+      "kind": "canonical",
+      "name": "literals",
+      "input_text": "[null, true, false]",
+      "canonical": "[null,true,false]",
+      "sha256": "37257214f22b92121c5ff4d7e29ed2d31b3f1129ee698e96e581ec05cb2e3cf7"
+    },
+    {
+      "kind": "canonical",
+      "name": "whitespace-removed",
+      "input_text": " { \"b\" : [ 1 , 2 ] ,\n \"a\" : { } } ",
+      "canonical": "{\"a\":{},\"b\":[1,2]}",
+      "sha256": "4b42ac649a6785637796cda3552634658d54c4c3fccd17337b11d34ba6f1361e"
+    },
+    {
+      "kind": "canonical",
+      "name": "key-order-ascii",
+      "input_text": "{\"b\": 1, \"a\": 2, \"aa\": 3, \"A\": 4, \"_\": 5, \"1\": 6}",
+      "canonical": "{\"1\":6,\"A\":4,\"_\":5,\"a\":2,\"aa\":3,\"b\":1}",
+      "sha256": "22e8be69f596b5f8c5fbaf78db797f36082d6240ebe09f8b4c9ae1dbeeed2377"
+    },
+    {
+      "kind": "canonical",
+      "name": "key-order-utf16",
+      "input_text": "{\"\\u20ac\": \"Euro\", \"\\r\": \"CR\", \"\\ufb33\": \"Hebrew\", \"1\": \"One\", \"\\ud83d\\ude00\": \"Emoji\", \"\\u0080\": \"Ctl\", \"\\u00f6\": \"Latin\"}",
+      "canonical": "{\"\\r\":\"CR\",\"1\":\"One\",\"\":\"Ctl\",\"ö\":\"Latin\",\"€\":\"Euro\",\"😀\":\"Emoji\",\"דּ\":\"Hebrew\"}",
+      "sha256": "eec1875dbfe1252bdc009cec0549ced5da855f28be6f7eb37b7524ea466c5e37"
+    },
+    {
+      "kind": "canonical",
+      "name": "nested-order",
+      "input_text": "{\"z\": {\"y\": 1, \"x\": [ {\"b\": 2, \"a\": 1} ]}, \"a\": null}",
+      "canonical": "{\"a\":null,\"z\":{\"x\":[{\"a\":1,\"b\":2}],\"y\":1}}",
+      "sha256": "53db99de72ba3f9e96703319bf0d64ea7b5d30b8e5905efa6e0975568fde1530"
+    },
+    {
+      "kind": "canonical",
+      "name": "string-escapes",
+      "input_text": "[\"\\\"quote\\\"\", \"back\\\\slash\", \"\\b\\f\\n\\r\\t\", \"\\u0001\\u001f\", \"\\u007f\", \"/\"]",
+      "canonical": "[\"\\\"quote\\\"\",\"back\\\\slash\",\"\\b\\f\\n\\r\\t\",\"\\u0001\\u001f\",\"\",\"/\"]",
+      "sha256": "8d1901d833796806297417f65010c3ccb39bea78acff75fd36e4c245891eeb4b"
+    },
+    {
+      "kind": "canonical",
+      "name": "unicode-literal",
+      "input_text": "[\"caf\\u00e9\", \"\\u65e5\\u672c\", \"\\ud83d\\ude00\", \"\\u2028\\u2029\"]",
+      "canonical": "[\"café\",\"日本\",\"😀\",\"  \"]",
+      "sha256": "8d30ce930cd0c23eae0535a554ceba5223d0873cb6a6d1eb101986d63a530b6b"
+    },
+    {
+      "kind": "canonical",
+      "name": "integers",
+      "input_text": "[0, -0, 1, -1, 42, 9007199254740991, -9007199254740991]",
+      "canonical": "[0,0,1,-1,42,9007199254740991,-9007199254740991]",
+      "sha256": "2df1134103603d4a38bc0664c7477f3f67a971e76bf9e18502ca886b5c9f684d"
+    },
+    {
+      "kind": "canonical",
+      "name": "decimals",
+      "input_text": "[0.5, -0.5, 1.5, 3.14159, 0.1, 0.2, 100.25, 1.0, 2.50]",
+      "canonical": "[0.5,-0.5,1.5,3.14159,0.1,0.2,100.25,1,2.5]",
+      "sha256": "99a0afa274df56a7869781797df2794bfdb3bcb3577c1d1178d0e5076adf468f"
+    },
+    {
+      "kind": "canonical",
+      "name": "exponents",
+      "input_text": "[1e2, 1E3, 1.5e-3, 1e-6, 1e-7, 1.2345e-10, 5e-324, 4.35, 2.5e15, 123456789.123456789]",
+      "canonical": "[100,1000,0.0015,0.000001,1e-7,1.2345e-10,5e-324,4.35,2500000000000000,123456789.12345679]",
+      "sha256": "d59b9e92fa163b2575d45a611cacd1cd4a675bf2d0f6e2c16ba4495980cc2779"
+    },
+    {
+      "kind": "canonical",
+      "name": "rfc8785-numbers",
+      "input_text": "[333333333.33333329, 4.50, 2e-3, 0.000000000000000000000000001]",
+      "canonical": "[333333333.3333333,4.5,0.002,1e-27]",
+      "sha256": "cb37560c2cd218fb07360837ed89d2106ac539ef35e05b33cc63f15e543b2d72"
+    },
+    {
+      "kind": "canonical",
+      "name": "deep",
+      "input_text": "{\"a\": [[[[{\"b\": [[[]]]}]]]]}",
+      "canonical": "{\"a\":[[[[{\"b\":[[[]]]}]]]]}",
+      "sha256": "8a96e157314b97fcb770ec5739d55ac624ca49600111a48009b7ead8ff083976"
+    },
+    {
+      "kind": "canonical",
+      "name": "unsafe-integer",
+      "input_text": "[9007199254740992]",
+      "expect_error": true,
+      "reason": "number 9007199254740992 is outside the safe range"
+    },
+    {
+      "kind": "canonical",
+      "name": "unsafe-large-float",
+      "input_text": "[1e21]",
+      "expect_error": true,
+      "reason": "number 1e+21 is outside the safe range"
+    },
+    {
+      "kind": "template",
+      "name": "template-layout-excluded",
+      "input_text": "{\"schema_version\": \"adi.utility.template.v1\", \"workflow\": {\"nodes\": [], \"layout\": {\"start\": {\"x\": 10, \"y\": 20}}}, \"rubric\": {\"criteria\": []}}",
+      "canonical": "{\"rubric\":{\"criteria\":[]},\"schema_version\":\"adi.utility.template.v1\",\"workflow\":{\"nodes\":[]}}",
+      "sha256": "f8aca7a0939413b60c0eda9785fc49feb4ab07496b9c4adcd20d5d632d56abf8"
+    },
+    {
+      "kind": "template",
+      "name": "template-layout-moved",
+      "input_text": "{\"schema_version\": \"adi.utility.template.v1\", \"workflow\": {\"nodes\": [], \"layout\": {\"start\": {\"x\": 999, \"y\": -5}}}, \"rubric\": {\"criteria\": []}}",
+      "canonical": "{\"rubric\":{\"criteria\":[]},\"schema_version\":\"adi.utility.template.v1\",\"workflow\":{\"nodes\":[]}}",
+      "sha256": "f8aca7a0939413b60c0eda9785fc49feb4ab07496b9c4adcd20d5d632d56abf8"
+    },
+    {
+      "kind": "template",
+      "name": "template-no-layout",
+      "input_text": "{\"schema_version\": \"adi.utility.template.v1\", \"workflow\": {\"nodes\": []}, \"rubric\": {\"criteria\": []}}",
+      "canonical": "{\"rubric\":{\"criteria\":[]},\"schema_version\":\"adi.utility.template.v1\",\"workflow\":{\"nodes\":[]}}",
+      "sha256": "f8aca7a0939413b60c0eda9785fc49feb4ab07496b9c4adcd20d5d632d56abf8"
+    },
+    {
+      "kind": "bytes",
+      "name": "bytes-empty",
+      "input_base64": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "kind": "bytes",
+      "name": "bytes-abc",
+      "input_base64": "YWJj",
+      "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    },
+    {
+      "kind": "bytes",
+      "name": "bytes-pdf-header",
+      "input_base64": "JVBERi0xLjQKJeLjz9MK",
+      "sha256": "1f71fba76d8b649e6b537b4a1ea44346545550d05ffa1ed4537b55489d80ae8f"
+    }
+  ]
+}

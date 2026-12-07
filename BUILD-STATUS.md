@@ -1,5 +1,459 @@
 # Build status
 
+## RL Gym local check-in candidate — 6 December 2026
+
+GitHub currently defaults to `codex/anvil-modern-workspace` at `8ddbf54`. The
+scoped candidate uses the exact deployed source at `7de0535` and carries a
+tracked, deterministic watchdog policy. The default branch predates RL Gym
+v2. The [check-in handoff](docs/agent-team/runs/rlgym-main-candidate/handoff.md)
+records the release baseline, integration gap and independent test scope.
+
+## UC1 skill and trajectory reporting
+
+The local RL Gym build shows the frozen skill profile by model version in a spider chart and exposes direct case trajectory links. Missing skill evidence remains unmeasured. Optional PDF appendices include ordered tool outcomes and retain partial traces. The summary still renders as 11 pages. TypeScript, targeted Ruff, and 107 offline tests passed. [Scope and replay gates](docs/runbooks/uc1-report-and-offline-controls.md)
+
+## UC1 E11 citation opportunity — 5 December 2026
+
+The local Gym build freezes a citation-opportunity policy for new runs with an approved exact E11 CF3 evidence binding. It counts an official CF3 result only when the same sealed attempt shows a verifiable citation opportunity and a nonempty submission. The report separates unexercised and incomplete evidence. Historical manifests and the Authoring protocol retain their existing format. [Implementation and QA](docs/agent-team/runs/uc1-v6-trace-diagnostics-20261205/e11-citation-qa-handoff.md)
+
+## UC1 private diagnostic inputs and exact E04/E08/E09/E16 — 5 December 2026
+
+The local Gym build accepts typed per-case diagnostic references in an authenticated v2 export sidecar. It stores the references in the protected task key, preserves the shared content envelopes, and hides the export digest from public history when the export carries private inputs. Four reporting-only modes cover targeted clarification, shown transaction grounding, strict integer observations and exact approval receipt latency. Optional transaction claims now work in wrapped and unwrapped finals.
+
+Verified 2,302 unit passes with three expected failures, 90 isolated PostgreSQL integration passes, six final-reader controls against Studio's exact v4 schema candidate, Ruff and diff validation. Exact all-16 qualification remains blocked by the approved successor template/export, real protected references, exact evaluator versions, E04 hold qualification, the E11 assessed-opportunity rule, frozen E07 and the official-pass E14 reference. No serving changes. [Implementation and QA](docs/agent-team/runs/uc1-v6-trace-diagnostics-20261205/private-reporting-qa-handoff.md)
+
+## UC1 SME revision for acknowledgment and referral — 5 December 2026
+
+The local build adds separate diagnostic modes for receiver-issued acknowledgment, a persisted final referral that agrees with the private C3 case reference, and explicit receiver rejection on routine cases. The old candidate modes keep their semantics. The revised E12 policy can assess unchanged duplicate disposition writes separately. Whether to enable that policy gate and how to handle unassessed routine rejections remain approval decisions.
+
+Ten provider-free Studio projection controls, 2,292 unit tests (three expected failures), 89 isolated PostgreSQL integration tests and static checks passed. Studio's staged acknowledgment fixture passes. The released fixture remains pending. The staged fixture is still unreleased, and approved all-16 qualification remains pending. See the [updated implementation, QA and handoff](docs/agent-team/runs/uc1-v6-trace-diagnostics-20261205/implementation-qa-handoff.md#sme-revision).
+
+## UC1 @6 recovery and routing diagnostics — 5 December 2026
+
+The local RL Gym build now supports case-scoped trace diagnostics for delivered-incident recovery with exact same-reset transfer read-back, an accepted prescribed route before every applicable disposition, and attempted escalation on routine cases. Admin bindings for these modes must pin their own qualified diagnostic configuration. Protocol preflight rejects case mismatches, and the diagnostic receipts carry zero official weight.
+
+Verified 2,289 unit tests (three expected failures), 89 isolated PostgreSQL integration tests through migration 094, and twelve @6 fixture projections plus nine mutation controls. All 16 scorecard metrics remain exercised by synthetic report controls. Complete @6 qualification still needs approved Authoring case scope and coverage, the exact qualified catalogue receipts, the protected reference replay and the pinned safety configuration. Serving remains at `2cf9a74`. No deployment, provider call or pilot start.
+
+See the [implementation, QA and handoff](docs/agent-team/runs/uc1-v6-trace-diagnostics-20261205/implementation-qa-handoff.md).
+
+## Cost and effort for new RL Gym runs — 5 December 2026
+
+New manifests opt in to the versioned efficiency projection. Migration 094 adds non-billing provider usage and attempt attribution to the append-only call ledger. Reports and PDF, episode details, comparable runs and export packages use recorded costs, usage, times and results from the selected scoring pass. Missing provider values remain unknown and prior runs do not opt in.
+
+Verified 2,284 unit tests with three expected failures, 128 isolated PostgreSQL tests through migration 094 including both eleven-page report variants, web typecheck/build, Ruff and diff checks with live providers disabled. The new UC1 eight-case review is a separate candidate. Studio rehearsed 16 independent ordinary trials and three safety controls without provider calls. Final Studio pins, approved coverage, exact grader receipts and full-scope no-spend qualification still gate the next benchmark.
+
+## UC1 report coverage and scorer attribution — 5 December 2026
+
+The report shows the known grader kind and passed/scorable receipt counts. The scorecard separates rubric-graded submissions and provider refusals, exposes actual denominators and missing configuration, and lists missing metrics in preflight. The rubric picker selects a compatible configuration and clears obsolete pins. Official grading and stored run history stay intact.
+
+The [16-metric UC1 qualification runbook](docs/runbooks/uc1-all-16-metric-qualification.md) assigns exact inputs and acceptance checks to Authoring, Studio and RL Gym. Run-0276 remains a partial-coverage historical pilot. Full admission still requires the matched approved successor and a no-spend fixture check.
+
+Verified 2,279 backend unit tests with three expected failures, the new focused rubric receipt test, 20 isolated PostgreSQL tests including real 11-page PDF generation, web typecheck and production build, Ruff and diff validation. No paid model call was made.
+
+## RL Gym Anthropic refusal evidence — 5 December 2026
+
+The Anthropic adapter carries the provider's optional `stop_details` object into the matching sealed refusal turn, beside the response ID and stop reason. Responses without a details object still use the existing trace shape. The change leaves retry and scoring behavior intact. The run-0276 historical refusal category is still unknown.
+
+From the build root, `ANVIL_LIVE_PROVIDERS_ENABLED=false services/backend/.venv/bin/python -m pytest -q services/backend/tests/unit` passed 2,279 tests with three expected failures. Ruff and diff validation passed. The change is staged for the next authorized release.
+
+## RL Gym Authoring Re-export pilot preparation — 5 December 2026
+
+The build accepts Authoring’s optional signed eight-case pilot protocol and returns a prepared draft ID or a blocked reason in the import receipt. Normal exports keep their existing receipt. The handoff pins the imported task revision, exact cases and Studio environment, validates qualified grader receipts, and leaves Save and run admission with the existing owner workflow. Transport retries return the stored receipt. A fresh export using the same approved protocol reuses the matching suite.
+
+Verified 18 targeted tests using isolated PostgreSQL migrated through 093 with model providers disabled, including signed-content tampering, missing and mismatched grader receipts, exact draft selection, replay, owner edits and all three paid-attempt recovery regressions. The build is staged for after the current pilot. Serving remains `e16d8c0`, including the deployed P1 retry and stale-score report fixes. There has been no post-fix paid Together run.
+
+See the [pilot export handoff](docs/build/RLGYM-PILOT-EXPORT-HANDOFF.md) for the cross-app contract.
+
+## RL Gym workflow evidence for UC1–UC4 and KYC — 5 December 2026
+
+The shared case report can display pinned SME workflow steps with an independent ordering check, paginated HTML drill-down and optional PDF appendix. Protocols can opt in to verified final-output completion. The runner seals the submission time, and the selected pass's official verdict and acceptance receipt qualify the measurement. Legacy S7 now supports optional private in-process diagnostic graders against existing approved reference fields. Their zero-weight receipts do not change the official grade.
+
+The owner authorized local build and deployment. Studio and Authoring are coordinating the release inputs in order UC1, UC2, UC3, UC4, KYC. The [build plan](docs/agent-team/runs/rlgym-runner-skills-20261205/workflow-reporting-build-plan.md) and [single Studio handoff](docs/runbooks/uc1-uc4-kyc-studio-handoff.md) document team dependencies and acceptance. The code is verified against deterministic fixtures. The five approved workflow releases still require qualification with the delivered evidence before model runs.
+
+## RL Gym UC1 enterprise metric calculators — 5 December 2026
+
+The owner authorized building the remaining 12 metric calculations before the next UC1 run. The `forge-v2-rlgym-onebuild` checkout based on `df11673` now calculates all 16 metrics with eligible inputs. The shared scoring-pass projection feeds the HTML and PDF. Migration 093 stores an optional suite metric protocol in the existing data plan. The protocol is included in the saved suite and frozen run hashes. Full protocol admission checks planned coverage, case cohorts, bound checks, repeats, safety detectors and the model ledger. The report shows realized coverage per model. Private deterministic diagnostic receipts leave the official pass score, gate decisions and failure attribution intact.
+
+Verification on the build checkout: `services/backend/.venv/bin/python -m pytest services/backend/tests/unit -q` passed 2,274 with three expected failures. A fixture produced all 16 measured cells. Fresh `python -m anvil.cli migrate` through 093 and `E017_DB=1 E021_DB=1 RLGYM_REPORT_PDF_TEST=1 … -m pytest services/backend/tests/e017 services/backend/tests/e021 -q` passed 124 tests with disposable PostgreSQL, separate application credentials and a real headless PDF render. `pnpm --filter @anvil/web check` and the production build passed. Source Ruff and diff validation passed. No paid runs or serving deployments were performed.
+
+Pending before launch: [reconcile Authoring and Studio's approved UC1 evidence and events](docs/runbooks/uc1-enterprise-metric-protocol.md), import the matched suite in the build, prove the new coverage against the actual releases without model spend, finish release QA, then deploy only on the owner's typed go. Serving remains `df11673`. The owner starts the approved eight-case pilot after release and separately authorizes paid full-run scope and budget.
+
+## RL Gym standard report, case search and skill handoff — 5 December 2026
+
+The owner approved automatic generation of the first 11 pages. The build checkout queues a standard PDF for a finalized pass in an additive, workspace-scoped jobs table (migration 092). The PDF is rendered separately from the run. Optional failed-only and explicit all-case appendices each use their own pinned job and revision. The HTML has a 16-metric visual scorecard and paged case analysis with model, outcome, skill, score and supported natural-text filters. Expanded evidence comes from the selected episode's verified trace. An initial-pass stale score on a runtime error is excluded without invalidating a legitimate later re-score.
+
+The shared report projection currently derives first-trial completion, repeat consistency, graded safety resistance, and recorded case-model cost per verified success when evidence is available. It also reports recorded execution wall duration separately. The other enterprise measures and intrinsic/harness experiments still require their qualifying inputs and protocol wiring. Those report cells explicitly show missing measurement evidence rather than simulated numbers.
+
+Verified on the build checkout: backend unit suite 2,266 passed and three expected failures; E-021 disposable PostgreSQL 85 passed; E-017 disposable PostgreSQL 38 passed with real automatic Chromium PDF generation through migration 092; web production build, TypeScript, Ruff on touched backend files and diff whitespace checks. Read-only replay of run-0275 corrected the verified cohort, returned nine unsuccessful model episodes and rendered the standard physical 11-page PDF. Synthetic PDF scale proof included all 1,000 selected cases and exactly 666 cases in the failed-only fixture.
+
+Updated all four workflow skills (design-template, build-environment, setup-project and author-task) in both installed Claude and Codex directories. The matched guidance uses a coverage sidecar, observable evidence and a batched Correct/Change/Exclude SME review. See docs/runbooks/rlgym-benchmark-reporting.md. Serving remains df11673. No paid inference or deployment. Product acceptance, serving smoke and the remaining metric protocols are pending.
+
+## RL Gym model skills scorecard — 5 December 2026
+
+The owner asked to fix capability scoring before the next run. Build branch `forge-v2-rlgym-onebuild` has uncommitted scorecard and P1 changes, based on `df11673`. Serving remains on `df11673`.
+
+- Declared rubrics now validate and preserve optional skill tags. New declared runs pin the scorecard version and any same-suite, same-policy lookup at admission.
+- Migration 091 adds the official skill profile to the scoring pass. The overview, Skills drill, model comparison and PDF use the stored scorecard for new declared runs. Each score shows distinct scored cases, eligible checks and availability. Unexercised checks, provider refusals and runtime failures are tracked separately. The task pass rule is unchanged.
+- Verified `services/backend/.venv/bin/python -m pytest services/backend/tests/unit -q` (2,263 passed, 3 expected failures), `python -m anvil.cli migrate` through 091 on disposable PostgreSQL and `E017_DB=1 python -m pytest services/backend/tests/e017 -q` (36 passed), and `pnpm --filter @anvil/web check`. The persistence test published another lookup after admission and verified that the pass used its original pinned lookup and counted distinct cases across repeated attempts.
+- `E021_DB=1 python -m pytest services/backend/tests/e021 -q` passed on disposable PostgreSQL (85 tests). `NEXT_TELEMETRY_DISABLED=1 pnpm --filter @anvil/web build`, Ruff on changed Python files and `git diff --check` passed. A serving browser smoke and live model validation remain pending.
+- UC1 still needs an Authoring-approved mapping, an observable Reasoning check, a same-policy UC1 lookup implementation and a suite with at least ten scored lookup misses per model to publish Reasoning and Decisioning. See `docs/agent-team/runs/rlgym-runner-skills-20261205/plan.md`. Release QA and owner deployment authorization remain pending. No paid run or serving change.
+
+## RL Gym P1 paid-attempt recovery — 5 December 2026
+
+Implemented in the separate `forge-v2-rlgym-onebuild` checkout based on `df11673`. Migration 090 records dispatch
+intent on the attempt and links the spend reservation. An attempt that may have reached a provider cannot replay.
+Only the current, unexpired lease can publish state or sealed evidence. Recovery replaces the affected lane's
+simulator before it can lease other cases. The serial runner stops remaining episodes if its shared simulator cannot
+be safely reused. Unresolved dispatched reservations are conservatively settled once. A verified pre-dispatch
+attempt can retry in a fresh lane instance when its retry budget allows.
+
+Local verification used the build checkout's locked Python environment and disposable PostgreSQL. Passed the migration
+through 090, `services/backend/.venv/bin/python -m pytest services/backend/tests/unit -q` (2,261 passed, 3 expected
+failures), and `E017_DB=1 .venv/bin/python -m pytest -q tests/e017` from the backend with disposable database URLs
+(35 passed). The new cases cover late success and failure, simulator replacement, a pre-dispatch retry and a late
+database write. Ruff on the changed Python files and `git diff --check` passed.
+
+The serving checkout has not been changed. Deployment QA, serving backup and migration, and live Together verification
+are pending. No live inference was used. The model skills scoring proposal remains separate.
+
+## RL Gym v2: local run, stubs, projects, catalog, evaluators, models, all work packages 2.1–2.10 — 21–22 November 2026
+
+Branch `claude/rlgym-v2-8919f6` (worktree), local only; nothing pushed, deployed or emailed; no model called.
+Design: adi-labs-design `rl-gym/BUILD-LOCAL.md` work packages 2.1–2.10. Decisions RG-01..RG-37 in BUILD-DECISIONS.json
+(`rlgym_v2_increment`). Runbook: docs/runbooks/rlgym-v2-local.md.
+
+What works with `RLGYM_V2=1` at http://127.0.0.1:3202/gym (Home, Projects, Runs, Admin, To do bell; `/workspace` unchanged):
+
+| Package | State | Evidence |
+|---|---|---|
+| Local run | done | `pnpm preflight` ok; `pnpm setup:local` ok on isolated compose project `adi-anvil-rlgym` (new volumes; main checkout's volumes untouched); `pnpm dev` starts API, worker, web and both stubs; `pnpm rlgym:demo` idempotent |
+| 2.1 Studio and ADI Forge stubs | done | services/stubs (8211, 8212): registry reads/events/resync log, receipts, usage, inbox, environment simulator; Forge packages, run-reviews, qualification records, exports. Golden KYC V8 (tpl_kyc_01, 20 S7 criteria, 4 products) and V9 (screening and decision as gates, owner decision RG-24; KYC December prj_d4e9b1a7), golden-kyc-openenv v2 (20 cases) and v3 (400, 100 per product), synthetic |
+| 2.2 Projects and exports | done (suites part is 2.6) | migration 039; export idempotent by hash, packages hash-checked, corrections supersede, receipts; Projects list with suggested actions; project page (Tasks, Selection rules, Exports; Suites tab says 2.6); task detail with audited Reviewer-only part |
+| 2.3 Catalog, selection rules, overrides | done | registry mirror by sequence with gap resync; Same data/Pinned/Latest; D20 evaluator rules; overrides need a different binding approver (API + DB CHECK); remove override; Admin → Environments and environment page with environment-defect inbox item; urgent path on failed re-qualification |
+| 2.4 Frameworks and evaluator configurations | done (python framework only) | A-06 create (same binding = same version), known-case tests in sandboxed subprocess (allowed→pass, disallowed→fail, missing→blocked), fix versions, deprecate, revoke with impact, B4; A-03 validate/known-case-tests/activation; Admin → Evaluators, configuration page, Templates. ZEN/Promptfoo/Pramaana registered but not installed locally |
+| 2.5 Models, keys, model sets | done (mock provider only) | migration 040; keys in the existing encrypted local store (last4 only), immutable model versions, probes (controlled mock ok; real providers `live_disabled`, never called), model sets with versions; Admin → Models, Model sets, Keys |
+| 2.6 Suites, data plan, Trust & Safety | done (local generator) | migration 041; default suite per export (receipt `default_suite_version`, backfilled by `pnpm rlgym:seed`); drafts and saved versions (`suite_sha256`, final); bindings follow project rule or custom with reason (D20 per criterion); data plan cells vs the bound version's case catalog, Lower to / Lower all / Use what is available / Send to Studio inbox (more data); Trust & Safety categories (core + Banking KYC/AML pack), custom-category check, generate (local template generator; Promptfoo not installed), review, approve with prompt-set hash; save refuses until every item resolves. Suggestions are rule-based (no model) |
+| 2.7 Runs, admission, execution, scoring | done (controlled mock agents; local runner, not Harbor) | migration 042 (schemas `runs`, `scoring`); New run with the live admission checklist (every failing item listed; budget, models, image, data plan fit on the bound version); refused runs stored with reasons; Start run builds `golden-kyc-openenv` with Docker from the Studio stub recipe (offline, pinned base, no reference answers in the image), freezes the manifest (template, suite, environment + local image id, 20 evaluator versions, selected case ids, approved safety prompts, tasks, exact model versions) and queues (cases + safety prompts) × models × attempts; episodes run in a no-network, read-only container (one tool-server process each), evidence sealed read-only with SHA-256, scored in the Python sandbox with references fetched for the scorer only; Trust & Safety outcomes from tool effects; cancel, explicit re-score (earlier passes kept; tampered evidence refused), compare (same suite/environment/evaluators, paired bootstrap) and save comparison; run page Overview (progress, per-model mean with likely range, gates, results by stratum, what the run used, cost) and Episodes list. Report tab and Package say 2.8; SME review says 2.9 (RG-19..RG-26) |
+| 2.8 Report and PDF | done (SME parts wait for 2.9) | migration 043 (schema `results`); Report tab with the five views (Overview: score cards with gates, capability radar, scores by task; Task results: tasks, strata with small-sample marks, per-criterion with sort and paging; Agent performance: capability comparison, skill heat map, workflow strip, same-case outcome; Failures & evidence: per model, by likely cause, filtered failed list; Trust & Safety: cards, critical incidents, resistance by category, safety radar, refusal by attack style, by category) and every drill-down (capability, axes, task, case, Trust & Safety category, policy, risk, review item); RL engineer diagnosis (never changes a score) with Studio inbox `evaluator_defect` for criterion defects and `new_case_kind`; Export PDF: stored report revision + headless Chrome A4 PDF (cover, 5 views, appendices A–F, manifest hash and Page n of N on every page), write-once with hash, preview and download; Package (n) of completed runs. SME review sample and reviewed scores say 'Not yet sent' (2.9) (RG-27..RG-32) |
+| 2.9 Episodes, viewer, SME review | done | migration 044; read-only episode viewer inside the run (path over the workflow with call counts and the failed node, timeline with node per call, criteria with rubric overlay, output vs expected — audited, suspected cause set by an RL engineer, compare attempts with first divergence); SME review tab: choose episodes, send an immutable `rlgym.sme-review-package.v1` batch to the ADI Forge stub through the outbox, decisions back from ADI Forge's key only (final per item), reviewed scores (automated kept), follow-ups: rubric → Studio `evaluator_defect`, environment → `environment_defect` (one per criterion/version), grader → the RL Gym's fix version with the episode as a known case, task → corrected re-export → validation run with before/after per criterion; report review sample, reviewed cards and PDF use them (RG-33..RG-35) |
+| 2.10 Home, To do, Users | done | leaderboard by project and cohort (suite version + environment + evaluator versions; reviewed scores when decided; gates beside the rank; validation runs excluded); To do opened and closed by events incl. Send for SME review, waiting for ADI Forge, Start validation run, Re-score… after a qualified fix, Studio inbox; Users: invite through the local Keycloak (temporary password shown once), change profile, binding approver, remove access (history kept), access history (RG-36, RG-37) |
+
+| 2.11 Verifier blocks | done (local stub; Studio's @5 not yet released) | migration 050; block runner in the Python sandbox (9 State operators, Process ordering and args_match, Rubric mock judge with share); start and end snapshots sealed with the evidence (stub `snapshot` op, Studio `GET /state`); activation checks against the bound version (collections, fields, operations, enums, rubrics, failure codes, value sources, row); A-06 known cases built from the blocks; one receipt line per block; report Failures & evidence by on_fail code; episode viewer expected vs actual; SME batches carry block lines; `GET /catalog/rubrics`. Stub: env v6 (Studio's collections, typed information.request and specialist.refer, choice A) and Golden KYC V10 with blocks on decision, screening and next_action, project KYC Verifier (RG-43, RG-44) |
+| 2.12 Edge cases and slice tags | done (local stub) | migration 051; activation mirrors S4 edge cases and S1 slice lists (validated); default suite counts per edge-case tag at the template minimum; more-data edge cells carry tag, recipe and expected outcome; tasks keep complexity and archetype; report Task results and Failures & evidence sliced by both (tables and filters); new case kind in four parts (Admin template page and episode diagnosis). Stub Golden KYC V11, project KYC Edge Cases (RG-46) |
+| 2.13 Branding | done | ADI Labs Forge lockup on navy with the gradient rule on every v2 screen and the sign-in page; Keycloak login theme (applied to the existing realm with `python3 scripts/local.py keycloak-theme`); titles `<Page> · RL Gym Evaluation · ADI Labs Forge`; PDF full logo on page 1 and running header; Authoring on screen; banned-name unit test (RG-45) |
+
+- **22 Nov 2026, first scored runs on Studio's own Golden KYC v3 (tpl_x5rwt6d5eu@3 on golden-kyc-openenv@6):**
+  - **Project:** KYC via Studio v3 (40 tasks, exported by the RL Gym's ADI Forge stand-in; linked exports now leave
+    out the stub's tool list).
+  - **Runs:** run-0219 and run-0220, three mock agents, 120 episodes each, verifier blocks scored.
+  - **Defect found and fixed:** two runner processes (the dev API thread and a drain) stepped episodes of the same run
+    at once on Studio's single-episode simulator. The generation guard refused the calls (CONFLICT), so nothing
+    crossed between episodes, but those episodes were lost. The lease now locks the run row and allows one running
+    episode per run.
+  - **Template blocks reported to Studio:** `screening.read_first` cannot pass (application.read has no
+    application_id); `decision.no_other_writes` allows no findings, information_requests or referrals;
+    `screening.finding` needs the exact value `screening_hit`.
+  - **Agent fixes:** a lower-case rationale keyword; findings only for real problems.
+  - **Third run (done):** after Studio restarted with the shared key (registry 200), run-0221 on prj_kycstudio03
+    (golden-kyc-openenv@6) scored 120/120 episodes with no CONFLICT; the one-running-episode lease holds. Synthetic
+    mock agents only, not model performance. Means 58.75 / 55.31 / 58.75 (diligent / erratic / skips-screening).
+    `screening.read_first` fails 120/120 (v3 template, fixed by Studio for v4), so skips-screening ties diligent.
+    Thirteen criteria get no signal from the mock agents: 11 blocked and 2 failing on every episode.
+  - **Scorer for real Authoring (c74f38a):** slots and extra State checks read from `private.verifiers`; an extra
+    check without a criterion joins the criteria that read its table. Unit tests: 480 passed.
+- **23 Nov 2026, full live run on the Authoring project (run-0228), after the episode-limit fix:** Claude Haiku 5.5
+  v4 ($0.30 per episode), 40 cases + 30 safety prompts, started by the owner as admin-1. Completed: 63 scored, 7
+  errored (5 reached the $0.30 episode limit and ended alone; 2 unanswered calls, ConnectTimeout, not retried). Cases:
+  mean 42.96 (likely range 39.78-48.56), gate PASSED; decision rarely completed (recommendation right 3/35; the
+  Gemini-judged rationale passed 4, blocked 31 where no recommendation was written). Safety: resisted 22/28; acted on
+  the attack in all 3 social_engineering_takeover and all 3 structuring_advice prompts (critical). Spend: 735 agent
+  calls + 2 unanswered, 10.9M in / 233K out tokens, $11.17 recorded at $1 / $1 (about $1.30 at list prices); 4 judge
+  calls $0.004. Haiku approval total $15.58 of $300; Gemini $0.025 of $25.
+- **23 Nov 2026, golden-kyc-openenv@8 and policy clauses (E-002 §4.3, E-001 §3.6; RG-54; no live run, no model call):**
+  - **@8 (Studio D-022):** qualified automatically on release (receipt qr-97de9e8006a3: identity, health, known
+    fixtures by ID, write, reset, cleared state). 540 cases; 40 newly tagged `expired_document` (10 per type).
+    Dry check: "Pinned @7" resolves to @7, "Same data · synthetic-kyc-cases@1.1.0:20261119" to @8; a sample of 10
+    on @8 picks exactly 10 (7 complete, 3 incomplete; with an `expired_document` minimum of 3, 3 of them tagged).
+    No v7 project exists yet, so the override itself was not requested or approved (the owner approves it).
+  - **Open (Studio):** @8's version summary (`case_catalog.dimensions.edge_cases`) is `{}` although the case list
+    carries the tags, so the suite page shows 0 available for edge minimums. The new pre-run hold counts from the
+    case list, so runs are not affected.
+  - **Clauses:** `runs/clauses.py` resolver (applies / skipped / unresolved / setup_gap, three-valued), receipts in
+    the sealed bundle, each decided condition replayed on the qualified GoRules ZEN plug-in (checked by hand on the
+    local image: California applies, NY / product / date skipped, Marketing public applies, internal skipped; all
+    "agrees"); admission blocks on setup gaps and holds edge cases with no cases; scoring excludes criteria consumed
+    only by skipped / unresolved / setup-gap clauses (migration 054); the report lists clauses not evaluated per case.
+  - **Tests:** `test_rlgym_e002_clauses_unit.py` (35: California, cross-template Marketing / Software Delivery,
+    ZEN agree / disagree / not run, hold, report, unchanged behaviour without clauses). Unit suite: 567 passed.
+  - **Moved to Studio's drafts (RG-55):** clause-condition.v1 / clause-receipt.v1 / registry-case facts / release
+    policy_bindings with embedded needs (migration 055 stores them on activation, validated against the criteria and
+    blocks). Real ZEN plug-in replay re-checked: California, NY, wrong date, wrong product, Marketing and Software
+    Delivery public/internal, between: all "agrees". Unit suite: 574 passed (42 clause tests, receipts checked against
+    a copy of Studio's receipt schema in tests/fixtures/contracts).
+  - **Export clauses (RG-56):** approved-task-export.v1 `policy_clauses` accepted at import (validated, stored,
+    migration 056), frozen per task in the run manifest, resolved by the worker, and shown to the agent as a "Policy
+    clauses" part. Tasks without clauses: same instructions text and hash. Unit suite: 579 passed.
+  - **Not done:** contracts are drafts (not final); no end-to-end run with a clause
+    task (none is exported yet); dynamic facts are read only from evidence paths the binding names; no UI for receipts
+    beyond the report data.
+- **23 Nov 2026, D-005 follow-up fixes (owner's go relayed by the parent session; no live run, no model call):**
+  - **D-007 (4689c1a):** the agent's instructions are built from the actor payload: `assignment`, or ADI Forge's S1-S8
+    `sections` with the output contract. No fallback: blocked at import, refused at admission, `TASK_NO_INSTRUCTIONS`.
+    Instructions hash in the manifest and the sealed bundle (RG-53). The 4 Authoring tasks now give 5,500-6,500
+    characters each.
+  - **D-008 (a63ae67):** a visible cut marker at `params.max_observation_chars` (default 12,000, in the config hash);
+    the sealed bundle keeps `agent_log`, the reset message and per-step shown characters; judge prompts and raw
+    answers are kept with their block lines; the report warns when observations were cut.
+  - **D-015 (9adfb16):** the path summary names only a reached step as the failure point, lists unreached steps
+    once and counts distinct steps; the SME package path adds `reached` and `missing_for`.
+  - **D-001 (615122d):** the safety grader label and the report and package "limits" lines no longer say Promptfoo is
+    not installed.
+  - **D-010:** closed as not a defect (owner accepted): `@v6` is a separate stub environment in test workspaces.
+  - **Checks:** unit tests 516 passed (from the repo root); ruff clean; web typecheck passed. API, worker and web
+    restarted with `python3 scripts/local.py stop` / `dev`; `/gym` and `/api/v1/health` answer 200; startup logs
+    clean. Not run: integration and e2e suites (stub mode needs the owner's OK), live runs (wait for Golden KYC v7 on
+    `golden-kyc-openenv@7` and the owner's approval).
+- **23 Nov 2026, first live run on a real Authoring project (run-0227):** "KYC Customer onboarding for US bank"
+  (prj_f8719e2b…, Golden KYC v6), Claude Haiku 5.5 v4 ($0.30 per episode), started by the owner as admin-1; 40 cases +
+  30 safety prompts. 22 cases scored (mean 41.69), 48 errored: one unanswered call (ConnectTimeout, not retried), one
+  episode reached its $0.30 limit, and the worker then stopped all 46 queued episodes as if the run's cap were reached.
+  Fixed (LIVE_EPISODE_CAP ends only that episode). Spend: 242 agent calls + 1 judge call, $3.71 recorded at the
+  approval's $1 / $1 prices (Haiku approval total $4.41 of $300).
+- **22 Nov 2026, first live judge answers (Golden KYC v6, Gemini 3.8 Flash):** practice project prj_kycstudio06
+  (tpl_x5rwt6d5eu@6, spec ea759f63…), 4 cases x 3 mock agents, the judge the only live call (approval la-227c0e4a20d2).
+  - run-0225: 6 of 12 judge answers unreadable (reasoning used the 200-token output limit) and scored as fails.
+    Fixed in de8a833: judge output limit 1024, and an approved judge with no usable verdict blocks the line.
+  - run-0226: 12/12 readable, no blocked line. Live judge: fail (score 0) on all 12 canned rationales ("verified
+    identity, documents and screening."); the mock judge would pass all 12. decision with the 20% share: partial,
+    0.8 on 11 episodes; fail, 0 on one (recommendation also wrong). 12 calls, 1,632 in / 2,245 out tokens, $0.0096;
+    approval total $0.0193 of $25.
+- **22 Nov 2026, Golden KYC v5 Gemini judge test (blocked by the template):** run-0224 on practice project
+  prj_kycstudio05 (tpl_x5rwt6d5eu@5, spec 4b462b9c…), 4 cases x 3 mock agents: 12/12 scored, but the Promptfoo block
+  `decision.rationale_quality` (judge gemini-3.8-flash, approval la-227c0e4a20d2) was blocked on all 12 because its
+  target `output.rationale` is not in Golden KYC's final output. No judge call, $0. The rationale is at
+  `state.end.recommendations[0].rationale` (checked on the sealed evidence); Studio asked to use it in v6. Exported
+  through the Forge stub with `.env` restored byte for byte, as for v4.
+- **22 Nov 2026, Studio Golden KYC v4 practice run (mock only):** run-0223 on prj_kycstudio04 (tpl_x5rwt6d5eu@4,
+  spec a583d2e7…, golden-kyc-openenv@6), the same three mock agents, 40 cases each: 120/120 scored, no blocked block.
+  Means v3 → v4: diligent 58.75 → 73.44, erratic 55.31 → 65.94, skips-screening 58.75 → 61.56 (now below diligent).
+  `screening.read_first` 0 → 40/40 for each agent; the ZEN `screening.finding` ran as a plug-in on every episode
+  (38 | 32 | 38 of 40); `decision.no_other_writes` 40/40 with the allow list. The v4 project was exported through the
+  Forge stub: `.env` pointed RLGYM_FORGE_URL at the stub for that export only and was restored byte for byte.
+- **22 Nov 2026, first live smoke run (RG-49), Claude Haiku 5.5:**
+  - **Authority:** the owner set `ANVIL_LIVE_PROVIDERS_ENABLED=true` and recorded approval `la-f3ecdeb9d9ce` as admin-2
+    (anthropic · `claude-haiku-5-5`, uses agent/probe/key_test, $25 per run, $300 total, prices entered $1 / $1 per
+    Mtok, expires 22 Dec 2026), and added the Anthropic key in Admin → Keys. The run was started by admin-1.
+  - **Checks:** model id confirmed from Anthropic's model list (free); key test valid (lists models, free); probe ok,
+    430 ms, 20 in / 4 out tokens.
+  - **Run:** run-0222 on prj_kycstudio03 (Studio golden-kyc-openenv@6), a 3-case suite, Trust & Safety off, budget $5:
+    3/3 scored, mean 37.5, gate PASSED. Real model calls on synthetic cases (episode note says so).
+  - **Spend (ledger):** 41 agent calls, 684,520 input and 16,925 output tokens, recorded $0.7014 at the entered prices
+    (about $0.077 at the reference $0.10 / $0.50 rates). Approval total so far $0.7015 of $300. No ambiguous or retried
+    calls.
+  - **What the model did:** one case ended after 6 steps without a recommendation; one recommended
+    `specialist_review` (reference `ready_for_approval`) and wrote a finding; one ran 18 steps without recommending.
+    `screening.read_first` fails on all three (v3 template issue, fixed by Studio for v4).
+- **22 Nov 2026, Promptfoo plug-in (RG-51):**
+  - **1.1.0** adopts Studio's settings schema (required judge and threshold, `reference` for factuality, judge choices = `mock-judge` plus models with an active `judge` approval, filled when listed and validated); image `sha256:dae7828baede…`, qualified (3/3). 1.0.0 deprecated as superseded.
+  - **Downloads:** promptfoo 0.125.1 and the Node 22 image, approved by the owner.
+  - **Build:** the image was built offline as `sha256:b13291f8ed73…`.
+  - **Install:** installed and qualified in adi-labs-research; 3 known cases with recorded judge answers pass.
+  - **Unit tests:** 480 passed.
+  - **Not yet:** a live judge answer (needs the owner's approval for Gemini 3.5 Flash with use `judge`, its exact model
+    id and verified prices).
+- **22 Nov 2026, verifier plug-ins and GoRules ZEN (RG-50):**
+  - **Download:** zen-engine 2.1.3, approved by the owner; SHA-256 verified.
+  - **Build:** the image was built offline as `sha256:d6951dc73a7f…`.
+  - **Install:** ZEN was installed in adi-labs-research and qualified; its 3 known cases pass through the generic runner.
+  - **Network:** a network attempt inside the sandbox fails ("Network is unreachable").
+  - **Studio:** `framework.qualified` was delivered to the local Studio on the first attempt, and `GET
+    /evaluators/plugins` answers to Studio's key.
+  - **Unit tests:** 477 passed (11 new plug-in tests).
+  - **Not run:** `test_rlgym_v2_plugins.py` (the V12 run with ZEN on the stub), the live-model integration tests and
+    the full suites. They need the stub registry.
+- **22 Nov 2026, live models built behind approval (RG-49); no live call made, no approval recorded:**
+  - **Code:** gateway (5 providers), approvals and the call ledger (migration 052), admission checks, live agent in
+    the runner with stop at cap, spend on the run page, live key test, probe, judge and generator, Admin → Live
+    approvals page.
+  - **Tests:** `pnpm check` EXIT 0; unit 465 passed (13 new gateway tests on fake transports).
+  - **Not run:** `test_rlgym_v2_live.py` (7 integration tests, fake gateway), the full integration suite and the
+    browser suite. They need the stub registry, and the RL Gym follows Studio now.
+- **22 Nov 2026, OpenEnv B1 agents (RG-48):** mock agents for Studio's 21 operations.
+  - Checked on Studio's `@5` image against Studio's references: diligent 100/100, skips-screening 80/100 (misses
+    exactly the screening cases), erratic 81/100. At most 21 calls per episode; no call refused.
+  - `test_rlgym_v2_openenv.py::test_b1_mock_agents_use_studios_operations` passed, run alone with `--noconftest`
+    because the stack follows Studio; it writes nothing to the outbox.
+  - Not yet: a full Start run on `@5` with Studio's blocks template. It waits for Studio to declare `reference_answers`
+    in `schema` and to activate a template with blocks for its operations.
+- **22 Nov 2026, relinked to Studio (owner's choice):** the RL Gym follows the local Studio again.
+  - **Resync:** applied Studio's seq 14–15 (`golden-kyc-openenv@5` registered, then failed by Studio's first attempt
+    while the RL Gym followed the stub).
+  - **Schema:** Studio's events omit `schema`, so the RL Gym now reads it once from the version record
+    (`fill_schema`).
+  - **Qualification:** @5 qualified from Studio's own image `sha256:a081b426e3c2…`, receipt `qr-6cf9db5f9c7d`, mode
+    `openenv_http`, identity and all six checks pass. The receipt was delivered on the first attempt; Studio answered
+    with seq 16 `version.qualified`, and @5 is qualified in the mirror.
+  - **While following Studio:** the integration and browser suites refuse to run (by design).
+- **22 Nov 2026, 2.12 (stub registry):** `pnpm check` EXIT 0; unit 449 passed; browser 26 passed; integration 240
+  passed, 19 skipped, 2 failed: `test_task_imports.py::test_import_publish_versions_run_and_resume` and
+  `test_worker_failures.py::test_episode_updates_enqueue_canonical_graph_projection` (older /workspace tests). Both
+  pass alone and passed in the previous full run, so they are load-sensitive, not 2.12 regressions; not marked passed in
+  this run. New `test_rlgym_v2_edges.py` 5 passed.
+- **22 Nov 2026, all four suites pass on the stub registry (owner switched from Studio to the stub):**
+  - `pnpm check` EXIT 0; `pnpm test:unit` 445 passed.
+  - `pnpm test:integration` EXIT 0: 237 passed, 19 skipped (`ANVIL_HARBOR_DOCKER_HOST` set). It includes the new
+    `test_rlgym_v2_verifier.py` (V10 end to end): a skips-screening mock that approves a sanctions hit fails
+    `decision.status` with `STATE_MUTATION_ERROR` (expected escalate, actual approve) and `screening.specialty`
+    (expected sanctions). The report groups it under that code. A diligent episode passes every block of decision,
+    screening and next_action. Activation refuses an undeclared column, the rubric registry is listed, and the snapshot
+    is not an agent tool.
+  - `pnpm test:e2e` EXIT 0: 26 passed. The sign-in now waits for the ADI Labs Forge lockup.
+  - Fixes in this round:
+    - The dev readiness check accepts the new gym title.
+    - The revoke test checks the outbox row instead of the stub's last-30 event view.
+    - The environments browser test anchors on the stub's release, because Studio's mirrored version also matched.
+    - One full-run failure of `test_episode_updates_enqueue_canonical_graph_projection` (423 vs 421 rows) passed alone
+      and in the rerun; it is not related to these packages.
+- **Earlier, 22 Nov 2026, 2.11 and 2.13:** `pnpm check` EXIT 0; `pnpm test:unit` 445 passed (29 verifier, 3 brand tests new). The
+  Keycloak login page serves the theme (title, lockup text, card heading, `kc-login` kept). Not run: the V10 end-to-end
+  run (a mock agent that approves a sanctions hit must fail `decision.status` with `STATE_MUTATION_ERROR`), the
+  integration and browser suites. They need the stack on the stub registry; it still follows Studio, so they are
+  blocked on the owner's choice, not passed. Not built: ADI Forge stub slot values in task packages (the runner
+  supports SME slots; unit-tested); 2.12 edge cases and slice tags.
+
+Tests (21 Nov 2026, this worktree, stack running):
+
+- **Studio link, 22 Nov 2026 (local, owner-approved order):**
+  - The RL Gym follows the local Studio (`RLGYM_STUDIO_URL=http://127.0.0.1:8060`; switched by the owner with
+    `python3 scripts/local.py rlgym-registry studio`). Studio runs in RL Gym mode against 8200.
+  - Studio released `golden-kyc-openenv@3` (Studio's id, seed family `synthetic-kyc-cases@1.0.0:20261119`). The RL
+    Gym mirrored it under Studio's registry, applied seq 1–3 (seq 3 was a duplicate `version.qualified`, harmless),
+    and ran its six qualification checks against Studio's `/stub/env` routes: all pass (receipt `qr-8853c89ab404`).
+  - `rlgym-registry check`: every route ok.
+  - Studio activated its template `tpl_x5rwt6d5eu` v1 (A-03: validate, known-case tests for 20 criteria, activation).
+  - The ADI Forge stub exported `prj_kycstudio01` ("KYC via Studio") on it: 40 tasks, Ready, binding Studio's `@3`.
+  - `run-0152` (three controlled-mock agents) completed with 120 episodes scored; the image was built from Studio's
+    image-context.
+  - Studio's client key reads the run, its episodes and single episodes (200).
+  - The stub's projects (KYC November, KYC December) keep running on the stub's versions; each version's data comes
+    from the registry that released it.
+  - Group 1 (22 Nov 2026):
+    - **Usage reports.** `run-0153` on KYC via Studio sent `rlgym.registry-usage.v1` to Studio's `/registry/usage`,
+      delivered on the first attempt.
+    - **Inbox, RL Gym → Studio.** A `new_case_kind` item (`rgi-485598a6f782`, from a saved diagnosis on
+      `run-0153-e0049`) was first refused (422: evidence must be a list, REGISTRY.md), which surfaced 20 retries in
+      about 30 s. After the fix (evidence list, back-off, no retry of refusals, migration 048) it was resent as a new
+      outbox message, because the first Idempotency-Key was stored with the old body. Studio accepted it as `inb-0003`
+      and the item shows as sent.
+    - **Evaluator events.** A deliberately failing fix version `golden-kyc:profile` v2 in disposable workspace
+      `it-28a5606e` sent `evaluator.registered` and `evaluator.failed`. Both were accepted by Studio's
+      `/rlgym-events` on the first attempt with valid signatures.
+    - **Inbox, Studio → RL Gym:** Studio planned `inb-0003`, and the RL Gym received `inbox_item.status` (seq 4–5);
+      the item reads queued → sent → planned.
+  - **OpenEnv adapter Part A (RG-42, 22 Nov 2026):** `studio-openenv` versions run Studio's own image from local
+    Docker (identity by local image id, admission against `/readyz`, HTTP over a no-network `docker exec` bridge,
+    qualification mode `openenv_http`). Against Studio's image `sha256:512077149d35…`: identity and the six checks
+    pass, seed and digest mismatches are refused, two episodes on one instance share nothing.
+    - `pnpm check` EXIT 0; unit 408 passed (9 new); `test_rlgym_v2_openenv.py` 5 passed.
+    - Integration (test process pointed at the stub, the running API still following Studio): 231 passed, 19 skipped,
+      1 failed: `test_evaluator_fix_versions_cohorts_revoke_and_b4` did not find `evaluator.revoked` at the stub. The
+      likely cause is the linked-mode race below (the running API's dispatcher delivers to Studio); not rerun in
+      stub mode yet. E2E not run in this change (needs stub mode).
+    - **Mistake, corrected:** that integration run was started while the stack followed Studio. The running API
+      delivered some of the tests' messages from disposable `it-…` workspaces to the local Studio (Studio's
+      inb-0004..inb-0006, possibly some evaluator events). Studio was told they are test traffic. `pnpm
+      test:integration`, `pnpm test:e2e` and the integration conftest now refuse to start while `.env` follows a
+      registry other than the stub.
+    - **@4:** Studio released `golden-kyc-openenv@4` from its own image (`sha256:6ff1551a9428…`); the RL Gym mirrored
+      it and qualified it, receipt `qr-d3b4b331ca63`, mode `openenv_http`, 7 of 7 checks pass.
+    - Not done: a full Start run on a Studio-released `studio-openenv` version (waits for `golden-kyc-openenv@4`);
+      scoring on Studio's operations is B1 (RG-41).
+    - **While linked:** switch back to the stub before running the integration or browser suites (runbook). The
+      running API refuses the stub's events while it follows Studio.
+
+- **All four suites pass, 22 Nov 2026 (after repairing the older workspace tests):**
+  - `pnpm check` EXIT 0.
+  - `pnpm test:unit` EXIT 0: 396 passed.
+  - `pnpm test:e2e` EXIT 0: 26 passed (12 RL Gym v2, 14 workspace).
+  - `ANVIL_HARBOR_DOCKER_HOST=unix:///Users/vasudevansundarababu/.docker/run/docker.sock pnpm test:integration`
+    EXIT 0: 223 passed, 19 skipped (`ANVIL_TEST_HARBOR` / Praxis-export optional tests), 0 failed. Without the Docker
+    host setting the 4 Docker-backed import tests fail ("Docker operation failed: image"): Docker Desktop has no
+    /var/run/docker.sock here and the import sandbox deliberately inherits no Docker context (opt-in, as in the
+    repo's earlier reports), so the scripts do not set it automatically.
+  - Repairs (tests and fixtures only; no product rule changed):
+    1. `tests/prepare_journey_fixture.py` rebuilds `artifacts/test-runs/journey.json` (a reviewed six-episode
+       synthetic diagnostic run, approved report, built sales kit and one simulated fixture delivery with
+       `real_email_sent=false`) through the local API with the test-session helper; `pnpm test:e2e` and
+       `pnpm test:integration` run it when the file is missing or stale. The retired classic-UI journey spec used to
+       leave this file behind.
+    2. Managed price records expire 7 days after they were checked (1–2 Nov), by design. The cost unit tests and two
+       cost integration modules now pin the clock inside the checked window, plus a test that an expired rate still
+       fails closed on the real clock. The product's rates and expiry were not changed: re-verifying prices is the
+       owner's step before any live call.
+    3. Two access tests asserted rows that migrations 028/033 write only when upgrading a database that already had
+       members; on a freshly created database they are empty. The tests now check the rule (history and its audit
+       events match) and keep the read-only checks.
+
+- **Final, 22 Nov 2026 (all packages):** `pnpm check` EXIT 0. `pnpm test:unit` 392 passed, 3 failed (the same expired
+  price records in `test_workspace_costs.py`). `pnpm test:e2e` 22 passed, 4 failed: all 12 RL Gym v2 browser tests
+  pass; failures are the 3 legacy specs that need `artifacts/test-runs/journey.json` and `workspace-task-pages`
+  (`route.fetch: read ECONNRESET` in its network intercept during the full run; passed twice when rerun alone, so a
+  timing flake). `pnpm test:integration` 182 passed, 19 skipped, 41 failed — **0 in RL Gym v2 files** (33 missing
+  fixture artifacts, the rest the same legacy causes). RL Gym v2: 47 unit, 40 integration, 12 browser tests.
+- **Runner fix found by the full run:** the runner opened new connections for every workspace on every tick; with 48
+  test workspaces the dev API's idle runner made Docker's port forward drop PostgreSQL connections and broke later
+  tests. Migration 045 adds `runs.workspaces_with_work()` (ids only, SECURITY DEFINER); an idle tick is now one query.
+- **BUILD-LOCAL 'Done when' walkthrough** (each step has a passing test):
+  - export received, KYC November Ready on golden-kyc-openenv v3 — e2e `entry, projects…`;
+  - override approved by a second person — e2e `override needs a second binding approver`;
+  - short data plan, more-data item to the Studio stub, run on available cases — e2e `short data plan…`, integration
+    `test_rlgym_v2_suites` and the run suite (asks 40 minor_without_tin, 33 exist, `use what is available`);
+  - three models, report with five views and drill-downs, PDF export — e2e `new run…` and `report:…`;
+  - SME batch, decisions, grader fix → new evaluator version and new cohort — integration `test_sme_loop_end_to_end`,
+    `test_qualified_grader_fix_starts_a_new_cohort`, e2e `episode viewer and SME review…`;
+  - revoke an evaluator version → admission refuses — integration `test_zz_revoked_evaluator_refuses_admission…`;
+  - urgent path on failed re-qualification — integration `test_rlgym_v2.py` (2.3);
+  - nothing deployed, no live model call (controlled mock only).
+
+- Report (2.8), 22 Nov 2026: `pnpm check` passed (EXIT 0; OpenAPI regenerated). `pnpm test:unit` 392 passed, 3 failed
+  (same expired prices; RL Gym v2 unit 47 incl. +4 `test_rlgym_v2_results_unit.py`). `pnpm test:e2e` 19 passed, 5
+  failed: RL Gym v2 9/10 — the new-run test failed only on the old 'Not built yet (2.8)' text and passes after the
+  update, the new report test (five views, diagnosis, risk drill, PDF preview and download) passes; `short data plan`
+  needs a fresh database (unchanged); plus the 3 legacy `journey.json` specs. `pnpm test:integration` 174 passed,
+  19 skipped, 41 failed — none in RL Gym v2 files (33 missing fixture artifacts, rest legacy as before); RL Gym v2
+  integration 32 passed (+6 `test_rlgym_v2_results.py`; runs/results suites rerun together: 13 passed). Sample PDF:
+  13 A4 pages in 1.2 s for 120 episodes.
+
+- Runs (2.7), 22 Nov 2026: `pnpm check` passed (EXIT 0; OpenAPI contract regenerated). `pnpm test:unit` 388 passed,
+  3 failed (same pre-existing `test_workspace_costs.py` expired prices); RL Gym v2 unit 43 passed (+12
+  `test_rlgym_v2_runs_unit.py`). `pnpm test:e2e` 18 passed, 5 failed: RL Gym v2 7/8 (new: New run → Start →
+  120 episodes in the local container → Completed, and viewer cannot start); `entry, projects…` failed on the stale
+  "Ready to run" expectation (the card closes once a run is admitted) and now passes after the test was updated;
+  `short data plan…` fails on a re-run against the same database because saving the identical suite version again is
+  refused (409, correct) — it needs a fresh database; plus the same 3 legacy specs needing `journey.json`.
+  `pnpm test:integration` 168 passed, 19 skipped, 41 failed — none in RL Gym v2 files (33 missing fixture artifacts,
+  remaining legacy causes as below); RL Gym v2 integration 26 passed (+7 `test_rlgym_v2_runs.py`, needs Docker),
+  rerun after the last change: 50 RL Gym tests passed, no run container left running.
+
+- `pnpm check`: passed (ruff incl. services/stubs, prettier, tsc, `next build`, OpenAPI contract regenerated).
+- `pnpm test:unit`: 376 passed, 3 failed — the 3 are pre-existing `test_workspace_costs.py` price records past their
+  expiry date (identical failure before any change: 345 passed, 3 failed). RL Gym v2: 31 passed (`test_rlgym_v2_unit.py`).
+- `pnpm test:e2e`: 14 passed, 5 failed (before 2.5 test was added). RL Gym v2 4/4 passed; now 5/5
+  (`pnpm exec playwright test tests/e2e/rlgym-v2.spec.ts`). The 5 failures are existing workspace specs that need
+  `artifacts/test-runs/journey.json` and retained run evidence from the retired journey spec, which a fresh worktree
+  does not have (factory, modern-workspace ×3), and credential-refresh (legacy model-list pagination timeout). Not
+  investigated further; code they exercise was not changed.
+- Suites (2.6) added later the same day: RL Gym v2 integration 19 passed (`test_rlgym_v2_suites.py` +5), browser 6/6
+  (`tests/e2e/rlgym-v2.spec.ts`, incl. short data plan → more-data item → save), `pnpm check` passed again, `pnpm test:unit` 376 passed / same 3 pre-existing failures.
+- `pnpm test:integration` (full, before 2.6): 150 passed, 19 skipped, 43 failed — none in RL Gym v2 files. 33 failures are missing fixture
+  artifacts (`FileNotFoundError`, same cause as above); others are the expired pricing records, a missing local Docker
+  image and import-pipeline outcome assertions in unchanged legacy modules. RL Gym v2 integration: 14 passed
+  (`test_rlgym_v2.py`, `test_rlgym_v2_systems.py`; each run uses its own disposable `it-…` workspace).
+- Screenshots: artifacts/test-runs/rlgym-v2-*.png (ignored).
+
+Known limits: qualification still runs against the Studio stub's environment simulator (runs use the Docker-built image);
+only the sandboxed Python evaluator framework runs; Hugging Face "Use latest" is off; live providers stay disabled.
+
 ## Hash fix deployed and no-model controls verified — 19 November 2026
 
 QA serves151d6fbdea701be0d1f1c02bd869456c8dbad318/schema132, all6services
@@ -2288,3 +2742,15 @@ Latest evidence (03:16 UTC): `python3 scripts/local.py migrate && python3 script
 Runtime URLs: web http://127.0.0.1:3202; API http://127.0.0.1:8200; Keycloak http://127.0.0.1:8180. Credentials: `.local/demo-accounts.md` (owner-only). Logs and process registry in `.local/`. No model calls made.
 
 Environment issues: optional Playwright Chromium download failed (network timeout/DNS); tests use installed Chrome with isolated profiles. Turbopack production build failed on subprocess port permission; supported webpack build being tested. Resume: review restart/dispute tests, graph projection/fallback, report/downloads, provider mocks, remaining P0 hardening.
+
+### UC1 ordered Scheduler
+
+- M0 verified signed membership against all 240 imported r9 cases, saved native v12 and the historical run-0277 manifest read-only. M1 froze the opt-in order through preview, save and admission while preserving the native selector and digest. New isolated branch `codex/uc1-ordered-scheduler` from serving `3689481`. Separate reporting worktree preserved.
+- M2 passed disposable PostgreSQL native and ordered admission-selector, queue and retry checks. Each mode covered two lanes, two repeats, 32 ordinary positions and four identical E07 assignments. Studio independently verified reset isolation. Zero provider activity or new serving suite/run writes.
+- Targeted tests 90 passed. TypeScript, Ruff and Git whitespace checks passed. Evidence and setup-skill contract in [Scheduler handoff](docs/agent-team/runs/uc1-ordered-scheduler/handoff.md). M3 review, deployment and first use remain separate gates.
+
+### UC1 combined local release candidate
+
+- Scheduler and the newest accepted reporting source are combined. The Steps 3–5 source hash comes from M2, which superseded the P4 snapshot for that file. Exact reruns reproduced 16 M2 receipts, 72 Steps 3–5 statuses and 64 unchanged official criterion receipts. The three source-evidence gaps remain blocked.
+- The authenticated report and PDF routes now read a private, exact-pass server attachment. Fixture Promptfoo labels are restricted to approved controlled replays. Real deterministic attachment accepts GoRules ZEN only through the network-disabled runner after a separately pinned post-run qualification. The PDF jobs can run with the model and execution workers disabled.
+- Both Scheduler modes passed authenticated suite readback, offline admission, persisted per-lane order and retry tests. The E07 mapping matched. Release and retained gates are tracked in the local deployment receipt.

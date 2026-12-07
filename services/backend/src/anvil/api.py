@@ -52,8 +52,21 @@ async def security_headers(request, call_next):
     try:
         response = await call_next(request)
     except Exception as exc:
+        import traceback
+
+        # Where it failed, for diagnosis: method, path (no query string), error type and the last code frames
+        # (file:line function). No request body, arguments or exception message are logged.
+        frames = " < ".join(
+            f"{f.filename.rsplit('/src/', 1)[-1]}:{f.lineno} {f.name}"
+            for f in reversed(traceback.extract_tb(exc.__traceback__)[-4:])
+        )
         logging.getLogger("anvil.api").error(
-            "request=%s code=%s", request.state.request_id, type(exc).__name__
+            "request=%s code=%s %s %s at %s",
+            request.state.request_id,
+            type(exc).__name__,
+            request.method,
+            request.url.path,
+            frames,
         )
         response = JSONResponse(
             {
@@ -186,6 +199,61 @@ app.include_router(support_routes(context, wrap, idempotent))
 from anvil.marketing_api import routes as marketing_routes  # noqa: E402
 
 app.include_router(marketing_routes(context, wrap, idempotent))
+
+# RL Gym v2 (new Anvil): additive routes under /api/v1/workspaces/{ws}; the existing workspace is unchanged.
+from anvil.rlgym.common import GymError  # noqa: E402
+from anvil.rlgym.integrations import start_dispatcher  # noqa: E402
+from anvil.rlgym.routes import routes as rlgym_routes  # noqa: E402
+from anvil.rlgym.systems.routes import routes as rlgym_system_routes  # noqa: E402
+
+app.include_router(rlgym_routes())
+app.include_router(rlgym_system_routes())
+
+from anvil.rlgym.suites.routes import routes as rlgym_suite_routes  # noqa: E402
+
+app.include_router(rlgym_suite_routes())
+
+from anvil.rlgym.actions import start_action_runner  # noqa: E402
+from anvil.rlgym.runs.routes import routes as rlgym_run_routes  # noqa: E402
+from anvil.rlgym.runs.worker import start_runner  # noqa: E402
+from anvil.rlgym.verification.jobs import start_verification_runner  # noqa: E402
+
+app.include_router(rlgym_run_routes())
+
+from anvil.rlgym.results.routes import routes as rlgym_result_routes  # noqa: E402
+
+app.include_router(rlgym_result_routes())
+
+from anvil.rlgym.results.routes import sme_routes as rlgym_sme_routes  # noqa: E402
+
+app.include_router(rlgym_sme_routes())
+
+
+@app.exception_handler(GymError)
+async def gym_error(request, exc):
+    return JSONResponse(
+        {
+            "error": {
+                "code": exc.code,
+                "message": exc.message,
+                "details": jsonable_encoder(exc.details),
+                "request_id": getattr(request.state, "request_id", None),
+            }
+        },
+        status_code=exc.status,
+    )
+
+
+@app.on_event("startup")
+def rlgym_startup():
+    from anvil.rlgym.results import jobs as report_jobs
+
+    start_dispatcher()
+    start_runner()
+    start_verification_runner()
+    start_action_runner()
+    report_jobs.start()
+
 
 KINDS = {
     "objectives": "objective",

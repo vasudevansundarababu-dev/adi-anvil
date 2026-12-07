@@ -28,12 +28,31 @@ jobs:
           npm install --prefix .local/ci-node pnpm@10.34.5
           echo "$PWD/.local/ci-tools/bin" >> "$GITHUB_PATH"
           echo "$PWD/.local/ci-node/node_modules/.bin" >> "$GITHUB_PATH"
-      - run: pnpm setup:local
+      - name: Set up local fixtures
+        run: |
+          python3 scripts/local.py bootstrap
+          # Ubuntu bind mounts preserve ownership. The Keycloak image runs as UID 1000.
+          sudo chown 1000 .local/realm.json
+          docker compose --env-file .env -f infra/local/compose.yaml run --rm --no-deps \
+            --entrypoint /bin/sh keycloak -ec '
+              test -r /opt/keycloak/data/import/anvil-realm.json ||
+                { echo "Keycloak cannot read the fixture realm import" >&2; exit 1; }'
+          pnpm setup:local
+      - name: Load the pinned Golden KYC fixture base
+        run: |
+          fixture_base="$(services/backend/.venv/bin/python -c 'from anvil.rlgym.runs.images import base_image; print(base_image())')"
+          # Admission never pulls images. Load the runner's architecture from the pinned image index.
+          docker pull "$fixture_base"
+          docker image inspect "$fixture_base" >/dev/null
       - run: python3 scripts/secret_scan.py
       - run: pnpm check
       - run: pnpm test:unit
       - run: pnpm exec playwright install chromium
       - run: pnpm dev
+      - name: Verify and retain synthetic workspace run history
+        run: >-
+          services/backend/.venv/bin/python -m pytest -q
+          services/backend/tests/integration/test_workspace.py::test_workspace_admin_reads_persisted_history_and_only_bound_internal_evidence
       - run: pnpm test:e2e
       - run: pnpm test:integration
       - name: Empty-database migrations and actual graph outage
@@ -46,6 +65,10 @@ jobs:
           UV_CACHE_DIR=.local/uv-cache uvx --from pip-audit==2.9.0 pip-audit --path services/backend/.venv/lib/python3.12/site-packages
       - name: Stop only registered fixture processes
         if: always()
-        run: pnpm stop
+        run: |
+          if [ -f .local/realm.json ]; then
+            sudo chown "$(id -u)" .local/realm.json
+          fi
+          pnpm stop
 # This file is prepared locally. No GitHub run has been executed or certified.
 # No secrets, local account files, raw logs or private artifacts are uploaded.

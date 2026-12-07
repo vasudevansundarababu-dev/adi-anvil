@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import sys
 import time
 from uuid import UUID
@@ -38,6 +39,13 @@ def migrate():
         from alembic.config import Config
 
         command.upgrade(Config(str(ROOT / "services/backend/alembic.ini")), "head")
+        # The framework engines the code runs itself, when the database lacks one (never changing a row that is there).
+        from anvil.rlgym.admin.users import ensure_frameworks
+
+        added = ensure_frameworks(c)
+        print(
+            f"Framework engines in the code: {'added ' + ', '.join(added) if added else 'none missing'}."
+        )
         c.execute("SET search_path TO anvil_checkpoints")
         PostgresSaver(c).setup()
         c.execute(
@@ -104,7 +112,15 @@ def health():
             time.sleep(2)
     else:
         raise RuntimeError("OIDC unavailable")
-    print("Canonical database and OIDC ready. Live inference disabled.")
+    live = os.environ.get("ANVIL_LIVE_PROVIDERS_ENABLED", "false") == "true"
+    print(
+        "Canonical database and OIDC ready. "
+        + (
+            "Live providers enabled: calls still need a matching live approval."
+            if live
+            else "Live inference disabled."
+        )
+    )
 
 
 def main():
@@ -124,6 +140,10 @@ def main():
         migrate()
     elif args.command == "seed":
         seed()
+    elif args.command == "rlgym-seed":
+        from anvil.rlgym.admin.users import seed as rlgym_seed
+
+        rlgym_seed()
     elif args.command == "health":
         health()
     elif args.command == "live":

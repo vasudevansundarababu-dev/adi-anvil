@@ -1,5 +1,6 @@
 import hashlib
 import json
+import time
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -22,9 +23,25 @@ def digest(value):
     ).hexdigest()
 
 
+# D-107 and the sign-in drops (27 Nov 2026): Docker Desktop's port forward drops new connections for a while, also
+# minutes after a restart; Postgres never sees them. A failed *connect* has sent no statement, so it is retried with
+# this backoff (seconds, about 12 s in all) before the error is raised as before. Shared by every request path.
+CONNECT_BACKOFF_S = (0.25, 0.5, 1.0, 2.0, 4.0, 4.0)
+
+
+def connect(url, **kwargs):
+    for wait in (*CONNECT_BACKOFF_S, None):
+        try:
+            return psycopg.connect(url, **kwargs)
+        except psycopg.OperationalError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
 @contextmanager
 def transaction(project=None, user=None, worker=False):
-    with psycopg.connect(
+    with connect(
         setting("WORKER_DATABASE_URL" if worker else "DATABASE_URL"), row_factory=dict_row
     ) as conn:
         conn.execute(
