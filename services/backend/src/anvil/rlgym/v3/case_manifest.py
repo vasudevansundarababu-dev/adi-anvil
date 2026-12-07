@@ -100,6 +100,35 @@ def load(release_digest, *, bundle_digest, dataset, expected_manifest_sha256=Non
     return doc, digest
 
 
+def actor_case(case_id, digest):
+    """Load the exact E-022 dataset-case envelope and confirm its subject row."""
+    from anvil.rlgym.runs import content
+
+    envelope = content.verify(
+        integrations.content_by_hash("studio", digest), "dataset_case", digest
+    )
+    body = envelope.get("body")
+    subject = body.get("subject") if isinstance(body, dict) else None
+    collections = body.get("collections") if isinstance(body, dict) else None
+    require(
+        isinstance(subject, dict)
+        and subject.get("id") == case_id
+        and isinstance(subject.get("collection"), str)
+        and isinstance(subject.get("id_field"), str)
+        and isinstance(collections, dict),
+        "HASH_MISMATCH",
+        "Actor reset data belongs to another release case",
+    )
+    rows, id_field = collections.get(subject["collection"]), subject["id_field"]
+    require(
+        isinstance(rows, list)
+        and sum(isinstance(row, dict) and row.get(id_field) == case_id for row in rows) == 1,
+        "HASH_MISMATCH",
+        "Actor reset data belongs to another release case",
+    )
+    return envelope
+
+
 def planning_cases(manifest, artifact, truth):
     """Resolve protected planning inputs once. Match each readback to the declared case and domain."""
     rows = {}

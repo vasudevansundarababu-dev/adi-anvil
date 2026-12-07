@@ -53,7 +53,10 @@ def test_req_p1_req_i7_normal_v3_admits_binding_and_uses_only_governed_mock_work
         "policy": {"revision": 1, "sha256": "a" * 64},
     }
     case_id = "MOCK-CASE"
-    case_body = {"case_id": case_id}
+    case_body = {
+        "subject": {"collection": "case", "id_field": "case_id", "id": case_id},
+        "collections": {"case": [{"case_id": case_id}]},
+    }
     reset_digest = jcs_sha256(case_body)
     truth = {
         "case_id": case_id,

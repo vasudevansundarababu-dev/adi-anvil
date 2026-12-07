@@ -92,6 +92,13 @@ def _path_verdicts(trace, check, result, declared_paths, outputs, eval_path):
     return path
 
 
+def source_deferral(reason):
+    return isinstance(reason, str) and (
+        reason == "source_gap"
+        or (reason.startswith("missing_fact:") and bool(reason.removeprefix("missing_fact:")))
+    )
+
+
 def grade_case(
     trace,
     case_truth,
@@ -156,7 +163,7 @@ def grade_case(
         and call["call_id"] not in independent_review_calls
     )
     source_gap = any(
-        row.get("status") == "deferred" and row.get("reason") == "source_gap"
+        row.get("status") == "deferred" and source_deferral(row.get("reason"))
         for row in expected.values()
     )
     excluded = harness_fault or source_gap

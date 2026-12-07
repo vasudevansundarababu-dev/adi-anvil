@@ -89,19 +89,14 @@ def prepare(c, activation, tables, release_sha256, approvals):
     )
     releases = []
     for case, line in zip(manifest.cases, ordinary, strict=True):
-        reset = content.verify(
-            integrations.content_by_hash("studio", case.reset_digest),
-            "dataset_case",
-            case.reset_digest,
-        )
+        reset = case_manifest.actor_case(case.case_id, case.reset_digest)
         truth = integrations.studio_release_case_artifact("case-truth", case.truth_digest)
         problem = integrations.studio_release_case_artifact(
             "planning-problems", case.planning_problem_digest
         )
         row = rows.get(case.case_id) or {}
         require(
-            reset["body"].get("case_id") == case.case_id
-            and (row.get("case") or {}).get("type") == case.application_type
+            (row.get("case") or {}).get("type") == case.application_type
             and truth == row.get("truth")
             and problem == row.get("problem")
             and truth.get("coverage_row_id") == case.coverage_row_id

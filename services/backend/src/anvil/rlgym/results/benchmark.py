@@ -269,6 +269,11 @@ def scorecard(d, rows=None):
                     if "deferred_by_source_gap" in d.manifest
                     else {}
                 ),
+                **(
+                    {"deferred_by_missing_fact": d.manifest["deferred_by_missing_fact"]}
+                    if "deferred_by_missing_fact" in d.manifest
+                    else {}
+                ),
             }
             if fixture
             else {}

@@ -388,16 +388,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance):
     )
     reset_by_case = {}
     for row in manifest.cases:
-        expected_case = content.verify(
-            integrations.content_by_hash("studio", row.reset_digest),
-            "dataset_case",
-            row.reset_digest,
-        )
-        require(
-            expected_case["body"].get("case_id") == row.case_id,
-            "HASH_MISMATCH",
-            "Actor reset data belongs to another release case",
-        )
+        expected_case = case_manifest.actor_case(row.case_id, row.reset_digest)
         reset_by_case[row.case_id] = content.reset_content(
             environment_spec=spec, case=expected_case
         )

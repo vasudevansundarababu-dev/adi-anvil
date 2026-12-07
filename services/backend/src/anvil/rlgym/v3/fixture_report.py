@@ -15,7 +15,7 @@ from anvil.rlgym.scoring import service as scoring
 from anvil.rlgym.v3 import episode_records, trace_skills
 from anvil.rlgym.v3.fixture_reader import check_database
 from anvil.rlgym.v3.fixture_safety import SafetyReceipt
-from anvil.rlgym.v3.grade import GradedCase
+from anvil.rlgym.v3.grade import GradedCase, source_deferral
 
 
 @dataclass
@@ -127,8 +127,13 @@ def store(
     deferred = {}
     for episode in episodes:
         for check_id, reason in (episode.deferred_reasons or {}).items():
-            if reason in {"gap_deferred", "source_gap"}:
+            if reason == "gap_deferred" or source_deferral(reason):
                 deferred.setdefault(reason, Counter())[check_id] += 1
+    missing_facts = {
+        reason.removeprefix("missing_fact:"): dict(sorted(counts.items()))
+        for reason, counts in sorted(deferred.items())
+        if reason.startswith("missing_fact:")
+    }
     manifest = {
         "synthetic_control": True,
         "provider_mode": "not_invoked",
@@ -138,6 +143,7 @@ def store(
             if "source_gap" in deferred
             else {}
         ),
+        **({"deferred_by_missing_fact": missing_facts} if missing_facts else {}),
         "test_only": True,
         "models": [model],
         "attempts": attempts,
@@ -255,10 +261,12 @@ def store(
                     [
                         {
                             "verdict": "fixture_excluded",
-                            **(
-                                {"reason": "source_gap"}
-                                if "source_gap" in (e.deferred_reasons or {}).values()
-                                else {}
+                            "reasons": sorted(
+                                {
+                                    reason
+                                    for reason in (e.deferred_reasons or {}).values()
+                                    if source_deferral(reason)
+                                }
                             ),
                         }
                     ]
