@@ -63,7 +63,9 @@ def _record_usage(c, ws, run_id, eid, usage, ledger):
     )
 
 
-def store(c, ws, actor, suite_id, episodes, *, ledger_id, safety_results=()):
+def store(
+    c, ws, actor, suite_id, episodes, *, ledger_id, safety_results=(), fixture_qualification=None
+):
     """Commit with the caller's fixture transaction. Never dispatch or enqueue work."""
     check_database(c)
     bound = c.execute(
@@ -152,6 +154,7 @@ def store(c, ws, actor, suite_id, episodes, *, ledger_id, safety_results=()):
         "evaluators": evaluators,
         "enterprise_metrics": bound["protocol"],
         "bundle_sha256": bound["bundle_sha256"],
+        **({"fixture_qualification": fixture_qualification} if fixture_qualification else {}),
         "run_id": run_id,
         "note": "Synthetic fixture observations. Provider not invoked. Usage is zero-priced.",
     }

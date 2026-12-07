@@ -248,6 +248,10 @@ def admission_check(ctx, body):
         if pid
         else None
     )
+    if project and (project.get("config") or {}).get("bundle_sha256"):
+        from anvil.rlgym.v3 import governed_run
+
+        return governed_run.admission(ctx, project, body)
     sv = None
     if body.get("suite_version_id"):
         try:
@@ -1781,6 +1785,10 @@ def _queue_episodes(ctx, run_id, specs, *, ordered=False):
 def start(ctx, body):
     _can_run(ctx.actor)
     check = admission_check(ctx, body)
+    if "_governed" in check:
+        from anvil.rlgym.v3 import governed_run
+
+        return governed_run.start(ctx, body, check)
     r, s = check["_resolved"], check["_settings"]
     if check["passed"]:
         # Stale models are probed first (controlled mock only; a live probe never runs here).

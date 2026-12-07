@@ -309,6 +309,13 @@ def authoring_project_export(project_id, digest):
     return _content_read("authoring", path, "project export", 15, exact_sha256=digest)
 
 
+def authoring_fixture_approval(project_id, digest):
+    _require_digest(digest)
+    project = quote(str(project_id), safe="")
+    path = f"/api/v1/integrations/studio/g3-r-fixture-approvals/{digest}?project_id={project}"
+    return _content_read("authoring", path, "isolated fixture approval", 15, exact_sha256=digest)
+
+
 DESTINATIONS = {
     # topic → (destination base, path)
     "inbox_item.send": ("studio", "/api/v1/inbox-items"),
