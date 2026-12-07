@@ -134,6 +134,7 @@ def _remove_review(trace, execution, required):
             "case_id": row["case_id"],
             "review_id": row["review_id"],
             "status": "pending_review",
+            "history": [step for step in row.get("history", ()) if step["call_id"] != cid],
         }
         if record is row
         else record

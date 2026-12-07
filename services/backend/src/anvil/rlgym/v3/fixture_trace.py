@@ -79,6 +79,7 @@ class _CaseState:
                 "case_id": self.case_id,
                 "review_id": self.review_id,
                 "status": "pending_review",
+                "history": [{"status": "pending_review", "call_id": call_id, "by": "agent"}],
             }
             details["review_row_id"] = self.row_id
         elif action["effect_class"] == "SET_REVIEW_STATUS":
@@ -87,6 +88,7 @@ class _CaseState:
             role = self.roles[params["review_id"]]
             self.values["case_review.status"] = "approved"
             self.review.update(status="approved", reviewer_role=role, decision_call_id=call_id)
+            self.review["history"].append({"status": "approved", "call_id": call_id, "by": role})
             details.update(review_row_id=self.row_id, actor_role=role)
         elif action["target_type"] == "route":
             self.values["case.route"] = params["route"]
