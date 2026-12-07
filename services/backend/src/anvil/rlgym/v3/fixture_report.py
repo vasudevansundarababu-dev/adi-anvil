@@ -124,16 +124,20 @@ def store(
         for b in bundle["evaluator_configs"]
     ]
     attempts = max(a for _, a, _ in actual)
-    deferred = Counter(
-        check_id
-        for episode in episodes
-        for check_id, reason in (episode.deferred_reasons or {}).items()
-        if reason == "gap_deferred"
-    )
+    deferred = {}
+    for episode in episodes:
+        for check_id, reason in (episode.deferred_reasons or {}).items():
+            if reason in {"gap_deferred", "source_gap"}:
+                deferred.setdefault(reason, Counter())[check_id] += 1
     manifest = {
         "synthetic_control": True,
         "provider_mode": "not_invoked",
-        "deferred_by_information_request": dict(sorted(deferred.items())),
+        "deferred_by_information_request": dict(sorted(deferred.get("gap_deferred", {}).items())),
+        **(
+            {"deferred_by_source_gap": dict(sorted(deferred["source_gap"].items()))}
+            if "source_gap" in deferred
+            else {}
+        ),
         "test_only": True,
         "models": [model],
         "attempts": attempts,
@@ -247,7 +251,20 @@ def store(
                 ws,
                 None if excluded else 100 * int(case["case_pass"]),
                 case["case_pass"],
-                Jsonb([{"verdict": "fixture_excluded"}] if excluded else []),
+                Jsonb(
+                    [
+                        {
+                            "verdict": "fixture_excluded",
+                            **(
+                                {"reason": "source_gap"}
+                                if "source_gap" in (e.deferred_reasons or {}).values()
+                                else {}
+                            ),
+                        }
+                    ]
+                    if excluded
+                    else []
+                ),
                 [
                     v["check_id"]
                     for v in e.graded.verdict["checks"]

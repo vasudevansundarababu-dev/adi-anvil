@@ -220,7 +220,15 @@ def content_by_identity(owner, content_type, content_id, version, timeout=15):
 
 
 def _studio_benchmark_document(
-    path, headers, *, params=None, bound_bundle=None, bound_values=None, exact_wire=False
+    path,
+    headers,
+    *,
+    params=None,
+    bound_bundle=None,
+    bound_values=None,
+    bound_fixture=None,
+    bound_simulation_epoch=None,
+    exact_wire=False,
 ):
     """Read a Studio benchmark record and verify its canonical response digest."""
     from anvil.rlgym.plugins.contract import jcs, jcs_sha256
@@ -257,6 +265,13 @@ def _studio_benchmark_document(
         raise GymError(
             "HASH_MISMATCH", "Studio conformance did not bind the requested project values"
         )
+    if bound_fixture and response.headers.get("X-ADI-Fixture-Approval-SHA256") != bound_fixture:
+        raise GymError("HASH_MISMATCH", "Studio conformance did not bind the fixture approval")
+    if (
+        bound_simulation_epoch
+        and response.headers.get("X-ADI-Simulation-Epoch") != bound_simulation_epoch
+    ):
+        raise GymError("HASH_MISMATCH", "Studio conformance did not bind the fixture policy epoch")
     return document, actual
 
 
@@ -295,7 +310,7 @@ def studio_release_case_artifact(kind, digest):
     return document
 
 
-def studio_conformance(template, environment_version, *, policy_pins=None):
+def studio_conformance(template, environment_version, *, policy_pins=None, simulation_epoch=None):
     return _studio_benchmark_document(
         "/conformance",
         _headers(),
@@ -308,6 +323,8 @@ def studio_conformance(template, environment_version, *, policy_pins=None):
         },
         bound_bundle=template["bundle_sha256"],
         bound_values=(policy_pins or {}).get("project_values_sha256"),
+        bound_fixture=(policy_pins or {}).get("fixture_approval_sha256"),
+        bound_simulation_epoch=simulation_epoch,
     )
 
 

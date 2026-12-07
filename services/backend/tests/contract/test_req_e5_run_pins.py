@@ -289,3 +289,35 @@ def test_req_e5_req_i7_mint_independent_effective_documents_for_each_verified_mo
     assert len(observed) == 2
     with pytest.raises(GymError, match="no qualified model"):
         inputs.for_episode("mock-b", 1, 2)
+
+
+def test_req_e5_a65_fixture_conformance_requires_exact_approval_and_epoch_echo(pins, monkeypatch):
+    binding, _, document = pins
+    from anvil.rlgym.v3.run_pins import verified_conformance
+
+    template, version = binding["template"], binding["environment"]["version"]
+    approval, epoch = "d" * 64, "2026-01-01"
+    headers = {
+        "X-ADI-Bundle-SHA256": template["bundle_sha256"],
+        "X-ADI-Fixture-Approval-SHA256": approval,
+        "X-ADI-Simulation-Epoch": epoch,
+    }
+
+    def handler(request):
+        assert request.url.params["fixture_approval_sha256"] == approval
+        assert "simulation_epoch" not in request.url.params
+        response = signed(document)
+        response.headers.update(headers)
+        return response
+
+    install_studio(monkeypatch, handler)
+    query = {"fixture_approval_sha256": approval}
+    assert verified_conformance(template, version, query, simulation_epoch=epoch) == jcs_sha256(
+        document
+    )
+    headers["X-ADI-Simulation-Epoch"] = "2026-01-02"
+    with pytest.raises(GymError, match="did not bind the fixture policy epoch"):
+        verified_conformance(template, version, query, simulation_epoch=epoch)
+    headers["X-ADI-Fixture-Approval-SHA256"] = "b" * 64
+    with pytest.raises(GymError, match="did not bind the fixture approval"):
+        verified_conformance(template, version, query, simulation_epoch=epoch)

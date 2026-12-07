@@ -518,11 +518,14 @@ class OpenEnvSession:
         except RuntimeError:
             return None
         src = body.get("evidence") if isinstance(body.get("evidence"), dict) else body
-        return {
-            k: src.get(k)
+        evidence = {
+            k: src[k]
             for k in ("scenario_events_fired", "notices_published", "call_log")
             if k in src
         }
+        if "call_log" not in evidence and isinstance(src.get("tool_events"), list):
+            evidence["tool_events"] = src["tool_events"]
+        return evidence
 
     def close(self):
         self.bridge.close()

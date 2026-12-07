@@ -264,6 +264,11 @@ def scorecard(d, rows=None):
                 "deferred_by_information_request": d.manifest.get(
                     "deferred_by_information_request", {}
                 ),
+                **(
+                    {"deferred_by_source_gap": d.manifest["deferred_by_source_gap"]}
+                    if "deferred_by_source_gap" in d.manifest
+                    else {}
+                ),
             }
             if fixture
             else {}
