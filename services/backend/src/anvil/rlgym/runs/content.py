@@ -576,7 +576,7 @@ def qualification(accepted, version, load):
         )
     spec = load("environment_spec", accepted["environment_spec"])
     profile_pin = q.get("profile")
-    if "profile" in q or (spec.get("body") or {}).get("profile_map"):
+    if "profile" in q or (spec.get("body") or {}).get("profile_map") is not None:
         problem = _ref_problem("accepts_content.qualification.profile", profile_pin)
         if problem:
             raise GymError(
