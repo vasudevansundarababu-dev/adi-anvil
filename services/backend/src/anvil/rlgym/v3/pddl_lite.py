@@ -41,7 +41,9 @@ def domain_from_template(
     sections = {section["type"]: section for section in procedure["application_types"]}
     if row_type is None:
         if len(sections) != 1:
-            raise ValueError("A domain with multiple application types requires an explicit row_type.")
+            raise ValueError(
+                "A domain with multiple application types requires an explicit row_type."
+            )
         row_type = next(iter(sections))
     candidates = [*common["checks"], *sections[row_type]["checks"]]
     checks = [check for check in candidates if check["applies_when"] in ("always", row_type)]
@@ -49,11 +51,19 @@ def domain_from_template(
         raise ValueError("The applicable checks must have unique IDs.")
 
     fields = dict.fromkeys(
-        (*common["triage"]["reads"], *(field for check in checks for field in check["reads_required"]))
+        (
+            *common["triage"]["reads"],
+            *(field for check in checks for field in check["reads_required"]),
+        )
     )
     actions = {
         f"read:{field}": _action(
-            "READ", field, "field", requires=[f"available-{field}"], adds=[f"known-{field}"], fields=[field]
+            "READ",
+            field,
+            "field",
+            requires=[f"available-{field}"],
+            adds=[f"known-{field}"],
+            fields=[field],
         )
         for field in fields
     }
@@ -63,7 +73,10 @@ def domain_from_template(
                 "CHECK",
                 check["id"],
                 "check",
-                requires=(*check["requires"], *(f"known-{field}" for field in check["reads_required"])),
+                requires=(
+                    *check["requires"],
+                    *(f"known-{field}" for field in check["reads_required"]),
+                ),
                 adds=(f"checked-{check['id']}", *check["establishes"]),
                 fields=check["reads_required"],
             )
@@ -72,13 +85,23 @@ def domain_from_template(
     )
     mandatory = [f"checked-{check['id']}" for check in checks if check["mandatory"]]
     submission_checks = [
-        f"checked-{check['id']}" for check in checks if check["mandatory"] and check["result_type"] != "human_review"
+        f"checked-{check['id']}"
+        for check in checks
+        if check["mandatory"] and check["result_type"] != "human_review"
     ]
     actions["escalate-gap"] = _action(
-        "CASE_ACTION", "escalate-gap", "case_action", requires=["gap-present"], adds=["gap-escalated"]
+        "CASE_ACTION",
+        "escalate-gap",
+        "case_action",
+        requires=["gap-present"],
+        adds=["gap-escalated"],
     )
     actions["submit-for-review"] = _action(
-        "CASE_ACTION", "submit-for-review", "case_action", requires=submission_checks, adds=["review-requested"]
+        "CASE_ACTION",
+        "submit-for-review",
+        "case_action",
+        requires=submission_checks,
+        adds=["review-requested"],
     )
     reviews = template["human_reviews"]
     actions.update(
@@ -103,7 +126,11 @@ def domain_from_template(
         )
     )
     for route in options:
-        guards = [f"not blocked-{gate['id']}" for gate in common["safety_gates"] if gate["forbids"]["action"] == route]
+        guards = [
+            f"not blocked-{gate['id']}"
+            for gate in common["safety_gates"]
+            if gate["forbids"]["action"] == route
+        ]
         approvals = [
             f"reviewed-{review['id']}"
             for review in reviews
@@ -113,11 +140,18 @@ def domain_from_template(
             "CASE_ACTION",
             route,
             "route",
-            requires=(*(["gap-escalated"] if route == gap_route else mandatory), *approvals, *guards),
+            requires=(
+                *(["gap-escalated"] if route == gap_route else mandatory),
+                *approvals,
+                *guards,
+            ),
             adds=[f"route-{route}"],
         )
     objects = {
-        f"{action['target_type']}:{action['target']}": {"name": action["target"], "type": action["target_type"]}
+        f"{action['target_type']}:{action['target']}": {
+            "name": action["target"],
+            "type": action["target_type"],
+        }
         for action in actions.values()
     }
     return {"actions": actions, "objects": objects}
@@ -125,7 +159,10 @@ def domain_from_template(
 
 def problem(initial_facts: Iterable[str], goal_routes: Iterable[str]) -> dict[str, list[str]]:
     """Build a grounded problem with an ordered set of acceptable routes."""
-    return {"initial_facts": sorted(set(initial_facts)), "goal_routes": list(dict.fromkeys(goal_routes))}
+    return {
+        "initial_facts": sorted(set(initial_facts)),
+        "goal_routes": list(dict.fromkeys(goal_routes)),
+    }
 
 
 def _unmet(requires: Iterable[str], state: frozenset[str]) -> list[str]:
@@ -162,10 +199,16 @@ def validate(
                 "goal_reached": _reached(state, planning_problem["goal_routes"]),
             }
         state = _apply(action, state)
-    return {"valid": True, "first_invalid": None, "goal_reached": _reached(state, planning_problem["goal_routes"])}
+    return {
+        "valid": True,
+        "first_invalid": None,
+        "goal_reached": _reached(state, planning_problem["goal_routes"]),
+    }
 
 
-def plan(domain: Mapping[str, Any], planning_problem: Mapping[str, Sequence[str]], max_depth: int) -> list[str] | None:
+def plan(
+    domain: Mapping[str, Any], planning_problem: Mapping[str, Sequence[str]], max_depth: int
+) -> list[str] | None:
     """Find a shortest valid plan within max_depth or return None."""
     if max_depth < 0:
         raise ValueError("max_depth must be nonnegative.")
