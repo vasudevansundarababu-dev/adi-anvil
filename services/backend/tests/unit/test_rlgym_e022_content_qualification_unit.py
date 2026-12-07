@@ -804,3 +804,36 @@ def test_a_run_that_passed_admission_resolves_the_shared_engines_image_by_the_sa
         runs.run_image(None, {**r, "env_row": {"id": ENV["id"], "image_recipe": None}}) == "built"
     )
     assert calls == [(ENV["id"], "built")]
+
+
+def test_req_e5_qualification_omits_profile_when_verified_spec_has_no_profile_map():
+    accepted = {
+        "environment_spec": ACCEPTS["environment_spec"],
+        "qualification": {"case": ACCEPTS["qualification"]["case"]},
+    }
+    qualified = content.qualification(accepted, ENV, load)
+    assert set(qualified["block"]) == {"environment_spec", "case"}
+    assert set(qualified["sent"]) == {"environment_spec", "case"}
+    assert set(qualified["refs"]) == {"environment_spec", "case"}
+
+
+def test_req_e5_qualification_missing_profile_refuses_profile_mapped_spec():
+    mapped = envelope(
+        {**SPEC["body"], "profile_map": {"model": "fixture@1", "collections": {}}},
+        "environment_spec",
+        SPEC["id"],
+        major=2,
+    )
+    accepted = {
+        "environment_spec": content.ref(mapped),
+        "qualification": {"case": ACCEPTS["qualification"]["case"]},
+    }
+    reads = []
+
+    def read(kind, pin):
+        reads.append(kind)
+        return content.verify(mapped, kind, pin["sha256"])
+
+    with pytest.raises(GymError, match="qualification.profile is missing"):
+        content.qualification(accepted, ENV, read)
+    assert reads == ["environment_spec"]
