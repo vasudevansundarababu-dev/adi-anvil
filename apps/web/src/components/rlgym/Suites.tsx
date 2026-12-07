@@ -1304,6 +1304,24 @@ function DataPlan({
               Studio bundle <Hash value={data.compiled_bundle_sha256} />
             </small>
             <small>Memory snapshot · none for the pilot</small>
+            {data.compiled_cohorts ? (
+              <dl className="kv">
+                <dt>Protocol cases</dt>
+                <dd>{data.compiled_cohorts.ordered_cases}</dd>
+                <dt>Original and renamed</dt>
+                <dd>Unavailable · case rename declarations are missing.</dd>
+                <dt>Withheld</dt>
+                <dd>{data.compiled_cohorts.withheld}</dd>
+                <dt>Injection coverage</dt>
+                <dd>{data.compiled_cohorts.injection}</dd>
+                <dt>Held out</dt>
+                <dd>{data.compiled_cohorts.held_out}</dd>
+              </dl>
+            ) : (
+              <small>
+                Case breakdown unavailable · no verified coverage row mapping is recorded.
+              </small>
+            )}
             {plan.enterprise_metrics?.cases?.length > 0 && (
               <details>
                 <summary>Case order pinned by the protocol</summary>

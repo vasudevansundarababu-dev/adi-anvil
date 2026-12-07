@@ -2062,10 +2062,12 @@ def view(c, ws, sv_id):
         or {}
     )
     bundle_pin = (project.get("config") or {}).get("bundle_sha256")
+    cohort_counts = _compiled_cohort_counts(c, ws, pid, plan) if bundle_pin else None
     return {
         **sv,
         "test_only": bool(project.get("test_only")),
         **({"compiled_bundle_sha256": bundle_pin} if bundle_pin else {}),
+        **({"compiled_cohorts": cohort_counts} if cohort_counts is not None else {}),
         "bindings": bindings,
         "criteria": criteria,
         "plan": plan,
@@ -2121,6 +2123,36 @@ def view(c, ws, sv_id):
         else f"{sv['suite_id']} (draft)",
         # E-008 / D-047: read-only header facts (version picker, environment and why, run size, leaderboard, changes).
         "header": header.header(c, ws, sv),
+    }
+
+
+def _compiled_cohort_counts(c, ws, pid, plan):
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.projects.service import get_project_row, project_compilation
+    from anvil.rlgym.v3.compiled_bundle import review_tables
+
+    protocol = (plan or {}).get("enterprise_metrics")
+    if not protocol:
+        return None
+    activation = project_compilation(c, ws, get_project_row(c, ws, pid))
+    if (
+        not activation
+        or jcs_sha256(protocol) != activation["envelope"]["metric_protocol_ref"]["sha256"]
+    ):
+        return None
+    tables = review_tables(activation)
+    coverage = {row["row_id"]: row for row in tables.get("coverage", [])}
+    dry_run = tables.get("dry_run", {})
+    case_rows = {row["case_id"]: row["row_id"] for row in dry_run.get("ordinary_cases", [])}
+    ids = [item["case_id"] for item in protocol["cases"]]
+    rows = [coverage[row_id] for case_id in ids if (row_id := case_rows.get(case_id)) in coverage]
+    if len(rows) != len(ids):
+        return None
+    return {
+        "ordered_cases": len(ids),
+        "withheld": sum(bool(row["withheld_tools"]) for row in rows),
+        "injection": sum(row["injection"] for row in rows),
+        "held_out": sum(row["held_out"] for row in rows),
     }
 
 

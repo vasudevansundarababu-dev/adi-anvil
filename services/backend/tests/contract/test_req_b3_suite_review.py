@@ -82,3 +82,44 @@ def test_req_i7_req_b3_reference_denies_non_admin_before_loading_truth(monkeypat
     actor = SimpleNamespace(kind="person", profile="viewer")
     with pytest.raises(GymError, match="Only workspace Admins"):
         service.compiled_reference(SuiteRows(None), "ws", actor, uuid4())
+
+
+def test_req_b3_suite_counts_use_pinned_coverage_rows(monkeypatch):
+    from anvil.rlgym.projects import service as projects
+    from anvil.rlgym.v3 import compiled_bundle
+
+    protocol = {"cases": [{"case_id": "selected"}]}
+    activation = {"envelope": {"metric_protocol_ref": {"sha256": jcs_sha256(protocol)}}}
+    monkeypatch.setattr(projects, "get_project_row", lambda *_: {})
+    monkeypatch.setattr(projects, "project_compilation", lambda *_: activation)
+    monkeypatch.setattr(
+        compiled_bundle,
+        "review_tables",
+        lambda *_: {
+            "coverage": [
+                {
+                    "row_id": "selected-row",
+                    "withheld_tools": ["lookup"],
+                    "injection": False,
+                    "held_out": True,
+                },
+                {"row_id": "other-row", "withheld_tools": [], "injection": True, "held_out": True},
+            ],
+            "dry_run": {
+                "ordinary_cases": [
+                    {"case_id": "selected", "row_id": "selected-row"},
+                    {"case_id": "other", "row_id": "other-row"},
+                ]
+            },
+        },
+    )
+    counts = service._compiled_cohort_counts(
+        None, "workspace", "project", {"enterprise_metrics": protocol}
+    )
+    assert counts == {"ordered_cases": 1, "withheld": 1, "injection": 0, "held_out": 1}
+    assert (
+        service._compiled_cohort_counts(
+            None, "workspace", "project", {"enterprise_metrics": {"cases": [{"case_id": "other"}]}}
+        )
+        is None
+    )
