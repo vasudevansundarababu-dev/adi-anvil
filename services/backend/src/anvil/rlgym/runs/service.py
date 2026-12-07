@@ -2560,6 +2560,18 @@ def compare(ctx, baseline_id, compared_id):
         "Same environment versions",
         f"{ma and ma['manifest']['environment']['version_id']} vs {mb and mb['manifest']['environment']['version_id']}",
     )
+    from anvil.rlgym.results.governed import comparable_pins
+
+    for key, label, (left, right) in comparable_pins(
+        (ma or {}).get("manifest", {}), (mb or {}).get("manifest", {})
+    ):
+        known = all(value is not None for value in (*left, *right))
+        check(
+            key,
+            known and left == right,
+            label,
+            "Required governed pin missing" if not known else "Run pins differ",
+        )
     pa, pb = scoring.latest_pass(ctx.c, baseline_id), scoring.latest_pass(ctx.c, compared_id)
     va = {(e["criterion_id"], e["version"]) for e in (pa["evaluator_versions"] if pa else [])}
     vb = {(e["criterion_id"], e["version"]) for e in (pb["evaluator_versions"] if pb else [])}

@@ -25,6 +25,7 @@ class ReplayEpisode:
     trace: dict
     graded: GradedCase
     telemetry: dict
+    case_reviews: tuple = ()
 
 
 def _record_usage(c, ws, run_id, eid, usage, ledger):
@@ -184,6 +185,7 @@ def store(c, ws, actor, suite_id, episodes, *, ledger_id, safety_results=()):
             "seed": e.seed,
             "trace_v1": e.trace,
             "enterprise_metric_evidence": e.telemetry,
+            "case_review_evidence": e.case_reviews,
         }
         ref, digest = seal(ws, {"run_id": run_id, "id": eid, "tries": 1}, sealed)
         c.execute(

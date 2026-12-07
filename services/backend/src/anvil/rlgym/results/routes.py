@@ -1,13 +1,13 @@
 """Report, drill-down, PDF, diagnosis and package routes (ARCHITECTURE 9.6 Results; SCREENS 3.22-3.36)."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Path, Query, Request
 from fastapi.responses import Response
 
 from anvil.rlgym.common import idempotent, require, scope
-from anvil.rlgym.results import benchmark, jobs, report, service, skills
+from anvil.rlgym.results import benchmark, jobs, report, service
 from anvil.rlgym.routes import W, ok
 from anvil.rlgym.v3 import episode_records
 from anvil.rlgym.v3.archive import require_writable_runs
@@ -48,17 +48,56 @@ def routes():
             return ok(report.drill(ctx.c, ctx.ws, run_id, kind, key, ctx.actor), request)
 
     @r.get(W + "/runs/{run_id}/report/benchmark")
-    def scorecard(ws: str, run_id: str, request: Request):
+    def scorecard(
+        ws: str,
+        run_id: str,
+        request: Request,
+        render_scope: Literal["summary", "failed", "all"] = "summary",
+    ):
         with scope(request, ws) as ctx:
             d = report.Data(ctx.c, ctx.ws, run_id)
+            view = service.benchmark_view(d, render_scope)
             return ok(
                 {
-                    "header": report.header(d),
-                    **benchmark.scorecard(d),
-                    "agent_skills": skills.benchmark_profile(d),
+                    "header": view["header"],
+                    **view["benchmark"],
+                    "agent_skills": view["agent_skills"],
+                    "view": view,
+                    "view_sha256": report.view_sha(view),
                 },
                 request,
             )
+
+    def governed_report(ws: str, run_id: str, part: str, request: Request):
+        from anvil.rlgym.results import governed
+
+        with scope(request, ws) as ctx:
+            data = governed.project(report.Data(ctx.c, ctx.ws, run_id))
+            fields = {
+                "result-path": ("checks", "case_status", "safety", "human_review", "sme_judgment"),
+                "plans": ("plan",),
+                "calibration": ("calibration",),
+            }
+            fields = ("episode_id", "case_id", "system_id", "attempt", *fields[part])
+            rows = [{key: row[key] for key in fields} for row in data["rows"]]
+            totals = {
+                "result-path": {"verdict_counts": data["verdict_counts"]},
+                "plans": {"plan_matrix": data["plan_matrix"]},
+                "calibration": {},
+            }
+            return ok({"run_id": run_id, "rows": rows, **totals[part]}, request)
+
+    @r.get(W + "/runs/{run_id}/report/result-path")
+    def report_result_path(ws: str, run_id: str, request: Request):
+        return governed_report(ws, run_id, "result-path", request)
+
+    @r.get(W + "/runs/{run_id}/report/plans")
+    def report_plans(ws: str, run_id: str, request: Request):
+        return governed_report(ws, run_id, "plans", request)
+
+    @r.get(W + "/runs/{run_id}/report/calibration")
+    def report_calibration(ws: str, run_id: str, request: Request):
+        return governed_report(ws, run_id, "calibration", request)
 
     @r.get(W + "/runs/{run_id}/report/cases")
     def case_search(

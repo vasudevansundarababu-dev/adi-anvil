@@ -226,6 +226,46 @@ def _render_file(cmd, while_rendering=None):
                     os.killpg(child.pid, signal.SIGKILL)
 
 
+def benchmark_view(d, export_scope="summary"):
+    """Return the exact immutable view shared by the API and PDF renderer."""
+    from anvil.rlgym.results import efficiency, governed, skills
+
+    rows = benchmark.index(d)
+    view = {
+        "schema": "enterprise-report.v1",
+        "presentation_revision": "skills-trajectories.v1",
+        "agent_skills": skills.benchmark_profile(d),
+        "scope": export_scope,
+        "header": report.header(d),
+        "benchmark": benchmark.scorecard(d, rows),
+        "skills": (d.pass_row.get("skill_profile") or {}).get("profile", {}),
+        "criteria": {},
+    }
+    if cost_and_effort := efficiency.project(
+        d.c, d.ws, d.run["id"], d.manifest, d.pass_row, summary=True
+    ):
+        view["efficiency"] = cost_and_effort
+    for row in rows:
+        for cid, verdict in row["criteria"].items():
+            counts = view["criteria"].setdefault(cid, {"pass": 0})
+            counts[verdict] = counts.get(verdict, 0) + 1
+    if export_scope != "summary":
+        selected, _ = benchmark.search(
+            rows, d.models, state="unsuccessful" if export_scope == "failed" else "all"
+        )
+        view["details"] = benchmark.evidence(d, selected)
+        for row in view["details"]:
+            if scope_note := row.get("reporting_fixture_scope"):
+                view["reporting_fixture_scope"] = scope_note
+            for trace in row["traces"]:
+                trace["call_count"] = len(trace.get("calls", []))
+    from fastapi.encoders import jsonable_encoder
+
+    if d.manifest.get("bundle_sha256") or d.manifest.get("effective_binding"):
+        view["governed"] = governed.project(d)
+    return jsonable_encoder(view)
+
+
 def render_pdf(
     c,
     ws,
@@ -251,37 +291,7 @@ def render_pdf(
     c.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"rlgym-pdf:{ws}:{run_id}",)
     )
-    from anvil.rlgym.results import efficiency
-
-    rows = benchmark.index(d)
-    view = {
-        "schema": "enterprise-report.v1",
-        "presentation_revision": "skills-trajectories.v1",
-        "scope": export_scope,
-        "header": report.header(d),
-        "benchmark": benchmark.scorecard(d, rows),
-        "skills": (d.pass_row.get("skill_profile") or {}).get("profile", {}),
-        "criteria": {},
-    }
-    if cost_and_effort := efficiency.project(c, ws, run_id, d.manifest, d.pass_row, summary=True):
-        view["efficiency"] = cost_and_effort
-    for row in rows:
-        for cid, verdict in row["criteria"].items():
-            counts = view["criteria"].setdefault(cid, {"pass": 0})
-            counts[verdict] = counts.get(verdict, 0) + 1
-    if export_scope != "summary":
-        selected, _ = benchmark.search(
-            rows, d.models, state="unsuccessful" if export_scope == "failed" else "all"
-        )
-        view["details"] = benchmark.evidence(d, selected)
-        for row in view["details"]:
-            if scope_note := row.get("reporting_fixture_scope"):
-                view["reporting_fixture_scope"] = scope_note
-            for trace in row["traces"]:
-                trace["call_count"] = len(trace.get("calls", []))
-    from fastapi.encoders import jsonable_encoder
-
-    view = jsonable_encoder(view)
+    view = benchmark_view(d, export_scope)
     rev, _ = _revision(c, ws, d, view, actor)
     existing = c.execute(
         "SELECT * FROM results.report_renders WHERE run_id=%s AND revision=%s",
@@ -317,10 +327,7 @@ def render_pdf(
             )
         data = open(out, "rb").read()
     pages = len(re.findall(rb"/Type\s*/Page[^s]", data))
-    if export_scope == "summary":
-        require(
-            pages == 11, "VALIDATION_FAILED", "The standard report must render exactly 11 pages"
-        )
+    require(pages > 0, "VALIDATION_FAILED", "The report PDF has no pages")
     if before_publish:
         before_publish()
     rel = f"{ws}/{run_id}/report-{run_id}-r{rev['revision']}-{hashlib.sha256(data).hexdigest()[:12]}.pdf"

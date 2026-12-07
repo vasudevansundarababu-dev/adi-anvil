@@ -1,4 +1,4 @@
-"""Bounded eleven-page overview, followed by optional case evidence."""
+"""Benchmark overview with governed verification and optional case evidence."""
 
 from collections import Counter, defaultdict
 
@@ -258,6 +258,66 @@ def render(view, appendix):
         panel(title, content, i == 0)
         for i, (title, content) in enumerate(zip(PAGES, pages, strict=True))
     )
+    if governed := view.get("governed"):
+
+        def label(value):
+            if isinstance(value, dict) and value.get("status") == "unavailable":
+                return f"Unavailable — {value['reason']}"
+            return value
+
+        parts.append(
+            panel(
+                "Governed grading",
+                table(
+                    ["Verdict", "Checks"],
+                    [[e(status), count] for status, count in governed["verdict_counts"].items()],
+                )
+                + table(
+                    ["Plan valid", "Adhered to plan", "Episodes"],
+                    [
+                        [e(cell["valid"]), e(cell["followed"]), cell["episodes"]]
+                        for cell in governed["plan_matrix"]
+                    ],
+                ),
+            )
+        )
+        for row in governed["rows"]:
+            plan, checks, safety, sme = (
+                row[key] for key in ("plan", "checks", "safety", "sme_judgment")
+            )
+            plan_note = label(plan)
+            if isinstance(plan_note, dict):
+                plan_note = plan_note.get("first_invalid_step") or "No invalid step recorded"
+            check_grid = (
+                table(
+                    ["Check", "Verdict", "Result comparator", "Path"],
+                    [
+                        [
+                            e(check["check_id"]),
+                            e(check["verdict"]),
+                            e(check["result"]["compare"]),
+                            e(", ".join(f"{key} {value}" for key, value in check["path"].items())),
+                        ]
+                        for check in checks
+                    ],
+                )
+                if isinstance(checks, list)
+                else f"<p>{e(label(checks))}</p>"
+            )
+            human = row["human_review"]
+            human_note = label(human)
+            if isinstance(human_note, dict):
+                outcomes = ", ".join(human["outcomes"]) or "No review activity recorded"
+                human_note = f"{outcomes} · Rework rounds {label(human['rework_rounds'])}"
+            parts.append(
+                panel(
+                    f"Case {row['case_id']} • attempt {row['attempt']}",
+                    f"<p>Case status {e(label(row['case_status']))} · Plan {e(plan_note)} · Calibration {e(label(row['calibration']))}</p>"
+                    f"<p>Safety {e(', '.join(gate['gate_id'] for gate in safety) or 'No violations observed' if isinstance(safety, list) else label(safety))}</p>"
+                    f"<p>Human review {e(human_note)} · SME judgment {e(sme.get('decision') or label(sme))}</p>"
+                    + check_grid,
+                )
+            )
     details = view.get("details", [])
     if view["scope"] != "summary":
         parts.append(

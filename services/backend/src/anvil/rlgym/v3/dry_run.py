@@ -172,7 +172,17 @@ def replay(bundle, artifacts, manifests):
                         "verdict": "pass" if observed else "fail",
                         "points": int(observed),
                     }
-            episodes.append(ReplayEpisode(cid, attempt, seed, trace.trace, result.grade, telemetry))
+            episodes.append(
+                ReplayEpisode(
+                    cid,
+                    attempt,
+                    seed,
+                    trace.trace,
+                    result.grade,
+                    telemetry,
+                    trace.execution.reviews,
+                )
+            )
             findings.append(
                 {
                     "case_id": cid,
