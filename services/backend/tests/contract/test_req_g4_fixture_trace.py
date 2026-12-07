@@ -1,0 +1,77 @@
+from anvil.rlgym.v3.fixture_trace import build
+from anvil.rlgym.v3.plan_validate import assess, observed_action
+
+
+def test_req_g4_fixture_trace_observes_actual_route_and_read_values():
+    row = {
+        "case": {"case_id": "fixture", "facts": {"record.field": "pinned"}},
+        "truth": {
+            "case_id": "fixture",
+            "expected": [{"check_id": "record", "value": "pinned", "applies": True}],
+            "valid_plan": {"steps": ["read:record.field", "check:record", "route:finish"]},
+            "decision": "finish",
+            "routes": ["finish"],
+        },
+        "problem": {"initial_facts": ["available-record.field"], "goal_routes": ["finish"]},
+    }
+    domain = {
+        "actions": {
+            "read:record.field": {
+                "effect_class": "READ",
+                "fields": ["record.field"],
+                "target_type": "field",
+                "target": "record.field",
+                "requires": ["available-record.field"],
+                "adds": ["known-record.field"],
+                "deletes": [],
+            },
+            "check:record": {
+                "effect_class": "CHECK",
+                "fields": ["record.field"],
+                "target_type": "check",
+                "target": "record",
+                "requires": ["known-record.field"],
+                "adds": ["checked-record"],
+                "deletes": [],
+            },
+            "route:finish": {
+                "effect_class": "CASE_ACTION",
+                "fields": ["case.route"],
+                "target_type": "route",
+                "target": "finish",
+                "parameters": {"route": "finish"},
+                "requires": ["checked-record"],
+                "adds": ["route-finish"],
+                "deletes": [],
+            },
+        },
+    }
+    checks = [
+        {
+            "id": "record",
+            "reads_required": ["record.field"],
+            "clauses": ["reference"],
+            "result_type": "field_value",
+        }
+    ]
+    result = build(
+        row, {"sha256": "a" * 64}, domain, checks, [], "attempt-1", completion_kind="finish"
+    )
+    validated = assess(result.trace, result.execution, "fixture", "attempt-1")
+    assert validated["execution"]["valid"] and validated["execution"]["goal_reached"]
+    assert observed_action(
+        validated,
+        result.execution,
+        {
+            "action": "route:finish",
+            "effect": "CASE_ACTION",
+            "fields": {"case.route": "finish"},
+        },
+    )
+    assert result.outputs["observation/fixture-call-1"] == {"fields": {"record.field": "pinned"}}
+    assert result.metric_observations[-1] == {
+        "call_id": "fixture-call-3",
+        "validation": "valid",
+        "completion_kind": "finish",
+    }
+    assert result.deferred_checks == ()
