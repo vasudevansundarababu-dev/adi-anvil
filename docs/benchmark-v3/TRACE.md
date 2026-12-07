@@ -21,3 +21,5 @@
 | REQ-I4 | M1-T3, M2-T6/T10, M3-T9/T10, M5-T2/T3 | SNAPSHOT-BASE/routes.json | M1 empty route diff; idempotency and draft revision tests belong to the listed mutation tasks | partial |
 | REQ-I5 | M3–M6 | — | — | not started |
 | REQ-O3 | M1 G1 | M1-REPORT.md | A-1 tracked filename gate | partial |
+
+| REQ-V4 | M2-T8 | services/backend/src/anvil/rlgym/v3/pddl_lite.py | test_req_v4_vendored_planner_matches_studio_pin, test_req_v4_pinned_planner_rejects_authored_wrong_order | partial |

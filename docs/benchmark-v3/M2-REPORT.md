@@ -58,3 +58,21 @@ exit 0
 ```
 
 T11 structural controls use one existing UC1 fixture only. Studio's eight-family T5 exposure manifests and the actual compile artifacts remain separate acceptance inputs; these nine tests do not qualify G2 or establish any live model outcome.
+
+## M2-T8 · REQ-V4 · Planner parity verified
+
+Gym vendors the exact Studio planner source. Both copies have SHA-256 `6fe7cecb9819420ade7c618d39a0cf8e4be06c729aa237ac0c92b25d026242f2`. The vendored planner rejected the authored wrong-order plan for each of the eight families. The initial test attempted to ground K1 without an application type and reported 1 failed, 8 passed. The test now selects the unique application type that contains the authored checks. No fixture or planner bytes were edited.
+
+From the isolated Gym checkout, under `services/backend`:
+
+```text
+$ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src ../../../rlgym/services/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/unit/test_req_v4_pddl_lite.py tests/contract/test_req_g3_domain_neutral.py
+...........                                                              [100%]
+11 passed in 0.03s
+exit 0
+
+$ cmp services/backend/src/anvil/rlgym/v3/pddl_lite.py ../m2-studio-local/api/utility/compile/pddl_lite.py
+exit 0
+```
+
+Open: `plan_validate` registration and runtime binding. The existing compiled domain gives each case-action route, review request and gap request the same effect and empty field set. An authenticated source must distinguish those calls before the grader can validate their order. Existing M1 schemas are unchanged.
