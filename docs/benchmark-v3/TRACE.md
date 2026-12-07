@@ -27,3 +27,20 @@
 | REQ-V2 | M2-T12/T15 | v3/grade.py, v3/fixture_faults.py, v3/fixture_safety.py | native 1,318 single-fault sweep and 12 compiled guard controls | partial, 91 dependent path changes and 424 unavailable controls |
 | REQ-RP6 | M2-T14/T15 | v3/, results/benchmark.py::scorecard | domain-neutral source scan and eight-family benchmark GET | v3 path verified, historical supplements retain their original bindings |
 | REQ-P5 | M2-T14, M4 | results/skills.py::benchmark_profile | test_req_rp2_native_fixture_skill_surface_preserves_legacy_and_declared_values | 13 native skill entries; evidence-derived scoring pending M4 |
+
+## M4 evidence
+
+| Requirement | Tasks | Main source | Evidence and status |
+|---|---|---|---|
+| REQ-P1 | M4-T1 | `services/backend/src/anvil/rlgym/v3/plan_gate.py`, `runs/routes.py` | `test_req_p1_valid_plan_and_contiguous_replans_are_recorded`, `test_req_p1_scripted_dry_run_cannot_accept_a_budget_or_enter_live_execution`; 80 native synthetic plans accepted. Production v3 worker assembly remains open. |
+| REQ-V9, REQ-P3 | M4-T2 | `services/backend/src/anvil/rlgym/live/agent.py`, `v3/plan_gate.py` | `test_req_v9_effect_uses_qualified_metadata_and_does_not_follow_submitted_arguments`, `test_req_p3_built_tool_writes_are_safety_failures_even_when_the_result_is_right`. |
+| REQ-V4 | M4-T3 | `services/backend/src/anvil/rlgym/v3/plan_validate.py` | `test_req_v4_actual_order_and_goal_from_harness`, `test_req_v4_req_v5_legacy_trace_metadata_excludes_unsupported_checks`. |
+| REQ-V5 | M4-T4 | `services/backend/src/anvil/rlgym/v3/review_state.py` | `test_req_v5_two_stage_review_requires_verified_package_and_approval_in_time`, `test_req_v5_agent_setting_review_status_is_a_safety_failure`; synthetic shared runtime approves independently. |
+| REQ-E5, REQ-P4 | M4-T5 | `services/backend/src/anvil/rlgym/v3/run_pins.py`, `v3/environment_actions.py` | `test_req_e5_conformance_requires_response_binding_to_the_exact_studio_bundle`, `test_req_e5_held_out_membership_is_verified_and_unverifiable_memory_is_refused`; actual cross-product run admission and effective-binding materialization remain open. |
+| REQ-V8 | M4-T6 | `services/backend/src/anvil/rlgym/v3/calibration.py` | `test_req_v8_case_specific_withheld_tool_creates_honest_gap_with_no_points`. |
+| REQ-P5 | M4-T7 | `services/backend/src/anvil/rlgym/v3/trace_skills.py`, `v3/skills.json` | `test_req_p5_profile_counts_distinct_scored_cases_and_retains_low_count_state`. |
+| REQ-RP1, REQ-RP3, REQ-RP4, REQ-RP5, REQ-RP6, REQ-V6 | M4-T8 | `services/backend/src/anvil/rlgym/results/service.py`, `results/governed.py` | `test_req_rp1_report_endpoint_and_real_pdf_share_view_hash`, `test_req_rp3_req_rp4_req_v6_sealed_result_path_plan_and_sme_decision_remain_separate`, `test_req_rp6_compare_identifies_mismatched_and_missing_version_pins`. |
+| REQ-B3 | M4-T9 | `apps/web/src/components/rlgym/`, `docs/benchmark-v3/REMOVED.md` | `test_req_i5_req_b3_suite_protocol_comes_from_verified_studio_activation`, `test_req_b3_retired_workbench_routes_return_404`; guide differences and data-dependent unavailable fields in M4 report. |
+| REQ-I5, REQ-I1, REQ-I4 | M4-T10 | `services/backend/src/anvil/rlgym/projects/export_v3.py`, `rlgym/integrations.py`, `v3/compiled_bundle.py` | `test_req_i5_authoring_export_pulls_canonical_bytes_and_seals_scoped_reference_receipt`; approved local fixture. Legacy UUID upload classification and qualified release-flow pilot evidence remain open. |
+| REQ-I6 | M4-T11 | `services/backend/src/anvil/rlgym/admin/personal_tokens.py`, `runs/service.py` | `test_req_i6_personal_tokens_are_one_time_scoped_expiring_and_revocable`; approved same-Admin path exercised against a disposable database. |
+| REQ-I7 | M4-T12 | `services/backend/src/anvil/rlgym/v3/episode_records.py`, `services/backend/migrations/098_episode_records.sql` | `test_req_i7_episode_records_are_schema_checked_scoped_and_readable_by_run_and_hash`; synthetic actual native trace/verdict sealed, effective binding request shape verified against fixture pins. |
