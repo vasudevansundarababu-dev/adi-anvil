@@ -244,3 +244,96 @@ def replay(bundle, artifacts, manifests):
                         )
                         safety.append(primary)
     return episodes, safety, findings, faults
+
+
+def admission(ctx, body):
+    """A fixture request can never fall through to the normal model or budget path."""
+    import os
+    from uuid import UUID
+
+    from anvil.rlgym.common import GymError
+    from anvil.rlgym.v3.fixture_reader import check_database
+
+    def refused(detail):
+        return {
+            "passed": False,
+            "items": [
+                {
+                    "key": "fixture",
+                    "ok": False,
+                    "label": "Provider-free scripted replay",
+                    "detail": detail,
+                }
+            ],
+        }
+
+    if (
+        os.environ.get("ANVIL_FIXTURE_MODE") != "true"
+        or os.environ.get("ANVIL_LIVE_PROVIDERS_ENABLED", "false") != "false"
+    ):
+        return refused("Scripted replay requires fixture mode with live providers disabled")
+    try:
+        check_database(ctx.c)
+        identifier = str(UUID(body.get("activation_id") or ""))
+    except GymError as error:
+        return refused(error.message)
+    except (ValueError, AttributeError, TypeError):
+        return refused("Supply the exact verified Studio fixture activation ID")
+    if set(body) - {"dry_run", "activation_id"}:
+        return refused("A scripted replay accepts only dry_run and activation_id")
+    bound = ctx.c.execute(
+        """SELECT * FROM catalog.compiled_bundles WHERE workspace_id=%s AND activation_id=%s""",
+        (ctx.ws, identifier),
+    ).fetchone()
+    if not bound or bound["receipt"]["state"] != "active":
+        return refused("No active fixture compile receipt exists in this workspace")
+    readable = bound["artifacts"].get(
+        bound["envelope"]["readable_tables_ref"].rsplit("/", 1)[-1], {}
+    )
+    if (readable.get("dry_run") or {}).get("synthetic_control") is not True:
+        return refused("The compiled bundle does not authorize synthetic replay")
+    return {
+        "passed": True,
+        "items": [
+            {
+                "key": "fixture",
+                "ok": True,
+                "label": "Provider-free scripted replay",
+                "detail": bound["bundle_sha256"],
+            }
+        ],
+        "_fixture": bound,
+    }
+
+
+def start_api(ctx, body):
+    from anvil.rlgym.runs import service as runs
+    from anvil.rlgym.v3 import fixture_reader, fixture_report, fixture_suite
+
+    runs._can_run(ctx.actor)
+    check = admission(ctx, body)
+    require(
+        check["passed"],
+        "ADMISSION_REFUSED",
+        "Scripted replay admission refused",
+        items=check["items"],
+    )
+    bound = check["_fixture"]
+    suite = fixture_suite.prepare(ctx.c, ctx.ws, ctx.actor, bound["activation_id"])
+    ledger = fixture_reader.seed_fixture_ledger(ctx.c, ctx.ws)
+    episodes, safety, findings, faults = replay(
+        bound["envelope"], bound["artifacts"], verifier_images()
+    )
+    run_id = fixture_report.store(
+        ctx.c, ctx.ws, ctx.actor, suite["id"], episodes, ledger_id=ledger, safety_results=safety
+    )
+    return {
+        "run_id": run_id,
+        "synthetic_control": True,
+        "provider_mode": "not_invoked",
+        "bundle_sha256": bound["bundle_sha256"],
+        "protocol_sha256": bound["protocol_sha256"],
+        "ordinary_attempts": len(findings),
+        "safety_exposures": len(safety),
+        "fault_controls": len(faults),
+    }

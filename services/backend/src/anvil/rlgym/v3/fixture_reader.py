@@ -21,7 +21,7 @@ def check_database(c):
 
 def seed_fixture_ledger(c, ws):
     check_database(c)
-    identity = "scripted-fixture-usage"
+    identity = f"scripted-fixture-usage-{ws}"
     # The usage ledger has a mandatory FK. This parent can never authorize a provider call.
     c.execute(
         """INSERT INTO systems.live_approvals(id,workspace_id,provider,model_id,uses,
