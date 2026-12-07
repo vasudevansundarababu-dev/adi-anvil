@@ -28,6 +28,7 @@ def _validate(schema, document):
 @dataclass(frozen=True)
 class RunTruth:
     case_digests: MappingProxyType
+    held_out: frozenset[str]
     _documents: MappingProxyType
 
     def by_hash(self, digest):
@@ -61,6 +62,12 @@ def check_conformance(binding):
 def preload_truth(binding, case_ids, *, expected_pins=None):
     """Fetch once during admission and scope the private cache to the run's ordered cases."""
     _validate("effective-binding.v2", binding)
+    require(
+        binding["memory_snapshot"] is None,
+        "ADMISSION_REFUSED",
+        "The run has an unverified memory snapshot",
+    )
+    held_out = integrations.studio_held_out_set(binding["held_out_set_sha256"])
     pins, documents = {}, {}
     template = binding["template"]
     version = binding["environment"]["version"]
@@ -69,12 +76,13 @@ def preload_truth(binding, case_ids, *, expected_pins=None):
             continue
         body, digest = integrations.studio_case_truth(version, case_id)
         _validate("case-truth.v1.1", body)
+        expected_split = "held_out" if case_id in held_out else "eval"
         require(
             body["case_id"] == case_id
             and body["template"]["key"] == template["key"]
             and str(body["template"]["version"]) == str(template["version"])
             and str(body["values_revision"]) == str(binding["project"]["values_revision"])
-            and body.get("split", "eval") == "eval"
+            and body.get("split", "eval") == expected_split
             and (expected_pins is None or expected_pins.get(case_id) == digest),
             "HASH_MISMATCH",
             "Case truth differs from the pinned run inputs",
@@ -82,4 +90,4 @@ def preload_truth(binding, case_ids, *, expected_pins=None):
         pins[case_id] = digest
         documents[digest] = jcs(body)
     require(bool(pins), "VALIDATION_FAILED", "A v3 run requires pinned case truth")
-    return RunTruth(MappingProxyType(pins), MappingProxyType(documents))
+    return RunTruth(MappingProxyType(pins), held_out, MappingProxyType(documents))

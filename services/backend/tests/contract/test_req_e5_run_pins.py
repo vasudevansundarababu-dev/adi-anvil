@@ -22,7 +22,7 @@ def pins(monkeypatch):
         "harness_version": 1,
         "model": {"system_id": "scripted-fixture", "version": 1},
         "memory_snapshot": None,
-        "held_out_set_sha256": digest,
+        "held_out_set_sha256": jcs_sha256([]),
         "attempt": 1,
     }
     truth = {
@@ -50,10 +50,18 @@ def pins(monkeypatch):
     return binding, truth, conformance
 
 
-def install_studio(monkeypatch, handler):
+def install_studio(monkeypatch, handler, *, held_out=()):
     client = httpx.Client
+
+    def dispatch(request):
+        if request.url.path.startswith("/api/v1/held-out-sets/"):
+            assert request.headers["authorization"] == "Bearer fixture-registry-reader"
+            assert request.url.path == f"/api/v1/held-out-sets/{jcs_sha256(list(held_out))}"
+            return signed(list(held_out))
+        return handler(request)
+
     monkeypatch.setattr(
-        httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(handler), **kw)
+        httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(dispatch), **kw)
     )
 
 
@@ -121,6 +129,22 @@ def test_req_e5_truth_actor_key_cannot_be_reused(pins, monkeypatch):
     install_studio(monkeypatch, unexpected)
     with pytest.raises(GymError, match="distinct Studio grader credential"):
         preload_truth(binding, [truth["case_id"]])
+
+
+def test_req_e5_held_out_membership_is_verified_and_unverifiable_memory_is_refused(
+    pins, monkeypatch
+):
+    binding, truth, _ = pins
+    case = truth["case_id"]
+    binding["held_out_set_sha256"] = jcs_sha256([case])
+    install_studio(monkeypatch, lambda _: signed(truth), held_out=[case])
+    with pytest.raises(GymError, match="differs from the pinned run inputs"):
+        preload_truth(binding, [case])
+    truth["split"] = "held_out"
+    assert preload_truth(binding, [case]).held_out == frozenset([case])
+    binding["memory_snapshot"] = {"id": "unverified", "sha256": "b" * 64}
+    with pytest.raises(GymError, match="unverified memory snapshot"):
+        preload_truth(binding, [case])
 
 
 def test_req_e5_conformance_refuses_a_gap_before_admission(pins, monkeypatch):

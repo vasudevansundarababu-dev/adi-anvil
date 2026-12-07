@@ -261,6 +261,22 @@ def studio_conformance(template, environment_version):
     )
 
 
+def studio_held_out_set(digest):
+    _require_digest(digest)
+    document, actual = _studio_benchmark_document(f"/held-out-sets/{digest}", _headers())
+    if digest != actual:
+        raise GymError("HASH_MISMATCH", "Studio returned a different held-out set")
+    if (
+        not isinstance(document, list)
+        or not all(isinstance(case_id, str) and case_id for case_id in document)
+        or document != sorted(set(document))
+    ):
+        raise GymError(
+            "VALIDATION_FAILED", "Studio's held-out set is not a sorted list of case IDs"
+        )
+    return frozenset(document)
+
+
 def studio_compile_get(resource, sha256, timeout=15):
     """Read an approved Studio compile resource by digest through the local service integration."""
     if resource not in ("compiled-bundles", "metric-protocols", "compiled-bundle-artifacts"):

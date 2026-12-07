@@ -203,7 +203,8 @@
     "split": {
       "enum": [
         "train",
-        "eval"
+        "eval",
+        "held_out"
       ]
     },
     "seed_id": {
@@ -213,6 +214,14 @@
     "coverage_row_id": {
       "type": "string",
       "minLength": 1
+    },
+    "withheld_tools": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
     }
   },
   "required": [
