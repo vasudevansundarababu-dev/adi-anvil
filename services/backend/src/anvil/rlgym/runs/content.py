@@ -535,9 +535,9 @@ def content_at_reset(manifest):
 
 
 # Studio's stage 6 design (G6, agreed 30 Nov): a content-at-reset version's record names the content the RL Gym
-# qualifies it with: `accepts_content.qualification {case {id, version, sha256}, profile {id, version, sha256}}`, a
-# published dataset case of its dataset and a TEST profile, both Studio's and served by hash. Studio's own qualification
-# and Try it use the same pair.
+# qualifies it with: `accepts_content.qualification {case {id, version, sha256}, profile? {id, version, sha256}}`. The
+# published dataset case and any TEST profile are Studio records served by hash. Specs with a profile map require the
+# TEST profile. Studio's qualification and Try it use the same declared inputs.
 QUALIFICATION = "qualification"
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 
@@ -552,10 +552,8 @@ def _ref_problem(name, ref):
 
 
 def qualification(accepted, version, load):
-    """What a content-at-reset version is qualified with (Studio's G6): its spec and its qualification case and profile,
-    each loaded by `load(content_type, ref)` (fetched by hash from Studio and verified: type, body schema, approval,
-    owner, id and version), checked as admission checks a run's content, and the reset that sends them: the spec, the
-    case and the profile, nothing else (no library, script, refusals or clock; the case's own clock stays).
+    """Resolve the spec, qualification case and any required profile by verified content hash.
+    The reset contains only those parts. The case's own clock stays in effect.
     Returns {"block", "sent", "subject", "refs"}. Raises GymError: content the version names that can't be used, or
     the owner's unavailability (REGISTRY_UNAVAILABLE)."""
     accepted = accepted or {}
@@ -568,10 +566,6 @@ def qualification(accepted, version, load):
                 "accepts_content.qualification.case",
                 (q or {}).get("case") if isinstance(q, dict) else None,
             ),
-            _ref_problem(
-                "accepts_content.qualification.profile",
-                (q or {}).get("profile") if isinstance(q, dict) else None,
-            ),
         )
         if p
     ]
@@ -581,8 +575,15 @@ def qualification(accepted, version, load):
             "The version can't be qualified with content: " + "; ".join(problems),
         )
     spec = load("environment_spec", accepted["environment_spec"])
+    profile_pin = q.get("profile")
+    if "profile" in q or (spec.get("body") or {}).get("profile_map"):
+        problem = _ref_problem("accepts_content.qualification.profile", profile_pin)
+        if problem:
+            raise GymError(
+                "VALIDATION_FAILED", "The version can't be qualified with content: " + problem
+            )
     case = load("dataset_case", q["case"])
-    profile = load("profile", q["profile"])
+    profile = load("profile", profile_pin) if profile_pin else None
     # G1: the spec names the engine image it runs on, which must be the version's (else the engine refuses every
     # reset as engine_mismatch).
     want = ((spec.get("body") or {}).get("deployment") or {}).get("image_digest")
@@ -607,12 +608,16 @@ def qualification(accepted, version, load):
             "VALIDATION_FAILED",
             "The qualification case names no subject {collection, id_field, id} to read",
         )
-    block, sent = reset_content(spec, case, [profile])
+    block, sent = reset_content(spec, case, [profile] if profile else None)
     return {
         "block": block,
         "sent": sent,
         "subject": {k: subject.get(k) for k in ("collection", "id_field", "id")},
-        "refs": {"environment_spec": ref(spec), "case": ref(case), "profile": ref(profile)},
+        "refs": {
+            "environment_spec": ref(spec),
+            "case": ref(case),
+            **({"profile": ref(profile)} if profile else {}),
+        },
     }
 
 
