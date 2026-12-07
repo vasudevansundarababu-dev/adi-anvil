@@ -37,7 +37,8 @@ from anvil.rlgym.scoring import diagnostic_references, reporting_checks
 from anvil.rlgym.v3 import plan_validate
 
 KINDS_VERSION = 1
-IN_PROCESS = ("field_match", "trace", "state", "evidence", "rules_cited", "query_result_equivalence", "plan_validate")
+V2_IN_PROCESS = ("field_match", "trace", "state", "evidence", "rules_cited")
+IN_PROCESS = V2_IN_PROCESS + ("query_result_equivalence", "plan_validate")
 PLUGIN_KINDS = {
     "rule_engine": "gorules-zen",
     "judge": "promptfoo",
