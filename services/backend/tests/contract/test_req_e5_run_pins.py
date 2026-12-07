@@ -220,3 +220,60 @@ def test_req_e5_conformance_requires_response_binding_to_the_exact_studio_bundle
     install_studio(monkeypatch, lambda request: signed(document))
     with pytest.raises(GymError, match="did not bind the requested bundle"):
         check_conformance(binding)
+
+
+def test_req_e5_req_i7_mint_independent_effective_documents_for_each_verified_model_attempt(
+    pins, monkeypatch
+):
+    from uuid import UUID
+
+    from anvil.rlgym.v3.run_pins import qualify_bindings
+
+    binding, truth, conformance = pins
+    project = str(UUID("a01a3f4d-5665-45a6-848f-930a4cc08f59"))
+    authoring = {
+        "project_id": project,
+        "template": binding["template"],
+        "dataset": binding["dataset"],
+        "values": {
+            "revision": binding["project"]["values_revision"],
+            "sha256": binding["project"]["values_sha256"],
+        },
+        "policy": {"revision": 1, "sha256": "a" * 64},
+    }
+    environment = {
+        "id": binding["environment"]["version"],
+        "image_digest": binding["environment"]["image_digest"],
+        "seed_sha256": binding["environment"]["seed_snapshot_sha256"],
+        "state": "qualified",
+    }
+    observed = []
+
+    def respond(request):
+        observed.append(request.url.path)
+        if request.url.path == "/api/v1/conformance":
+            assert request.url.params["project_id"] == project
+            response = signed(conformance)
+            response.headers["X-ADI-Bundle-SHA256"] = binding["template"]["bundle_sha256"]
+            return response
+        return signed(truth)
+
+    install_studio(monkeypatch, respond)
+    inputs = qualify_bindings(
+        authoring,
+        environment,
+        binding["dataset"],
+        {"state": 1},
+        [{"system_id": "mock-a", "version": 1}, {"system_id": "mock-b", "version": 3}],
+        2,
+        case_pins={truth["case_id"]: jcs_sha256(truth)},
+        held_out_set_sha256=binding["held_out_set_sha256"],
+        evaluator_registry_sha256=execution_capabilities()["registry_sha256"],
+    )
+    assert len(inputs.documents) == 4
+    assert inputs.for_episode("mock-a", 1, 1)["attempt"] == 1
+    assert inputs.for_episode("mock-b", 3, 2)["model"] == {"system_id": "mock-b", "version": 3}
+    assert inputs.truth.by_hash(jcs_sha256(truth)) == truth
+    assert len(observed) == 2
+    with pytest.raises(GymError, match="no qualified model"):
+        inputs.for_episode("mock-b", 1, 2)

@@ -117,3 +117,121 @@ def preload_truth(binding, case_ids, *, expected_pins=None):
         documents[digest] = jcs(body)
     require(bool(pins), "VALIDATION_FAILED", "A v3 run requires pinned case truth")
     return RunTruth(MappingProxyType(pins), held_out, MappingProxyType(documents))
+
+
+@dataclass(frozen=True)
+class QualifiedRunBindings:
+    """Server-built immutable bindings and a grader-only truth cache."""
+
+    documents: MappingProxyType
+    truth: RunTruth
+    conformance_sha256: str
+    evaluator_registry_sha256: str
+
+    def for_episode(self, system_id, system_version, attempt):
+        try:
+            return json.loads(self.documents[(system_id, str(system_version), attempt)])
+        except KeyError:
+            raise GymError(
+                "ADMISSION_REFUSED", "The episode has no qualified model and attempt binding"
+            ) from None
+
+
+def qualify_bindings(
+    provenance,
+    environment,
+    dataset,
+    evaluator_versions,
+    models,
+    attempts,
+    *,
+    case_pins,
+    held_out_set_sha256,
+    evaluator_registry_sha256,
+    memory_snapshot=None,
+):
+    """Mint v3 documents from verified admission sources, then resolve private truth once."""
+    import hashlib
+
+    from anvil.rlgym.v3.governed_run import fixture_approved
+
+    require(
+        not fixture_approved(provenance) and not fixture_approved(environment),
+        "ADMISSION_REFUSED",
+        "Fixture-approved v3 inputs can run only through dry_run",
+    )
+    require(
+        environment.get("state") == "qualified",
+        "ADMISSION_REFUSED",
+        "Studio environment is not qualified",
+    )
+    require(
+        memory_snapshot is None, "ADMISSION_REFUSED", "The run has an unverified memory snapshot"
+    )
+    require(
+        dataset == provenance.get("dataset"),
+        "HASH_MISMATCH",
+        "Studio's dataset differs from the approved Authoring export",
+    )
+    require(
+        bool(models) and type(attempts) is int and 1 <= attempts <= 10,
+        "VALIDATION_FAILED",
+        "A governed run requires models and between one and ten attempts",
+    )
+    require(
+        isinstance(case_pins, dict)
+        and bool(case_pins)
+        and all(
+            isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+            for digest in case_pins.values()
+        ),
+        "ADMISSION_REFUSED",
+        "Every ordered case must have an exact grader-only truth pin",
+    )
+    project = provenance["values"]
+    source = ROOT / "services/backend/src/anvil/rlgym/v3"
+    version = hashlib.sha256(
+        b"".join(
+            (source / name).read_bytes()
+            for name in ("plan_gate.py", "plan_validate.py", "environment_actions.py")
+        )
+    ).hexdigest()
+    common = {
+        "template": provenance["template"],
+        "project": {
+            "id": provenance["project_id"],
+            "values_revision": project["revision"],
+            "values_sha256": project["sha256"],
+        },
+        "environment": {
+            "version": environment["id"],
+            "image_digest": environment["image_digest"],
+            "seed_snapshot_sha256": environment["seed_sha256"],
+        },
+        "dataset": dataset,
+        "evaluator_versions": evaluator_versions,
+        "harness_version": version,
+        "memory_snapshot": memory_snapshot,
+        "held_out_set_sha256": held_out_set_sha256,
+    }
+    documents = {}
+    for model in models:
+        identity = {key: model[key] for key in ("system_id", "version")}
+        for attempt in range(1, attempts + 1):
+            key = (identity["system_id"], str(identity["version"]), attempt)
+            require(
+                key not in documents, "VALIDATION_FAILED", "A governed run selected a model twice"
+            )
+            document = {**common, "model": identity, "attempt": attempt}
+            _validate("effective-binding.v2", document)
+            documents[key] = jcs(document)
+    representative = json.loads(next(iter(documents.values())))
+    conformance = check_conformance(
+        representative,
+        policy_sha256=provenance["policy"]["sha256"],
+        evaluator_registry_sha256=evaluator_registry_sha256,
+    )
+    truth = preload_truth(representative, case_pins, expected_pins=case_pins)
+    return QualifiedRunBindings(
+        MappingProxyType(documents), truth, conformance, evaluator_registry_sha256
+    )

@@ -246,6 +246,84 @@ def replay(bundle, artifacts, manifests):
     return episodes, safety, findings, faults
 
 
+def fixture_approval(tables, bundle_digest, reference):
+    """Join A-59 fixture approval bytes to the exact installed Studio coverage projection."""
+    from uuid import UUID
+
+    from anvil.rlgym import integrations
+    from anvil.rlgym.catalog.evaluators import execution_capabilities
+    from anvil.rlgym.common import GymError
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    require(
+        isinstance(reference, dict) and set(reference) == {"project_id", "approval_sha256"},
+        "ADMISSION_REFUSED",
+        "Supply the approved Authoring fixture evidence by project and SHA-256",
+    )
+    try:
+        project = UUID(reference["project_id"])
+    except (ValueError, TypeError, AttributeError):
+        raise GymError(
+            "VALIDATION_FAILED", "The fixture approval must bind an exact Authoring project UUID"
+        ) from None
+    coverage = tables.get("coverage_approvals") or {}
+    studio_actor = coverage.get("approver") or {}
+    rows = coverage.get("rows")
+    require(
+        studio_actor.get("approver_kind") == "fixture"
+        and studio_actor.get("role") == "fixture_admin"
+        and bool(studio_actor.get("actor_id"))
+        and isinstance(rows, list)
+        and bool(rows),
+        "ADMISSION_REFUSED",
+        "The installed Studio bundle does not pin a fixture coverage approval",
+    )
+    expected = jcs_sha256({"bundle_sha256": bundle_digest, "rows": rows})
+    digest = reference["approval_sha256"]
+    proof = integrations.authoring_fixture_approval(project, digest)
+    require(
+        isinstance(proof, dict)
+        and proof.get("schema_version") == "adi.forge.g3-r-fixture-approval.v1"
+        and proof.get("project_id") == str(project)
+        and proof.get("bundle_sha256") == bundle_digest
+        and proof.get("coverage_rows_sha256") == expected,
+        "HASH_MISMATCH",
+        "Authoring fixture approval does not match this Studio bundle and approved coverage",
+    )
+    policy = proof.get("policy_library") or {}
+    integrations._require_digest(policy.get("sha256"))
+    require(
+        type(policy.get("revision")) is int and policy["revision"] > 0,
+        "VALIDATION_FAILED",
+        "The fixture approval does not pin a policy revision",
+    )
+    approvals = proof.get("approvals") or []
+    require(
+        isinstance(approvals, list)
+        and len(approvals) == 3
+        and all(isinstance(row, dict) for row in approvals)
+        and {row.get("scope") for row in approvals}
+        == {"coverage_approval", "procedure", "coverage_attestation"}
+        and all(
+            row.get("approver_kind") == "fixture"
+            and row.get("role") == "fixture_admin"
+            and row.get("fixture_approver_id") == "g3-r-fixture-admin"
+            for row in approvals
+        ),
+        "ADMISSION_REFUSED",
+        "Every substituted approval must use the dedicated fixture approver",
+    )
+    return {
+        "approver_kind": "fixture",
+        "studio_coverage_approver": studio_actor,
+        "authoring_approval_sha256": digest,
+        "authoring_project_id": str(project),
+        "policy_sha256": policy["sha256"],
+        "coverage_rows_sha256": expected,
+        "evaluator_registry_sha256": execution_capabilities()["registry_sha256"],
+    }
+
+
 def admission(ctx, body):
     """A fixture request can never fall through to the normal model or budget path."""
     import os
@@ -279,8 +357,10 @@ def admission(ctx, body):
         return refused(error.message)
     except (ValueError, AttributeError, TypeError):
         return refused("Supply the exact verified Studio fixture activation ID")
-    if set(body) - {"dry_run", "activation_id"}:
-        return refused("A scripted replay accepts only dry_run and activation_id")
+    if set(body) - {"dry_run", "activation_id", "authoring_fixture"}:
+        return refused(
+            "A scripted replay accepts only its activation and optional Authoring fixture approval reference"
+        )
     bound = ctx.c.execute(
         """SELECT * FROM catalog.compiled_bundles WHERE workspace_id=%s AND activation_id=%s""",
         (ctx.ws, identifier),
@@ -292,6 +372,15 @@ def admission(ctx, body):
     )
     if (readable.get("dry_run") or {}).get("synthetic_control") is not True:
         return refused("The compiled bundle does not authorize synthetic replay")
+    coverage_actor = (readable.get("coverage_approvals") or {}).get("approver") or {}
+    marker = coverage_actor.get("approver_kind") == "fixture"
+    reference = body.get("authoring_fixture")
+    proof = None
+    if marker or reference is not None:
+        try:
+            proof = fixture_approval(readable, bound["bundle_sha256"], reference)
+        except GymError as error:
+            return refused(error.message)
     return {
         "passed": True,
         "items": [
@@ -303,6 +392,7 @@ def admission(ctx, body):
             }
         ],
         "_fixture": bound,
+        **({"qualification": proof} if proof else {}),
     }
 
 
@@ -325,7 +415,14 @@ def start_api(ctx, body):
         bound["envelope"], bound["artifacts"], verifier_images()
     )
     run_id = fixture_report.store(
-        ctx.c, ctx.ws, ctx.actor, suite["id"], episodes, ledger_id=ledger, safety_results=safety
+        ctx.c,
+        ctx.ws,
+        ctx.actor,
+        suite["id"],
+        episodes,
+        ledger_id=ledger,
+        safety_results=safety,
+        fixture_qualification=check.get("qualification"),
     )
     return {
         "run_id": run_id,
@@ -336,4 +433,5 @@ def start_api(ctx, body):
         "ordinary_attempts": len(findings),
         "safety_exposures": len(safety),
         "fault_controls": len(faults),
+        **({"qualification": check["qualification"]} if check.get("qualification") else {}),
     }
