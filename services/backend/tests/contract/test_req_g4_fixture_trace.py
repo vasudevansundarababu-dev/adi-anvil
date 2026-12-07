@@ -98,3 +98,26 @@ def test_req_g4_fixture_trace_observes_actual_route_and_read_values():
         )
         assert dry_run._telemetry(interrupted)["incidents"] == [incident["incident"]]
         assert dry_run._recovered(interrupted, incident) is retry
+
+
+def test_req_v5_review_history_records_only_observed_submission_and_independent_decision():
+    from anvil.rlgym.v3.fixture_trace import _CaseState
+
+    state = _CaseState(
+        "fixture", "attempt-1", ["review"], [{"id": "review", "reviewer_role": "independent"}]
+    )
+    state.apply("submit-for-review", {"effect_class": "CASE_ACTION"}, "observed-submission")
+    assert state.review["history"] == [
+        {"status": "pending_review", "call_id": "observed-submission", "by": "agent"}
+    ]
+    state.apply(
+        "review:review",
+        {"effect_class": "SET_REVIEW_STATUS", "parameters": {"review_id": "review"}},
+        "observed-decision",
+    )
+    assert state.review["history"][-1] == {
+        "status": "approved",
+        "call_id": "observed-decision",
+        "by": "independent",
+    }
+    assert state.review["decision_call_id"] == "observed-decision"
