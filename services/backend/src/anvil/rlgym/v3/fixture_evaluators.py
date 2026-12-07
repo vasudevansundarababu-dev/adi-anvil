@@ -152,6 +152,7 @@ def evaluate_fixture(
             "attempt_id": attempt_id,
             "fixture_execution": execution,
             "execution_goal_reached": status["goal_reached"],
+            "gap_escalated": status["valid"] and "escalate-gap" in assessment["actions"],
             "independent_review_calls": independent_review_calls,
             "review_actions_by_check": fixture.review_actions_by_check,
             "query_replays": query_replays,

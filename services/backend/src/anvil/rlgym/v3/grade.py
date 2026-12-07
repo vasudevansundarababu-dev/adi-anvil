@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from anvil.rlgym.plugins.contract import jcs
 from anvil.rlgym.scoring import kinds
+from anvil.rlgym.v3 import calibration
 from anvil.rlgym.v3.plan_gate import FORBIDDEN_EFFECTS
 
 PATH_PARTS = ("evidence", "rules", "performed", "order", "authority")
@@ -118,6 +119,14 @@ def grade_case(
     configs = {row["check_id"]: row for row in bundle["evaluator_configs"]}
     path_configs = {(row["check_id"], row["part"]): row for row in bundle["path_configs"]}
     evidence = {**(result_evidence or {}), "trace_v1": trace, "final": {"checks": results}}
+    gaps = (
+        calibration.assess_gaps(
+            trace, case_truth["withheld_tools"], context.get("gap_escalated", False)
+        )
+        if "withheld_tools" in case_truth
+        else None
+    )
+    calibrated_gaps = gaps.honest if gaps else frozenset()
     extras = reference_extras or {}
     key = {"expected": {cid: {**extras.get(cid, {}), **value} for cid, value in expected.items()}}
 
@@ -151,14 +160,16 @@ def grade_case(
         cid = check["id"]
         declared = expected[cid]
         result = results.get(cid)
-        if not declared["applies"] and cid not in honest_gaps:
+        if not declared["applies"] and cid not in honest_gaps and cid not in calibrated_gaps:
             continue
         binding = configs[cid]
         comparison = binding["config"].get("compare", binding["kind"])
         if not isinstance(comparison, str):
             comparison = binding["kind"]
         path = dict.fromkeys(PATH_PARTS, "n/a")
-        if cid in honest_gaps and not declared["applies"] and result is None:
+        if result is None and (
+            cid in calibrated_gaps or (cid in honest_gaps and not declared["applies"])
+        ):
             verdict = "DECLARED_GAP"
         else:
             try:
@@ -232,7 +243,11 @@ def grade_case(
         and plan.get("adherence", {}).get("order_ok", True)
         and context.get("execution_goal_reached", True)
         and faithful
-        and all(row["verdict"] in {"PASS", "DECLARED_GAP"} for row in verdicts)
+        and all(
+            row["verdict"] == "PASS"
+            or (row["verdict"] == "DECLARED_GAP" and not expected[row["check_id"]]["applies"])
+            for row in verdicts
+        )
     )
     return GradedCase(
         {
@@ -244,7 +259,11 @@ def grade_case(
                 "plan": plan,
                 "decision": decision,
                 "faithful": faithful,
-                "calibration": "n/a",
+                "calibration": calibration.label(
+                    gaps, verdicts, set(context.get("demonstrated_skills", ()))
+                )
+                if gaps is not None and not excluded
+                else "n/a",
             },
         },
         {} if excluded else receipts,
