@@ -4,8 +4,8 @@
 | --- | --- | --- | --- | --- |
 | REQ-B1 | M1-T0, M1-F2 | M1-REPORT.md | GitHub readback of draft PR #25 and its `forge-v3-rlgym` base | met |
 | REQ-B2 | M1-T3 | services/backend/migrations/095_v3_archive.sql, services/backend/src/anvil/rlgym/v3/archive.py, apps/web/src/components/rlgym/Projects.tsx | services/backend/tests/contract/test_req_b2_archive.py | met |
-| REQ-B4 | M1-T1 | SNAPSHOT-BASE/ | Repeat generation and byte comparison in M1-REPORT.md | partial |
-| REQ-B5 | M1-T2 | TRACE.md | Four-file existence and whitespace check in M1-REPORT.md | partial |
+| REQ-B4 | M1-T1, M1-F3 | SNAPSHOT-BASE/ | Repeat generation and byte comparison in M1-REPORT.md | partial |
+| REQ-B5 | M1-T2, M1-F2 | TRACE.md | Four-file existence and whitespace check in M1-REPORT.md | partial |
 | REQ-G3 | M1-T7 | CORE-PATHS.txt, services/backend/src/anvil/rlgym/v3/ | services/backend/tests/contract/test_req_g3_domain_neutral.py | met |
 | REQ-T1 | M1-T6 | contracts/studio-v3/schemas/template.v3.schema.json | test_req_i2_req_t1_req_t2_req_t3_fixture_inventory; test_req_i2_exact_negative_schema_pointer | met |
 | REQ-T2 | M1-T6 | contracts/studio-v3/schemas/check.v1.schema.json | test_req_i2_req_t1_req_t2_req_t3_fixture_inventory; test_req_i2_exact_negative_schema_pointer | met |

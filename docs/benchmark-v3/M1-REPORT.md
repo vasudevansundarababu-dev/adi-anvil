@@ -12,8 +12,8 @@
 |---|---|---|---|
 | REQ-B1 | met | M1-T0 / M1-F2 | Verified base and existing draft [PR #25](https://github.com/vasudevansundarababu-dev/adi-anvil/pull/25) targeting `forge-v3-rlgym`. |
 | REQ-B2 | met | M1-T3 | 53 provider-free archive checks including PostgreSQL migration and stored reports. |
-| REQ-B4 | verified locally | M1-T1 | Independent generation and byte comparison of routes, tables and test IDs. |
-| REQ-B5 | verified locally | M1-T2 | TRACE, QUESTIONS, REMOVED and CORE-PATHS file checks. |
+| REQ-B4 | partial | M1-T1, M1-F3 | Independent local generation and byte comparison of routes, tables and test IDs. F3 also verified the route manifest. |
+| REQ-B5 | partial | M1-T2, M1-F2 | TRACE, QUESTIONS, REMOVED and CORE-PATHS passed local file checks. |
 | REQ-G3 | met | M1-T7 | Domain check of new core paths and a case/line negative-control test. |
 | REQ-T1 | met | M1-T6 | `test_req_i2_req_t1_req_t2_req_t3_fixture_inventory`; forbidden-tool control in `test_req_i2_exact_negative_schema_pointer`. |
 | REQ-T2 | met | M1-T6 | `test_req_i2_req_t1_req_t2_req_t3_fixture_inventory`; unknown-result control in `test_req_i2_exact_negative_schema_pointer`. |
@@ -25,7 +25,7 @@
 | REQ-I3 | partial | M1-T1; Studio M1-T8; M3-T7; M4-T5; A-2 / E-1 | Gym inventory contains 318 HTTP pairs. Studio T8 verifies client paths. A-2 allows the existing v2 `selection-rules/resolve` caller as E-1 until M3-T7 and M4-T5 implement and verify the v3 effective-binding flow. |
 | REQ-I4 | partial | M1-T3; M2-T6, M2-T10; M3-T9, M3-T10; M5-T2, M5-T3 | M1-T3 preserves earlier write contracts and adds no routes. M2-T6/M2-T10 cover compile and bundle import mutations, M3-T9/M3-T10 cover skill-step idempotency and draft revision checks, and M5-T2/M5-T3 cover reviewed project binding and values revisions. |
 | REQ-I5 | not started | M3–M6 | A-13 requires runtime product handoffs through integration APIs pinned by SHA-256. |
-| REQ-O3 | verified locally | M1 G1 | A-1 tracked filename check found zero prohibited paths. |
+| REQ-O3 | partial | M1 G1 | The local A-1 tracked filename check found zero prohibited paths. |
 
 ## 3. What was built, per task
 
@@ -188,4 +188,31 @@ Q-1 through Q-7 are in shared comms and summarized in `M1-ASSUMPTIONS.md`.
 | 7. Traceability | TRACE contains the M1 rows plus REQ-I5 for M3–M6. |
 | 8. Prohibited tracked paths | A-1 filename-only pipeline returned no prohibited paths (final grep exit 1). |
 
-G1 review remains with the Coordinator. M2 requires a recorded `A-GATE-M1` pass.
+### G1 F3 — retained fixture verification
+
+Hosted fixture run `47727308148` at `d72f4b9` passed the browser suite and failed integration.
+
+- Save comparison results using the preview's exact decimal strings. The same integration test checks the preview, saved response, persisted JSON and payload hash. It creates its own refused run for the negative control.
+- Give the source-origin test an owned synthetic reference through the scoped test transaction. The real create and submit routes retain the private-binding and source-origin checks.
+- Build the checked-in executable-import fixture on the CI host and supply its inspected image ID to the test inputs. The published fixture JSON and image-verification code stay pinned.
+- Restore the fake-live fixture dependency and verify total-cap admission, run-wide stop before additional dispatch, and the judge's audit receipt with mock transports.
+- For the worked OpenEnv fixture, read back the synthetic version record and verify the two schema-triggered scoped read fallbacks. Use the explicit synthetic image ID locally so newer installed releases cannot change the fixture or its expected decisions.
+- Verify clean migrations through revision `095` and scope the real graph outage and restart to the configured fixture Compose project.
+
+The regenerated route manifest matched all 318 pairs at the recorded SHA. No routes, migrations, test IDs, or existing workflow check steps were removed.
+
+#### Provider-free checks on the isolated Compose stack
+
+| Command | Result |
+| --- | --- |
+| `python3 scripts/secret_scan.py` | Exit 0, 1164 files checked and zero findings. |
+| `pnpm check` | Exit 0, lint, formatting, TypeScript, web build and API contract export passed. |
+| `pnpm test:unit` | Exit 0, 2355 passed and 3 expected failures. |
+| `python -m pytest -q services/backend/tests/contract` | Exit 0, 127 passed and one separately provisioned database check skipped. M1-T3 verified that check against its baseline database. |
+| `pnpm test:e2e` | Exit 0, all 27 browser tests passed. |
+| `python -m pytest -q services/backend/tests/integration/test_rlgym_v2_openenv.py` | Exit 0, all six passed with synthetic image `sha256:5d10917f7e0ddd5bca99cd555576a6b26c08b234a794c503da8e793c8f950408`. |
+| `pnpm test:integration` | Exit 0, 251 passed and 23 existing fixture-dependent skips with the same OpenEnv pin and the rebuilt executable-import image. |
+| `python tests/migration_smoke.py` | Exit 0, fresh and repeated migrations passed. |
+| `python tests/graph_outage.py` | Exit 0, canonical fallback and restart preserved the graph and episode scores. |
+
+The dependency advisory check and hosted Ubuntu rerun for PR #25 remain with the Coordinator. M2 starts after the exact `A-GATE-M1-FINAL: PASS — M2 may start` entry in ANSWERS.md.

@@ -10,10 +10,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      CI: "true"
-      ANVIL_LIVE_PROVIDERS_ENABLED: "false"
-      ANVIL_REAL_EMAIL_ENABLED: "false"
-      LANGSMITH_TRACING: "false"
+      CI: 'true'
+      ANVIL_LIVE_PROVIDERS_ENABLED: 'false'
+      ANVIL_REAL_EMAIL_ENABLED: 'false'
+      LANGSMITH_TRACING: 'false'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -44,6 +44,11 @@ jobs:
           # Admission never pulls images. Load the runner's architecture from the pinned image index.
           docker pull "$fixture_base"
           docker image inspect "$fixture_base" >/dev/null
+      - name: Build the pinned executable-import fixture
+        run: |
+          docker build --network=none -t anvil-golden-tools:ci-fixture fixtures/executable-import/environment
+          fixture_id="$(docker image inspect --format '{{.Id}}' anvil-golden-tools:ci-fixture)"
+          echo "ANVIL_TEST_GOLDEN_IMAGE_ID=$fixture_id" >> "$GITHUB_ENV"
       - run: python3 scripts/secret_scan.py
       - run: pnpm check
       - run: pnpm test:unit
@@ -70,5 +75,5 @@ jobs:
             sudo chown "$(id -u)" .local/realm.json
           fi
           pnpm stop
-# This file is prepared locally. No GitHub run has been executed or certified.
+
 # No secrets, local account files, raw logs or private artifacts are uploaded.
