@@ -39,6 +39,16 @@ class SourceGap(BaseModel):
     check_ids: list[NonEmpty]
 
 
+class SourceObservationGap(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: NonEmpty
+    check_id: NonEmpty
+    reason: Literal["source_gap"]
+    dependency_ref: NonEmpty
+    source_locators: list[NonEmpty]
+    source_sha256: Digest
+
+
 class Case(BaseModel):
     model_config = ConfigDict(extra="forbid")
     case_id: NonEmpty
@@ -53,6 +63,7 @@ class Case(BaseModel):
     origin: Literal["sourced", "generated"] | None = None
     synthetic_fields: list[NonEmpty] | None = None
     fixture_parameters: list[FixtureParameter] | None = None
+    review_evidence_sha256: Digest | None = None
 
 
 class CaseManifest(BaseModel):
@@ -67,6 +78,7 @@ class CaseManifest(BaseModel):
     cases: list[Case]
     approval: dict | None = None
     source_gaps: list[SourceGap] | None = None
+    source_observation_gaps: list[SourceObservationGap] | None = None
 
 
 def load(release_digest, *, bundle_digest, dataset, expected_manifest_sha256=None, fixture=False):
@@ -98,7 +110,7 @@ def load(release_digest, *, bundle_digest, dataset, expected_manifest_sha256=Non
         )
     if not fixture:
         require(
-            not doc.source_gaps,
+            not doc.source_gaps and not doc.source_observation_gaps,
             "ADMISSION_REFUSED",
             "The Studio release has unresolved policy source gaps",
         )
@@ -252,6 +264,11 @@ def fixture_provenance(manifest, truth_by_case):
     return {
         "source_gap_count": len(manifest.source_gaps or ()),
         "source_gap_case_count": len(source_gap_cases),
+        **(
+            {"source_observation_gap_count": len(manifest.source_observation_gaps)}
+            if manifest.source_observation_gaps
+            else {}
+        ),
         "missing_fact_count": len(missing_facts),
         "missing_fact_case_count": len(missing_fact_cases),
         "fixture_parameter_count": len(set(fixture_parameters)),

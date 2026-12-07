@@ -131,6 +131,7 @@ def prepare(c, activation, tables, release_sha256, approvals):
         require(
             all(
                 pin.get("evidence_ref")
+                and pin["evidence_ref"] == approved_cases[cid].review_evidence_sha256
                 and pin["review_check_id"] in bindings.get(approved_cases[cid].application_type, {})
                 for cid, pin in review[0]["cases"].items()
             ),
