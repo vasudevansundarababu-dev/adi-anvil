@@ -238,6 +238,8 @@ def test_req_b2_archive_reselection_never_mutates_project():
 def test_req_b2_archive_migration_preserves_rows_and_is_idempotent():
     dsn = os.environ.get("ANVIL_M1_ARCHIVE_TEST_DSN")
     if not dsn:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            pytest.fail("ANVIL_M1_ARCHIVE_TEST_DSN is required in GitHub Actions")
         pytest.skip("Supply the disposable baseline-094 PostgreSQL fixture")
     sql = (Path(__file__).resolve().parents[2] / "migrations/095_v3_archive.sql").read_text()
     with psycopg.connect(dsn) as c:

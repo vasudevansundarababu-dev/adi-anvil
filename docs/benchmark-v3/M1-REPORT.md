@@ -11,7 +11,7 @@
 | REQ id | Status | Task | Evidence or test |
 |---|---|---|---|
 | REQ-B1 | met | M1-T0 / M1-F2 | Verified base and existing draft [PR #25](https://github.com/vasudevansundarababu-dev/adi-anvil/pull/25) targeting `forge-v3-rlgym`. |
-| REQ-B2 | met | M1-T3 | 53 provider-free archive checks including PostgreSQL migration and stored reports. |
+| REQ-B2 | met | M1-T3, M1-F4 | 53 provider-free archive checks including PostgreSQL migration and stored reports. F4 makes the exact baseline-094 migration test mandatory in GitHub Actions. |
 | REQ-B4 | partial | M1-T1, M1-F3 | Independent local generation and byte comparison of routes, tables and test IDs. F3 also verified the route manifest. |
 | REQ-B5 | partial | M1-T2, M1-F2 | TRACE, QUESTIONS, REMOVED and CORE-PATHS passed local file checks. |
 | REQ-G3 | met | M1-T7 | Domain check of new core paths and a case/line negative-control test. |
@@ -215,4 +215,26 @@ The regenerated route manifest matched all 318 pairs at the recorded SHA. No rou
 | `python tests/migration_smoke.py` | Exit 0, fresh and repeated migrations passed. |
 | `python tests/graph_outage.py` | Exit 0, canonical fallback and restart preserved the graph and episode scores. |
 
-The dependency advisory check and hosted Ubuntu rerun for PR #25 remain with the Coordinator. M2 starts after the exact `A-GATE-M1-FINAL: PASS — M2 may start` entry in ANSWERS.md.
+Hosted F3 run [47731599688](https://github.com/vasudevansundarababu-dev/adi-anvil/actions/runs/47731599688) passed unit, browser, integration, migration and graph-outage verification. The npm audit reported 17 advisories and stopped the advisory step before the Python audit. M2 starts after the exact `A-GATE-M1-FINAL: PASS — M2 may start` entry in ANSWERS.md.
+
+### G1 F4 — required baseline-094 PostgreSQL check
+
+PR #25 provisions a separate PostgreSQL 17.6 service using the same image digest as the local stack. The service binds to the runner's loopback interface and holds only synthetic test data. The workflow seeds the database through Alembic revision `094`, then sets `ANVIL_M1_ARCHIVE_TEST_DSN` for the exact REQ-B2 test. The test writes the baseline project and export rows, applies migration `095` twice, verifies preserved records and archive state, checks that the second pass leaves a new project writable, and rolls back its test writes.
+
+| Verification | Result |
+| --- | --- |
+| Exact workflow step and service image, run locally | Exit 0, the required test reported `PASSED` with 1 passed and zero skips. |
+| Entire `services/backend/tests/contract/test_req_b2_archive.py` file against the same seeded database | Exit 0, 53 passed and zero skips. |
+| GitHub Actions environment without a DSN | Exit 1, explicit missing-DSN failure. |
+| Local environment without a DSN | Exit 0, the existing opt-in skip. |
+
+#### Existing skip and expected-failure counts
+
+| Suite and configuration | Base `dab62c9` | M1 F3 `a460488` | Difference |
+| --- | --- | --- | --- |
+| Unit, hosted Ubuntu fixture jobs | 0 skipped, 3 xfailed | 0 skipped, 3 xfailed | 0 skips, 0 xfails |
+| Integration, isolated local fixtures | 23 skipped, 0 xfailed | 23 skipped, 0 xfailed | 0 skips, 0 xfails |
+
+The unit counts come from hosted jobs [146307916456](https://github.com/vasudevansundarababu-dev/adi-anvil/actions/runs/47720850209/job/146307916456) and [146342006455](https://github.com/vasudevansundarababu-dev/adi-anvil/actions/runs/47731599688/job/146342006455). Both jobs reported 2,355 passed and three expected failures. The base's hosted integration step was never reached.
+
+The full detached base integration run used a fresh Compose stack, its frozen backend lock, the standard synthetic journey seed, local Docker, a baked Studio OpenEnv image and the same Harbor and Zen opt-in settings as the local F3 run. Only loopback port settings were relocated. It collected all 274 integration tests and exited 1 with 239 passed, 5 failed, 7 setup errors and 23 skips. All six OpenEnv tests executed on both revisions. Local F3 collected the same 274 tests and exited 0 with 251 passed and 23 skips. Hosted F3 reported 245 passed and 29 skips because it had no local Studio OpenEnv image. F4 changes the separate archive contract test and workflow, with a zero diff to the unit and integration suites.
