@@ -87,6 +87,7 @@ export function ProjectsList() {
             <option value="ready">Ready</option>
             <option value="blocked">Blocked</option>
             <option value="revoked">Revoked</option>
+            <option value="archived">Archived</option>
           </select>
         </label>
       </div>

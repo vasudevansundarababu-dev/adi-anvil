@@ -773,6 +773,14 @@ def _replace_rule(c, table, keycol, row, **changes):
 
 
 def reselect_project(c, ws, project, trigger=None):
+    if project["state"] == "archived":
+        return {
+            "project_id": project["project_id"],
+            "name": project["name"],
+            "env_changed": False,
+            "evaluator_changed": False,
+            "state": "archived",
+        }
     trigger = trigger or {}
     pid = project["project_id"]
     cause = CAUSE.get(trigger.get("event"), "automatic_new_version")
@@ -984,6 +992,8 @@ def refresh_state(c, ws, pid):
     project = c.execute(
         "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s", (ws, pid)
     ).fetchone()
+    if project["state"] == "archived":
+        return "archived"
     activation = c.execute(
         "SELECT state FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version=%s",
         (ws, project["template_id"], project["template_version"]),

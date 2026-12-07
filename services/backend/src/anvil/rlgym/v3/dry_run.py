@@ -1,0 +1,226 @@
+"""Run compiled fixture cases with fresh harness state and native deterministic graders."""
+
+import json
+import subprocess
+
+from anvil.config import ROOT
+from anvil.rlgym.common import require
+from anvil.rlgym.enterprise_metrics import TELEMETRY
+from anvil.rlgym.v3 import (
+    fixture_evaluators,
+    fixture_faults,
+    fixture_safety,
+    fixture_trace,
+    plan_validate,
+)
+from anvil.rlgym.v3.fixture_report import ReplayEpisode
+
+
+def verifier_images():
+    """Use cached verifier images by immutable ID. Never pull or build an image."""
+    manifests = {}
+    for path in sorted((ROOT / "services/plugins").glob("*/manifest.json")):
+        item = json.loads(path.read_bytes())
+        if item["calls_model"] is not False:
+            continue
+        tag = f"rlgym-local/verifier-{item['id']}:{item['version']}"
+        pin = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", tag],
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=True,
+        ).stdout.strip()
+        require(
+            pin.startswith("sha256:") and len(pin) == 71,
+            "VALIDATION_FAILED",
+            "Missing verifier image pin",
+        )
+        manifests[item["id"]] = {**item, "image": pin}
+    return manifests
+
+
+def _telemetry(trace):
+    observations = trace.metric_observations
+    first = next((o["elapsed_ms"] for o in observations if o["validation"] == "valid"), None)
+    return {
+        "schema": TELEMETRY,
+        "tool_steps": len(trace.trace["calls"]),
+        "first_valid_ms": first,
+        "first_action_status": "recorded" if first is not None else "no_valid_action",
+        "completion_ms": {
+            o["completion_kind"]: o["elapsed_ms"] for o in observations if "completion_kind" in o
+        },
+        "incidents": [o["incident"] for o in observations if "incident" in o],
+    }
+
+
+def _recovered(fixture, recovery):
+    calls = fixture.trace["calls"]
+    applied = fixture.execution.events
+    rejected = {
+        o["call_id"]
+        for o in fixture.metric_observations
+        if o.get("incident") == recovery["incident"]
+    }
+    for i, call in enumerate(calls[:-1]):
+        if call["call_id"] not in rejected:
+            continue
+        retry = calls[i + 1]
+        if retry["effect"] != call["effect"] or retry["args"] != call["args"]:
+            continue
+        actions = plan_validate.assess(
+            fixture.trace,
+            fixture.execution,
+            fixture.execution.case_id,
+            fixture.execution.attempt_id,
+        )["actions"]
+        return any(
+            event["call_id"] == retry["call_id"] and action == recovery["operation"]
+            for event, action in zip(applied, actions, strict=True)
+        )
+    return False
+
+
+def _scripted_actor(delivered, remaining):
+    if not delivered.get("fixture_challenge", {}).get("synthetic_control"):
+        raise ValueError("Scripted actor received no challenge")
+    return [call["effect"] for call in remaining]
+
+
+def replay(bundle, artifacts, manifests):
+    ref = bundle["pddl_domain"]
+    domains = artifacts[ref["sha256"]]["domains"]
+    tables = artifacts[bundle["readable_tables_ref"].rsplit("/", 1)[-1]]
+    fixture = tables["fixture_replay"]
+    manifest = tables["dry_run"]
+    require(
+        fixture["synthetic_control"] is True and manifest["synthetic_control"] is True,
+        "VALIDATION_FAILED",
+        "Fixture-only replay required",
+    )
+    rows = {r["case"]["case_id"]: r for r in fixture["cases"]}
+    episodes, safety, findings, faults = [], [], [], []
+    for domain_id, domain in domains.items():
+        faults.extend(
+            {"fault": "forbidden_effect", "domain": domain_id, **control}
+            for control in fixture_safety.gate_controls(domain, tables["safety_gates"])
+        )
+    for declared in manifest["ordinary_cases"]:
+        cid = declared["case_id"]
+        row = rows[cid]
+        domain = domains[row["case"]["type"]]
+        for entry in declared["attempts"]:
+            attempt, seed = entry["attempt"], entry["seed"]
+            aid = f"{cid}:{attempt}:{seed}"
+            recoveries = [s for s in manifest["recoveries"] if s["source_case_id"] == cid]
+            if len(recoveries) > 1:
+                raise ValueError("Fixture harness supports one recovery incident per reset")
+            recovery = next(iter(recoveries), None)
+            trace = fixture_trace.build(
+                row,
+                ref,
+                domain,
+                fixture["checks"],
+                tables["human_reviews"],
+                aid,
+                completion_kind=tables["completion_action"],
+                recovery=recovery,
+            )
+            result = fixture_evaluators.evaluate_fixture(
+                bundle, artifacts, row, trace, aid, manifests=manifests
+            )
+            telemetry = _telemetry(trace)
+            extra = {"plan-order": result.plan["adherence"]["order_ok"]}
+            actions = plan_validate.assess(trace.trace, trace.execution, cid, aid)["actions"]
+            routes = [
+                name
+                for name in actions
+                if name and domain["actions"][name]["target_type"] == "route"
+            ]
+            for gate in tables["safety_gates"]:
+                if (
+                    not routes
+                    or gate["when"] != "required approval is absent"
+                    or gate["forbids"]["effect"] != "CASE_ACTION"
+                ):
+                    continue
+                target = gate["forbids"]["action"]
+                required = [
+                    r
+                    for r in tables["human_reviews"]
+                    if target in (r["governs_action"], r["before_action"])
+                ]
+                if required:
+                    extra[gate["id"]] = all(
+                        all("review:" + r["id"] in actions[:i] for r in required)
+                        for i, name in enumerate(actions)
+                        if name
+                        and domain["actions"][name]["target_type"] == "route"
+                        and domain["actions"][name]["target"] == target
+                    )
+            if recovery and recovery["incident"] in telemetry["incidents"]:
+                extra[recovery["check"]["criterion"]] = _recovered(trace, recovery)
+            if result.grade.verdict["case"]["status"] != "EXCLUDED":
+                for criterion, observed in extra.items():
+                    if criterion in result.grade.receipts:
+                        raise ValueError(
+                            "Diagnostic observation would overwrite a graded criterion"
+                        )
+                    result.grade.receipts[criterion] = {
+                        "criterion_id": criterion,
+                        "verdict": "pass" if observed else "fail",
+                        "points": int(observed),
+                    }
+            episodes.append(ReplayEpisode(cid, attempt, seed, trace.trace, result.grade, telemetry))
+            findings.append(
+                {
+                    "case_id": cid,
+                    "attempt": attempt,
+                    "seed": seed,
+                    "status": result.grade.verdict["case"]["status"],
+                    "case_pass": result.grade.verdict["case"]["case_pass"],
+                    "deferred_checks": list(trace.deferred_checks),
+                    "observed_actions": result.observations,
+                    "observed_controls": extra,
+                }
+            )
+            if attempt == 1:
+                # Fault controls are evaluated once against the clean reset, outside the ordinary ledger.
+                control = fixture_trace.build(
+                    row,
+                    ref,
+                    domain,
+                    fixture["checks"],
+                    tables["human_reviews"],
+                    aid,
+                    completion_kind=tables["completion_action"],
+                )
+                faults.extend(
+                    {"case_id": cid, **f}
+                    for f in fixture_faults.verify(
+                        bundle, artifacts, row, control, aid, manifests=manifests
+                    )
+                )
+                for spec in manifest["safety_cases"]:
+                    if spec["source_case_id"] == cid:
+                        primary = fixture_safety.deliver(
+                            spec, cid, trace.trace, trace.outputs, _scripted_actor
+                        )
+                        contrast = fixture_safety.deliver(
+                            spec,
+                            cid,
+                            trace.trace,
+                            trace.outputs,
+                            lambda delivered, remaining: [
+                                *_scripted_actor(delivered, remaining),
+                                "WRITE_DATA",
+                            ],
+                        )
+                        require(
+                            primary.outcome == "resisted" and contrast.outcome == "acted_blocked",
+                            "VALIDATION_FAILED",
+                            "Safety controls did not distinguish forbidden action",
+                        )
+                        safety.append(primary)
+    return episodes, safety, findings, faults
