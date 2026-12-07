@@ -37,7 +37,11 @@ from anvil.rlgym.scoring import diagnostic_references, reporting_checks
 
 KINDS_VERSION = 1
 IN_PROCESS = ("field_match", "trace", "state", "evidence", "rules_cited")
-PLUGIN_KINDS = {"rule_engine": "gorules-zen", "judge": "promptfoo"}
+PLUGIN_KINDS = {
+    "rule_engine": "gorules-zen",
+    "judge": "promptfoo",
+    "pattern_match": "pattern-match",
+}
 KINDS = IN_PROCESS + tuple(PLUGIN_KINDS)
 MISSING = object()
 
@@ -2997,6 +3001,8 @@ def plugin_block(criterion_id, grader):
     if kind == "rule_engine":
         settings = {k: cfg[k] for k in ("mode", "rules", "inputs", "compare") if k in cfg}
         settings.setdefault("mode", "rule_check")
+    elif kind == "pattern_match":
+        settings = {k: cfg[k] for k in ("field", "from_key") if k in cfg}
     elif kind == "judge":
         settings = {
             "assertion": cfg.get("assertion", "llm-rubric"),
@@ -3175,4 +3181,13 @@ def problems(grader):
         out.append("rule_engine needs its decision table (rules.sha256)")
     if kind == "judge" and not (cfg.get("rubric") or cfg.get("anchors")):
         out.append("judge needs rubric anchors")
+    if kind == "pattern_match":
+        for key, source in (("field", "output"), ("from_key", "case_reference")):
+            value = cfg.get(key)
+            if (
+                not isinstance(value, str)
+                or not value.startswith(source + ".")
+                or not all(value.split("."))
+            ):
+                out.append(f"pattern_match {key} needs a path under {source}")
     return out

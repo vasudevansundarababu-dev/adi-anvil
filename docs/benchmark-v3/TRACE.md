@@ -6,7 +6,8 @@
 | REQ-B2 | M1-T3, M1-F4 | services/backend/migrations/095_v3_archive.sql, services/backend/src/anvil/rlgym/v3/archive.py, apps/web/src/components/rlgym/Projects.tsx, .github/workflows/local-fixture.yml | services/backend/tests/contract/test_req_b2_archive.py, including required CI test `test_req_b2_archive_migration_preserves_rows_and_is_idempotent` | met |
 | REQ-B4 | M1-T1, M1-F3 | SNAPSHOT-BASE/ | Repeat generation and byte comparison in M1-REPORT.md | partial |
 | REQ-B5 | M1-T2, M1-F2 | TRACE.md | Four-file existence and whitespace check in M1-REPORT.md | partial |
-| REQ-G3 | M1-T7 | CORE-PATHS.txt, services/backend/src/anvil/rlgym/v3/ | services/backend/tests/contract/test_req_g3_domain_neutral.py | met |
+| REQ-G3 | M1-T7, M2-T9 | CORE-PATHS.txt, services/backend/src/anvil/rlgym/v3/, services/plugins/pattern-match/ | test_req_g3_core_source_is_domain_neutral; test_req_g3_pattern_verifier_uses_only_declared_inputs | met |
+| REQ-V1 | M2-T9, M2-T12 | services/plugins/pattern-match/, services/backend/src/anvil/rlgym/scoring/kinds.py | test_req_v1_pattern_known_cases; test_req_v1_pattern_exact_sets_and_partial_diagnostics | partial |
 | REQ-T1 | M1-T6 | contracts/studio-v3/schemas/template.v3.schema.json | test_req_i2_req_t1_req_t2_req_t3_fixture_inventory; test_req_i2_exact_negative_schema_pointer | met |
 | REQ-T2 | M1-T6 | contracts/studio-v3/schemas/check.v1.schema.json | test_req_i2_req_t1_req_t2_req_t3_fixture_inventory; test_req_i2_exact_negative_schema_pointer | met |
 | REQ-T3 | M1-T6, M3-T3 | contracts/studio-v3/schemas/template.v3.schema.json | test_req_i2_positive_fixture_schema; environment case system in Studio M3-T3 | partial |
