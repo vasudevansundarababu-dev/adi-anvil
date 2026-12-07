@@ -207,3 +207,38 @@ def test_req_e5_a67_normal_admission_refuses_fixture_parameters_without_other_ma
     deferred["applies"] = True
     with pytest.raises(GymError, match="explicit release dependency and excluded truth"):
         case_manifest.fixture_provenance(manifest, truth)
+
+
+def test_req_i7_a69_review_mount_pull_uses_only_grader_and_exact_canonical_release_scope(
+    monkeypatch,
+):
+    from anvil.rlgym import integrations
+
+    release = "a" * 64
+    payload = {"schema_version": "adi.fixture-review-inputs.v1", "cases": {}, "documents": {}}
+    real_client = httpx.Client
+    read = []
+
+    def studio(request):
+        read.append(request.url.path)
+        assert request.headers["authorization"] == "Bearer isolated-grader-test"
+        assert request.method == "GET"
+        return httpx.Response(
+            200,
+            content=jcs(payload).encode(),
+            headers={"X-ADI-Content-SHA256": jcs_sha256(payload)},
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(studio), **kwargs),
+    )
+    monkeypatch.setenv("RLGYM_ANVIL_KEY", "isolated-actor-test")
+    monkeypatch.setenv("RLGYM_STUDIO_GRADER_KEY", "isolated-grader-test")
+    assert integrations.studio_fixture_review(release) == (payload, jcs_sha256(payload))
+    assert read == [f"/api/v1/releases/{release}/fixture-review"]
+    monkeypatch.setenv("RLGYM_STUDIO_GRADER_KEY", "isolated-actor-test")
+    with pytest.raises(GymError, match="distinct Studio grader credential"):
+        integrations.studio_fixture_review(release)
+    assert len(read) == 1
