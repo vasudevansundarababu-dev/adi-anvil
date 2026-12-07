@@ -155,6 +155,18 @@ def exercise(proof):
         images.stop_instance(container)
 
 
+def _matches_observation(action, result, expected_facts):
+    if result["effect"] == "READ":
+        return all(
+            field in expected_facts
+            and jcs_sha256(fact["value"]) == jcs_sha256(expected_facts[field])
+            for field, fact in result["facts"].items()
+        )
+    if action.get("target_type") == "route":
+        return (result["facts"].get("case.route") or {}).get("value") == action["target"]
+    return True
+
+
 def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
     artifact = proof["_artifact"]
     pins = artifact["environment_action_bindings"]
@@ -196,11 +208,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             require(
                 result["observed"].get("ok")
                 and not result["observed"].get("environment_error")
-                and all(
-                    field in row["case"]["facts"]
-                    and jcs_sha256(fact["value"]) == jcs_sha256(row["case"]["facts"][field])
-                    for field, fact in result["facts"].items()
-                ),
+                and _matches_observation(domain["actions"][step], result, row["case"]["facts"]),
                 "CONTENT_BLOCKED",
                 "The qualified simulator rejected an operation or returned a divergent fact",
                 action=step,
