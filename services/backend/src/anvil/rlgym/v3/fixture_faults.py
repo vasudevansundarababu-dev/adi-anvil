@@ -115,7 +115,6 @@ def mutate(fixture, check, kind):
         events, reviews = _remove_review(
             trace, execution, fixture.review_actions_by_check.get(f"check:{check_id}", ())
         )
-        trace["check_results"].remove(result)
     execution = replace(
         execution, trace_sha256=jcs_sha256(trace), events=tuple(events), reviews=reviews
     )
@@ -132,6 +131,14 @@ def compare(fault, baseline, actual):
         for cid in before.keys() | after.keys()
         if cid != fault.check_id and before.get(cid) != after.get(cid)
     )
+    prior_path = before.get(fault.check_id, {}).get("path", {})
+    unrelated_parts = sorted(
+        part
+        for part, verdict in observed.get("path", {}).items()
+        if fault.kind != "skipped"
+        and part != fault.expected_path
+        and prior_path.get(part) != verdict
+    )
     return {
         "fault": fault.kind,
         "check_id": fault.check_id,
@@ -139,12 +146,18 @@ def compare(fault, baseline, actual):
         "actual": observed.get("verdict", actual.verdict["case"]["status"]),
         "expected_path": fault.expected_path,
         "actual_path": observed.get("first_broken_link"),
-        "isolated": not changed and fault.check_id in before and fault.check_id in after,
+        "isolated": not changed
+        and not unrelated_parts
+        and fault.check_id in before
+        and fault.check_id in after,
         "other_changed_checks": changed,
+        "other_changed_path_parts": unrelated_parts,
     }
 
 
-def verify(bundle, artifacts, replay_row, fixture, attempt_id, *, manifests, invoke=None):
+def verify(
+    bundle, artifacts, replay_row, fixture, attempt_id, *, manifests, invoke=None, fault_kinds=None
+):
     """Run all declared per-check mutations without writing ordinary report scores."""
     tables = artifacts[bundle["readable_tables_ref"].rsplit("/", 1)[-1]]
     plugin_grade = plugin_adapter(artifacts, replay_row, manifests, invoke=invoke)
@@ -160,6 +173,8 @@ def verify(bundle, artifacts, replay_row, fixture, attempt_id, *, manifests, inv
         ):
             continue
         for kind, (expected, path) in FAULT_EXPECTATIONS.items():
+            if fault_kinds is not None and kind not in fault_kinds:
+                continue
             if kind == "missing_review" and check["result_type"] != "human_review":
                 continue
             failure = None
