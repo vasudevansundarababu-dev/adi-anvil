@@ -462,7 +462,7 @@ def routes():
         from anvil.rlgym import actions
 
         with scope(request, ws) as ctx:
-            if body.get("kind") in ("rescore", "draft_rescore"):
+            if body.get("kind") == "rescore":
                 require_writable_runs(ctx.c, ctx.ws, body.get("subject"))
             return ok(
                 idempotent(
