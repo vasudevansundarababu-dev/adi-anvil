@@ -36,7 +36,7 @@ from anvil.rlgym.enterprise_metrics import TELEMETRY
 from anvil.rlgym.scoring import diagnostic_references, reporting_checks
 
 KINDS_VERSION = 1
-IN_PROCESS = ("field_match", "trace", "state", "evidence", "rules_cited")
+IN_PROCESS = ("field_match", "trace", "state", "evidence", "rules_cited", "query_result_equivalence")
 PLUGIN_KINDS = {
     "rule_engine": "gorules-zen",
     "judge": "promptfoo",
@@ -2943,12 +2943,16 @@ def grade(grader, ev, key, context=None):
     kind = (grader or {}).get("kind")
     if kind in PLUGIN_KINDS:
         raise ValueError(f"{kind} runs as a {PLUGIN_KINDS[kind]} plug-in block, not in process")
+    cfg = grader.get("config") or {}
+    if kind == "query_result_equivalence":
+        from anvil.rlgym.v3.query_result_equivalence import grade as query_grade
+
+        return query_grade(cfg, ev, key or {}, context)
     fn = GRADERS.get(kind)
     if not fn:
         return _line(
             "blocked", None, None, f"unknown grader kind {kind!r} (kinds v{KINDS_VERSION})"
         )
-    cfg = grader.get("config") or {}
     if private_diagnostic(cfg):
         why = mode_problems(kind, cfg)
         if why:
@@ -3175,6 +3179,10 @@ def problems(grader):
     out = []
     if kind == "field_match":
         out += field_match_problems(cfg)
+    if kind == "query_result_equivalence":
+        from anvil.rlgym.v3.query_result_equivalence import problems as query_problems
+
+        out += query_problems(cfg)
     if kind == "evidence":
         out += evidence_problems(cfg)
     if kind == "rule_engine" and not ((cfg.get("rules") or {}).get("sha256")):
