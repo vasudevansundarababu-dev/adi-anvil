@@ -30,6 +30,9 @@
 
 M1-T0 created the requested branch exactly at the freshly fetched main commit. Anvil PR #24 read back as `MERGED` into `main` at `dab62c9fc8c8baa2b4fdb457c0184358e2c4b2a7`. Studio is the future canonical schema and untouched skill-baseline location.
 
+M1-T2 initialized TRACE, QUESTIONS, REMOVED and CORE-PATHS. The trace records
+the requirements assigned to this milestone without claiming passing tests.
+
 ## 4. Diff against SNAPSHOT-BASE
 
 M1-T1 generated the baseline from the module-level FastAPI app and checked it byte-for-byte
@@ -67,6 +70,13 @@ $ diff -u docs/benchmark-v3/SNAPSHOT-BASE/tests.txt "$runtime/recheck/tests.txt"
 ```
 
 Read-only T0 branch commands exited 0.
+
+T2 file and whitespace verification exited 0 (no product test invoked):
+
+```text
+$ for file in TRACE.md QUESTIONS.md REMOVED.md CORE-PATHS.txt; do test -f "docs/benchmark-v3/$file" || exit; done
+$ git diff --cached --check
+```
 
 ```text
 $ git fetch origin
