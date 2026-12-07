@@ -370,7 +370,6 @@ def require_for(
     use,
     *,
     hf_revision=None,
-    requested_by=None,
     estimate_usd=None,
     run_id=None,
 ):
@@ -381,12 +380,6 @@ def require_for(
             "ADMISSION_REFUSED",
             f"No active live approval for {provider} {model_id} ({use})",
             {"provider": provider, "model_id": model_id, "use": use},
-        )
-    if requested_by is not None and str(requested_by) == str(a["approved_by"]):
-        raise GymError(
-            "ADMISSION_REFUSED",
-            "The approver cannot also start this live run; another person starts it",
-            {"approval": a["id"]},
         )
     if estimate_usd is not None:
         left = Decimal(str(a["total_cap_usd"])) - spent(c, ws, a["id"])

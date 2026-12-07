@@ -1,6 +1,6 @@
 # ruff: noqa: F811  (pytest fixtures shared from test_rlgym_v2 are parameters here)
 """Live models, built behind the owner's approval, with fake clients only (no real API is called): approval records,
-admission (flag, key allowlist, approval, two people, caps), a live run whose agent is a scripted fake model, spend
+admission (flag, key allowlist, approval, caps), a live run whose agent is a scripted fake model, spend
 per call and per run, the stop at the per-run cap, the live probe, a live judge and live generation."""
 
 import datetime as dt
@@ -158,7 +158,9 @@ def test_approvals_are_validated_admin_only_and_final(small_suite):
     assert revoked["state"] == "revoked"
 
 
-def test_admission_needs_the_flag_an_approval_and_a_second_person(live_model, monkeypatch):
+def test_req_i6_admission_needs_the_flag_and_approval_and_allows_the_same_admin(
+    live_model, monkeypatch
+):
     base, admin = live_model["base"], person("admin-1")
 
     def refused_detail():
@@ -172,8 +174,9 @@ def test_admission_needs_the_flag_an_approval_and_a_second_person(live_model, mo
     assert "KEY_MISSING: ANTHROPIC_API_KEY" in refused_detail()
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-fake-0000")
     assert "no active live approval" in refused_detail()
-    approve(base, "admin-1")  # admin-1 approves, so admin-1 may not start it
-    assert "cannot also start this run" in refused_detail()
+    approve(base, "admin-1")
+    assert "live_approval" not in refused_detail()
+    assert "models" not in refused_detail()
 
 
 def test_a_live_run_records_spend_and_stops_at_its_cap(live_model):

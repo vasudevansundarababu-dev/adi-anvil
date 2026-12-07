@@ -132,6 +132,8 @@ SERVICE_KEYS = {
 
 
 def service_client(request: Request):
+    from anvil.rlgym.admin.personal_tokens import PREFIX
+
     header = request.headers.get("authorization", "")
     if not header.lower().startswith("bearer "):
         return None
@@ -140,12 +142,31 @@ def service_client(request: Request):
         expected = os.environ.get(env_name)
         if expected and secrets.compare_digest(presented, expected):
             return client
+    if presented.startswith(PREFIX):
+        return None
     raise GymError("UNAUTHENTICATED", "Unknown service client key")
+
+
+def _session_identity(request):
+    try:
+        return auth.identity(request)
+    except psycopg.OperationalError:
+        # A connection failure is a server problem, never a signed-out response.
+        raise GymError(
+            "DATABASE_UNAVAILABLE", "The database is not answering; try again in a moment"
+        ) from None
+    except Exception as exc:  # HTTPException from the legacy session layer
+        status = getattr(exc, "status_code", 401)
+        raise GymError(
+            "UNAUTHENTICATED" if status == 401 else "FORBIDDEN",
+            getattr(exc, "detail", "Sign in required"),
+        ) from None
 
 
 @contextmanager
 def scope(request: Request, slug: str, services=(), people=True):
     """Authenticate the caller, check workspace membership, open one scoped transaction."""
+    from anvil.rlgym.admin import personal_tokens
     from anvil.rlgym.v3.archive import check_path
 
     client = service_client(request)
@@ -161,27 +182,21 @@ def scope(request: Request, slug: str, services=(), people=True):
         return
     if not people:
         raise GymError("UNAUTHENTICATED", "Service client key required")
-    try:
-        user = auth.identity(request)
-    except psycopg.OperationalError:
-        # The sign-in lookup couldn't reach the database (after its retries): a server problem, never "signed out".
-        raise GymError(
-            "DATABASE_UNAVAILABLE", "The database is not answering; try again in a moment"
-        ) from None
-    except Exception as exc:  # HTTPException from the legacy session layer
-        status = getattr(exc, "status_code", 401)
-        raise GymError(
-            "UNAUTHENTICATED" if status == 401 else "FORBIDDEN",
-            getattr(exc, "detail", "Sign in required"),
-        ) from None
+    personal = personal_tokens.presented(request)
+    user = _session_identity(request) if personal is None else None
     with _connect() as c:
         ws = workspace_row(c, slug)
-        member = c.execute(
-            "SELECT * FROM admin.membership(%s,%s)", (ws["id"], user["id"])
-        ).fetchone()
-        if not member or member["status"] != "active":
-            raise GymError("TENANT_SCOPE_VIOLATION", "Not in this workspace")
-        _scope(c, ws["id"])
+        if personal is not None:
+            _scope(c, ws["id"])
+            user = member = personal_tokens.authenticate(c, personal, workspace=ws["id"])
+            require(user, "UNAUTHENTICATED", "Invalid or expired personal token")
+        else:
+            member = c.execute(
+                "SELECT * FROM admin.membership(%s,%s)", (ws["id"], user["id"])
+            ).fetchone()
+            if not member or member["status"] != "active":
+                raise GymError("TENANT_SCOPE_VIOLATION", "Not in this workspace")
+            _scope(c, ws["id"])
         ctx = Ctx(
             c,
             ws,

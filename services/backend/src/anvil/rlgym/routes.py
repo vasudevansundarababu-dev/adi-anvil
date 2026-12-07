@@ -1,6 +1,6 @@
 """RL Gym v2 HTTP API (ARCHITECTURE 9): `/api/v1/workspaces/{ws}/…` for the UI and integrations, plus the registry
-webhook and qualification routes. People use their OIDC session (CSRF on writes); Studio and ADI Forge use client
-keys; every POST/PUT carries an Idempotency-Key."""
+webhook and qualification routes. People use an OIDC session or a personal Admin bearer token. Session writes require
+CSRF. Studio and ADI Forge use client keys. Every POST/PUT carries an Idempotency-Key."""
 
 import json
 
@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from anvil import auth
 from anvil.rlgym import integrations
-from anvil.rlgym.admin import todo, users
+from anvil.rlgym.admin import personal_tokens, todo, users
 from anvil.rlgym.catalog import evaluators, inbox, registry, selection, templates, verifier
 from anvil.rlgym.common import (
     GymError,
@@ -20,6 +20,7 @@ from anvil.rlgym.common import (
     require,
     scope,
     service_client,
+    system_scope,
     verify_signature,
 )
 from anvil.rlgym.projects import service as projects
@@ -50,6 +51,25 @@ def routes():
     # --- identity and home -------------------------------------------------------------------------------------
     @r.get("/api/v1/rlgym/me")
     def me(request: Request):
+        if token := personal_tokens.presented(request):
+            with system_scope() as c:
+                member = personal_tokens.authenticate(c, token)
+            require(member, "UNAUTHENTICATED", "Invalid or expired personal token")
+            return ok(
+                {
+                    "id": member["id"],
+                    "name": member["name"],
+                    "workspaces": [
+                        {
+                            "id": member["workspace_id"],
+                            "slug": member["workspace_slug"],
+                            "name": member["workspace_name"],
+                            "profile": member["profile"],
+                        }
+                    ],
+                },
+                request,
+            )
         try:
             user = auth.identity(request)
         except Exception:
