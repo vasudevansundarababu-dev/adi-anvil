@@ -132,12 +132,16 @@ def load(release_digest, *, bundle_digest, dataset, expected_manifest_sha256=Non
     return doc, digest
 
 
-def actor_case(case_id, digest):
-    """Load the exact E-022 dataset-case envelope and confirm its subject row."""
+def actor_case(c, dataset, case_id, digest):
+    """Load the released E-022 dataset-case by exact identity, body digest and subject row."""
     from anvil.rlgym.runs import content
 
-    envelope = content.verify(
-        integrations.content_by_hash("studio", digest), "dataset_case", digest
+    envelope = content.fetch(
+        c,
+        "studio",
+        "dataset_case",
+        {"id": f"{dataset.alias}.{case_id}", "version": dataset.version, "sha256": digest},
+        fetched_by="v3-release-admission",
     )
     body = envelope.get("body")
     subject = body.get("subject") if isinstance(body, dict) else None

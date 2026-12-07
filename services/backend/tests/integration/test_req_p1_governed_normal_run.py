@@ -225,8 +225,9 @@ def test_req_p1_req_i7_normal_v3_admits_binding_and_uses_only_governed_mock_work
 
     def content_envelope(name, version, value):
         return {
-            "id": name,
-            "version": version,
+            "id": f"{published_data['alias']}.{case_id}" if name == "dataset_case" else name,
+            "version": published_data["version"] if name == "dataset_case" else version,
+            "owner_app": "studio",
             "body": value,
             "sha256": jcs_sha256(value),
             "approval": {"state": "approved"},
