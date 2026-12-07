@@ -1,0 +1,188 @@
+"""Dispatch qualified compiled actions through Studio's OpenEnv session."""
+
+import re
+from copy import deepcopy
+
+from anvil.rlgym.common import require
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.runs import content
+
+_DIGEST = re.compile(r"[a-f0-9]{64}")
+_POINTER = re.compile(r"(?:/(?:[^~/]|~[01])*)+")
+_VIRTUAL = frozenset({"CHECK", "HUMAN_REVIEW", "SET_REVIEW_STATUS"})
+_EXECUTABLE = frozenset({"READ", "CASE_ACTION"})
+_PINS = (
+    "environment_version_id",
+    "spec_sha256",
+    "tool_catalog_sha256",
+    "dataset_sha256",
+    "qualification_sha256",
+)
+_MISSING = object()
+
+
+def _result_value(document, pointer):
+    for segment in pointer[1:].split("/"):
+        key = segment.replace("~1", "/").replace("~0", "~")
+        if isinstance(document, dict):
+            document = document.get(key, _MISSING)
+        elif isinstance(document, list) and re.fullmatch(r"0|[1-9][0-9]*", key):
+            index = int(key)
+            document = document[index] if index < len(document) else _MISSING
+        else:
+            return _MISSING
+    return document
+
+
+class BoundOpenEnv:
+    """A sealed action plan can call only the explicit mappings for its qualified case type."""
+
+    def __init__(self, session, *, artifact, artifact_sha256, pins, case_type, synthetic=False):
+        require(
+            jcs_sha256(artifact) == artifact_sha256,
+            "HASH_MISMATCH",
+            "Compiled action artifact differs from its pin",
+        )
+        declaration = artifact.get("environment_action_bindings") or {}
+        require(
+            declaration.get("status") == "verified" and declaration.get("gaps") == [],
+            "ADMISSION_REFUSED",
+            "Studio did not qualify the mapping from plan actions to simulator operations",
+        )
+        require(
+            all(pins.get(key) == declaration.get(key) and bool(pins.get(key)) for key in _PINS)
+            and all(
+                isinstance(pins[key], str) and _DIGEST.fullmatch(pins[key]) for key in _PINS[1:]
+            ),
+            "HASH_MISMATCH",
+            "Compiled actions do not match the qualified environment and dataset pins",
+        )
+        require(
+            declaration.get("synthetic_control") is synthetic,
+            "ADMISSION_REFUSED",
+            "The compiled actions are for a different execution mode",
+        )
+        domain = (artifact.get("domains") or {}).get(case_type, {}).get("actions")
+        mapped = declaration.get("by_type", {}).get(case_type)
+        virtual = declaration.get("virtual_action_ids", {}).get(case_type)
+        require(
+            isinstance(domain, dict) and isinstance(mapped, dict) and isinstance(virtual, list),
+            "VALIDATION_FAILED",
+            "Compiled actions do not cover this case type",
+        )
+        expected_virtual = {
+            name for name, action in domain.items() if action["effect_class"] in _VIRTUAL
+        }
+        require(
+            set(virtual) == expected_virtual and mapped.keys() == domain.keys() - expected_virtual,
+            "VALIDATION_FAILED",
+            "Compiled actions do not cover the complete declared procedure",
+        )
+        for name, encoding in mapped.items():
+            effect = domain[name]["effect_class"]
+            paths = encoding.get("result_paths")
+            require(
+                effect in _EXECUTABLE
+                and encoding.get("effect_class") == effect
+                and isinstance(encoding.get("operation_id"), str)
+                and bool(encoding["operation_id"])
+                and isinstance(encoding.get("arguments"), dict)
+                and isinstance(paths, dict)
+                and (effect != "READ" or paths.keys() == set(domain[name]["fields"]))
+                and all(
+                    isinstance(path, str) and _POINTER.fullmatch(path) for path in paths.values()
+                ),
+                "VALIDATION_FAILED",
+                "Compiled action has an invalid simulator operation or effect",
+                action=name,
+            )
+        self._session = session
+        self._mapped = deepcopy(mapped)
+        self._spec_sha256 = pins["spec_sha256"]
+        self._case = None
+
+    def reset(self, case_id, prepared, *, case_sha256):
+        self._case = None
+        reset_content, sent = prepared
+        require(
+            isinstance(case_sha256, str)
+            and bool(_DIGEST.fullmatch(case_sha256))
+            and reset_content["case"]["sha256"] == sent.get("case") == case_sha256,
+            "HASH_MISMATCH",
+            "The episode content does not match its dataset case pin",
+        )
+        require(
+            jcs_sha256(reset_content["environment_spec"]["body"]) == self._spec_sha256,
+            "HASH_MISMATCH",
+            "Reset would load a different environment spec",
+        )
+        response = self._session.request(
+            {"op": "reset", "case_id": case_id, "content": reset_content}
+        )
+        require(
+            response.get("ok")
+            and not response.get("environment_error")
+            and response.get("episode_id")
+            and response.get("reset_generation") is not None,
+            "CONTENT_BLOCKED",
+            "Studio refused the qualified case reset",
+        )
+        content.check_echo(sent, response)
+        self._case = case_id
+        self._identity = {key: response[key] for key in ("episode_id", "reset_generation")}
+        return response
+
+    def step(self, logical_action):
+        require(self._case is not None, "CONFLICT", "Reset the exact pinned case before dispatch")
+        action = self._mapped.get(logical_action)
+        require(
+            action is not None,
+            "VALIDATION_FAILED",
+            "No simulator operation for this logical action",
+        )
+        arguments = deepcopy(action["arguments"])
+        require(
+            arguments.get("case_id", self._case) == self._case,
+            "CONTENT_BLOCKED",
+            "Compiled action points to another case",
+        )
+        response = self._session.request(
+            {"op": "call", "tool": action["operation_id"], "args": arguments}
+        )
+        if response.get("ok"):
+            require(
+                response.get("studio_trace_identity") == self._identity,
+                "CONTENT_BLOCKED",
+                "Studio observed an operation in a different reset generation",
+            )
+        output = response.get("output")
+        facts = {}
+        if response.get("ok"):
+            for field, pointer in action["result_paths"].items():
+                value = _result_value(output, pointer)
+                require(
+                    value is not _MISSING,
+                    "CONTENT_BLOCKED",
+                    "Simulator output lacks a compiled fact projection",
+                    field=field,
+                )
+                facts[field] = {"value": deepcopy(value), "locator": pointer}
+        return {
+            "logical_action": logical_action,
+            "operation_id": action["operation_id"],
+            "effect": action["effect_class"],
+            "observed": response,
+            "facts": facts,
+        }
+
+    def seal(self):
+        require(self._case is not None, "CONFLICT", "Reset the exact pinned case before sealing")
+        self._case = None
+        state = self._session.request({"op": "state"})
+        require(
+            (state.get("studio_sealed") or {}).get("generation")
+            == self._identity["reset_generation"],
+            "CONTENT_BLOCKED",
+            "Studio sealed a different reset generation",
+        )
+        return state

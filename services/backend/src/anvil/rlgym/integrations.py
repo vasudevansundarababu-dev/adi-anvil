@@ -206,7 +206,7 @@ def content_by_identity(owner, content_type, content_id, version, timeout=15):
     )
 
 
-def _studio_benchmark_document(path, headers, *, params=None):
+def _studio_benchmark_document(path, headers, *, params=None, bound_bundle=None):
     """Read a Studio benchmark record and verify its canonical response digest."""
     from anvil.rlgym.plugins.contract import jcs_sha256
 
@@ -234,6 +234,8 @@ def _studio_benchmark_document(path, headers, *, params=None):
         raise GymError("REGISTRY_UNAVAILABLE", "Studio answered with invalid JSON") from None
     if response.headers.get("X-ADI-Content-SHA256") != actual:
         raise GymError("HASH_MISMATCH", "Studio's benchmark document failed digest verification")
+    if bound_bundle and response.headers.get("X-ADI-Bundle-SHA256") != bound_bundle:
+        raise GymError("HASH_MISMATCH", "Studio conformance did not bind the requested bundle")
     return document, actual
 
 
@@ -257,8 +259,10 @@ def studio_conformance(template, environment_version, *, policy_pins=None):
             "template_key": template["key"],
             "template_version": str(template["version"]),
             "environment_version": str(environment_version),
+            "bundle_sha256": template["bundle_sha256"],
             **(policy_pins or {}),
         },
+        bound_bundle=template["bundle_sha256"],
     )
 
 

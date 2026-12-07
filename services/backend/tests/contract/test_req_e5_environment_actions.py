@@ -1,0 +1,105 @@
+from copy import deepcopy
+from unittest.mock import Mock
+
+import pytest
+
+from anvil.rlgym.common import GymError
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.v3.environment_actions import BoundOpenEnv
+
+
+@pytest.fixture
+def qualified():
+    spec = {"description": "Test spec"}
+    pins = {
+        "environment_version_id": "synthetic@1",
+        "spec_sha256": jcs_sha256(spec),
+        "tool_catalog_sha256": "a" * 64,
+        "dataset_sha256": "b" * 64,
+        "qualification_sha256": "c" * 64,
+    }
+    artifact = {
+        "domains": {
+            "example": {
+                "actions": {
+                    "inspect": {"effect_class": "READ", "fields": ["case.amount"]},
+                    "verify-review": {"effect_class": "SET_REVIEW_STATUS", "fields": []},
+                },
+            },
+        },
+        "environment_action_bindings": {
+            **pins,
+            "status": "verified",
+            "gaps": [],
+            "synthetic_control": True,
+            "virtual_action_ids": {"example": ["verify-review"]},
+            "by_type": {
+                "example": {
+                    "inspect": {
+                        "operation_id": "opaque-alias",
+                        "effect_class": "READ",
+                        "arguments": {"case_id": "CASE-TEST"},
+                        "result_paths": {"case.amount": "/items/0/a~1b"},
+                    }
+                }
+            },
+        },
+    }
+    parts = {
+        "environment_spec": {"sha256": pins["spec_sha256"], "body": spec},
+        "case": {"sha256": "e" * 64},
+    }
+    expected = {name: part["sha256"] for name, part in parts.items()}
+    identity = {"episode_id": "episode", "reset_generation": 5}
+    session = Mock()
+    session.request.side_effect = [
+        {
+            "ok": True,
+            **identity,
+            "content": {f"{name}_sha256": value for name, value in expected.items()},
+        },
+        {"ok": True, "studio_trace_identity": identity, "output": {"items": [{"a/b": 0}]}},
+        {"ok": True, "studio_sealed": {"generation": 5}},
+    ]
+    return artifact, pins, (parts, expected), session
+
+
+def _adapter(params, *, digest=None):
+    artifact, pins, _, session = params
+    return BoundOpenEnv(
+        session,
+        artifact=artifact,
+        artifact_sha256=digest or jcs_sha256(artifact),
+        pins=pins,
+        case_type="example",
+        synthetic=True,
+    )
+
+
+def test_req_e5_routes_only_declared_action_and_projects_exact_json_pointer(qualified):
+    adapter = _adapter(qualified)
+    _, _, parts, session = qualified
+    with pytest.raises(GymError, match="Reset the exact pinned case"):
+        adapter.step("inspect")
+    adapter.reset("CASE-TEST", parts, case_sha256="e" * 64)
+    with pytest.raises(GymError, match="No simulator operation"):
+        adapter.step("verify-review")
+    data = adapter.step("inspect")
+    session.request.assert_called_with(
+        {"op": "call", "tool": "opaque-alias", "args": {"case_id": "CASE-TEST"}}
+    )
+    assert data["facts"] == {"case.amount": {"locator": "/items/0/a~1b", "value": 0}}
+    assert adapter.seal()["studio_sealed"]["generation"] == 5
+
+
+def test_req_e5_refuses_unqualified_or_mismatched_mapping_before_session_access(qualified):
+    artifact, pins, parts, session = qualified
+    with pytest.raises(GymError, match="artifact differs"):
+        _adapter(qualified, digest="f" * 64)
+    artifact = deepcopy(artifact)
+    artifact["environment_action_bindings"]["status"] = "unresolved"
+    with pytest.raises(GymError, match="did not qualify the mapping"):
+        _adapter((artifact, pins, parts, session))
+    with pytest.raises(GymError, match="qualified environment and dataset pins"):
+        _adapter((qualified[0], {**pins, "dataset_sha256": "f" * 64}, parts, session))
+    session.request.assert_not_called()

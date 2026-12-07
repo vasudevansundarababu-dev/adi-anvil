@@ -167,9 +167,12 @@ def test_req_e5_conformance_refuses_a_gap_before_admission(pins, monkeypatch):
             "template_key": "fixture",
             "template_version": "1",
             "environment_version": "fixture@1",
+            "bundle_sha256": binding["template"]["bundle_sha256"],
         }
         assert request.headers["authorization"] == "Bearer fixture-registry-reader"
-        return signed(document)
+        response = signed(document)
+        response.headers["X-ADI-Bundle-SHA256"] = binding["template"]["bundle_sha256"]
+        return response
 
     install_studio(monkeypatch, handler)
     assert check_conformance(binding) == jcs_sha256(document)
@@ -193,11 +196,14 @@ def test_req_e5_conformance_sends_the_immutable_authoring_policy_and_registry_pi
             "template_key": "fixture",
             "template_version": "1",
             "environment_version": "fixture@1",
+            "bundle_sha256": binding["template"]["bundle_sha256"],
             "project_id": project_id,
             "policy_sha256": policy,
             "evaluator_registry_sha256": registry,
         }
-        return signed(document)
+        response = signed(document)
+        response.headers["X-ADI-Bundle-SHA256"] = binding["template"]["bundle_sha256"]
+        return response
 
     install_studio(monkeypatch, handler)
     assert check_conformance(
@@ -207,3 +213,10 @@ def test_req_e5_conformance_sends_the_immutable_authoring_policy_and_registry_pi
         check_conformance(binding, policy_sha256=policy)
     with pytest.raises(GymError, match="registry is not installed"):
         check_conformance(binding, policy_sha256=policy, evaluator_registry_sha256="0" * 64)
+
+
+def test_req_e5_conformance_requires_response_binding_to_the_exact_studio_bundle(pins, monkeypatch):
+    binding, _, document = pins
+    install_studio(monkeypatch, lambda request: signed(document))
+    with pytest.raises(GymError, match="did not bind the requested bundle"):
+        check_conformance(binding)
