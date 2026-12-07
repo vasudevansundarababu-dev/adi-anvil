@@ -2,7 +2,7 @@
 
 ## 1. Identity
 
-- Target branch `forge-v3-rlgym`, remote base and verified head `dab62c9fc8c8baa2b4fdb457c0184358e2c4b2a7`, local topic `codex/m1-foundation-rlgym`. No milestone PR yet.
+- Target branch `forge-v3-rlgym`, cut at `dab62c9fc8c8baa2b4fdb457c0184358e2c4b2a7`. Draft [Gym PR #25](https://github.com/vasudevansundarababu-dev/adi-anvil/pull/25) uses topic `codex/m1-foundation-rlgym`.
 - Session 2026-12-06 Central / 2026-12-07 UTC. Brief `M1-foundation-contracts.md` SHA-256 `d31b9b290a6c729ef1316584611a48baa9a630b029d98cbcc0c03ab00787a3c4`.
 - Baseline pull-request workflows: `.github/workflows/local-fixture.yml`.
 
@@ -10,20 +10,20 @@
 
 | REQ id | Status | Task | Evidence or test |
 |---|---|---|---|
-| REQ-B1 | partial | M1-T0 | Target ref verified on GitHub. Draft PR and complete trace pending. |
+| REQ-B1 | met | M1-T0 / M1-F2 | Verified base and existing draft [PR #25](https://github.com/vasudevansundarababu-dev/adi-anvil/pull/25) targeting `forge-v3-rlgym`. |
 | REQ-B2 | met | M1-T3 | 53 provider-free archive checks including PostgreSQL migration and stored reports. |
 | REQ-B4 | verified locally | M1-T1 | Independent generation and byte comparison of routes, tables and test IDs. |
 | REQ-B5 | verified locally | M1-T2 | TRACE, QUESTIONS, REMOVED and CORE-PATHS file checks. |
 | REQ-G3 | met | M1-T7 | Domain check of new core paths and a case/line negative-control test. |
 | REQ-T1 | met | M1-T6 | `test_req_i2_req_t1_req_t2_req_t3_fixture_inventory`; forbidden-tool control in `test_req_i2_exact_negative_schema_pointer`. |
 | REQ-T2 | met | M1-T6 | `test_req_i2_req_t1_req_t2_req_t3_fixture_inventory`; unknown-result control in `test_req_i2_exact_negative_schema_pointer`. |
-| REQ-T3 | partial | M1-T6 | Canonical schema verified by the manifest and `test_req_i2_positive_fixture_schema`; environment case-system behavior is later scope. |
+| REQ-T3 | partial | M1-T6; M3-T3 | Canonical schema verified by the manifest and `test_req_i2_positive_fixture_schema`. Studio M3-T3 implements routes, review state and SLAs in the environment case system. |
 | REQ-P2 | met | M1-T6 | `test_req_i2_positive_fixture_schema` and `test_req_i2_req_p2_fixture_workflow_controls`. |
-| REQ-E5 | partial | M1-T6 | Pinned conformance schema meta-validated in `test_req_i2_positive_fixture_schema` setup. Runtime conformance belongs to M3. |
-| REQ-I1 | partial | M1-T6 | `test_req_i2_vendored_bytes_match_studio_and_profile_pin`; runtime integrations remain later scope. |
+| REQ-E5 | partial | M1-T6; M2-T10; M3-T7; M4-T5; M5-T2, M5-T8 | Pinned schema meta-validated. M2-T10 imports the pinned bundle, M3-T7 implements Studio conformance and truth APIs, M4-T5 uses frozen truth and rejects pin mismatches, and M5-T2/M5-T8 bind and export version pins. |
+| REQ-I1 | partial | M1-T6; M2-T6, M2-T10, M2-T12; M3-T7, M3-T12; M4-T5, M4-T10; M5-T11 | `test_req_i2_vendored_bytes_match_studio_and_profile_pin`. M2-T6/M2-T10 publish and pull by hash, and M2-T12 grades frozen inputs. The later API tasks own conformance, truth, export/activation receipts, and runtime isolation. |
 | REQ-I2 | met | M1-T6 | `test_req_i2_vendored_bytes_match_studio_and_profile_pin`, `test_req_i2_positive_fixture_schema`, `test_req_i2_exact_negative_schema_pointer`, `test_req_i2_all_schema_references_resolve_offline`, `test_req_i2_compiled_bundle_nonempty_release_gate`. |
-| REQ-I3 | partial | M1-T1 / Studio T8 | Gym inventory contains 318 HTTP pairs. Studio owns client route parity and the accepted E-1 exception. |
-| REQ-I4 | no new endpoint | M1 | Snapshot route diff is empty. New mutation endpoint contracts belong to their implementing tasks. |
+| REQ-I3 | partial | M1-T1; Studio M1-T8; M3-T7; M4-T5; A-2 / E-1 | Gym inventory contains 318 HTTP pairs. Studio T8 verifies client paths. A-2 allows the existing v2 `selection-rules/resolve` caller as E-1 until M3-T7 and M4-T5 implement and verify the v3 effective-binding flow. |
+| REQ-I4 | partial | M1-T3; M2-T6, M2-T10; M3-T9, M3-T10; M5-T2, M5-T3 | M1-T3 preserves earlier write contracts and adds no routes. M2-T6/M2-T10 cover compile and bundle import mutations, M3-T9/M3-T10 cover skill-step idempotency and draft revision checks, and M5-T2/M5-T3 cover reviewed project binding and values revisions. |
 | REQ-I5 | not started | M3–M6 | A-13 requires runtime product handoffs through integration APIs pinned by SHA-256. |
 | REQ-O3 | verified locally | M1 G1 | A-1 tracked filename check found zero prohibited paths. |
 
@@ -164,8 +164,11 @@ None.
 
 ## 7. Not done, stubs, deviations
 
-The Gym draft PR follows the Studio draft. Integration route E-1 remains the permitted
-exception for Studio T8. A-13 runtime handoffs and M2 require their own
+Draft [Studio #21](https://github.com/vasudevansundarababu-dev/adi-BenchmarkUtil/pull/21),
+[Gym #25](https://github.com/vasudevansundarababu-dev/adi-anvil/pull/25) and
+[Authoring #113](https://github.com/vasudevansundarababu-dev/adi-praxis/pull/113)
+are open. Integration route E-1 remains the permitted exception for Studio T8.
+A-13 runtime handoffs and M2 require their own
 milestone gates. No live product calls, deployment, paid runs or merge.
 
 ## 8. Questions
@@ -176,7 +179,7 @@ Q-1 through Q-7 are in shared comms and summarized in `M1-ASSUMPTIONS.md`.
 
 | G1 item | Gym evidence |
 | --- | --- |
-| 1. Branch and base | T0 recorded target and base. Draft review follows Studio's draft. |
+| 1. Branch and base | T0 recorded target and base. Draft [Gym PR #25](https://github.com/vasudevansundarababu-dev/adi-anvil/pull/25) is open. |
 | 2. Baseline artifacts | T1 snapshot and offline generator committed. |
 | 3. Valid and invalid fixtures | 8/8 in Gym, 4/4 exact schema-negative pointer outcomes, all schema references resolved offline, and a nonempty compiled-bundle issue verified. |
 | 4. Archive | 53 T3 checks passed, including stored report bytes, preserved rows, and migration replay. |
