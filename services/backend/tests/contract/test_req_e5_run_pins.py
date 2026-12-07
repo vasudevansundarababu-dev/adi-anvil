@@ -1,9 +1,19 @@
+from hashlib import sha256
+
 import httpx
 import pytest
 
+from anvil.config import ROOT
 from anvil.rlgym.common import GymError
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3.run_pins import check_conformance, preload_truth
+
+
+def test_req_e5_additive_truth_schema_keeps_exact_studio_bytes():
+    schema = ROOT / "contracts/studio-v3-supplements/case-truth.v1.1.schema.json"
+    assert sha256(schema.read_bytes()).hexdigest() == (
+        "d53c5a5475625198777a7b34b7fb507a39481b432f46ea78d60a3965d9964c7e"
+    )
 
 
 @pytest.fixture

@@ -15,7 +15,8 @@ from anvil.rlgym.plugins.contract import jcs
 
 @lru_cache(maxsize=3)
 def _validator(schema):
-    path = ROOT / "contracts/studio-v3/schemas" / f"{schema}.schema.json"
+    directory = "studio-v3-supplements" if schema == "case-truth.v1.1" else "studio-v3/schemas"
+    path = ROOT / "contracts" / directory / f"{schema}.schema.json"
     return Draft202012Validator(json.loads(path.read_bytes()))
 
 
