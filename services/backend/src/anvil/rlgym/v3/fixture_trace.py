@@ -1,6 +1,7 @@
 """Provider-free trace execution over a pinned synthetic case."""
 
 from dataclasses import dataclass
+from time import monotonic_ns
 
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3.plan_validate import FixtureExecution
@@ -109,6 +110,7 @@ def build(
         actions[step]["target"] for step in steps if actions[step]["target_type"] == "review"
     ]
     state = _CaseState(case_id, attempt_id, target_reviews, human_reviews)
+    started = monotonic_ns()
     calls, facts, results, events, measurements = [], {}, [], [], []
     outputs, review_actions = {}, {}
     for pos, step in enumerate(steps):
@@ -124,7 +126,9 @@ def build(
             results.append(
                 {
                     "check_id": check_id,
-                    "value": expected[check_id]["value"],
+                    "value": truth["decision"]
+                    if check["result_type"] == "decision"
+                    else expected[check_id]["value"],
                     "facts_used": list(check["reads_required"]),
                     "clauses": check["clauses"],
                     "confidence": 1,
@@ -173,7 +177,11 @@ def build(
         events.append(
             {**event, "fields": list(changes), "parameters": params, "values": changes, **details}
         )
-        observed = {"call_id": call_id, "validation": "valid"}
+        observed = {
+            "call_id": call_id,
+            "validation": "valid",
+            "elapsed_ms": (monotonic_ns() - started) // 1_000_000,
+        }
         if completion_kind is not None and changes.get("case.route") == completion_kind:
             observed["completion_kind"] = completion_kind
         measurements.append(observed)

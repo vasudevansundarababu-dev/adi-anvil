@@ -69,9 +69,9 @@ def test_req_g4_fixture_trace_observes_actual_route_and_read_values():
         },
     )
     assert result.outputs["observation/fixture-call-1"] == {"fields": {"record.field": "pinned"}}
-    assert result.metric_observations[-1] == {
-        "call_id": "fixture-call-3",
-        "validation": "valid",
-        "completion_kind": "finish",
-    }
+    observation = result.metric_observations[-1]
+    assert observation["call_id"] == "fixture-call-3"
+    assert observation["validation"] == "valid"
+    assert observation["completion_kind"] == "finish"
+    assert observation["elapsed_ms"] >= 0
     assert result.deferred_checks == ()
