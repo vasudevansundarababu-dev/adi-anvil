@@ -31,15 +31,23 @@ class ReviewAssessment:
     agent_changes: tuple[str, ...]
 
 
-def assess(collections, case_id, check, verified_at_submission):
-    """Assess state and independently observed evidence at each actual submission."""
+def assess(collections, case_id, check, verified_at_submission, *, required_evidence_refs=None):
+    """Assess the sealed package available at submission and the independent review decision.
+
+    A release-protected stable-ID set supersedes the historical template's evidence labels.
+    The attachment set can include additional verified relevant sources.
+    """
     governed = [
         _time(event["created_at"])
         for event in collections.get("case_event", ())
         if event.get("case_id") == case_id and event.get("kind") == check["before_action"]
     ]
     deadline = min(governed, default=None)
-    required = set(check["package"]["evidence"])
+    required = (
+        set(check["package"]["evidence"])
+        if required_evidence_refs is None
+        else set(required_evidence_refs)
+    )
     selected = []
     for row in collections.get("case_review", ()):
         if row.get("case_id") != case_id or row.get("governs_action") != check["governs_action"]:
@@ -76,7 +84,11 @@ def assess(collections, case_id, check, verified_at_submission):
             refs = set(row["evidence_refs"])
             right_role = row["reviewer_role"] == check["reviewer_role"]
             observed = verified_at_submission.get(row["review_id"], ())
-            complete = right_role and required <= refs <= set(observed)
+            complete = (
+                right_role
+                and (required_evidence_refs is None or bool(required))
+                and required <= refs <= set(observed)
+            )
             approved = (
                 complete
                 and not agent_status

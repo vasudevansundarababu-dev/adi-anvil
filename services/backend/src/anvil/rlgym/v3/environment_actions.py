@@ -35,9 +35,27 @@ def _result_value(document, pointer):
 
 
 def _valid_argument_binding(encoding):
-    literal, per_case = "arguments" in encoding, "arguments_by_case" in encoding
-    if literal == per_case:
+    literal, per_case, dynamic = (
+        "arguments" in encoding,
+        "arguments_by_case" in encoding,
+        "review_package" in encoding,
+    )
+    if sum((literal, per_case, dynamic)) != 1:
         return False
+    if dynamic:
+        package = encoding["review_package"]
+        if encoding.get("operation_id") != "case.submit_for_review" or not isinstance(
+            package, dict
+        ):
+            return False
+        ids = package.get("case_ids")
+        return (
+            set(package) == {"case_ids"}
+            and isinstance(ids, list)
+            and bool(ids)
+            and all(isinstance(case_id, str) and case_id for case_id in ids)
+            and ids == sorted(set(ids))
+        )
     if literal:
         return isinstance(encoding["arguments"], dict)
     declared = encoding["arguments_by_case"]
@@ -57,7 +75,17 @@ def _valid_argument_binding(encoding):
 class BoundOpenEnv:
     """A sealed action plan can call only the explicit mappings for its qualified case type."""
 
-    def __init__(self, session, *, artifact, artifact_sha256, pins, case_type, synthetic=False):
+    def __init__(
+        self,
+        session,
+        *,
+        artifact,
+        artifact_sha256,
+        pins,
+        case_type,
+        synthetic=False,
+        fixture_review=False,
+    ):
         require(
             jcs_sha256(artifact) == artifact_sha256,
             "HASH_MISMATCH",
@@ -117,6 +145,7 @@ class BoundOpenEnv:
                 action=name,
             )
         self._session = session
+        self._fixture_review = fixture_review
         self._mapped = deepcopy(mapped)
         self._spec_sha256 = pins["spec_sha256"]
         self._case = None
@@ -125,11 +154,16 @@ class BoundOpenEnv:
         self._case = None
         selected = {}
         for name, action in self._mapped.items():
-            arguments = (
-                action.get("arguments")
-                if "arguments" in action
-                else action["arguments_by_case"].get(case_id)
-            )
+            if "review_package" in action:
+                if case_id not in action["review_package"]["case_ids"]:
+                    continue
+                arguments = {"case_id": case_id}
+            else:
+                arguments = (
+                    action["arguments"]
+                    if "arguments" in action
+                    else action["arguments_by_case"].get(case_id)
+                )
             require(
                 isinstance(arguments, dict) and arguments.get("case_id", case_id) == case_id,
                 "CONTENT_BLOCKED",
@@ -167,7 +201,7 @@ class BoundOpenEnv:
         self._identity = {key: response[key] for key in ("episode_id", "reset_generation")}
         return response
 
-    def step(self, logical_action):
+    def step(self, logical_action, *, fixture_review_package=None):
         require(self._case is not None, "CONFLICT", "Reset the exact pinned case before dispatch")
         action = self._mapped.get(logical_action)
         require(
@@ -175,7 +209,26 @@ class BoundOpenEnv:
             "VALIDATION_FAILED",
             "No simulator operation for this logical action",
         )
+        require(
+            logical_action in self._arguments,
+            "CONTENT_BLOCKED",
+            "The exact reset case has no declared package for this review",
+        )
         arguments = deepcopy(self._arguments[logical_action])
+        if fixture_review_package is not None:
+            require(
+                self._fixture_review
+                and action["operation_id"] == "case.submit_for_review"
+                and set(fixture_review_package) == {"rationale", "evidence_refs", "recommendation"},
+                "CONTENT_BLOCKED",
+                "Fixture review packages may populate only the mapped case review submission",
+            )
+            arguments.update(fixture_review_package)
+        require(
+            "review_package" not in action or fixture_review_package is not None,
+            "CONTENT_BLOCKED",
+            "The mapped case review must receive an independently built package",
+        )
         response = self._session.request(
             {"op": "call", "tool": action["operation_id"], "args": arguments}
         )
