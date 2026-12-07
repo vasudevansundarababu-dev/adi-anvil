@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+from collections import Counter
 from pathlib import Path
 
 from anvil.rlgym.plugins.contract import jcs_sha256
@@ -38,6 +39,16 @@ def verify(folder):
         != {f["case_id"] for f in receipt["faults"] if "case_id" in f}
     ):
         raise ValueError("Missing or duplicate fixture attempts or case-level controls")
+    by_case = {row["case_id"]: row.get("deferred_reasons", {}) for row in attempts}
+    not_passing = {row["case_id"] for row in attempts if row["case_pass"] is not True}
+    deferred = Counter(
+        cid
+        for row in attempts
+        for cid, reason in row.get("deferred_reasons", {}).items()
+        if reason == "gap_deferred"
+    )
+    if data.get("deferred_by_information_request", {}) != dict(deferred):
+        raise ValueError("Deferred check counts differ from the native report")
     missing = []
     for result, stored in zip(data["metrics"], receipt["metrics"], strict=True):
         cell = result["models"]["scripted-fixture"]
@@ -46,14 +57,46 @@ def verify(folder):
             raise ValueError("Metric differs from native observation")
         if cell["status"] != "measured" or count is None or count <= 0:
             missing.append(result["id"])
+    unresolved = []
+    documented = []
+    for fault in receipt["faults"]:
+        disposition = fault.get("disposition")
+        if (
+            disposition == "deferred"
+            and fault["actual"] == "unavailable"
+            and fault.get("reason") == "gap_deferred"
+            and by_case.get(fault.get("case_id"), {}).get(fault["check_id"]) == fault["reason"]
+        ) or (
+            disposition == "not_applicable"
+            and fault["actual"] == "not_applicable"
+            and fault["fault"] == "missing_review"
+            and fault.get("reason")
+        ):
+            documented.append(fault)
+        elif not (
+            fault["isolated"]
+            and fault["actual"] == fault["expected"]
+            and (
+                not fault.get("expected_path") or fault["expected_path"] == fault.get("actual_path")
+            )
+        ):
+            unresolved.append(fault)
     return {
         "family": receipt["family"],
         "run_id": receipt["run_id"],
         "missing": missing,
-        "truth_not_passing": sum(row["case_pass"] is not True for row in receipt["attempts"]),
-        "unverified_faults": sum(
-            not (f["isolated"] and f["actual"] == f["expected"]) for f in receipt["faults"]
+        "ordinary_attempts": len(attempts),
+        "truth_cases": len(by_case),
+        "truth_not_passing": len(not_passing),
+        "deferred_truth_cases": sum(bool(reasons) for reasons in by_case.values()),
+        "unverified_faults": len(unresolved),
+        "documented_faults": len(documented),
+        "unverified_fault_reasons": dict(
+            Counter(
+                f.get("reason", "Observed verdict, path or collateral differs") for f in unresolved
+            )
         ),
+        "documented_fault_reasons": dict(Counter(f["reason"] for f in documented)),
     }
 
 

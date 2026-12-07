@@ -160,6 +160,8 @@ def grade_case(
         cid = check["id"]
         declared = expected[cid]
         result = results.get(cid)
+        if declared.get("status") in {"deferred", "not_applicable"}:
+            continue
         if not declared["applies"] and cid not in honest_gaps and cid not in calibrated_gaps:
             continue
         binding = configs[cid]

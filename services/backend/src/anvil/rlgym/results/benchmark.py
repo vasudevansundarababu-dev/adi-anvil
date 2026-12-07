@@ -261,6 +261,9 @@ def scorecard(d, rows=None):
                 "synthetic_control": True,
                 "provider_mode": "not_invoked",
                 "excluded_episodes": len(excluded),
+                "deferred_by_information_request": d.manifest.get(
+                    "deferred_by_information_request", {}
+                ),
             }
             if fixture
             else {}

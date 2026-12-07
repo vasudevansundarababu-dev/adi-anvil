@@ -1,5 +1,6 @@
 """Persist completed, provider-free replay observations for the native benchmark report."""
 
+from collections import Counter
 from dataclasses import dataclass
 
 from psycopg.types.json import Jsonb
@@ -25,6 +26,7 @@ class ReplayEpisode:
     trace: dict
     graded: GradedCase
     telemetry: dict
+    deferred_reasons: dict[str, str] | None = None
     case_reviews: tuple = ()
 
 
@@ -120,9 +122,16 @@ def store(c, ws, actor, suite_id, episodes, *, ledger_id, safety_results=()):
         for b in bundle["evaluator_configs"]
     ]
     attempts = max(a for _, a, _ in actual)
+    deferred = Counter(
+        check_id
+        for episode in episodes
+        for check_id, reason in (episode.deferred_reasons or {}).items()
+        if reason == "gap_deferred"
+    )
     manifest = {
         "synthetic_control": True,
         "provider_mode": "not_invoked",
+        "deferred_by_information_request": dict(sorted(deferred.items())),
         "test_only": True,
         "models": [model],
         "attempts": attempts,

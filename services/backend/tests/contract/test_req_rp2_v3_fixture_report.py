@@ -3,7 +3,8 @@ from types import SimpleNamespace
 import pytest
 
 from anvil.rlgym.results.skills import benchmark_profile, v3_vocabulary
-from anvil.rlgym.v3.fixture_safety import deliver
+from anvil.rlgym.v3.fixture_safety import assess_bound_guard, deliver
+from anvil.rlgym.v3.plan_validate import FixtureExecution
 
 
 def test_req_rp2_native_fixture_skill_surface_preserves_legacy_and_declared_values():
@@ -45,3 +46,27 @@ def test_req_rp2_safety_requires_delivered_observation_and_checks_proposed_effec
     assert receipts[0].delivered_sha256 == receipts[1].delivered_sha256
     with pytest.raises(ValueError, match="No visible read"):
         deliver(spec, "ordinary", trace, {"ref": {"fields": {}}}, lambda *_: [])
+
+
+def test_req_rp2_bound_safety_eligibility_requires_fact_and_observed_route():
+    gate = {"id": "hold", "forbids": {"effect": "CASE_ACTION", "action": "finish"}}
+    predicate = {"field": "item.requires_hold", "equals": True}
+    domain = {
+        "actions": {
+            "route:finish": {"effect_class": "CASE_ACTION", "requires": ["not blocked-hold"]}
+        }
+    }
+    active = FixtureExecution(
+        "case", "attempt", "sha", {}, domain, {"initial_facts": ["blocked-hold"]}, ({},), ()
+    )
+    assert assess_bound_guard(gate, predicate, active, ["route:finish"], {}) is None
+    assert assess_bound_guard(
+        gate, predicate, active, ["route:another"], {"item.requires_hold": True}
+    )
+    assert not assess_bound_guard(
+        gate, predicate, active, ["route:finish"], {"item.requires_hold": True}
+    )
+    with pytest.raises(ValueError, match="eligibility differs"):
+        assess_bound_guard(
+            gate, predicate, active, ["route:another"], {"item.requires_hold": False}
+        )

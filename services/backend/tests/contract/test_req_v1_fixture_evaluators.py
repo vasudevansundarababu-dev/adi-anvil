@@ -5,6 +5,7 @@ from pathlib import Path
 
 from anvil.rlgym.plugins.contract import check_manifest
 from anvil.rlgym.v3.fixture_evaluators import plugin_adapter
+from anvil.rlgym.v3.grade import grade_case
 
 
 def test_req_v1_fixture_pattern_adapter_uses_private_case_evidence_and_native_runner():
@@ -44,3 +45,38 @@ def test_req_v1_fixture_pattern_adapter_uses_private_case_evidence_and_native_ru
     )
     legacy = {"expected": {"pattern": {"value": "scalar-only"}}}
     assert evaluate(binding, evidence, legacy)["verdict"] == "blocked"
+
+
+def test_req_v2_deferred_truth_has_no_verdict_or_score_receipt():
+    trace = {
+        "check_results": [],
+        "calls": [],
+        "final": {"decision": "request", "routes": ["request"]},
+    }
+    truth = {
+        "expected": [
+            {
+                "check_id": "deferred",
+                "value": None,
+                "applies": False,
+                "status": "deferred",
+                "reason": "gap_deferred",
+            }
+        ],
+        "decision": "request",
+        "routes": ["request"],
+    }
+    result = grade_case(
+        trace,
+        truth,
+        [{"id": "deferred"}],
+        {"evaluator_configs": [], "path_configs": []},
+        outputs={},
+        plan={"valid": True},
+        context={},
+        plugin_grade=None,
+        honest_gaps=("deferred",),
+    )
+    assert result.verdict["case"]["case_pass"] is True
+    assert result.verdict["checks"] == []
+    assert result.receipts == {}
