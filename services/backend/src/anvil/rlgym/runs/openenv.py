@@ -22,6 +22,7 @@ the image (`image_recipe.image_ref`) and its identity (`image_digest`, the local
 
 import hashlib
 import json
+import os
 import re
 import time
 import uuid
@@ -198,9 +199,33 @@ def resolve(c, vid, env, content_at_reset=False):
     ).fetchone()
 
 
-def start_container(label, image_id):
+def start_container(label, image_id, *, fixture_review=None):
     """A no-network instance running the image's own server (its default entrypoint)."""
     name = f"rlgym-{label}-{uuid.uuid4().hex[:6]}"
+    private = []
+    if fixture_review:
+        path, digest = fixture_review
+        from anvil.rlgym.common import require
+
+        require(
+            os.environ.get("ANVIL_FIXTURE_MODE") == "true"
+            and os.environ.get("ANVIL_LIVE_PROVIDERS_ENABLED", "false") == "false"
+            and path.is_absolute()
+            and path.is_file()
+            and "," not in str(path)
+            and re.fullmatch(r"[0-9a-f]{64}", digest)
+            and hashlib.sha256(path.read_bytes()).hexdigest() == digest,
+            "CONTENT_BLOCKED",
+            "The private reviewer mount requires isolated fixture mode and exact bytes",
+        )
+        private = [
+            "--mount",
+            f"type=bind,src={path},dst=/run/adi-fixture-review/inputs.json,readonly",
+            "-e",
+            "SIMULATOR_FIXTURE_REVIEW_ENABLED=true",
+            "-e",
+            f"SIMULATOR_FIXTURE_REVIEW_SHA256={digest}",
+        ]
     proc = images._run(
         [
             "run",
@@ -226,6 +251,7 @@ def start_container(label, image_id):
             f"ai.adi-labs.rlgym.run={label}",
             "-e",
             f"SIMULATOR_INSTANCE_ID={uuid.uuid4()}",
+            *private,
             image_id,
         ],
         timeout=60,
@@ -285,11 +311,15 @@ def admit(env, rec, readiness, content_at_reset=False):
     return mismatches
 
 
-def start_instance(run_id, env, image_id, content_at_reset=False):
+def start_instance(run_id, env, image_id, content_at_reset=False, *, fixture_review=None):
     """Start the run's instance and admit it. Raises GymError HASH_MISMATCH (refused, differences listed) or
     RuntimeError (infrastructure); the container is removed on any failure."""
     rec = recipe(env, content_at_reset)
-    container = start_container(run_id, image_id)
+    container = (
+        start_container(run_id, image_id, fixture_review=fixture_review)
+        if fixture_review
+        else start_container(run_id, image_id)
+    )
     bridge = None
     try:
         bridge = Bridge(container, rec["port"], time.monotonic() + READY_WAIT_S)

@@ -275,3 +275,114 @@ def test_req_e5_mechanical_route_requires_the_observed_semantic_target(configure
                 "container", {}, proof, case, {"attempt": 1}, row, prepared
             )
     session.close.assert_called_once()
+
+
+def test_req_e5_review_mount_is_grader_only_and_bound_to_released_documents(
+    monkeypatch, configured_case
+):
+    artifact, case, row, prepared, _, _ = configured_case
+    actions = artifact["domains"]["case"]["actions"]
+    actions["review:reviewer"] = {"effect_class": "HUMAN_REVIEW", "target": "reviewer"}
+    row["truth"]["valid_plan"]["steps"].append("review:reviewer")
+    truth = row["truth"]
+    case.truth_digest = jcs_sha256(truth)
+    template_body = {"template": {"key": "fixture", "version": 1}}
+    template_sha = jcs_sha256(template_body)
+    template = {**template_body["template"], "sha256": template_sha}
+    descriptor = {
+        "schema_version": "adi.fixture-review-inputs.v1",
+        "cases": {
+            case.case_id: {
+                "case_truth_ref": case.truth_digest,
+                "template_ref": template_sha,
+                "review_check_id": "reviewer",
+            }
+        },
+        "documents": {case.truth_digest: truth, template_sha: template_body},
+    }
+    release = "b" * 64
+    pull = Mock(return_value=(descriptor, jcs_sha256(descriptor)))
+    monkeypatch.setattr(mechanical_replay.integrations, "studio_fixture_review", pull)
+    cases = [(case, {}, row, prepared)]
+    assert mechanical_replay._review_inputs(release, template, artifact, cases)[0] == descriptor
+    pull.assert_called_once_with(release)
+    descriptor["cases"][case.case_id]["review_check_id"] = "other"
+    with pytest.raises(GymError, match="reviewer inputs differ"):
+        mechanical_replay._review_inputs(release, template, artifact, cases)
+
+
+def test_req_e5_review_clock_harness_checks_sealed_independent_history(configured_case):
+    artifact, case, row, prepared, session, _ = configured_case
+    types = artifact["domains"]["case"]["actions"]
+    types["review:reviewer"] = {
+        "target": "reviewer",
+        "effect_class": "HUMAN_REVIEW",
+        "requires": ["route-read"],
+        "adds": [],
+        "deletes": [],
+        "fields": [],
+    }
+    row["truth"]["valid_plan"]["steps"].append("review:reviewer")
+    artifact["environment_action_bindings"]["virtual_action_ids"]["case"].append("review:reviewer")
+    reset, read, sealed = list(session.request.side_effect)
+    wait = {"ok": True, "studio_trace_identity": read["studio_trace_identity"]}
+    sealed["studio_sealed"]["tool_events"] = 2
+    sealed["studio_evidence"]["call_log"].append({"operation_id": "clock.wait"})
+    history = [
+        {"status": "pending_review", "by": "agent"},
+        {"status": "approved", "by": "reviewer"},
+    ]
+    sealed["collections"] = {
+        "case_review": [
+            {
+                "case_id": case.case_id,
+                "status": "approved",
+                "reviewer_role": "reviewer",
+                "history": history,
+            }
+        ]
+    }
+    session.request.side_effect = [reset, read, wait, sealed]
+    proof = {
+        "_artifact": artifact,
+        "_artifact_sha256": jcs_sha256(artifact),
+        "_review": ({"cases": {case.case_id: {}}}, "b" * 64),
+    }
+    observed = mechanical_replay._exercise_case(
+        "container", {}, proof, case, {"attempt": 1}, row, prepared
+    )
+    assert observed["review_harness_waits"] == 1
+    assert observed["review_history_sha256"] == jcs_sha256([history])
+    assert session.request.call_args_list[2].args[0] == {
+        "op": "call",
+        "tool": "clock.wait",
+        "args": {"minutes": 5 + int(case.truth_digest[:4], 16) % 11},
+    }
+    history[-1]["by"] = "agent"
+    session.request.side_effect = [reset, read, wait, sealed]
+    with pytest.raises(GymError, match="no sealed independent approval"):
+        mechanical_replay._exercise_case(
+            "container", {}, proof, case, {"attempt": 1}, row, prepared
+        )
+
+
+def test_req_e5_runner_mounts_only_verified_ephemeral_private_file(tmp_path, monkeypatch):
+    from anvil.rlgym.runs import openenv
+
+    path = tmp_path / "inputs.json"
+    path.write_bytes(b"{}")
+    digest = jcs_sha256({})
+    spawn = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(openenv.images, "_run", spawn)
+    monkeypatch.setenv("ANVIL_FIXTURE_MODE", "true")
+    monkeypatch.setenv("ANVIL_LIVE_PROVIDERS_ENABLED", "false")
+    openenv.start_container("test", "image", fixture_review=(path, digest))
+    args = spawn.call_args.args[0]
+    assert args[args.index("--network") + 1] == "none"
+    assert args[args.index("--mount") + 1].endswith("/run/adi-fixture-review/inputs.json,readonly")
+    assert f"SIMULATOR_FIXTURE_REVIEW_SHA256={digest}" in args
+    assert "SIMULATOR_FIXTURE_REVIEW_ENABLED=true" in args
+    path.write_bytes(b'{"changed":true}')
+    with pytest.raises(GymError, match="isolated fixture mode and exact bytes"):
+        openenv.start_container("test", "image", fixture_review=(path, digest))
+    spawn.assert_called_once()
