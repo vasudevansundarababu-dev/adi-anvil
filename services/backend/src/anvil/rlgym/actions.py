@@ -25,6 +25,7 @@ from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import Actor, Ctx, GymError, require, system_scope
+from anvil.rlgym.v3.archive import require_writable_runs
 
 log = logging.getLogger(__name__)
 
@@ -37,12 +38,14 @@ class JobCtx(Ctx):
 def _rescore(ctx, run_id, params):
     from anvil.rlgym.runs import service
 
+    require_writable_runs(ctx.c, ctx.ws, run_id)
     return service.rescore(ctx, run_id, params)
 
 
 def _draft_rescore(ctx, run_id, params):
     from anvil.rlgym.scoring import workbench
 
+    require_writable_runs(ctx.c, ctx.ws, run_id)
     return workbench.rescore_with_drafts(ctx, run_id, params.get("draft_ids") or [])
 
 

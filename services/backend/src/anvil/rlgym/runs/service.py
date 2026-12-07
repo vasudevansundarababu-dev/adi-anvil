@@ -13,7 +13,9 @@ so, and its scores are synthetic, never model performance.
 import datetime as dt
 import logging
 import statistics
+from decimal import Decimal
 
+from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym import integrations
@@ -2678,6 +2680,8 @@ def save_comparison(ctx, body):
         "These runs are not comparable",
         checks=result["checks"],
     )
+    # The comparison preview sends Decimal ledger amounts as exact strings.
+    result = jsonable_encoder(result, custom_encoder={Decimal: str})
     cid = new_id("cmp-")
     ctx.c.execute(
         "INSERT INTO runs.comparisons(id,workspace_id,baseline_run_id,compared_run_id,result,result_sha256,saved_by) VALUES(%s,%s,%s,%s,%s,%s,%s)",

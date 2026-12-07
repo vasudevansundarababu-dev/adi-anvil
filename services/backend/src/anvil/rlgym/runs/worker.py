@@ -573,7 +573,7 @@ def start_lanes(ws):
     instance. A lane whose instance can't start errors its own episodes only; the other lanes go on."""
     while True:
         with system_scope(ws) as c:
-            lanes.lock_starts(c, ws)
+            lanes.lock_lifecycle(c, ws)
             if lanes.active_count(c, ws) >= lanes.settings(c, ws)["max_lanes"]:
                 return
             lane = lanes.next_waiting(c, ws, _live_ok())
@@ -598,7 +598,7 @@ def start_lanes(ws):
                 )
                 c.rollback()
                 set_scope(c, ws)
-                lanes.lock_starts(c, ws)
+                lanes.lock_lifecycle(c, ws)
                 c.execute(
                     """UPDATE runs.episodes SET state='errored', last_error=%s
                        WHERE run_id=%s AND system_id=%s AND system_version=%s AND state='queued'""",
@@ -651,6 +651,7 @@ def finish_lanes(ws):
     """A lane with nothing left (or whose run ended or was cancelled, with nothing running) stops its instance and
     frees its slot."""
     with system_scope(ws) as c:
+        lanes.lock_lifecycle(c, ws)
         for lane in lanes.finished(c, ws):
             if lane["instance_id"]:
                 inst = c.execute(
@@ -1045,7 +1046,7 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 ):
                     metric_incidents.add(incident)
             entry = {"step": step, "tool": tool, "args": args, "observation": obs}
-            if metric_protocol and on_openenv:
+            if metric_protocol:
                 if trace_identity is not None:
                     entry["studio_trace_identity"] = trace_identity
                 if isinstance(metadata, dict) and metadata.get("schema") == TELEMETRY:
@@ -1690,6 +1691,9 @@ def score_pending(ws, limit=25):
 def finish_runs(ws):
     finished = []
     with system_scope(ws) as c:
+        # Lane finalization locks the lane before its instance. Run finalization visits instances before lanes.
+        # Take their common lock before either set of rows to avoid opposite lock ordering across coordinators.
+        lanes.lock_lifecycle(c, ws)
         for run in c.execute(
             """SELECT r.* FROM runs.runs r WHERE r.workspace_id=%s AND r.state='running'
                AND NOT EXISTS (SELECT 1 FROM runs.episodes e WHERE e.run_id=r.id AND e.state IN ('queued','running','scoring'))

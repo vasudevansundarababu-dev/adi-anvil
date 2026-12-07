@@ -6,8 +6,9 @@ from fastapi import APIRouter, Body, Query, Request
 from fastapi.responses import Response
 
 from anvil.rlgym.common import idempotent, require, scope
-from anvil.rlgym.results import benchmark, jobs, report, service
+from anvil.rlgym.results import benchmark, jobs, report, service, skills
 from anvil.rlgym.routes import W, ok
+from anvil.rlgym.v3.archive import require_writable_runs
 
 
 def routes():
@@ -33,7 +34,7 @@ def routes():
                 {
                     "header": report.header(d),
                     **benchmark.scorecard(d),
-                    "agent_skills": (d.pass_row.get("skill_profile") or {}).get("profile", {}),
+                    "agent_skills": skills.benchmark_profile(d),
                 },
                 request,
             )
@@ -185,6 +186,9 @@ def routes():
     @r.post(W + "/packages", status_code=201)
     def package(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws) as ctx:
+            run_ids = body.get("run_ids")
+            if isinstance(run_ids, list):
+                require_writable_runs(ctx.c, ctx.ws, *run_ids)
             return ok(
                 idempotent(
                     ctx,
