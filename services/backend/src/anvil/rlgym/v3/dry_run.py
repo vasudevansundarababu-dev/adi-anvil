@@ -372,8 +372,14 @@ def admission(ctx, body):
     )
     if (readable.get("dry_run") or {}).get("synthetic_control") is not True:
         return refused("The compiled bundle does not authorize synthetic replay")
+    from anvil.rlgym.v3.governed_run import proposed_model
+
     coverage_actor = (readable.get("coverage_approvals") or {}).get("approver") or {}
     marker = coverage_actor.get("approver_kind") == "fixture"
+    if proposed_model(readable) and not marker:
+        return refused(
+            "A proposed Studio canonical model requires explicitly marked fixture approval"
+        )
     reference = body.get("authoring_fixture")
     proof = None
     if marker or reference is not None:
