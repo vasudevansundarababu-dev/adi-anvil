@@ -75,3 +75,26 @@ def test_req_g4_fixture_trace_observes_actual_route_and_read_values():
     assert observation["completion_kind"] == "finish"
     assert observation["elapsed_ms"] >= 0
     assert result.deferred_checks == ()
+
+    from anvil.rlgym.v3 import dry_run
+
+    incident = {
+        "synthetic_control": True,
+        "source_case_id": "fixture",
+        "operation": "read:record.field",
+        "incident": "retryable-read",
+    }
+    for retry in (True, False):
+        interrupted = build(
+            row,
+            {"sha256": "a" * 64},
+            domain,
+            checks,
+            [],
+            "attempt-2",
+            completion_kind="finish",
+            recovery=incident,
+            retry_recovery=retry,
+        )
+        assert dry_run._telemetry(interrupted)["incidents"] == [incident["incident"]]
+        assert dry_run._recovered(interrupted, incident) is retry

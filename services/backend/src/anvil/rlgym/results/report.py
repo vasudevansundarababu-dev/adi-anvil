@@ -1823,6 +1823,8 @@ def delivered_as(c, manifest):
 
 def scoring_note(m):
     """One line on the scale the run used. D-036: S7's points and threshold when its tasks carry a profile."""
+    if m.get("synthetic_control") is True and m.get("provider_mode") == "not_invoked":
+        return "Scripted fixture case verdict: pass 100, fail 0. Excluded cases have no score."
     profs = [t["scoring"] for t in m.get("tasks") or [] if t.get("scoring")]
     unread = [t for t in m.get("tasks") or [] if t.get("scoring_unreadable")]
     if not profs:

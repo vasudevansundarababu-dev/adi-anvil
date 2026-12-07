@@ -127,6 +127,20 @@ def _metric_evidence(d, episodes, episode_id):
 def scorecard(d, rows=None):
     """Use recorded measurements. Missing protocols never see mock or inferred scores."""
     rows = index(d) if rows is None else rows
+    fixture = (
+        d.manifest.get("synthetic_control") is True
+        and d.manifest.get("provider_mode") == "not_invoked"
+    )
+    if fixture:
+        excluded = {
+            e["id"]
+            for e in d.cases
+            if any(
+                isinstance(reason, dict) and reason.get("verdict") == "fixture_excluded"
+                for reason in (e.get("blocked_reasons") or [])
+            )
+        }
+        rows = [r for r in rows if r["episode_id"] not in excluded]
     spends = {
         m["system_id"]: d.c.execute(
             """SELECT count(*) n, coalesce(sum(l.cost_usd),0) cost
@@ -221,6 +235,11 @@ def scorecard(d, rows=None):
                 reason=("No verified successes. " if not counts["passed"] else "")
                 + "Ledger includes recorded estimates for ambiguous calls.",
             )
+            if fixture:
+                vals["E13"]["note"] = (
+                    "Synthetic token receipts at zero price. Excludes harness faults."
+                )
+                vals["E13"]["synthetic_control"] = True
         samples = [
             t / 1000
             for r in mine
@@ -237,6 +256,15 @@ def scorecard(d, rows=None):
             }
         values[sid] = vals
     return {
+        **(
+            {
+                "synthetic_control": True,
+                "provider_mode": "not_invoked",
+                "excluded_episodes": len(excluded),
+            }
+            if fixture
+            else {}
+        ),
         "metrics": [
             {
                 "id": key,

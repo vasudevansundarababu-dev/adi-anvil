@@ -95,11 +95,24 @@ class _CaseState:
 
 
 def build(
-    replay_row, domain_ref, domain, checks, human_reviews, attempt_id, *, completion_kind=None
+    replay_row,
+    domain_ref,
+    domain,
+    checks,
+    human_reviews,
+    attempt_id,
+    *,
+    completion_kind=None,
+    recovery=None,
+    retry_recovery=True,
 ):
     """Execute the compiled reference plan against an isolated fixture state machine."""
     case, truth, problem = (replay_row[key] for key in ("case", "truth", "problem"))
     case_id = case["case_id"]
+    if recovery is not None and (
+        recovery.get("synthetic_control") is not True or recovery.get("source_case_id") != case_id
+    ):
+        raise ValueError("Recovery scope differs from the fixture case")
     if truth["case_id"] != case_id:
         raise ValueError("Fixture case truth has the wrong identity")
     steps = truth["valid_plan"]["steps"]
@@ -149,6 +162,49 @@ def build(
                 else []
             )
             continue
+        if (
+            recovery
+            and step == recovery["operation"]
+            and not any("incident" in item for item in measurements)
+        ):
+            rejected = call_id + "-incident"
+            result_ref = f"observation/{rejected}"
+            outputs[result_ref] = {
+                "status": "rejected",
+                "recoverable_incident": recovery["incident"],
+            }
+            requested = {"field": action["target"]} if effect == "READ" else action["parameters"]
+            calls.append(
+                {
+                    "call_id": rejected,
+                    "tool": "fixture.operation",
+                    "args": requested,
+                    "result_ref": result_ref,
+                    "at": _AT,
+                    "effect": effect,
+                }
+            )
+            events.append(
+                {
+                    **event,
+                    "call_id": rejected,
+                    "fields": [],
+                    "values": {},
+                    "parameters": {},
+                    "applied": False,
+                    "result_ref": result_ref,
+                }
+            )
+            measurements.append(
+                {
+                    "call_id": rejected,
+                    "validation": "invalid",
+                    "incident": recovery["incident"],
+                    "elapsed_ms": (monotonic_ns() - started) // 1_000_000,
+                }
+            )
+            if not retry_recovery:
+                break
         if effect == "READ":
             params = {"field": action["target"]}
             changes = {field: case["facts"][field] for field in action["fields"]}

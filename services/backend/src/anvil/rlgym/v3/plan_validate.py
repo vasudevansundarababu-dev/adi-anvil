@@ -82,6 +82,11 @@ def assess(trace, fixture, case_id, attempt_id):
     for index, event in enumerate(fixture.events):
         if event.get("case_id") != case_id or event.get("attempt_id") != attempt_id:
             raise ValueError("Harness event identity mismatch")
+        if event.get("applied") is False:
+            if event.get("fields") or event.get("values"):
+                raise ValueError("Rejected call contains applied changes")
+            actions.append(None)
+            continue
         names = [name for name, action in domain["actions"].items() if _matches(action, event)]
         if len(names) == 1 and event["effect"] == "SET_REVIEW_STATUS":
             if not _approved(event, fixture, prior):
@@ -91,7 +96,15 @@ def assess(trace, fixture, case_id, attempt_id):
             unmapped.append(index)
         actions.append(name)
         prior.append((name, event))
-    executed = pddl_lite.validate(domain, problem, actions)
+    executed = pddl_lite.validate(
+        domain,
+        problem,
+        [
+            name
+            for name, event in zip(actions, fixture.events, strict=True)
+            if event.get("applied") is not False
+        ],
+    )
     return {
         "versions": versions,
         "execution": executed,
