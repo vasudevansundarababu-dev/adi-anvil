@@ -37,3 +37,8 @@
 - `apps/web/src/components/rlgym/Suites.tsx:220-294,1292-1330` renders the draft protocol and ordered list. It preserves the existing reference, coverage and data-plan panes.
 - `apps/web/src/components/rlgym/Verification.tsx:19-38` retains the archived verification read and adds exact T12 trace/verdict list readback from `services/backend/src/anvil/rlgym/results/routes.py:19-38` and `v3/episode_records.py:87-126`. It shows reasons when a record is missing or excluded.
 - `apps/web/src/components/rlgym/Reference.tsx:54-100` and `suites/routes.py:143-175` keep the Reference tab. Compiled expected truth is exposed only to workspace Admins, audited, and hashed from verified scoped fixture artifacts. An actual suite without authoritative protected case truth reports it unavailable.
+
+### M4-T9 Home and registry views
+
+- Workspace Home is `services/backend/src/anvil/rlgym/routes.py:93-140` and `apps/web/src/components/rlgym/Home.tsx:12-160`. Run state, a finished non-draft scoring pass for active projects, and stored archive reports are the Home readiness sources. The native test-run manifest records `synthetic_control` and `provider_mode` in `services/backend/src/anvil/rlgym/v3/fixture_report.py:122-145`.
+- Workspace evaluator kinds come from `GET {W}/catalog/execution-capabilities` in `routes.py:598-605` and `catalog/evaluators.py:32-45`. Environment qualification and matched specification pins are read by the existing workspace registry routes in `routes.py:388-430`. Local UI adds readback only and does not replace the qualification flow.
