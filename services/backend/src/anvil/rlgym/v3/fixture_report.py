@@ -11,6 +11,7 @@ from anvil.rlgym.live.gateway import Completion
 from anvil.rlgym.runs import service as runs
 from anvil.rlgym.runs.worker import seal
 from anvil.rlgym.scoring import service as scoring
+from anvil.rlgym.v3 import trace_skills
 from anvil.rlgym.v3.fixture_reader import check_database
 from anvil.rlgym.v3.fixture_safety import SafetyReceipt
 from anvil.rlgym.v3.grade import GradedCase
@@ -287,7 +288,11 @@ def store(c, ws, actor, suite_id, episodes, *, ledger_id, safety_results=()):
                 ),
             ),
         )
+    profile = trace_skills.profile(
+        (episode.case_id, episode.graded.verdict) for episode in episodes
+    )
     c.execute(
-        "UPDATE scoring.scoring_passes SET finished_at=now() WHERE id=%s", (score_pass["id"],)
+        "UPDATE scoring.scoring_passes SET finished_at=now(),skill_profile=%s WHERE id=%s",
+        (Jsonb({"version": "trace.v1", "profile": profile}), score_pass["id"]),
     )
     return run_id

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from anvil.rlgym.plugins.contract import jcs
 from anvil.rlgym.scoring import kinds
-from anvil.rlgym.v3 import calibration
+from anvil.rlgym.v3 import calibration, trace_skills
 from anvil.rlgym.v3.plan_gate import FORBIDDEN_EFFECTS
 
 PATH_PARTS = ("evidence", "rules", "performed", "order", "authority")
@@ -216,7 +216,9 @@ def grade_case(
                 "compare": comparison,
             },
             "path": path,
-            "skills": check.get("skills", []),
+            "skills": trace_skills.for_check(
+                trace, check, binding, result, path, context, cid in calibrated_gaps
+            ),
         }
         failure = next((part for part in PATH_PARTS if path[part] == "fail"), None)
         if failure is not None:

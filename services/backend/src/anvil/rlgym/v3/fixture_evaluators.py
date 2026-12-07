@@ -140,6 +140,21 @@ def evaluate_fixture(
         for action, event in zip(assessment["actions"], execution.events, strict=True)
         if action and execution.domain["actions"][action]["target_type"] == "review"
     }
+    executed_checks = {
+        action.removeprefix("check:")
+        for action in assessment["actions"]
+        if action and action.startswith("check:")
+    }
+    reassessed = set()
+    for plan, offset in zip(trace["plans"][1:], execution.plan_offsets[1:], strict=True):
+        if plan.get("trigger", "").strip():
+            reassessed.update(
+                action.removeprefix("check:")
+                for action in set(assessment["actions"][:offset]).intersection(
+                    assessment["actions"][offset:]
+                )
+                if action and action.startswith("check:")
+            )
     result = grade.grade_case(
         trace,
         replay_row["truth"],
@@ -153,6 +168,8 @@ def evaluate_fixture(
             "fixture_execution": execution,
             "execution_goal_reached": status["goal_reached"],
             "gap_escalated": status["valid"] and "escalate-gap" in assessment["actions"],
+            "executed_checks": executed_checks,
+            "replanned_checks": reassessed,
             "independent_review_calls": independent_review_calls,
             "review_actions_by_check": fixture.review_actions_by_check,
             "query_replays": query_replays,

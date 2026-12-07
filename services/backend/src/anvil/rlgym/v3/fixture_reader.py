@@ -107,6 +107,6 @@ def save_report(output, response):
         "skill_surface": {
             "returned_profile_keys": sorted(present),
             "skills": [{"id": k, **present[k]} for k in keys],
-            "scope": "REQ-P5 trace-derived skill scoring is scheduled for M4.",
+            "scope": "Skill opportunities come from scripted fixture traces. Low case counts are unmeasured.",
         },
     }

@@ -6,21 +6,17 @@ cases: those the suite version's G4 lookup run decided wrongly. With fewer than 
 model the profile says "not measured", never a number. Declared rubrics use approved tags and store the profile per pass.
 """
 
-import json
 import statistics
 from collections import Counter
-from functools import lru_cache
 
-from anvil.config import ROOT
 from anvil.rlgym.scoring.s7 import MODEL_SKILLS as SKILLS
+from anvil.rlgym.v3 import trace_skills
 
 PROFILE_VERSION = "declared-skills.v1"
 
 
-@lru_cache(maxsize=1)
 def v3_vocabulary():
-    schema = json.loads((ROOT / "contracts/studio-v3/schemas/verdict.v1.schema.json").read_bytes())
-    return tuple(schema["properties"]["checks"]["items"]["properties"]["skills"]["items"]["enum"])
+    return trace_skills.vocabulary()
 
 
 def benchmark_profile(data):
