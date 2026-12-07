@@ -13,7 +13,7 @@
 | REQ-P2 | M1-T6 | contracts/studio-v3/schemas/plan.v1.schema.json | test_req_i2_positive_fixture_schema; test_req_i2_req_p2_fixture_workflow_controls | met |
 | REQ-E5 | M1-T6; M3 runtime | contracts/studio-v3/schemas/conformance.v1.schema.json | test_req_i2_positive_fixture_schema via shared validator setup | partial |
 | REQ-I1 | M1 onwards | contracts/studio-v3/SHA256SUMS | test_req_i2_vendored_bytes_match_studio_and_profile_pin | partial |
-| REQ-I2 | M1-T6 | contracts/studio-v3/, services/backend/tests/contract/test_req_i2_studio_contracts.py | test_req_i2_vendored_bytes_match_studio_and_profile_pin; test_req_i2_positive_fixture_schema; test_req_i2_exact_negative_schema_pointer | met |
+| REQ-I2 | M1-T6 | contracts/studio-v3/, services/backend/tests/contract/test_req_i2_studio_contracts.py | test_req_i2_vendored_bytes_match_studio_and_profile_pin; test_req_i2_positive_fixture_schema; test_req_i2_exact_negative_schema_pointer; test_req_i2_all_schema_references_resolve_offline; test_req_i2_compiled_bundle_nonempty_release_gate | met |
 | REQ-I3 | M1-T1, Studio M1-T8 | SNAPSHOT-BASE/routes.json | T1 repeat generation; Studio route parity pending | partial |
 | REQ-I4 | M1 onwards | — | — | not started |
 | REQ-I5 | M3–M6 | — | — | not started |

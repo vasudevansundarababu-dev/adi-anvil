@@ -6,10 +6,11 @@ from pathlib import Path, PurePosixPath
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
+from referencing.exceptions import Unresolvable
 
 VENDOR = Path(__file__).resolve().parents[4] / "contracts/studio-v3"
-STUDIO_COMMIT = "22675e6eb68d389538d2ef1242f68362bb0a29d0"
-MANIFEST_SHA256 = "b9f53ffe89f11a2e2bd5f3fe42b4471ef97198f934760aadfedda3d02828012a"
+STUDIO_COMMIT = "16f8884d743e816a73789b4b2e080bab065a8201"
+MANIFEST_SHA256 = "f4357c6eb3b60e5ecbdf93b379d2cad2afc4abb0c90124f453019ab76ca172dd"
 PROFILE_SHA256 = "b956cb835dd40b60792cda353de6943718ff3ce20c4d23eb3f7e383b0de6741c"
 SUITES = ("aml-uc1", "aml-uc2", "aml-uc3", "aml-uc4", "kyc-k1", "kyc-k2", "kyc-k3", "kyc-k4")
 FIXTURES = {
@@ -62,14 +63,14 @@ def canonical_bytes():
     )
     names = {path.relative_to(VENDOR).as_posix() for path in all_files}
     assert names == {*entries, "SHA256SUMS"}
-    assert len(entries) == 84
+    assert len(entries) == 85
     for name, digest in entries.items():
         assert sha256((VENDOR / name).read_bytes()).hexdigest() == digest, name
     return entries
 
 
 @pytest.fixture(scope="module")
-def validator(canonical_bytes):
+def schema_registry(canonical_bytes):
     documents = {
         Path(name).name.removesuffix(".schema.json"): read(VENDOR / name)
         for name in canonical_bytes
@@ -83,14 +84,77 @@ def validator(canonical_bytes):
     registry = Registry().with_resources(
         (document["$id"], Resource.from_contents(document)) for document in documents.values()
     )
+    return documents, registry
+
+
+@pytest.fixture(scope="module")
+def validator(schema_registry):
+    documents, registry = schema_registry
     return lambda name: Draft202012Validator(
         documents[name], registry=registry, format_checker=FormatChecker()
     )
 
 
 def test_req_i2_vendored_bytes_match_studio_and_profile_pin(canonical_bytes):
-    assert sum(name.startswith("schemas/") for name in canonical_bytes) == 15
+    assert sum(name.startswith("schemas/") for name in canonical_bytes) == 16
     assert canonical_bytes["schemas/rlgym.enterprise-metrics.v1.schema.json"] == PROFILE_SHA256
+
+
+def test_req_i2_all_schema_references_resolve_offline(schema_registry):
+    documents, registry = schema_registry
+
+    def references(value, path=()):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                position = (*path, key)
+                if key in ("$ref", "$dynamicRef", "$recursiveRef"):
+                    yield pointer(position), child
+                else:
+                    yield from references(child, position)
+        elif isinstance(value, list):
+            for index, child in enumerate(value):
+                yield from references(child, (*path, index))
+
+    missing = []
+    for name, document in documents.items():
+        resolver = registry.resolver(document["$id"])
+        for path, ref in references(document):
+            try:
+                resolver.lookup(ref)
+            except Unresolvable:
+                missing.append(f"{name}{path} → {ref}")
+    assert not missing, "\n".join(missing)
+
+
+def test_req_i2_compiled_bundle_nonempty_release_gate(validator):
+    digest = "a" * 64
+    issue = {
+        "code": "FIXTURE_GATE",
+        "path": "/template/key",
+        "blocking": True,
+        "owner": "Anvil",
+        "message": "Synthetic release gate finding",
+        "action": "Review the fixture",
+    }
+    bundle = {
+        "template": {"key": "fixture", "version": 1, "sha256": digest},
+        "compiler_version": 1,
+        "gozen_graphs": [],
+        "pddl_domain": {"sha256": digest, "ref": "fixture-domain"},
+        "evaluator_configs": [],
+        "path_configs": [],
+        "reference_plans": [],
+        "metric_protocol_ref": {"sha256": digest},
+        "readable_tables_ref": "fixture-tables",
+        "release_gate_results": [issue],
+    }
+    compiled = validator("compiled-bundle.v1")
+    compiled.validate(bundle)
+    issue["owner"] = "invalid-owner"
+    errors = {
+        (pointer(error.absolute_path), error.validator) for error in compiled.iter_errors(bundle)
+    }
+    assert errors == {("/release_gate_results/0/owner", "enum")}
 
 
 def test_req_i2_req_t1_req_t2_req_t3_fixture_inventory(canonical_bytes, validator):

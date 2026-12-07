@@ -1,4 +1,4 @@
-# M1 report — rlgym (local implementation complete)
+# M1 report — rlgym (local implementation verified)
 
 ## 1. Identity
 
@@ -21,7 +21,7 @@
 | REQ-P2 | met | M1-T6 | `test_req_i2_positive_fixture_schema` and `test_req_i2_req_p2_fixture_workflow_controls`. |
 | REQ-E5 | partial | M1-T6 | Pinned conformance schema meta-validated in `test_req_i2_positive_fixture_schema` setup. Runtime conformance belongs to M3. |
 | REQ-I1 | partial | M1-T6 | `test_req_i2_vendored_bytes_match_studio_and_profile_pin`; runtime integrations remain later scope. |
-| REQ-I2 | met | M1-T6 | `test_req_i2_vendored_bytes_match_studio_and_profile_pin`, `test_req_i2_positive_fixture_schema`, `test_req_i2_exact_negative_schema_pointer`. |
+| REQ-I2 | met | M1-T6 | `test_req_i2_vendored_bytes_match_studio_and_profile_pin`, `test_req_i2_positive_fixture_schema`, `test_req_i2_exact_negative_schema_pointer`, `test_req_i2_all_schema_references_resolve_offline`, `test_req_i2_compiled_bundle_nonempty_release_gate`. |
 | REQ-I3 | partial | M1-T1 / Studio T8 | Gym inventory contains 318 HTTP pairs. Studio owns client route parity and the accepted E-1 exception. |
 | REQ-I4 | no new endpoint | M1 | Snapshot route diff is empty. New mutation endpoint contracts belong to their implementing tasks. |
 | REQ-I5 | not started | M3–M6 | A-13 requires runtime product handoffs through integration APIs pinned by SHA-256. |
@@ -62,10 +62,10 @@ It names violations by file and line. The current scope is the sole new
 Gym core source path created during T3.
 
 M1-T6 copied the exact Studio contract blobs at
-`22675e6eb68d389538d2ef1242f68362bb0a29d0`. The vendored `SHA256SUMS` is the
+`16f8884d743e816a73789b4b2e080bab065a8201`. The vendored `SHA256SUMS` is the
 unchanged Studio manifest, SHA-256
-`b9f53ffe89f11a2e2bd5f3fe42b4471ef97198f934760aadfedda3d02828012a`.
-Gym verified 84 hashes covering 15 schemas, eight use-case folders and the
+`f4357c6eb3b60e5ecbdf93b379d2cad2afc4abb0c90124f453019ab76ca172dd`.
+Gym verified 85 hashes covering 16 schemas, eight use-case folders and the
 invalid-fixture set. All eight folders passed local schema and workflow
 fixture controls. The four schema-invalid files rejected with their promised
 pointer and keyword:
@@ -76,6 +76,13 @@ pointer and keyword:
 | Unknown check result | `/result_type` | `enum` |
 | Template with a forbidden tool | Empty string, document root | `additionalProperties` |
 | Unknown trace effect | `/calls/0/effect` | `enum` |
+
+The corrected receipt adds `common.v1.schema.json`. All 84 preceding files
+are byte-identical. The original pack rejected the reference-closure test
+because five validation-issue properties reference that missing schema.
+The corrected pack resolves every reference offline. A nonempty
+`compiled-bundle.v1` release-gate issue validates, and an invalid owner
+rejects at `/release_gate_results/0/owner` with keyword `enum`.
 
 The KYC READMEs describe synthetic rehearsal inputs. K1 uses synthetic tool
 references, timestamps, values and verdict controls. K2 uses a synthetic
@@ -157,8 +164,7 @@ None.
 
 ## 7. Not done, stubs, deviations
 
-All locally assigned implementation tasks are complete. The Gym draft PR
-follows the Studio draft. Integration route E-1 remains the permitted
+The Gym draft PR follows the Studio draft. Integration route E-1 remains the permitted
 exception for Studio T8. A-13 runtime handoffs and M2 require their own
 milestone gates. No live product calls, deployment, paid runs or merge.
 
@@ -172,7 +178,7 @@ Q-1 through Q-7 are in shared comms and summarized in `M1-ASSUMPTIONS.md`.
 | --- | --- |
 | 1. Branch and base | T0 recorded target and base. Draft review follows Studio's draft. |
 | 2. Baseline artifacts | T1 snapshot and offline generator committed. |
-| 3. Valid and invalid fixtures | 8/8 in Gym and 4/4 exact schema-negative pointer outcomes. Cross-repo sign-off is with the Coordinator. |
+| 3. Valid and invalid fixtures | 8/8 in Gym, 4/4 exact schema-negative pointer outcomes, all schema references resolved offline, and a nonempty compiled-bundle issue verified. |
 | 4. Archive | 53 T3 checks passed, including stored report bytes, preserved rows, and migration replay. |
 | 5. Client route parity | Gym's 318 pairs unchanged. Studio T8 owns client comparison and the permitted E-1 gap. |
 | 6. Domain deny-list | T7 checks pass for the listed Gym core source path. |
