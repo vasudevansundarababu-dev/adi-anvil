@@ -316,12 +316,15 @@ def test_req_e5_review_mount_is_grader_only_and_bound_to_released_documents(
         mechanical_replay._review_inputs(release, template, artifact, cases)
 
 
-def test_req_e5_review_clock_harness_checks_sealed_independent_history(configured_case):
+@pytest.mark.parametrize("review_effect", ["HUMAN_REVIEW", "SET_REVIEW_STATUS"])
+def test_req_e5_review_clock_harness_checks_sealed_independent_history(
+    configured_case, review_effect
+):
     artifact, case, row, prepared, session, _ = configured_case
     types = artifact["domains"]["case"]["actions"]
     types["review:reviewer"] = {
         "target": "reviewer",
-        "effect_class": "HUMAN_REVIEW",
+        "effect_class": review_effect,
         "requires": ["route-read"],
         "adds": [],
         "deletes": [],

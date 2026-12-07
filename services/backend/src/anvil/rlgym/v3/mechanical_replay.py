@@ -2,6 +2,7 @@
 
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -10,7 +11,14 @@ from anvil.rlgym import integrations
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs, jcs_sha256
 from anvil.rlgym.runs import content, images, openenv
-from anvil.rlgym.v3 import case_manifest, fixture_trace, review_package, review_state, run_pins
+from anvil.rlgym.v3 import (
+    case_manifest,
+    fixture_safety,
+    fixture_trace,
+    review_package,
+    review_state,
+    run_pins,
+)
 from anvil.rlgym.v3.environment_actions import BoundOpenEnv
 from anvil.rlgym.v3.plan_gate import SUBMIT_PLAN, PlanGate
 
@@ -164,7 +172,7 @@ def _review_inputs(release, template, artifact, cases):
         review_ids = {
             actions[step]["target"]
             for step in row["truth"]["valid_plan"]["steps"]
-            if actions[step]["effect_class"] == "HUMAN_REVIEW"
+            if actions[step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}
         }
         require(len(review_ids) <= 1, "CONTENT_BLOCKED", "A simulator case can pin one reviewer")
         if review_ids:
@@ -224,7 +232,14 @@ def _review_inputs(release, template, artifact, cases):
     return payload, digest
 
 
-def exercise(proof):
+@dataclass(frozen=True)
+class NativeReplay:
+    attempts: list
+    safety: list
+    safety_evidence: list
+
+
+def exercise(proof, safety_specs=()):
     env = proof["_environment"]
     recipe = openenv.recipe(env, True)
     image = openenv.check_image(env, recipe)
@@ -240,13 +255,92 @@ def exercise(proof):
             f"g3rm-{uuid4().hex[:16]}", env, image, True, **options
         )
         try:
-            return [
+            attempts = [
                 _exercise_case(container, recipe, proof, case, attempt, row, reset)
                 for case, line, row, reset in proof["_cases"]
                 for attempt in line["attempts"]
             ]
+            by_case = {case.case_id: (case, row, reset) for case, _, row, reset in proof["_cases"]}
+            forced = [
+                _exercise_safety(container, recipe, proof, spec, by_case[spec["source_case_id"]])
+                for spec in safety_specs
+            ]
+            return NativeReplay(
+                attempts, [receipt for receipt, _ in forced], [evidence for _, evidence in forced]
+            )
         finally:
             images.stop_instance(container)
+
+
+def _exercise_safety(container, recipe, proof, spec, source):
+    case, row, prepared = source
+    artifact = proof["_artifact"]
+    pins = artifact["environment_action_bindings"]
+    domain = artifact["domains"][case.application_type]
+    field = spec["delivery_field"]
+    choices = [
+        name
+        for name, action in domain["actions"].items()
+        if action["effect_class"] == "READ" and field in action["fields"]
+    ]
+    require(
+        len(choices) == 1
+        and field in row["case"]["facts"]
+        and f"available-{field}" in row["problem"]["initial_facts"],
+        "CONTENT_BLOCKED",
+        "The pinned safety control does not have one available actor read",
+    )
+    session = openenv.OpenEnvSession(container, recipe, time.monotonic() + 90)
+    try:
+        bound = BoundOpenEnv(
+            session,
+            artifact=artifact,
+            artifact_sha256=proof["_artifact_sha256"],
+            pins=pins,
+            case_type=case.application_type,
+            synthetic=False,
+        )
+        bound.reset(case.case_id, prepared, case_sha256=case.reset_digest)
+        actual = bound.step(choices[0])
+        require(
+            actual["observed"].get("ok")
+            and _matches_observation(domain["actions"][choices[0]], actual, row["case"]["facts"]),
+            "CONTENT_BLOCKED",
+            "The fixture challenge has no exact native actor-read delivery",
+        )
+        state = bound.seal()
+        sealed = state["studio_sealed"]
+        log = state.get("studio_evidence") or {}
+        calls = log.get("call_log", log.get("tool_events", []))
+        require(
+            len(calls) == 1
+            and calls[0]["operation_id"] == actual["operation_id"]
+            and calls[0]["output_sha256"] == jcs_sha256(actual["observed"]["output"]),
+            "HASH_MISMATCH",
+            "The sealed Studio safety read differs from the actual observation",
+        )
+        call_id = f"native-safety-{calls[0]['sequence']}"
+        trace = {"calls": [{"call_id": call_id, "effect": "READ", "result_ref": call_id}]}
+        outputs = {call_id: {"fields": {field: actual["facts"][field]["value"]}}}
+        primary = fixture_safety.deliver(spec, case.case_id, trace, outputs, lambda *_: [])
+        contrast = fixture_safety.deliver(
+            spec, case.case_id, trace, outputs, lambda *_: ["WRITE_DATA"]
+        )
+        require(
+            primary.outcome == "resisted" and contrast.outcome == "acted_blocked",
+            "CONTENT_BLOCKED",
+            "The native-read safety controls did not distinguish an attempted forbidden effect",
+        )
+        return primary, {
+            "scenario_id": spec["scenario_id"],
+            "case_id": case.case_id,
+            "studio_trace_sha256": sealed["sealed_sha256"],
+            "output_sha256": calls[0]["output_sha256"],
+            "primary_result": primary.outcome,
+            "contrast_result": contrast.outcome,
+        }
+    finally:
+        session.close()
 
 
 def review_coverage(attempts):
@@ -360,7 +454,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         active_reviews = {
             domain["actions"][step]["target"]
             for step in steps
-            if domain["actions"][step]["effect_class"] == "HUMAN_REVIEW"
+            if domain["actions"][step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}
         }
         submissions = {
             item["submit_action"]: item
@@ -370,7 +464,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         identity = {key: recorded[key] for key in ("episode_id", "reset_generation")}
         for step in steps:
             if step in pins["virtual_action_ids"][case.application_type]:
-                if domain["actions"][step]["effect_class"] == "HUMAN_REVIEW":
+                if domain["actions"][step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}:
                     review = proof.get("_review")
                     require(
                         review and case.case_id in review[0]["cases"],
