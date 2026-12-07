@@ -8,7 +8,8 @@ import pytest
 from anvil.rlgym.v3 import pddl_lite
 
 FIXTURE_ROOT = Path(__file__).resolve().parents[4] / "contracts" / "studio-v3" / "fixtures" / "v3"
-STUDIO_PDDL_SHA256 = "6fe7cecb9819420ade7c618d39a0cf8e4be06c729aa237ac0c92b25d026242f2"
+# Studio 4899361a12f5f7eec08dba95ba4693f4acee73f3 formatted the byte-identical planner.
+STUDIO_PDDL_SHA256 = "917bb51d4dd6a4e4953e94fd7f8b9b33d1f05bf3aba781ee720b482e314aeb32"
 
 
 def test_req_v4_vendored_planner_matches_studio_pin():
