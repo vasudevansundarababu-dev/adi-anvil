@@ -20,6 +20,8 @@ import hashlib
 import json
 import math
 import re
+from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from anvil.rlgym.common import GymError
 
@@ -551,9 +553,39 @@ def _ref_problem(name, ref):
     return None
 
 
+def _qualification_clock(pin, clock_field, subject, profile):
+    if not isinstance(pin, dict) or set(pin) != {"now", "time_zone", "sha256"}:
+        raise GymError("VALIDATION_FAILED", "Qualification clock needs now, time_zone and sha256")
+    clock = {key: pin[key] for key in ("now", "time_zone")}
+    try:
+        if not isinstance(clock["now"], str) or not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?", clock["now"]
+        ):
+            raise ValueError
+        datetime.fromisoformat(clock["now"])
+        ZoneInfo(clock["time_zone"])
+    except (ValueError, TypeError, ZoneInfoNotFoundError):
+        raise GymError(
+            "VALIDATION_FAILED",
+            "Qualification clock needs an exact local ISO timestamp and IANA time zone",
+        ) from None
+    if content_sha256(clock) != pin["sha256"]:
+        raise GymError("HASH_MISMATCH", "Qualification clock differs from its pinned digest")
+    collection, _, field = (clock_field or "").partition(".")
+    if collection != subject.get("collection") or not field:
+        raise GymError(
+            "VALIDATION_FAILED", "Qualification clock needs the spec's subject clock field"
+        )
+    if profile and profile["body"].get("time_zone") != clock["time_zone"]:
+        raise GymError(
+            "VALIDATION_FAILED", "Qualification clock does not use its profile time zone"
+        )
+    return clock
+
+
 def qualification(accepted, version, load):
-    """Resolve the spec, qualification case and any required profile by verified content hash.
-    The reset contains only those parts. The case's own clock stays in effect.
+    """Resolve the spec, qualification case and optional profile or clock by verified hash.
+    Without a declared qualification clock, the case's own clock stays in effect.
     Returns {"block", "sent", "subject", "refs"}. Raises GymError: content the version names that can't be used, or
     the owner's unavailability (REGISTRY_UNAVAILABLE)."""
     accepted = accepted or {}
@@ -608,7 +640,17 @@ def qualification(accepted, version, load):
             "VALIDATION_FAILED",
             "The qualification case names no subject {collection, id_field, id} to read",
         )
-    block, sent = reset_content(spec, case, [profile] if profile else None)
+    clock = (
+        _qualification_clock(
+            q["clock"],
+            ((spec.get("body") or {}).get("input") or {}).get("clock_field"),
+            subject,
+            profile,
+        )
+        if "clock" in q
+        else None
+    )
+    block, sent = reset_content(spec, case, [profile] if profile else None, clock=clock)
     return {
         "block": block,
         "sent": sent,
@@ -617,6 +659,7 @@ def qualification(accepted, version, load):
             "environment_spec": ref(spec),
             "case": ref(case),
             **({"profile": ref(profile)} if profile else {}),
+            **({"clock": {"sha256": q["clock"]["sha256"]}} if clock else {}),
         },
     }
 
