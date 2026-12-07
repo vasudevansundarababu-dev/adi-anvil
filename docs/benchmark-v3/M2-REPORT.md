@@ -24,3 +24,14 @@ missing-member fail
 missing-reference blocked
 exit 0
 ```
+
+## M2-T13 · REQ-E6
+
+The stdio image and the existing Studio HTTP stub validate the same observation schema. A configured incident interrupts one accepted proposal without retaining its write. The next valid attempt can complete and an independent reset permits the configured incident again. Unconfigured cases retain their existing seeds. The runner saves trusted observations from either adapter and removes metadata before returning observations to the candidate.
+
+```text
+$ python -m pytest -p no:cacheprovider -q services/backend/tests/contract/test_req_e6_metric_observation.py
+..                                                                       [100%]
+2 passed in 0.40s
+exit 0
+```
