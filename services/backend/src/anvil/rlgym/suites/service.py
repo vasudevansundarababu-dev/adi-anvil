@@ -2129,7 +2129,7 @@ def view(c, ws, sv_id):
 def _compiled_cohort_counts(c, ws, pid, plan):
     from anvil.rlgym.plugins.contract import jcs_sha256
     from anvil.rlgym.projects.service import get_project_row, project_compilation
-    from anvil.rlgym.v3.compiled_bundle import review_tables
+    from anvil.rlgym.v3.compiled_bundle import review_tables, variant_counts
 
     protocol = (plan or {}).get("enterprise_metrics")
     if not protocol:
@@ -2146,13 +2146,17 @@ def _compiled_cohort_counts(c, ws, pid, plan):
     case_rows = {row["case_id"]: row["row_id"] for row in dry_run.get("ordinary_cases", [])}
     ids = [item["case_id"] for item in protocol["cases"]]
     rows = [coverage[row_id] for case_id in ids if (row_id := case_rows.get(case_id)) in coverage]
+    explicit = variant_counts(tables, ids)
     if len(rows) != len(ids):
-        return None
+        return (
+            None if explicit is None else {"ordered_cases": len(ids), **explicit, "held_out": None}
+        )
     return {
         "ordered_cases": len(ids),
         "withheld": sum(bool(row["withheld_tools"]) for row in rows),
         "injection": sum(row["injection"] for row in rows),
         "held_out": sum(row["held_out"] for row in rows),
+        **(explicit or {}),
     }
 
 

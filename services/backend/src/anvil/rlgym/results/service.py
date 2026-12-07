@@ -263,6 +263,29 @@ def benchmark_view(d, export_scope="summary"):
 
     if d.manifest.get("bundle_sha256") or d.manifest.get("effective_binding"):
         view["governed"] = governed.project(d)
+        if bundle_digest := d.manifest.get("bundle_sha256"):
+            from anvil.rlgym.v3.compiled_bundle import review_tables, variant_counts
+
+            activation = d.c.execute(
+                """SELECT bundle_sha256,envelope,artifacts,receipt FROM catalog.compiled_bundles
+                   WHERE workspace_id=%s AND bundle_sha256=%s AND template_id=%s AND version=%s""",
+                (
+                    d.ws,
+                    bundle_digest,
+                    d.manifest["template"]["id"],
+                    d.manifest["template"]["version"],
+                ),
+            ).fetchone()
+            variants = (
+                variant_counts(review_tables(activation), d.manifest["data_plan"]["case_ids"])
+                if activation
+                else None
+            )
+            view["governed"]["variant_cohorts"] = (
+                variants
+                if variants is not None
+                else governed.unavailable("No structured variant declaration is pinned to this run")
+            )
     return jsonable_encoder(view)
 
 
