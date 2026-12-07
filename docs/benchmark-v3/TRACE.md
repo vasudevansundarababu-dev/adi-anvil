@@ -3,7 +3,7 @@
 | REQ id | Milestone-task | Files (path) | Tests (test id) | Status |
 | --- | --- | --- | --- | --- |
 | REQ-B1 | M1-T0 | M1-REPORT.md | — | not started |
-| REQ-B2 | M1-T3 | — | — | not started |
+| REQ-B2 | M1-T3 | services/backend/migrations/095_v3_archive.sql, services/backend/src/anvil/rlgym/v3/archive.py, apps/web/src/components/rlgym/Projects.tsx | services/backend/tests/contract/test_req_b2_archive.py | met |
 | REQ-B4 | M1-T1 | SNAPSHOT-BASE/ | — | not started |
 | REQ-B5 | M1-T2 | TRACE.md | — | not started |
 | REQ-G3 | M1-T7 | CORE-PATHS.txt | — | not started |

@@ -1,2 +1,3 @@
 # Repository-relative directories containing new Benchmark v3 core source.
 # Add a directory when its source first lands. Existing pre-v3 paths are outside this list.
+services/backend/src/anvil/rlgym/v3

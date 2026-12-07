@@ -39,6 +39,7 @@ STATUS = {
     "UNAUTHENTICATED": 401,
     "FORBIDDEN": 403,
     "CONFLICT": 409,
+    "ARCHIVED_SCHEMA": 409,
     "SIGNATURE_INVALID": 401,
     "KEY_MISSING": 422,
     "BUDGET_EXCEEDED": 409,
@@ -145,6 +146,8 @@ def service_client(request: Request):
 @contextmanager
 def scope(request: Request, slug: str, services=(), people=True):
     """Authenticate the caller, check workspace membership, open one scoped transaction."""
+    from anvil.rlgym.v3.archive import check_path
+
     client = service_client(request)
     if client is not None:
         if client not in services:
@@ -152,7 +155,9 @@ def scope(request: Request, slug: str, services=(), people=True):
         with _connect() as c:
             ws = workspace_row(c, slug)
             _scope(c, ws["id"])
-            yield Ctx(c, ws, Actor(client, "service", client))
+            ctx = Ctx(c, ws, Actor(client, "service", client))
+            check_path(ctx, request)
+            yield ctx
         return
     if not people:
         raise GymError("UNAUTHENTICATED", "Service client key required")
@@ -177,11 +182,7 @@ def scope(request: Request, slug: str, services=(), people=True):
         if not member or member["status"] != "active":
             raise GymError("TENANT_SCOPE_VIOLATION", "Not in this workspace")
         _scope(c, ws["id"])
-        c.execute(
-            "UPDATE admin.users SET last_seen_at=now() WHERE workspace_id=%s AND id=%s",
-            (ws["id"], user["id"]),
-        )
-        yield Ctx(
+        ctx = Ctx(
             c,
             ws,
             Actor(
@@ -192,6 +193,12 @@ def scope(request: Request, slug: str, services=(), people=True):
                 member["binding_approver"],
             ),
         )
+        check_path(ctx, request)
+        c.execute(
+            "UPDATE admin.users SET last_seen_at=now() WHERE workspace_id=%s AND id=%s",
+            (ws["id"], user["id"]),
+        )
+        yield ctx
 
 
 @contextmanager

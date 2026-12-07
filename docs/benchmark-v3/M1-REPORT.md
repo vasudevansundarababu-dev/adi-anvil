@@ -11,7 +11,7 @@
 | REQ id | Status | Task | Evidence or test |
 |---|---|---|---|
 | REQ-B1 | partial | M1-T0 | Target ref verified on GitHub. Draft PR and complete trace pending. |
-| REQ-B2 | not done | pending | No qualifying test run. |
+| REQ-B2 | met | M1-T3 | 53 provider-free archive checks including PostgreSQL migration and stored reports. |
 | REQ-B4 | not done | pending | No qualifying test run. |
 | REQ-B5 | not done | pending | No qualifying test run. |
 | REQ-G3 | not done | pending | No qualifying test run. |
@@ -32,6 +32,29 @@ M1-T0 created the requested branch exactly at the freshly fetched main commit. A
 
 M1-T2 initialized TRACE, QUESTIONS, REMOVED and CORE-PATHS. The trace records
 the requirements assigned to this milestone without claiming passing tests.
+
+M1-T3 added the project archive marker, existing API mutation guards, stored
+report-tab reads and an Archived choice in the project status filter. Archive
+state comes from the project only. The core guard runs after workspace
+authorization and before idempotent response lookup. Registry reselection
+does not mutate an archived project. Migration 095 was tested locally only.
+
+### Archive mutation inventory
+
+Paths below are relative to `/api/v1/workspaces/{ws}`.
+
+| Scope | Existing methods and paths refused on archived data |
+| --- | --- |
+| Project | POST `projects/{pid}/exports`, `/grader-drafts`, `/suites`; PUT `projects/{pid}/evaluator-rules/{criterion}`; POST `rule-overrides`, `rule-overrides/{oid}/decision`, `rule-overrides/{oid}/remove`; POST `inbox-items` with a project or suite |
+| Suite and imported task | POST `suites/{suite_id}/drafts`; PATCH and DELETE `suite-versions/{sv}`; POST beneath that suite version for `bulletin-blind-run`, `edge-variants`, `edge-variants/{tag}/recipe`, `lookup-run`, `more-data`, `probe-invents-run`, `reference-run`, `save`, `suggestions/{kind}`, `ts/approve`, `ts/generate`, `ts/review`; POST `task-imports/{tid}/reference-confirmation` |
+| Run and report | POST `runs`; POST beneath `runs/{run_id}` for `cancel`, `draft-rescore`, `report/jobs`, `report/jobs/{job_id}/cancel`, `report/pdf`, `rescore`, `sme-review-batches`, `verification`; POST `comparisons`, `packages`, and run-scoped `actions` |
+| Episode and review | POST `episodes/{episode_id}/inbox-items`; PUT `episodes/{episode_id}/diagnosis`, `episodes/{episode_id}/suspected-cause`; POST `grader-drafts/{draft_id}/propose`, `grader-promotions/{promotion_id}/decide`, `sme-review-batches/{batch_id}/decisions`, `sme-review-items/{item_id}/grader-fix`, `sme-review-items/{item_id}/validation-run` |
+
+The read-only admission check and existing GET routes keep their methods and
+paths. Archived report tabs return their stored view and digest. If no report
+was saved, the response explicitly marks it unavailable. Archived PDF downloads
+continue to verify the stored bytes. Comparison persistence outside archive
+enforcement was outside M1 and was not changed.
 
 ## 4. Diff against SNAPSHOT-BASE
 
@@ -77,6 +100,8 @@ T2 file and whitespace verification exited 0 (no product test invoked):
 $ for file in TRACE.md QUESTIONS.md REMOVED.md CORE-PATHS.txt; do test -f "docs/benchmark-v3/$file" || exit; done
 $ git diff --cached --check
 ```
+
+T3 commands and exact output appear in [the T3 test receipt](M1-T3-TESTS.md).
 
 ```text
 $ git fetch origin
