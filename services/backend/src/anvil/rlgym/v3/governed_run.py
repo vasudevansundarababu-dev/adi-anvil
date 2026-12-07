@@ -9,6 +9,8 @@ def fixture_approved(document):
     """These flags only come from authenticated, digest-verified Studio and Authoring evidence."""
     return (
         document.get("approver_kind") == "fixture"
+        or document.get("policy_date_source") == "fixture"
+        or (document.get("simulation") or {}).get("policy_date_source") == "fixture"
         or document.get("synthetic_control") is True
         or (document.get("dry_run") or {}).get("synthetic_control") is True
         or (document.get("environment_action_bindings") or {}).get("synthetic_control") is True

@@ -78,7 +78,14 @@ def check_conformance(binding, *, policy_sha256=None, evaluator_registry_sha256=
             "project_values_sha256": binding["project"]["values_sha256"],
             "evaluator_registry_sha256": evaluator_registry_sha256,
         }
-    report, digest = integrations.studio_conformance(template, version, policy_pins=pins)
+    return verified_conformance(template, version, pins)
+
+
+def verified_conformance(template, version, policy_pins, *, simulation_epoch=None):
+    """Verify Studio's exact conformance for an immutable execution tuple."""
+    report, digest = integrations.studio_conformance(
+        template, version, policy_pins=policy_pins, simulation_epoch=simulation_epoch
+    )
     _validate("conformance.v1", report)
     require(
         report["template"]["key"] == template["key"]

@@ -49,7 +49,7 @@ class CaseManifest(BaseModel):
     approval: dict | None = None
 
 
-def load(release_digest, *, bundle_digest, dataset, expected_manifest_sha256=None):
+def load(release_digest, *, bundle_digest, dataset, expected_manifest_sha256=None, fixture=False):
     if not release_digest:
         raise GymError(
             "ADMISSION_REFUSED",
@@ -65,21 +65,31 @@ def load(release_digest, *, bundle_digest, dataset, expected_manifest_sha256=Non
     require(
         doc.release_sha256 == release_digest
         and doc.bundle_sha256 == bundle_digest
-        and doc.dataset.model_dump() == dataset
+        and (dataset is None or doc.dataset.model_dump() == dataset)
         and (expected_manifest_sha256 is None or digest == expected_manifest_sha256),
         "HASH_MISMATCH",
         "The private case manifest does not match the release, bundle and approved dataset",
     )
-    require(
-        doc.canonical_model.status == "approved",
-        "ADMISSION_REFUSED",
-        "A proposed Studio canonical model can run only through dry_run",
-    )
-    require(
-        not fixture_approved(doc.approval or {}),
-        "ADMISSION_REFUSED",
-        "Fixture-approved v3 inputs can run only through dry_run",
-    )
+    if fixture:
+        approval = doc.approval or {}
+        require(
+            approval.get("approver_kind") == "fixture"
+            and approval.get("role") == "fixture_admin"
+            and approval.get("actor_id"),
+            "ADMISSION_REFUSED",
+            "A mechanical release requires an explicit Studio fixture administrator approval",
+        )
+    else:
+        require(
+            dataset is not None and doc.canonical_model.status == "approved",
+            "ADMISSION_REFUSED",
+            "A proposed Studio canonical model can run only through dry_run",
+        )
+        require(
+            not fixture_approved(doc.approval or {}),
+            "ADMISSION_REFUSED",
+            "Fixture-approved v3 inputs can run only through dry_run",
+        )
     require(
         doc.cases
         and len({row.case_id for row in doc.cases}) == len(doc.cases)

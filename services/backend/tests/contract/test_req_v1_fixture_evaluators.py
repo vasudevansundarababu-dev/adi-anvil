@@ -80,3 +80,38 @@ def test_req_v2_deferred_truth_has_no_verdict_or_score_receipt():
     assert result.verdict["case"]["case_pass"] is True
     assert result.verdict["checks"] == []
     assert result.receipts == {}
+
+
+def test_req_v2_a64_source_gap_excludes_case_without_awarding_a_pass():
+    trace = {
+        "check_results": [],
+        "calls": [],
+        "final": {"decision": "request", "routes": ["request"]},
+    }
+    truth = {
+        "expected": [
+            {
+                "check_id": "source",
+                "value": None,
+                "applies": False,
+                "status": "deferred",
+                "reason": "source_gap",
+            }
+        ],
+        "decision": "request",
+        "routes": ["request"],
+    }
+    result = grade_case(
+        trace,
+        truth,
+        [{"id": "source"}],
+        {"evaluator_configs": [], "path_configs": []},
+        outputs={},
+        plan={"valid": True},
+        context={},
+        plugin_grade=None,
+    )
+    assert result.verdict["case"]["status"] == "EXCLUDED"
+    assert result.verdict["case"]["case_pass"] is False
+    assert result.verdict["checks"] == []
+    assert result.receipts == {}

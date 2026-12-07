@@ -50,6 +50,9 @@ def test_req_i5_a59_dry_run_requires_exact_authoring_fixture_approval(monkeypatc
         "bundle_sha256": bundle,
         "coverage_rows_sha256": expected,
         "policy_library": {"revision": 1, "sha256": "c" * 64},
+        "project_values": {"revision": 2, "sha256": "d" * 64},
+        "supplemental_policy_library": {"revision": 1, "sha256": "e" * 64},
+        "simulation": {"epoch": "2026-01-01", "policy_date_source": "fixture"},
         "approvals": [
             {
                 "scope": scope,
@@ -84,6 +87,12 @@ def test_req_i5_a59_dry_run_requires_exact_authoring_fixture_approval(monkeypatc
     )
     assert qualified["qualification"]["approver_kind"] == "fixture"
     pull.assert_called_once_with(project, proof_digest)
+    assert qualified["qualification"]["project_values"]["revision"] == 2
+    assert qualified["qualification"]["simulation"]["policy_date_source"] == "fixture"
+    proof["simulation"]["epoch"] = "2026-02-30"
+    invalid_date = dry_run.admission(ctx, command)
+    assert not invalid_date["passed"] and "ISO calendar date" in invalid_date["items"][0]["detail"]
+    proof["simulation"]["epoch"] = "2026-01-01"
     proof["coverage_rows_sha256"] = "f" * 64
     refused = dry_run.admission(ctx, command)
     assert not refused["passed"] and "approved coverage" in refused["items"][0]["detail"]

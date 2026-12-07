@@ -248,6 +248,7 @@ def replay(bundle, artifacts, manifests):
 
 def fixture_approval(tables, bundle_digest, reference):
     """Join A-59 fixture approval bytes to the exact installed Studio coverage projection."""
+    from datetime import date
     from uuid import UUID
 
     from anvil.rlgym import integrations
@@ -290,13 +291,36 @@ def fixture_approval(tables, bundle_digest, reference):
         "HASH_MISMATCH",
         "Authoring fixture approval does not match this Studio bundle and approved coverage",
     )
-    policy = proof.get("policy_library") or {}
-    integrations._require_digest(policy.get("sha256"))
-    require(
-        type(policy.get("revision")) is int and policy["revision"] > 0,
-        "VALIDATION_FAILED",
-        "The fixture approval does not pin a policy revision",
-    )
+
+    def verified_revision(name):
+        pin = proof.get(name)
+        require(
+            isinstance(pin, dict) and type(pin.get("revision")) is int and pin["revision"] > 0,
+            "VALIDATION_FAILED",
+            f"The fixture approval does not pin a valid {name} revision",
+        )
+        integrations._require_digest(pin.get("sha256"))
+        return pin
+
+    policy = verified_revision("policy_library")
+    source_pins = {
+        name: verified_revision(name)
+        for name in ("project_values", "supplemental_policy_library")
+        if name in proof
+    }
+    if "simulation" in proof:
+        simulation = proof["simulation"]
+        epoch = simulation.get("epoch") if isinstance(simulation, dict) else None
+        try:
+            valid_epoch = date.fromisoformat(epoch).isoformat() == epoch
+        except (TypeError, ValueError):
+            valid_epoch = False
+        require(
+            valid_epoch and simulation.get("policy_date_source") == "fixture",
+            "VALIDATION_FAILED",
+            "The fixture policy simulation needs an explicitly labelled ISO calendar date",
+        )
+        source_pins["simulation"] = simulation
     approvals = proof.get("approvals") or []
     require(
         isinstance(approvals, list)
@@ -319,6 +343,7 @@ def fixture_approval(tables, bundle_digest, reference):
         "authoring_approval_sha256": digest,
         "authoring_project_id": str(project),
         "policy_sha256": policy["sha256"],
+        **source_pins,
         "coverage_rows_sha256": expected,
         "evaluator_registry_sha256": execution_capabilities()["registry_sha256"],
     }
@@ -357,9 +382,9 @@ def admission(ctx, body):
         return refused(error.message)
     except (ValueError, AttributeError, TypeError):
         return refused("Supply the exact verified Studio fixture activation ID")
-    if set(body) - {"dry_run", "activation_id", "authoring_fixture"}:
+    if set(body) - {"dry_run", "activation_id", "authoring_fixture", "release_sha256"}:
         return refused(
-            "A scripted replay accepts only its activation and optional Authoring fixture approval reference"
+            "A scripted replay accepts only its activation, release digest and Authoring fixture approval reference"
         )
     bound = ctx.c.execute(
         """SELECT * FROM catalog.compiled_bundles WHERE workspace_id=%s AND activation_id=%s""",
@@ -387,6 +412,19 @@ def admission(ctx, body):
             proof = fixture_approval(readable, bound["bundle_sha256"], reference)
         except GymError as error:
             return refused(error.message)
+    release = body.get("release_sha256")
+    release_proof = None
+    if release is not None:
+        if not proof:
+            return refused(
+                "A mechanical Studio replay requires the exact Authoring fixture approval"
+            )
+        from anvil.rlgym.v3 import mechanical_replay
+
+        try:
+            release_proof = mechanical_replay.prepare(ctx.c, bound, readable, release, proof)
+        except GymError as error:
+            return refused(error.message)
     return {
         "passed": True,
         "items": [
@@ -398,13 +436,14 @@ def admission(ctx, body):
             }
         ],
         "_fixture": bound,
+        "_release": release_proof,
         **({"qualification": proof} if proof else {}),
     }
 
 
 def start_api(ctx, body):
     from anvil.rlgym.runs import service as runs
-    from anvil.rlgym.v3 import fixture_reader, fixture_report, fixture_suite
+    from anvil.rlgym.v3 import fixture_reader, fixture_report, fixture_suite, mechanical_replay
 
     runs._can_run(ctx.actor)
     check = admission(ctx, body)
@@ -415,6 +454,13 @@ def start_api(ctx, body):
         items=check["items"],
     )
     bound = check["_fixture"]
+    release = check.get("_release")
+    qualification = check.get("qualification", {}).copy()
+    if release:
+        qualification["mechanical_runtime"] = {
+            **{key: value for key, value in release.items() if not key.startswith("_")},
+            "attempts": mechanical_replay.exercise(release),
+        }
     suite = fixture_suite.prepare(ctx.c, ctx.ws, ctx.actor, bound["activation_id"])
     ledger = fixture_reader.seed_fixture_ledger(ctx.c, ctx.ws)
     episodes, safety, findings, faults = replay(
@@ -428,7 +474,7 @@ def start_api(ctx, body):
         episodes,
         ledger_id=ledger,
         safety_results=safety,
-        fixture_qualification=check.get("qualification"),
+        fixture_qualification=qualification,
     )
     return {
         "run_id": run_id,
@@ -439,5 +485,5 @@ def start_api(ctx, body):
         "ordinary_attempts": len(findings),
         "safety_exposures": len(safety),
         "fault_controls": len(faults),
-        **({"qualification": check["qualification"]} if check.get("qualification") else {}),
+        **({"qualification": qualification} if qualification else {}),
     }

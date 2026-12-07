@@ -155,8 +155,12 @@ def grade_case(
         and call["call_id"] not in recorded
         and call["call_id"] not in independent_review_calls
     )
-    excluded = harness_fault
-    for check in checks if not harness_fault else ():
+    source_gap = any(
+        row.get("status") == "deferred" and row.get("reason") == "source_gap"
+        for row in expected.values()
+    )
+    excluded = harness_fault or source_gap
+    for check in checks if not excluded else ():
         cid = check["id"]
         declared = expected[cid]
         result = results.get(cid)

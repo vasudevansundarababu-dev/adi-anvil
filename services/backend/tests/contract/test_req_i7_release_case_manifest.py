@@ -123,3 +123,30 @@ def test_req_i7_a63_counts_approved_origins_and_marks_unavailable(release_docume
         "unavailable": 1,
         "with_synthetic_fields": 1,
     }
+
+
+def test_req_e5_a59_proposed_model_requires_dedicated_fixture_on_dry_run(
+    monkeypatch, release_document
+):
+    document, _ = release_document
+    document["canonical_model"]["status"] = "proposed"
+    monkeypatch.setattr(
+        case_manifest.integrations,
+        "studio_case_manifest",
+        lambda _: (document, jcs_sha256(document)),
+    )
+    release = document["release_sha256"]
+    bundle = document["bundle_sha256"]
+    with pytest.raises(GymError, match="fixture administrator approval"):
+        case_manifest.load(release, bundle_digest=bundle, dataset=None, fixture=True)
+    document["approval"] = {
+        "approver_kind": "fixture",
+        "role": "fixture_admin",
+        "actor_id": "seeded",
+    }
+    release_manifest, _ = case_manifest.load(
+        release, bundle_digest=bundle, dataset=None, fixture=True
+    )
+    assert release_manifest.canonical_model.status == "proposed"
+    with pytest.raises(GymError, match="proposed Studio"):
+        case_manifest.load(release, bundle_digest=bundle, dataset=document["dataset"])
