@@ -134,7 +134,10 @@ def test_req_e5_a59_mechanical_preflight_checks_exact_registry_receipt_before_ca
     pins = artifact["environment_action_bindings"]
     spec = prepared[0]["environment_spec"]["body"]
     release, bundle = "8" * 64, "9" * 64
-    case_body = {"case_id": case.case_id}
+    case_body = {
+        "subject": {"collection": "case", "id_field": "case_id", "id": case.case_id},
+        "collections": {"case": [{"case_id": case.case_id}]},
+    }
     row["case"].update({"case_id": case.case_id, "type": case.application_type})
     row["truth"].update({"split": "eval", "coverage_row_id": "row", "seed_id": "seed"})
     case_document = Case(

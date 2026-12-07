@@ -3,6 +3,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from anvil.rlgym.plugins.contract import check_manifest
 from anvil.rlgym.v3.fixture_evaluators import plugin_adapter
 from anvil.rlgym.v3.grade import grade_case
@@ -82,7 +84,8 @@ def test_req_v2_deferred_truth_has_no_verdict_or_score_receipt():
     assert result.receipts == {}
 
 
-def test_req_v2_a64_source_gap_excludes_case_without_awarding_a_pass():
+@pytest.mark.parametrize("reason", ["source_gap", "missing_fact:restriction.priority"])
+def test_req_v2_a64_a66_source_deferral_excludes_case_without_awarding_a_pass(reason):
     trace = {
         "check_results": [],
         "calls": [],
@@ -95,7 +98,7 @@ def test_req_v2_a64_source_gap_excludes_case_without_awarding_a_pass():
                 "value": None,
                 "applies": False,
                 "status": "deferred",
-                "reason": "source_gap",
+                "reason": reason,
             }
         ],
         "decision": "request",
