@@ -112,6 +112,7 @@ def evaluate_fixture(
     trace_override=None,
     execution_override=None,
     safety_events=(),
+    plugin_grade_override=None,
 ):
     """Grade an executed fixture, keeping action observations independent of case verdict."""
     tables = artifacts[bundle["readable_tables_ref"].rsplit("/", 1)[-1]]
@@ -162,7 +163,8 @@ def evaluate_fixture(
             "review_actions_by_check": fixture.review_actions_by_check,
             "query_replays": query_replays,
         },
-        plugin_grade=plugin_adapter(artifacts, replay_row, manifests, invoke=invoke),
+        plugin_grade=plugin_grade_override
+        or plugin_adapter(artifacts, replay_row, manifests, invoke=invoke),
         observations=observations,
         safety_events=safety_events,
         result_evidence={"state": states},
