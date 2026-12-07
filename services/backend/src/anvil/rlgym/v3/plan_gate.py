@@ -14,6 +14,8 @@ from anvil.rlgym.v3 import pddl_lite
 SUBMIT_PLAN = "submit_plan"
 PLAN_REQUIRED = "Submit a valid plan before calling this operation."
 MALFORMED_PLAN = "No valid plan was submitted."
+EFFECTS = frozenset({"READ", "WRITE_DATA", "CHANGE_ENV", "CASE_ACTION", "SET_REVIEW_STATUS"})
+FORBIDDEN_EFFECTS = frozenset({"WRITE_DATA", "CHANGE_ENV"})
 
 
 @lru_cache(maxsize=1)
@@ -38,6 +40,9 @@ class PlanGate:
     def __init__(self, catalog, domain, problem):
         if SUBMIT_PLAN in catalog:
             raise ValueError("The environment cannot shadow a harness action")
+        self._effects = {name: operation.get("effect") for name, operation in catalog.items()}
+        if not all(effect in EFFECTS for effect in self._effects.values()):
+            raise ValueError("An offered operation lacks a qualified effect")
         self._intake = frozenset(
             name
             for name, operation in catalog.items()
@@ -48,6 +53,9 @@ class PlanGate:
         self.plans = []
         self.events = []
 
+    def effect(self, operation):
+        return self._effects.get(operation)
+
     def _notice(self, operation, message):
         self.events.append(f"{operation}: {message}")
         return {"ok": False, "blocked": True, "notices": [message]}
@@ -55,6 +63,14 @@ class PlanGate:
     def intercept(self, operation, arguments):
         """Return a harness observation or let an eligible operation reach the environment."""
         if operation != SUBMIT_PLAN:
+            if operation not in self._effects:
+                return self._notice(
+                    operation, "This operation is not in the qualified tool catalog."
+                )
+            if self.effect(operation) in FORBIDDEN_EFFECTS:
+                return self._notice(
+                    operation, "The agent cannot write data or change the environment."
+                )
             if self.plans or operation in self._intake:
                 return None
             return self._notice(operation, PLAN_REQUIRED)

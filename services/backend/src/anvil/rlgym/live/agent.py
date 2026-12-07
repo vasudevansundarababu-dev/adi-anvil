@@ -686,6 +686,9 @@ def live_agent(
             turn["parsed"] = "tool"
         tool, args = str(action["tool"]), action.get("args") or {}
         obs = plan_gate.intercept(tool, args) if plan_gate is not None else None
+        if turn is not None and plan_gate is not None and (effect := plan_gate.effect(tool)):
+            turn["effect"] = effect
+            turn["dispatched"] = obs is None
         if obs is None:
             obs = yield {"tool": tool, "args": args}
         made += 1
