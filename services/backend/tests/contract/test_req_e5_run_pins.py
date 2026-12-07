@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from anvil.config import ROOT
+from anvil.rlgym.catalog.evaluators import execution_capabilities
 from anvil.rlgym.common import GymError
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3.run_pins import check_conformance, preload_truth
@@ -177,3 +178,32 @@ def test_req_e5_conformance_refuses_a_gap_before_admission(pins, monkeypatch):
     )
     with pytest.raises(GymError, match="reported conformance gaps"):
         check_conformance(binding)
+
+
+def test_req_e5_conformance_sends_the_immutable_authoring_policy_and_registry_pins(
+    pins, monkeypatch
+):
+    binding, _, document = pins
+    project_id = "a01a3f4d-5665-45a6-848f-930a4cc08f59"
+    binding["project"]["id"] = project_id
+    policy, registry = "a" * 64, execution_capabilities()["registry_sha256"]
+
+    def handler(request):
+        assert dict(request.url.params) == {
+            "template_key": "fixture",
+            "template_version": "1",
+            "environment_version": "fixture@1",
+            "project_id": project_id,
+            "policy_sha256": policy,
+            "evaluator_registry_sha256": registry,
+        }
+        return signed(document)
+
+    install_studio(monkeypatch, handler)
+    assert check_conformance(
+        binding, policy_sha256=policy, evaluator_registry_sha256=registry
+    ) == jcs_sha256(document)
+    with pytest.raises(GymError, match="requires both"):
+        check_conformance(binding, policy_sha256=policy)
+    with pytest.raises(GymError, match="registry is not installed"):
+        check_conformance(binding, policy_sha256=policy, evaluator_registry_sha256="0" * 64)

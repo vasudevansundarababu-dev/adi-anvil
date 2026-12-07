@@ -249,7 +249,7 @@ def studio_case_truth(environment_version, case_id):
     )
 
 
-def studio_conformance(template, environment_version):
+def studio_conformance(template, environment_version, *, policy_pins=None):
     return _studio_benchmark_document(
         "/conformance",
         _headers(),
@@ -257,6 +257,7 @@ def studio_conformance(template, environment_version):
             "template_key": template["key"],
             "template_version": str(template["version"]),
             "environment_version": str(environment_version),
+            **(policy_pins or {}),
         },
     )
 

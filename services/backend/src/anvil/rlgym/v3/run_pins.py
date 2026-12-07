@@ -1,14 +1,17 @@
 """Resolve the grader's immutable truth and conformance inputs before execution."""
 
 import json
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from types import MappingProxyType
+from uuid import UUID
 
 from jsonschema import Draft202012Validator
 
 from anvil.config import ROOT
 from anvil.rlgym import integrations
+from anvil.rlgym.catalog.evaluators import execution_capabilities
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.plugins.contract import jcs
 
@@ -40,11 +43,33 @@ class RunTruth:
             raise GymError("NOT_FOUND", "No qualified truth with this digest in the run") from None
 
 
-def check_conformance(binding):
+def check_conformance(binding, *, policy_sha256=None, evaluator_registry_sha256=None):
     _validate("effective-binding.v2", binding)
     template = binding["template"]
     version = binding["environment"]["version"]
-    report, digest = integrations.studio_conformance(template, version)
+    pins = None
+    if policy_sha256 is not None or evaluator_registry_sha256 is not None:
+        require(
+            all(
+                isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+                for digest in (policy_sha256, evaluator_registry_sha256)
+            ),
+            "VALIDATION_FAILED",
+            "Conformance requires both the policy and evaluator registry digests",
+        )
+        try:
+            project = UUID(binding["project"]["id"])
+        except ValueError:
+            raise GymError(
+                "VALIDATION_FAILED", "Conformance requires the exact Authoring project ID"
+            ) from None
+        execution_capabilities(evaluator_registry_sha256)
+        pins = {
+            "project_id": str(project),
+            "policy_sha256": policy_sha256,
+            "evaluator_registry_sha256": evaluator_registry_sha256,
+        }
+    report, digest = integrations.studio_conformance(template, version, policy_pins=pins)
     _validate("conformance.v1", report)
     require(
         report["template"]["key"] == template["key"]
