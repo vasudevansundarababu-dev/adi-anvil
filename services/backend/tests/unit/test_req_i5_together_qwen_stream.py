@@ -140,36 +140,57 @@ def test_req_i5_cf_m6_7_other_together_models_keep_json_transport():
 
 
 @pytest.mark.parametrize(
-    ("cache", "uncached", "cached"),
+    "model",
+    [MODEL, "deepseek-ai/DeepSeek-V4.1-Flash"],
+    ids=["stream", "json"],
+)
+@pytest.mark.parametrize(
+    ("cache", "reported_cache"),
     [
-        ({"cached_tokens": 30}, 90, 30),
-        ({"cached_tokens": 999}, 120, 0),
-        ({"cached_tokens": 30, "prompt_tokens_details": {"cached_tokens": 29}}, 120, 0),
+        ({"cached_tokens": 30}, 30),
+        ({"cached_tokens": 999}, None),
+        ({"cached_tokens": 30, "prompt_tokens_details": {"cached_tokens": 29}}, None),
+        ({"cached_tokens": 30, "prompt_tokens_details": {"cached_tokens": "malformed"}}, None),
+        ({"cached_tokens": -1, "prompt_tokens_details": {"cached_tokens": 30}}, None),
+        ({"cached_tokens": 0, "prompt_tokens_details": {"cached_tokens": 0}}, 0),
+        ({"cached_tokens": 30, "prompt_tokens_details": {"cached_tokens": 30}}, 30),
     ],
 )
 def test_req_i5_together_billable_cache_uses_only_consistent_provider_usage(
-    cache, uncached, cached
+    model, cache, reported_cache
 ):
     def handler(request):
-        assert "stream" not in json.loads(request.content)
+        usage = {"prompt_tokens": 120, "completion_tokens": 60, **cache}
+        assert json.loads(request.content).get("stream", False) is (model == MODEL)
+        if model == MODEL:
+            return _stream(
+                [
+                    {
+                        "choices": [
+                            {"index": 0, "delta": {"content": "done"}, "finish_reason": "stop"}
+                        ]
+                    },
+                    {"choices": [], "usage": usage},
+                ]
+            )
         return httpx.Response(
             200,
-            json={
-                "choices": [{"message": {"content": "done"}}],
-                "usage": {"prompt_tokens": 120, "completion_tokens": 60, **cache},
-            },
+            json={"choices": [{"message": {"content": "done"}}], "usage": usage},
         )
 
-    result = _gateway(handler).complete("together", "deepseek-ai/DeepSeek-V4.1-Flash", MESSAGES)
+    result = _gateway(handler).complete("together", model, MESSAGES)
+    settled_cache = reported_cache or 0
+    uncached = 120 - settled_cache
     assert (result.tokens_in, result.cache_read_tokens, result.prompt_tokens) == (
         uncached,
-        cached,
+        settled_cache,
         120,
     )
-    assert result.report_usage["input"] == (uncached if cached else None)
+    assert result.report_usage["input"] == (None if reported_cache is None else uncached)
+    assert result.report_usage["cache_read"] == reported_cache
     price = {
         "price_in_per_mtok_usd": "0.30",
         "price_out_per_mtok_usd": "1.20",
         "price_cache_read_per_mtok_usd": "0.006",
     }
-    assert call_cost(price, result) == Decimal("0.00009918" if cached else "0.000108")
+    assert call_cost(price, result) == Decimal("0.00009918" if settled_cache else "0.000108")

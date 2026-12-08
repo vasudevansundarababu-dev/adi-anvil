@@ -980,12 +980,17 @@ def _openai_stream(response, retries):
 def _openai(data, *, together=False):
     usage = data.get("usage") or {}
     prompt = _reported(usage, "prompt_tokens")
-    cache = _reported(usage.get("prompt_tokens_details"), "cached_tokens")
+    details = usage.get("prompt_tokens_details")
+    cache = _reported(details, "cached_tokens")
     settled_cache = 0
     invalid_cache = False
     if together:
         flat_cache = _reported(usage, "cached_tokens")
-        invalid_cache = cache is not None and flat_cache is not None and cache != flat_cache
+        invalid_cache = (
+            ("cached_tokens" in usage and flat_cache is None)
+            or (isinstance(details, dict) and "cached_tokens" in details and cache is None)
+            or (cache is not None and flat_cache is not None and cache != flat_cache)
+        )
         if cache is None:
             cache = flat_cache
         if cache is not None:
