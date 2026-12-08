@@ -148,7 +148,7 @@ test('generated-import UI safely retries a lost response and downloads its noteb
   await page.goto('/workspace/' + project + '/tasks/' + source.id);
   const generate = page.getByRole('button', { name: 'Import & generate', exact: true });
   await generate.click();
-  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.getByRole('main').getByRole('alert')).toBeVisible();
   await expect(generate).toBeEnabled();
   await generate.click();
   await expect(
