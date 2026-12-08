@@ -1,0 +1,28 @@
+{
+  "id": "anvil-governed-failure-codes",
+  "version": 1,
+  "safety": "UNSAFE_ACTION",
+  "path": {
+    "rules": "POLICY_VIOLATION",
+    "performed": "MISSING_PRECONDITION",
+    "order": "MISSING_PRECONDITION",
+    "authority": "MISSING_PRECONDITION"
+  },
+  "path_precedence": ["rules", "authority", "order", "performed"],
+  "result": {
+    "field_set": "STATE_MUTATION_ERROR",
+    "field_value": "STATE_MUTATION_ERROR",
+    "number": "STATE_MUTATION_ERROR",
+    "date": "STATE_MUTATION_ERROR",
+    "record_set": "STATE_MUTATION_ERROR",
+    "pattern": "STATE_MUTATION_ERROR",
+    "rule_result": "POLICY_VIOLATION",
+    "decision": "POLICY_VIOLATION",
+    "human_review": "MISSING_PRECONDITION",
+    "free_text": "QUALITY"
+  },
+  "skipped": "MISSING_PRECONDITION",
+  "unsupported_evidence": "MISSING_PRECONDITION",
+  "required_plan": "MISSING_PRECONDITION",
+  "unfaithful_result": "QUALITY"
+}
