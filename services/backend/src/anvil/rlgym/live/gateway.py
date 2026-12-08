@@ -52,6 +52,7 @@ HOSTED = {
 # Chosen per registered model version (serving.endpoint "dedicated") and just as FIXED: no free-form URL, and Together's
 # key only ever goes to Together's hosts.
 HOSTED_DEDICATED = {"together": "https://api-inference.together.ai/v1"}
+_TOGETHER_STREAM_ONLY = frozenset({"Qwen/Qwen4-Max"})
 KEY_NAMES = {
     "anthropic": "ANTHROPIC_API_KEY",
     "openai": "OPENAI_API_KEY",
@@ -331,6 +332,8 @@ class Gateway:
                 f"Provider answered {r.status_code}",
                 provider_answer(r, [v for v in headers.values() if isinstance(v, str)]),
             )
+        if body.get("stream") is True:
+            return _openai_stream(r, retries)
         return r.json()
 
     def _hf_auth(self):
@@ -548,6 +551,8 @@ class Gateway:
                 }
                 if temperature is not None:
                     body["temperature"] = temperature
+                if provider == "together" and model_id in _TOGETHER_STREAM_ONLY:
+                    body["stream"] = True
                 return _openai(
                     self._postr(
                         retries,
@@ -914,6 +919,61 @@ def split_thinking(content):
         text = text[:opened]
     thought = "\n\n".join(x.strip() for x in parts if x.strip())
     return text.strip(), thought or None
+
+
+def _openai_stream(response, retries):
+    """Assemble one streamed completion with its provider-reported usage."""
+    content, reasoning = [], []
+    usage = model = request_id = finish = None
+    done = False
+    try:
+        if response.headers.get("Content-Type", "").split(";", 1)[0] != "text/event-stream":
+            raise ValueError("Expected an event stream")
+        for line in response.iter_lines():
+            if not line.startswith("data:"):
+                continue
+            data = line.removeprefix("data:").strip()
+            if data == "[DONE]":
+                done = True
+                break
+            event = json.loads(data)
+            if event.get("error"):
+                raise ValueError("Provider reported an in-stream error")
+            if event.get("id") and request_id and event["id"] != request_id:
+                raise ValueError("Mixed completion identities")
+            request_id = event.get("id") or request_id
+            model = event.get("model") or model
+            if event.get("usage") is not None:
+                usage = event["usage"]
+            for choice in event.get("choices", ()):
+                if choice.get("index", 0) != 0:
+                    raise ValueError("Unexpected additional completion")
+                delta = choice.get("delta") or {}
+                content.append(delta.get("content") or "")
+                reasoning.append(delta.get("reasoning") or delta.get("reasoning_content") or "")
+                finish = choice.get("finish_reason") or finish
+        if (
+            not done
+            or not finish
+            or any(
+                _reported(usage or {}, name) is None
+                for name in ("prompt_tokens", "completion_tokens")
+            )
+        ):
+            raise ValueError("Missing terminal status or billable usage")
+        message = {"content": "".join(content), "reasoning": "".join(reasoning)}
+    except (AttributeError, TypeError, ValueError):
+        # A successful HTTP status alone does not settle a possibly charged request.
+        raise Ambiguous(
+            "Provider stream did not establish a completed and metered response; not retried",
+            {"retries": list(retries)} if retries else None,
+        ) from None
+    return {
+        "id": request_id,
+        "model": model,
+        "usage": usage,
+        "choices": [{"message": message, "finish_reason": finish}],
+    }
 
 
 def _openai(data):
