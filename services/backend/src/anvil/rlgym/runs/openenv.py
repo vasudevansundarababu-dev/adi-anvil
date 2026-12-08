@@ -210,22 +210,23 @@ def start_container(label, image_id, *, fixture_review=None, ordinary_review=Non
     )
     if reviewer := ordinary_review or fixture_review:
         path, digest = reviewer
+        fixture_allowed = not fixture_review or (
+            os.environ.get("ANVIL_FIXTURE_MODE") == "true"
+            and os.environ.get("ANVIL_LIVE_PROVIDERS_ENABLED", "false") == "false"
+        )
         require(
-            path.is_absolute()
+            fixture_allowed
+            and path.is_absolute()
             and path.is_file()
             and "," not in str(path)
             and re.fullmatch(r"[0-9a-f]{64}", digest)
             and hashlib.sha256(path.read_bytes()).hexdigest() == digest,
             "CONTENT_BLOCKED",
-            "The private reviewer mount requires exact bytes",
+            "The private reviewer mount requires isolated fixture mode and exact bytes"
+            if fixture_review
+            else "The private reviewer mount requires exact bytes",
         )
         if fixture_review:
-            require(
-                os.environ.get("ANVIL_FIXTURE_MODE") == "true"
-                and os.environ.get("ANVIL_LIVE_PROVIDERS_ENABLED", "false") == "false",
-                "CONTENT_BLOCKED",
-                "The fixture reviewer mount requires isolated fixture mode",
-            )
             private = [
                 "--mount",
                 f"type=bind,src={path},dst=/run/adi-fixture-review/inputs.json,readonly",
