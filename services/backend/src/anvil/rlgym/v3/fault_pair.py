@@ -12,7 +12,7 @@ from anvil.rlgym.results import benchmark, report
 
 SCHEMA = "rlgym.ordinary-fault-pair.v1"
 MODEL = "scripted-reference"
-OUTCOME_TARGETS = {"E01", "E02"}
+OUTCOME_TARGETS = {"E01", "E02", "E10"}
 SUPPORTED = OUTCOME_TARGETS | {"E13"}
 _DIGEST = re.compile(r"^[a-f0-9]{64}$")
 
@@ -32,7 +32,7 @@ def _assignment(row):
 def compare_outcome(data, before_rows, after_rows, readback, target, case_id, attempt):
     """Recompute all observed metric changes with only the proved outcome changed."""
     require(
-        target in OUTCOME_TARGETS and (attempt == 1 if target == "E01" else attempt > 1),
+        target in OUTCOME_TARGETS and (attempt > 1 if target == "E02" else attempt == 1),
         "CONTENT_BLOCKED",
         "This target and attempt do not have a qualified outcome comparison",
     )
@@ -74,6 +74,29 @@ def compare_outcome(data, before_rows, after_rows, readback, target, case_id, at
         "CONTENT_BLOCKED",
         "The target did not move by one eligible pass at the fixed denominator",
     )
+    if target == "E10":
+        band = next(
+            (
+                str(case["depth"])
+                for case in data.manifest["enterprise_metrics"]["cases"]
+                if case["case_id"] == case_id and case.get("depth")
+            ),
+            None,
+        )
+        require(
+            band in old["breakdown"]
+            and band in new["breakdown"]
+            and old["breakdown"].keys() == new["breakdown"].keys()
+            and old["breakdown"][band]["denominator"] == new["breakdown"][band]["denominator"] > 0
+            and old["breakdown"][band]["numerator"] - new["breakdown"][band]["numerator"] == 1
+            and all(
+                old["breakdown"][key] == new["breakdown"][key]
+                for key in old["breakdown"]
+                if key != band
+            ),
+            "CONTENT_BLOCKED",
+            "E10 must change one verified workflow success in its configured depth",
+        )
     exact = [str(Fraction(cell["numerator"], cell["denominator"])) for cell in (old, new)]
     changed = [code for code in left if left[code] != right[code]]
     if before["repeat"] != readback["repeat"] and "E02" not in changed:
