@@ -170,9 +170,10 @@ def routes():
                 "SELECT config FROM projects.projects WHERE workspace_id=%s AND project_id=%s",
                 (ctx.ws, pid),
             ).fetchone()
-            if body.get("schema_version") == "adi.forge.project-export.v3" or (
-                current and current["config"].get("bundle_sha256")
-            ):
+            if body.get("schema_version") in (
+                "adi.forge.project-export.v3",
+                "adi.forge.delegated-project-export.v1",
+            ) or (current and current["config"].get("bundle_sha256")):
                 raise GymError(
                     "USE_API_HANDOFF",
                     "Pull a v3 Authoring export by project ID and SHA-256",

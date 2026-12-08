@@ -50,7 +50,9 @@ class RunTruth:
             raise GymError("NOT_FOUND", "No qualified truth with this digest in the run") from None
 
 
-def check_conformance(binding, *, policy_sha256=None, evaluator_registry_sha256=None):
+def check_conformance(
+    binding, *, policy_sha256=None, evaluator_registry_sha256=None, policy_project_id=None
+):
     _validate("effective-binding.v2", binding)
     template = binding["template"]
     version = binding["environment"]["version"]
@@ -65,7 +67,7 @@ def check_conformance(binding, *, policy_sha256=None, evaluator_registry_sha256=
             "Conformance requires both the policy and evaluator registry digests",
         )
         try:
-            project = UUID(binding["project"]["id"])
+            project = UUID(policy_project_id or binding["project"]["id"])
         except ValueError:
             raise GymError(
                 "VALIDATION_FAILED", "Conformance requires the exact Authoring project ID"
@@ -298,6 +300,9 @@ def qualify_bindings(
         representative,
         policy_sha256=provenance["policy"]["sha256"],
         evaluator_registry_sha256=evaluator_registry_sha256,
+        policy_project_id=provenance.get("review_project_id")
+        if provenance.get("delegated_review_reference_sha256")
+        else None,
     )
     truth = preload_truth(representative, case_pins, expected_pins=case_pins)
     return QualifiedRunBindings(

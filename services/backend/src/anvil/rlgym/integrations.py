@@ -11,7 +11,7 @@ import os
 import re
 import threading
 import time
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
@@ -142,7 +142,7 @@ CONTENT_OWNERS = {
 }
 
 
-def _content_read(owner, path, what, timeout, *, exact_sha256=None):
+def _content_read(owner, path, what, timeout, *, exact_sha256=None, signoff_sha256=None):
     """One read of an owner's API: the document, as JSON. NOT_FOUND when the
     owner has none; HASH_MISMATCH when it holds a body that no longer matches its hash; the owner's unavailability code
     when it doesn't answer (the caller then refuses, never guesses)."""
@@ -180,6 +180,8 @@ def _content_read(owner, path, what, timeout, *, exact_sha256=None):
             raise GymError(
                 "HASH_MISMATCH", f"{name}'s {what} did not match its immutable canonical bytes"
             )
+    if signoff_sha256 is not None and r.headers.get("X-Signoff-SHA256") != signoff_sha256:
+        raise GymError("HASH_MISMATCH", "ADI Forge returned a different sign-off digest")
     return document
 
 
@@ -363,6 +365,32 @@ def authoring_project_export(project_id, digest):
     _require_digest(digest)
     path = f"/api/v1/integrations/anvil/exports/projects/{quote(str(project_id), safe='')}/{digest}"
     return _content_read("authoring", path, "project export", 15, exact_sha256=digest)
+
+
+def authoring_delegated_review(digest):
+    _require_digest(digest)
+    path = f"/api/v1/integrations/rl-gym/delegated-review-references/{digest}"
+    return _content_read("authoring", path, "delegated review reference", 15, exact_sha256=digest)
+
+
+def authoring_delegated_signoff(project_id, bundle_sha256, scope, digest):
+    _require_digest(bundle_sha256)
+    _require_digest(digest)
+    params = urlencode(
+        {
+            "project_id": str(project_id),
+            "bundle_sha256": bundle_sha256,
+            "scope": scope,
+            "sha256": digest,
+        }
+    )
+    return _content_read(
+        "authoring",
+        f"/api/v1/integrations/studio/signoffs?{params}",
+        "delegated sign-off",
+        15,
+        signoff_sha256=digest,
+    )
 
 
 def authoring_fixture_approval(project_id, digest):
