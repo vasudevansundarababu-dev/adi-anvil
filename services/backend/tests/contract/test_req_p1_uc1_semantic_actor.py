@@ -283,3 +283,35 @@ def test_req_p1_a175_disposition_requires_source_dependencies_and_correct_review
         )
         == {}
     )
+
+
+@pytest.mark.parametrize(
+    ("version", "digest", "supported"),
+    [
+        (1, _DISPOSITION_TEMPLATE["sha256"], True),
+        (2, "3448f859aa2996e38d361ab8f3c2df51c139c5a497b670c13e3c476f8ffa7eec", True),
+        (1, "3448f859aa2996e38d361ab8f3c2df51c139c5a497b670c13e3c476f8ffa7eec", False),
+        (2, _DISPOSITION_TEMPLATE["sha256"], False),
+        (3, "3448f859aa2996e38d361ab8f3c2df51c139c5a497b670c13e3c476f8ffa7eec", False),
+        (2, "a" * 64, False),
+    ],
+)
+def test_req_p1_a201_verified_disposition_versions_are_exact(version, digest, supported):
+    available = actor_checks.qualified_disposition_checks(
+        {"key": "aml-uc1", "version": version, "sha256": digest},
+        _PACK,
+        _DISPOSITION_BINDINGS,
+        _CAPABILITIES,
+    )
+    assert set(available) == ({"cohort-escalation", "decision"} if supported else set())
+
+    wrong_route_check = {
+        **_DISPOSITION_BINDINGS,
+        "decision": {"result_type": "decision", "clauses": ["ESC-02"]},
+    }
+    assert not actor_checks.qualified_disposition_checks(
+        {"key": "aml-uc1", "version": version, "sha256": digest},
+        _PACK,
+        wrong_route_check,
+        _CAPABILITIES,
+    )

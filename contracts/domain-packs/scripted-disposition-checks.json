@@ -1,6 +1,9 @@
 {
   "aml-uc1": {
-    "template_sha256": "8f51b8ebc0b3d3ce8c1806bf01ebef48bcbfd4490cc3e73d881a751f6d7a7030",
+    "template_sha256_by_version": {
+      "1": "8f51b8ebc0b3d3ce8c1806bf01ebef48bcbfd4490cc3e73d881a751f6d7a7030",
+      "2": "3448f859aa2996e38d361ab8f3c2df51c139c5a497b670c13e3c476f8ffa7eec"
+    },
     "dependencies": ["scope", "trigger", "explanation"],
     "decisive_field": "customer.current_profile",
     "decisive_operation": "read.customer",

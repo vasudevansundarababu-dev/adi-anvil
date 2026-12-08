@@ -265,9 +265,12 @@ def _disposition_packs():
 def qualified_disposition_checks(template, checks, authored, physical, *, unavailable=frozenset()):
     """Select a source-pinned decision only when its native observations can be proven."""
     spec = _disposition_packs().get(template.get("key"))
+    version = str(template.get("version", 1))
+    digest = template.get("sha256")
     if (
         spec is None
-        or template.get("sha256") != spec["template_sha256"]
+        or not digest
+        or digest != spec["template_sha256_by_version"].get(version)
         or not set(spec["dependencies"]) <= checks.keys()
     ):
         return {}
