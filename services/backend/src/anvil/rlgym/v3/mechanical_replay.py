@@ -574,9 +574,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         review_policies = {
             item["id"]: item for item in proof.get("_readable_tables", {}).get("human_reviews", ())
         }
-        unavailable_actor_fields = (
-            frozenset({withheld["field"]}) if inventory else frozenset()
-        )
+        unavailable_actor_fields = frozenset({withheld["field"]}) if inventory else frozenset()
         disposition_checks = (
             actor_checks.qualified_disposition_checks(
                 template,
