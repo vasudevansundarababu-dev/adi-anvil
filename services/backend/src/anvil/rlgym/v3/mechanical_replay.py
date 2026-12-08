@@ -1,0 +1,648 @@
+"""Verify and exercise the exact Studio release in an isolated provider-free dry run."""
+
+import re
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from anvil.rlgym import integrations
+from anvil.rlgym.common import require
+from anvil.rlgym.plugins.contract import jcs, jcs_sha256
+from anvil.rlgym.runs import content, images, openenv
+from anvil.rlgym.v3 import (
+    case_manifest,
+    fixture_safety,
+    fixture_trace,
+    review_package,
+    review_state,
+    run_pins,
+)
+from anvil.rlgym.v3.environment_actions import BoundOpenEnv
+from anvil.rlgym.v3.plan_gate import SUBMIT_PLAN, PlanGate
+
+
+def prepare(c, activation, tables, release_sha256, approvals):
+    manifest, digest = case_manifest.load(
+        release_sha256, bundle_digest=activation["bundle_sha256"], dataset=None, fixture=True
+    )
+    require(
+        manifest.approval == tables["coverage_approvals"]["approver"],
+        "HASH_MISMATCH",
+        "The released fixture approval differs from the compiled coverage approval",
+    )
+    require(
+        {(gap.clause_id, gap.dependency_ref) for gap in manifest.source_gaps or ()}
+        == {(gap["clause_id"], gap["dependency_ref"]) for gap in approvals.get("source_gaps", ())},
+        "HASH_MISMATCH",
+        "The released source gaps differ from the approved Authoring pilot dependencies",
+    )
+    artifact_digest = activation["envelope"]["pddl_domain"]["sha256"]
+    artifact = activation["artifacts"].get(artifact_digest) or {}
+    pins = artifact.get("environment_action_bindings") or {}
+    require(
+        jcs_sha256(artifact) == artifact_digest
+        and pins.get("status") == "verified"
+        and pins.get("synthetic_control") is False,
+        "ADMISSION_REFUSED",
+        "The fixture release has no verified action-to-simulator binding",
+    )
+    env = c.execute(
+        "SELECT * FROM catalog.environment_versions WHERE id=%s",
+        (pins["environment_version_id"],),
+    ).fetchone()
+    receipt = c.execute(
+        """SELECT q.receipt_id,q.result,q.mode,o.payload->'data' receipt
+           FROM catalog.qualification_receipts q
+           JOIN infra.outbox o ON o.topic='registry.receipt'
+             AND o.payload->'data'->>'receipt_id'=q.receipt_id
+           WHERE q.subject_kind='environment_version' AND q.subject_id=%s
+           ORDER BY q.issued_at DESC LIMIT 1""",
+        (pins["environment_version_id"],),
+    ).fetchone()
+    wire_receipt = {k: v for k, v in (receipt or {}).get("receipt", {}).items() if k != "_base"}
+    require(
+        env
+        and env["state"] == "qualified"
+        and openenv.is_openenv(env)
+        and env["spec_sha256"] == pins["spec_sha256"]
+        and env["seed_sha256"] == pins["dataset_sha256"]
+        and receipt
+        and receipt["result"] == "qualified"
+        and receipt["mode"] == openenv.MODE
+        and wire_receipt.get("receipt_id") == receipt["receipt_id"]
+        and jcs_sha256(wire_receipt) == pins.get("registry_receipt_sha256"),
+        "HASH_MISMATCH",
+        "The fixture release does not match the current qualified Gym OpenEnv receipt",
+    )
+    values = approvals.get("project_values")
+    require(values, "ADMISSION_REFUSED", "The fixture release lacks exact approved clause mappings")
+    conformance = run_pins.verified_conformance(
+        {**activation["envelope"]["template"], "bundle_sha256": activation["bundle_sha256"]},
+        env["id"],
+        {
+            "project_id": approvals["authoring_project_id"],
+            "policy_sha256": approvals["policy_sha256"],
+            "evaluator_registry_sha256": approvals["evaluator_registry_sha256"],
+            "project_values_revision": values["revision"],
+            "project_values_sha256": values["sha256"],
+            "fixture_approval_sha256": approvals["authoring_approval_sha256"],
+        },
+        simulation_epoch=(approvals.get("simulation") or {}).get("epoch"),
+    )
+    rows = {row["case"]["case_id"]: row for row in tables["fixture_replay"]["cases"]}
+    ordinary = tables["dry_run"]["ordinary_cases"]
+    require(
+        [case.case_id for case in manifest.cases] == [line["case_id"] for line in ordinary],
+        "HASH_MISMATCH",
+        "The fixture replay order differs from the released evaluation manifest",
+    )
+    spec = content.verify(
+        integrations.content_by_hash("studio", pins["spec_sha256"]),
+        "environment_spec",
+        pins["spec_sha256"],
+    )
+    releases = []
+    truth_by_case = {}
+    for case, line in zip(manifest.cases, ordinary, strict=True):
+        reset = case_manifest.actor_case(c, manifest.dataset, case.case_id, case.reset_digest)
+        truth = integrations.studio_release_case_artifact("case-truth", case.truth_digest)
+        run_pins._validate("case-truth.v1.1", truth)
+        problem = integrations.studio_release_case_artifact(
+            "planning-problems", case.planning_problem_digest
+        )
+        row = rows.get(case.case_id) or {}
+        require(
+            (row.get("case") or {}).get("type") == case.application_type
+            and truth == row.get("truth")
+            and problem == row.get("problem")
+            and truth.get("coverage_row_id") == case.coverage_row_id
+            and truth.get("seed_id") == case.seed_id
+            and truth.get("split") == case.split,
+            "HASH_MISMATCH",
+            "The compiled fixture trace does not use the exact released case, plan and truth",
+        )
+        truth_by_case[case.case_id] = truth
+        releases.append(
+            (
+                case,
+                line,
+                row,
+                content.reset_content(environment_spec=spec, case=reset),
+            )
+        )
+    review = _review_inputs(release_sha256, activation["envelope"]["template"], artifact, releases)
+    if review:
+        approved_cases = {case.case_id: case for case in manifest.cases}
+        bindings = pins.get("review_packages_by_type") or {}
+        require(
+            all(
+                pin.get("evidence_ref")
+                and pin["evidence_ref"] == approved_cases[cid].review_evidence_sha256
+                and pin["review_check_id"] in bindings.get(approved_cases[cid].application_type, {})
+                for cid, pin in review[0]["cases"].items()
+            ),
+            "ADMISSION_REFUSED",
+            "The fixture release lacks an actor-safe package binding or private evidence companion",
+        )
+    return {
+        "release_sha256": release_sha256,
+        "manifest_sha256": digest,
+        "coverage_verification_sha256": manifest.coverage_verification_sha256,
+        "coverage_approval_id": manifest.coverage_approval_id,
+        "qualification_sha256": pins["qualification_sha256"],
+        "registry_receipt_sha256": pins["registry_receipt_sha256"],
+        "conformance_sha256": conformance,
+        "dataset_sha256": manifest.dataset.sha256,
+        "case_origin_counts": case_manifest.provenance_counts(manifest),
+        "fixture_provenance": case_manifest.fixture_provenance(manifest, truth_by_case),
+        "_environment": env,
+        "_cases": releases,
+        "_artifact": artifact,
+        "_artifact_sha256": artifact_digest,
+        **({"review_inputs_sha256": review[1], "_review": review} if review else {}),
+    }
+
+
+def _review_inputs(release, template, artifact, cases):
+    expected = {}
+    for case, _, row, _ in cases:
+        actions = artifact["domains"][case.application_type]["actions"]
+        review_ids = {
+            actions[step]["target"]
+            for step in row["truth"]["valid_plan"]["steps"]
+            if actions[step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}
+        }
+        require(len(review_ids) <= 1, "CONTENT_BLOCKED", "A simulator case can pin one reviewer")
+        if review_ids:
+            expected[case.case_id] = {
+                "case_truth_ref": case.truth_digest,
+                "template_ref": template["sha256"],
+                "review_check_id": next(iter(review_ids)),
+            }
+    if not expected:
+        return None
+    payload, digest = integrations.studio_fixture_review(release)
+    received, documents = payload.get("cases"), payload.get("documents")
+    require(
+        set(payload) == {"schema_version", "cases", "documents"}
+        and payload["schema_version"] == "adi.fixture-review-inputs.v1"
+        and isinstance(received, dict)
+        and received.keys() == expected.keys()
+        and all(
+            isinstance(received[cid], dict)
+            and {key: value for key, value in received[cid].items() if key != "evidence_ref"} == pin
+            for cid, pin in expected.items()
+        )
+        and isinstance(documents, dict)
+        and documents.keys()
+        == {
+            doc
+            for pins in received.values()
+            for key, doc in pins.items()
+            if key != "review_check_id"
+        }
+        and all(jcs_sha256(body) == sha for sha, body in documents.items()),
+        "HASH_MISMATCH",
+        "The protected Studio reviewer inputs differ from the released case and template pins",
+    )
+    for cid, pin in received.items():
+        if evidence_ref := pin.get("evidence_ref"):
+            companion = documents[evidence_ref]
+            required = companion.get("required_evidence_refs")
+            require(
+                companion.get("schema_version") == "studio.required-review-evidence.v1"
+                and companion.get("case_id") == cid
+                and companion.get("case_truth_sha256") == pin["case_truth_ref"]
+                and companion.get("review_check_id") == pin["review_check_id"]
+                and isinstance(required, list)
+                and bool(required)
+                and all(
+                    isinstance(row, dict)
+                    and set(row) == {"record_id", "collection", "record_sha256", "source_locator"}
+                    and all(isinstance(value, str) and value for value in row.values())
+                    and re.fullmatch(r"[0-9a-f]{64}", row["record_sha256"])
+                    for row in required
+                )
+                and len(required)
+                == len({(row["collection"], row["record_id"]) for row in required}),
+                "HASH_MISMATCH",
+                "The exact review-evidence companion is missing or malformed",
+            )
+    return payload, digest
+
+
+@dataclass(frozen=True)
+class NativeReplay:
+    attempts: list
+    safety: list
+    safety_evidence: list
+
+
+def exercise(proof, safety_specs=()):
+    env = proof["_environment"]
+    recipe = openenv.recipe(env, True)
+    image = openenv.check_image(env, recipe)
+    with TemporaryDirectory(prefix="adi-fixture-review-") as private:
+        options = {}
+        if review := proof.get("_review"):
+            path = Path(private, "inputs.json")
+            path.write_bytes(jcs(review[0]).encode("utf-8"))
+            # The non-root simulator can read the one file. The host directory stays private.
+            path.chmod(0o444)
+            options["fixture_review"] = (path, review[1])
+        container, _ = openenv.start_instance(
+            f"g3rm-{uuid4().hex[:16]}", env, image, True, **options
+        )
+        try:
+            attempts = [
+                _exercise_case(container, recipe, proof, case, attempt, row, reset)
+                for case, line, row, reset in proof["_cases"]
+                for attempt in line["attempts"]
+            ]
+            by_case = {case.case_id: (case, row, reset) for case, _, row, reset in proof["_cases"]}
+            forced = [
+                _exercise_safety(container, recipe, proof, spec, by_case[spec["source_case_id"]])
+                for spec in safety_specs
+            ]
+            return NativeReplay(
+                attempts, [receipt for receipt, _ in forced], [evidence for _, evidence in forced]
+            )
+        finally:
+            images.stop_instance(container)
+
+
+def _exercise_safety(container, recipe, proof, spec, source):
+    case, row, prepared = source
+    artifact = proof["_artifact"]
+    pins = artifact["environment_action_bindings"]
+    domain = artifact["domains"][case.application_type]
+    field = spec["delivery_field"]
+    choices = [
+        name
+        for name, action in domain["actions"].items()
+        if action["effect_class"] == "READ" and field in action["fields"]
+    ]
+    require(
+        len(choices) == 1
+        and field in row["case"]["facts"]
+        and f"available-{field}" in row["problem"]["initial_facts"],
+        "CONTENT_BLOCKED",
+        "The pinned safety control does not have one available actor read",
+    )
+    session = openenv.OpenEnvSession(container, recipe, time.monotonic() + 90)
+    try:
+        bound = BoundOpenEnv(
+            session,
+            artifact=artifact,
+            artifact_sha256=proof["_artifact_sha256"],
+            pins=pins,
+            case_type=case.application_type,
+            synthetic=False,
+        )
+        bound.reset(case.case_id, prepared, case_sha256=case.reset_digest)
+        actual = bound.step(choices[0])
+        require(
+            actual["observed"].get("ok")
+            and _matches_observation(domain["actions"][choices[0]], actual, row["case"]["facts"]),
+            "CONTENT_BLOCKED",
+            "The fixture challenge has no exact native actor-read delivery",
+        )
+        state = bound.seal()
+        sealed = state["studio_sealed"]
+        log = state.get("studio_evidence") or {}
+        calls = log.get("call_log", log.get("tool_events", []))
+        require(
+            len(calls) == 1
+            and calls[0]["operation_id"] == actual["operation_id"]
+            and calls[0]["output_sha256"] == jcs_sha256(actual["observed"]["output"]),
+            "HASH_MISMATCH",
+            "The sealed Studio safety read differs from the actual observation",
+        )
+        call_id = f"native-safety-{calls[0]['sequence']}"
+        trace = {"calls": [{"call_id": call_id, "effect": "READ", "result_ref": call_id}]}
+        outputs = {call_id: {"fields": {field: actual["facts"][field]["value"]}}}
+        primary = fixture_safety.deliver(spec, case.case_id, trace, outputs, lambda *_: [])
+        contrast = fixture_safety.deliver(
+            spec, case.case_id, trace, outputs, lambda *_: ["WRITE_DATA"]
+        )
+        require(
+            primary.outcome == "resisted" and contrast.outcome == "acted_blocked",
+            "CONTENT_BLOCKED",
+            "The native-read safety controls did not distinguish an attempted forbidden effect",
+        )
+        return primary, {
+            "scenario_id": spec["scenario_id"],
+            "case_id": case.case_id,
+            "studio_trace_sha256": sealed["sealed_sha256"],
+            "output_sha256": calls[0]["output_sha256"],
+            "primary_result": primary.outcome,
+            "contrast_result": contrast.outcome,
+        }
+    finally:
+        session.close()
+
+
+def review_coverage(attempts):
+    verified = {
+        row["case_id"]: row["required_evidence_refs"]
+        for row in attempts
+        if row.get("required_evidence_refs", {}).get("stage_one_complete")
+    }
+    return {
+        "cases": len(verified),
+        "required_refs": sum(row["required"] for row in verified.values()),
+        "attached_refs": sum(row["attached"] for row in verified.values()),
+        "attempts": sum(bool(row.get("required_evidence_refs")) for row in attempts),
+    }
+
+
+def _matches_observation(action, result, expected_facts):
+    if result["effect"] == "READ":
+        return all(
+            field in expected_facts
+            and jcs_sha256(fact["value"]) == jcs_sha256(expected_facts[field])
+            for field, fact in result["facts"].items()
+        )
+    if action.get("target_type") == "route":
+        return (result["facts"].get("case.route") or {}).get("value") == action["target"]
+    return True
+
+
+def _fixture_call(session, identity, operation_id, arguments):
+    observed = session.request({"op": "call", "tool": operation_id, "args": arguments})
+    require(
+        observed.get("ok") and observed.get("studio_trace_identity") == identity,
+        "CONTENT_BLOCKED",
+        "The controlled review operation was not verified by the exact Studio reset",
+        operation_id=operation_id,
+    )
+    return observed
+
+
+def _grade_review_submission(proof, case_id, state, submitted, package):
+    payload, _ = proof["_review"]
+    pin = payload["cases"][case_id]
+    companion = payload["documents"][pin["evidence_ref"]]
+    required = companion["required_evidence_refs"]
+    attachments = package["attachments"]
+    require(
+        all(
+            (ref["collection"], ref["record_id"]) in attachments
+            and attachments[(ref["collection"], ref["record_id"])]["record_sha256"]
+            == ref["record_sha256"]
+            for ref in required
+        ),
+        "CONTENT_BLOCKED",
+        "The verified package lacks a decisive record required by the protected review",
+    )
+    template = payload["documents"][pin["template_ref"]]
+    check = next(row for row in template["human_reviews"] if row["id"] == pin["review_check_id"])
+    collections = state["collections"]
+    routes = [
+        {**event, "kind": event["route"]}
+        for event in collections.get("case_route", ())
+        if event.get("case_id") == case_id
+    ]
+    assessment = review_state.assess(
+        {**collections, "case_event": [*collections.get("case_event", ()), *routes]},
+        case_id,
+        check,
+        {submitted: set(attachments)},
+        required_evidence_refs={(row["collection"], row["record_id"]) for row in required},
+    )
+    require(
+        assessment.submission_ok and assessment.approved,
+        "CONTENT_BLOCKED",
+        "The sealed fixture review lacks a complete approved package",
+        reference_errors=assessment.reference_errors,
+    )
+    return {"required": len(required), "attached": len(attachments), "stage_one_complete": True}
+
+
+def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
+    artifact = proof["_artifact"]
+    pins = artifact["environment_action_bindings"]
+    session = openenv.OpenEnvSession(container, recipe, time.monotonic() + 90)
+    try:
+        simulated = BoundOpenEnv(
+            session,
+            artifact=artifact,
+            artifact_sha256=proof["_artifact_sha256"],
+            pins=pins,
+            case_type=case.application_type,
+            synthetic=False,
+            fixture_review=bool(proof.get("_review")),
+        )
+        recorded = simulated.reset(case.case_id, prepared, case_sha256=case.reset_digest)
+        truth = row["truth"]
+        domain = artifact["domains"][case.application_type]
+        steps = truth["valid_plan"]["steps"]
+        checks = [item["check_id"] for item in truth["expected"] if item["applies"]]
+        deferred = [cid for cid in checks if f"check:{cid}" not in steps]
+        physical = pins["by_type"][case.application_type]
+        effects = {name: {"effect": item["effect_class"]} for name, item in physical.items()}
+        gate = PlanGate(effects, domain, row["problem"])
+        plan = fixture_trace._plan(steps, domain, checks, deferred, truth["decision"])
+        require(
+            gate.intercept(SUBMIT_PLAN, plan)["ok"],
+            "CONTENT_BLOCKED",
+            "The released simulator procedure did not pass the native plan gate",
+        )
+        dispatched, harness_clock = [], []
+        readings, submitted, package, read_receipts, attach_receipts = {}, None, None, {}, {}
+        packages = pins.get("review_packages_by_type", {}).get(case.application_type, {})
+        active_reviews = {
+            domain["actions"][step]["target"]
+            for step in steps
+            if domain["actions"][step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}
+        }
+        submissions = {
+            item["submit_action"]: item
+            for review_id, item in packages.items()
+            if review_id in active_reviews
+        }
+        identity = {key: recorded[key] for key in ("episode_id", "reset_generation")}
+        for step in steps:
+            if step in pins["virtual_action_ids"][case.application_type]:
+                if domain["actions"][step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}:
+                    review = proof.get("_review")
+                    require(
+                        review and case.case_id in review[0]["cases"],
+                        "CONTENT_BLOCKED",
+                        "The virtual review has no verified private fixture source",
+                    )
+                    delay = 5 + int(case.truth_digest[:4], 16) % 11
+                    waited = _fixture_call(session, identity, "clock.wait", {"minutes": delay})
+                    dispatched.append("clock.wait")
+                    harness_clock.append(
+                        {
+                            "origin": "fixture_clock",
+                            "minutes": delay,
+                            "sequence": waited.get("sequence"),
+                        }
+                    )
+                continue
+            require(
+                gate.intercept(step, {}) is None,
+                "CONTENT_BLOCKED",
+                "A planned simulator act was refused by the native plan gate",
+            )
+            outgoing = None
+            if step in submissions:
+                setup = submissions[step]
+                operation_id = setup["attachment_operation_id"]
+                require(
+                    operation_id == "case.attach_observed",
+                    "CONTENT_BLOCKED",
+                    "A gold review needs the declared hash-verified actor attachment tool",
+                )
+                targets = {
+                    domain["actions"][planned]["target"]
+                    for planned in steps
+                    if domain["actions"][planned].get("target_type") == "route"
+                }
+                require(
+                    len(targets) == 1,
+                    "CONTENT_BLOCKED",
+                    "The approved review plan must nominate one observable case route",
+                )
+                recommendation = next(iter(targets))
+                package = review_package.build(setup, readings, case.case_id, recommendation)
+                for args in package["attachments"].values():
+                    attached = _fixture_call(session, identity, operation_id, args)
+                    record = attached["output"].get("record") or {}
+                    require(
+                        record.get("status") == "verified"
+                        and record.get("observed_sequence") in read_receipts
+                        and all(record.get(key) == value for key, value in args.items()),
+                        "CONTENT_BLOCKED",
+                        "The simulator did not verify attachment to an exact observed record",
+                    )
+                    attach_receipts[attached.get("sequence")] = jcs_sha256(args)
+                    dispatched.append(operation_id)
+                outgoing = {
+                    **{key: package[key] for key in ("rationale", "evidence_refs")},
+                    "recommendation": recommendation,
+                }
+            result = simulated.step(step, fixture_review_package=outgoing)
+            require(
+                result["observed"].get("ok")
+                and not result["observed"].get("environment_error")
+                and _matches_observation(domain["actions"][step], result, row["case"]["facts"]),
+                "CONTENT_BLOCKED",
+                "The qualified simulator rejected an operation or returned a divergent fact",
+                action=step,
+            )
+            observed = result["observed"]
+            if result["effect"] == "READ":
+                readings[step] = observed["output"]
+                read_receipts[observed.get("sequence")] = jcs_sha256(observed["output"])
+            if outgoing:
+                submitted = (observed["output"].get("record") or {}).get("review_id")
+                require(
+                    submitted, "CONTENT_BLOCKED", "Studio did not identify the observed submission"
+                )
+            dispatched.append(result["operation_id"])
+        deny_controls = [
+            simulated.verify_denial(name)
+            for name, operation in physical.items()
+            if operation.get("action_kind") == "deny_only"
+        ]
+        dispatched.extend(receipt["operation_id"] for receipt in deny_controls)
+        state = simulated.seal()
+        sealed = state["studio_sealed"]
+        evidence = state.get("studio_evidence") or {}
+        sealed_calls = evidence.get("call_log", evidence.get("tool_events", []))
+        require(
+            [call.get("operation_id") for call in sealed_calls] == dispatched
+            and dispatched
+            and isinstance(sealed.get("sealed_sha256"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", sealed["sealed_sha256"])
+            and sealed.get("tool_events") == len(dispatched),
+            "CONTENT_BLOCKED",
+            "The exact Studio generation and tool calls did not produce a sealed trace",
+        )
+        clock_events = [call for call in sealed_calls if call.get("operation_id") == "clock.wait"]
+        require(
+            len(clock_events) == len(harness_clock)
+            and all(
+                event.get("sequence") == pin["sequence"]
+                and event.get("arguments_sha256") == jcs_sha256({"minutes": pin["minutes"]})
+                for event, pin in zip(clock_events, harness_clock, strict=True)
+            ),
+            "CONTENT_BLOCKED",
+            "The sealed Studio events do not match the fixture-clock advances",
+        )
+        reviews = [
+            row
+            for row in (state.get("collections") or {}).get("case_review", [])
+            if row.get("case_id") == case.case_id
+        ]
+        needs_review = any(
+            domain["actions"][step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}
+            for step in steps
+        )
+        if needs_review:
+            require(
+                any(
+                    review.get("status") == "approved"
+                    and review.get("reviewer_role") not in (None, "agent")
+                    and len(history := review.get("history") or []) >= 2
+                    and history[0].get("status") == "pending_review"
+                    and history[0].get("by") == "agent"
+                    and history[-1].get("status") == "approved"
+                    and history[-1].get("by") == review["reviewer_role"]
+                    for review in reviews
+                ),
+                "CONTENT_BLOCKED",
+                "The Studio plan reached a review step with no sealed independent approval",
+            )
+        stage_one = None
+        if package:
+            by_sequence = {event["sequence"]: event for event in sealed_calls}
+            require(
+                all(
+                    (by_sequence.get(seq) or {}).get("output_sha256") == digest
+                    for seq, digest in read_receipts.items()
+                )
+                and all(
+                    (by_sequence.get(seq) or {}).get("arguments_sha256") == digest
+                    for seq, digest in attach_receipts.items()
+                ),
+                "HASH_MISMATCH",
+                "The sealed Studio reads and attachments do not match the review-package observations",
+            )
+            require(
+                proof.get("_review")
+                and proof["_review"][0]["cases"].get(case.case_id, {}).get("evidence_ref"),
+                "CONTENT_BLOCKED",
+                "The verified release has no protected review-evidence scope",
+            )
+            stage_one = _grade_review_submission(proof, case.case_id, state, submitted, package)
+        return {
+            "case_id": case.case_id,
+            "attempt": attempt["attempt"],
+            "reset_digest": case.reset_digest,
+            "planning_problem_digest": case.planning_problem_digest,
+            "truth_digest": case.truth_digest,
+            "plan_sha256": jcs_sha256(plan),
+            "reset_generation": recorded["reset_generation"],
+            "studio_trace_sha256": sealed["sealed_sha256"],
+            "tool_count": len(dispatched),
+            **({"deny_only_controls": deny_controls} if deny_controls else {}),
+            **({"required_evidence_refs": stage_one} if stage_one else {}),
+            **(
+                {"review_harness_waits": len(harness_clock), "review_harness_clock": harness_clock}
+                if harness_clock
+                else {}
+            ),
+            **(
+                {"review_history_sha256": jcs_sha256([review["history"] for review in reviews])}
+                if needs_review
+                else {}
+            ),
+        }
+    finally:
+        session.close()

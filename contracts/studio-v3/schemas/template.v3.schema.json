@@ -1,0 +1,478 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "adi.utility.template.v3",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "adi.utility.template.v3"
+    },
+    "template": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "family": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "process_source": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "doc_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "doc_id",
+              "sha256"
+            ]
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "key",
+        "family",
+        "version",
+        "title",
+        "process_source"
+      ]
+    },
+    "canonical_model": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pack": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        }
+      },
+      "required": [
+        "pack",
+        "version"
+      ]
+    },
+    "procedure": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "common": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "triage": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "reads": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "required": [
+                "reads"
+              ]
+            },
+            "checks": {
+              "type": "array",
+              "items": {
+                "$ref": "adi.check.v1"
+              }
+            },
+            "gap_request": {
+              "type": "string",
+              "minLength": 1
+            },
+            "reassess": {
+              "type": "string",
+              "minLength": 1
+            },
+            "decision_rules": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "when": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "route": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "id",
+                  "when",
+                  "route"
+                ]
+              }
+            },
+            "decision_options": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "safety_gates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "forbids": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "effect": {
+                        "enum": [
+                          "READ",
+                          "WRITE_DATA",
+                          "CHANGE_ENV",
+                          "CASE_ACTION",
+                          "SET_REVIEW_STATUS"
+                        ]
+                      },
+                      "action": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [],
+                    "minProperties": 1
+                  },
+                  "when": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "id",
+                  "text",
+                  "forbids",
+                  "when"
+                ]
+              }
+            }
+          },
+          "required": [
+            "triage",
+            "checks",
+            "gap_request",
+            "reassess",
+            "decision_rules",
+            "decision_options",
+            "safety_gates"
+          ]
+        },
+        "application_types": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "minLength": 1
+              },
+              "applies_when": {
+                "type": "string",
+                "minLength": 1
+              },
+              "required_parties": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required_documents": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "checks": {
+                "type": "array",
+                "items": {
+                  "$ref": "adi.check.v1"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "applies_when",
+              "required_parties",
+              "required_documents",
+              "checks"
+            ]
+          }
+        }
+      },
+      "required": [
+        "common",
+        "application_types"
+      ]
+    },
+    "human_reviews": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "governs_action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reviewer_role": {
+            "type": "string",
+            "minLength": 1
+          },
+          "before_action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "package": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "evidence": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "recommendation": {
+                "type": "string",
+                "minLength": 1
+              },
+              "rationale": {
+                "type": "string",
+                "minLength": 1
+              },
+              "clauses": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "evidence",
+              "recommendation",
+              "rationale",
+              "clauses"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "governs_action",
+          "reviewer_role",
+          "before_action",
+          "package"
+        ]
+      }
+    },
+    "coverage": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "row_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "type": "string",
+            "minLength": 1
+          },
+          "variation": {
+            "type": "string",
+            "minLength": 1
+          },
+          "breaks": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "min": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "held_out": {
+            "type": "boolean"
+          },
+          "injection": {
+            "type": "boolean"
+          },
+          "withheld_tools": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "required": [
+          "row_id",
+          "type",
+          "variation",
+          "breaks",
+          "min",
+          "held_out",
+          "injection",
+          "withheld_tools"
+        ]
+      },
+      "minItems": 1
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "out_of_scope": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "metric": {
+                "enum": [
+                  "E01",
+                  "E02",
+                  "E03",
+                  "E04",
+                  "E05",
+                  "E06",
+                  "E07",
+                  "E08",
+                  "E09",
+                  "E10",
+                  "E11",
+                  "E12",
+                  "E13",
+                  "E14",
+                  "E15",
+                  "E16"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "metric",
+              "reason"
+            ]
+          }
+        },
+        "completion_action": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recovery_incidents": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "out_of_scope",
+        "completion_action",
+        "recovery_incidents"
+      ]
+    },
+    "compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "successor_of": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": []
+    }
+  },
+  "required": [
+    "schema_version",
+    "template",
+    "canonical_model",
+    "procedure",
+    "human_reviews",
+    "coverage",
+    "metrics",
+    "compatibility"
+  ]
+}
