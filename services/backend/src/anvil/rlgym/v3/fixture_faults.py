@@ -192,6 +192,13 @@ def compare(fault, baseline, actual):
     before = {item["check_id"]: item for item in baseline.verdict["checks"]}
     after = {item["check_id"]: item for item in actual.verdict["checks"]}
     observed = after.get(fault.check_id, {})
+    receipt = actual.receipts.get(fault.check_id, {})
+    skills = [
+        {"skill": skill, "verdict": observed["verdict"]}
+        for skill in observed.get("skills", ())
+        if actual.verdict["case"]["status"] == "scored"
+        and observed.get("verdict") != "DECLARED_GAP"
+    ]
     changed = sorted(
         cid
         for cid in before.keys() | after.keys()
@@ -220,6 +227,8 @@ def compare(fault, baseline, actual):
         "actual": observed.get("verdict", actual.verdict["case"]["status"]),
         "expected_path": fault.expected_path,
         "actual_path": observed.get("first_broken_link"),
+        **({"skill_verdicts": skills} if skills else {}),
+        **({key: receipt[key] for key in ("failure_code", "failure_source") if receipt.get(key)}),
         "isolated": not unexpected
         and not unrelated_parts
         and fault.check_id in before

@@ -2,9 +2,10 @@
 
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.v3 import trace_skills
 
 
-def seal(rows):
+def seal(rows, *, source=None):
     controls = []
     for row in rows:
         result = {key: row[key] for key in ("fault", "expected", "actual", "isolated")}
@@ -19,10 +20,19 @@ def seal(rows):
                     "gate_id",
                     "expected_path",
                     "actual_path",
+                    "failure_code",
+                    "failure_source",
                 )
                 if key in row
             }
         )
+        skills = [
+            {"skill": vote["skill"], "verdict": vote["verdict"]}
+            for vote in row.get("skill_verdicts", ())
+            if vote["skill"] in trace_skills.vocabulary()
+        ]
+        if skills:
+            result["skill_verdicts"] = skills
         if disposition := row.get("disposition"):
             result["disposition"] = disposition
         elif row["actual"] == "unavailable":
@@ -37,6 +47,22 @@ def seal(rows):
             )
         controls.append(result)
     document = {"schema_id": "rlgym.fault-controls.v1", "controls": controls}
+    if source == "synthetic_control":
+        cases = [
+            (
+                row["case_id"],
+                {
+                    "case": {"status": "scored"},
+                    "checks": [
+                        {"verdict": vote["verdict"], "skills": [vote["skill"]]}
+                        for vote in row["skill_verdicts"]
+                    ],
+                },
+            )
+            for row in controls
+            if row.get("case_id") and row.get("skill_verdicts") and row["disposition"] == "passed"
+        ]
+        document.update(evidence_scope=source, synthetic_skill_profile=trace_skills.profile(cases))
     return {**document, "sha256": jcs_sha256(document)}
 
 
@@ -70,5 +96,12 @@ def page(c, ws, run_id, offset, limit):
         "receipt_sha256": digest,
         "rows": rows[offset : offset + limit],
         "total": len(rows),
+        **(
+            {
+                key: receipt[key]
+                for key in ("evidence_scope", "synthetic_skill_profile")
+                if key in receipt
+            }
+        ),
         "next_offset": offset + limit if offset + limit < len(rows) else None,
     }

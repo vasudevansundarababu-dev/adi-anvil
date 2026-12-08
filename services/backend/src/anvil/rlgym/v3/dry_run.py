@@ -522,7 +522,7 @@ def start_api(ctx, body):
         ledger_id=ledger,
         safety_results=safety,
         fixture_qualification=qualification,
-        fault_controls=fault_receipts.seal(faults),
+        fault_controls=fault_receipts.seal(faults, source="synthetic_control"),
     )
     return {
         "run_id": run_id,
