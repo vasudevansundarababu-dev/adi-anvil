@@ -1,0 +1,415 @@
+"""Issue benchmark fault comparisons from sealed, same-workspace ordinary runs."""
+
+import re
+from fractions import Fraction
+from hashlib import sha256
+from pathlib import Path
+
+from anvil.rlgym import enterprise_metrics
+from anvil.rlgym.common import require
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.results import benchmark, report
+
+SCHEMA = "rlgym.ordinary-fault-pair.v1"
+MODEL = "scripted-reference"
+OUTCOME_TARGETS = {"E01", "E02"}
+SUPPORTED = OUTCOME_TARGETS | {"E13"}
+_DIGEST = re.compile(r"^[a-f0-9]{64}$")
+
+
+def _digest(value):
+    return isinstance(value, str) and bool(_DIGEST.fullmatch(value))
+
+
+def _metrics(scorecard):
+    return {cell["id"]: cell["models"][MODEL] for cell in scorecard["metrics"]}
+
+
+def _assignment(row):
+    return row["task_id"], row["task_revision"], row["case_id"], row["attempt"]
+
+
+def compare_outcome(data, before_rows, after_rows, readback, target, case_id, attempt):
+    """Recompute all observed metric changes with only the proved outcome changed."""
+    require(
+        target in OUTCOME_TARGETS and (attempt == 1 if target == "E01" else attempt > 1),
+        "CONTENT_BLOCKED",
+        "This target and attempt do not have a qualified outcome comparison",
+    )
+    before = benchmark.scorecard(data, before_rows)
+    keys = [_assignment(row) for row in before_rows]
+    require(
+        len(keys) == len(set(keys)) and keys == [_assignment(row) for row in after_rows],
+        "HASH_MISMATCH",
+        "The diagnostic sides must have the same ordered unique assignment roster",
+    )
+    altered = []
+    for old, new in zip(before_rows, after_rows, strict=True):
+        if (old["case_id"], old["attempt"]) == (case_id, attempt):
+            require(
+                old["outcome"] == "passed" and new["outcome"] == "failed",
+                "CONTENT_BLOCKED",
+                "The target needs one measured pass to graded fail transition",
+            )
+            altered.append({**old, "outcome": "failed"})
+        else:
+            require(
+                old["outcome"] == new["outcome"],
+                "CONTENT_BLOCKED",
+                "An unselected case outcome changed",
+            )
+            altered.append(old)
+    simulated = benchmark.scorecard(data, altered)
+    left, predicted, right = map(_metrics, (before, simulated, readback))
+    require(
+        predicted == right and simulated["repeat"] == readback["repeat"],
+        "HASH_MISMATCH",
+        "The observed readback disagrees with the canonical outcome calculator",
+    )
+    old, new = left[target], right[target]
+    require(
+        old["status"] == new["status"] == "measured"
+        and old["denominator"] == new["denominator"] > 0
+        and old["numerator"] - new["numerator"] == 1,
+        "CONTENT_BLOCKED",
+        "The target did not move by one eligible pass at the fixed denominator",
+    )
+    exact = [str(Fraction(cell["numerator"], cell["denominator"])) for cell in (old, new)]
+    changed = [code for code in left if left[code] != right[code]]
+    if before["repeat"] != readback["repeat"] and "E02" not in changed:
+        changed.append("E02")
+    return {
+        "target": target,
+        "before": left,
+        "after": right,
+        "changed_cells": sorted(changed),
+        "actual_path": "coupled" if any(code != target for code in changed) else "isolated",
+        "exact_target": {"before": exact[0], "after": exact[1]},
+        "rounded_display_tied": old["value"] == new["value"],
+        "repeat": {"before": before["repeat"], "after": readback["repeat"]},
+    }
+
+
+def _add_pricing(result, pricing):
+    for side in ("before", "after"):
+        result[side]["E13"] = pricing[side]
+    if changed_turn := pricing.get("changed_turn"):
+        result["changed_priced_turn"] = changed_turn
+    else:
+        result["exact_pricing"] = pricing["exact_target"]
+        result["changed_cells"] = sorted({*result["changed_cells"], "E13"})
+        result["actual_path"] = "coupled"
+
+
+def compare_price(before_rows, after_rows, before_card, after_card, pricing):
+    """A pure transcript fault may move only the separately reported scripted E13 cohort."""
+    left, right = _metrics(before_card), _metrics(after_card)
+    require(
+        [(_assignment(row), row["outcome"], row["score"]) for row in before_rows]
+        == [(_assignment(row), row["outcome"], row["score"]) for row in after_rows]
+        and left == right
+        and before_card["repeat"] == after_card["repeat"],
+        "HASH_MISMATCH",
+        "A direct E13 fault changed an ordinary outcome, metric or complete repeat group",
+    )
+    reported = [
+        {
+            item["catalog_version"]: item["usd_per_verified_success"]
+            for item in pricing[side]["estimates"]
+        }
+        for side in ("before", "after")
+    ]
+    result = {
+        "target": "E13",
+        "before": left,
+        "after": right,
+        "changed_cells": ["E13"],
+        "actual_path": "isolated",
+        "exact_target": pricing["exact_target"],
+        "rounded_display_tied": any(reported[0][key] == reported[1][key] for key in reported[0]),
+        "repeat": {"before": before_card["repeat"], "after": after_card["repeat"]},
+    }
+    _add_pricing(result, pricing)
+    return result
+
+
+def _scope(data):
+    from anvil.rlgym.v3 import governed_run
+
+    manifest = data.manifest
+    scope = manifest.get("suite_scope") or {}
+    protocol = manifest.get("enterprise_metrics")
+    provenance = manifest.get("check_submission_provenance") or {}
+    suite = manifest.get("suite") or {}
+    environment = manifest.get("environment") or {}
+    require(
+        benchmark._ordinary_rehearsal(manifest)
+        and manifest.get("execution_mode") == "controlled_mock"
+        and manifest.get("provider_calls") == manifest.get("spent_usd") == 0
+        and not manifest.get("live_approvals")
+        and not governed_run.fixture_approved(manifest)
+        and not governed_run.proposed_model(manifest)
+        and report.available(data.run, data.pass_row)
+        and data.pass_row["reason"] == "initial"
+        and jcs_sha256(manifest) == data.manifest_sha256
+        and manifest.get("run_id") == data.run["id"]
+        and scope.get("release_sha256") == manifest.get("release_sha256")
+        and scope.get("bundle_sha256") == manifest.get("bundle_sha256")
+        and scope.get("manifest_sha256") == manifest.get("manifest_sha256")
+        and scope.get("protocol_sha256") == manifest.get("protocol_sha256")
+        and all(
+            _digest(scope.get(name))
+            for name in (
+                "release_sha256",
+                "bundle_sha256",
+                "manifest_sha256",
+                "protocol_sha256",
+                "source_protocol_sha256",
+            )
+        )
+        and _digest(suite.get("sha256"))
+        and suite.get("id") == str(data.run["suite_version_id"])
+        and environment.get("version_id")
+        and _digest(str(environment.get("registry_image_digest", "")).removeprefix("sha256:"))
+        and type(manifest.get("attempts")) is int
+        and 2 <= manifest["attempts"] <= 10
+        and data.run["attempts"] == manifest["attempts"]
+        and protocol
+        and jcs_sha256(protocol) == manifest["protocol_sha256"]
+        and len(manifest.get("models", ())) == 1
+        and manifest["models"][0]["system_id"] == MODEL
+        and _digest(provenance.get("comparator_sha256"))
+        and _digest(provenance.get("tool_sha256"))
+        and not data.safety,
+        "HASH_MISMATCH",
+        "A fault pair requires a finished, provider-free ordinary native scope and protocol",
+    )
+    return {
+        key: manifest[key]
+        for key in ("project", "suite", "suite_scope", "environment", "attempts", "models")
+    } | {
+        "comparator_sha256": provenance["comparator_sha256"],
+        "tool_sha256": provenance["tool_sha256"],
+    }
+
+
+def _read_native(data, scope):
+    rows = benchmark.index(data)
+    catalog = {
+        case.case_id: (case.task_id, case.revision)
+        for case in enterprise_metrics.Profile.model_validate(
+            data.manifest["enterprise_metrics"]
+        ).cases
+    }
+    roster = [
+        (*catalog[item["case_id"]], item["case_id"], attempt)
+        for item in scope["suite_scope"]["cases"]
+        for attempt in range(1, scope["attempts"] + 1)
+    ]
+    require(
+        [_assignment(row) for row in rows] == roster
+        and all(row["outcome"] in enterprise_metrics.GRADED for row in rows),
+        "CONTENT_BLOCKED",
+        "A fault pair needs every expected ordered assignment independently graded",
+    )
+    episodes = {episode["id"]: episode for episode in data.cases}
+    result = {}
+    identities = set()
+    for row in rows:
+        eid = row["episode_id"]
+        episode = episodes[eid]
+        bundle = data.bundle(episode)
+        require(
+            bundle and "ordinary_native_observation" in bundle and "governed_verdict" in bundle,
+            "HASH_MISMATCH",
+            "The ordinary diagnostic episode lacks its sealed native observation and verdict",
+        )
+        native, verdict = bundle["ordinary_native_observation"], bundle["governed_verdict"]
+        identity = (native["episode_id"], native["reset_generation"])
+        require(
+            native["studio_trace_sha256"] not in identities
+            and identity not in identities
+            and native["trace"]["final"]["decision"] == verdict["case"]["decision"],
+            "HASH_MISMATCH",
+            "The native seal is reused or the recorded decision differs from the graded one",
+        )
+        identities.update((native["studio_trace_sha256"], identity))
+        trace = {
+            **native["trace"],
+            "calls": [
+                {key: value for key, value in call.items() if key != "at"}
+                for call in native["trace"]["calls"]
+            ],
+        }
+        result[_assignment(row)] = {
+            "native_sha256": bundle["ordinary_native_observation_sha256"],
+            "studio_trace_sha256": native["studio_trace_sha256"],
+            "reset_digest": native["reset_digest"],
+            "check_sha256": jcs_sha256(verdict["checks"]),
+            "case": verdict["case"],
+            "trace": trace,
+            "metric_evidence": bundle.get("enterprise_metric_evidence"),
+            "receipts": {
+                cid: receipt["receipt_sha256"]
+                for cid, receipt in data.metric_receipts.get(eid, {}).items()
+            },
+        }
+    return rows, result, identities
+
+
+def _matched_inputs(before, after, case_id, attempt, *, final_changes=True):
+    ignore = {"native_sha256", "studio_trace_sha256"}
+    for key, left in before.items():
+        right = after[key]
+        if final_changes and key[2:] == (case_id, attempt):
+            require(
+                left["trace"]["final"] != right["trace"]["final"],
+                "CONTENT_BLOCKED",
+                "The target has no independently observed diagnostic final change",
+            )
+            for field in ("case", "trace"):
+                omit = {"final"} if field == "trace" else {"case_pass", "faithful", "decision"}
+                require(
+                    {k: v for k, v in left[field].items() if k not in omit}
+                    == {k: v for k, v in right[field].items() if k not in omit},
+                    "CONTENT_BLOCKED",
+                    "The outcome-only comparison changed another execution or grade input",
+                )
+            filtered = ignore | {"trace", "case"}
+        else:
+            filtered = ignore
+        require(
+            {k: v for k, v in left.items() if k not in filtered}
+            == {k: v for k, v in right.items() if k not in filtered},
+            "CONTENT_BLOCKED",
+            "The comparison changed a native receipt, reset or metric input outside the supported closure",
+        )
+
+
+def _calculator():
+    from anvil.rlgym.live import scripted_ledger
+    from anvil.rlgym.v3 import fault_pricing
+
+    paths = (
+        Path(benchmark.__file__),
+        Path(enterprise_metrics.__file__),
+        Path(scripted_ledger.__file__),
+        Path(fault_pricing.__file__),
+        Path(__file__),
+    )
+    return {source.name: sha256(source.read_bytes()).hexdigest() for source in paths}
+
+
+def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target, case_id, attempt):
+    """Issuer-only entry point. Read the exact same canonical views exposed by GET benchmark."""
+    from anvil.rlgym.results import service
+    from anvil.rlgym.v3 import fault_pricing
+
+    require(
+        target in SUPPORTED and len({reference_run_id, baseline_run_id, perturbed_run_id}) == 3,
+        "VALIDATION_FAILED",
+        "Use distinct reference and diagnostic runs for a qualified target",
+    )
+    reference, before, after = (
+        report.Data(c, ws, rid) for rid in (reference_run_id, baseline_run_id, perturbed_run_id)
+    )
+    scope = _scope(reference)
+    require(
+        "fault_diagnostic" not in reference.manifest and _scope(before) == _scope(after) == scope,
+        "HASH_MISMATCH",
+        "The ordinary reference and diagnostic scope differ",
+    )
+    marker = {
+        "reference_run_id": reference_run_id,
+        "reference_manifest_sha256": reference.manifest_sha256,
+        "metric": target,
+        "case_id": case_id,
+        "attempt": attempt,
+    }
+    require(
+        before.manifest.get("fault_diagnostic") == {**marker, "side": "baseline"}
+        and after.manifest.get("fault_diagnostic") == {**marker, "side": "perturbed"},
+        "HASH_MISMATCH",
+        "Both ordinary diagnostic runs need an exact issuer-pinned comparison marker",
+    )
+    _, _, reference_seals = _read_native(reference, scope)
+    before_rows, left, baseline_seals = _read_native(before, scope)
+    after_rows, right, perturbed_seals = _read_native(after, scope)
+    require(
+        not (
+            reference_seals & baseline_seals
+            or reference_seals & perturbed_seals
+            or baseline_seals & perturbed_seals
+        ),
+        "HASH_MISMATCH",
+        "Reference and diagnostic runs must use different native reset seals",
+    )
+    _matched_inputs(left, right, case_id, attempt, final_changes=target != "E13")
+    before_view, after_view = (service.benchmark_view(data) for data in (before, after))
+    require(
+        all(
+            _metrics(view["benchmark"])["E13"]["status"] != "measured"
+            for view in (before_view, after_view)
+        ),
+        "CONTENT_BLOCKED",
+        "An ordinary diagnostic must have no charged E13 evidence",
+    )
+    expected_before = benchmark.scorecard(before, before_rows)
+    require(
+        _metrics(before_view["benchmark"]) == _metrics(expected_before)
+        and before_view["benchmark"]["repeat"] == expected_before["repeat"],
+        "HASH_MISMATCH",
+        "The baseline differs from the canonical calculator",
+    )
+    pricing_before = fault_pricing.read(before, before_rows, before_view)
+    pricing_after = fault_pricing.read(after, after_rows, after_view)
+    if target == "E13":
+        result = compare_price(
+            before_rows,
+            after_rows,
+            before_view["benchmark"],
+            after_view["benchmark"],
+            fault_pricing.compare_price(pricing_before, pricing_after, case_id, attempt),
+        )
+    else:
+        result = compare_outcome(
+            before, before_rows, after_rows, after_view["benchmark"], target, case_id, attempt
+        )
+        if priced := fault_pricing.compare_outcome(pricing_before, pricing_after):
+            _add_pricing(result, priced)
+    pair = {
+        "schema_id": SCHEMA,
+        **marker,
+        **result,
+        "scope_sha256": jcs_sha256(scope),
+        "suite_sha256": scope["suite"]["sha256"],
+        "calculator": _calculator(),
+        "comparison_runs": {
+            name: {
+                "run_id": data.run["id"],
+                "manifest_sha256": data.manifest_sha256,
+                "view_sha256": report.view_sha(view),
+                "native_evidence": [
+                    {
+                        "case_id": assignment[2],
+                        "attempt": assignment[3],
+                        **{
+                            key: native[key]
+                            for key in (
+                                "native_sha256",
+                                "studio_trace_sha256",
+                                "reset_digest",
+                                "receipts",
+                            )
+                        },
+                    }
+                    for assignment, native in records.items()
+                ],
+            }
+            for name, data, view, records in (
+                ("baseline", before, before_view, left),
+                ("perturbed", after, after_view, right),
+            )
+        },
+    }
+    return {**pair, "sha256": jcs_sha256(pair)}
