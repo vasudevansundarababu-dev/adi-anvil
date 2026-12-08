@@ -1163,8 +1163,19 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             from anvil.rlgym.live import replay_meter
 
             replay_clock = evidence.get("verified_replay_clock")
-            metered = replay_meter.count_turns(case.case_id, commands, sealed_calls, replay_clock)
+            price_control = proof.get("_price_control") == (case.case_id, attempt["attempt"])
+            metered = replay_meter.count_turns(
+                case.case_id,
+                commands,
+                sealed_calls,
+                replay_clock,
+                price_control=price_control,
+            )
             if metered:
+                if price_control:
+                    native_evidence["diagnostic_price_prompt_sha256"] = (
+                        replay_meter.PRICE_CONTROL_SHA256
+                    )
                 replay_timing = replay_meter.timing_evidence(commands, sealed_calls, replay_clock)
                 native_evidence["scripted_metering"] = replay_meter.evidence_pin(
                     metered, replay_timing

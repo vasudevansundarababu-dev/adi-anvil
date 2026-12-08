@@ -430,7 +430,7 @@ def store_receipt(ctx, check, attempts):
         raise
 
 
-def _store_receipt(ctx, check, attempts, references):
+def _store_receipt(ctx, check, attempts, references, *, diagnostic=None):
     from anvil.rlgym.live import replay_meter, scripted_ledger
     from anvil.rlgym.runs import service as runs
     from anvil.rlgym.scoring import service as scoring
@@ -545,6 +545,7 @@ def _store_receipt(ctx, check, attempts, references):
     manifest = {
         "schema": "rlgym.run-manifest.v1",
         "run_id": run_id,
+        **({"fault_diagnostic": diagnostic} if diagnostic else {}),
         "execution_mode": "controlled_mock",
         "release_scope": "ordinary_qualified",
         "provider_mode": "not_invoked",

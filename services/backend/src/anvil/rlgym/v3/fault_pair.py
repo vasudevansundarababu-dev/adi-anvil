@@ -193,7 +193,9 @@ def _scope(data):
     }
 
 
-def _read_native(data, scope):
+def _read_native(data, scope, *, price_control=None):
+    from anvil.rlgym.live.replay_meter import PRICE_CONTROL_SHA256
+
     rows = benchmark.index(data)
     catalog = {
         case.case_id: (case.task_id, case.revision)
@@ -226,6 +228,14 @@ def _read_native(data, scope):
         )
         native, verdict = bundle["ordinary_native_observation"], bundle["governed_verdict"]
         identity = (native["episode_id"], native["reset_generation"])
+        require(
+            native.get("diagnostic_price_prompt_sha256")
+            == (
+                PRICE_CONTROL_SHA256 if price_control == (row["case_id"], row["attempt"]) else None
+            ),
+            "HASH_MISMATCH",
+            "The native scripted-price prompt differs from its one authorized attempt",
+        )
         require(
             native["studio_trace_sha256"] not in identities
             and identity not in identities
@@ -334,7 +344,9 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
     )
     _, _, reference_seals = _read_native(reference, scope)
     before_rows, left, baseline_seals = _read_native(before, scope)
-    after_rows, right, perturbed_seals = _read_native(after, scope)
+    after_rows, right, perturbed_seals = _read_native(
+        after, scope, price_control=(case_id, attempt) if target == "E13" else None
+    )
     require(
         not (
             reference_seals & baseline_seals

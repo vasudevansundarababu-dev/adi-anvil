@@ -137,3 +137,20 @@ def test_req_g4_scripted_estimate_requires_exact_studio_plan_and_dry_run_pin():
         {**tables, "source_pins": {"dry_run": "b" * 64}}
     ) == {"status": "unavailable"}
     assert replay_meter.verified_report_meter({**projection, "plan_sha256": "b" * 64}) is None
+
+
+def test_req_rp1_a136_pricing_control_changes_only_final_measured_prompt_across_price_cards():
+    args = _native_transcript()
+    baseline = replay_meter.count_turns(*args)
+    comparison = replay_meter.count_turns(*args, price_control=True)
+    assert comparison[:8] == baseline[:8]
+    for before, after in zip(baseline[8:], comparison[8:], strict=True):
+        assert before.price == after.price
+        assert before.latency_ms == after.latency_ms
+        assert before.tokens_out == after.tokens_out
+        assert before.tokens_in < after.tokens_in
+        assert before.transcript_sha256 != after.transcript_sha256
+        assert approvals.call_cost(before.price.prices(), before) < approvals.call_cost(
+            after.price.prices(), after
+        )
+    assert replay_meter.count_turns(*args) == baseline

@@ -15,6 +15,12 @@ TOKENIZER_NAME = "LiteLLM 1.105.7 bundled Anthropic-compatible BPE"
 TOKENIZER_SHA256 = "c241737df24b4e7f7c9af4fdcee29a0ca903dcb288a8b753bc346a3092911767"
 TOKENIZER_RUNTIME = "0.23.3"
 FRAMING = "adi.scripted-reference-transcript.v1"
+PRICE_CONTROL_PROMPT = {
+    "role": "user",
+    "content": "This accounting comparison changes the recorded prompt length only. "
+    "Keep the same tool arguments, result, case decision, and replay clock.",
+}
+PRICE_CONTROL_SHA256 = jcs_sha256(PRICE_CONTROL_PROMPT)
 
 
 def studio_plan():
@@ -100,7 +106,7 @@ def _clock(value):
     return stamp if stamp.tzinfo is not None else None
 
 
-def count_turns(case_id, commands, sealed_calls, sealed_clock):
+def count_turns(case_id, commands, sealed_calls, sealed_clock, *, price_control=False):
     """Meter submitted actor commands and observations, never protected answers or probe traffic."""
     tokenizer = _tokenizer()
     previous = _clock((sealed_clock or {}).get("opened"))
@@ -115,7 +121,10 @@ def count_turns(case_id, commands, sealed_calls, sealed_clock):
         if current is None or current < previous:
             return ()
         elapsed_ms = _elapsed_ms(previous, current)
-        prompt = {"format": FRAMING, "messages": history}
+        messages = history
+        if price_control and index == len(commands):
+            messages = [*history, PRICE_CONTROL_PROMPT]
+        prompt = {"format": FRAMING, "messages": messages}
         answer = {
             "role": "assistant",
             "tool": command["name"],

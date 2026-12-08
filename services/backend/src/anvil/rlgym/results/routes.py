@@ -113,6 +113,20 @@ def routes():
         with scope(request, ws) as ctx:
             return ok(fault_receipts.page(ctx.c, ctx.ws, run_id, offset, limit), request)
 
+    @r.post(W + "/runs/{run_id}/report/faults/diagnostics", status_code=201)
+    def issue_fault_diagnostic(
+        ws: str, run_id: str, request: Request, body: dict = Body(default_factory=dict)
+    ):
+        from anvil.rlgym.v3 import fault_diagnostics
+
+        with scope(request, ws) as ctx:
+            require(
+                set(body) == {"metric"} and isinstance(body["metric"], str),
+                "VALIDATION_FAILED",
+                "Supply only the diagnostic metric identifier",
+            )
+            return ok(fault_diagnostics.issue(ctx, run_id, body["metric"]), request, 201)
+
     @r.get(W + "/runs/{run_id}/report/calibration")
     def report_calibration(ws: str, run_id: str, request: Request):
         return governed_report(ws, run_id, "calibration", request)
