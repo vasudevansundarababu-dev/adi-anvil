@@ -767,3 +767,19 @@ def test_req_i5_a161_parser_reads_pinned_source_obligation(admitted):
     _source_bound_review(admitted)
     parsed = CaseCompileInputs.model_validate(admitted["protected"])
     assert parsed.compile_inputs.source_obligations["quality"].review.review_id == "review-policy"
+
+
+def test_req_v2_a175_ordinary_grader_rejects_missing_private_trigger_authority(admitted):
+    compiled = admitted["compiled"]
+    envelope = compiled["envelope"]
+    envelope["template"] = {"key": "aml-uc1"}
+    bundle_sha256 = compiled_bundle.bundle_sha256(envelope)
+    compiled["bundle_sha256"] = bundle_sha256
+    compiled["receipt"]["bundle_sha256"] = bundle_sha256
+    private = admitted["protected"]
+    private["bundle_sha256"] = bundle_sha256
+    admitted["case_truth"]["expected"][0]["check_id"] = "trigger"
+    private["case_truth_sha256"] = jcs_sha256(admitted["case_truth"])
+    admitted["protected_sha256"] = jcs_sha256(private)
+    with pytest.raises(GymError, match="qualified process and private source authorities"):
+        ordinary_grader.grade(**admitted)

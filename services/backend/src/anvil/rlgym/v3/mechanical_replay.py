@@ -553,12 +553,14 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             item["check_id"]: item
             for item in proof.get("_compiled", {}).get("envelope", {}).get("evaluator_configs", ())
         }
+        template = proof.get("_compiled", {}).get("envelope", {}).get("template") or {}
         semantic_checks = (
             actor_checks.qualified_checks(
-                proof.get("_compiled", {}).get("envelope", {}).get("template") or {},
+                template,
                 private.get("source_obligations") or {},
                 physical,
                 scoped_queries=scoped_queries,
+                private_authorities=private.get("private_source_authorities"),
             )
             if ordinary
             else {}
@@ -587,8 +589,11 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 cid in actor_bindings
                 and (
                     cid in semantic_checks
-                    or active_evaluators.get(cid, {}).get("kind")
-                    in {"field_match", "query_result_equivalence"}
+                    or (
+                        not actor_checks.requires_private_authority(template, cid)
+                        and active_evaluators.get(cid, {}).get("kind")
+                        in {"field_match", "query_result_equivalence"}
+                    )
                     or (
                         active_evaluators.get(cid, {}).get("kind") == "state"
                         and actor_bindings[cid]["result_type"] == "human_review"
@@ -659,7 +664,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                         result = actor_checks.submission(
                             cid, semantic_checks[cid], actor_values, actor_bindings[cid]["clauses"]
                         )
-                    elif can_grade:
+                    elif can_grade and not actor_checks.requires_private_authority(template, cid):
                         result = observed_checks.scripted_check(
                             action, actor_bindings[cid], active_evaluators[cid], actor_values
                         )

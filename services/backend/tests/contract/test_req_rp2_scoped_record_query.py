@@ -123,7 +123,17 @@ def test_req_rp2_qualified_scoped_query_projects_exact_present_or_exhaustive_emp
 
 @pytest.mark.parametrize(
     "mutate",
-    ["foreign", "altered_json", "truncated", "denied", "duplicate", "count", "non_native_json"],
+    [
+        "foreign",
+        "altered_json",
+        "truncated",
+        "denied",
+        "duplicate",
+        "count",
+        "non_native_json",
+        "partial_denial",
+        "non_json_number",
+    ],
 )
 def test_req_rp2_scoped_query_refuses_unqualified_readback_and_false_absence(mutate):
     action, _, case, prepared, bound, pin, output, _ = deepcopy(_setup())

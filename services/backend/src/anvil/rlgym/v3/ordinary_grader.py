@@ -3,6 +3,7 @@
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3 import (
+    actor_checks,
     compiled_bundle,
     narrative_rubric,
     ordinary_query_replays,
@@ -48,6 +49,16 @@ def grade(
         "Protected grading inputs do not match the admitted case, truth and bundle",
     )
     inputs = protected["compile_inputs"]
+    template = envelope.get("template") or {}
+    require(
+        all(
+            actor_checks.has_source_authority(template, row["check_id"], inputs)
+            for row in case_truth.get("expected", ())
+            if row.get("applies")
+        ),
+        "CONTENT_BLOCKED",
+        "A case criterion lacks its qualified process and private source authorities",
+    )
     domain_ref = envelope["pddl_domain"]
     digest = domain_ref["sha256"]
     artifact = compiled["artifacts"].get(digest)

@@ -9,6 +9,12 @@ from anvil.config import ROOT
 
 
 @lru_cache(maxsize=1)
+def _private_source_pins():
+    path = ROOT / "contracts/domain-packs/private-source-authorities.json"
+    return json.loads(path.read_bytes())
+
+
+@lru_cache(maxsize=1)
 def packs():
     path = ROOT / "contracts/domain-packs/scripted-actor-checks.json"
     return json.loads(path.read_bytes())
@@ -158,15 +164,40 @@ def register_explanation(registration, postings, rows):
     return explanation(registration, postings, rows[0].get("sections"))
 
 
-def qualified_checks(template, obligations, bindings, *, scoped_queries=None):
+def requires_private_authority(template, check_id):
+    return check_id in _private_source_pins().get(template.get("key"), {})
+
+
+def has_source_authority(template, check, inputs):
+    """Check private provenance without projecting it into actor input or the grade."""
+    pin = _private_source_pins().get(template.get("key"), {}).get(check)
+    if not pin:
+        return True
+    citations = (inputs.get("source_obligations") or {}).get(check, {}).get("sources", ())
+    private = inputs.get("private_source_authorities") or {}
+    authorities = packs()[template["key"]][check]["sources"]
+    return (
+        private.get(check) == pin["source"]
+        and len(citations) == 1
+        and citations[0]["sha256"] in authorities
+        and citations[0].get("clause_id") == pin["clause_id"]
+        and citations[0].get("locator") == pin["process_locator"]
+    )
+
+
+def qualified_checks(
+    template, obligations, bindings, *, scoped_queries=None, private_authorities=None
+):
     """Accept independently pinned source instructions and qualified native read names only."""
     qualified = {}
     scoped_queries = scoped_queries or {}
+    private_authorities = private_authorities or {}
     for check_id, spec in packs().get(template.get("key"), {}).items():
         fields = spec["fields"]
         authorities = set(spec["sources"])
         obligation = obligations.get(check_id) or {}
-        sources = {citation["sha256"] for citation in obligation.get("sources", ())}
+        citations = obligation.get("sources", ())
+        sources = {citation["sha256"] for citation in citations}
         physical_reads = {
             field
             for field in fields
@@ -186,6 +217,14 @@ def qualified_checks(template, obligations, bindings, *, scoped_queries=None):
         }
         if (
             authorities <= sources
+            and has_source_authority(
+                template,
+                check_id,
+                {
+                    "source_obligations": obligations,
+                    "private_source_authorities": private_authorities,
+                },
+            )
             and physical_reads == set(fields)
             and {f"read:{field}" for field in fields[: spec["authored_read_count"]]}
             <= authored_reads

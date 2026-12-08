@@ -107,6 +107,13 @@ class SourceObligation(BaseModel):
     receipt_sha256: Digest
 
 
+class PrivateSourceAuthority(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    sha256: Digest
+    locator: NonEmpty
+    translation_entry_sha256: Digest
+
+
 class GozenInputs(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     row_type: NonEmpty
@@ -124,6 +131,7 @@ class GozenInputs(BaseModel):
     withheld_control: dict | None = None
     rename_projection: dict | None = None
     source_obligations: dict[NonEmpty, SourceObligation] | None = None
+    private_source_authorities: dict[NonEmpty, PrivateSourceAuthority] | None = None
 
 
 class CaseCompileInputs(BaseModel):

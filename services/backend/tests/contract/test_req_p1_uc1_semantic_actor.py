@@ -4,6 +4,12 @@ import pytest
 
 from anvil.rlgym.v3 import actor_checks
 
+_TRIGGER_AUTHORITY = {
+    "sha256": "36c5393251efc12b7c2faed7f1997d6ecd2913b827b5f88db26345ebca1e1437",
+    "locator": "worksheet 2 B8 and B10; worksheet 3 A27",
+    "translation_entry_sha256": "e436e0d2e1cc1171331e0e0911c2b2a379392705ae9b96ed81a155e969849d25",
+}
+
 _PACK = actor_checks.packs()["aml-uc1"]
 _SETTINGS = _PACK["trigger"]["settings"]
 
@@ -138,23 +144,49 @@ def test_req_p1_uc1_submits_only_from_released_source_and_actual_typed_actor_rea
         "scope": {"sources": [{"sha256": _PACK["scope"]["sources"][0]}], "actions": reads},
         "trigger": {
             "sources": [
-                {"sha256": _PACK["scope"]["sources"][0]},
-                {"sha256": _PACK["trigger"]["sources"][1]},
+                {
+                    "sha256": _PACK["scope"]["sources"][0],
+                    "clause_id": "SOP-L1-TRIAGE",
+                    "locator": "SOP-L1-TRIAGE step 3, v0.4 paragraphs 12–15",
+                },
             ],
             "actions": reads,
         },
     }
     template = {"key": "aml-uc1"}
-    assert set(actor_checks.qualified_checks(template, obligations, bindings)) == {
-        "scope",
-        "trigger",
-    }
+    assert set(actor_checks.qualified_checks(template, obligations, bindings)) == {"scope"}
+    qualified = actor_checks.qualified_checks(
+        template, obligations, bindings, private_authorities={"trigger": _TRIGGER_AUTHORITY}
+    )
+    assert set(qualified) == {"scope", "trigger"}
+    assert _TRIGGER_AUTHORITY["sha256"] not in repr(qualified)
+    assert _TRIGGER_AUTHORITY["locator"] not in repr(qualified)
+    assert _TRIGGER_AUTHORITY["translation_entry_sha256"] not in repr(qualified)
     assert (
         actor_checks.submission("trigger", _PACK["trigger"], observed, ["SOP-L1-TRIAGE"])["value"]
         is True
     )
     observed.pop("case.clock_now")
     assert actor_checks.submission("trigger", _PACK["trigger"], observed, ["SOP-L1-TRIAGE"]) is None
-    obligations["trigger"]["sources"].pop()
+    for tamper in ("sha256", "locator", "translation_entry_sha256"):
+        unauthorized = {**_TRIGGER_AUTHORITY, tamper: "wrong"}
+        assert set(
+            actor_checks.qualified_checks(
+                template, obligations, bindings, private_authorities={"trigger": unauthorized}
+            )
+        ) == {"scope"}
+    changed_cell = {**_TRIGGER_AUTHORITY, "locator": "worksheet 2 B8 and B11; worksheet 3 A27"}
+    assert set(
+        actor_checks.qualified_checks(
+            template, obligations, bindings, private_authorities={"trigger": changed_cell}
+        )
+    ) == {"scope"}
+    obligations["trigger"]["sources"].append({"sha256": _TRIGGER_AUTHORITY["sha256"]})
+    assert set(
+        actor_checks.qualified_checks(
+            template, obligations, bindings, private_authorities={"trigger": _TRIGGER_AUTHORITY}
+        )
+    ) == {"scope"}
+    obligations["trigger"]["sources"].clear()
     assert set(actor_checks.qualified_checks(template, obligations, bindings)) == {"scope"}
     assert actor_checks.qualified_checks({"key": "aml-uc2"}, obligations, bindings) == {}
