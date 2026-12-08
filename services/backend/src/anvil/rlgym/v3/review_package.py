@@ -2,7 +2,7 @@
 
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs, jcs_sha256
-from anvil.rlgym.v3.environment_actions import _MISSING, _result_value
+from anvil.rlgym.v3.environment_actions import _MISSING, _POINTER, _result_value
 
 
 def _membership(records):
@@ -44,7 +44,28 @@ def submission_refs(attachments):
     ]
 
 
-def build(metadata, readings, case_id, recommendation):
+def _observed_value(selector, output, observations):
+    declared = set(selector) - {"read_action", "transform"}
+    if declared == {"result_path"} and observations is None:
+        pointer = selector["result_path"]
+        return _result_value(output, pointer) if isinstance(pointer, str) else _MISSING
+    if (
+        declared != {"result_field"}
+        or observations is None
+        or not isinstance(selector["result_field"], str)
+    ):
+        return _MISSING
+    issued = observations.get(selector["result_field"], {})
+    pointer = issued.get("locator")
+    if not isinstance(pointer, str) or not _POINTER.fullmatch(pointer):
+        return _MISSING
+    actual = _result_value(output, pointer)
+    if actual is _MISSING or "value" not in issued or jcs(actual) != jcs(issued["value"]):
+        return _MISSING
+    return actual
+
+
+def build(metadata, readings, case_id, recommendation, *, observed_facts=None):
     """Use only declared sources already observed by this gold plan, with no grader inputs."""
     attached = {}
     for step, source in metadata["reads"].items():
@@ -89,12 +110,12 @@ def build(metadata, readings, case_id, recommendation):
     )
     facts = {}
     for check_id, source in rationale["facts"].items():
-        output = readings.get(source["read_action"])
-        value = _result_value(output, source["result_path"])
+        action = source["read_action"]
+        value = _observed_value(source, readings.get(action), (observed_facts or {}).get(action))
         require(
             value is not _MISSING and source.get("transform") in (None, "linked_membership"),
             "CONTENT_BLOCKED",
-            "The fixture review rationale has no supported observation for a required fact",
+            "The review rationale has no verified actor observation for a required fact",
             check_id=check_id,
         )
         facts[check_id] = _membership(value) if source.get("transform") else value

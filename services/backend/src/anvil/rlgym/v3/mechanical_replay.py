@@ -582,7 +582,8 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         actual_steps, metric_steps = [], []
         trace_calls, trace_facts, trace_outputs = [], [], {}
         actor_values, observed_routes = {}, []
-        readings, submitted, package, read_receipts, attach_receipts = {}, None, None, {}, {}
+        readings, read_facts, submitted, package = {}, {}, None, None
+        read_receipts, attach_receipts = {}, {}
         pending_reviews = []
         packages = pins.get("review_packages_by_type", {}).get(case.application_type, {})
         active_reviews = {
@@ -686,7 +687,9 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                     "The approved review plan must nominate one observable case route",
                 )
                 recommendation = next(iter(targets))
-                package = review_package.build(setup, readings, case.case_id, recommendation)
+                package = review_package.build(
+                    setup, readings, case.case_id, recommendation, observed_facts=read_facts
+                )
                 for args in package["attachments"].values():
                     attached = _fixture_call(session, identity, operation_id, args)
                     record = attached["output"].get("record") or {}
@@ -815,6 +818,8 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                     observed_routes.append(result["facts"]["case.route"]["value"])
             if result["effect"] == "READ":
                 readings[step] = observed["output"]
+                if "result_fields" in physical[step]:
+                    read_facts[step] = result["facts"]
                 read_receipts[observed.get("sequence")] = jcs_sha256(observed["output"])
             if outgoing:
                 submitted = (observed["output"].get("record") or {}).get("review_id")
