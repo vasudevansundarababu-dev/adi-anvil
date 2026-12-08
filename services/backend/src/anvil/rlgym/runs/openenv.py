@@ -686,6 +686,8 @@ class OpenEnvSession:
             and jcs_sha256({key: val for key, val in src.items() if key != "sealed_sha256"})
             == digest
         ):
+            evidence["verified_native_seal_sha256"] = digest
+            evidence["verified_final_state_sha256"] = src.get("final_state_sha256")
             if isinstance(src.get("clock"), dict):
                 evidence["verified_replay_clock"] = src["clock"]
             rows = src.get("metric_deliveries", [] if self.metric_events_bound else None)

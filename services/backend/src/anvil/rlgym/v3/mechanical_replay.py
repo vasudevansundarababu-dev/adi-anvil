@@ -472,6 +472,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
     pins = artifact["environment_action_bindings"]
     from anvil.rlgym.v3 import (
         actor_checks,
+        native_handoff,
         native_metric_events,
         native_occurrence,
         ordinary_rename,
@@ -527,6 +528,11 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         compiler_inputs = proof.get("_compile_inputs", {})
         private = (
             compiler_inputs.get(case.case_id, {}).get("document", {}).get("compile_inputs", {})
+        )
+        handoff_source = (
+            native_handoff.source_binding(private.get("source_obligations") or {}, physical)
+            if ordinary and native_handoff.ACCEPT in steps
+            else None
         )
         rename = private.get("rename_projection")
         presentation = (
@@ -921,6 +927,23 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             for row in (state.get("collections") or {}).get("case_review", [])
             if row.get("case_id") == case.case_id
         ]
+        handoff = None
+        if handoff_source:
+            read_operation, source_sha256 = handoff_source
+            observed_handoff = native_handoff.observe(
+                case.case_id,
+                identity,
+                actual_steps,
+                sealed_calls,
+                state,
+                read_operation=read_operation,
+            )
+            require(
+                observed_handoff,
+                "CONTENT_BLOCKED",
+                "Native acceptance lacks its sealed case assignment and write",
+            )
+            handoff = {**observed_handoff, "source_obligation_sha256": source_sha256}
         needs_review = any(
             domain["actions"][step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}
             for step in steps
@@ -1099,6 +1122,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "sealed_calls": sealed_calls,
                 "verdict_sha256": jcs_sha256(grade.verdict) if grade is not None else None,
                 **({"metric_events": metric_attempt} if metric_attempt else {}),
+                **({"handoff_acceptance": handoff} if handoff else {}),
                 **({"action_occurrences": occurrences} if occurrences else {}),
                 **({"withheld_control": withheld_receipt} if withheld_receipt else {}),
                 **(
