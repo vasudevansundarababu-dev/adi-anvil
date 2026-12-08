@@ -67,6 +67,44 @@ class Case(BaseModel):
     compile_inputs_digest: Digest | None = None
 
 
+class SourceObligationCitation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    sha256: Digest
+    clause_id: NonEmpty
+    locator: NonEmpty
+
+
+class SourceObligationAction(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action_id: NonEmpty
+    operation_id: NonEmpty
+    effect: Literal["READ", "CASE_ACTION"]
+
+
+class SourceObligationField(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    path: NonEmpty
+    value_type: Literal["boolean", "integer", "number", "string", "date", "datetime", "json"]
+
+
+class SourceObligationReview(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    review_id: NonEmpty
+    role: NonEmpty
+
+
+class SourceObligation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    schema_version: Literal["studio.case-source-obligation.v1"]
+    case_id: NonEmpty
+    check_id: NonEmpty
+    sources: list[SourceObligationCitation]
+    actions: list[SourceObligationAction]
+    expected_fields: list[SourceObligationField]
+    review: SourceObligationReview | None = None
+    receipt_sha256: Digest
+
+
 class GozenInputs(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     row_type: NonEmpty
@@ -81,6 +119,7 @@ class GozenInputs(BaseModel):
     metric_events: dict | None = None
     withheld_control: dict | None = None
     rename_projection: dict | None = None
+    source_obligations: dict[NonEmpty, SourceObligation] | None = None
 
 
 class CaseCompileInputs(BaseModel):
@@ -287,6 +326,19 @@ def compiled_case_inputs(manifest):
             "HASH_MISMATCH",
             "Protected compile inputs do not match the exact release case",
         )
+        for check_id, obligation in (
+            document["compile_inputs"].get("source_obligations") or {}
+        ).items():
+            require(
+                obligation["case_id"] == case.case_id
+                and obligation["check_id"] == check_id
+                and jcs_sha256(
+                    {key: value for key, value in obligation.items() if key != "receipt_sha256"}
+                )
+                == obligation["receipt_sha256"],
+                "HASH_MISMATCH",
+                "A protected source obligation does not match its case or receipt pin",
+            )
         rows[case.case_id] = {"sha256": digest, "document": document}
     return rows
 

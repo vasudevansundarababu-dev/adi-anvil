@@ -1,11 +1,91 @@
 """Qualify ordinary review evidence without replaying or inventing a reviewer decision."""
 
+import re
+
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3.review_state import assess_with_observed_row
 
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_V1 = "studio.required-review-evidence.v1"
+_V2 = "studio.required-review-evidence.v2"
+_FIELDS = {
+    "schema_version",
+    "case_id",
+    "case_truth_sha256",
+    "review_check_id",
+    "required_evidence_refs",
+}
+_REF_FIELDS = {"collection", "record_id", "record_sha256", "source_locator"}
+_RATIONALE = "required_rationale_observations"
 
-def evaluate(observation, case_truth, tables, checks, execution):
+
+def source_review_id(inputs, case_truth):
+    """Identify the planned review explicitly bound to a protected source obligation."""
+    steps = case_truth.get("valid_plan", {}).get("steps", ())
+    planned = {step.removeprefix("review:") for step in steps if step.startswith("review:")}
+    sourced = {
+        review["review_id"]
+        for row in (inputs.get("source_obligations") or {}).values()
+        if (review := row.get("review")) and review["review_id"] in planned
+    }
+    require(
+        len(sourced) <= 1,
+        "CONTENT_BLOCKED",
+        "The protected review has multiple planned source obligations",
+    )
+    return next(iter(sourced), None)
+
+
+def _valid_v2(companion):
+    refs = companion.get("required_evidence_refs")
+    pins = companion.get(_RATIONALE)
+    return (
+        companion.keys() == _FIELDS | {_RATIONALE}
+        and isinstance(refs, list)
+        and bool(refs)
+        and all(
+            isinstance(ref, dict)
+            and ref.keys() == _REF_FIELDS
+            and all(isinstance(value, str) and value.strip() for value in ref.values())
+            and _DIGEST.fullmatch(ref["record_sha256"])
+            for ref in refs
+        )
+        and len({(ref["collection"], ref["record_id"]) for ref in refs}) == len(refs)
+        and isinstance(pins, dict)
+        and bool(pins)
+        and all(
+            isinstance(key, str)
+            and key.strip()
+            and isinstance(value, str)
+            and _DIGEST.fullmatch(value)
+            for key, value in pins.items()
+        )
+    )
+
+
+def verify_companion(companion, digest, case_truth, *, inputs):
+    """Validate the exact protected wire without retrying either companion version."""
+    scoped = source_review_id(inputs, case_truth)
+    require(
+        isinstance(companion, dict)
+        and jcs_sha256(companion) == digest
+        and companion.get("case_id") == case_truth["case_id"]
+        and companion.get("case_truth_sha256") == jcs_sha256(case_truth)
+        and (
+            companion.get("schema_version") == _V2
+            and scoped
+            and companion.get("review_check_id") == scoped
+            and _valid_v2(companion)
+            or companion.get("schema_version") == _V1
+            and not scoped
+        ),
+        "HASH_MISMATCH",
+        "The protected review does not belong to this admitted case or evidence revision",
+    )
+
+
+def evaluate(observation, case_truth, tables, checks, execution, *, inputs):
     case_id = case_truth["case_id"]
     expected = {
         item["check_id"]: item["value"]
@@ -27,14 +107,7 @@ def evaluate(observation, case_truth, tables, checks, execution):
     if observation is None:
         return None, None, {}, pending
     companion = observation["companion"]
-    require(
-        jcs_sha256(companion) == observation["companion_sha256"]
-        and companion.get("schema_version") == "studio.required-review-evidence.v1"
-        and companion.get("case_id") == case_id
-        and companion.get("case_truth_sha256") == jcs_sha256(case_truth),
-        "HASH_MISMATCH",
-        "The protected review does not belong to this admitted case",
-    )
+    verify_companion(companion, observation["companion_sha256"], case_truth, inputs=inputs)
     declarations = [
         row
         for row in tables.get("human_reviews", ())

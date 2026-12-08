@@ -492,7 +492,7 @@ def reviewer_mount_document(ws, binding, data, envelope, tables, case_ids, spec)
     """Assemble private runtime material from exact ordinary release and selected case pins."""
     from anvil.rlgym import integrations
     from anvil.rlgym.plugins.contract import jcs, jcs_sha256
-    from anvil.rlgym.v3 import run_pins
+    from anvil.rlgym.v3 import ordinary_review, run_pins
 
     release, truth = run_pins.resolve_reviewer_truth(binding, data["cases"])
     documents = {}
@@ -504,16 +504,30 @@ def reviewer_mount_document(ws, binding, data, envelope, tables, case_ids, spec)
             "The simulator reviewer truth does not match the admitted case truth",
         )
         documents[digest] = private
-        if evidence := data["cases"][case_id].get("review_evidence_sha256"):
-            companion = integrations.studio_release_case_artifact("case-truth", evidence)
+        case = data["cases"][case_id]
+        pinned_inputs = data.get("compile_inputs_by_case", {}).get(case_id, {})
+        document = pinned_inputs.get("document")
+        if input_digest := case.get("compile_inputs_digest"):
             require(
-                companion.get("schema_version") == "studio.required-review-evidence.v1"
-                and companion.get("case_id") == case_id
-                and companion.get("case_truth_sha256") == digest,
+                isinstance(document, dict)
+                and jcs_sha256(document) == pinned_inputs.get("sha256") == input_digest
+                and document.get("case_id") == case_id
+                and document.get("case_truth_sha256") == digest
+                and document.get("bundle_sha256") == binding["template"]["bundle_sha256"],
                 "HASH_MISMATCH",
-                "The simulator reviewer evidence belongs to another admitted case",
+                "The protected review compile source is missing or differs from the admitted case",
             )
+        inputs = (document or {}).get("compile_inputs", {})
+        if evidence := case.get("review_evidence_sha256"):
+            companion = integrations.studio_release_case_artifact("case-truth", evidence)
+            ordinary_review.verify_companion(companion, evidence, private, inputs=inputs)
             documents[evidence] = companion
+        else:
+            require(
+                not ordinary_review.source_review_id(inputs, private),
+                "CONTENT_BLOCKED",
+                "The planned source-bound protected review lacks its private companion",
+            )
     payload = {
         "schema_version": "adi.reviewer-inputs.v1",
         "tenant_id": str(ws),

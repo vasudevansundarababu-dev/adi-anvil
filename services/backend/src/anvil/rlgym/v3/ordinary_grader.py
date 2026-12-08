@@ -104,7 +104,7 @@ def grade(
         for check in checks
     ):
         state, reference, review_context, pending = ordinary_review.evaluate(
-            review_observation, case_truth, tables, checks, execution
+            review_observation, case_truth, tables, checks, execution, inputs=inputs
         )
     narrative_rubrics = inputs.get("narrative_rubrics") or {}
     by_id = {check["id"]: check for check in checks}

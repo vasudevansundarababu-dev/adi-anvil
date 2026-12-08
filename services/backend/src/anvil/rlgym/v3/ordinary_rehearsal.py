@@ -169,7 +169,11 @@ def native_inputs(ws, check):
     }
     if any(case.review_evidence_sha256 for case in cases):
         representative = run["binding"].for_episode("scripted-reference", 1, 1)
-        data = {"cases": {case.case_id: case.model_dump() for case in cases}, "truth": truth}
+        data = {
+            "cases": {case.case_id: case.model_dump() for case in cases},
+            "truth": truth,
+            "compile_inputs_by_case": compile_inputs,
+        }
         mount = governed_worker.reviewer_mount_document(
             ws,
             representative,

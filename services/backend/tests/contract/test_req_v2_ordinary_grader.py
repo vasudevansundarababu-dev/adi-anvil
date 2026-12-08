@@ -695,3 +695,75 @@ def test_req_v2_a133_ordinary_grader_reports_elements_without_disclosing_prose_o
     admitted["protected_sha256"] = jcs_sha256(protected)
     with pytest.raises(GymError, match="protected rubric without source gaps"):
         ordinary_grader.grade(**admitted)
+
+
+def _source_bound_review(admitted):
+    _admitted_review(admitted)
+    truth = admitted["case_truth"]
+    truth["valid_plan"] = {"steps": ["review:review-policy", "complete"]}
+    protected = admitted["protected"]
+    protected["case_truth_sha256"] = jcs_sha256(truth)
+    obligation = {
+        "schema_version": "studio.case-source-obligation.v1",
+        "case_id": truth["case_id"],
+        "check_id": "quality",
+        "sources": [{"sha256": "e" * 64, "clause_id": "pol-1", "locator": "Evidence review"}],
+        "actions": [
+            {
+                "action_id": "submit-for-review",
+                "effect": "CASE_ACTION",
+                "operation_id": "case.submit_for_review",
+            },
+        ],
+        "expected_fields": [{"path": "expected.quality.state", "value_type": "string"}],
+        "review": {"review_id": "review-policy", "role": "independent"},
+    }
+    protected["compile_inputs"]["source_obligations"] = {
+        "quality": {**obligation, "receipt_sha256": jcs_sha256(obligation)}
+    }
+    admitted["protected_sha256"] = jcs_sha256(protected)
+    obs = admitted["review_observation"]
+    obs["companion"]["case_truth_sha256"] = jcs_sha256(truth)
+    obs["companion_sha256"] = jcs_sha256(obs["companion"])
+    return obs
+
+
+def test_req_v5_a161_scoped_review_grades_real_status_with_v2_companion(admitted):
+    obs = _source_bound_review(admitted)
+    obs["companion"]["required_evidence_refs"][0]["source_locator"] = "Evidence review"
+    obs["companion"].update(
+        schema_version="studio.required-review-evidence.v2",
+        required_rationale_observations={"observed": jcs_sha256({"read": "verified"})},
+    )
+    obs["companion_sha256"] = jcs_sha256(obs["companion"])
+    assert ordinary_grader.grade(**admitted).verdict["checks"][0]["verdict"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "issue", ["downgrade", "missing", "bad_hash", "unexpected", "other_review"]
+)
+def test_req_v5_a161_refuses_inexact_source_bound_review_companion(admitted, issue):
+    obs = _source_bound_review(admitted)
+    companion = obs["companion"]
+    if issue != "downgrade":
+        companion["schema_version"] = "studio.required-review-evidence.v2"
+        companion["required_rationale_observations"] = {"observed": "a" * 64}
+    if issue == "missing":
+        companion.pop("required_rationale_observations")
+    if issue == "bad_hash":
+        companion["required_rationale_observations"]["observed"] = "A" * 64
+    if issue == "unexpected":
+        companion["unrecognized"] = True
+    if issue == "other_review":
+        companion["review_check_id"] = "not-scoped"
+    obs["companion_sha256"] = jcs_sha256(companion)
+    with pytest.raises(GymError, match="protected review"):
+        ordinary_grader.grade(**admitted)
+
+
+def test_req_i5_a161_parser_reads_pinned_source_obligation(admitted):
+    from anvil.rlgym.v3.case_manifest import CaseCompileInputs
+
+    _source_bound_review(admitted)
+    parsed = CaseCompileInputs.model_validate(admitted["protected"])
+    assert parsed.compile_inputs.source_obligations["quality"].review.review_id == "review-policy"

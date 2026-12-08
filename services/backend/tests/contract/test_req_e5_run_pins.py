@@ -483,3 +483,96 @@ def test_req_e5_a65_fixture_conformance_requires_exact_approval_and_epoch_echo(p
     headers["X-ADI-Fixture-Approval-SHA256"] = "b" * 64
     with pytest.raises(GymError, match="did not bind the fixture approval"):
         verified_conformance(template, version, query, simulation_epoch=epoch)
+
+
+def test_req_i5_a161_mount_accepts_exact_v2_only_for_bound_review(monkeypatch, reviewer_release):
+    from anvil.rlgym import integrations
+    from anvil.rlgym.v3 import governed_worker, run_pins
+
+    binding, release, cases, truth = reviewer_release
+    case = truth["case_id"]
+    truth["valid_plan"]["steps"] = ["review:review-policy", "route:finish"]
+    digest = jcs_sha256(truth)
+    scope = SimpleNamespace(case_digests={case: digest}, by_hash=lambda _: truth)
+    monkeypatch.setattr(run_pins, "resolve_reviewer_truth", lambda *_: (release, scope))
+    release["cases"][0]["truth_digest"] = digest
+    sourced = cases[case]
+    sourced["truth_digest"] = digest
+    companion = {
+        "schema_version": "studio.required-review-evidence.v2",
+        "case_id": case,
+        "case_truth_sha256": digest,
+        "review_check_id": "review-policy",
+        "required_evidence_refs": [
+            {
+                "collection": "item",
+                "record_id": "item-1",
+                "record_sha256": "8" * 64,
+                "source_locator": "Step 1",
+            }
+        ],
+        "required_rationale_observations": {"observed-1": "9" * 64},
+    }
+    reads = []
+
+    def read(resource, supplied):
+        reads.append((resource, supplied))
+        return companion
+
+    monkeypatch.setattr(integrations, "studio_release_case_artifact", read)
+    obligation = {
+        "schema_version": "studio.case-source-obligation.v1",
+        "case_id": case,
+        "check_id": "review-check",
+        "sources": [{"sha256": "7" * 64, "clause_id": "SOP-1", "locator": "Review evidence"}],
+        "actions": [
+            {
+                "action_id": "submit-for-review",
+                "effect": "CASE_ACTION",
+                "operation_id": "case.submit_for_review",
+            },
+        ],
+        "expected_fields": [{"path": "expected.review", "value_type": "string"}],
+        "review": {"review_id": "review-policy", "role": "independent"},
+    }
+    document = {
+        "schema_version": "studio.case-compile-inputs.v1",
+        "case_id": case,
+        "case_truth_sha256": digest,
+        "bundle_sha256": binding["template"]["bundle_sha256"],
+        "compile_inputs": {
+            "row_type": "reviewed-type",
+            "project": {},
+            "facts": {},
+            "available": {},
+            "source_obligations": {
+                "review-check": {**obligation, "receipt_sha256": jcs_sha256(obligation)}
+            },
+        },
+    }
+    source_digest = jcs_sha256(document)
+    sourced["compile_inputs_digest"] = source_digest
+    inputs = {
+        "cases": cases,
+        "truth": {case: truth},
+        "compile_inputs_by_case": {case: {"document": document, "sha256": source_digest}},
+    }
+    sourced["review_evidence_sha256"] = jcs_sha256(companion)
+    mount, mount_digest = governed_worker.reviewer_mount_document(
+        "workspace", binding, inputs, {}, {}, [case], "a" * 64
+    )
+    import json
+
+    observed = json.loads(mount)
+    assert jcs_sha256(observed) == mount_digest
+    assert observed["documents"][sourced["review_evidence_sha256"]] == companion
+    assert reads == [("case-truth", sourced["review_evidence_sha256"])]
+
+    companion["schema_version"] = "studio.required-review-evidence.v1"
+    companion.pop("required_rationale_observations")
+    sourced["review_evidence_sha256"] = jcs_sha256(companion)
+    with pytest.raises(GymError, match="protected review"):
+        governed_worker.reviewer_mount_document(
+            "workspace", binding, inputs, {}, {}, [case], "a" * 64
+        )
+    assert len(reads) == 2
