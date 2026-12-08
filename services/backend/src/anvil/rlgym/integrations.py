@@ -4,13 +4,14 @@ Base URLs come from RLGYM_STUDIO_URL / RLGYM_FORGE_URL and must be loopback: thi
 Studio, registry or ADI Forge.
 """
 
+import hashlib
 import json
 import logging
 import os
 import re
 import threading
 import time
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
@@ -47,8 +48,13 @@ def forge_url():
     return _base("RLGYM_FORGE_URL", "http://127.0.0.1:8212")
 
 
-def _headers(extra=None):
-    return {"Authorization": f"Bearer {os.environ.get('RLGYM_ANVIL_KEY', '')}", **(extra or {})}
+def _headers(extra=None, *, authoring=False):
+    authoring_key = os.environ.get("RLGYM_AUTHORING_ANVIL_KEY") if authoring else None
+    shared_key = os.environ.get("RLGYM_ANVIL_KEY", "")
+    headers = {"Authorization": f"Bearer {shared_key}", **(extra or {})}
+    if authoring_key:
+        headers["Authorization"] = f"Bearer {authoring_key}"
+    return headers
 
 
 def registry_get(path, params=None, audience=None, timeout=10, base=None, headers=None):
@@ -120,7 +126,8 @@ def forge_package(task):
     try:
         with httpx.Client(timeout=10, trust_env=False) as client:
             r = client.get(
-                f"{forge_url()}/api/v1/packages/{task['package_sha256']}", headers=_headers()
+                f"{forge_url()}/api/v1/packages/{task['package_sha256']}",
+                headers=_headers(authoring=True),
             )
     except httpx.HTTPError:
         raise GymError("FORGE_UNAVAILABLE", "ADI Forge is not answering; try again") from None
@@ -134,15 +141,14 @@ def forge_package(task):
 # contracts-e022 §0.3: every owner app serves an envelope by its hash. The RL Gym reads Studio's and Authoring's with its
 # own key; the caller verifies what comes back (nothing is trusted from the transport).
 CONTENT_OWNERS = {
-    # Both owners' content reads take the RL Gym's key alone, as Studio's registry does (Studio, 30 Nov: "don't add any
-    # header"; its content routes take the registry's Bearer key from its stage 6 build).
+    # The configured peer receives only its bearer. Older local pairings still share one credential.
     "studio": (studio_url, "REGISTRY_UNAVAILABLE", "Studio"),
     "authoring": (forge_url, "FORGE_UNAVAILABLE", "ADI Forge"),
 }
 
 
-def _content_read(owner, path, what, timeout):
-    """One read of an owner's content API (`path` under /api/v1/content/): the envelope, as JSON. NOT_FOUND when the
+def _content_read(owner, path, what, timeout, *, exact_sha256=None, signoff_sha256=None):
+    """One read of an owner's API: the document, as JSON. NOT_FOUND when the
     owner has none; HASH_MISMATCH when it holds a body that no longer matches its hash; the owner's unavailability code
     when it doesn't answer (the caller then refuses, never guesses)."""
     if owner not in CONTENT_OWNERS:
@@ -150,7 +156,7 @@ def _content_read(owner, path, what, timeout):
     root, unavailable, name = CONTENT_OWNERS[owner]
     try:
         with httpx.Client(timeout=timeout, trust_env=False) as client:
-            r = client.get(f"{root()}/api/v1/content/{path}", headers=_headers())
+            r = client.get(f"{root()}{path}", headers=_headers(authoring=owner == "authoring"))
     except httpx.HTTPError as exc:
         raise GymError(
             unavailable, f"{name} is not answering; try again", {"cause": type(exc).__name__}
@@ -163,23 +169,42 @@ def _content_read(owner, path, what, timeout):
     if r.status_code >= 400:
         raise GymError(unavailable, f"{name} answered {r.status_code} for {what}")
     try:
-        return r.json()
+        document = r.json()
     except ValueError:
         raise GymError(
             unavailable, f"{name} answered {what} with something that isn't JSON"
         ) from None
+    if exact_sha256 is not None:
+        from anvil.rlgym.plugins.contract import jcs
+
+        if (
+            r.headers.get("X-ADI-Content-SHA256") != exact_sha256
+            or hashlib.sha256(r.content).hexdigest() != exact_sha256
+            or jcs(document).encode("utf-8") != r.content
+        ):
+            raise GymError(
+                "HASH_MISMATCH", f"{name}'s {what} did not match its immutable canonical bytes"
+            )
+    if signoff_sha256 is not None and r.headers.get("X-Signoff-SHA256") != signoff_sha256:
+        raise GymError("HASH_MISMATCH", "ADI Forge returned a different sign-off digest")
+    return document
 
 
-def content_by_hash(owner, sha256, timeout=15):
-    """GET {owner}/api/v1/content/by-hash/{sha256}: the envelope, as JSON. One body may be published under several ids
-    or versions; by hash the owner serves one of them (Studio: the first stored), so the caller checks its identity."""
+def _require_digest(sha256):
     if not (
         isinstance(sha256, str)
         and len(sha256) == 64
         and all(ch in "0123456789abcdef" for ch in sha256)
     ):
         raise GymError("VALIDATION_FAILED", "a content sha256 is 64 lower-case hex characters")
-    return _content_read(owner, f"by-hash/{sha256}", f"content with sha256 {sha256[:12]}", timeout)
+
+
+def content_by_hash(owner, sha256, timeout=15):
+    """Read the exact content hash; the caller checks the identity in the returned envelope."""
+    _require_digest(sha256)
+    return _content_read(
+        owner, f"/api/v1/content/by-hash/{sha256}", f"content with sha256 {sha256[:12]}", timeout
+    )
 
 
 _CONTENT_TYPE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -195,10 +220,195 @@ def content_by_identity(owner, content_type, content_id, version, timeout=15):
         raise GymError("VALIDATION_FAILED", "a content id is 1–200 characters and a version 1–40")
     return _content_read(
         owner,
-        f"{content_type}/{quote(cid, safe='')}/versions/{quote(ver, safe='')}",
+        f"/api/v1/content/{content_type}/{quote(cid, safe='')}/versions/{quote(ver, safe='')}",
         f"{content_type} {cid} v{ver}",
         timeout,
     )
+
+
+def _studio_benchmark_document(
+    path,
+    headers,
+    *,
+    params=None,
+    bound_bundle=None,
+    bound_values=None,
+    bound_fixture=None,
+    bound_simulation_epoch=None,
+    exact_wire=False,
+):
+    """Read a Studio benchmark record and verify its canonical response digest."""
+    from anvil.rlgym.plugins.contract import jcs, jcs_sha256
+
+    try:
+        with httpx.Client(timeout=15, trust_env=False) as client:
+            response = client.get(f"{studio_url()}/api/v1{path}", headers=headers, params=params)
+    except httpx.HTTPError as exc:
+        raise GymError(
+            "REGISTRY_UNAVAILABLE",
+            "Studio's registry is not answering",
+            {"cause": type(exc).__name__},
+        ) from None
+    if response.status_code in (401, 403):
+        raise GymError("FORBIDDEN", "Studio refused the benchmark document read")
+    if response.status_code == 404:
+        raise GymError("NOT_FOUND", "Studio has no matching benchmark document")
+    if response.status_code == 409:
+        raise GymError("CONFLICT", "Studio could not resolve a unique, verified benchmark document")
+    if response.status_code != 200:
+        raise GymError("REGISTRY_UNAVAILABLE", f"Studio answered {response.status_code}")
+    try:
+        document = response.json()
+        actual = jcs_sha256(document)
+    except (ValueError, TypeError):
+        raise GymError("REGISTRY_UNAVAILABLE", "Studio answered with invalid JSON") from None
+    if response.headers.get("X-ADI-Content-SHA256") != actual:
+        raise GymError("HASH_MISMATCH", "Studio's benchmark document failed digest verification")
+    if exact_wire and jcs(document).encode("utf-8") != response.content:
+        raise GymError("HASH_MISMATCH", "Studio did not provide the exact canonical case bytes")
+    if bound_bundle and response.headers.get("X-ADI-Bundle-SHA256") != bound_bundle:
+        raise GymError("HASH_MISMATCH", "Studio conformance did not bind the requested bundle")
+    if bound_values and response.headers.get("X-ADI-Project-Values-SHA256") != bound_values:
+        raise GymError(
+            "HASH_MISMATCH", "Studio conformance did not bind the requested project values"
+        )
+    if bound_fixture and response.headers.get("X-ADI-Fixture-Approval-SHA256") != bound_fixture:
+        raise GymError("HASH_MISMATCH", "Studio conformance did not bind the fixture approval")
+    if (
+        bound_simulation_epoch
+        and response.headers.get("X-ADI-Simulation-Epoch") != bound_simulation_epoch
+    ):
+        raise GymError("HASH_MISMATCH", "Studio conformance did not bind the fixture policy epoch")
+    return document, actual
+
+
+def _grader_headers():
+    grader = os.environ.get("RLGYM_STUDIO_GRADER_KEY")
+    if not grader or grader == os.environ.get("RLGYM_ANVIL_KEY"):
+        raise GymError("FORBIDDEN", "A distinct Studio grader credential is required")
+    return {"Authorization": f"Bearer {grader}"}
+
+
+def studio_case_truth(environment_version, case_id):
+    """Read truth with the grader credential. Actor credentials never authorize this path."""
+    version = quote(str(environment_version), safe="")
+    case = quote(case_id, safe="")
+    return _studio_benchmark_document(
+        f"/registry/versions/{version}/cases/{case}/truth", _grader_headers()
+    )
+
+
+def studio_case_manifest(release_sha256):
+    _require_digest(release_sha256)
+    return _studio_benchmark_document(
+        f"/releases/{release_sha256}/case-manifest", _grader_headers(), exact_wire=True
+    )
+
+
+def studio_fixture_review(release_sha256):
+    _require_digest(release_sha256)
+    return _studio_benchmark_document(
+        f"/releases/{release_sha256}/fixture-review", _grader_headers(), exact_wire=True
+    )
+
+
+def studio_release_case_artifact(kind, digest):
+    _require_digest(digest)
+    if kind not in {"planning-problems", "case-truth"}:
+        raise GymError("VALIDATION_FAILED", "Unknown private case artifact kind")
+    document, observed = _studio_benchmark_document(
+        f"/{kind}/{digest}", _grader_headers(), exact_wire=True
+    )
+    if observed != digest:
+        raise GymError("HASH_MISMATCH", "Studio returned a different private case artifact")
+    return document
+
+
+def studio_conformance(template, environment_version, *, policy_pins=None, simulation_epoch=None):
+    return _studio_benchmark_document(
+        "/conformance",
+        _headers(),
+        params={
+            "template_key": template["key"],
+            "template_version": str(template["version"]),
+            "environment_version": str(environment_version),
+            "bundle_sha256": template["bundle_sha256"],
+            **(policy_pins or {}),
+        },
+        bound_bundle=template["bundle_sha256"],
+        bound_values=(policy_pins or {}).get("project_values_sha256"),
+        bound_fixture=(policy_pins or {}).get("fixture_approval_sha256"),
+        bound_simulation_epoch=simulation_epoch,
+    )
+
+
+def studio_held_out_set(digest):
+    _require_digest(digest)
+    document, actual = _studio_benchmark_document(f"/held-out-sets/{digest}", _headers())
+    if digest != actual:
+        raise GymError("HASH_MISMATCH", "Studio returned a different held-out set")
+    if (
+        not isinstance(document, list)
+        or not all(isinstance(case_id, str) and case_id for case_id in document)
+        or document != sorted(set(document))
+    ):
+        raise GymError(
+            "VALIDATION_FAILED", "Studio's held-out set is not a sorted list of case IDs"
+        )
+    return frozenset(document)
+
+
+def studio_compile_get(resource, sha256, timeout=15):
+    """Read an approved Studio compile resource by digest through the local service integration."""
+    if resource not in ("compiled-bundles", "metric-protocols", "compiled-bundle-artifacts"):
+        raise GymError("VALIDATION_FAILED", "unknown Studio compile resource")
+    _require_digest(sha256)
+    return _content_read("studio", f"/api/v1/{resource}/{sha256}", resource, timeout)
+
+
+def authoring_project_export(project_id, digest):
+    _require_digest(digest)
+    path = f"/api/v1/integrations/anvil/exports/projects/{quote(str(project_id), safe='')}/{digest}"
+    return _content_read("authoring", path, "project export", 15, exact_sha256=digest)
+
+
+def authoring_delegated_review(digest):
+    _require_digest(digest)
+    path = f"/api/v1/integrations/rl-gym/delegated-review-references/{digest}"
+    return _content_read("authoring", path, "delegated review reference", 15, exact_sha256=digest)
+
+
+def authoring_task_reservation(digest):
+    _require_digest(digest)
+    path = f"/api/v1/integrations/studio/task-reservations/{digest}"
+    return _content_read("authoring", path, "task reservation", 15, exact_sha256=digest)
+
+
+def authoring_delegated_signoff(project_id, bundle_sha256, scope, digest):
+    _require_digest(bundle_sha256)
+    _require_digest(digest)
+    params = urlencode(
+        {
+            "project_id": str(project_id),
+            "bundle_sha256": bundle_sha256,
+            "scope": scope,
+            "sha256": digest,
+        }
+    )
+    return _content_read(
+        "authoring",
+        f"/api/v1/integrations/studio/signoffs?{params}",
+        "delegated sign-off",
+        15,
+        signoff_sha256=digest,
+    )
+
+
+def authoring_fixture_approval(project_id, digest):
+    _require_digest(digest)
+    project = quote(str(project_id), safe="")
+    path = f"/api/v1/integrations/studio/g3-r-fixture-approvals/{digest}?project_id={project}"
+    return _content_read("authoring", path, "isolated fixture approval", 15, exact_sha256=digest)
 
 
 DESTINATIONS = {
@@ -212,6 +422,7 @@ DESTINATIONS = {
         "/api/v1/integrations/anvil/templates/qualifications",
     ),
     "forge.run_review": ("forge", None),
+    "forge.export_receipt": ("forge", "/api/v1/integrations/rl-gym/export-receipts"),
 }
 
 
@@ -262,7 +473,13 @@ def deliver(row):
             "Idempotency-Key": str(row["id"]),
             "X-ADI-Timestamp": ts,
             "X-ADI-Signature": sign(os.environ.get("RLGYM_REGISTRY_WEBHOOK_SECRET", ""), ts, raw),
-        }
+        },
+        authoring=(
+            row["topic"] == "forge.export_receipt"
+            and dest == "forge"
+            and not body.get("_base")
+            and path == DESTINATIONS["forge.export_receipt"][1]
+        ),
     )
     with httpx.Client(timeout=10, trust_env=False) as client:
         r = client.post(base + path, content=raw, headers=headers)

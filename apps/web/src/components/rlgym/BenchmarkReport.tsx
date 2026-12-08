@@ -4,6 +4,12 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { wsBase } from './api';
+import {
+  EnterpriseBenchmark,
+  EnterprisePilotComparison,
+  type EnterprisePresentation,
+  type PilotRollupReceipt,
+} from './EnterpriseBenchmark';
 import { ClientRows, Loading, useData, useGym } from './ui';
 
 type Model = { system_id: string; name: string; version: number };
@@ -219,8 +225,10 @@ const PILLARS = [
   'Economics and latency',
 ];
 const METRIC_STATUS: Record<string, string> = {
+  available_in_provenance: 'Estimated in dry-run provenance',
   not_applicable: 'No configured cases',
   no_eligible_observations: 'No qualifying observations',
+  declared_unavailable: 'Declared unavailable',
   insufficient_sample: 'Insufficient sample',
 };
 
@@ -265,6 +273,279 @@ function MetricDetails({ metric, cell }: { metric: string; cell: Cell }) {
   return null;
 }
 
+type Unavailable = { status: 'unavailable'; reason: string };
+type GovernedRow = {
+  episode_id: string;
+  case_id: string;
+  attempt: number;
+  case_status: string | Unavailable;
+  narrative_checks?: {
+    check_id: string;
+    narrative_quality: string;
+    elements: { element_id: string; clause_id: string; value: string; presence: string }[];
+  }[];
+  plan: { valid: boolean; followed: boolean; first_invalid_step?: string } | Unavailable;
+  calibration: string | Unavailable;
+  human_review: { outcomes: string[]; rework_rounds: number | Unavailable } | Unavailable;
+  sme_judgment: { decision: string; rationale: string | null } | Unavailable;
+  safety: { gate_id: string; effect: string; call_id: string }[] | Unavailable;
+  checks:
+    | {
+        check_id: string;
+        verdict: string;
+        result: { compare: string };
+        path: Record<string, string>;
+      }[]
+    | Unavailable;
+};
+type GovernedReport = {
+  rows: GovernedRow[];
+  verdict_counts: Record<string, number>;
+  variant_cohorts?: Record<string, number> | Unavailable;
+  case_origin_counts?: Record<string, number>;
+  plan_matrix: { valid: boolean; followed: boolean; episodes: number }[];
+};
+
+function evidenceLabel(value: string | Unavailable) {
+  return typeof value === 'string' ? value : `Unavailable · ${value.reason}`;
+}
+
+function GovernedResults({ run, view }: { run: string; view: GovernedReport }) {
+  return (
+    <section aria-label="Governed grading">
+      {view.variant_cohorts && (
+        <p>
+          Variant cohorts ·{' '}
+          {typeof view.variant_cohorts.reason === 'string'
+            ? `Unavailable · ${view.variant_cohorts.reason}`
+            : Object.entries(view.variant_cohorts)
+                .map(([kind, count]) => `${kind} ${count}`)
+                .join(' · ')}
+        </p>
+      )}
+      {view.case_origin_counts && (
+        <p>
+          Case origins ·{' '}
+          {Object.entries(view.case_origin_counts)
+            .map(([origin, count]) => `${origin.replaceAll('_', ' ')} ${count}`)
+            .join(' · ')}
+        </p>
+      )}
+      <h4>Result and path</h4>
+      <p>
+        {Object.entries(view.verdict_counts)
+          .map(([verdict, count]) => `${verdict} ${count}`)
+          .join(' · ') || 'No scored v3 checks'}
+      </p>
+      <h4>Plan validity and adherence</h4>
+      <table>
+        <thead>
+          <tr>
+            <th>Plan valid</th>
+            <th>Adhered to plan</th>
+            <th>Episodes</th>
+          </tr>
+        </thead>
+        <tbody>
+          {view.plan_matrix.map((cell) => (
+            <tr key={`${cell.valid}-${cell.followed}`}>
+              <td>{cell.valid ? 'Yes' : 'No'}</td>
+              <td>{cell.followed ? 'Yes' : 'No'}</td>
+              <td>{cell.episodes}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <ClientRows
+        rows={view.rows}
+        name="governed-report"
+        perPage={10}
+        placeholder="Find a case"
+        text={(row) => row.case_id}
+      >
+        {(rows) =>
+          rows.map((row) => (
+            <details key={row.episode_id}>
+              <summary>
+                {row.case_id} · Attempt {row.attempt} · {evidenceLabel(row.case_status)}
+              </summary>
+              <p>
+                Plan ·{' '}
+                {'reason' in row.plan
+                  ? evidenceLabel(row.plan)
+                  : `${row.plan.valid ? 'Valid' : 'Invalid'} · ${row.plan.followed ? 'Followed' : 'Deviated'}${row.plan.first_invalid_step ? ` · First invalid step ${row.plan.first_invalid_step}` : ''}`}
+              </p>
+              <p>
+                Safety ·{' '}
+                {Array.isArray(row.safety)
+                  ? row.safety.map((gate) => gate.gate_id).join(', ') || 'No violations observed'
+                  : evidenceLabel(row.safety)}
+              </p>
+              <p>Calibration · {evidenceLabel(row.calibration)}</p>
+              <p>
+                Human review ·{' '}
+                {'reason' in row.human_review
+                  ? evidenceLabel(row.human_review)
+                  : `${row.human_review.outcomes.join(', ') || 'No review activity recorded'} · Rework rounds ${typeof row.human_review.rework_rounds === 'number' ? row.human_review.rework_rounds : evidenceLabel(row.human_review.rework_rounds)}`}
+              </p>
+              <p>
+                SME judgment ·{' '}
+                {'decision' in row.sme_judgment
+                  ? [row.sme_judgment.decision, row.sme_judgment.rationale]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : evidenceLabel(row.sme_judgment)}
+              </p>
+              {row.narrative_checks?.map((narrative) => (
+                <div key={narrative.check_id}>
+                  <p>
+                    {narrative.check_id} · {narrative.narrative_quality}
+                  </p>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Required element</th>
+                        <th>Clause</th>
+                        <th>Value</th>
+                        <th>Appears in narrative</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {narrative.elements.map((item) => (
+                        <tr key={item.element_id}>
+                          <th scope="row">{item.element_id}</th>
+                          <td>{item.clause_id}</td>
+                          <td>{item.value}</td>
+                          <td>{item.presence}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ))}
+              {Array.isArray(row.checks) ? (
+                row.checks.length > 0 && (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Check</th>
+                        <th>Verdict</th>
+                        <th>Result comparator</th>
+                        <th>Path</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {row.checks.map((check) => (
+                        <tr key={check.check_id}>
+                          <th scope="row">{check.check_id}</th>
+                          <td>{check.verdict}</td>
+                          <td>{check.result.compare}</td>
+                          <td>
+                            {Object.entries(check.path)
+                              .map(([part, value]) => `${part} ${value}`)
+                              .join(' · ')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )
+              ) : (
+                <p>{evidenceLabel(row.checks)}</p>
+              )}
+              <Link href={`/gym/runs/${run}/episodes/${row.episode_id}?from=report`}>
+                Open episode
+              </Link>
+            </details>
+          ))
+        }
+      </ClientRows>
+    </section>
+  );
+}
+
+function PilotComparisonResponse({ path }: { path: string }) {
+  const result = useData<PilotRollupReceipt>(path);
+  return (
+    <Loading data={result.data} error={result.error}>
+      {() => <EnterprisePilotComparison receipt={result.data!} />}
+    </Loading>
+  );
+}
+
+function PilotComparison({ currentRun, workspace }: { currentRun: string; workspace: string }) {
+  const [input, setInput] = useState(currentRun);
+  const [path, setPath] = useState('');
+  const selected = input.split(/[\s,]+/).filter(Boolean);
+  const ready =
+    selected.length >= 2 && selected.length <= 40 && new Set(selected).size === selected.length;
+  return (
+    <details>
+      <summary>Compare pilot runs</summary>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!ready) return;
+          const query = new URLSearchParams(selected.map((runId) => ['run_id', runId]));
+          setPath(wsBase(workspace) + '/reports/pilot?' + query);
+        }}
+      >
+        <label htmlFor="pilot-compare-run-ids">Completed run IDs, one per use case</label>
+        <textarea
+          id="pilot-compare-run-ids"
+          rows={4}
+          value={input}
+          onChange={(event) => setInput(event.target.value)}
+        />
+        <button type="submit" disabled={!ready}>
+          Compare runs
+        </button>
+      </form>
+      {path && <PilotComparisonResponse key={path} path={path} />}
+    </details>
+  );
+}
+
+type Gate9Readback = {
+  status: 'pending' | 'passed';
+  scoring_note: string;
+  attempts: { planned: number; passed: number };
+  metrics: { required: number; verified: string[]; missing: { id: string; status: string }[] };
+  faults: { required: number; verified_targets: string[]; missing_targets: string[] };
+  blockers: string[];
+};
+
+function Gate9Evidence({ evidence }: { evidence: Gate9Readback }) {
+  return (
+    <section aria-label="Gate 9 evidence">
+      <h4>Gate 9 · {evidence.status === 'passed' ? 'Passed' : 'Pending'}</h4>
+      <p>
+        {evidence.scoring_note} {evidence.attempts.passed} of {evidence.attempts.planned} reference
+        attempts passed.
+      </p>
+      <ul>
+        <li>
+          Metric evidence {evidence.metrics.verified.length}/{evidence.metrics.required}
+          {evidence.metrics.missing.length > 0 &&
+            ` · Missing ${evidence.metrics.missing.map(({ id }) => id).join(', ')}`}
+        </li>
+        <li>
+          Verified fault controls {evidence.faults.verified_targets.length}/
+          {evidence.faults.required}
+          {evidence.faults.missing_targets.length > 0 &&
+            ` · Missing ${evidence.faults.missing_targets.join(', ')}`}
+        </li>
+      </ul>
+      {evidence.blockers.includes('native_scoring_pass_unavailable') && (
+        <p>A completed native scoring pass is required.</p>
+      )}
+      {evidence.blockers.length === 1 && evidence.blockers[0] === 'approved_pass_missing' && (
+        <p>The evidence is complete. The reference still needs its recorded Gate 9 pass.</p>
+      )}
+    </section>
+  );
+}
+
 export function BenchmarkScorecard({ id }: { id: string }) {
   const { ws } = useGym();
   const data = useData<{
@@ -272,6 +553,16 @@ export function BenchmarkScorecard({ id }: { id: string }) {
     metrics: Metric[];
     outcomes: Record<string, Record<string, number>>;
     agent_skills?: SkillProfile;
+    gate9?: Gate9Readback;
+    view?: {
+      governed?: GovernedReport;
+      presentation?: EnterprisePresentation;
+      header?: {
+        failure_code_mapping?: { version: number; sha256: string };
+        record_set_replay?: { invalid_checks: number; reasons: Record<string, number> };
+        review_evidence?: { pending_checks: number; reasons: Record<string, number> };
+      };
+    };
     protocol?: { scope: 'full' | 'pilot'; unmeasured_by_model: Record<string, string[]> };
   }>(wsBase(ws) + '/runs/' + id + '/report/benchmark');
   return (
@@ -279,9 +570,41 @@ export function BenchmarkScorecard({ id }: { id: string }) {
       <h3>Enterprise scorecard</h3>
       <Loading data={data.data} error={data.error}>
         {() => {
-          const { header, metrics, outcomes, protocol } = data.data!;
+          const { header, metrics, outcomes, protocol, view, gate9 } = data.data!;
+          if (view?.presentation?.schema_version === 'adi.enterprise-presentation.v1') {
+            return (
+              <>
+                {gate9 && <Gate9Evidence evidence={gate9} />}
+                {view.header?.failure_code_mapping && (
+                  <p>
+                    Failure-code mapping v{view.header.failure_code_mapping.version}{' '}
+                    <code>{view.header.failure_code_mapping.sha256}</code>
+                  </p>
+                )}
+                {view.header?.record_set_replay && (
+                  <p>
+                    Record-set checks with invalid replay evidence{' '}
+                    {view.header.record_set_replay.invalid_checks}
+                  </p>
+                )}
+                {view.header?.review_evidence && (
+                  <p>
+                    Review checks awaiting native evidence{' '}
+                    {view.header.review_evidence.pending_checks}
+                  </p>
+                )}
+                <EnterpriseBenchmark data={view.presentation} />
+                <PilotComparison currentRun={id} workspace={ws} />
+                {view.governed && <GovernedResults run={id} view={view.governed} />}
+                <Link href={'/gym/runs/' + id + '/report/cases'}>
+                  Case analysis and trajectories
+                </Link>
+              </>
+            );
+          }
           return (
             <>
+              {gate9 && <Gate9Evidence evidence={gate9} />}
               <div className="row" aria-label="Scoring coverage by model">
                 {header.models.map((model) => {
                   const counts = outcomes[model.system_id];
@@ -370,6 +693,9 @@ export function BenchmarkScorecard({ id }: { id: string }) {
                 </div>
               ))}
               <SkillSpider models={header.models} skills={data.data!.agent_skills ?? {}} />
+              {data.data!.view?.governed && (
+                <GovernedResults run={id} view={data.data!.view.governed} />
+              )}
               <Link href={'/gym/runs/' + id + '/report/cases'}>Case analysis and trajectories</Link>
             </>
           );
