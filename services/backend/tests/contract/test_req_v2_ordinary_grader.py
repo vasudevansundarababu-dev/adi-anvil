@@ -175,3 +175,52 @@ def test_req_v2_ordinary_grader_never_synthesizes_missing_check_event(admitted):
     result = ordinary_grader.grade(**admitted)
     assert not result.verdict["case"]["case_pass"]
     assert result.failure["primary"]["code"] == "MISSING_PRECONDITION"
+
+
+@pytest.mark.parametrize(
+    "behavior, expected",
+    [
+        ("pass", True),
+        ("wrong", False),
+        ("out_of_order", False),
+        ("before_plan", False),
+        ("final_only", False),
+    ],
+)
+def test_req_p1_a129_ordinary_checks_use_actual_timed_submission(admitted, behavior, expected):
+    from anvil.rlgym.v3 import observed_checks
+    from anvil.rlgym.v3.fixture_trace import _plan
+    from anvil.rlgym.v3.plan_gate import SUBMIT_PLAN, PlanGate
+
+    source = admitted["execution"]
+    recorder = observed_checks.RecordedChecks(source.case_id, source.attempt_id, source.domain)
+    gate = PlanGate(
+        {"read:status": {"effect": "READ"}, "complete": {"effect": "CASE_ACTION"}},
+        source.domain,
+        source.problem,
+        check_recorder=recorder,
+    )
+    steps = list(source.domain["actions"])
+    plan = _plan(steps, source.domain, ["quality"], [], "done")
+    result = {**admitted["trace"]["check_results"][0], "confidence": 1}
+    assert "expected" not in str(gate.check_tool()) and "truth" not in str(gate.check_tool())
+    if behavior == "before_plan":
+        assert not gate.intercept(observed_checks.SUBMIT_CHECK, result)["ok"]
+    assert gate.intercept(SUBMIT_PLAN, plan)["ok"]
+    if behavior == "out_of_order":
+        assert gate.intercept(observed_checks.SUBMIT_CHECK, result)["ok"]
+    recorder.record_call(source.events[0])
+    if behavior in ("pass", "wrong"):
+        value = "unready" if behavior == "wrong" else result["value"]
+        assert gate.intercept(observed_checks.SUBMIT_CHECK, {**result, "value": value})["ok"]
+    recorder.record_call(source.events[2])
+    trace = {**admitted["trace"], "plans": gate.plans, "check_results": recorder.results()}
+    execution = recorder.execution(trace, source.domain_ref, source.problem)
+    grade = ordinary_grader.grade(**{**admitted, "trace": trace, "execution": execution})
+    assert grade.verdict["case"]["case_pass"] is expected
+    if behavior == "wrong":
+        assert grade.verdict["checks"][0]["verdict"] == "WRONG"
+    if behavior in ("before_plan", "final_only"):
+        assert grade.verdict["checks"][0]["verdict"] == "SKIPPED"
+    if behavior == "out_of_order":
+        assert grade.verdict["case"]["plan"]["first_invalid_step"] == "check:quality"

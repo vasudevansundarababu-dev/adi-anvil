@@ -21,7 +21,15 @@ def execution_notes(manifest):
         return [
             "Synthetic fixture replay. No model provider was invoked. Costs and timings describe the fixture execution."
         ]
-    return ["Provider-free dry run. No model provider was invoked."]
+    notes = ["Provider-free dry run. No model provider was invoked."]
+    proof = manifest.get("check_submission_provenance") or {}
+    if proof.get("state") == "pending":
+        notes.append("Check grading pending for this rehearsal.")
+    if proof:
+        notes.append(
+            f"Check submission contract SHA-256 {proof['tool_sha256']}. Comparator SHA-256 {proof['comparator_sha256']}."
+        )
+    return notes
 
 
 def approval_notes(manifest):

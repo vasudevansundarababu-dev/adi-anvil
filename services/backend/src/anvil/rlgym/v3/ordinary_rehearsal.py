@@ -168,7 +168,7 @@ def store_receipt(ctx, check, attempts):
     """Persist native preflight receipts without presenting them as model scores."""
     from anvil.rlgym.runs import service as runs
     from anvil.rlgym.scoring import service as scoring
-    from anvil.rlgym.v3 import fault_receipts
+    from anvil.rlgym.v3 import fault_receipts, observed_checks
 
     inputs = check["_ordinary"]
     suite, scope, env = (inputs[key] for key in ("suite", "suite_scope", "environment"))
@@ -214,6 +214,7 @@ def store_receipt(ctx, check, attempts):
         "spent_usd": 0,
         "dry_run_passed": False,
         "dry_run_status": "native_execution_verified_grading_pending",
+        "check_submission_provenance": {**observed_checks.provenance(), "state": "pending"},
         "release_sha256": scope["release_sha256"],
         "bundle_sha256": scope["bundle_sha256"],
         "protocol_sha256": scope["protocol_sha256"],

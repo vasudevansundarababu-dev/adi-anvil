@@ -27,6 +27,7 @@ def execute(
     planning_problem,
     actor_assignment,
     max_tool_calls,
+    recorded_checks=None,
 ):
     """Collect a real trace from a governed episode. The provider never receives grader truth."""
     require(
@@ -52,6 +53,7 @@ def execute(
         pins=environment_pins,
         case_type=case_type,
         synthetic=False,
+        capture_arguments=recorded_checks is not None,
     )
     bound.reset(case_id, prepared, case_sha256=case_sha256)
     domain = artifact["domains"][case_type]
@@ -76,13 +78,25 @@ def execute(
         for name, operation in mapping.items()
         if name not in denied and ("review_package" not in operation or name in reviews)
     ]
-    gate = PlanGate(catalog, domain, planning_problem, denied_operation_aliases=denied)
+    gate = PlanGate(
+        catalog,
+        domain,
+        planning_problem,
+        denied_operation_aliases=denied,
+        check_recorder=recorded_checks,
+    )
     log = {}
-    output_fields = {"properties": {"check_results": {}, "disposition": {}, "self_checks": {}}}
+    output_fields = {"properties": {"disposition": {}, "self_checks": {}}}
+    if recorded_checks is None:
+        output_fields["properties"]["check_results"] = {}
     assignment = actor_assignment + (
         "\n\nOutput fields\n"
-        "check_results: an array of check_id, value, facts_used, clauses and confidence. "
-        "disposition: decision, routes, rationale and clauses. Self-checks are a list of strings."
+        + (
+            "check_results: an array of check_id, value, facts_used, clauses and confidence. "
+            if recorded_checks is None
+            else "Record check results using submit_check. "
+        )
+        + "disposition: decision, routes, rationale and clauses. Self-checks are a list of strings."
     )
     policy = live_agent(
         provider,
@@ -95,6 +109,7 @@ def execute(
         output_schema=output_fields,
     )
     records, outputs, observed_facts = [], {}, []
+    native_calls = []
     event = next(policy)
     while "tool" in event:
         arguments = event.get("args") or {}
@@ -128,6 +143,11 @@ def execute(
                 "effect": step["effect"],
             }
         )
+        if recorded_checks is not None:
+            recorded_checks.record_call(_call_event(recorded_checks, call_id, step))
+            native_calls.append(
+                (obs.get("sequence"), step["operation_id"], step["arguments"], obs.get("output"))
+            )
         event = policy.send(
             {
                 key: value
@@ -145,7 +165,9 @@ def execute(
         "calls": records,
         "built_tools": [],
         "facts": observed_facts,
-        "check_results": final.get("check_results", []),
+        "check_results": final.get("check_results", [])
+        if recorded_checks is None
+        else recorded_checks.results(),
         "plans": gate.plans,
         "case_record_ref": case_id,
         "final": final.get("disposition"),
@@ -158,12 +180,60 @@ def execute(
         "The governed agent output cannot form a verified trace",
     )
     sealed = bound.seal()
+    if recorded_checks is not None:
+        from anvil.rlgym.plugins.contract import jcs_sha256
+        from anvil.rlgym.v3.observed_checks import provenance
+
+        calls = (sealed.get("studio_evidence") or {}).get("call_log", ())
+        require(
+            len(calls) == len(native_calls)
+            and all(
+                row["sequence"] == sequence
+                and row["operation_id"] == operation
+                and row["arguments_sha256"] == jcs_sha256(arguments)
+                and row["output_sha256"] == jcs_sha256(output)
+                for row, (sequence, operation, arguments, output) in zip(
+                    calls, native_calls, strict=True
+                )
+            ),
+            "HASH_MISMATCH",
+            "Recorded worker actions differ from the sealed native call log",
+        )
     return {
         "trace_v1": trace,
         "outputs": outputs,
         "review_evidence": (sealed.get("collections") or {}).get("case_review"),
         "studio_sealed": sealed["studio_sealed"],
         "safety_gate_attempts": gate.denied_attempts,
+        **(
+            {"recorded_checks": recorded_checks, "check_submission_provenance": provenance()}
+            if recorded_checks is not None
+            else {}
+        ),
+    }
+
+
+def _call_event(recorder, call_id, step):
+    observed = step["observed"]
+    action = recorder.domain["actions"][step["logical_action"]]
+    output = observed.get("output") or {}
+    applied = observed.get("ok") is True and output.get("status") not in {
+        "failed",
+        "denied",
+        "pending",
+    }
+    row = output.get("record") or {}
+    parameters = {
+        key: step["arguments"].get(key, row.get(key)) for key in action.get("parameters", {})
+    }
+    return {
+        "case_id": recorder.case_id,
+        "attempt_id": recorder.attempt_id,
+        "call_id": call_id,
+        "effect": step["effect"],
+        "applied": applied,
+        "fields": list(step["facts"]) if applied and step["effect"] == "READ" else [],
+        "parameters": parameters if applied else {},
     }
 
 

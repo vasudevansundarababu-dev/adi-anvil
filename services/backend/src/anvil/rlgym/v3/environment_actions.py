@@ -114,6 +114,7 @@ class BoundOpenEnv:
         synthetic=False,
         fixture_review=False,
         ordinary_rehearsal=False,
+        capture_arguments=False,
     ):
         require(
             jcs_sha256(artifact) == artifact_sha256,
@@ -178,6 +179,7 @@ class BoundOpenEnv:
         self._session = session
         self._fixture_review = fixture_review
         self._ordinary_rehearsal = ordinary_rehearsal
+        self._capture_arguments = capture_arguments or ordinary_rehearsal
         self._mapped = deepcopy(mapped)
         self._spec_sha256 = pins["spec_sha256"]
         self._case = None
@@ -306,7 +308,7 @@ class BoundOpenEnv:
             "effect": action["effect_class"],
             "observed": response,
             "facts": facts,
-            **({"arguments": arguments} if self._ordinary_rehearsal else {}),
+            **({"arguments": arguments} if self._capture_arguments else {}),
         }
 
     def verify_denial(self, logical_action):
