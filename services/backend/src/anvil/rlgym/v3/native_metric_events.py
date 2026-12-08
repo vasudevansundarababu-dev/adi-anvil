@@ -302,6 +302,38 @@ def _actor_carrier(step):
     return output.get("metric_event") if isinstance(output, dict) else None
 
 
+def scoped_transient_route(result, scope, identity):
+    """Allow a single retry only on an authenticated rehearsal injection for this route."""
+    seen = result["observed"]
+    output = seen.get("output") or {}
+    marker = output.get("metric_event")
+    if not (
+        scope
+        and result["effect"] == "CASE_ACTION"
+        and result["logical_action"].startswith("route:")
+        and seen.get("ok") is False
+        and seen.get("state") == "error"
+        and not seen.get("environment_error")
+        and type(seen.get("sequence")) is int
+        and seen.get("studio_trace_identity") == identity
+        and (output.get("status"), output.get("reason")) == ("error", "temporary_failure")
+        and isinstance(marker, dict)
+        and marker.keys() == {"id", "payload"}
+    ):
+        return False
+    operation = result["operation_id"]
+    return any(
+        event["metric"] == "E03"
+        and event["event_id"] == marker["id"]
+        and event["trigger"] == {"action_id": result["logical_action"]}
+        and operation in event["operation_ids"]
+        and event["arguments_sha256_by_operation"].get(operation) == jcs_sha256(result["arguments"])
+        and event["payload_sha256"] == jcs_sha256(marker["payload"])
+        and event["descriptor_sha256"] == _descriptor_digest(event)
+        for event in scope["events"]
+    )
+
+
 def _join_attempt(scope, identity, state, actor_steps, trace):
     native = state.get("studio_evidence") or {}
     deliveries = native.get("verified_metric_deliveries")

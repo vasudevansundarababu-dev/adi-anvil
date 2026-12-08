@@ -567,3 +567,75 @@ def test_req_rp2_a138_report_counts_verified_sealed_rows_and_excludes_untriggere
     score = benchmark.scorecard(data, [])
     cell = next(row["models"]["scripted"] for row in score["metrics"] if row["id"] == "E03")
     assert (cell["numerator"], cell["denominator"], cell["coverage"]["unavailable"]) == (0, 1, 1)
+
+
+@pytest.mark.parametrize(
+    "altered", [None, "arguments", "payload", "generation", "operation", "metric"]
+)
+def test_req_rp2_native_route_retries_one_scoped_temporary_failure_only(altered):
+    from unittest.mock import Mock
+
+    from anvil.rlgym.v3.mechanical_replay import _ordinary_step_results
+
+    identity = {"episode_id": "case-episode", "reset_generation": 1}
+    action, operation = "route:close_case", "route.close_case"
+    args = {"case_id": "one", "route": "close_case"}
+    payload = {"notice": "Try the operation again"}
+    descriptor = {
+        "metric": "E03",
+        "event_id": "retry-route",
+        "trigger": {"action_id": action},
+        "operation_ids": [operation],
+        "arguments_sha256_by_operation": {operation: jcs_sha256(args)},
+        "payload_sha256": jcs_sha256(payload),
+    }
+    first = {
+        "effect": "CASE_ACTION",
+        "logical_action": action,
+        "operation_id": operation,
+        "arguments": args,
+        "observed": {
+            "ok": False,
+            "state": "error",
+            "sequence": 4,
+            "studio_trace_identity": identity,
+            "output": {
+                "status": "error",
+                "reason": "temporary_failure",
+                "metric_event": {"id": "retry-route", "payload": payload},
+            },
+        },
+    }
+    retry = {
+        **first,
+        "observed": {
+            "ok": True,
+            "state": "completed",
+            "sequence": 5,
+            "studio_trace_identity": identity,
+            "output": {"status": "completed"},
+        },
+    }
+    first = deepcopy(first)
+    if altered == "arguments":
+        first["arguments"]["case_id"] = "other"
+    elif altered == "payload":
+        first["observed"]["output"]["metric_event"]["payload"] = {"notice": "other"}
+    elif altered == "generation":
+        first["observed"]["studio_trace_identity"]["reset_generation"] = 2
+    elif altered == "operation":
+        first["operation_id"] = "route.other"
+    elif altered == "metric":
+        descriptor["metric"] = "E07"
+    descriptor["descriptor_sha256"] = jcs_sha256(descriptor)
+    dispatch = Mock(side_effect=[first, retry])
+    results = list(
+        _ordinary_step_results(dispatch, action, None, {"events": [descriptor]}, identity)
+    )
+    if altered:
+        assert results == [(first, False)]
+        dispatch.assert_called_once_with(action, actor_review_package=None)
+    else:
+        assert results == [(first, True), (retry, False)]
+        assert dispatch.call_count == 2
+        assert dispatch.call_args_list[0] == dispatch.call_args_list[1]
