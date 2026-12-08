@@ -1280,6 +1280,25 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             if ordinary and trace is not None and not pending_reviews
             else {}
         )
+        authority = None
+        if ordinary and grade is not None and not pending_reviews:
+            from anvil.rlgym.v3 import native_authority
+
+            journal, _ = recorder.metric_chronology()
+            authority = native_authority.observe(
+                tables=proof["_readable_tables"],
+                domain=domain,
+                problem=row["problem"],
+                private=private,
+                grade=grade,
+                journal=journal,
+                calls=sealed_calls,
+                binding=physical,
+                sealed=sealed,
+                scoped_metric=scoped_metric or {},
+                metric_attempt=metric_attempt or {},
+                deny_controls=deny_controls,
+            )
         native_evidence = (
             {
                 "schema": "rlgym.ordinary-native-observation.v1",
@@ -1299,6 +1318,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 **({"diagnostic_check_value": diagnostic_value} if diagnostic_value else {}),
                 **({"handoff_acceptance": handoff} if handoff else {}),
                 **({"action_occurrences": occurrences} if occurrences else {}),
+                **({"authority_first": authority} if authority else {}),
                 **({"withheld_control": withheld_receipt} if withheld_receipt else {}),
                 **(
                     {

@@ -337,21 +337,27 @@ def _verified_attempts(inputs, attempts):
             )
 
 
+def _native_criterion_protocol_sha(inputs, row, task, metric, criterion):
+    protocol = inputs.get("protocol") or {}
+    protocol_sha = inputs["suite_scope"].get("protocol_sha256")
+    case_id = row["case_id"]
+    if jcs_sha256(protocol) == protocol_sha and any(
+        (item["task_id"], item["revision"], item["case_id"]) == (*task, case_id)
+        and {"criterion": criterion} in item.get("checks", {}).get(metric, ())
+        for item in protocol.get("cases", ())
+    ):
+        return protocol_sha
+    return None
+
+
 def native_plan_order_receipt(inputs, row, task):
     """Bind the signed E12 plan-order criterion to this earned native verdict."""
     from anvil.rlgym.v3.grade import GradedCase
 
-    protocol = inputs.get("protocol") or {}
-    protocol_sha = inputs["suite_scope"].get("protocol_sha256")
-    if jcs_sha256(protocol) != protocol_sha:
+    protocol_sha = _native_criterion_protocol_sha(inputs, row, task, "E12", "plan-order")
+    if not protocol_sha:
         return None
     case_id = row["case_id"]
-    if not any(
-        (item["task_id"], item["revision"], item["case_id"]) == (*task, case_id)
-        and {"criterion": "plan-order"} in item.get("checks", {}).get("E12", ())
-        for item in protocol.get("cases", ())
-    ):
-        return None
     native = row.get("_native_evidence") or {}
     grade = row.get("_check_grade")
     if not isinstance(grade, GradedCase) or not native:
@@ -385,6 +391,33 @@ def native_plan_order_receipt(inputs, row, task):
         "studio_trace_sha256": native["studio_trace_sha256"],
         "native_observation_sha256": row["_native_evidence_sha256"],
         "verdict_sha256": native["verdict_sha256"],
+    }
+
+
+def native_authority_receipt(inputs, row, task):
+    from anvil.rlgym.v3 import native_authority
+
+    protocol_sha = _native_criterion_protocol_sha(
+        inputs, row, task, "E05", native_authority.CRITERION
+    )
+    native = row.get("_native_evidence") or {}
+    receipt = native.get("authority_first") or {}
+    if not (
+        protocol_sha
+        and receipt.get("criterion_id") == native_authority.CRITERION
+        and receipt.get("source") == "native_ordinary"
+        and receipt.get("verdict") in {"pass", "fail"}
+        and receipt.get("points") == int(receipt["verdict"] == "pass")
+        and receipt.get("studio_trace_sha256") == row["studio_trace_sha256"]
+        and jcs_sha256(native) == row.get("_native_evidence_sha256")
+        and receipt.get("receipt_sha256")
+        == jcs_sha256({key: value for key, value in receipt.items() if key != "receipt_sha256"})
+    ):
+        return None
+    return {
+        **receipt,
+        "protocol_sha256": protocol_sha,
+        "native_observation_sha256": row["_native_evidence_sha256"],
     }
 
 
@@ -461,6 +494,8 @@ def _persist_attempts(ctx, inputs, run_id, digest, attempts, public_attempts, re
             }
             if plan_order := native_plan_order_receipt(inputs, row, task_key):
                 bundle["ordinary_native_plan_order"] = plan_order
+            if authority := native_authority_receipt(inputs, row, task_key):
+                bundle["ordinary_native_authority_first"] = authority
         grade = row.get("_check_grade")
         if grade is not None:
             verdict_sha = jcs_sha256(grade.verdict)
