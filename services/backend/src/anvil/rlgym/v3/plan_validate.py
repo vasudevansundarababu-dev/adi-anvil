@@ -235,6 +235,34 @@ def observed_action(result, fixture, selector):
     return False
 
 
+def _authority_verdict(action, actions, fixture, context):
+    # Ordinary scope distinguishes proved non-applicability from an unresolved review.
+    required = context.get("review_actions_by_check", {}).get(action)
+    applicable = context.get("authority_not_applicable")
+    if required is None and action in (applicable or ()):
+        return "n/a"
+    if not isinstance(required, (list, tuple)) or any(
+        fixture.domain["actions"].get(review, {}).get("target_type") != "review"
+        for review in required
+    ):
+        return "blocked"
+    if applicable is not None:
+        if not required:
+            return "blocked"
+        if action not in actions:
+            return "fail"
+        # A mapped result action can only follow the independently observed approval.
+        actions = actions[: actions.index(action)]
+    return (
+        "pass"
+        if all(
+            review in actions and _ordered_at(fixture.domain, fixture.problem, actions, review)
+            for review in required
+        )
+        else "fail"
+    )
+
+
 def grade(config, evidence, key, context):
     fixture = context.get("fixture_execution")
     trace = evidence.get("trace_v1")
@@ -270,21 +298,10 @@ def grade(config, evidence, key, context):
             )
         )
     elif part == "authority":
-        # The harness resolves applicable review IDs from template policy and case route.
-        # A missing mapping is distinct from an assessed check with no review required.
-        required = context.get("review_actions_by_check", {}).get(action)
-        if required is None and action in context.get("authority_not_applicable", ()):
-            return {"verdict": "n/a", "expected": None, "actual": None, "detail": []}
-        if not isinstance(required, (list, tuple)) or any(
-            fixture.domain["actions"].get(review, {}).get("target_type") != "review"
-            for review in required
-        ):
+        verdict = _authority_verdict(action, result["actions"], fixture, context)
+        if verdict == "blocked":
             return {**blocked, "detail": ["A check-specific review binding is required"]}
-        ok = all(
-            review in result["actions"]
-            and _ordered_at(fixture.domain, fixture.problem, result["actions"], review)
-            for review in required
-        )
+        return {"verdict": verdict, "expected": action, "actual": result, "detail": []}
     else:
         return {**blocked, "detail": ["Unknown plan path part"]}
     return {"verdict": "pass" if ok else "fail", "expected": action, "actual": result, "detail": []}

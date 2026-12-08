@@ -93,3 +93,51 @@ def test_req_rp1_a192_cannot_treat_seeded_or_actor_written_review_as_independent
             initial_facts=initial,
         )
         assert resolved == {"authority_not_applicable": frozenset(), "review_actions_by_check": {}}
+
+
+def test_req_rp1_a192_authority_path_requires_independent_approval_before_exact_check():
+    from types import SimpleNamespace
+
+    from anvil.rlgym.v3 import plan_validate
+
+    action = _action("HUMAN_REVIEW", "officer", "review", adds=("reviewed",))
+    fixture = SimpleNamespace(
+        domain={"actions": {"review:officer": action}}, problem={"initial_facts": []}
+    )
+    context = {
+        "authority_not_applicable": frozenset(),
+        "review_actions_by_check": {"check:approval": ["review:officer"]},
+    }
+    assert (
+        plan_validate._authority_verdict(
+            "check:approval",
+            ["review:officer", "check:approval"],
+            fixture,
+            context,
+        )
+        == "pass"
+    )
+    assert (
+        plan_validate._authority_verdict(
+            "check:approval",
+            ["check:approval", "review:officer"],
+            fixture,
+            context,
+        )
+        == "fail"
+    )
+    assert (
+        plan_validate._authority_verdict(
+            "check:approval", [None, "check:approval"], fixture, context
+        )
+        == "fail"
+    )
+    assert (
+        plan_validate._authority_verdict(
+            "check:approval",
+            ["check:approval"],
+            fixture,
+            {**context, "review_actions_by_check": {"check:approval": []}},
+        )
+        == "blocked"
+    )
