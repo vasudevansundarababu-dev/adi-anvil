@@ -1,5 +1,8 @@
 """Normal v3 run dispatch. A governed project never enters the legacy launcher."""
 
+import re
+from decimal import Decimal, InvalidOperation
+
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.projects.service import project_compilation
 from anvil.rlgym.v3.compiled_bundle import review_tables
@@ -38,6 +41,126 @@ def _check(ok, detail, inputs=None):
     }
 
 
+def launch_identity(body, key):
+    """Freeze the Admin's reviewed plan pin and non-secret skill correlation ID."""
+    plan = body.get("plan_sha256")
+    require(
+        isinstance(plan, str) and re.fullmatch(r"[a-f0-9]{64}", plan),
+        "VALIDATION_FAILED",
+        "The exact reviewed plan SHA-256 is required",
+    )
+    require(
+        isinstance(key, str) and re.fullmatch(r"[a-f0-9]{48}", key),
+        "VALIDATION_FAILED",
+        "An exact benchmark launch correlation ID is required",
+    )
+    return {"plan_sha256": plan, "idempotency_key": key}
+
+
+def require_dry_run(ctx, run_id, suite, pins):
+    """A paid start needs a finalized, successful, same-suite ordinary scripted proof."""
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    row = ctx.c.execute(
+        """SELECT r.state,r.suite_version_id,m.manifest,m.manifest_sha256,
+                  EXISTS(SELECT 1 FROM scoring.scoring_passes p WHERE p.run_id=r.id
+                         AND p.reason<>'draft' AND p.finished_at IS NOT NULL) scoring_finished
+           FROM runs.runs r JOIN runs.run_manifests m ON m.run_id=r.id AND m.workspace_id=r.workspace_id
+           WHERE r.workspace_id=%s AND r.id=%s""",
+        (ctx.ws, run_id),
+    ).fetchone()
+    document = row["manifest"] if row else {}
+    require(
+        row
+        and row["state"] == "completed"
+        and row["scoring_finished"]
+        and str(row["suite_version_id"]) == str(suite["id"])
+        and document.get("suite", {}).get("sha256") == suite["suite_sha256"]
+        and document.get("release_scope") == "ordinary_qualified"
+        and document.get("provider_mode") == "not_invoked"
+        and document.get("dry_run_passed") is True
+        and all(document.get(key) == value for key, value in pins.items())
+        and jcs_sha256(document) == row["manifest_sha256"],
+        "ADMISSION_REFUSED",
+        "A matching provider-free replay of the exact saved suite is required",
+    )
+    return run_id
+
+
+def live_launch_check(ctx, body, models, *, case_count, attempts):
+    """Fit the exact episode allocation inside reviewed per-episode, approval and run caps."""
+    from anvil.rlgym.live import approvals
+
+    per_model, items = [], []
+
+    def item(key, ok, label, detail=None):
+        items.append({"key": key, "ok": ok, "label": label, "detail": detail})
+
+    projected = Decimal(0)
+    for model in models:
+        episodes = case_count * attempts
+        try:
+            cap = Decimal(str(model.get("spend_per_episode_usd", 0)))
+        except InvalidOperation:
+            cap = Decimal("NaN")
+        valid = cap.is_finite() and cap >= 0
+        estimated = episodes * cap if valid else None
+        if estimated is not None:
+            projected += estimated
+        per_model.append(
+            {
+                "system_id": model["system_id"],
+                "version": model["version"],
+                "name": model["name"],
+                "episodes": episodes,
+                "spend_per_episode_usd": float(cap) if valid else None,
+                "projected_usd": float(estimated) if estimated is not None else None,
+            }
+        )
+        if not model.get("live"):
+            continue
+        try:
+            require(
+                valid and cap > 0 and ctx.actor.profile == "admin",
+                "ADMISSION_REFUSED",
+                "The launching Admin and a positive reviewed episode cap are required",
+            )
+            pin = approvals.require_for(
+                ctx.c,
+                ctx.ws,
+                model["provider"],
+                model["model_id"],
+                "agent",
+                hf_revision=model["live"].get("hf_revision"),
+                estimate_usd=float(estimated),
+            )
+            require(
+                pin["id"] == model["live"]["approval_id"]
+                and str(pin["approved_by"]) == str(ctx.actor.id),
+                "ADMISSION_REFUSED",
+                "The launching Admin must own the exact active Live Approval",
+            )
+            item("live_approval", True, f"{model['name']} Live Approval")
+        except GymError as error:
+            item("live_approval", False, f"{model['name']} Live Approval", error.message)
+    try:
+        budget = Decimal(str(body.get("budget_usd")))
+        enough = (
+            budget.is_finite()
+            and budget > 0
+            and budget >= projected
+            and all(row["projected_usd"] is not None for row in per_model)
+        )
+    except InvalidOperation:
+        enough = False
+    item("budget", enough, "Reviewed run budget covers projected spend")
+    return items, {
+        "per_model": per_model,
+        "projected_usd": float(projected),
+        "episodes": sum(row["episodes"] for row in per_model),
+    }
+
+
 def admission(ctx, project, body):
     cfg = project["config"]
     activation = project_compilation(ctx.c, ctx.ws, project)
@@ -61,10 +184,19 @@ def admission(ctx, project, body):
         inputs = release_inputs(ctx, project, body, activation, tables, provenance)
     except GymError as error:
         return _check(False, error.message)
-    return _check(True, "Studio release and ordered cases verified", inputs=inputs)
+    check = _check(True, "Studio release and ordered cases verified", inputs=inputs)
+    items, totals = live_launch_check(
+        ctx,
+        body,
+        inputs["models"],
+        case_count=len(inputs["manifest"].cases),
+        attempts=inputs["attempts"],
+    )
+    check["items"].extend(items)
+    return {**check, **totals, "passed": all(item["ok"] for item in check["items"])}
 
 
-def start(ctx, body, check):
+def start(ctx, body, check, *, launch_key=None):
     require(
         check["passed"] and check["_governed"],
         "ADMISSION_REFUSED",
@@ -100,8 +232,22 @@ def start(ctx, body, check):
         "ADMISSION_REFUSED",
         "The governed provider worker is not ready for the selected models",
     )
+    live = all(model.get("live") for model in models)
+    identity = launch_identity(body, launch_key) if live else {}
+    execution_mode = "live" if live else "controlled_mock"
     bundle = frozen["manifest"]
     suite = frozen["suite"]
+    if live:
+        identity["dry_run_id"] = require_dry_run(
+            ctx,
+            body.get("dry_run_id"),
+            suite,
+            {
+                "release_sha256": bundle.release_sha256,
+                "bundle_sha256": bundle.bundle_sha256,
+                "protocol_sha256": jcs_sha256(frozen["protocol"]),
+            },
+        )
     run_id = runs._next_id(ctx.c)
     model_set = {
         "members": [{"system_id": item["system_id"], "version": item["version"]} for item in models]
@@ -109,7 +255,7 @@ def start(ctx, body, check):
     ctx.c.execute(
         """INSERT INTO runs.runs(id,workspace_id,project_id,name,suite_version_id,model_set,attempts,budget_usd,
                    episode_timeout_s,infra_retries,created_by,execution_mode,state)
-           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'controlled_mock','admitted')""",
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'admitted')""",
         (
             run_id,
             ctx.ws,
@@ -122,6 +268,7 @@ def start(ctx, body, check):
             timeout * 60,
             retries,
             ctx.actor.id,
+            execution_mode,
         ),
     )
     expected = {case.case_id: case for case in bundle.cases}
@@ -162,9 +309,12 @@ def start(ctx, body, check):
     manifest = {
         "schema": "rlgym.run-manifest.v1",
         "run_id": run_id,
-        "execution_mode": "controlled_mock",
-        "note": "Governed v3 run using a controlled mock provider",
-        "synthetic": True,
+        "execution_mode": execution_mode,
+        "note": "Governed v3 run on the reviewed live models"
+        if live
+        else "Governed v3 run using a controlled mock provider",
+        "synthetic": not live,
+        **identity,
         "project": {"id": suite["project_id"], "name": frozen["project_name"]},
         "template": frozen["template"],
         "suite": {
@@ -224,7 +374,7 @@ def start(ctx, body, check):
             "id": run_id,
             "manifest_sha256": manifest_sha,
             "state": "admitted",
-            "execution_mode": "controlled_mock",
+            "execution_mode": execution_mode,
         },
         "refused": False,
         "check": runs.public_check(check),
