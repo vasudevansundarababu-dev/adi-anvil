@@ -1,0 +1,20 @@
+{
+  "minimum_cases": 10,
+  "skills": [
+    "tool_call",
+    "data_retrieval",
+    "document_extraction",
+    "rule_selection",
+    "rule_application",
+    "judgement_decision",
+    "evidence_grounding",
+    "clarify_escalate",
+    "multi_turn_reassess",
+    "plan_order",
+    "calculation",
+    "temporal",
+    "pattern_analysis"
+  ],
+  "document_tools": ["document.read"],
+  "clock_tools": ["clock.now", "clock.wait"]
+}

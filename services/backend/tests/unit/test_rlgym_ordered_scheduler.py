@@ -21,6 +21,7 @@ TASK = {
     },
 }
 SIGNED = ["Case-C", "Case-A"]
+SUITE_VERSION_ID = "5b19976c-7a06-4771-8198-218b2bc4c74b"
 
 
 def plan(selection):
@@ -82,13 +83,16 @@ class SuiteStore:
     def __init__(self, data_plan):
         self.plan = data_plan
         self.suite = {
-            "id": "suite-version",
+            "id": SUITE_VERSION_ID,
             "suite_id": "fixture",
             "project_id": "project",
             "name": "Fixture",
         }
 
     def execute(self, sql, args):
+        if sql.startswith("SELECT * FROM suites.suite_versions"):
+            assert args == ("ws", SUITE_VERSION_ID)
+            return self.row(self.suite)
         if sql.startswith("SELECT * FROM suites.data_plans"):
             return self.row(self.plan)
         if sql.startswith("UPDATE suites.data_plans"):
@@ -126,11 +130,11 @@ def store(monkeypatch):
 
 
 def test_ordered_preview_save_and_manifest_agree(store):
-    preview = cases.case_set(store, "ws", "suite-version")
+    preview = cases.case_set(store, "ws", SUITE_VERSION_ID)
     assert [c["case_id"] for c in preview["cases"]] == SIGNED
     assert preview["cases"][0]["case_ref"] == {"case_id": "fixture-c"}
-    saved = suites.save(store, "ws", SimpleNamespace(id="operator"), "suite-version")
-    content = suites._content(store, "suite-version")
+    saved = suites.save(store, "ws", SimpleNamespace(id="operator"), SUITE_VERSION_ID)
+    content = suites._content(store, SUITE_VERSION_ID)
     assert store.plan["own_cases"] == {"ordered_case_ids": SIGNED}
     assert saved["suite_sha256"] == sha(content)
     picked, *_ = sampling.select_checked(store.plan, [], [], [TASK], pytest.fail)
@@ -181,7 +185,7 @@ def test_ordered_preview_save_and_manifest_agree(store):
         == preview["case_ids_sha256"]
     )
     assert frozen["suite"]["suite_sha256"] == saved["suite_sha256"]
-    assert cases.case_set(store, "ws", "suite-version") == preview
+    assert cases.case_set(store, "ws", SUITE_VERSION_ID) == preview
     ctx = SimpleNamespace(c=store)
     with pytest.raises(GymError, match="frozen suite"):
         runs._check_frozen_order(ctx, store.suite, store.plan, list(reversed(picked)))
@@ -191,14 +195,14 @@ def test_ordered_preview_save_and_manifest_agree(store):
 
 def test_legacy_list_hash_and_import_order_remain_unchanged(store):
     store.plan = plan({"case_ids": SIGNED})
-    content = suites._content(store, "suite-version")
+    content = suites._content(store, SUITE_VERSION_ID)
     legacy_hash = sha(content)
     assert "case_ids_sha256" not in content["plan"]
-    preview = cases.case_set(store, "ws", "suite-version")
+    preview = cases.case_set(store, "ws", SUITE_VERSION_ID)
     assert [c["case_id"] for c in preview["cases"]] == ["Case-A", "Case-C"]
     assert "case_ids_sha256" not in preview
     assert (
-        suites.save(store, "ws", SimpleNamespace(id="operator"), "suite-version")["suite_sha256"]
+        suites.save(store, "ws", SimpleNamespace(id="operator"), SUITE_VERSION_ID)["suite_sha256"]
         == legacy_hash
     )
 

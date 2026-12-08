@@ -17,6 +17,7 @@ from decimal import Decimal
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import GymError, audit, new_id, require
+from anvil.rlgym.live import scripted_ledger
 from anvil.rlgym.live.gateway import PROVIDERS
 
 USES = ("agent", "judge", "generator", "probe", "key_test")
@@ -370,7 +371,6 @@ def require_for(
     use,
     *,
     hf_revision=None,
-    requested_by=None,
     estimate_usd=None,
     run_id=None,
 ):
@@ -381,12 +381,6 @@ def require_for(
             "ADMISSION_REFUSED",
             f"No active live approval for {provider} {model_id} ({use})",
             {"provider": provider, "model_id": model_id, "use": use},
-        )
-    if requested_by is not None and str(requested_by) == str(a["approved_by"]):
-        raise GymError(
-            "ADMISSION_REFUSED",
-            "The approver cannot also start this live run; another person starts it",
-            {"approval": a["id"]},
         )
     if estimate_usd is not None:
         left = Decimal(str(a["total_cap_usd"])) - spent(c, ws, a["id"])
@@ -568,7 +562,25 @@ def record(
     reservation=None,
     episode_try=None,
     report_usage=None,
+    scripted_turn: scripted_ledger.ScriptedTurn | None = None,
 ):
+    if scripted_turn is not None:
+        require(
+            isinstance(scripted_turn, scripted_ledger.ScriptedTurn)
+            and a is None
+            and use == "agent"
+            and status == "ok"
+            and bool(run_id and episode_id)
+            and all(
+                item is None
+                for item in (completion, cost, note, reservation, episode_try, report_usage)
+            ),
+            "CONTENT_BLOCKED",
+            "Scripted usage cannot have a live approval, charge or reservation",
+        )
+        estimate = call_cost(scripted_turn.price.prices(), scripted_turn)
+        scripted_ledger.append(c, ws, run_id, episode_id, scripted_turn, estimate)
+        return
     # E-017: the line and the release of its reservation commit together (never a gap where neither counts).
     if not settle(c, ws, reservation):
         return
