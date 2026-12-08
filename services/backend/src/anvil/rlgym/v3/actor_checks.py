@@ -1,0 +1,205 @@
+"""Evaluate source-pinned scripted checks from actor-native observations."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from functools import lru_cache
+
+from anvil.config import ROOT
+
+
+@lru_cache(maxsize=1)
+def packs():
+    path = ROOT / "contracts/domain-packs/scripted-actor-checks.json"
+    return json.loads(path.read_bytes())
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _rows(value):
+    return isinstance(value, list) and all(isinstance(row, dict) for row in value)
+
+
+def _amount(value):
+    if type(value) not in (int, float):
+        return None
+    amount = Decimal(str(value))
+    return amount if amount.is_finite() and amount >= 0 else None
+
+
+def _date(value):
+    try:
+        timestamp = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return timestamp.astimezone(UTC).date() if timestamp.utcoffset() is not None else None
+
+
+def scope(subject_party_id, account_customer_id, registration, postings):
+    """Verify that the recorded party and linked accounts cover the related entries."""
+    if not (
+        isinstance(registration, dict)
+        and all(
+            _text(value)
+            for value in (
+                subject_party_id,
+                account_customer_id,
+                registration.get("party_id"),
+                registration.get("customer_id"),
+                registration.get("account_id"),
+            )
+        )
+        and _rows(postings)
+        and postings
+        and all(_text(row.get("account_id")) for row in postings)
+    ):
+        return None
+    return (
+        subject_party_id == registration["party_id"]
+        and account_customer_id == registration["customer_id"]
+        and all(row["account_id"] == registration["account_id"] for row in postings)
+    )
+
+
+def _business_window(as_of, days):
+    start = as_of
+    for _ in range(days):
+        start -= timedelta(days=1)
+        while start.weekday() >= 5:
+            start -= timedelta(days=1)
+    return start
+
+
+def trigger(scenario_code, transaction_ids, postings, registration, as_of, *, settings):
+    """Evaluate count and amount limits on deduplicated linked entries."""
+    date = _date(as_of)
+    if not (
+        date
+        and scenario_code == settings["scenario"]
+        and isinstance(registration, dict)
+        and type(registration.get("scenario_version")) is int
+        and registration["scenario_version"] == settings["version"]
+        and isinstance(registration.get("posting_source"), dict)
+        and registration["posting_source"].get("record_kind") == settings["record_kind"]
+        and isinstance(transaction_ids, list)
+        and all(_text(item) for item in transaction_ids)
+        and _rows(postings)
+        and all(_text(row.get("id")) for row in postings)
+        and len(set(transaction_ids)) == len(transaction_ids) == len(postings)
+        and set(transaction_ids) == {row["id"] for row in postings}
+    ):
+        return None
+    start = _business_window(date, settings["business_days"])
+    candidates = {}
+    for row in postings:
+        amount, booked = _amount(row.get("amount")), _date(row.get("booked_at"))
+        if (
+            amount is None
+            or booked is None
+            or not all(
+                _text(row.get(key)) for key in ("source_ref", "currency", "direction", "account_id")
+            )
+        ):
+            return None
+        if (
+            row["direction"] != settings["direction"]
+            or row["currency"] != settings["currency"]
+            or not start <= booked <= date
+        ):
+            continue
+        observation = (amount, booked, row["account_id"])
+        if candidates.setdefault(row["source_ref"], observation) != observation:
+            return None
+    amounts = [value[0] for value in candidates.values()]
+    limit = Decimal(settings["limit"])
+    return (
+        len(amounts) >= settings["minimum_count"]
+        and all(amount < limit for amount in amounts)
+        and sum(amounts) > limit
+    )
+
+
+def _amounts(rows, id_field):
+    result = {}
+    for row in rows:
+        key, amount = row.get(id_field), _amount(row.get("amount"))
+        if not _text(key) or amount is None or key in result:
+            return None
+        result[key] = amount
+    return result
+
+
+def explanation(registration, postings, receipts):
+    """Match amounts and payer to a separately observed first-class receipt register."""
+    if not (
+        isinstance(registration, dict)
+        and _text(registration.get("party_id"))
+        and _rows(postings)
+        and postings
+        and isinstance(receipts, dict)
+        and _text(receipts.get("payer_id"))
+        and _rows(receipts.get("ledger_rows"))
+    ):
+        return None
+    ledger = _amounts(postings, "id")
+    corroborated = _amounts(receipts["ledger_rows"], "ledger_id")
+    if ledger is None or corroborated is None:
+        return None
+    return ledger == corroborated and registration["party_id"] == receipts["payer_id"]
+
+
+def qualified_checks(template, obligations, bindings):
+    """Accept independently pinned source instructions and qualified native read names only."""
+    qualified = {}
+    for check_id, spec in packs().get(template.get("key"), {}).items():
+        fields = spec["fields"]
+        authorities = set(spec["sources"])
+        obligation = obligations.get(check_id) or {}
+        sources = {citation["sha256"] for citation in obligation.get("sources", ())}
+        physical_reads = {
+            field
+            for field in fields
+            if (read := bindings.get(f"read:{field}"))
+            and read.get("effect_class") == "READ"
+            and field in (read.get("result_fields") or {})
+        }
+        authored_reads = {
+            row["action_id"]
+            for row in obligation.get("actions", ())
+            if row["effect"] == "READ"
+            and (binding := bindings.get(row["action_id"]))
+            and binding.get("operation_id") == row["operation_id"]
+        }
+        if (
+            authorities <= sources
+            and physical_reads == set(fields)
+            and {f"read:{field}" for field in fields[: spec["authored_read_count"]]}
+            <= authored_reads
+        ):
+            qualified[check_id] = spec
+    return qualified
+
+
+def submission(check_id, spec, observed, clauses):
+    """Build a neutral A129 submission from values that the native actor already read."""
+    fields = spec["fields"]
+    derive = {
+        "linked_records": scope,
+        "bounded_aggregate": trigger,
+        "independent_record_match": explanation,
+    }[spec["method"]]
+    value = derive(
+        *(observed.get(field) for field in fields),
+        **({"settings": spec["settings"]} if spec["settings"] else {}),
+    )
+    if value is None:
+        return None
+    return {
+        "check_id": check_id,
+        "value": value,
+        "facts_used": list(fields),
+        "clauses": list(clauses),
+        "confidence": 1,
+    }

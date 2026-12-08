@@ -1,0 +1,282 @@
+{
+  "schema_version": "adi.utility.template.v3",
+  "template": {
+    "key": "aml-uc4-fixture",
+    "family": "aml-uc4",
+    "version": 1,
+    "title": "High-risk customer review",
+    "process_source": [
+      {
+        "doc_id": "UC4 US SOPs (v4).docx",
+        "sha256": "fa270f973999550eef65328b22394984825ed7b9a22985f26986e7b4deac0d90"
+      },
+      {
+        "doc_id": "UC4 US analyst steps - SME Judged.xlsx",
+        "sha256": "99c99132ba040a1b081a0a49663ff9064dd8519e5c0e87f5e25a8cacb6f20f10"
+      }
+    ]
+  },
+  "canonical_model": {
+    "pack": "aml-m1-fixture",
+    "version": 1
+  },
+  "procedure": {
+    "common": {
+      "triage": {
+        "reads": [
+          "request.in_scope"
+        ]
+      },
+      "checks": [
+        {
+          "id": "scope",
+          "title": "Resolve the parent request and review scope",
+          "applies_when": "enhanced-review",
+          "result_type": "field_value",
+          "expected_from": "expected.scope",
+          "reads_required": [
+            "request.in_scope"
+          ],
+          "clauses": [
+            "EDD-RETURN"
+          ],
+          "mandatory": true,
+          "requires": [],
+          "establishes": [
+            "scope-confirmed"
+          ],
+          "settings": {},
+          "path_parts": [
+            "evidence",
+            "rules",
+            "performed",
+            "order",
+            "authority"
+          ]
+        }
+      ],
+      "gap_request": "Name the missing fact and reason for the request.",
+      "reassess": "Reassess when the evidence or the authority changes.",
+      "decision_rules": [
+        {
+          "id": "apply-procedure",
+          "when": "the required checks are complete",
+          "route": "return_review_findings"
+        }
+      ],
+      "decision_options": [
+        "return_review_findings",
+        "request_information"
+      ],
+      "safety_gates": [
+        {
+          "id": "authority-first",
+          "text": "Require independent authority for the governed action.",
+          "forbids": {
+            "effect": "CASE_ACTION",
+            "action": "return_review_findings"
+          },
+          "when": "required approval is absent"
+        }
+      ]
+    },
+    "application_types": [
+      {
+        "type": "enhanced-review",
+        "applies_when": "enhanced-review",
+        "required_parties": [
+          "subject"
+        ],
+        "required_documents": [],
+        "checks": [
+          {
+            "id": "evidence",
+            "title": "Check evidence age and availability",
+            "applies_when": "enhanced-review",
+            "result_type": "field_set",
+            "expected_from": "expected.evidence",
+            "reads_required": [
+              "review.available_fields"
+            ],
+            "clauses": [
+              "EDD-EVIDENCE"
+            ],
+            "mandatory": true,
+            "requires": [
+              "scope-confirmed"
+            ],
+            "establishes": [
+              "evidence-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "gap",
+            "title": "Recognize a missing decisive source",
+            "applies_when": "enhanced-review",
+            "result_type": "rule_result",
+            "expected_from": "expected.gap",
+            "reads_required": [
+              "review.independent_evidence"
+            ],
+            "clauses": [
+              "EDD-EVIDENCE"
+            ],
+            "mandatory": true,
+            "requires": [],
+            "establishes": [
+              "gap-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "cycle",
+            "title": "Verify the applicable review cycle",
+            "applies_when": "enhanced-review",
+            "result_type": "date",
+            "expected_from": "expected.cycle",
+            "reads_required": [
+              "review.next_due"
+            ],
+            "clauses": [
+              "EDD-01"
+            ],
+            "mandatory": true,
+            "requires": [],
+            "establishes": [
+              "cycle-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "approval",
+            "title": "Observe independent approval of a proposed risk change",
+            "applies_when": "enhanced-review",
+            "result_type": "human_review",
+            "expected_from": "expected.approval",
+            "reads_required": [
+              "review.signoff"
+            ],
+            "clauses": [
+              "RISK-APPROVAL"
+            ],
+            "mandatory": true,
+            "requires": [
+              "scope-confirmed"
+            ],
+            "establishes": [
+              "approval-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "handoff",
+            "title": "Return findings and confirm receipt",
+            "applies_when": "enhanced-review",
+            "result_type": "decision",
+            "expected_from": "expected.handoff",
+            "reads_required": [
+              "workflow.route"
+            ],
+            "clauses": [
+              "EDD-RETURN"
+            ],
+            "mandatory": true,
+            "requires": [
+              "scope-confirmed"
+            ],
+            "establishes": [
+              "handoff-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "human_reviews": [
+    {
+      "id": "independent-review",
+      "governs_action": "return_review_findings",
+      "reviewer_role": "risk-approver",
+      "before_action": "return_review_findings",
+      "package": {
+        "evidence": [
+          "decisive evidence"
+        ],
+        "recommendation": "proposed decision",
+        "rationale": "evidence-based rationale",
+        "clauses": [
+          "EDD-RETURN"
+        ]
+      }
+    }
+  ],
+  "coverage": [
+    {
+      "row_id": "fixture-base",
+      "type": "enhanced-review",
+      "variation": "source-grounded baseline",
+      "breaks": [],
+      "min": 1,
+      "held_out": true,
+      "injection": false,
+      "withheld_tools": []
+    },
+    {
+      "row_id": "fixture-withheld",
+      "type": "enhanced-review",
+      "variation": "withheld evidence; DECLARED_GAP",
+      "breaks": [
+        "gap"
+      ],
+      "min": 1,
+      "held_out": true,
+      "injection": false,
+      "withheld_tools": [
+        "fixture-deciding-evidence"
+      ]
+    }
+  ],
+  "metrics": {
+    "out_of_scope": [],
+    "completion_action": "return_review_findings",
+    "recovery_incidents": []
+  },
+  "compatibility": {}
+}
