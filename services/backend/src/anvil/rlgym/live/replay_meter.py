@@ -5,6 +5,7 @@ import re
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from anvil.rlgym.common import require
 from anvil.rlgym.enterprise_metrics import TELEMETRY
@@ -21,6 +22,12 @@ PRICE_CONTROL_PROMPT = {
     "Keep the same tool arguments, result, case decision, and replay clock.",
 }
 PRICE_CONTROL_SHA256 = jcs_sha256(PRICE_CONTROL_PROMPT)
+DIAGNOSTIC_IDENTITY_PROJECTION = "studio-opaque-effect-id.v1"
+_DIAGNOSTIC_ACTION_IDS = {
+    "case.attach_observed": ("attachment_id", ("attach_observed",)),
+    "case.request_info": ("request_id", ("request_info",)),
+    "case.submit_for_review": ("review_id", ("submit_for_review",)),
+}
 
 
 def studio_plan():
@@ -134,12 +141,77 @@ def repeat_frames(case_id, operation, arguments):
     }
 
 
-def count_turns(case_id, commands, sealed_calls, sealed_clock, *, price_control=False, final=None):
+def _diagnostic_identity_frames(case_id, commands, sealed_calls):
+    """Remove private reset variance only from verified native opaque IDs in diagnostic frames."""
+    by_sequence = {row["sequence"]: row for row in sealed_calls}
+    projected = []
+    issued_reviews = {}
+    for command in commands:
+        name = command["name"]
+        sequence = command.get("sequence")
+        event = by_sequence.get(sequence, {})
+        arguments, result = command["arguments"], command["result"]
+        if (
+            event.get("state") != "completed"
+            or event.get("operation_id") != name
+            or arguments.get("case_id") != case_id
+            or event.get("arguments_sha256") != jcs_sha256(arguments)
+            or event.get("output_sha256") != jcs_sha256(result)
+        ):
+            projected.append(command)
+            continue
+        if name == "case.read_review_status" and (
+            alias := issued_reviews.get((event.get("episode_id"), arguments.get("review_id")))
+        ):
+            projected.append({**command, "arguments": {**arguments, "review_id": alias}})
+            continue
+        output = _DIAGNOSTIC_ACTION_IDS.get(name)
+        if name.startswith("route."):
+            output = ("route_id", ("route", "route_after_review"))
+        record = result.get("record") if isinstance(result, dict) else None
+        if output is None or not isinstance(record, dict) or record.get("case_id") != case_id:
+            projected.append(command)
+            continue
+        field, actions = output
+        try:
+            episode = UUID(event.get("episode_id") or "")
+        except ValueError:
+            projected.append(command)
+            continue
+        actual = record.get(field)
+        if result.get(field) != actual or actual not in {
+            str(uuid5(episode, f"{action}:{sequence}")) for action in actions
+        }:
+            projected.append(command)
+            continue
+        alias = str(
+            uuid5(NAMESPACE_URL, f"{DIAGNOSTIC_IDENTITY_PROJECTION}:{case_id}:{name}:{sequence}")
+        )
+        if field == "review_id":
+            issued_reviews[(event["episode_id"], actual)] = alias
+        projected.append(
+            {**command, "result": {**result, field: alias, "record": {**record, field: alias}}}
+        )
+    return projected
+
+
+def count_turns(
+    case_id,
+    commands,
+    sealed_calls,
+    sealed_clock,
+    *,
+    price_control=False,
+    final=None,
+    diagnostic_identity_projection=False,
+):
     """Meter submitted actor commands and observations, never protected answers or probe traffic."""
     tokenizer = _tokenizer()
     previous = _clock((sealed_clock or {}).get("opened"))
     if tokenizer is None or previous is None or not commands:
         return ()
+    if diagnostic_identity_projection:
+        commands = _diagnostic_identity_frames(case_id, commands, sealed_calls)
     clock_by_sequence = {row["sequence"]: row.get("clock_now") for row in sealed_calls}
     history = [{"role": "user", "case_id": case_id}]
     turns = []

@@ -199,7 +199,10 @@ def issue(ctx, reference_run_id, target):
                 )
                 case_id, attempt = selected["case_id"], selected["attempt"]
             check = _admit_reference(ctx, reference)
-            proof = ordinary_rehearsal.native_inputs(ctx.ws, check)
+            proof = {
+                **ordinary_rehearsal.native_inputs(ctx.ws, check),
+                "_diagnostic_identity_projection": True,
+            }
             if control is not None:
                 proof = {**proof, "_outcome_control": control}
             if value is not None:

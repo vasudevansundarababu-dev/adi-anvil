@@ -1360,6 +1360,11 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             ):
                 native_evidence["native_completion_rule_absent"] = True
             price_control = proof.get("_price_control") == (case.case_id, attempt["attempt"])
+            diagnostic_identity_projection = proof.get("_diagnostic_identity_projection") is True
+            if diagnostic_identity_projection:
+                native_evidence["diagnostic_identity_projection"] = (
+                    replay_meter.DIAGNOSTIC_IDENTITY_PROJECTION
+                )
             metered = replay_meter.count_turns(
                 case.case_id,
                 commands,
@@ -1367,6 +1372,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 replay_clock,
                 price_control=price_control,
                 final=trace["final"] if final_claim is not None else None,
+                diagnostic_identity_projection=diagnostic_identity_projection,
             )
             if metered:
                 if diagnostic_value:

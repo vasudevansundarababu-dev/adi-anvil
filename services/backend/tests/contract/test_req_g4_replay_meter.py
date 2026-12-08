@@ -1,7 +1,10 @@
+from copy import deepcopy
 from decimal import Decimal
 from unittest.mock import Mock
+from uuid import UUID, uuid5
 
 from anvil.rlgym.live import approvals, replay_meter
+from anvil.rlgym.plugins.contract import jcs_sha256
 
 
 def _native_transcript():
@@ -56,6 +59,81 @@ def test_req_g4_replay_meter_refuses_missing_and_backward_event_clock():
             clock,
         )
         == ()
+    )
+
+
+def _issued_review_transcript(episode, *, forged=False):
+    opening = "2026-12-08T10:01:00+00:00"
+    review = str(uuid5(UUID(episode), "submit_for_review:1"))
+    actual = str(uuid5(UUID(episode), "unknown_effect:1")) if forged else review
+    commands = [
+        {
+            "name": "case.submit_for_review",
+            "arguments": {"case_id": "case-1"},
+            "result": {
+                "status": "completed",
+                "review_id": actual,
+                "record": {"case_id": "case-1", "review_id": actual, "status": "pending_review"},
+            },
+            "sequence": 1,
+        },
+        {
+            "name": "case.read_review_status",
+            "arguments": {"case_id": "case-1", "review_id": actual},
+            "result": {"status": "completed", "review": {"status": "approved"}},
+            "sequence": 2,
+        },
+    ]
+    sealed = [
+        {
+            "sequence": command["sequence"],
+            "operation_id": command["name"],
+            "episode_id": episode,
+            "state": "completed",
+            "clock_now": opening,
+            "arguments_sha256": jcs_sha256(command["arguments"]),
+            "output_sha256": jcs_sha256(command["result"]),
+        }
+        for command in commands
+    ]
+    return ("case-1", commands, sealed, {"opened": opening})
+
+
+def test_req_g4_a206_diagnostic_meter_projects_only_exact_issued_review_identifiers():
+    first = _issued_review_transcript("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+    second = _issued_review_transcript("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+    altered = _issued_review_transcript("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", forged=True)
+    original = deepcopy(first)
+    assert replay_meter.count_turns(*first) != replay_meter.count_turns(*second)
+    before = replay_meter.count_turns(*first, diagnostic_identity_projection=True)
+    assert before == replay_meter.count_turns(*second, diagnostic_identity_projection=True)
+    assert before != replay_meter.count_turns(*altered, diagnostic_identity_projection=True)
+    second[2][0]["output_sha256"] = "f" * 64
+    assert before != replay_meter.count_turns(*second, diagnostic_identity_projection=True)
+    assert first == original
+
+
+def test_req_g4_a206_independent_native_ids_leave_only_the_authorized_pricing_turn_changed():
+    first = _issued_review_transcript("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+    second = _issued_review_transcript("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+    baseline = replay_meter.count_turns(*first, diagnostic_identity_projection=True)
+    perturbed = replay_meter.count_turns(
+        *second, diagnostic_identity_projection=True, price_control=True
+    )
+    changed = [
+        (before, after)
+        for before, after in zip(baseline, perturbed, strict=True)
+        if before != after
+    ]
+    assert len(changed) == 4
+    assert all(
+        before.number == after.number == 2
+        and before.latency_ms == after.latency_ms == 0
+        and before.tokenizer_sha256 == after.tokenizer_sha256
+        and before.price == after.price
+        and before.tokens_in < after.tokens_in
+        and before.tokens_out == after.tokens_out
+        for before, after in changed
     )
 
 

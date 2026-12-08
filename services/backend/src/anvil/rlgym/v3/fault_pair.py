@@ -491,12 +491,13 @@ def compare_value(
 
 
 def _calculator():
-    from anvil.rlgym.live import scripted_ledger
+    from anvil.rlgym.live import replay_meter, scripted_ledger
     from anvil.rlgym.v3 import fault_pricing, native_step_fault, native_value_fault
 
     paths = (
         Path(benchmark.__file__),
         Path(enterprise_metrics.__file__),
+        Path(replay_meter.__file__),
         Path(scripted_ledger.__file__),
         Path(fault_pricing.__file__),
         Path(native_step_fault.__file__),
