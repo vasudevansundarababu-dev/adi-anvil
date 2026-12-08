@@ -191,6 +191,12 @@ def grade_case(
             except ValueError:
                 excluded = True
                 break
+            if (
+                context.get("require_executed_checks")
+                and "performed" in check["path_parts"]
+                and cid not in context.get("executed_checks", ())
+            ):
+                path["performed"] = "fail"
             review = context.get("review_assessments", {}).get(cid)
             if check["result_type"] == "human_review" and review is not None:
                 if not review.submission_ok and "performed" in check["path_parts"]:
