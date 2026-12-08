@@ -246,3 +246,124 @@ def test_req_rp2_native_register_authorizes_corroboration_only_with_verified_que
         }
     ]
     assert actor_checks.submission("explanation", spec, observed, [])["value"] is True
+
+
+def _qualified_absence(monkeypatch, *, present=False):
+    action, field, case, prepared, bound, pin, output, _ = _setup(present)
+    template = {"key": "test-process", "sha256": "a" * 64}
+    signed = [
+        {"sha256": "b" * 64, "clause_id": "INV-01", "locator": "Reviewed owner decision"},
+        {"sha256": "d" * 64, "clause_id": "INV-01", "locator": "step 3"},
+    ]
+    monkeypatch.setattr(
+        actor_checks,
+        "packs",
+        lambda: {
+            "test-process": {
+                "independent": {
+                    "template_sha256": template["sha256"],
+                    "method": "verified_record_absence",
+                    "fields": [field],
+                    "authored_read_count": 1,
+                    "settings": {},
+                    "sources": ["b" * 64, "d" * 64],
+                    "source_citations": signed,
+                }
+            },
+        },
+    )
+    obligations = {
+        "independent": {
+            "sources": signed,
+            "actions": [{"action_id": action, "effect": "READ", "operation_id": "data.query"}],
+        }
+    }
+    scoped = scoped_record_query.prepare(case, prepared, {action: bound}, {action: pin}, [action])
+    checks = actor_checks.qualified_checks(
+        template,
+        obligations,
+        {action: bound},
+        scoped_queries=scoped,
+    )
+    return template, obligations, action, field, bound, signed, scoped, checks, output
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_req_p1_a213_only_verified_completed_empty_register_submits_false(monkeypatch, present):
+    _, _, action, field, _, _, scoped, checks, output = _qualified_absence(
+        monkeypatch, present=present
+    )
+    normalized = scoped_record_query.normalize(scoped[action], output)
+    actual = actor_checks.submission(
+        "independent",
+        checks["independent"],
+        normalized,
+        ["INV-01"],
+        observed_scoped_queries={action: scoped[action]["pin"].receipt_sha256},
+    )
+    expected = {
+        "check_id": "independent",
+        "value": False,
+        "facts_used": [field],
+        "clauses": ["INV-01"],
+        "confidence": 1,
+    }
+    assert actual == (None if present else expected)
+
+
+@pytest.mark.parametrize("marker", [None, "absent", "wrong"])
+def test_req_p1_a213_missing_native_marker_cannot_forge_empty(monkeypatch, marker):
+    _, _, action, field, _, _, _, checks, _ = _qualified_absence(monkeypatch)
+    observed = None if marker is None else {} if marker == "absent" else {action: "9" * 64}
+    assert (
+        actor_checks.submission(
+            "independent",
+            checks["independent"],
+            {field: []},
+            ["INV-01"],
+            observed_scoped_queries=observed,
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize("mutate", ["failed", "denied", "truncated", "foreign"])
+def test_req_p1_a213_malformed_query_is_not_evidence_of_absence(monkeypatch, mutate):
+    _, _, action, _, _, _, scoped, _, output = _qualified_absence(
+        monkeypatch, present=mutate == "foreign"
+    )
+    changed = deepcopy(output)
+    if mutate in {"failed", "denied"}:
+        changed["status"] = mutate
+    elif mutate == "truncated":
+        changed["truncated"] = True
+    else:
+        changed["rows"][0][1] = "OTHER-CASE"
+    with pytest.raises(GymError, match="scoped record query"):
+        scoped_record_query.normalize(scoped[action], changed)
+
+
+def test_req_p1_a213_immutable_template_and_owner_source_required_for_new_scope(monkeypatch):
+    template, obligations, action, field, bound, signed, scoped, checks, _ = _qualified_absence(
+        monkeypatch
+    )
+    assert "independent" in checks
+    assert actor_checks.has_source_authority(
+        template, "independent", {"source_obligations": obligations}
+    )
+    assert not actor_checks.has_source_authority(template, "independent", {})
+    assert not actor_checks.has_source_authority(
+        template, "independent", {"source_obligations": {"independent": {"sources": signed[1:]}}}
+    )
+    prior = {**template, "sha256": "8" * 64}
+    assert not actor_checks.requires_private_authority(prior, "independent")
+    assert actor_checks.has_source_authority(prior, "independent", {})
+    assert not actor_checks.qualified_checks(
+        prior, obligations, {action: bound}, scoped_queries=scoped
+    )
+    assert not actor_checks.qualified_checks(
+        template,
+        obligations,
+        {action: {**bound, "result_fields": {field: {}}}},
+        scoped_queries={},
+    )
