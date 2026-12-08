@@ -196,6 +196,30 @@ def admission(ctx, project, body):
     return {**check, **totals, "passed": all(item["ok"] for item in check["items"])}
 
 
+def _worker_document(frozen):
+    from fastapi.encoders import jsonable_encoder
+
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    cases = frozen["manifest"].cases
+    truth = frozen["binding"].truth
+    return jsonable_encoder(
+        {
+            "cases": {case.case_id: case.model_dump() for case in cases},
+            "planning_problems": frozen["planning_problems"],
+            "truth": {case.case_id: truth.by_hash(case.truth_digest) for case in cases},
+            "artifact": frozen["artifact"],
+            "artifact_sha256": jcs_sha256(frozen["artifact"]),
+            "reset_by_case": frozen["reset_by_case"],
+            **(
+                {"compile_inputs_by_case": frozen["compile_inputs_by_case"]}
+                if frozen.get("compile_inputs_by_case")
+                else {}
+            ),
+        }
+    )
+
+
 def start(ctx, body, check, *, launch_key=None):
     require(
         check["passed"] and check["_governed"],
@@ -211,7 +235,12 @@ def start(ctx, body, check, *, launch_key=None):
     from anvil.rlgym.plugins.contract import jcs_sha256
     from anvil.rlgym.runs import service as runs
     from anvil.rlgym.scoring import service as scoring
-    from anvil.rlgym.v3 import case_manifest, episode_records, governed_worker
+    from anvil.rlgym.v3 import (
+        case_manifest,
+        episode_records,
+        governed_worker,
+        ordinary_worker_inputs,
+    )
 
     frozen = check["_governed"]
     name = (body.get("name") or "").strip()
@@ -237,6 +266,7 @@ def start(ctx, body, check, *, launch_key=None):
     execution_mode = "live" if live else "controlled_mock"
     bundle = frozen["manifest"]
     suite = frozen["suite"]
+    worker_document = _worker_document(frozen)
     if live:
         identity["dry_run_id"] = require_dry_run(
             ctx,
@@ -247,6 +277,17 @@ def start(ctx, body, check, *, launch_key=None):
                 "bundle_sha256": bundle.bundle_sha256,
                 "protocol_sha256": jcs_sha256(frozen["protocol"]),
             },
+        )
+        require(
+            frozen.get("case_preflight_sha256")
+            == ordinary_worker_inputs.qualification_digest(
+                worker_document,
+                frozen["suite_scope"],
+                bundle.bundle_sha256,
+                frozen["binding"].evaluator_registry_sha256,
+            ),
+            "ADMISSION_REFUSED",
+            "Every selected case needs verified ordinary grading before live admission",
         )
     run_id = runs._next_id(ctx.c)
     model_set = {
@@ -295,21 +336,6 @@ def start(ctx, body, check, *, launch_key=None):
     model = models[0]
     representative = qualified.for_episode(model["system_id"], model["version"], 1)
     env = frozen["environment"]
-    worker_document = {
-        "cases": {case.case_id: case.model_dump() for case in bundle.cases},
-        "planning_problems": frozen["planning_problems"],
-        "truth": {
-            case.case_id: qualified.truth.by_hash(case.truth_digest) for case in bundle.cases
-        },
-        "artifact": frozen["artifact"],
-        "artifact_sha256": jcs_sha256(frozen["artifact"]),
-        "reset_by_case": frozen["reset_by_case"],
-        **(
-            {"compile_inputs_by_case": frozen["compile_inputs_by_case"]}
-            if frozen.get("compile_inputs_by_case")
-            else {}
-        ),
-    }
     worker_sha256 = governed_worker.store_inputs(ctx.c, ctx.ws, run_id, worker_document)
     manifest = {
         "schema": "rlgym.run-manifest.v1",
@@ -360,6 +386,7 @@ def start(ctx, body, check, *, launch_key=None):
             "episode_bindings": pins,
             "conformance_sha256": qualified.conformance_sha256,
             "evaluator_registry_sha256": qualified.evaluator_registry_sha256,
+            **({"case_preflight_sha256": frozen["case_preflight_sha256"]} if live else {}),
         },
     }
     first_reset, _ = next(iter(frozen["reset_by_case"].values()))
@@ -557,7 +584,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
     compile_inputs = case_manifest.compiled_case_inputs(manifest)
     from anvil.rlgym import integrations
     from anvil.rlgym.runs import content, openenv
-    from anvil.rlgym.v3 import governed_worker
+    from anvil.rlgym.v3 import governed_worker, ordinary_worker_inputs
 
     require(
         provider_free or governed_worker.provider_available(models),
@@ -583,7 +610,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
             environment_spec=spec, case=expected_case
         )
 
-    return {
+    frozen = {
         "binding": qualified,
         "manifest": manifest,
         "suite": suite,
@@ -607,3 +634,15 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         "report_tasks": [{"task_id": row["task_id"], "revision": row["revision"]} for row in tasks],
         "approval_provenance": provenance.get("approval_provenance", []),
     }
+    if not provider_free and all(model.get("live") for model in models):
+        require(
+            scope
+            and [row["case_id"] for row in scope["cases"]]
+            == [row["case_id"] for row in protocol["cases"]],
+            "ADMISSION_REFUSED",
+            "The paid run needs the exact ordered suite case and task roster",
+        )
+        frozen["case_preflight_sha256"] = ordinary_worker_inputs.preflight_suite(
+            _worker_document(frozen), scope, activation, registry["registry_sha256"]
+        )
+    return frozen

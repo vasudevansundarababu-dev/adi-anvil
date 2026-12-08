@@ -117,7 +117,7 @@ def _private_case(data, case_id, bundle):
     return case, document, truth, problem
 
 
-def _evaluator_sources(compiled, tables, artifact, case, truth, protected):
+def _evaluator_sources(compiled, tables, artifact, case, truth, protected, *, read_snapshot=None):
     envelope = compiled["envelope"]
     domain = artifact["domains"].get(case.application_type)
     require(
@@ -187,7 +187,11 @@ def _evaluator_sources(compiled, tables, artifact, case, truth, protected):
 
     @lru_cache(maxsize=None)
     def load(digest):
-        item = integrations.studio_release_case_artifact("case-truth", digest)
+        item = (
+            read_snapshot(digest)
+            if read_snapshot is not None
+            else integrations.studio_release_case_artifact("case-truth", digest)
+        )
         snapshots[digest] = item
         return item
 
@@ -201,6 +205,85 @@ def _evaluator_sources(compiled, tables, artifact, case, truth, protected):
         checks=invalid,
     )
     return snapshots
+
+
+def qualification_digest(inputs, scope, bundle_sha256, registry_sha256):
+    return jcs_sha256(
+        {
+            "schema": "rlgym.ordinary-worker-suite.v1",
+            "inputs_sha256": jcs_sha256(inputs),
+            "scope_sha256": jcs_sha256(scope),
+            "bundle_sha256": bundle_sha256,
+            "registry_sha256": registry_sha256,
+        }
+    )
+
+
+def preflight_suite(inputs, scope, compiled, registry_sha256):
+    """Validate all selected private grants before the live run can be admitted."""
+    order = [row["case_id"] for row in (scope or {}).get("cases", ())]
+    bundle = compiled["bundle_sha256"]
+    mapping = inputs["artifact"]["environment_action_bindings"]
+    tables = compiled_bundle.review_tables(compiled)
+    require(
+        order
+        and len(order) == len(set(order))
+        and set(order) == set(inputs["cases"])
+        and scope.get("bundle_sha256") == bundle
+        and compiled["receipt"]["state"] == "active"
+        and compiled["envelope"]["pddl_domain"]["sha256"]
+        == inputs["artifact_sha256"]
+        == jcs_sha256(inputs["artifact"])
+        and compiled["artifacts"].get(inputs["artifact_sha256"]) == inputs["artifact"]
+        and (tables.get("dry_run") or {}).get("synthetic_control") is False
+        and "fixture_replay" not in tables
+        and not any(
+            fixture_approved(item) or proposed_model(item)
+            for item in (compiled["receipt"], tables, inputs["artifact"])
+        )
+        and mapping.get("status") == "verified",
+        "CONTENT_BLOCKED",
+        "The complete ordered suite needs verified ordinary compiled grading authority",
+    )
+    execution_capabilities(registry_sha256)
+
+    @lru_cache(maxsize=None)
+    def read_snapshot(digest):
+        return integrations.studio_release_case_artifact("case-truth", digest)
+
+    for case_id in order:
+        case, protected, truth, _ = _private_case(inputs, case_id, bundle)
+        _verified_reset(inputs, case, mapping)
+        _evaluator_sources(
+            compiled,
+            tables,
+            inputs["artifact"],
+            case,
+            truth,
+            protected,
+            read_snapshot=read_snapshot,
+        )
+    return qualification_digest(inputs, scope, bundle, registry_sha256)
+
+
+def _verified_reset(inputs, case, mapping):
+    reset = inputs["reset_by_case"].get(case.case_id)
+    require(
+        reset
+        and all(
+            reset[1].get(key)
+            == reset[0].get(key, {}).get("sha256")
+            == content.content_sha256(reset[0][key]["body"], requested_type)
+            == digest
+            for key, requested_type, digest in (
+                ("case", "dataset_case", case.reset_digest),
+                ("environment_spec", "environment_spec", mapping["spec_sha256"]),
+            )
+        ),
+        "HASH_MISMATCH",
+        "The simulator reset does not match the admitted case and environment",
+    )
+    return reset
 
 
 def resolve(c, ws, episode, manifest, environment, inputs, binding):
@@ -235,6 +318,14 @@ def resolve(c, ws, episode, manifest, environment, inputs, binding):
     )
     registry = execution_capabilities(pins["evaluator_registry_sha256"])
     compiled, tables = active_compiled(c, ws, manifest, inputs)
+    require(
+        pins.get("case_preflight_sha256")
+        == qualification_digest(
+            inputs, scope, compiled["bundle_sha256"], pins["evaluator_registry_sha256"]
+        ),
+        "CONTENT_BLOCKED",
+        "The live run has no verified whole-suite grading admission",
+    )
     require(
         (tables.get("dry_run") or {}).get("synthetic_control") is False,
         "CONTENT_BLOCKED",
@@ -275,22 +366,7 @@ def resolve(c, ws, episode, manifest, environment, inputs, binding):
     )
     case_id = episode["case_id"]
     case, protected, truth, problem = _private_case(inputs, case_id, compiled["bundle_sha256"])
-    reset = inputs["reset_by_case"].get(case_id)
-    require(
-        reset
-        and all(
-            reset[1].get(key)
-            == reset[0].get(key, {}).get("sha256")
-            == content.content_sha256(reset[0][key]["body"], requested_type)
-            == digest
-            for key, requested_type, digest in (
-                ("case", "dataset_case", case.reset_digest),
-                ("environment_spec", "environment_spec", mapping["spec_sha256"]),
-            )
-        ),
-        "HASH_MISMATCH",
-        "The simulator reset does not match the admitted case and environment",
-    )
+    reset = _verified_reset(inputs, case, mapping)
     snapshots = _evaluator_sources(compiled, tables, inputs["artifact"], case, truth, protected)
     return Material(
         binding, case, compiled, inputs["artifact"], protected, truth, problem, reset, snapshots

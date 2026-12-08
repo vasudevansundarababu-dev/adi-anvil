@@ -1,15 +1,24 @@
 import json
+import os
 from collections import deque
+from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
+from uuid import uuid4
 
+import httpx
+import psycopg
 import pytest
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from pydantic import SecretStr
 
 from anvil.rlgym.catalog.evaluators import execution_capabilities
 from anvil.rlgym.common import GymError
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.runs.content import content_sha256
-from anvil.rlgym.v3 import compiled_bundle, governed_worker
+from anvil.rlgym.v3 import compiled_bundle, governed_worker, ordinary_worker_inputs
 
 
 def _action(effect, target_type, target, fields, requires, adds, parameters=None):
@@ -227,6 +236,12 @@ def admitted():
         "system_version": 1,
         "attempt": 1,
     }
+    manifest["governed_v3"]["case_preflight_sha256"] = ordinary_worker_inputs.qualification_digest(
+        worker,
+        manifest["suite_scope"],
+        bundle,
+        manifest["governed_v3"]["evaluator_registry_sha256"],
+    )
     frozen = {
         "manifest_sha256": jcs_sha256(manifest),
         "project_id": "gym-control",
@@ -259,11 +274,73 @@ def admitted():
         archived=archived,
         compiled=compiled,
         worker=worker,
+        bound=bound,
     )
 
 
 def _resolve(item):
     return governed_worker.resolve_live_grading(item.c, "w", item.episode, item.manifest, item.env)
+
+
+def test_req_i5_suite_preflight_rejects_missing_last_case_before_live_dispatch(admitted):
+    from anvil.rlgym.v3 import ordinary_worker_inputs
+
+    scope = admitted.manifest["suite_scope"]
+    registry = admitted.manifest["governed_v3"]["evaluator_registry_sha256"]
+    assert ordinary_worker_inputs.preflight_suite(
+        admitted.worker, scope, admitted.compiled, registry
+    )
+    last = "second-case"
+    scope["cases"].append({"case_id": last})
+    admitted.worker["cases"][last] = {
+        **admitted.worker["cases"][admitted.episode["case_id"]],
+        "case_id": last,
+        "compile_inputs_digest": None,
+    }
+    with pytest.raises(GymError, match="Missing protected compile inputs"):
+        ordinary_worker_inputs.preflight_suite(admitted.worker, scope, admitted.compiled, registry)
+
+
+def test_req_i5_paid_start_with_gate9_cannot_write_run_without_whole_suite_preflight(
+    admitted, monkeypatch
+):
+    from anvil.rlgym.v3 import case_manifest, governed_run
+
+    case_id = admitted.episode["case_id"]
+    bundle = SimpleNamespace(
+        cases=[case_manifest.Case.model_validate(admitted.worker["cases"][case_id])],
+        release_sha256=admitted.manifest["governed_v3"]["release_sha256"],
+        bundle_sha256=admitted.manifest["bundle_sha256"],
+    )
+    binding = SimpleNamespace(
+        truth=SimpleNamespace(by_hash=lambda _: admitted.worker["truth"][case_id]),
+        evaluator_registry_sha256=admitted.manifest["governed_v3"]["evaluator_registry_sha256"],
+    )
+    frozen = {
+        "models": admitted.manifest["models"],
+        "manifest": bundle,
+        "binding": binding,
+        "suite": admitted.manifest["suite"],
+        "suite_scope": admitted.manifest["suite_scope"],
+        "protocol": admitted.manifest["enterprise_metrics"],
+        **{
+            key: admitted.worker[key]
+            for key in ("planning_problems", "reset_by_case", "artifact", "compile_inputs_by_case")
+        },
+    }
+    lookup = Mock(return_value="proof-control")
+    monkeypatch.setattr(governed_run, "require_dry_run", lookup)
+    monkeypatch.setattr(governed_worker, "provider_available", lambda _: True)
+    ctx = SimpleNamespace(c=Mock())
+    with pytest.raises(GymError, match="Every selected case"):
+        governed_run.start(
+            ctx,
+            {"name": "Scoped control", "budget_usd": 3, "plan_sha256": "a" * 64},
+            {"passed": True, "_governed": frozen, "items": []},
+            launch_key="b" * 48,
+        )
+    lookup.assert_called_once()
+    ctx.c.execute.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -314,6 +391,14 @@ def test_req_i5_live_resolver_refuses_unverified_material_before_transport(
         digest = jcs_sha256(admitted.worker)
         admitted.archived["inputs_sha256"] = digest
         admitted.manifest["governed_v3"]["inputs_sha256"] = digest
+        admitted.manifest["governed_v3"]["case_preflight_sha256"] = (
+            ordinary_worker_inputs.qualification_digest(
+                admitted.worker,
+                admitted.manifest["suite_scope"],
+                admitted.manifest["bundle_sha256"],
+                admitted.manifest["governed_v3"]["evaluator_registry_sha256"],
+            )
+        )
         admitted.frozen["manifest_sha256"] = jcs_sha256(admitted.manifest)
     elif condition == "inactive":
         admitted.compiled["receipt"]["state"] = "revoked"
@@ -328,9 +413,37 @@ def test_req_i5_live_resolver_refuses_unverified_material_before_transport(
 
 
 @pytest.mark.parametrize("recorded", [True, False])
+@pytest.mark.parametrize(
+    ("system", "version", "provider_name", "provider_model"),
+    [
+        ("claude-haiku-5.5-live", 12, "anthropic", "claude-haiku-5-5"),
+        ("deep-seek", 1, "together", "deepseek-ai/DeepSeek-V4.1-Flash"),
+        ("moon-shot-kimi", 1, "together", "moonshotai/Kimi-K3.1-Pro"),
+        ("qwen-4-max", 1, "together", "Qwen/Qwen4-Max"),
+    ],
+)
 def test_req_i5_live_worker_uses_native_grader_and_never_final_answer_check_spoof(
-    admitted, monkeypatch, recorded
+    admitted, monkeypatch, tmp_path, recorded, system, version, provider_name, provider_model
 ):
+    from anvil.rlgym.live import agent, approvals, gateway
+    from anvil.rlgym.runs import lanes
+
+    model = {
+        "system_id": system,
+        "version": version,
+        "provider": provider_name,
+        "model_id": provider_model,
+        "spend_per_episode_usd": 3,
+        "live": {"approval_id": "controlled", "params": {"prompt_caching": True}},
+    }
+    admitted.manifest["models"] = [model]
+    admitted.episode.update(system_id=system, system_version=version)
+    admitted.bound["document"]["model"] = {"system_id": system, "version": version}
+    admitted.bound["record_sha256"] = jcs_sha256(admitted.bound["document"])
+    admitted.manifest["governed_v3"]["episode_bindings"][admitted.episode["id"]] = admitted.bound[
+        "record_sha256"
+    ]
+    admitted.frozen["manifest_sha256"] = jcs_sha256(admitted.manifest)
     material = _resolve(admitted)
     monkeypatch.setattr(governed_worker, "provider_available", lambda _: True)
     mocked_grader = Mock(side_effect=AssertionError("Legacy grader hook was invoked"))
@@ -422,11 +535,87 @@ def test_req_i5_live_worker_uses_native_grader_and_never_final_answer_check_spoo
         },
     ]
 
-    def provider(messages):
-        assert "must-stay-private" not in json.dumps(messages)
-        assert "case_truth_sha256" not in json.dumps(messages)
-        return SimpleNamespace(text=json.dumps(responses.popleft()))
+    reservation = Mock(return_value="controlled-reservation")
+    dispatch = Mock()
+    settlement = Mock()
+    approval = {
+        "revoked_at": None,
+        "expires_at": datetime.now(UTC) + timedelta(minutes=1),
+        "price_in_per_mtok_usd": "1",
+        "price_out_per_mtok_usd": "2",
+        "price_cache_read_per_mtok_usd": "0.1",
+        "price_cache_write_per_mtok_usd": "1",
+    }
+    billing = SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchone=lambda: approval))
+    monkeypatch.setattr(agent, "system_scope", lambda _: nullcontext(billing))
+    monkeypatch.setattr(approvals, "reserve", reservation)
+    monkeypatch.setattr(approvals, "record", settlement)
+    monkeypatch.setattr(lanes, "settings", lambda *_: {"provider_rpm": {}})
+    monkeypatch.setattr(agent.pacing, "send", lambda _provider, _rpm, call, **_: call())
 
+    def respond(request):
+        body = json.loads(request.content)
+        assert "must-stay-private" not in request.content.decode()
+        assert "case_truth_sha256" not in request.content.decode()
+        assert body["model"] == provider_model
+        assert reservation.call_count == dispatch.call_count == settlement.call_count + 1
+        completion = json.dumps(responses.popleft())
+        if provider_name == "anthropic":
+            assert request.url.host == "api.anthropic.com"
+            return httpx.Response(
+                200,
+                json={
+                    "content": [{"type": "text", "text": completion}],
+                    "stop_reason": "end_turn",
+                    "usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 25,
+                        "cache_read_input_tokens": 10,
+                    },
+                },
+            )
+        assert request.url.host == "api.together.xyz"
+        usage = {"prompt_tokens": 110, "completion_tokens": 25, "cached_tokens": 10}
+        if system == "qwen-4-max":
+            assert body["stream"] is True
+            chunks = [
+                {
+                    "choices": [
+                        {"index": 0, "delta": {"content": completion}, "finish_reason": "stop"}
+                    ]
+                },
+                {"choices": [], "usage": usage},
+            ]
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                text="".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
+                + "data: [DONE]\n\n",
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {"content": completion, "reasoning_content": "test"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": usage,
+            },
+        )
+
+    provider = agent.LiveCaller(
+        gateway.Gateway(
+            transport=httpx.MockTransport(respond),
+            credentials={provider_name: SecretStr("controlled-test-only")},
+        ),
+        "w",
+        admitted.episode["run_id"],
+        admitted.episode["id"],
+        model,
+        before_dispatch=dispatch,
+    )
     result = governed_worker.perform(
         admitted.c,
         "w",
@@ -442,4 +631,126 @@ def test_req_i5_live_worker_uses_native_grader_and_never_final_answer_check_spoo
     assert result["governed_verdict"]["case"]["case_pass"] is recorded
     assert bool(result["trace_v1"]["check_results"]) is recorded
     assert json.dumps(result)
+    assert (
+        settlement.call_count
+        == reservation.call_count
+        == dispatch.call_count
+        == (5 if recorded else 4)
+    )
+    assert (
+        provider.tokens_in == 100 * settlement.call_count
+        and provider.tokens_out == 25 * settlement.call_count
+    )
+    assert all(
+        call.kwargs["reservation"] == "controlled-reservation" for call in settlement.call_args_list
+    )
     mocked_grader.assert_not_called()
+    if recorded and (dsn := os.environ.get("ANVIL_M2_TEST_DSN")):
+        _persist_controlled_grade(dsn, monkeypatch, tmp_path, model, result)
+
+
+def _persist_controlled_grade(dsn, monkeypatch, tmp_path, model, evidence):
+    from anvil.rlgym.results import benchmark, report
+    from anvil.rlgym.runs import worker
+    from anvil.rlgym.scoring import service as scoring
+
+    ws, task, suite = uuid4(), uuid4(), uuid4()
+    run_id = f"run-{uuid4().int:040d}"
+    episode = {"id": f"{run_id}-c1", "run_id": run_id, "tries": 1}
+    case_id = evidence["trace_v1"]["case_record_ref"]
+    fixture_sha = "0" * 64
+    version = model["version"]
+    system = model["system_id"]
+    models = [{"system_id": system, "version": version, "name": system}]
+    manifest = {
+        "run_id": run_id,
+        "models": models,
+        "attempts": 1,
+        "template": {"id": "test", "version": 1},
+        "tasks": [{"task_id": "controlled", "revision": 1}],
+        "test_only": True,
+        "synthetic_control": True,
+        "provider_mode": "not_invoked",
+    }
+    digest = jcs_sha256(manifest)
+    monkeypatch.setattr(scoring, "EVIDENCE_ROOT", tmp_path)
+    with psycopg.connect(dsn, row_factory=dict_row) as c:
+        c.execute(
+            "INSERT INTO admin.workspaces(id,slug,name,tier) VALUES(%s,%s,'CF7 control','dev')",
+            (ws, str(ws)),
+        )
+        c.execute(
+            """INSERT INTO projects.projects(workspace_id,project_id,name,template_id,template_version,
+               spec_sha256,forge_template_id,forge_version,mode,state,test_only)
+               VALUES(%s,'prj_cf7control','CF7 control','test',1,%s,'test',1,'single_agent','ready',true)""",
+            (ws, fixture_sha),
+        )
+        c.execute(
+            """INSERT INTO projects.task_imports(id,workspace_id,project_id,export_id,task_id,revision,title,
+               package_ref,package_sha256,case_selector,actor_payload,private_payload,state)
+               VALUES(%s,%s,'prj_cf7control','test','controlled',1,'CF7 control','test',%s,'{}','actor','private','ready')""",
+            (task, ws, fixture_sha),
+        )
+        c.execute(
+            "INSERT INTO suites.suites(workspace_id,project_id,suite_id,name,created_by) VALUES(%s,'prj_cf7control','pilot','Control','fixture')",
+            (ws,),
+        )
+        c.execute(
+            """INSERT INTO suites.suite_versions(id,workspace_id,project_id,suite_id,version,name,state,
+               suite_sha256,planned_on_env_version,created_by)
+               VALUES(%s,%s,'prj_cf7control','pilot',1,'Control','saved',%s,'fixture','fixture')""",
+            (suite, ws, fixture_sha),
+        )
+        c.execute(
+            """INSERT INTO runs.runs(id,workspace_id,project_id,name,suite_version_id,model_set,attempts,budget_usd,execution_mode,state,created_by)
+               VALUES(%s,%s,'prj_cf7control','CF7 mock-transport control',%s,%s,1,1,'controlled_mock','completed','fixture')""",
+            (run_id, ws, suite, Jsonb({"members": models})),
+        )
+        c.execute(
+            "INSERT INTO runs.run_manifests(run_id,workspace_id,manifest,manifest_sha256) VALUES(%s,%s,%s,%s)",
+            (run_id, ws, Jsonb(manifest), digest),
+        )
+        c.execute(
+            """INSERT INTO runs.episodes(id,run_id,workspace_id,kind,task_import_id,task_id,task_revision,
+               case_id,application_type,completeness,edge_cases,system_id,system_version,attempt,state,tries)
+               VALUES(%s,%s,%s,'case',%s,'controlled',1,%s,'controlled','full','{}',%s,%s,1,'scored',1)""",
+            (episode["id"], run_id, ws, task, case_id, system, version),
+        )
+        scoring.create_pass(c, ws, run_id, "initial", [], "fixture")
+        ref, sha = worker.seal(
+            ws,
+            episode,
+            {
+                **evidence,
+                "episode_id": episode["id"],
+                "manifest_sha256": digest,
+                "synthetic_control": True,
+            },
+        )
+        c.execute(
+            """INSERT INTO runs.sealed_evidence(episode_id,workspace_id,try,bundle_ref,sealed_sha256,
+               tokens_in,tokens_out,cost_usd,timings,synthetic) VALUES(%s,%s,1,%s,%s,0,0,0,'{}',true)""",
+            (episode["id"], ws, ref, sha),
+        )
+        governed_worker.persist_verdict(c, ws, episode, evidence, ref)
+        c.execute("UPDATE scoring.scoring_passes SET finished_at=now() WHERE run_id=%s", (run_id,))
+        view = report.Data(c, ws, run_id)
+        row = benchmark.index(view)[0]
+        assert (
+            row["model_version"] == version
+            and row["score"] == 100
+            and row["criteria"] == {"quality": "pass"}
+        )
+        assert view.bundle(view.cases[0])["governed_verdict"]["case"]["case_pass"]
+        assert {
+            row["schema_id"]
+            for row in c.execute(
+                "SELECT schema_id FROM runs.episode_records WHERE episode_id=%s", (episode["id"],)
+            )
+        } == {"adi.trace.v1", "adi.verdict.v1"}
+        assert (
+            c.execute(
+                "SELECT count(*) AS n FROM systems.live_calls WHERE run_id=%s", (run_id,)
+            ).fetchone()["n"]
+            == 0
+        )

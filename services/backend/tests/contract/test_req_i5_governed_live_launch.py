@@ -71,15 +71,14 @@ def test_req_i5_governed_paid_plan_requires_exact_approval_digest_and_stable_cli
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "together", "fireworks", "openrouter"])
-def test_req_i5_governed_live_requires_provider_flag_reviewed_pin_and_local_grader(
+def test_req_i5_governed_live_requires_provider_flag_and_reviewed_pin_without_mock_hook(
     monkeypatch, provider
 ):
     models = [{"provider": provider, "live": {"approval_id": "fixture-approval"}}]
     monkeypatch.setattr(governed_worker, "GRADER_FACTORY", None)
     monkeypatch.setattr(gateway, "live_enabled", lambda: True)
-    assert not governed_worker.provider_available(models)
-    monkeypatch.setattr(governed_worker, "GRADER_FACTORY", Mock())
     assert governed_worker.provider_available(models)
+    assert not governed_worker.provider_available([{"provider": "mock"}])
     assert not governed_worker.provider_available([{"provider": provider, "live": {}}])
     assert not governed_worker.provider_available([*models, {"provider": "mock"}])
     monkeypatch.setattr(gateway, "live_enabled", lambda: False)

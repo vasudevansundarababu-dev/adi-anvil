@@ -265,10 +265,10 @@ PROVIDER_FACTORY = None
 def provider_available(models):
     from anvil.rlgym.live import gateway
 
-    if not models or GRADER_FACTORY is None:
+    if not models:
         return False
     if all(model.get("provider") == "mock" for model in models):
-        return PROVIDER_FACTORY is not None
+        return PROVIDER_FACTORY is not None and GRADER_FACTORY is not None
     return gateway.live_enabled() and all(
         model.get("provider") in gateway.PROVIDERS and (model.get("live") or {}).get("approval_id")
         for model in models
