@@ -254,3 +254,67 @@ def submission(check_id, spec, observed, clauses):
         "clauses": list(clauses),
         "confidence": 1,
     }
+
+
+@lru_cache(maxsize=1)
+def _disposition_packs():
+    path = ROOT / "contracts/domain-packs/scripted-disposition-checks.json"
+    return json.loads(path.read_bytes())
+
+
+def qualified_disposition_checks(template, checks, authored, physical, *, unavailable=frozenset()):
+    """Select a source-pinned decision only when its native observations can be proven."""
+    spec = _disposition_packs().get(template.get("key"))
+    if (
+        spec is None
+        or template.get("sha256") != spec["template_sha256"]
+        or not set(spec["dependencies"]) <= checks.keys()
+    ):
+        return {}
+    field = spec["decisive_field"]
+    native = physical.get(f"read:{field}", {})
+    if field in unavailable:
+        if native:
+            return {}
+    elif (
+        native.get("effect_class") != "READ"
+        or native.get("operation_id") != spec["decisive_operation"]
+        or field not in (native.get("result_fields") or {})
+    ):
+        return {}
+    if any(
+        any(authored.get(check, {}).get(key) != value for key, value in expected.items())
+        for check, expected in spec["checks"].items()
+    ):
+        return {}
+    return dict.fromkeys(spec["checks"], spec)
+
+
+def disposition_submission(check, spec, checked_observers, observed, unavailable):
+    """Re-evaluate the reviewed precedence from actor-visible reads and the verified capability inventory."""
+    profile = spec["decisive_field"]
+    gap = profile in unavailable
+    if (gap and profile in observed) or (not gap and not _text(observed.get(profile))):
+        return None
+    evaluated, facts = {}, {}
+    for dependency in spec["dependencies"]:
+        source = checked_observers[dependency]
+        observed_result = submission(dependency, source, observed, [])
+        if observed_result is None:
+            return None
+        evaluated[dependency] = observed_result["value"]
+        facts.update(dict.fromkeys(observed_result["facts_used"]))
+    if evaluated["scope"] is not True:
+        return None
+    concern = evaluated["trigger"] and not evaluated["explanation"] and not gap
+    if not gap:
+        facts[profile] = None
+    route = spec["routes"]["gap" if gap else "escalate" if concern else "routine"]
+    value = concern if spec["checks"][check]["result_type"] == "rule_result" else route
+    return {
+        "check_id": check,
+        "value": value,
+        "facts_used": list(facts),
+        "clauses": spec["checks"][check]["clauses"],
+        "confidence": 1,
+    }

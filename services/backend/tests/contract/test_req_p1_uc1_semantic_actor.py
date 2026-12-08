@@ -190,3 +190,96 @@ def test_req_p1_uc1_submits_only_from_released_source_and_actual_typed_actor_rea
     obligations["trigger"]["sources"].clear()
     assert set(actor_checks.qualified_checks(template, obligations, bindings)) == {"scope"}
     assert actor_checks.qualified_checks({"key": "aml-uc2"}, obligations, bindings) == {}
+
+
+_DISPOSITION_TEMPLATE = {
+    "key": "aml-uc1",
+    "sha256": "8f51b8ebc0b3d3ce8c1806bf01ebef48bcbfd4490cc3e73d881a751f6d7a7030",
+}
+_DISPOSITION_BINDINGS = {
+    "cohort-escalation": {"clauses": ["ESC-02"], "result_type": "rule_result"},
+    "decision": {"clauses": ["SOP-L1-TRIAGE"], "result_type": "decision"},
+}
+_PROFILE = "customer.current_profile"
+_CAPABILITIES = {
+    "read:" + _PROFILE: {
+        "effect_class": "READ",
+        "operation_id": "read.customer",
+        "result_fields": {_PROFILE: {"column": "current_profile"}},
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("corroborated", "missing_capability", "profile", "case_result"),
+    [
+        (True, (), "complete", (False, "close_case")),
+        (False, (), "complete", (True, "send_h01")),
+        (False, [_PROFILE], None, (False, "request_information")),
+        (False, (), None, (None, None)),
+        (True, [_PROFILE], "contradictory", (None, None)),
+    ],
+)
+def test_req_p1_a175_ordinary_disposition_uses_only_native_operands(
+    corroborated, missing_capability, profile, case_result
+):
+    registration, rows, register = _raw()
+    actor_values = {
+        "case.subject_party_id": "party-a",
+        "account.customer_id": "customer-a",
+        "alert.scenario_code": "US-SCN-STR-SB",
+        "alert.transaction_ids": [row["id"] for row in rows],
+        "case.clock_now": "2026-12-08T12:00:00+00:00",
+        "activity.records": rows,
+        "document.sections": registration,
+        "document.cash_receipt_register": [{"sections": register}] if corroborated else [],
+    }
+    if profile is not None:
+        actor_values[_PROFILE] = profile
+    available = actor_checks.qualified_disposition_checks(
+        _DISPOSITION_TEMPLATE,
+        _PACK,
+        _DISPOSITION_BINDINGS,
+        {} if missing_capability else _CAPABILITIES,
+        unavailable=frozenset(missing_capability),
+    )
+    assert set(available) == {"cohort-escalation", "decision"}
+    results = [
+        actor_checks.disposition_submission(
+            check, available[check], _PACK, actor_values, frozenset(missing_capability)
+        )
+        for check in ("cohort-escalation", "decision")
+    ]
+    assert (
+        tuple(result["value"] if result is not None else None for result in results) == case_result
+    )
+    assert all(
+        set(result["facts_used"]) <= set(actor_values) for result in results if result is not None
+    )
+
+
+def test_req_p1_a175_disposition_requires_source_dependencies_and_correct_reviewed_scope():
+    assert (
+        actor_checks.qualified_disposition_checks(
+            _DISPOSITION_TEMPLATE, {"scope": _PACK["scope"]}, _DISPOSITION_BINDINGS, _CAPABILITIES
+        )
+        == {}
+    )
+    assert (
+        actor_checks.qualified_disposition_checks(
+            {**_DISPOSITION_TEMPLATE, "sha256": "a" * 64},
+            _PACK,
+            _DISPOSITION_BINDINGS,
+            _CAPABILITIES,
+        )
+        == {}
+    )
+    assert (
+        actor_checks.qualified_disposition_checks(
+            _DISPOSITION_TEMPLATE,
+            _PACK,
+            {**_DISPOSITION_BINDINGS, "decision": {"clauses": ["FORGED"]}},
+            _CAPABILITIES,
+        )
+        == {}
+    )

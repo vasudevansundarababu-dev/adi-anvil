@@ -574,6 +574,20 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         review_policies = {
             item["id"]: item for item in proof.get("_readable_tables", {}).get("human_reviews", ())
         }
+        unavailable_actor_fields = (
+            frozenset({withheld["field"]}) if inventory else frozenset()
+        )
+        disposition_checks = (
+            actor_checks.qualified_disposition_checks(
+                template,
+                semantic_checks,
+                actor_bindings,
+                physical,
+                unavailable=unavailable_actor_fields,
+            )
+            if ordinary
+            else {}
+        )
         pending_narrative_checks = [
             cid
             for cid in checks
@@ -589,6 +603,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 cid in actor_bindings
                 and (
                     cid in semantic_checks
+                    or cid in disposition_checks
                     or (
                         not actor_checks.requires_private_authority(template, cid)
                         and active_evaluators.get(cid, {}).get("kind")
@@ -663,6 +678,14 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                     if cid in semantic_checks and cid in actor_bindings:
                         result = actor_checks.submission(
                             cid, semantic_checks[cid], actor_values, actor_bindings[cid]["clauses"]
+                        )
+                    elif cid in disposition_checks:
+                        result = actor_checks.disposition_submission(
+                            cid,
+                            disposition_checks[cid],
+                            semantic_checks,
+                            actor_values,
+                            unavailable_actor_fields,
                         )
                     elif can_grade and not actor_checks.requires_private_authority(template, cid):
                         result = observed_checks.scripted_check(
