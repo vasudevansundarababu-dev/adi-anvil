@@ -560,6 +560,7 @@ def test_req_rp2_a138_report_counts_verified_sealed_rows_and_excludes_untriggere
         "observations": 2,
     }
     assert len(cells["E07"]["event_outcomes"]) == 6
+    assert cells["E07"]["note"] == "2 delivered · 2 not delivered · 2 unavailable · 2 graded."
     assert "payload" not in repr(cells["E07"])
     # A wrong storage hash cannot restore a qualifying denominator.
     episodes[0]["sealed_sha256"] = "0" * 64

@@ -303,14 +303,14 @@ def _native_metric_summary(d, sid):
         rows = grouped[metric]
         counts = Counter(row["outcome"] for row in rows)
         observed = sum(counts[result] for result in native_metric_events.METRIC_OUTCOMES[metric])
-        cell = measurement(
-            counts[success],
-            observed,
-            100,
-            "Only delivered Studio events with qualified post-delivery outcomes count."
+        delivered = sum(row["delivered"] for row in rows)
+        note = (
+            f"{delivered} delivered · {counts['not_delivered']} not delivered · "
+            f"{counts['unavailable']} unavailable · {observed} graded."
             if rows
-            else "No approved native event source is pinned to these cases.",
+            else "No approved native event source is pinned to these cases."
         )
+        cell = measurement(counts[success], observed, 100, note)
         if not observed and (not rows or counts["unavailable"]):
             cell["status"] = "unmeasured"
         cell.update(
@@ -318,7 +318,7 @@ def _native_metric_summary(d, sid):
             coverage={
                 "configured_episodes": len({(row["case_id"], row["attempt"]) for row in rows}),
                 "opportunities": len(rows),
-                "delivered": sum(row["delivered"] for row in rows),
+                "delivered": delivered,
                 "not_delivered": counts["not_delivered"],
                 "unavailable": counts["unavailable"],
                 "observations": observed,
