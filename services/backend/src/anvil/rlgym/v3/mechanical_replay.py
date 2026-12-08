@@ -670,7 +670,9 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             if review_id in active_reviews
         }
         review_dependencies = (
-            ordinary_review.native_review_dependencies(private, steps, packages, scoped_queries)
+            ordinary_review.native_review_dependencies(
+                private, steps, packages, scoped_queries, actions=domain["actions"]
+            )
             if ordinary
             else {}
         )
@@ -924,7 +926,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                             for query in required_queries
                         ),
                         "HASH_MISMATCH",
-                        "The native register read must precede the review submission",
+                        "The native scoped query must precede the review submission",
                     )
                     submitted = (observed["output"].get("record") or {}).get("review_id")
                     require(

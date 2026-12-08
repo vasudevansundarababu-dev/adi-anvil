@@ -18,7 +18,6 @@ _FIELDS = {
 }
 _REF_FIELDS = {"collection", "record_id", "record_sha256", "source_locator"}
 _RATIONALE = "required_rationale_observations"
-_REGISTER_READ = "read:document.cash_receipt_register"
 
 
 def source_review_id(inputs, case_truth):
@@ -86,31 +85,52 @@ def verify_companion(companion, digest, case_truth, *, inputs):
     )
 
 
-def native_review_dependencies(inputs, steps, packages, scoped_queries):
-    """Require the A192 protected register pin exactly when it precedes a planned review."""
+def _review_read_fields(actions, steps):
+    support, dependencies = {}, {}
+    for step in steps:
+        action = actions[step]
+        fields = frozenset().union(*(support.get(atom, frozenset()) for atom in action["requires"]))
+        if action["effect_class"] == "READ":
+            fields = fields.union(action["fields"])
+        if action.get("target_type") == "review":
+            dependencies[action["target"]] = fields
+        for atom in action["deletes"]:
+            support.pop(atom, None)
+        for atom in action["adds"]:
+            support[atom] = fields
+    return dependencies
+
+
+def native_review_dependencies(inputs, steps, packages, scoped_queries, *, actions):
+    """Require exact protected receipts for the qualified scoped reads supporting each review."""
     provided = inputs.get("review_native_observations") or {}
     expected, submissions = {}, {}
-    planned_reviews = [step.removeprefix("review:") for step in steps if step.startswith("review:")]
-    for review_id in planned_reviews if _REGISTER_READ in steps else ():
+    for review_id, fields in _review_read_fields(actions, steps).items():
+        required = {
+            action: scoped for action, scoped in scoped_queries.items() if scoped["field"] in fields
+        }
+        if not required:
+            continue
         submit = (packages.get(review_id) or {}).get("submit_action")
         require(
-            submit in steps and steps.index(_REGISTER_READ) < steps.index(submit),
+            submit in steps
+            and all(steps.index(action) < steps.index(submit) for action in required),
             "CONTENT_BLOCKED",
-            "The protected register must be read before independent review submission",
+            "A protected scoped query must be read before independent review submission",
         )
-        scoped = scoped_queries.get(_REGISTER_READ, {})
-        pin = scoped.get("pin")
         require(
-            scoped.get("field") == "document.cash_receipt_register" and pin and pin.row_count > 0,
+            len({scoped["field"] for scoped in required.values()}) == len(required),
             "CONTENT_BLOCKED",
-            "Independent review lacks the protected same-case register source",
+            "Independent review lacks a unique protected same-case scoped query source",
         )
-        expected[review_id] = {_REGISTER_READ: pin.receipt_sha256}
+        expected[review_id] = {
+            action: scoped["pin"].receipt_sha256 for action, scoped in required.items()
+        }
         submissions[submit] = expected[review_id]
     require(
         provided == expected,
         "HASH_MISMATCH",
-        "The protected register observation does not match the scoped review receipt",
+        "The protected observation does not match the scoped review receipt",
     )
     return submissions
 
@@ -119,7 +139,7 @@ def require_native_review_observations(required, observed):
     require(
         all(observed.get(action) == digest for action, digest in required.items()),
         "CONTENT_BLOCKED",
-        "Independent review requires the verified native register read before submission",
+        "Independent review requires the verified native scoped query before submission",
     )
 
 
