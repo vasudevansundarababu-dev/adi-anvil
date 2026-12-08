@@ -113,9 +113,9 @@ PAGES = {
                 "next": "Tasks are read-only here. Change them in Authoring.",
             },
             {
-                "term": "“As the agent sees it” and “Rubric and expected result”",
+                "term": "“As the agent sees it” and “Stored expected result”",
                 "what": "The first view shows what the model is given. The second shows how its "
-                "answer is graded. The model never sees the second view.",
+                "answer is graded from the stored reference. The model never sees the second view.",
                 "why": "The model must never see the expected answer.",
                 "next": "Use the grading view to understand a score. Report a grading problem from "
                 "the run’s report.",
@@ -804,11 +804,10 @@ PAGES = {
                 "next": "Read the activation checks. All of them should be green.",
             },
             {
-                "term": "Send to Studio inbox (new case kind)",
-                "what": "This asks Studio for a new kind of case. You add the evidence for it.",
-                "why": "The current template never changes. Your request only reaches tasks in a "
-                "new template version.",
-                "next": "Write a summary and the evidence. Then send.",
+                "term": "Compiled scoring",
+                "what": "A compiled activation lists each check's result type, evaluator and path parts.",
+                "why": "The displayed checks come from the exact Studio bundle.",
+                "next": "Open the activation receipt to inspect the bundle and its separate safety gates.",
             },
         ],
     },
