@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from anvil.rlgym.common import require
@@ -212,11 +213,57 @@ def append(c, ws, run_id, episode_id, turn, estimate):
     require(written == 1, "CONTENT_BLOCKED", "Scripted usage requires an ordinary rehearsal case")
 
 
+TURN_FIELDS = (
+    "catalog_version",
+    "turn_number",
+    "turn_count",
+    "tokens_in",
+    "tokens_out",
+    "replay_latency_ms",
+    "transcript_sha256",
+    "tokenizer_sha256",
+    "tokenizer_name",
+    "approximate_tokenizer",
+    "price_card_sha256",
+)
+
+
+def _turn_digest(rows):
+    return jcs_sha256(
+        sorted(
+            ([row[field] for field in TURN_FIELDS] for row in rows),
+            key=lambda fields: (fields[0], fields[1]),
+        )
+    )
+
+
+def pin(turns):
+    """Bind the verified replay usage to the immutable ordinary run manifest."""
+    return _turn_digest(
+        {
+            "catalog_version": row.price.catalog_version,
+            "turn_number": row.number,
+            "turn_count": row.turn_count,
+            "tokens_in": row.tokens_in,
+            "tokens_out": row.tokens_out,
+            "replay_latency_ms": row.latency_ms,
+            "transcript_sha256": row.transcript_sha256,
+            "tokenizer_sha256": row.tokenizer_sha256,
+            "tokenizer_name": row.tokenizer_name,
+            "approximate_tokenizer": row.approximate_tokenizer,
+            "price_card_sha256": row.price.sha256,
+        }
+        for row in turns
+    )
+
+
 def _meter_pin(turn):
     return turn["tokenizer_name"], turn["tokenizer_sha256"], turn["approximate_tokenizer"]
 
 
 def _ledger_rows(turns, episodes, catalog_version, reference):
+    from anvil.rlgym.live.approvals import call_cost
+
     if set(turns) != episodes:
         return None
     price = PILOT_PRICE_CARDS[catalog_version]
@@ -224,7 +271,13 @@ def _ledger_rows(turns, episodes, catalog_version, reference):
     for episode_id, values in turns.items():
         numbers = [row["turn_number"] for row in values]
         if numbers != list(range(1, len(values) + 1)) or any(
-            row["turn_count"] != len(values) or row["price_card_sha256"] != price.sha256
+            row["turn_count"] != len(values)
+            or row["price_card_sha256"] != price.sha256
+            or row["estimated_usd"]
+            != call_cost(
+                price.prices(),
+                SimpleNamespace(tokens_in=row["tokens_in"], tokens_out=row["tokens_out"]),
+            )
             for row in values
         ):
             return None
@@ -235,7 +288,7 @@ def _ledger_rows(turns, episodes, catalog_version, reference):
     return flattened if len({_meter_pin(turn) for turn in flattened}) == 1 else None
 
 
-def estimates(c, ws, run_id, episode_ids, successes):
+def estimates(c, ws, run_id, episode_pins, successes):
     """Read all four estimates over the same complete ordinary replay transcript."""
     unavailable = {
         "metric_id": "E13",
@@ -244,13 +297,15 @@ def estimates(c, ws, run_id, episode_ids, successes):
         "note": "All four priced, tokenizer-pinned replay ledgers and verified successes are required.",
         "estimates": [],
     }
-    if not episode_ids or not successes:
+    if not episode_pins or not successes:
         return unavailable
+    episode_ids = set(episode_pins)
+    observed_episodes = {episode_id: [] for episode_id in episode_ids}
     groups = {version: {} for version in PILOT_PRICE_CARDS}
     turns = c.execute(
         """SELECT t.episode_id,catalog_version,turn_number,turn_count,estimated_usd,
-                  transcript_sha256, replay_latency_ms, price_card_sha256,
-                  tokenizer_name, tokenizer_sha256, approximate_tokenizer
+                  tokens_in,tokens_out,transcript_sha256,replay_latency_ms,price_card_sha256,
+                  tokenizer_name,tokenizer_sha256,approximate_tokenizer
            FROM systems.scripted_provider_turns t
            JOIN runs.episodes e ON (e.workspace_id,e.run_id,e.id)=(t.workspace_id,t.run_id,t.episode_id)
            WHERE t.workspace_id=%s AND t.run_id=%s AND e.kind='case'
@@ -258,9 +313,13 @@ def estimates(c, ws, run_id, episode_ids, successes):
         (ws, run_id),
     ).fetchall()
     for row in turns:
-        if row["catalog_version"] not in groups:
+        episode_id, version = row["episode_id"], row["catalog_version"]
+        if version not in groups or episode_id not in observed_episodes:
             return unavailable
-        groups[row["catalog_version"]].setdefault(row["episode_id"], []).append(row)
+        observed_episodes[episode_id].append(row)
+        groups[version].setdefault(episode_id, []).append(row)
+    if any(_turn_digest(rows) != episode_pins[eid] for eid, rows in observed_episodes.items()):
+        return unavailable
     estimates = []
     reference = {}
     for version, by_episode in groups.items():
@@ -291,4 +350,10 @@ def estimates(c, ws, run_id, episode_ids, successes):
                 "actual_spend_usd": 0,
             }
         )
-    return {**unavailable, "status": "measured", "note": WATERMARK, "estimates": estimates}
+    return {
+        **unavailable,
+        "status": "measured",
+        "note": WATERMARK,
+        "estimate_ledger_sha256": jcs_sha256(episode_pins),
+        "estimates": estimates,
+    }

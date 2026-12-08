@@ -119,6 +119,8 @@ def _breakdown(cell, key, *, numerator=None, denominator=None):
         )
     elif key == "p95_seconds":
         out["denominator"] = breakdown.get("samples")
+        if note := cell.get("note"):
+            out["reason"] = note
     return out
 
 

@@ -218,6 +218,22 @@ def repeat_profile(rows, attempts):
     }
 
 
+def _ordinary_ledger_pins(d, rows):
+    ordered = d.manifest["native_attempts"]
+    by_attempt = {(r["case_id"], r["attempt"]): r["episode_id"] for r in rows}
+    if len(by_attempt) != len(d.manifest.get("suite_scope", {}).get("cases", ())) * d.manifest[
+        "attempts"
+    ] or len(ordered) != len(by_attempt):
+        return {}
+    pins = {}
+    for attempt in ordered:
+        eid = by_attempt.get((attempt["case_id"], attempt["attempt"]))
+        if not eid or not (digest := attempt.get("scripted_turns_sha256")):
+            return {}
+        pins[eid] = digest
+    return pins if len(pins) == len(by_attempt) else {}
+
+
 def scorecard(d, rows=None):
     """Use recorded measurements. Missing protocols never see mock or inferred scores."""
     rows = index(d) if rows is None else rows
@@ -254,6 +270,17 @@ def scorecard(d, rows=None):
     timings = {e["id"]: e.get("timings") or {} for e in d.cases}
     protocol = d.manifest.get("enterprise_metrics")
     native_ordinary = _ordinary_rehearsal(d.manifest)
+    scripted = (
+        scripted_ledger.estimates(
+            d.c,
+            d.ws,
+            d.run["id"],
+            _ordinary_ledger_pins(d, rows),
+            sum(r["outcome"] == "passed" for r in rows),
+        )
+        if ordinary_replay
+        else None
+    )
     if protocol:
         cases = {
             case.key: case for case in enterprise_metrics.Profile.model_validate(protocol).cases
@@ -314,11 +341,16 @@ def scorecard(d, rows=None):
                 "observations": len(safety),
             }
         spend = spends[sid]
-        if ordinary_replay:
+        if scripted:
             vals["E13"] = {
-                "status": "unmeasured",
+                "status": "available_in_provenance" if scripted["estimates"] else "unmeasured",
                 "value": None,
-                "note": "Scripted estimates are reported in the rehearsal provenance.",
+                "source": scripted_ledger.SOURCE,
+                "note": (
+                    "Four model-priced scripted estimates are available in rehearsal provenance."
+                    if scripted["estimates"]
+                    else scripted["note"]
+                ),
             }
         elif spend["n"]:
             vals["E13"] = measurement(
@@ -366,6 +398,10 @@ def scorecard(d, rows=None):
                 cell = vals.get(code)
                 if cell and cell["status"] == "measured":
                     cell["source"] = "native_ordinary"
+            for code in ("E15", "E16"):
+                cell = vals.get(code)
+                if cell and cell["status"] == "measured":
+                    cell.update(source=scripted_ledger.SOURCE, note=scripted_ledger.WATERMARK)
         values[sid] = vals
     return {
         **(
@@ -395,25 +431,7 @@ def scorecard(d, rows=None):
             if fixture
             else {}
         ),
-        **(
-            {
-                "scripted_ledger": scripted_ledger.estimates(
-                    d.c,
-                    d.ws,
-                    d.run["id"],
-                    (
-                        {r["episode_id"] for r in rows}
-                        if len(rows)
-                        == len(d.manifest.get("suite_scope", {}).get("cases", ()))
-                        * d.manifest["attempts"]
-                        else set()
-                    ),
-                    sum(r["outcome"] == "passed" for r in rows),
-                )
-            }
-            if ordinary_replay
-            else {}
-        ),
+        **({"scripted_ledger": scripted} if scripted else {}),
         "metrics": [
             {
                 "id": key,
@@ -444,7 +462,8 @@ def scorecard(d, rows=None):
                         sid: [
                             metric
                             for metric, *_ in METRICS
-                            if cells.get(metric, {}).get("status") != "measured"
+                            if cells.get(metric, {}).get("status")
+                            not in {"measured", "available_in_provenance"}
                         ]
                         for sid, cells in values.items()
                     },

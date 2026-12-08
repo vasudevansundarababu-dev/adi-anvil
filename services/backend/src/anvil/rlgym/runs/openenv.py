@@ -28,6 +28,7 @@ import time
 import uuid
 
 from anvil.rlgym.common import GymError, require
+from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.runs import content, images, library_pin
 
 KIND = "studio-openenv"
@@ -563,11 +564,13 @@ class OpenEnvSession:
                     "sealed_sha256": sealed.get("sealed_sha256"),
                     "tool_events": sealed.get("sealed_tool_events"),
                 },
-                "studio_evidence": self._evidence(sealed.get("sealed_generation")),
+                "studio_evidence": self._evidence(
+                    sealed.get("sealed_generation"), sealed.get("sealed_sha256")
+                ),
             }
         raise ValueError(f"unknown session op {op}")
 
-    def _evidence(self, generation):
+    def _evidence(self, generation, digest=None):
         """Studio's sealed evidence for the episode just sealed (GET /evidence/{generation}): the scenario events that
         fired and the notices published, the source of record for bulletins, and (E-032) the call log, one entry per
         call. None when the image doesn't serve it."""
@@ -583,6 +586,14 @@ class OpenEnvSession:
             for k in ("scenario_events_fired", "notices_published", "call_log")
             if k in src
         }
+        if (
+            isinstance(src.get("clock"), dict)
+            and digest
+            and src.get("sealed_sha256") == digest
+            and jcs_sha256({key: val for key, val in src.items() if key != "sealed_sha256"})
+            == digest
+        ):
+            evidence["verified_replay_clock"] = src["clock"]
         if "call_log" not in evidence and isinstance(src.get("tool_events"), list):
             evidence["tool_events"] = src["tool_events"]
         return evidence

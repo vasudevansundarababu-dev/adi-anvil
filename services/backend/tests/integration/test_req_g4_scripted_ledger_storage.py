@@ -11,7 +11,7 @@ from psycopg.types.json import Jsonb
 from anvil.config import setting
 from anvil.rlgym.common import GymError, set_scope
 from anvil.rlgym.live import approvals
-from anvil.rlgym.live.scripted_ledger import PILOT_PRICE_CARDS, ScriptedTurn, estimates
+from anvil.rlgym.live.scripted_ledger import PILOT_PRICE_CARDS, ScriptedTurn, estimates, pin
 from anvil.rlgym.runs.service import _next_id
 
 
@@ -112,7 +112,8 @@ def test_req_g4_scripted_append_is_ordinary_tenant_scoped_and_charge_independent
         assert (row["tokens_in"], row["tokens_out"], row["replay_latency_ms"]) == (12, 7, 75)
         assert row["estimated_usd"] == Decimal("0.0000047")
         assert row["price_card_sha256"] == turn.price.sha256
-        report_args = (c, ws, ordinary["run_id"], {ordinary["episode_id"]}, 1)
+        priced = tuple(replace(turn, price=card) for card in PILOT_PRICE_CARDS.values())
+        report_args = (c, ws, ordinary["run_id"], {ordinary["episode_id"]: pin(priced)}, 1)
         assert estimates(*report_args)["status"] == "unavailable"
         for version, card in PILOT_PRICE_CARDS.items():
             if version != turn.price.catalog_version:
@@ -121,6 +122,11 @@ def test_req_g4_scripted_append_is_ordinary_tenant_scoped_and_charge_independent
                 )
         report = estimates(*report_args)
         assert report["source"] == "scripted_ledger" and report["status"] == "measured"
+        assert (
+            estimates(c, ws, ordinary["run_id"], {ordinary["episode_id"]: "0" * 64}, 1)["status"]
+            == "unavailable"
+        )
+
         assert [r["estimated_usd"] for r in report["estimates"]] == [
             0.0000047,
             0.000012,
@@ -129,10 +135,7 @@ def test_req_g4_scripted_append_is_ordinary_tenant_scoped_and_charge_independent
         ]
         assert all(r["actual_spend_usd"] == 0 for r in report["estimates"])
         assert all(r["approximate_tokenizer"] for r in report["estimates"])
-        assert (
-            estimates(c, ws, ordinary["run_id"], {ordinary["episode_id"]}, 0)["status"]
-            == "unavailable"
-        )
+        assert estimates(*report_args[:-1], 0)["status"] == "unavailable"
         assert approvals._run_spent(c, ws, ordinary["run_id"]) == Decimal(0)
         for table in ("live_calls", "live_approvals", "live_reservations"):
             assert c.execute(f"SELECT count(*) n FROM systems.{table}").fetchone()["n"] == 0

@@ -294,6 +294,7 @@ def _verified_attempts(inputs, attempts):
 
 def _persist_attempts(ctx, inputs, run_id, digest, attempts, public_attempts, references):
     from anvil.rlgym import enterprise_metrics
+    from anvil.rlgym.live import replay_meter
     from anvil.rlgym.runs import worker
     from anvil.rlgym.v3 import episode_records, governed_worker
 
@@ -341,6 +342,7 @@ def _persist_attempts(ctx, inputs, run_id, digest, attempts, public_attempts, re
         require(
             created, "CONTENT_BLOCKED", "The admitted task is no longer attached to the saved suite"
         )
+        replay_meter.persist(ctx.c, ctx.ws, run_id, eid, row.get("_scripted_turns", ()))
         episode = {"id": eid, "run_id": run_id, "tries": 1}
         trace = evidence["trace"]
         status = public["grading_status"]
@@ -359,6 +361,7 @@ def _persist_attempts(ctx, inputs, run_id, digest, attempts, public_attempts, re
                 "schema": enterprise_metrics.TELEMETRY,
                 "source": "native_ordinary",
                 "tool_steps": evidence["actor_tool_steps"],
+                **row.get("_scripted_timing", {}),
             }
         grade = row.get("_check_grade")
         if grade is not None:
@@ -404,6 +407,7 @@ def store_receipt(ctx, check, attempts):
 
 
 def _store_receipt(ctx, check, attempts, references):
+    from anvil.rlgym.live import scripted_ledger
     from anvil.rlgym.runs import service as runs
     from anvil.rlgym.scoring import service as scoring
     from anvil.rlgym.v3 import fault_receipts, observed_checks
@@ -451,6 +455,8 @@ def _store_receipt(ctx, check, attempts, references):
                 native_evidence_sha256=row["_native_evidence_sha256"],
                 reset_generation=evidence["reset_generation"],
             )
+        if turns := row.get("_scripted_turns"):
+            public["scripted_turns_sha256"] = scripted_ledger.pin(turns)
         pending = set(row.get("_pending_reviews", ()))
         causes = {(item["check_id"], item["reason"]) for item in row.get("_query_invalid", ())}
         if graded := row.get("_check_grade"):

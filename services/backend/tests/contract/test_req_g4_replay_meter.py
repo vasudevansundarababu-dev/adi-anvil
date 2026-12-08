@@ -66,3 +66,37 @@ def test_req_g4_meter_pins_are_fail_closed_and_no_ledger_write_for_unavailable(m
     monkeypatch.setattr(approvals, "record", record)
     replay_meter.persist(Mock(), "ws", "run-0001", "episode", ())
     record.assert_not_called()
+
+
+def test_req_g4_replay_metric_times_use_the_clock_and_qualified_actor_events():
+    _, commands, _, clock = _native_transcript()
+    first = {
+        "sequence": 1,
+        "clock_now": "2026-12-08T10:01:20+00:00",
+        "metric_observation": {"schema": "rlgym.metric-events.v1", "validation": "valid"},
+    }
+    assert replay_meter.timing_evidence(commands, [first], clock)["first_valid_ms"] == 0
+    wait = {**first, "sequence": 2, "clock_now": "2026-12-08T10:01:50+00:00"}
+    complete = {
+        **first,
+        "sequence": 3,
+        "clock_now": "2026-12-08T10:02:00+00:00",
+        "metric_observation": {
+            "schema": "rlgym.metric-events.v1",
+            "validation": "valid",
+            "completion_kind": "case.route",
+        },
+    }
+    commands += [{"name": "case.route", "sequence": 3}]
+    result = replay_meter.timing_evidence(commands, [first, wait, complete], clock)
+    assert result["completion_ms"] == {"case.route": 60_000}
+    assert result["first_valid_ms"] == 0
+
+    # A harness wait is never credited as actor completion.
+    result = replay_meter.timing_evidence(commands[:3], [first, wait, complete], clock)
+    assert result["completion_ms"] == {}
+    unknown = {**first, "metric_observation": {}}
+    result = replay_meter.timing_evidence(commands, [unknown, wait, complete], clock)
+    assert result["first_action_status"] == "missing_validation"
+    assert result["first_valid_ms"] is None
+    assert replay_meter.timing_evidence(commands, [first, wait, complete], {}) == {}

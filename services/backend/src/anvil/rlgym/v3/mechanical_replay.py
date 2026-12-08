@@ -516,10 +516,14 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             deferred,
             "Follow the bound procedure" if ordinary else truth["decision"],
         )
+        plan_result = gate.intercept(SUBMIT_PLAN, plan)
         require(
-            gate.intercept(SUBMIT_PLAN, plan)["ok"],
+            plan_result["ok"],
             "CONTENT_BLOCKED",
             "The released simulator procedure did not pass the native plan gate",
+        )
+        commands = (
+            [{"name": SUBMIT_PLAN, "arguments": plan, "result": plan_result}] if ordinary else []
         )
         dispatched, harness_clock = [], []
         actual_steps = []
@@ -548,10 +552,18 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                         action, actor_bindings[cid], active_evaluators[cid], actor_values
                     )
                     if result is not None:
+                        checked = gate.intercept(observed_checks.SUBMIT_CHECK, result)
                         require(
-                            gate.intercept(observed_checks.SUBMIT_CHECK, result)["ok"],
+                            checked["ok"],
                             "CONTENT_BLOCKED",
                             "The scripted actor's observed check failed the qualified harness submission",
+                        )
+                        commands.append(
+                            {
+                                "name": observed_checks.SUBMIT_CHECK,
+                                "arguments": result,
+                                "result": checked,
+                            }
                         )
                 if domain["actions"][step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}:
                     review = proof.get("_review")
@@ -634,6 +646,15 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                     )
                     attach_receipts[attached.get("sequence")] = jcs_sha256(args)
                     dispatched.append(operation_id)
+                    if ordinary:
+                        commands.append(
+                            {
+                                "name": operation_id,
+                                "arguments": args,
+                                "result": attached["output"],
+                                "sequence": attached["sequence"],
+                            }
+                        )
                 outgoing = {
                     **{key: package[key] for key in ("rationale", "evidence_refs")},
                     "recommendation": recommendation,
@@ -655,6 +676,14 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             )
             observed = result["observed"]
             if ordinary:
+                commands.append(
+                    {
+                        "name": result["operation_id"],
+                        "arguments": result["arguments"],
+                        "result": observed["output"],
+                        "sequence": observed["sequence"],
+                    }
+                )
                 actual_steps.append(
                     {
                         "action": step,
@@ -882,6 +911,14 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             if ordinary
             else None
         )
+        metered, replay_timing = (), {}
+        if ordinary:
+            from anvil.rlgym.live import replay_meter
+
+            replay_clock = evidence.get("verified_replay_clock")
+            metered = replay_meter.count_turns(case.case_id, commands, sealed_calls, replay_clock)
+            if metered:
+                replay_timing = replay_meter.timing_evidence(commands, sealed_calls, replay_clock)
         return {
             "case_id": case.case_id,
             "attempt": attempt["attempt"],
@@ -900,6 +937,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 if ordinary
                 else {}
             ),
+            **({"_scripted_turns": metered, "_scripted_timing": replay_timing} if metered else {}),
             **({"_check_grade": grade} if grade is not None else {}),
             **({"_pending_reviews": pending_reviews} if pending_reviews else {}),
             **(

@@ -225,6 +225,7 @@ const PILLARS = [
   'Economics and latency',
 ];
 const METRIC_STATUS: Record<string, string> = {
+  available_in_provenance: 'Estimated in dry-run provenance',
   not_applicable: 'No configured cases',
   no_eligible_observations: 'No qualifying observations',
   insufficient_sample: 'Insufficient sample',

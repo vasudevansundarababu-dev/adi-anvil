@@ -5,6 +5,7 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
+from anvil.rlgym.enterprise_metrics import TELEMETRY
 from anvil.rlgym.live import approvals, scripted_ledger
 from anvil.rlgym.plugins.contract import jcs, jcs_sha256
 
@@ -55,7 +56,7 @@ def count_turns(case_id, commands, sealed_calls, sealed_clock):
         current = _clock(clock_by_sequence.get(sequence)) if sequence is not None else previous
         if current is None or current < previous:
             return ()
-        elapsed_ms = (current - previous) // datetime.resolution // 1000
+        elapsed_ms = _elapsed_ms(previous, current)
         prompt = {"format": FRAMING, "messages": history}
         answer = {
             "role": "assistant",
@@ -83,6 +84,46 @@ def count_turns(case_id, commands, sealed_calls, sealed_clock):
         history.extend((answer, {"role": "tool", "result": command["result"]}))
         previous = current
     return tuple(turns)
+
+
+def _elapsed_ms(start, end):
+    return (end - start) // datetime.resolution // 1000
+
+
+def timing_evidence(commands, sealed_calls, sealed_clock):
+    """Bind latency to sealed tool validation and the approved replay clock."""
+    start = _clock((sealed_clock or {}).get("opened"))
+    if start is None:
+        return {}
+    actor_sequences = {command["sequence"] for command in commands if "sequence" in command}
+    previous = start
+    first = None
+    unknown = False
+    completions = {}
+    for event in sealed_calls:
+        current = _clock(event.get("clock_now"))
+        if current is None or previous > current:
+            return {}
+        if event["sequence"] in actor_sequences:
+            metadata = event.get("metric_observation") or {}
+            validation = metadata.get("validation") if metadata.get("schema") == TELEMETRY else None
+            if first is None:
+                if validation == "valid" and not unknown:
+                    first = _elapsed_ms(start, previous)
+                elif validation not in {"valid", "invalid"}:
+                    unknown = True
+            if validation == "valid" and isinstance(kind := metadata.get("completion_kind"), str):
+                completions[kind] = _elapsed_ms(start, current)
+        previous = current
+    return {
+        "first_valid_ms": first,
+        "first_action_status": "recorded"
+        if first is not None
+        else "missing_validation"
+        if unknown
+        else "no_valid_action",
+        "completion_ms": completions,
+    }
 
 
 def persist(c, ws, run_id, episode_id, turns):
