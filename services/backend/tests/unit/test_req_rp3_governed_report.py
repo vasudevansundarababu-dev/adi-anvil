@@ -106,3 +106,40 @@ def test_req_rp2_a125_report_uses_mapping_pinned_to_verified_verdict():
     actual = governed.project(data)
     assert "failure_code_mapping" not in actual
     assert "failure_primary" not in actual["rows"][0]
+
+
+def test_req_rp2_a130_invalid_check_count_requires_sealed_matching_verdict():
+    import json
+
+    path = Path(__file__).parents[4] / "contracts/studio-v3/fixtures/v3/aml-uc1"
+    verdict = json.loads((path / "verdict.rfwr.expected.json").read_bytes())
+    verdict["checks"] = []
+    verdict["case"]["status"] = "INVALID"
+    digest = jcs_sha256(verdict)
+    evidence = {
+        "checks": [{"check_id": "overlap", "reason": "missing_replay_receipt"}],
+        "verdict_sha256": digest,
+    }
+    database = Mock()
+    database.execute.return_value.fetchall.return_value = [
+        {"episode_id": "case", "document": verdict, "record_sha256": digest}
+    ]
+    data = SimpleNamespace(
+        c=database,
+        ws="workspace",
+        run={"id": "run"},
+        manifest={},
+        episodes=[
+            {"id": "case", "kind": "case", "case_id": "a", "system_id": "fixture", "attempt": 1}
+        ],
+        sme_items={},
+        bundle=lambda episode: {"governed_invalid_checks": evidence},
+    )
+    actual = governed.project(data)
+    assert actual["record_set_replay"] == {
+        "invalid_checks": 1,
+        "reasons": {"missing_replay_receipt": 1},
+    }
+    assert actual["verdict_counts"] == {}
+    evidence["verdict_sha256"] = "0" * 64
+    assert "record_set_replay" not in governed.project(data)

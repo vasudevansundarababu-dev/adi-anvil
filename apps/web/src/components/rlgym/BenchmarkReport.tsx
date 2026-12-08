@@ -482,7 +482,10 @@ export function BenchmarkScorecard({ id }: { id: string }) {
     view?: {
       governed?: GovernedReport;
       presentation?: EnterprisePresentation;
-      header?: { failure_code_mapping?: { version: number; sha256: string } };
+      header?: {
+        failure_code_mapping?: { version: number; sha256: string };
+        record_set_replay?: { invalid_checks: number; reasons: Record<string, number> };
+      };
     };
     protocol?: { scope: 'full' | 'pilot'; unmeasured_by_model: Record<string, string[]> };
   }>(wsBase(ws) + '/runs/' + id + '/report/benchmark');
@@ -500,6 +503,9 @@ export function BenchmarkScorecard({ id }: { id: string }) {
                     Failure-code mapping v{view.header.failure_code_mapping.version}{' '}
                     <code>{view.header.failure_code_mapping.sha256}</code>
                   </p>
+                )}
+                {view.header?.record_set_replay && (
+                  <p>Record-set checks with invalid replay evidence {view.header.record_set_replay.invalid_checks}</p>
                 )}
                 <EnterpriseBenchmark data={view.presentation} />
                 <PilotComparison currentRun={id} workspace={ws} />

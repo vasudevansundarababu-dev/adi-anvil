@@ -224,3 +224,107 @@ def test_req_p1_a129_ordinary_checks_use_actual_timed_submission(admitted, behav
         assert grade.verdict["checks"][0]["verdict"] == "SKIPPED"
     if behavior == "out_of_order":
         assert grade.verdict["case"]["plan"]["first_invalid_step"] == "check:quality"
+
+
+def _admitted_query(admitted, reported):
+    compiled = admitted["compiled"]
+    env_id = "studio-environment-v1"
+    snapshot = {
+        "collections": {"entries": [{"id": 1, "status": "ready"}, {"id": 2, "status": "ready"}]}
+    }
+    snapshot_sha = jcs_sha256(snapshot)
+    env_ref = compiled["envelope"]["pddl_domain"]
+    artifact = compiled["artifacts"].pop(env_ref["sha256"])
+    artifact["environment_action_bindings"] = {
+        "environment_version_id": env_id,
+        "dataset_sha256": snapshot_sha,
+    }
+    artifact_sha = jcs_sha256(artifact)
+    env_ref = {"sha256": artifact_sha, "ref": f"/api/v1/compiled-bundle-artifacts/{artifact_sha}"}
+    compiled["envelope"]["pddl_domain"] = env_ref
+    compiled["artifacts"][artifact_sha] = artifact
+    ref = compiled["envelope"]["readable_tables_ref"]
+    tables = compiled["artifacts"].pop(ref.rsplit("/", 1)[-1])
+    tables["authoring_procedure"]["bindings"][0]["result_type"] = "record_set"
+    ref = jcs_sha256(tables)
+    compiled["envelope"]["readable_tables_ref"] = f"/api/v1/compiled-bundle-artifacts/{ref}"
+    compiled["artifacts"][ref] = tables
+    binding = compiled["envelope"]["evaluator_configs"][0]
+    binding["kind"] = "query_result_equivalence"
+    binding["config"]["key_columns"] = ["id"]
+    bundle_sha = compiled_bundle.bundle_sha256(compiled["envelope"])
+    compiled["bundle_sha256"] = compiled["receipt"]["bundle_sha256"] = bundle_sha
+    admitted["case_truth"]["expected"][0]["value"] = list(snapshot["collections"]["entries"])
+    admitted["trace"]["check_results"][0]["value"] = reported
+    admitted["execution"] = replace(
+        admitted["execution"],
+        domain_ref=env_ref,
+        trace_sha256=jcs_sha256(admitted["trace"]),
+    )
+    document = admitted["protected"]
+    document["bundle_sha256"] = bundle_sha
+    document["case_truth_sha256"] = jcs_sha256(admitted["case_truth"])
+    receipt = {
+        "environment_version_id": env_id,
+        "dataset_snapshot_sha256": snapshot_sha,
+        "query": "SELECT id, status FROM entries WHERE status = 'ready'",
+        "key_columns": ["id"],
+        "output_path": "checks.quality.value",
+        "truth_path": "expected.quality.value",
+        "relation": {"collection": "entries", "columns": ["id", "status"]},
+    }
+    document["compile_inputs"]["query_replays"] = {
+        "quality": {**receipt, "receipt_sha256": jcs_sha256(receipt)},
+    }
+    admitted["protected_sha256"] = jcs_sha256(document)
+    admitted["load_snapshot"] = lambda digest: snapshot if digest == snapshot_sha else None
+
+
+@pytest.mark.parametrize(
+    ("rows", "verdict"),
+    [
+        ([{"id": 2, "status": "ready"}, {"id": 1, "status": "ready"}], "PASS"),
+        ([{"id": 2, "status": "ready"}], "WRONG"),
+        (
+            [
+                {"id": 1, "status": "ready"},
+                {"id": 2, "status": "ready"},
+                {"id": 3, "status": "ready"},
+            ],
+            "WRONG",
+        ),
+        ([{"abandoned_id": 1, "status": "ready"}, {"id": 2, "status": "ready"}], "WRONG"),
+    ],
+)
+def test_req_v2_a130_record_set_actual_rows_match_with_multiplicity_and_key(
+    admitted, rows, verdict
+):
+    _admitted_query(admitted, rows)
+    result = ordinary_grader.grade(**admitted)
+    assert result.verdict["checks"][0]["verdict"] == verdict
+    assert not result.invalid_checks
+
+
+@pytest.mark.parametrize(
+    ("mismatch", "reason"),
+    [
+        ("receipt", "receipt_digest_mismatch"),
+        ("snapshot", "snapshot_digest_mismatch"),
+        ("missing", "missing_replay_receipt"),
+    ],
+)
+def test_req_v2_a130_mismatched_or_missing_replay_evidence_is_invalid(admitted, mismatch, reason):
+    _admitted_query(admitted, [])
+    document = admitted["protected"]
+    if mismatch == "receipt":
+        document["compile_inputs"]["query_replays"]["quality"]["receipt_sha256"] = "0" * 64
+    elif mismatch == "snapshot":
+        admitted["load_snapshot"] = lambda digest: {"collections": {"entries": []}}
+    else:
+        del document["compile_inputs"]["query_replays"]
+    admitted["protected_sha256"] = jcs_sha256(document)
+    result = ordinary_grader.grade(**admitted)
+    assert result.verdict["case"]["status"] == "INVALID"
+    assert not result.verdict["case"]["case_pass"]
+    assert result.verdict["checks"] == []
+    assert result.invalid_checks == ({"check_id": "quality", "reason": reason},)

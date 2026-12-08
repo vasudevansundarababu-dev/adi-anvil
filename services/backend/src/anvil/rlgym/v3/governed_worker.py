@@ -473,6 +473,11 @@ def perform(c, ws, episode, manifest, actor, session, max_tool_calls, *, live_pr
                 faithful=grade["case"]["faithful"],
             )
         observed["governed_failure"] = {**failure, "verdict_sha256": jcs_sha256(grade)}
+    if isinstance(grading, GradedCase) and grading.invalid_checks:
+        observed["governed_invalid_checks"] = {
+            "checks": list(grading.invalid_checks),
+            "verdict_sha256": jcs_sha256(grade),
+        }
     observed["governed_verdict"] = grade
     return observed
 
