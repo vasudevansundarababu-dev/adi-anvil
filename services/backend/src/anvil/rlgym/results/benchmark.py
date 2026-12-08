@@ -167,7 +167,11 @@ def _metric_evidence(d, episodes, episode_id, native_pins=None):
         return {}
     telemetry = bundle.get("enterprise_metric_evidence") or {}
     result = (
-        {key: value for key, value in telemetry.items() if key != "native_action_occurrences"}
+        {
+            key: value
+            for key, value in telemetry.items()
+            if key not in {"native_action_occurrences", "native_completion_rule_absent"}
+        }
         if telemetry.get("schema") == enterprise_metrics.TELEMETRY
         else {}
     )
@@ -175,8 +179,7 @@ def _metric_evidence(d, episodes, episode_id, native_pins=None):
         pin = native_pins.get((episode["case_id"], episode["attempt"])) or {}
         native = bundle.get("ordinary_native_observation") or {}
         if (
-            native.get("action_occurrences")
-            and bundle.get("provider_mode") == "not_invoked"
+            bundle.get("provider_mode") == "not_invoked"
             and native.get("schema") == "rlgym.ordinary-native-observation.v1"
             and native.get("case_id") == episode["case_id"]
             and native.get("attempt") == episode["attempt"]
@@ -187,7 +190,10 @@ def _metric_evidence(d, episodes, episode_id, native_pins=None):
             == pin.get("native_evidence_sha256")
             == jcs_sha256(native)
         ):
-            result["native_action_occurrences"] = native["action_occurrences"]
+            if native.get("action_occurrences"):
+                result["native_action_occurrences"] = native["action_occurrences"]
+            if native.get("native_completion_rule_absent") is True:
+                result["native_completion_rule_absent"] = True
     return result
 
 

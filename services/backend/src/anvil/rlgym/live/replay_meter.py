@@ -189,6 +189,22 @@ def _elapsed_ms(start, end):
     return (end - start) // datetime.resolution // 1000
 
 
+def native_completion_rule_absent(prepared, spec_sha256, seal_sha256, verified_seal):
+    """Label absent metadata only for the exact qualified reset and verified native seal."""
+    reset, sent = prepared
+    part = (reset or {}).get("environment_spec") or {}
+    body = part.get("body") or {}
+    runtime = body.get("runtime")
+    return bool(
+        _sha(spec_sha256)
+        and _sha(seal_sha256)
+        and seal_sha256 == verified_seal
+        and part.get("sha256") == sent.get("environment_spec") == spec_sha256 == jcs_sha256(body)
+        and isinstance(runtime, dict)
+        and "metric_events" not in runtime
+    )
+
+
 def timing_evidence(commands, sealed_calls, sealed_clock):
     """Bind latency to sealed tool validation and the approved replay clock."""
     start = _clock((sealed_clock or {}).get("opened"))
