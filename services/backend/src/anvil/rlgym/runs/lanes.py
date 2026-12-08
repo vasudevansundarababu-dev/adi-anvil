@@ -48,8 +48,8 @@ def has_lanes(c, run_id):
     )
 
 
-def lock_starts(c, ws):
-    """Serializes lane starts for one workspace across threads and processes (held to the end of the transaction)."""
+def lock_lifecycle(c, ws):
+    """Serialize lane starts and terminal cleanup across coordinators until the transaction ends."""
     c.execute("SELECT pg_advisory_xact_lock(hashtext('rlgym.lanes:' || %s))", (str(ws),))
 
 

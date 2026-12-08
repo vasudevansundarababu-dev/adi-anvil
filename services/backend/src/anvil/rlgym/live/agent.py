@@ -18,6 +18,7 @@ import psycopg
 from anvil.rlgym.common import GymError, system_scope
 from anvil.rlgym.live import approvals, final_reader, pacing
 from anvil.rlgym.live.gateway import Ambiguous, parse_json
+from anvil.rlgym.v3.plan_gate import MALFORMED_PLAN, SUBMIT_PLAN, validator
 
 _HEAD = (
     "You are the agent under evaluation. Work only through the operations listed below. Reply with exactly one JSON "
@@ -471,6 +472,7 @@ def live_agent(
     max_tool_calls,
     output_schema=None,
     subject=None,
+    plan_gate=None,
 ):
     """The model's turns as a policy generator. `operations`: [{"operation_id", "input_schema"?}] or names.
     D-169: `max_tool_calls` is the run's one tool-call limit (runs/limits.py; no default here). The agent is told it,
@@ -482,6 +484,12 @@ def live_agent(
         else {k: o[k] for k in ("operation_id", "input_schema") if k in o}
         for o in operations
     ]
+    plan_instruction = ""
+    if plan_gate is not None:
+        ops.append({"operation_id": SUBMIT_PLAN, "input_schema": validator().schema})
+        plan_instruction = " Submit a plan with submit_plan before using operations outside intake."
+        if check_tool := plan_gate.check_tool():
+            ops.append(check_tool)
     op_names = [o["operation_id"] for o in ops if o.get("operation_id")]  # D-194 C: the offered ids
     if not (assignment or "").strip():
         # D-007: never a generic fallback; the worker refuses a task without instructions before this point.
@@ -500,6 +508,7 @@ def live_agent(
         {
             "role": "system",
             "content": protocol(output_schema)
+            + plan_instruction
             + " "
             + limits.budget_line(max_tool_calls)
             + "\n\nOperations:\n"
@@ -519,6 +528,20 @@ def live_agent(
         )  # D-194: how this episode's final answer was read
         log["nudge_version"] = NUDGE_VERSION  # D-194 C: the retry message after an unreadable reply
         log["turns"] = []
+        if plan_gate is not None:
+            log["plans"] = plan_gate.plans
+            log["harness_events"] = plan_gate.events
+
+    def accepted_final(value):
+        if plan_gate is None or plan_gate.plans:
+            return value
+        if log is not None:
+            log["unreadable_final"] = {
+                "turns": [len(log["turns"])],
+                "error": MALFORMED_PLAN,
+            }
+        return None
+
     nudged = False
     refusals = 0
     made = 0  # tool calls executed
@@ -597,6 +620,7 @@ def live_agent(
             and "tool" in action
             and op_names
             and str(action["tool"]) not in op_names
+            and not (plan_gate and plan_gate.is_policy_deny(str(action["tool"])))
             else None
         )
         malformed_claim = (
@@ -619,7 +643,7 @@ def live_agent(
                     log[final_reader.FLAG] = final_reader.flag(
                         len(log["turns"]), "the reply itself (reader v2)"
                     )
-                yield {"final": bare}
+                yield {"final": accepted_final(bare)}
                 return
             if turn is not None:
                 turn["parsed"] = "unreadable"
@@ -651,7 +675,7 @@ def live_agent(
         if "final" in action:
             if turn is not None:
                 turn["parsed"] = "final"
-            yield {"final": action["final"]}
+            yield {"final": accepted_final(action["final"])}
             return
         if made >= max_tool_calls:
             # D-169: the budget is spent and the model asked for another call: not executed, no final answer.
@@ -663,7 +687,13 @@ def live_agent(
             return
         if turn is not None:
             turn["parsed"] = "tool"
-        obs = yield {"tool": str(action["tool"]), "args": action.get("args") or {}}
+        tool, args = str(action["tool"]), action.get("args") or {}
+        obs = plan_gate.intercept(tool, args) if plan_gate is not None else None
+        if turn is not None and plan_gate is not None and (effect := plan_gate.effect(tool)):
+            turn["effect"] = effect
+            turn["dispatched"] = obs is None
+        if obs is None:
+            obs = yield {"tool": tool, "args": args}
         made += 1
         content, total, notices = observation_message(obs, max_observation_chars)
         content += "\n" + limits.remaining_line(max_tool_calls - made, max_tool_calls)

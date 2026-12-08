@@ -387,7 +387,15 @@ def _ms(value):
     return value if type(value) is int and value >= 0 else None
 
 
-def calculate(profile_cases, rows, receipts_by_episode, evidence_for, *, citation_cases=()):
+def calculate(
+    profile_cases,
+    rows,
+    receipts_by_episode,
+    evidence_for,
+    *,
+    citation_cases=(),
+    graded_workflows_only=False,
+):
     """Project pinned case bindings and evidence from one scoring pass into one model's scorecard."""
     eligible, scope = Counter(), Counter()
     checks = defaultdict(list)
@@ -433,7 +441,7 @@ def calculate(profile_cases, rows, receipts_by_episode, evidence_for, *, citatio
             if cohort and (observed := _binary(cohort.check, receipts)) is not None:
                 classifications[metric].append((cohort.positive, observed))
                 eligible[metric] += 1
-        if "E10" in applicable:
+        if "E10" in applicable and (not graded_workflows_only or row["outcome"] in GRADED):
             depths[case.depth].append(row["outcome"] == "passed")
             eligible["E10"] += 1
         passed = row["outcome"] == "passed"
