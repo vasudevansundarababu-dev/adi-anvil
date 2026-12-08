@@ -1,16 +1,16 @@
 """Verify the protected A202 H02-only exclusion and its disclosure-safe report projection."""
 
+import json
+from functools import lru_cache
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
+from anvil.config import ROOT
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
 
 CHECK = "h02-recipient-acceptance"
-SOURCE = "b6dd6179950ca4ff7757d934bd390503f74af53a344f76b203dc9c52d9cd8ec9"
-LOCATOR = "INV-01 step 5, normalized characters [1745,1899)"
-ROUTE = "send_filing_review"
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
 
@@ -28,6 +28,11 @@ class Receipt(BaseModel):
     receipt_sha256: Digest
 
 
+@lru_cache(maxsize=1)
+def _pins():
+    return json.loads((ROOT / "contracts/domain-packs/h02-acceptance-exclusion.json").read_bytes())
+
+
 def _source_matches(value, case_id):
     try:
         receipt = Receipt.model_validate(value)
@@ -35,8 +40,8 @@ def _source_matches(value, case_id):
         return False
     return (
         receipt.case_id == case_id
-        and receipt.source_sha256 == SOURCE
-        and receipt.source_locator == LOCATOR
+        and receipt.source_sha256 == _pins()["source_sha256"]
+        and receipt.source_locator == _pins()["source_locator"]
         and jcs_sha256(receipt.model_dump(exclude={"receipt_sha256"})) == receipt.receipt_sha256
     )
 
@@ -45,10 +50,12 @@ def verified(receipt, family, truth):
     """Consume only from an issuer-pinned ordinary compile companion after hash verification."""
     if receipt is None:
         return ()
+    pins = _pins()
+    route = pins["route"]
     require(
-        family == "aml-uc2"
-        and truth["decision"] == ROUTE
-        and f"route:{ROUTE}" in truth["valid_plan"]["steps"]
+        family == pins["family"]
+        and truth["decision"] == route
+        and f"route:{route}" in truth["valid_plan"]["steps"]
         and _source_matches(receipt, truth["case_id"])
         and all(row["check_id"] != CHECK for row in truth["expected"]),
         "CONTENT_BLOCKED",
