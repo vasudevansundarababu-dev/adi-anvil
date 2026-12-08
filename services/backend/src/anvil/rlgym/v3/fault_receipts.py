@@ -2,6 +2,8 @@
 
 from collections import Counter
 
+from psycopg.types.json import Jsonb
+
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3 import failure_codes, trace_skills
@@ -114,6 +116,101 @@ def seal_paired(c, ws, reference_run_id, specifications, *, controls=()):
     return {**document, "sha256": jcs_sha256(document)}
 
 
+def persist_paired(c, ws, reference_run_id, specifications):
+    """Append verified native pairs without changing any run manifest or report view."""
+    from anvil.rlgym.v3 import fault_pair
+
+    specifications = tuple(specifications)
+    targets = [spec["target"] for spec in specifications]
+    require(
+        targets and len(set(targets)) == len(targets) and set(targets) <= fault_pair.SUPPORTED,
+        "VALIDATION_FAILED",
+        "Unsupported, empty or duplicate native fault comparison target",
+    )
+    results = {}
+    with c.transaction():
+        for target, spec in zip(targets, specifications, strict=True):
+            receipt = seal_paired(c, ws, reference_run_id, [spec])
+            (pair,) = receipt["paired_evidence"].values()
+            digest = receipt["sha256"]
+            inserted = c.execute(
+                """INSERT INTO runs.paired_fault_receipts
+                       (workspace_id,reference_run_id,reference_manifest_sha256,metric_id,receipt_sha256,receipt)
+                   SELECT workspace_id,run_id,manifest_sha256,%s,%s,%s FROM runs.run_manifests
+                   WHERE workspace_id=%s AND run_id=%s AND manifest_sha256=%s
+                   ON CONFLICT (workspace_id,reference_run_id,metric_id) DO NOTHING
+                   RETURNING receipt_sha256""",
+                (
+                    target,
+                    digest,
+                    Jsonb(receipt),
+                    ws,
+                    reference_run_id,
+                    pair["reference_manifest_sha256"],
+                ),
+            ).fetchone()
+            if not inserted:
+                existing = c.execute(
+                    """SELECT receipt_sha256,reference_manifest_sha256 FROM runs.paired_fault_receipts
+                       WHERE workspace_id=%s AND reference_run_id=%s AND metric_id=%s""",
+                    (ws, reference_run_id, target),
+                ).fetchone()
+                require(
+                    existing
+                    and existing["receipt_sha256"] == digest
+                    and existing["reference_manifest_sha256"] == pair["reference_manifest_sha256"],
+                    "CONFLICT",
+                    "A different native comparison already exists or the reference manifest changed",
+                )
+            results[target] = digest
+    return results
+
+
+def _paired_readback(receipt, stored, run_id, manifest_sha256):
+    """Combine read-only projections only after verifying every stored receipt and scope."""
+    document = (
+        {k: v for k, v in _verified_receipt(receipt).items() if k != "sha256"}
+        if receipt is not None
+        else {"schema_id": "rlgym.fault-controls.v1", "controls": []}
+    )
+    require(
+        document.get("evidence_scope") != "synthetic_control",
+        "HASH_MISMATCH",
+        "Native comparisons cannot attach to a synthetic control run",
+    )
+    pairs = dict(document.get("paired_evidence") or {})
+    controls = list(document["controls"])
+    targets = {pair["target"] for pair in pairs.values()}
+    for row in stored:
+        saved = _verified_receipt(row["receipt"])
+        stored_pairs = saved.get("paired_evidence") or {}
+        require(
+            saved["sha256"] == row["receipt_sha256"]
+            and saved.get("evidence_scope") == "ordinary_paired"
+            and len(stored_pairs) == len(saved["controls"]) == 1,
+            "HASH_MISMATCH",
+            "Stored native comparison receipt failed scope verification",
+        )
+        digest, pair = next(iter(stored_pairs.items()))
+        control = saved["controls"][0]
+        require(
+            _verified_receipt(pair)["sha256"] == digest
+            and pair["reference_run_id"] == run_id
+            and pair["reference_manifest_sha256"] == manifest_sha256
+            and pair["target"] == row["metric_id"]
+            and control.get("pair_sha256") == digest
+            and digest not in pairs
+            and pair["target"] not in targets,
+            "HASH_MISMATCH",
+            "Stored comparison differs from its exact reference run and target",
+        )
+        pairs[digest] = pair
+        targets.add(pair["target"])
+        controls.append(control)
+    document.update(evidence_scope="ordinary_paired", paired_evidence=pairs, controls=controls)
+    return {**document, "sha256": jcs_sha256(document)}
+
+
 def _comparison(receipt, run_id, row):
     from anvil.rlgym.v3.fault_pair import SCHEMA
 
@@ -196,7 +293,12 @@ def synthetic_summary(manifest):
 
 def page(c, ws, run_id, offset, limit):
     row = c.execute(
-        """SELECT m.manifest->'fault_controls' AS receipt
+        """SELECT m.manifest->'fault_controls' AS receipt,m.manifest_sha256,
+                  (SELECT jsonb_agg(jsonb_build_object('metric_id',p.metric_id,
+                           'receipt_sha256',p.receipt_sha256,'receipt',p.receipt) ORDER BY p.metric_id)
+                     FROM runs.paired_fault_receipts p
+                    WHERE (p.workspace_id,p.reference_run_id,p.reference_manifest_sha256)
+                        = (m.workspace_id,m.run_id,m.manifest_sha256)) AS paired
              FROM runs.runs AS r LEFT JOIN runs.run_manifests AS m
                ON r.id=m.run_id AND r.workspace_id=m.workspace_id
             WHERE r.workspace_id=%s AND r.id=%s""",
@@ -204,6 +306,8 @@ def page(c, ws, run_id, offset, limit):
     ).fetchone()
     require(row, "NOT_FOUND", "Run not found")
     receipt = row["receipt"]
+    if paired := row.get("paired"):
+        receipt = _paired_readback(receipt, paired, run_id, row["manifest_sha256"])
     if receipt is None:
         return {
             "run_id": run_id,
@@ -220,12 +324,18 @@ def page(c, ws, run_id, offset, limit):
         else control
         for control in rows[offset : offset + limit]
     ]
+    targets = sorted(pair["target"] for pair in (receipt.get("paired_evidence") or {}).values())
     return {
         "run_id": run_id,
         "status": "measured",
         "receipt_sha256": digest,
         "rows": selected,
         "total": len(rows),
+        **(
+            {"paired_coverage": {"verified_targets": targets, "required_targets": 16}}
+            if targets
+            else {}
+        ),
         **(
             {
                 key: receipt[key]

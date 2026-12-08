@@ -263,3 +263,10 @@ def test_req_rp1_a136_route_projects_only_scoped_pair_summaries(monkeypatch):
     seal["sha256"] = jcs_sha256({k: v for k, v in seal.items() if k != "sha256"})
     with pytest.raises(GymError, match="failed verification"):
         fault_receipts.page(c, "w", "run-reference", 0, 1)
+
+
+def test_req_rp1_a136_unsupported_pair_preflight_refuses_before_writing():
+    from anvil.rlgym.v3 import fault_receipts
+
+    with pytest.raises(GymError, match="Unsupported"):
+        fault_receipts.persist_paired(None, "w", "run-reference", [{"target": "E04"}])
