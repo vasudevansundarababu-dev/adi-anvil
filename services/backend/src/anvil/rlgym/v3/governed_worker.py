@@ -221,9 +221,8 @@ def read_inputs(c, ws, run_id, digest):
 
 def private_reviewer_inputs(c, ws, manifest, env):
     """Build the simulator's private handoff from the same immutable run and release scope."""
-    from anvil.rlgym import integrations
-    from anvil.rlgym.plugins.contract import jcs, jcs_sha256
-    from anvil.rlgym.v3 import compiled_bundle, run_pins
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.v3 import compiled_bundle
     from anvil.rlgym.v3.governed_run import fixture_approved
 
     pins = manifest["governed_v3"]
@@ -286,6 +285,15 @@ def private_reviewer_inputs(c, ws, manifest, env):
         "CONTENT_BLOCKED",
         "The run has no ordinary approved compiled reviewer declarations",
     )
+    return reviewer_mount_document(ws, binding, data, compiled["envelope"], tables, case_ids, spec)
+
+
+def reviewer_mount_document(ws, binding, data, envelope, tables, case_ids, spec):
+    """Assemble private runtime material from exact ordinary release and selected case pins."""
+    from anvil.rlgym import integrations
+    from anvil.rlgym.plugins.contract import jcs, jcs_sha256
+    from anvil.rlgym.v3 import run_pins
+
     release, truth = run_pins.resolve_reviewer_truth(binding, data["cases"])
     documents = {}
     for case_id, digest in truth.case_digests.items():
@@ -309,11 +317,11 @@ def private_reviewer_inputs(c, ws, manifest, env):
     payload = {
         "schema_version": "adi.reviewer-inputs.v1",
         "tenant_id": str(ws),
-        "release_sha256": pins["release_sha256"],
-        "manifest_sha256": pins["manifest_sha256"],
+        "release_sha256": binding["release_sha256"],
+        "manifest_sha256": binding["manifest_sha256"],
         "environment_spec_sha256": spec,
         "case_manifest": release,
-        "compiled_bundle": compiled["envelope"],
+        "compiled_bundle": envelope,
         "readable_tables": tables,
         "case_ids": case_ids,
         "documents": documents,

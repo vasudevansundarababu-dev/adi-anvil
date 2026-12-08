@@ -1371,7 +1371,9 @@ def patch(c, ws, actor, sv_id, body):
     """Draft edits: bindings, criterion bindings, data plan, lower/lower-all, Trust & Safety settings and categories."""
     sv = _draft(c, ws, sv_id)
     pid = sv["project_id"]
-    if "enterprise_metrics" in body.get("data_plan", {}):
+    draft_plan = body.get("data_plan", {})
+    require(isinstance(draft_plan, dict), "VALIDATION_FAILED", "The data plan must be an object")
+    if "enterprise_metrics" in draft_plan:
         project = c.execute(
             "SELECT config FROM projects.projects WHERE workspace_id=%s AND project_id=%s",
             (ws, pid),
@@ -1477,10 +1479,6 @@ def patch(c, ws, actor, sv_id, body):
         current = c.execute(
             "SELECT * FROM suites.data_plans WHERE suite_version_id=%s", (sv_id,)
         ).fetchone()
-        draft_plan = body["data_plan"]
-        require(
-            isinstance(draft_plan, dict), "VALIDATION_FAILED", "The data plan must be an object"
-        )
         plan = {k: current[k] for k in DEFAULT_PLAN}
         if "variant_mix" in draft_plan:
             from anvil.rlgym.v3 import suite_plan

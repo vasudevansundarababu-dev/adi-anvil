@@ -2349,10 +2349,26 @@ def get_run(ctx, run_id):
     names = {mm["system_id"]: mm["name"] for mm in (m["manifest"]["models"] if m else [])}
     for s in stats["systems"]:
         s["name"] = names.get(s["system_id"], s["system_id"])
+    manifest = m["manifest"] if m else None
+    ordinary_rehearsal = (
+        manifest
+        and manifest.get("release_scope") == "ordinary_qualified"
+        and manifest.get("provider_mode") == "not_invoked"
+    )
     return {
         **run,
+        **(
+            {
+                "budget_usd": 0,
+                "dry_run_passed": manifest["dry_run_passed"],
+                "dry_run_status": manifest["dry_run_status"],
+                "provider_mode": "not_invoked",
+            }
+            if ordinary_rehearsal
+            else {}
+        ),
         "manifest_sha256": m and m["manifest_sha256"],
-        "manifest": m and m["manifest"],
+        "manifest": manifest,
         "leaderboard": bool(m and m["manifest"].get("leaderboard") is True),
         # D-034: how each criterion was scored in this run (its latest scoring pass and frozen manifest).
         "scoring": _scoring(ctx, m, latest),

@@ -57,9 +57,17 @@ def resolve(c, ws, sv, body, activation):
         dataset=dataset,
         expected_manifest_sha256=source.get("manifest_sha256"),
     )
-    coverage = (tables.get("coverage_approvals") or {}).get("rows")
+    approval_rows = (tables.get("coverage_approvals") or {}).get("rows") or ()
+    approved = {
+        row["coverage_row_id"]: row["type_section_key"]
+        for row in approval_rows
+        if row["approval_status"] == "approved"
+    }
+    coverage = [
+        row for row in tables.get("coverage", ()) if approved.get(row["row_id"]) == row["type"]
+    ]
     require(
-        isinstance(coverage, list) and coverage,
+        bool(coverage),
         "ADMISSION_REFUSED",
         "Approved release coverage rows are missing",
     )
@@ -274,6 +282,8 @@ def scoped_protocol(protocol, ordered_ids):
         "The source metric protocol does not exactly cover the ordered suite cases",
     )
     document = {**protocol, "cases": rows}
+    if len(rows) < len(protocol["cases"]):
+        document["scope"] = "pilot"
     Profile.model_validate(document)
     return document
 
