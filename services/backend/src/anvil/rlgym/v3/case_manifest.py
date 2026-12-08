@@ -8,6 +8,7 @@ from anvil.rlgym import integrations
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.projects.export_v3 import Dataset, Digest
 from anvil.rlgym.v3.governed_run import fixture_approved
+from anvil.rlgym.v3.h02_exclusion import Receipt as H02Exclusion
 from anvil.rlgym.v3.native_route_recovery import Matcher
 from anvil.rlgym.v3.scoped_record_query import Receipt as ScopedRecordQueryReceipt
 
@@ -133,6 +134,7 @@ class GozenInputs(BaseModel):
     rename_projection: dict | None = None
     source_obligations: dict[NonEmpty, SourceObligation] | None = None
     private_source_authorities: dict[NonEmpty, PrivateSourceAuthority] | None = None
+    h02_acceptance_exclusion: H02Exclusion | None = None
 
 
 class CaseCompileInputs(BaseModel):

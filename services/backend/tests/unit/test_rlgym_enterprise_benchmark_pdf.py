@@ -174,3 +174,13 @@ def test_req_rp2_enterprise_pdf_does_not_render_missing_chart_or_case_values():
     assert "No qualifying evidence" in first_chart and "No complete repeats" in first_chart
     assert "<svg" not in first_chart
     assert "No pinned run set" in html
+
+
+def test_req_rp1_a202_pdf_reports_case_independent_h02_exclusion_count():
+    view = _fixture()
+    view["header"]["check_exclusions"] = {
+        "excluded_checks": 2,
+        "reasons": {"recipient_authority_unissued": 2},
+    }
+    html = benchmark_pdf.render(view, {"revision": 1, "view_sha256": "b" * 64})
+    assert "H02 recipient acceptance checks excluded 2 (recipient authority not issued)" in html

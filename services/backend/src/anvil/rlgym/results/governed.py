@@ -4,7 +4,7 @@ from collections import Counter
 
 from anvil.rlgym.enterprise_metrics import Profile, _binary
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.v3 import failure_codes, trace_skills
+from anvil.rlgym.v3 import failure_codes, h02_exclusion, trace_skills
 from anvil.rlgym.v3.episode_records import TRACE, VERDICT
 
 
@@ -102,6 +102,7 @@ def project(data):
     failure_map = None
     invalid_checks = Counter()
     pending_checks = Counter()
+    check_exclusions = Counter()
     missing = unavailable("No verified v3 verdict was saved for this episode")
     ordered = {
         case_id: index
@@ -144,6 +145,13 @@ def project(data):
                 row["failure_primary"] = causes["primary"]
                 row["failure_checks"] = causes["checks"]
             case = verdict["case"]
+            if sealed.get("governed_check_exclusions"):
+                excluded = h02_exclusion.report_rows(
+                    sealed, verdict, episode_id, episode["case_id"], data.manifest_sha256
+                )
+                if excluded:
+                    row["excluded_checks"] = excluded
+                    check_exclusions.update(check["reason"] for check in excluded)
             withheld = sealed.get("governed_withheld_control") or {}
             studio = sealed.get("studio_sealed") or {}
             rehearsal = sealed.get("ordinary_native_observation") or {}
@@ -205,6 +213,16 @@ def project(data):
     return {
         "rows": rows,
         "verdict_counts": dict(sorted(counts.items())),
+        **(
+            {
+                "check_exclusions": {
+                    "excluded_checks": sum(check_exclusions.values()),
+                    "reasons": dict(check_exclusions),
+                }
+            }
+            if check_exclusions
+            else {}
+        ),
         **({"failure_code_mapping": failure_map} if failure_map else {}),
         **(
             {
