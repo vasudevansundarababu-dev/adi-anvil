@@ -2,7 +2,13 @@
 
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.v3 import compiled_bundle, ordinary_query_replays, ordinary_review, plan_validate
+from anvil.rlgym.v3 import (
+    compiled_bundle,
+    narrative_rubric,
+    ordinary_query_replays,
+    ordinary_review,
+    plan_validate,
+)
 from anvil.rlgym.v3.fixture_evaluators import plugin_adapter
 from anvil.rlgym.v3.grade import PATH_PARTS, GradedCase, grade_case
 
@@ -88,17 +94,32 @@ def grade(
         load_snapshot,
     )
     state, reference, review_context, pending = None, None, {}, ()
-    active_reviews = {
+    applicable_checks = {
         row["check_id"]
         for row in case_truth["expected"]
         if row["applies"] and row.get("status") not in {"deferred", "not_applicable"}
     }
     if any(
-        check["result_type"] == "human_review" and check["id"] in active_reviews for check in checks
+        check["result_type"] == "human_review" and check["id"] in applicable_checks
+        for check in checks
     ):
         state, reference, review_context, pending = ordinary_review.evaluate(
             review_observation, case_truth, tables, checks, execution
         )
+    narrative_rubrics = inputs.get("narrative_rubrics") or {}
+    by_id = {check["id"]: check for check in checks}
+    for binding in envelope["evaluator_configs"]:
+        cid = binding["check_id"]
+        if (
+            cid in applicable_checks
+            and binding["config"].get("compare") == narrative_rubric.COMPARE
+        ):
+            require(
+                narrative_rubric.qualified(narrative_rubrics.get(cid), set(by_id[cid]["clauses"])),
+                "CONTENT_BLOCKED",
+                "Ordinary narrative grading requires the exact protected rubric without source gaps",
+                check_id=cid,
+            )
     evaluate_plugin = plugin_adapter(compiled["artifacts"], {"compile_inputs": inputs}, manifests)
     grading = grade_case(
         trace,
@@ -119,6 +140,7 @@ def grade(
             },
             "execution_goal_reached": status["goal_reached"],
             "query_replays": query_replays,
+            "narrative_rubrics": narrative_rubrics,
             **review_context,
         },
         plugin_grade=evaluate_plugin,
@@ -164,6 +186,13 @@ def _checks(tables, envelope, domain, truth):
             not relevant
             or (
                 configs[cid]["kind"] != "judge"
+                and (
+                    by_id[cid]["result_type"] != "free_text"
+                    or (
+                        configs[cid]["kind"] == "field_match"
+                        and configs[cid]["config"].get("compare") == narrative_rubric.COMPARE
+                    )
+                )
                 and (configs[cid]["kind"] != "state" or by_id[cid]["result_type"] == "human_review")
                 and set(paths) <= set(PATH_PARTS)
             ),

@@ -645,3 +645,53 @@ def test_req_v5_a131_entire_missing_review_snapshot_is_pending(admitted):
     actual = ordinary_grader.grade(**admitted)
     assert actual.verdict["case"]["status"] == "EXCLUDED"
     assert actual.pending_checks[0]["reason"] == "review_history_missing"
+
+
+def test_req_v2_a133_ordinary_grader_reports_elements_without_disclosing_prose_or_reference(
+    admitted,
+):
+    compiled = admitted["compiled"]
+    envelope = compiled["envelope"]
+    prior = envelope["readable_tables_ref"].rsplit("/", 1)[-1]
+    tables = compiled["artifacts"].pop(prior)
+    tables["authoring_procedure"]["bindings"][0]["result_type"] = "free_text"
+    digest = jcs_sha256(tables)
+    envelope["readable_tables_ref"] = f"/api/v1/compiled-bundle-artifacts/{digest}"
+    compiled["artifacts"][digest] = tables
+    envelope["evaluator_configs"][0]["config"]["compare"] = "required_elements"
+    bundle_sha = compiled_bundle.bundle_sha256(envelope)
+    compiled["bundle_sha256"] = compiled["receipt"]["bundle_sha256"] = bundle_sha
+    output = {"text": "Case for Sample Observer.", "elements": {"subject": "Sample Observer"}}
+    admitted["trace"]["check_results"][0]["value"] = output
+    admitted["execution"] = replace(
+        admitted["execution"], trace_sha256=jcs_sha256(admitted["trace"])
+    )
+    protected = admitted["protected"]
+    protected["bundle_sha256"] = bundle_sha
+    body = {
+        "normalization": "unicode_nfkc_casefold_v1",
+        "elements": [
+            {
+                "id": "subject",
+                "clause_id": "pol-1",
+                "source_sha256": "b" * 64,
+                "source_locator": "clause 1",
+                "comparison": "exact",
+                "value": "Sample Observer",
+            }
+        ],
+    }
+    protected["compile_inputs"]["narrative_rubrics"] = {
+        "quality": {**body, "receipt_sha256": jcs_sha256(body)},
+    }
+    admitted["protected_sha256"] = jcs_sha256(protected)
+    result = ordinary_grader.grade(**admitted)
+    assert result.verdict["case"]["case_pass"]
+    assert result.narrative_checks[0]["elements"] == [
+        {"element_id": "subject", "clause_id": "pol-1", "value": "pass", "presence": "pass"}
+    ]
+    assert "Sample Observer" not in str(result)
+    del protected["compile_inputs"]["narrative_rubrics"]
+    admitted["protected_sha256"] = jcs_sha256(protected)
+    with pytest.raises(GymError, match="protected rubric without source gaps"):
+        ordinary_grader.grade(**admitted)

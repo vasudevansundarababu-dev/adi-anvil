@@ -144,6 +144,11 @@ def project(data):
                 row["failure_primary"] = causes["primary"]
                 row["failure_checks"] = causes["checks"]
             case = verdict["case"]
+            narrative = sealed.get("governed_narrative_checks") or {}
+            if case["status"] == "scored" and narrative.get("verdict_sha256") == jcs_sha256(
+                verdict
+            ):
+                row["narrative_checks"] = narrative["checks"]
             invalid = sealed.get("governed_invalid_checks") or {}
             if case["status"] in {"INVALID", "EXCLUDED"} and invalid.get(
                 "verdict_sha256"

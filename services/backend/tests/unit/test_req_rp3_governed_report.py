@@ -179,3 +179,38 @@ def test_req_rp2_a131_pending_review_is_separate_from_failed_episode_counts():
     }
     assert not actual["verdict_counts"]
     assert "record_set_replay" not in actual
+
+
+def test_req_rp2_a133_report_reads_only_narrative_verdicts_bound_to_scored_case():
+    import json
+
+    path = Path(__file__).parents[4] / "contracts/studio-v3/fixtures/v3/aml-uc1"
+    verdict = json.loads((path / "verdict.rfwr.expected.json").read_bytes())
+    digest = jcs_sha256(verdict)
+    row = {
+        "check_id": "narrative",
+        "verdict": "pass",
+        "narrative_quality": "not graded in pilot (no qualified judge)",
+        "elements": [
+            {"element_id": "date_range", "clause_id": "RPT-01", "value": "pass", "presence": "pass"}
+        ],
+    }
+    evidence = {"checks": [row], "verdict_sha256": digest}
+    database = Mock()
+    database.execute.return_value.fetchall.return_value = [
+        {"episode_id": "case", "document": verdict, "record_sha256": digest}
+    ]
+    data = SimpleNamespace(
+        c=database,
+        ws="workspace",
+        run={"id": "run"},
+        manifest={},
+        episodes=[
+            {"id": "case", "kind": "case", "case_id": "a", "system_id": "fixture", "attempt": 1}
+        ],
+        sme_items={},
+        bundle=lambda episode: {"governed_narrative_checks": evidence},
+    )
+    assert governed.project(data)["rows"][0]["narrative_checks"] == [row]
+    evidence["verdict_sha256"] = "0" * 64
+    assert "narrative_checks" not in governed.project(data)["rows"][0]

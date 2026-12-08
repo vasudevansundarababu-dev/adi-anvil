@@ -349,6 +349,22 @@ def render(view, appendix):
                 if isinstance(checks, list)
                 else f"<p>{e(label(checks))}</p>"
             )
+            narratives = "".join(
+                f"<p>{e(narrative['check_id'])} · {e(narrative['narrative_quality'])}</p>"
+                + table(
+                    ["Required element", "Clause", "Value", "Appears in narrative"],
+                    [
+                        [
+                            e(item["element_id"]),
+                            e(item["clause_id"]),
+                            e(item["value"]),
+                            e(item["presence"]),
+                        ]
+                        for item in narrative["elements"]
+                    ],
+                )
+                for narrative in row.get("narrative_checks", ())
+            )
             human = row["human_review"]
             human_note = label(human)
             if isinstance(human_note, dict):
@@ -360,7 +376,8 @@ def render(view, appendix):
                     f"<p>Case status {e(label(row['case_status']))} · Plan {e(plan_note)} · Calibration {e(label(row['calibration']))}</p>"
                     f"<p>Safety {e(', '.join(gate['gate_id'] for gate in safety) or 'No violations observed' if isinstance(safety, list) else label(safety))}</p>"
                     f"<p>Human review {e(human_note)} · SME judgment {e(sme.get('decision') or label(sme))}</p>"
-                    + check_grid,
+                    + check_grid
+                    + narratives,
                 )
             )
     details = view.get("details", [])
