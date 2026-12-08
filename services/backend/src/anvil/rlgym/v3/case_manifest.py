@@ -64,6 +64,27 @@ class Case(BaseModel):
     synthetic_fields: list[NonEmpty] | None = None
     fixture_parameters: list[FixtureParameter] | None = None
     review_evidence_sha256: Digest | None = None
+    compile_inputs_digest: Digest | None = None
+
+
+class GozenInputs(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    row_type: NonEmpty
+    project: dict
+    facts: dict
+    available: dict[str, bool]
+    deferred: dict[str, bool] | None = None
+    policy_facts: dict | None = None
+    missing_policy_facts: list[NonEmpty] | None = None
+
+
+class CaseCompileInputs(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    schema_version: Literal["studio.case-compile-inputs.v1"]
+    bundle_sha256: Digest
+    case_id: NonEmpty
+    case_truth_sha256: Digest
+    compile_inputs: GozenInputs
 
 
 class CaseManifest(BaseModel):
@@ -233,6 +254,35 @@ def planning_cases(manifest, artifact, truth):
             "The grading plan problem is malformed",
         )
         rows[case.case_id] = problem
+    return rows
+
+
+def compiled_case_inputs(manifest):
+    """Read release-pinned compiler facts into the private grader process only."""
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    rows = {}
+    for case in manifest.cases:
+        digest = case.compile_inputs_digest
+        if not digest:
+            continue
+        document = integrations.studio_release_case_artifact("case-truth", digest)
+        try:
+            parsed = CaseCompileInputs.model_validate(document)
+        except ValidationError:
+            raise GymError(
+                "VALIDATION_FAILED", "Malformed protected release compile inputs"
+            ) from None
+        require(
+            jcs_sha256(document) == digest
+            and parsed.bundle_sha256 == manifest.bundle_sha256
+            and parsed.case_id == case.case_id
+            and parsed.case_truth_sha256 == case.truth_digest
+            and parsed.compile_inputs.row_type == case.application_type,
+            "HASH_MISMATCH",
+            "Protected compile inputs do not match the exact release case",
+        )
+        rows[case.case_id] = document["compile_inputs"]
     return rows
 
 

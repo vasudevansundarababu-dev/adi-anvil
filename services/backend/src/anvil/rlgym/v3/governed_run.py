@@ -304,6 +304,11 @@ def start(ctx, body, check, *, launch_key=None):
         "artifact": frozen["artifact"],
         "artifact_sha256": jcs_sha256(frozen["artifact"]),
         "reset_by_case": frozen["reset_by_case"],
+        **(
+            {"compile_inputs_by_case": frozen["compile_inputs_by_case"]}
+            if frozen.get("compile_inputs_by_case")
+            else {}
+        ),
     }
     worker_sha256 = governed_worker.store_inputs(ctx.c, ctx.ws, run_id, worker_document)
     manifest = {
@@ -549,6 +554,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         manifest_sha256=manifest_sha,
     )
     problems = case_manifest.planning_cases(manifest, artifact, qualified.truth)
+    compile_inputs = case_manifest.compiled_case_inputs(manifest)
     from anvil.rlgym import integrations
     from anvil.rlgym.runs import content, openenv
     from anvil.rlgym.v3 import governed_worker
@@ -589,6 +595,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         "manifest_sha256": manifest_sha,
         "artifact": artifact,
         "planning_problems": problems,
+        "compile_inputs_by_case": compile_inputs,
         "environment": env,
         "reset_by_case": reset_by_case,
         "project_name": project["name"],
