@@ -1,0 +1,1277 @@
+{
+  "source": "services/backend/src/anvil/api.py:44",
+  "routes": [
+    {
+      "method": "DELETE",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/callback"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/login"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/health"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/me"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/artifacts/{aid}/content"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/cases/{rid}/readiness"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/dataset-versions/{vid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/dataset-versions/{vid}/tasks"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/delivery-approvals"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/diagnostics"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/episodes/{eid}/evidence"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/evaluations"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/evaluations/options"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/evaluations/{pid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/factory"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/factory/profiles"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/factory/recommendations/{rid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/fixture-senders"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/graph"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/harbor-agent-connections"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/harbor-agent-plans/{pid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/harbor-checks/{hid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/harbor-packages/{pid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/harbor-packages/{pid}/checks"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/members"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/objectives/{oid}/task-imports"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/praxis-sources"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/praxis-sources/{sid}/packages"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/providers"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/reports/{rid}/download/{name}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/reviews"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/reviews/{eid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/runs"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/runs/{rid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/runs/{rid}/marketing"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/sales-contacts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/sales-deliveries"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/sales-deliveries/{did}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/sales-kits"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/sales-kits/{kid}/download/{name}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/task-imports/{iid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/credentials"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/diagnostic-runs"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/diagnostic-runs/{rid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/diagnostic-runs/{rid}/results"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/diagnostic-runs/{rid}/results/{eid}/output"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/diagnostic-tasks"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/executable-imports/{iid}/revisions/{rid}/code"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/executable-imports/{iid}/revisions/{rid}/notebook"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/execution-groups"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/execution-groups/{gid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/frameworks"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/import-generation/settings"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/models"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/models/{cid}/configuration"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/models/{cid}/versions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/packages"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/people"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/preparations"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/preparations/{pid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/presets"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/resources/{rid}/versions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/revisions/{vid}/editor"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/runs"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/runs/{rid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/runs/{rid}/evidence/{aid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/tasks"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/tasks/{sid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/workspace/tasks/{sid}/executable-import"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/{collection}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/{project}/{collection}/{rid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/rlgym/me"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/actions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/actions/{job_id}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/catalog/contracts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/catalog/environments"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/catalog/environments/{vid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/catalog/evaluators"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/catalog/evaluators/{cid}/versions/{version}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/catalog/frameworks"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/catalog/rubrics"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/comparisons"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/episodes/{episode_id}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/episodes/{episode_id}/compare"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/evaluators/plugins"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/evaluators/{cid}/impact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/frameworks/{fid}/impact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/help"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/hf/models/{repo:path}/revisions/latest"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/home"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/inbox-items"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/keys"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/live/approval-defaults"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/live/approvals"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/model-sets"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/packages"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/packages/{package_id}/download"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/projects"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/projects/{pid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/projects/{pid}/exports"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/projects/{pid}/grader-drafts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/projects/{pid}/leaderboard"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/projects/{pid}/selection-rules"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/projects/{pid}/selection-rules/{alias}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/projects/{pid}/suites"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/projects/{pid}/tasks"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/projects/{pid}/tasks/{task_id}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/runner-settings"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/runs"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/draft-passes/{pass_id}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/episodes"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/report"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/report/benchmark"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/report/cases"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/report/cases/{episode_id}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/report/drill"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/report/jobs"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/report/pdf/{revision}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/skill-compare"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/sme-review"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/verification"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/selection/preview"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/sme-review-batches/{batch_id}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/bulletin-blind-run"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/case-properties"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/case-set"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/cases"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/cases/{case_id}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/coverage"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/edge-catalog"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/environment-options"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/lookup-run"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/probe-invents-run"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/reference"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/ts-categories"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/verification-jobs"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/systems"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/systems/endpoint-limits"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/systems/form-defaults"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/systems/{sid}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/templates"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/templates/{tid}/versions/{version}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/templates/{tid}/versions/{version}/workflow"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/todo"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/users"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/workspaces/{ws}/users/{uid}/history"
+    },
+    {
+      "method": "GET",
+      "path": "/docs"
+    },
+    {
+      "method": "GET",
+      "path": "/docs/oauth2-redirect"
+    },
+    {
+      "method": "GET",
+      "path": "/openapi.json"
+    },
+    {
+      "method": "GET",
+      "path": "/redoc"
+    },
+    {
+      "method": "HEAD",
+      "path": "/docs"
+    },
+    {
+      "method": "HEAD",
+      "path": "/docs/oauth2-redirect"
+    },
+    {
+      "method": "HEAD",
+      "path": "/openapi.json"
+    },
+    {
+      "method": "HEAD",
+      "path": "/redoc"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/projects/{project}/cases/{rid}/readiness/{item}"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/projects/{project}/evaluations/{pid}"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/projects/{project}/{collection}/{rid}/draft"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/workspaces/{ws}/runner-settings"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/workspaces/{ws}/users/{uid}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/logout"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/artifacts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/cases/{rid}/rights"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/connections/{cid}/approvals"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/episodes/{eid}/adjudicate"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/episodes/{eid}/assessments"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/episodes/{eid}/resolve-issue"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/episodes/{eid}/review-issues"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/evaluations"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/evaluations/{pid}/decision"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/evaluations/{pid}/submit"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/factory/benchmarks"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/factory/profile-preview"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/factory/profiles"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/factory/recommendations"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/factory/recommendations/{rid}/gap-draft"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/factory/suite-drafts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/fixture-senders"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/fixture-senders/{sid}/activate"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/fixtures/import"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/graph/rebuild"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/harbor-agent-plans/{pid}/admin-approvals"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/harbor-agent-plans/{pid}/launch"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/harbor-agent-plans/{pid}/review"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/harbor-agent-plans/{pid}/revoke-review"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/harbor-checks/{hid}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/harbor-packages/{package_id}/agent-plans"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/harbor-packages/{pid}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/harbor-packages/{pid}/checks"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/imports/validate"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/imports/{bid}/commit"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/imports/{iid}/commit-results"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/objectives/{oid}/task-imports"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/praxis-sources"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/praxis-sources/{sid}/build"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/providers/dry-run"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/providers/{provider}/config"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/reports/{rid}/build"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/runs"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/runs/{rid}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/runs/{rid}/external-results/validate"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/runs/{rid}/launch"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/runs/{rid}/paid-approvals"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/sales-contacts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/sales-contacts/{cid}/decision"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/sales-kits/{kid}/delivery-approvals"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/sales-kits/{kid}/simulate-send"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/sales-kits/{rid}/send"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/support/ask"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/task-imports/{iid}/publish"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/task-imports/{iid}/validate"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/task-imports/{iid}/{command}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/credentials"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/credentials/{cid}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/credentials/{cid}/versions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/executable-imports/{iid}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/executable-imports/{iid}/edit"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/executable-imports/{iid}/processing-rights/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/executable-imports/{iid}/rebind"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/execution-groups"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/execution-groups/{gid}/authorize"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/execution-groups/{gid}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/execution-groups/{gid}/launch"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/execution-groups/{gid}/revoke-authorization"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/frameworks"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/import-generation/settings"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/import-generation/settings/{sid}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/models"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/models/{cid}/disable"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/models/{cid}/versions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/preparations"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/presets"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/revisions/{vid}/successor"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/tasks/{sid}/environments"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/workspace/tasks/{sid}/generate"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/{collection}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/{collection}/{rid}/decisions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/{collection}/{rid}/successor"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/{collection}/{rid}/withdraw"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/{project}/{collection}/{rid}/{action}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/qualifications"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/registry-events"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/rlgym/dispatch"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/actions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/catalog/environments/{vid}/requalify"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/comparisons"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/episodes/{episode_id}/inbox-items"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/evaluators"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/evaluators/plugins"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/evaluators/plugins/{pid}/{version}/test"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/evaluators/plugins/{pid}/{version}/{target}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/evaluators/{cid}/deprecate"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/evaluators/{cid}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/evaluators/{cid}/test"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/evaluators/{cid}/versions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/frameworks/{fid}/deprecate"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/frameworks/{fid}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/grader-drafts/{draft_id}/propose"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/grader-promotions/{promotion_id}/decide"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/inbox-items"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/keys"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/keys/{kid}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/keys/{kid}/rotate"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/keys/{kid}/test"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/live/approvals"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/live/approvals/{aid}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/model-sets"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/packages"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/projects/{pid}/exports"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/projects/{pid}/grader-drafts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/projects/{pid}/suites"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/rule-overrides"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/rule-overrides/{oid}/decision"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/rule-overrides/{oid}/remove"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/runs"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/runs/admission-check"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/draft-rescore"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/report/jobs"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/report/jobs/{job_id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/report/pdf"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/rescore"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/sme-review-batches"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/runs/{run_id}/verification"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/sme-review-batches/{batch_id}/decisions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/sme-review-items/{item_id}/grader-fix"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/sme-review-items/{item_id}/validation-run"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/bulletin-blind-run"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/edge-variants"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/edge-variants/{tag}/recipe"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/lookup-run"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/more-data"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/probe-invents-run"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/reference-run"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/save"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/suggestions/{kind}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/ts/approve"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/ts/generate"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/suite-versions/{sv}/ts/review"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/suites/{suite_id}/drafts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/systems"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/systems/{sid}/disable"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/systems/{sid}/enable"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/systems/{sid}/versions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/systems/{sid}/versions/{v}/probe"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/task-imports/{tid}/reference-confirmation"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/templates/activations"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/templates/known-case-tests"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/templates/validate"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/users/invitations"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces/{ws}/users/{uid}/remove"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/projects/{project}/suites/{sid}/dataset-version"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/workspaces/{ws}/episodes/{episode_id}/diagnosis"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/workspaces/{ws}/episodes/{episode_id}/suspected-cause"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/workspaces/{ws}/projects/{pid}/evaluator-rules/{criterion}"
+    }
+  ]
+}

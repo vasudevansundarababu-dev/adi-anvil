@@ -52,6 +52,7 @@ HOSTED = {
 # Chosen per registered model version (serving.endpoint "dedicated") and just as FIXED: no free-form URL, and Together's
 # key only ever goes to Together's hosts.
 HOSTED_DEDICATED = {"together": "https://api-inference.together.ai/v1"}
+_TOGETHER_STREAM_ONLY = frozenset({"Qwen/Qwen4-Max"})
 KEY_NAMES = {
     "anthropic": "ANTHROPIC_API_KEY",
     "openai": "OPENAI_API_KEY",
@@ -331,6 +332,8 @@ class Gateway:
                 f"Provider answered {r.status_code}",
                 provider_answer(r, [v for v in headers.values() if isinstance(v, str)]),
             )
+        if body.get("stream") is True:
+            return _openai_stream(r, retries)
         return r.json()
 
     def _hf_auth(self):
@@ -548,6 +551,8 @@ class Gateway:
                 }
                 if temperature is not None:
                     body["temperature"] = temperature
+                if provider == "together" and model_id in _TOGETHER_STREAM_ONLY:
+                    body["stream"] = True
                 return _openai(
                     self._postr(
                         retries,
@@ -555,7 +560,8 @@ class Gateway:
                         f"{hosted_base(provider, serving)}/chat/completions",
                         {"Authorization": f"Bearer {key.get_secret_value()}"},
                         body,
-                    )
+                    ),
+                    together=provider == "together",
                 )
             if provider == "openai":
                 body = {
@@ -916,8 +922,82 @@ def split_thinking(content):
     return text.strip(), thought or None
 
 
-def _openai(data):
+def _openai_stream(response, retries):
+    """Assemble one streamed completion with its provider-reported usage."""
+    content, reasoning = [], []
+    usage = model = request_id = finish = None
+    done = False
+    try:
+        if response.headers.get("Content-Type", "").split(";", 1)[0] != "text/event-stream":
+            raise ValueError("Expected an event stream")
+        for line in response.iter_lines():
+            if not line.startswith("data:"):
+                continue
+            data = line.removeprefix("data:").strip()
+            if data == "[DONE]":
+                done = True
+                break
+            event = json.loads(data)
+            if event.get("error"):
+                raise ValueError("Provider reported an in-stream error")
+            if event.get("id") and request_id and event["id"] != request_id:
+                raise ValueError("Mixed completion identities")
+            request_id = event.get("id") or request_id
+            model = event.get("model") or model
+            if event.get("usage") is not None:
+                usage = event["usage"]
+            for choice in event.get("choices", ()):
+                if choice.get("index", 0) != 0:
+                    raise ValueError("Unexpected additional completion")
+                delta = choice.get("delta") or {}
+                content.append(delta.get("content") or "")
+                reasoning.append(delta.get("reasoning") or delta.get("reasoning_content") or "")
+                finish = choice.get("finish_reason") or finish
+        if (
+            not done
+            or not finish
+            or any(
+                _reported(usage or {}, name) is None
+                for name in ("prompt_tokens", "completion_tokens")
+            )
+        ):
+            raise ValueError("Missing terminal status or billable usage")
+        message = {"content": "".join(content), "reasoning": "".join(reasoning)}
+    except (AttributeError, TypeError, ValueError):
+        # A successful HTTP status alone does not settle a possibly charged request.
+        raise Ambiguous(
+            "Provider stream did not establish a completed and metered response; not retried",
+            {"retries": list(retries)} if retries else None,
+        ) from None
+    return {
+        "id": request_id,
+        "model": model,
+        "usage": usage,
+        "choices": [{"message": message, "finish_reason": finish}],
+    }
+
+
+def _openai(data, *, together=False):
     usage = data.get("usage") or {}
+    prompt = _reported(usage, "prompt_tokens")
+    details = usage.get("prompt_tokens_details")
+    cache = _reported(details, "cached_tokens")
+    settled_cache = 0
+    invalid_cache = False
+    if together:
+        flat_cache = _reported(usage, "cached_tokens")
+        invalid_cache = (
+            ("cached_tokens" in usage and flat_cache is None)
+            or (isinstance(details, dict) and "cached_tokens" in details and cache is None)
+            or (cache is not None and flat_cache is not None and cache != flat_cache)
+        )
+        if cache is None:
+            cache = flat_cache
+        if cache is not None:
+            invalid_cache |= prompt is None or cache > prompt
+        if invalid_cache:
+            cache = None
+        settled_cache = cache or 0
     choice = (data.get("choices") or [{}])[0]
     message = choice.get("message") or {}
     text, thought = split_thinking(message.get("content") or "")
@@ -934,18 +1014,19 @@ def _openai(data):
     ]
     return Completion(
         text=text,
-        tokens_in=int(usage.get("prompt_tokens") or 0),
+        tokens_in=int(usage.get("prompt_tokens") or 0) - settled_cache,
         tokens_out=int(usage.get("completion_tokens") or 0),
         model_returned=data.get("model"),
         request_id=data.get("id"),
         finish_reason=choice.get("finish_reason"),
         raw_usage=usage,
+        cache_read_tokens=settled_cache,
         reasoning="\n\n".join(v for v in (field, thought) if v) or None,
         reasoning_source=" and ".join(sources) or None,
         report_usage=_report_usage(
-            _reported(usage, "prompt_tokens"),
+            None if invalid_cache else prompt,
             _reported(usage, "completion_tokens"),
-            _reported(usage.get("prompt_tokens_details") or {}, "cached_tokens"),
+            cache,
             input_includes_cache=True,
         ),
     )
