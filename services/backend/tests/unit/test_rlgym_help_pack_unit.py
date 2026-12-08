@@ -186,8 +186,8 @@ QUESTIONS = [
     ),
     (
         "admin-templates",
-        "How do I ask Studio for a new case kind?",
-        "TEMPLATES: Send to Studio inbox",
+        "Where are the compiled scoring checks?",
+        "TEMPLATES: Compiled scoring",
     ),
     ("admin-users", "What can a Viewer profile do?", "USERS: Profiles"),
     ("admin-users", "How does an invite work?", "USERS: Invite"),
