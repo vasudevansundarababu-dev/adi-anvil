@@ -5,6 +5,7 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
+from anvil.rlgym.common import require
 from anvil.rlgym.enterprise_metrics import TELEMETRY
 from anvil.rlgym.live import approvals, scripted_ledger
 from anvil.rlgym.plugins.contract import jcs, jcs_sha256
@@ -124,6 +125,42 @@ def timing_evidence(commands, sealed_calls, sealed_clock):
         else "no_valid_action",
         "completion_ms": completions,
     }
+
+
+def evidence_pin(turns, timing):
+    """Freeze present ledger rows and clock evidence together without extra telemetry fields."""
+    require(
+        isinstance(turns, (tuple, list))
+        and all(isinstance(turn, scripted_ledger.ScriptedTurn) for turn in turns),
+        "HASH_MISMATCH",
+        "The scripted meter needs typed turn records",
+    )
+    require(
+        isinstance(timing, dict) and (not timing or bool(turns)),
+        "HASH_MISMATCH",
+        "The scripted meter clock needs the same attempt's turn records",
+    )
+    if timing:
+        require(
+            timing.keys() == {"first_valid_ms", "first_action_status", "completion_ms"}
+            and (
+                type(timing["first_valid_ms"]) is int
+                and timing["first_valid_ms"] >= 0
+                and timing["first_action_status"] == "recorded"
+                or timing["first_valid_ms"] is None
+                and timing["first_action_status"] in ("no_valid_action", "missing_validation")
+            )
+            and isinstance(timing["completion_ms"], dict)
+            and all(
+                isinstance(kind, str) and kind and type(value) is int and value >= 0
+                for kind, value in timing["completion_ms"].items()
+            ),
+            "HASH_MISMATCH",
+            "The scripted meter clock contains unsupported timing evidence",
+        )
+    if not turns:
+        return None
+    return {"turns_sha256": scripted_ledger.pin(turns), "timing_sha256": jcs_sha256(timing)}
 
 
 def persist(c, ws, run_id, episode_id, turns):

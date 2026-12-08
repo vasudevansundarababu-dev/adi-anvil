@@ -223,6 +223,7 @@ def start(ctx, check):
 
 def _verified_attempts(inputs, attempts):
     """Refuse an unsealed grade, reused reset or evidence detached from admitted inputs."""
+    from anvil.rlgym.live import replay_meter
     from anvil.rlgym.v3 import episode_records
     from anvil.rlgym.v3.grade import GradedCase
 
@@ -233,6 +234,14 @@ def _verified_attempts(inputs, attempts):
     for row in attempts:
         evidence = row.get("_native_evidence")
         grade = row.get("_check_grade")
+        meter = replay_meter.evidence_pin(
+            row.get("_scripted_turns", ()), row.get("_scripted_timing", {})
+        )
+        require(
+            meter == (evidence or {}).get("scripted_metering"),
+            "HASH_MISMATCH",
+            "The scripted meter does not match the same sealed native attempt",
+        )
         if evidence is None and grade is None:
             continue
         require(

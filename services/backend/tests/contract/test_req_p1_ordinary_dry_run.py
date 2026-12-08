@@ -1,7 +1,10 @@
 from types import SimpleNamespace
 from uuid import UUID
 
-from anvil.rlgym.v3 import dry_run
+import pytest
+
+from anvil.rlgym.common import GymError
+from anvil.rlgym.v3 import dry_run, ordinary_rehearsal
 
 HASH = "a" * 64
 ACTIVATION = "00000000-0000-4000-a000-000000000001"
@@ -132,3 +135,98 @@ def test_req_p1_a133_scripted_actor_cannot_use_single_report_as_required_element
         )["value"]
         == observed["report.narrative"]
     )
+
+
+def _metered_native_attempt():
+    from anvil.rlgym.live import scripted_ledger
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    case = SimpleNamespace(
+        case_id="case-1",
+        reset_digest="a" * 64,
+        truth_digest="b" * 64,
+        planning_problem_digest="c" * 64,
+    )
+    evidence = {
+        "schema": "rlgym.ordinary-native-observation.v1",
+        "case_id": case.case_id,
+        "attempt": 1,
+        "reset_digest": case.reset_digest,
+        "reset_generation": 1,
+        "episode_id": "native-1",
+        "studio_trace_sha256": "d" * 64,
+        "elapsed_native_ms": 12,
+        "actor_tool_steps": 1,
+        "sealed_calls": [{"sequence": 1}],
+        "trace": None,
+    }
+    turns = tuple(
+        scripted_ledger.ScriptedTurn(
+            1, 1, 6, 7, 33, "e" * 64, "f" * 64, card, "Local pinned tokenizer", True
+        )
+        for card in scripted_ledger.PILOT_PRICE_CARDS.values()
+    )
+    timing = {
+        "first_valid_ms": 12,
+        "first_action_status": "recorded",
+        "completion_ms": {"done": 33},
+    }
+    evidence["scripted_metering"] = {
+        "turns_sha256": scripted_ledger.pin(turns),
+        "timing_sha256": jcs_sha256(timing),
+    }
+    row = {
+        **{
+            key: evidence[key]
+            for key in (
+                "case_id",
+                "attempt",
+                "reset_digest",
+                "reset_generation",
+                "studio_trace_sha256",
+            )
+        },
+        "truth_digest": case.truth_digest,
+        "planning_problem_digest": case.planning_problem_digest,
+        "tool_count": 1,
+        "_native_evidence": evidence,
+        "_native_evidence_sha256": jcs_sha256(evidence),
+        "_scripted_turns": turns,
+        "_scripted_timing": timing,
+    }
+    return {"manifest": SimpleNamespace(cases=[case])}, row
+
+
+def test_req_g4_a134_exact_native_scripted_metering_is_admitted():
+    inputs, row = _metered_native_attempt()
+    ordinary_rehearsal._verified_attempts(inputs, [row])
+
+
+@pytest.mark.parametrize(
+    "tamper", ["clock", "turns", "unbound", "no_native", "malformed", "drop_timing"]
+)
+def test_req_g4_a134_scripted_metering_must_match_its_own_native_attempt(tamper):
+    from dataclasses import replace
+
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    inputs, row = _metered_native_attempt()
+    if tamper == "clock":
+        row["_scripted_timing"]["first_valid_ms"] = 0
+    if tamper == "turns":
+        turns = row["_scripted_turns"]
+        row["_scripted_turns"] = (replace(turns[0], tokens_in=91), *turns[1:])
+    if tamper == "unbound":
+        row["_native_evidence"].pop("scripted_metering")
+        row["_native_evidence_sha256"] = jcs_sha256(row["_native_evidence"])
+    if tamper == "no_native":
+        row.pop("_native_evidence")
+    if tamper == "malformed":
+        timing = row["_scripted_timing"]
+        timing["tool_steps"] = 0
+        row["_native_evidence"]["scripted_metering"]["timing_sha256"] = jcs_sha256(timing)
+        row["_native_evidence_sha256"] = jcs_sha256(row["_native_evidence"])
+    if tamper == "drop_timing":
+        row.pop("_scripted_timing")
+    with pytest.raises(GymError, match="scripted meter"):
+        ordinary_rehearsal._verified_attempts(inputs, [row])

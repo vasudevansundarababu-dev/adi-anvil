@@ -1062,6 +1062,9 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             metered = replay_meter.count_turns(case.case_id, commands, sealed_calls, replay_clock)
             if metered:
                 replay_timing = replay_meter.timing_evidence(commands, sealed_calls, replay_clock)
+                native_evidence["scripted_metering"] = replay_meter.evidence_pin(
+                    metered, replay_timing
+                )
         return {
             "case_id": case.case_id,
             "attempt": attempt["attempt"],
