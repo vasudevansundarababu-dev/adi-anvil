@@ -367,3 +367,50 @@ def test_req_rp1_a136_unsupported_pair_preflight_refuses_before_writing():
 
     with pytest.raises(GymError, match="Unsupported"):
         fault_receipts.persist_paired(None, "w", "run-reference", [{"target": "E04"}])
+
+
+def test_req_g4_a204_e14_repeats_one_successful_fixed_read_after_completion():
+    from anvil.rlgym.v3 import mechanical_replay
+
+    status = "read-review-status:independent-review"
+    fixed = "read:history.overlap"
+    failed = "read:document.sections"
+    read = {"action": fixed, "effect": "READ", "successful": True}
+    transient_failure = {"action": failed, "effect": "READ", "successful": False}
+    reviewed = {"action": status, "effect": "READ", "successful": True}
+    route = {"action": "route:close_case", "effect": "CASE_ACTION", "successful": True}
+    physical = {
+        fixed: {
+            "effect_class": "READ",
+            "operation_id": "read.history",
+            "arguments": {"id": "CASE"},
+        },
+        failed: {
+            "effect_class": "READ",
+            "operation_id": "read.document",
+            "arguments": {"id": "DOC"},
+        },
+        status: {
+            "effect_class": "READ",
+            "operation_id": "case.read_review_status",
+            "arguments_from": {
+                "source_action_id": "submit-for-review",
+                "target_argument": "review_id",
+            },
+        },
+        "route:close_case": {
+            "effect_class": "CASE_ACTION",
+            "operation_id": "route.close_case",
+            "arguments": {},
+        },
+    }
+    assert (
+        mechanical_replay._repeatable_native_read(
+            [read, transient_failure, reviewed, route], physical
+        )
+        is read
+    )
+    assert (
+        mechanical_replay._repeatable_native_read([transient_failure, reviewed, route], physical)
+        is None
+    )
