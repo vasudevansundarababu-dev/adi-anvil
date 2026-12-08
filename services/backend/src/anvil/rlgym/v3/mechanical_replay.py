@@ -449,7 +449,7 @@ def _grade_review_submission(proof, case, state, submitted, package):
 def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
     artifact = proof["_artifact"]
     pins = artifact["environment_action_bindings"]
-    from anvil.rlgym.v3 import native_metric_events, withheld_control
+    from anvil.rlgym.v3 import native_metric_events, ordinary_rename, withheld_control
 
     withheld = ((proof.get("_withheld_mount") or {}).get("cases", {}).get(case.case_id) or {}).get(
         "withheld_control"
@@ -498,6 +498,16 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         from anvil.rlgym.v3 import observed_checks
 
         compiler_inputs = proof.get("_compile_inputs", {})
+        private = (
+            compiler_inputs.get(case.case_id, {}).get("document", {}).get("compile_inputs", {})
+        )
+        rename = private.get("rename_projection")
+        presentation = (
+            ordinary_rename.for_case(rename, case.model_dump(), prepared, artifact)
+            if ordinary
+            else None
+        )
+        renamed_observations = []
         active_evaluators = {
             item["check_id"]: item
             for item in proof.get("_compiled", {}).get("envelope", {}).get("evaluator_configs", ())
@@ -702,6 +712,15 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                     **{key: package[key] for key in ("rationale", "evidence_refs")},
                     "recommendation": recommendation,
                 }
+            if presentation:
+                shown_action = presentation.aliases.tools[step]
+                inverse_action = presentation.canonical_action({"tool": shown_action})["tool"]
+                require(
+                    inverse_action == step,
+                    "HASH_MISMATCH",
+                    "The renamed actor operation is not reversible",
+                )
+                step = inverse_action
             result = (
                 simulated.step(step, actor_review_package=outgoing)
                 if ordinary
@@ -733,6 +752,17 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 action=step,
             )
             observed = result["observed"]
+            if presentation:
+                shown = presentation.public_observation(step, {"output": observed["output"]})
+                require(
+                    presentation.canonical_observation(step, shown)
+                    == {"output": observed["output"]},
+                    "HASH_MISMATCH",
+                    "The renamed actor observation is not reversible to its native tool reply",
+                )
+                renamed_observations.append(
+                    {"actor_operation": shown_action, "sha256": jcs_sha256(shown)}
+                )
             if ordinary:
                 commands.append(
                     {
@@ -1004,6 +1034,17 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "verdict_sha256": jcs_sha256(grade.verdict) if grade is not None else None,
                 **({"metric_events": metric_attempt} if metric_attempt else {}),
                 **({"withheld_control": withheld_receipt} if withheld_receipt else {}),
+                **(
+                    {
+                        "rename_projection": {
+                            "projection_sha256": rename["sha256"],
+                            "observations": len(renamed_observations),
+                            "actor_trace_sha256": jcs_sha256(renamed_observations),
+                        }
+                    }
+                    if presentation
+                    else {}
+                ),
             }
             if ordinary
             else None

@@ -80,6 +80,7 @@ class GozenInputs(BaseModel):
     narrative_rubrics: dict[str, dict] | None = None
     metric_events: dict | None = None
     withheld_control: dict | None = None
+    rename_projection: dict | None = None
 
 
 class CaseCompileInputs(BaseModel):

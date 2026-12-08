@@ -6,7 +6,14 @@ from jsonschema import Draft202012Validator
 
 from anvil.rlgym.common import require
 from anvil.rlgym.live.agent import live_agent
-from anvil.rlgym.v3 import episode_records, failure_codes, native_metric_events, withheld_control
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.v3 import (
+    episode_records,
+    failure_codes,
+    native_metric_events,
+    ordinary_rename,
+    withheld_control,
+)
 from anvil.rlgym.v3.environment_actions import REVIEW_PACKAGE_ARGUMENTS, BoundOpenEnv
 from anvil.rlgym.v3.grade import GradedCase
 from anvil.rlgym.v3.plan_gate import PlanGate
@@ -30,6 +37,7 @@ def execute(
     recorded_checks=None,
     metric_case=False,
     withheld=None,
+    presentation=None,
 ):
     """Collect a real trace from a governed episode. The provider never receives grader truth."""
     require(
@@ -117,6 +125,7 @@ def execute(
         max_tool_calls=max_tool_calls,
         plan_gate=gate,
         output_schema=output_fields,
+        **({"presentation": presentation} if presentation else {}),
     )
     records, outputs, observed_facts = [], {}, []
     native_calls, metric_steps = [], []
@@ -201,7 +210,6 @@ def execute(
     )
     sealed = bound.seal()
     if recorded_checks is not None:
-        from anvil.rlgym.plugins.contract import jcs_sha256
         from anvil.rlgym.v3.observed_checks import provenance
 
         native = sealed.get("studio_evidence") or {}
@@ -232,6 +240,22 @@ def execute(
         }
     return {
         "trace_v1": trace,
+        **(
+            {
+                "actor_rename_interface_sha256": jcs_sha256(
+                    {
+                        "messages": log["messages"],
+                        "observations": [
+                            turn["observation_shown"]
+                            for turn in log["turns"]
+                            if "observation_shown" in turn
+                        ],
+                    }
+                )
+            }
+            if presentation
+            else {}
+        ),
         **({"governed_withheld_control": withheld_evidence} if withheld_evidence else {}),
         "outputs": outputs,
         "review_evidence": (sealed.get("collections") or {}).get("case_review"),
@@ -584,6 +608,8 @@ def perform(
     private = resolved_grading.protected["compile_inputs"] if recorder else {}
     scope = private.get("metric_events")
     withheld = private.get("withheld_control")
+    rename = private.get("rename_projection")
+    presentation = ordinary_rename.for_case(rename, case, prepared, artifact)
     require(
         (case_id in manifest.get("native_withheld_cases", ())) == bool(withheld),
         "CONTENT_BLOCKED",
@@ -606,9 +632,8 @@ def perform(
         recorded_checks=recorder,
         **({"metric_case": True} if scope else {}),
         **({"withheld": withheld} if withheld else {}),
+        **({"presentation": presentation} if presentation else {}),
     )
-    from anvil.rlgym.plugins.contract import jcs_sha256
-
     if recorder is not None:
         grading = resolved_grading.grade(observed["trace_v1"], observed["outputs"], recorder)
         observed.pop("recorded_checks", None)
@@ -656,6 +681,8 @@ def perform(
             "verdict_sha256": jcs_sha256(grade),
         }
     observed["governed_verdict"] = grade
+    if presentation:
+        observed["actor_rename_projection_sha256"] = rename["sha256"]
     if control:
         control["verdict_sha256"] = jcs_sha256(grade)
     if scope:

@@ -473,6 +473,7 @@ def live_agent(
     output_schema=None,
     subject=None,
     plan_gate=None,
+    presentation=None,
 ):
     """The model's turns as a policy generator. `operations`: [{"operation_id", "input_schema"?}] or names.
     D-169: `max_tool_calls` is the run's one tool-call limit (runs/limits.py; no default here). The agent is told it,
@@ -484,13 +485,18 @@ def live_agent(
         else {k: o[k] for k in ("operation_id", "input_schema") if k in o}
         for o in operations
     ]
+    shown_ops = presentation.public_operations(ops) if presentation else ops.copy()
     plan_instruction = ""
     if plan_gate is not None:
-        ops.append({"operation_id": SUBMIT_PLAN, "input_schema": validator().schema})
+        harness_plan = {"operation_id": SUBMIT_PLAN, "input_schema": validator().schema}
+        ops.append(harness_plan)
+        shown_ops.append(harness_plan)
         plan_instruction = " Submit a plan with submit_plan before using operations outside intake."
         if check_tool := plan_gate.check_tool():
             ops.append(check_tool)
+            shown_ops.append(check_tool)
     op_names = [o["operation_id"] for o in ops if o.get("operation_id")]  # D-194 C: the offered ids
+    shown_names = [o["operation_id"] for o in shown_ops if o.get("operation_id")]
     if not (assignment or "").strip():
         # D-007: never a generic fallback; the worker refuses a task without instructions before this point.
         raise GymError("TASK_NO_INSTRUCTIONS", "No task instructions for the live agent")
@@ -502,6 +508,8 @@ def live_agent(
         task += f"\n\nApplication under review: {application_id}"
     if user_message:
         task += f"\n\n{user_message}"
+    if presentation:
+        task = presentation.public_text(task)
     from anvil.rlgym.runs import limits
 
     messages = [
@@ -512,7 +520,7 @@ def live_agent(
             + " "
             + limits.budget_line(max_tool_calls)
             + "\n\nOperations:\n"
-            + json.dumps(ops),
+            + json.dumps(shown_ops),
         },
         {"role": "user", "content": task},
     ]
@@ -552,6 +560,13 @@ def live_agent(
         refused = getattr(out, "finish_reason", None) == "refusal"
         # D-054: a refusal's partial text is not an action; an empty reply is never kept in the history.
         action = None if refused else parse_json(out.text)
+        if presentation and isinstance(action, dict):
+            try:
+                action = presentation.canonical_action(action)
+            except GymError as exc:
+                if exc.code != "VALIDATION_FAILED":
+                    raise
+                action = None
         if not refused and (out.text or "").strip():
             messages.append({"role": "assistant", "content": out.text})
         turn = None
@@ -636,6 +651,13 @@ def live_agent(
                 if unknown or malformed_claim
                 else final_reader.exact_final_for_schema(out.text, output_schema)
             )
+            if presentation and bare is not None:
+                try:
+                    bare = presentation.canonical_action({"final": bare})["final"]
+                except GymError as exc:
+                    if exc.code != "VALIDATION_FAILED":
+                        raise
+                    bare = None
             if bare is not None:
                 if turn is not None:
                     turn["parsed"] = "final_unwrapped"
@@ -666,7 +688,7 @@ def live_agent(
                 return
             nudged = True
             # D-194 C: what is wrong with the reply's format, never its content.
-            nudge = format_nudge(out.text, op_names, unknown_tool=unknown)
+            nudge = format_nudge(out.text, shown_names, unknown_tool=unknown)
             messages.append({"role": "user", "content": nudge})
             if turn is not None:
                 turn["nudge"] = nudge
@@ -695,7 +717,8 @@ def live_agent(
         if obs is None:
             obs = yield {"tool": tool, "args": args}
         made += 1
-        content, total, notices = observation_message(obs, max_observation_chars)
+        visible_observation = presentation.public_observation(tool, obs) if presentation else obs
+        content, total, notices = observation_message(visible_observation, max_observation_chars)
         content += "\n" + limits.remaining_line(max_tool_calls - made, max_tool_calls)
         messages.append({"role": "user", "content": content})
         if turn is not None:

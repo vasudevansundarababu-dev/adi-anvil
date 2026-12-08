@@ -612,6 +612,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
     from anvil.rlgym.v3 import (
         governed_worker,
         native_metric_events,
+        ordinary_rename,
         ordinary_worker_inputs,
         withheld_control,
     )
@@ -667,6 +668,12 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         )
         reset_by_case[row.case_id] = content.reset_content(
             environment_spec=spec, case=expected_case
+        )
+        private = (
+            (compile_inputs.get(row.case_id) or {}).get("document", {}).get("compile_inputs", {})
+        )
+        ordinary_rename.for_case(
+            private.get("rename_projection"), row.model_dump(), reset_by_case[row.case_id], artifact
         )
 
     frozen = {
