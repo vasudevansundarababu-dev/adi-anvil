@@ -15,7 +15,6 @@ CASE_ID = "cas-20261309-00048"
 SCOPE_SHA256 = "9d553b0e8d3f60b796becec188998d993336cf77e145dcbdc2069ec261b0abde"
 PROOF_SHA256 = "5b6072fd1fc9528fc1e0271ecd9a897da8f71542703e58acba890f531a0db4cc"
 RESULT_SHA256 = "1e6d4744ceaa2cad41c4cf2296ed703be1c84e8df40ab21317cd6b588b1b7fd5"
-EVENT_ID = "a159-aml-uc1"
 DESCRIPTOR_SHA256 = "4e3b4b5c999f8cee4de962c0ae62e38c5e5736c2730fd223a29de7c79af0ea19"
 _CAPTURE_SETTING = "ANVIL_RLGYM_A208_CAPTURE_PATH"
 _CAPTURE_LIMIT = 1024 * 1024
@@ -120,7 +119,7 @@ def build_receipt(data, comparison):
         == [
             {
                 "metric": "E07",
-                "event_id": EVENT_ID,
+                "event_id": a210_gate_policy.E07_EVENT_ID,
                 "descriptor_sha256": DESCRIPTOR_SHA256,
             }
         ],

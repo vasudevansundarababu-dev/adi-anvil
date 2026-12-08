@@ -57,7 +57,7 @@ def reference(monkeypatch):
                 a208_issuer.CASE_ID: [
                     {
                         "metric": "E07",
-                        "event_id": a208_issuer.EVENT_ID,
+                        "event_id": a210_gate_policy.E07_EVENT_ID,
                         "descriptor_sha256": a208_issuer.DESCRIPTOR_SHA256,
                     }
                 ]
