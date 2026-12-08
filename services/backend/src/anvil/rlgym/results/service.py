@@ -228,12 +228,12 @@ def _render_file(cmd, while_rendering=None):
 
 def benchmark_view(d, export_scope="summary"):
     """Return the exact immutable view shared by the API and PDF renderer."""
-    from anvil.rlgym.results import efficiency, governed, skills
+    from anvil.rlgym.results import efficiency, enterprise_view, governed, skills
 
     rows = benchmark.index(d)
     view = {
         "schema": "enterprise-report.v1",
-        "presentation_revision": "skills-trajectories.v1",
+        "presentation_revision": "enterprise-benchmark.v2",
         "agent_skills": skills.benchmark_profile(d),
         "scope": export_scope,
         "header": report.header(d),
@@ -263,6 +263,8 @@ def benchmark_view(d, export_scope="summary"):
 
     if d.manifest.get("bundle_sha256") or d.manifest.get("effective_binding"):
         view["governed"] = governed.project(d)
+        if observed := governed.observed_skills(d, view["governed"]):
+            view["agent_skills"] = observed
         if origins := d.manifest.get("case_origin_counts"):
             view["governed"]["case_origin_counts"] = origins
         if bundle_digest := d.manifest.get("bundle_sha256"):
@@ -288,7 +290,128 @@ def benchmark_view(d, export_scope="summary"):
                 if variants is not None
                 else governed.unavailable("No structured variant declaration is pinned to this run")
             )
+    view["presentation"] = enterprise_view.presentation(
+        view,
+        index=rows,
+        safety=d.safety,
+        trajectories=governed.trajectory_compliance(d, view.get("governed", {}))
+        if view.get("governed")
+        else {},
+        approvals=enterprise_view.approval_notes(d.manifest),
+    )
     return jsonable_encoder(view)
+
+
+def pilot_rollup(c, ws, run_ids):
+    """Descriptive readback across explicit use-case runs on the same frozen model lineup."""
+    from anvil.rlgym.results import enterprise_view
+
+    require(
+        2 <= len(run_ids) <= 40 and len(set(run_ids)) == len(run_ids),
+        "VALIDATION_FAILED",
+        "Supply distinct scoped pilot run IDs",
+    )
+    slices, sources, seen = [], [], set()
+    shared = models = None
+    for run_id in run_ids:
+        d = report.Data(c, ws, run_id)
+        require(
+            d.run["state"] == "completed" and report.available(d.run, d.pass_row),
+            "CONFLICT",
+            "Every selected pilot run needs finalized scoring",
+        )
+        manifest = d.manifest
+        scripted = (
+            manifest.get("synthetic_control") is True
+            and manifest.get("provider_mode") == "not_invoked"
+        )
+        pins = sorted(
+            (
+                row["system_id"],
+                str(row["version"]),
+                row.get("provider") or "",
+                row.get("model_id") or "",
+                row.get("config_sha256") or "",
+            )
+            for row in manifest["models"]
+        )
+        require(
+            pins and (scripted or all(all(pin) for pin in pins)),
+            "CONFLICT",
+            "A pilot row lacks exact model pins",
+        )
+        scope = scripted, manifest["attempts"], pins
+        require(
+            shared is None or shared == scope,
+            "CONFLICT",
+            "Pilot runs require the same model version lineup, attempts and evidence scope",
+        )
+        shared = scope
+        template = manifest.get("effective_binding", {}).get("template") or manifest["template"]
+        family = template.get("key") or template.get("id")
+        require(family and family not in seen, "CONFLICT", "Use each verified use-case slice once")
+        seen.add(family)
+        view = benchmark_view(d)
+        presentation = view["presentation"]
+        models = presentation["models"]
+        cells = {
+            row["id"]: row["cells"] for pillar in presentation["pillars"] for row in pillar["rows"]
+        }
+        repeat = cells.get(f"pass_all_{manifest['attempts']}") or cells["E01"]
+        measured = {sid: row["value"] for sid, row in repeat.items() if row["status"] == "measured"}
+        best = max(measured.values(), default=None)
+        leaders = sorted(sid for sid, value in measured.items() if value == best)
+        pvr = [
+            cells["E05"][sid]["value"]
+            for sid in leaders
+            if cells["E05"][sid]["status"] == "measured"
+        ]
+        spend = [
+            cell["numerator"] for cell in cells["E13"].values() if cell["status"] == "measured"
+        ]
+        assigned = sum(row["assigned"] for row in view["benchmark"]["outcomes"].values())
+        rows = [
+            {
+                "system_id": sid,
+                "composite": cells["composite"][sid]["value"],
+                "pass_pct": repeat[sid]["value"],
+            }
+            for sid in repeat
+        ]
+        slices.append(
+            {
+                "use_case": family,
+                "cases": view["header"]["cases"],
+                "capability": manifest.get("primary_capability"),
+                "leader": ", ".join(
+                    next(m["name"] for m in models if m["system_id"] == sid) for sid in leaders
+                )
+                or None,
+                "pass_pct": best,
+                "pvr_pct": pvr[0] if len(pvr) == 1 else None,
+                "average_cost_usd": round(sum(spend) / assigned, 8)
+                if assigned and len(spend) == len(models)
+                else None,
+                "models": rows,
+            }
+        )
+        sources.append(
+            {
+                "run_id": run_id,
+                "manifest_sha256": d.manifest_sha256,
+                "view_sha256": report.view_sha(view),
+            }
+        )
+    view = {
+        "schema_version": "adi.pilot-rollup.v1",
+        "synthetic_control": shared[0],
+        "attempts": shared[1],
+        "models": models,
+        "sources": sources,
+        "use_case_slices": {"status": "measured", "rows": slices},
+        "figures": [enterprise_view.capability_scatter(models, slices)],
+    }
+    return {"view": view, "view_sha256": report.view_sha(view)}
 
 
 def render_pdf(

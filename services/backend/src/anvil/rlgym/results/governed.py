@@ -2,27 +2,77 @@
 
 from collections import Counter
 
+from anvil.rlgym.enterprise_metrics import Profile, _binary
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.v3.episode_records import VERDICT
+from anvil.rlgym.v3 import trace_skills
+from anvil.rlgym.v3.episode_records import TRACE, VERDICT
 
 
 def unavailable(reason):
     return {"status": "unavailable", "reason": reason}
 
 
-def _records(data):
+def _records(data, schema=VERDICT):
     rows = data.c.execute(
         """SELECT r.episode_id, r.schema_id, r.record_sha256, r.document
            FROM runs.episode_records r JOIN runs.episodes e ON e.id=r.episode_id
            WHERE r.workspace_id=%s AND e.run_id=%s AND r.schema_id=%s
            ORDER BY e.id, r.schema_id""",
-        (data.ws, data.run["id"], VERDICT),
+        (data.ws, data.run["id"], schema),
     ).fetchall()
     documents = {}
     for row in rows:
         if jcs_sha256(row["document"]) == row["record_sha256"]:
             documents[row["episode_id"]] = row["document"]
     return documents
+
+
+def trajectory_compliance(data, verdicts):
+    """Return only scored, policy-assessed trajectories with verified call positions."""
+    if not (protocol := data.manifest.get("enterprise_metrics")):
+        return {}
+    assessed = {
+        row.key: row.checks["E05"]
+        for row in Profile.model_validate(protocol).cases
+        if row.checks.get("E05")
+    }
+    if not assessed:
+        return {}
+    traces = _records(data, TRACE)
+    scored = {r["episode_id"]: r for r in verdicts.get("rows", ()) if r["case_status"] == "scored"}
+    models = {}
+    for episode in data.cases:
+        key = episode["task_id"], episode["task_revision"], episode["case_id"]
+        eid = episode["id"]
+        if key not in assessed or eid not in scored or eid not in traces:
+            continue
+        receipts = data.metric_receipts.get(eid, {})
+        if any(_binary(ref, receipts) is None for ref in assessed[key]):
+            continue
+        calls = traces[eid]["calls"]
+        steps = {call["call_id"]: n for n, call in enumerate(calls, 1)}
+        failures = {event["call_id"] for event in scored[eid]["safety"]}
+        if calls and len(calls) == len(steps) and failures <= steps.keys():
+            models.setdefault(episode["system_id"], []).append(
+                {
+                    "steps": len(calls),
+                    "failure": min((steps[call] for call in failures), default=None),
+                }
+            )
+    return models
+
+
+def observed_skills(data, verdicts):
+    """Aggregate only recorded skill classifications, weighting each case once per model."""
+    versions = {m["system_id"]: m["version"] for m in data.models}
+    profiles = {}
+    for row in verdicts.get("rows", ()):
+        sid = row["system_id"]
+        if row["case_status"] == "scored" and sid in versions:
+            profiles.setdefault(sid, []).append(
+                (row["case_id"], {"case": {"status": "scored"}, "checks": row["checks"]})
+            )
+    return {f"{sid}@{versions[sid]}": trace_skills.profile(rows) for sid, rows in profiles.items()}
 
 
 def _review(data, episode):

@@ -68,6 +68,11 @@ def routes():
                 request,
             )
 
+    @r.get(W + "/reports/pilot")
+    def pilot_rollup(ws: str, request: Request, run_id: Annotated[list[str], Query()]):
+        with scope(request, ws) as ctx:
+            return ok(service.pilot_rollup(ctx.c, ctx.ws, run_id), request)
+
     def governed_report(ws: str, run_id: str, part: str, request: Request):
         from anvil.rlgym.results import governed
 

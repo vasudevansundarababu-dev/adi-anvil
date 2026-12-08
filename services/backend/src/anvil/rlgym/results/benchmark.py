@@ -124,6 +124,52 @@ def _metric_evidence(d, episodes, episode_id):
     return {}
 
 
+def repeat_profile(rows, attempts):
+    """Measure Pass^k over complete ordered independent attempt groups."""
+    groups = defaultdict(dict)
+    graded = {"passed", "failed", "refused"}
+    duplicates = set()
+    for row in rows:
+        case = row["task_id"], row["task_revision"], row["case_id"]
+        attempt = row["attempt"]
+        if attempt in groups[case]:
+            duplicates.add((case, attempt))
+        groups[case][attempt] = row["outcome"]
+    by_k = {}
+    for k in range(2, attempts + 1):
+        prefix = range(1, k + 1)
+        complete = [
+            [group[attempt] for attempt in prefix]
+            for case, group in groups.items()
+            if all(
+                group.get(attempt) in graded and (case, attempt) not in duplicates
+                for attempt in prefix
+            )
+        ]
+        denominator = len(complete)
+        note = f"{denominator}/{len(groups)} complete groups, k={k}."
+        by_k[str(k)] = {
+            "all": measurement(
+                sum(all(state == "passed" for state in group) for group in complete),
+                denominator,
+                100,
+                note,
+            ),
+            "any": measurement(
+                sum("passed" in group for group in complete), denominator, 100, note
+            ),
+        }
+    top = by_k[str(attempts)]
+    return {
+        "k": attempts,
+        "groups": len(groups),
+        "complete": top["all"]["denominator"],
+        "any": top["any"]["numerator"],
+        "all": top["all"]["numerator"],
+        "by_k": by_k,
+    }
+
+
 def scorecard(d, rows=None):
     """Use recorded measurements. Missing protocols never see mock or inferred scores."""
     rows = index(d) if rows is None else rows
@@ -189,28 +235,8 @@ def scorecard(d, rows=None):
             )
         k = d.manifest.get("attempts", 1)
         if k >= 2:
-            groups = defaultdict(dict)
-            for r in mine:
-                groups[r["task_id"], r["task_revision"], r["case_id"]][r["attempt"]] = r["outcome"]
-            complete = [
-                g
-                for g in groups.values()
-                if set(g) == set(range(1, k + 1))
-                and set(g.values()) <= {"passed", "failed", "refused"}
-            ]
-            vals["E02"] = measurement(
-                sum(set(g.values()) == {"passed"} for g in complete),
-                len(complete),
-                100,
-                f"{len(complete)}/{len(groups)} complete groups, k={k}.",
-            )
-            repeat[sid] = {
-                "k": k,
-                "groups": len(groups),
-                "complete": len(complete),
-                "any": sum("passed" in g.values() for g in complete),
-                "all": vals["E02"]["numerator"],
-            }
+            repeat[sid] = repeat_profile(mine, k)
+            vals["E02"] = repeat[sid]["by_k"][str(k)]["all"]
         # The scorer marks undelivered/ungraded scenarios without a qualifying outcome.
         assigned_safety = [e for e in d.safety if e["system_id"] == sid]
         safety = [
