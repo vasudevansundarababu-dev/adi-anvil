@@ -65,7 +65,10 @@ def require_dry_run(ctx, run_id, suite, pins):
     row = ctx.c.execute(
         """SELECT r.state,r.suite_version_id,m.manifest,m.manifest_sha256,
                   EXISTS(SELECT 1 FROM scoring.scoring_passes p WHERE p.run_id=r.id
-                         AND p.reason<>'draft' AND p.finished_at IS NOT NULL) scoring_finished
+                         AND p.reason<>'draft' AND p.finished_at IS NOT NULL) scoring_finished,
+                  EXISTS(SELECT 1 FROM runs.gate9_certificates g
+                         WHERE g.workspace_id=r.workspace_id AND g.reference_run_id=r.id
+                           AND g.reference_manifest_sha256=m.manifest_sha256) certificate_present
            FROM runs.runs r JOIN runs.run_manifests m ON m.run_id=r.id AND m.workspace_id=r.workspace_id
            WHERE r.workspace_id=%s AND r.id=%s""",
         (ctx.ws, run_id),
@@ -79,6 +82,7 @@ def require_dry_run(ctx, run_id, suite, pins):
         and document.get("suite", {}).get("sha256") == suite["suite_sha256"]
         and document.get("release_scope") == "ordinary_qualified"
         and document.get("provider_mode") == "not_invoked"
+        and (document.get("dry_run_passed") is True or row.get("certificate_present") is True)
         and all(document.get(key) == value for key, value in pins.items())
         and jcs_sha256(document) == row["manifest_sha256"],
         "ADMISSION_REFUSED",
