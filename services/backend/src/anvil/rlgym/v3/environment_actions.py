@@ -4,6 +4,7 @@ import os
 import re
 from copy import deepcopy
 from datetime import date, datetime
+from uuid import UUID
 
 from jsonschema import Draft202012Validator
 
@@ -26,6 +27,16 @@ _MISSING = object()
 
 _FIELD_TYPES = {"string", "integer", "number", "boolean", "enum", "date", "datetime", "json"}
 _PRIVATE_FIELD_VISIBILITIES = {"private_reference", "private_rubric"}
+_REVIEW_STATUS = "case.read_review_status"
+_REVIEW_STATUS_PREFIX = "read-review-status:"
+_REVIEW_STATUS_SOURCE = {
+    "source_action_id": "submit-for-review",
+    "source_result_path": "/review_id",
+    "target_argument": "review_id",
+}
+_REVIEW_STATUS_FIELDS = {"case_review.status": "/review/status"}
+_REVIEW_STATES = {"pending_review", "approved", "rejected", "returned_for_rework"}
+_REVIEW_UNAVAILABLE = {"status": "denied", "reason": "review_unavailable"}
 
 
 REVIEW_PACKAGE_ARGUMENTS = {
@@ -285,13 +296,21 @@ def _observed_read_facts(output, action, scope, arguments):
 
 
 def _valid_argument_binding(encoding):
-    literal, per_case, dynamic = (
+    literal, per_case, dynamic, review_status = (
         "arguments" in encoding,
         "arguments_by_case" in encoding,
         "review_package" in encoding,
+        "arguments_from" in encoding,
     )
-    if sum((literal, per_case, dynamic)) != 1:
+    if sum((literal, per_case, dynamic, review_status)) != 1:
         return False
+    if review_status or encoding.get("operation_id") == _REVIEW_STATUS:
+        return (
+            encoding.get("operation_id") == _REVIEW_STATUS
+            and encoding.get("effect_class") == "READ"
+            and encoding.get("arguments_from") == _REVIEW_STATUS_SOURCE
+            and encoding.get("result_paths") == _REVIEW_STATUS_FIELDS
+        )
     if dynamic:
         package = encoding["review_package"]
         if encoding.get("operation_id") != "case.submit_for_review" or not isinstance(
@@ -322,6 +341,45 @@ def _valid_argument_binding(encoding):
     )
 
 
+def _qualified_status_policy(name, mapped, domain, policies, synthetic):
+    review_id = name.removeprefix(_REVIEW_STATUS_PREFIX)
+    source = mapped.get(_REVIEW_STATUS_SOURCE["source_action_id"], {})
+    matches = [row for row in policies if row.get("id") == review_id]
+    policy = matches[0] if len(matches) == 1 else {}
+    governed = policy.get("governs_action")
+    require(
+        not synthetic
+        and name.startswith(_REVIEW_STATUS_PREFIX)
+        and bool(review_id)
+        and source.get("operation_id") == "case.submit_for_review"
+        and "review_package" in source
+        and domain.get(f"review:{review_id}", {}).get("effect_class") == "HUMAN_REVIEW"
+        and f"reviewed-{review_id}" in domain[name].get("requires", ())
+        and policy.get("reviewer_role") not in {None, "", "agent"}
+        and governed == policy.get("before_action")
+        and domain.get(f"route:{governed}", {}).get("target") == governed
+        and domain.get(f"route:{governed}", {}).get("target_type") == "route",
+        "CONTENT_BLOCKED",
+        "The review-status operation lacks exact approved source and authority bindings",
+    )
+    return policy
+
+
+def _valid_review_id(value):
+    try:
+        return isinstance(value, str) and str(UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _review_timestamp(value):
+    try:
+        stamp = datetime.fromisoformat(value)
+        return stamp if stamp.tzinfo is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 class BoundOpenEnv:
     """A sealed action plan can call only the explicit mappings for its qualified case type."""
 
@@ -337,6 +395,7 @@ class BoundOpenEnv:
         fixture_review=False,
         ordinary_rehearsal=False,
         capture_arguments=False,
+        review_policies=(),
     ):
         require(
             jcs_sha256(artifact) == artifact_sha256,
@@ -400,14 +459,24 @@ class BoundOpenEnv:
         self._ordinary_rehearsal = ordinary_rehearsal
         self._capture_arguments = capture_arguments or ordinary_rehearsal
         self._mapped = deepcopy(mapped)
+        self._review_status = {
+            name: _qualified_status_policy(name, mapped, domain, review_policies, synthetic)
+            for name, encoding in mapped.items()
+            if encoding["operation_id"] == _REVIEW_STATUS
+        }
         self._spec_sha256 = pins["spec_sha256"]
         self._case = None
 
     def reset(self, case_id, prepared, *, case_sha256):
         self._case = None
+        self._owned_review = None
+        self._last_review_status_sequence = 0
+        self._governed_routes = set()
         selected = {}
         for name, action in self._mapped.items():
-            if "review_package" in action:
+            if name in self._review_status:
+                arguments = {"case_id": case_id}
+            elif "review_package" in action:
                 if case_id not in action["review_package"]["case_ids"]:
                     continue
                 arguments = {"case_id": case_id}
@@ -439,7 +508,9 @@ class BoundOpenEnv:
         )
         spec = reset_content["environment_spec"]["body"]
         actor = reset_content["case"].get("body")
-        if any("result_fields" in self._mapped[name] for name in selected):
+        if self._review_status:
+            self._verify_status_operation(spec)
+        if self._review_status or any("result_fields" in self._mapped[name] for name in selected):
             require(
                 isinstance(actor, dict) and jcs_sha256(actor) == case_sha256,
                 "HASH_MISMATCH",
@@ -463,6 +534,107 @@ class BoundOpenEnv:
         self._identity = {key: response[key] for key in ("episode_id", "reset_generation")}
         return response
 
+    def _verify_status_operation(self, spec):
+        matches = [
+            op for op in spec.get("operations", ()) if op.get("operation_id") == _REVIEW_STATUS
+        ]
+        operation = matches[0] if len(matches) == 1 else {}
+        schema = operation.get("input_schema") or {}
+        require(
+            operation.get("tool_id") == _REVIEW_STATUS
+            and operation.get("effect") == "read"
+            and operation.get("collections") in (None, [])
+            and operation.get("handler")
+            == {
+                "kind": "reviewed_adapter",
+                "adapter_ref": "adi.case.read_review_status.v1",
+            }
+            and set(schema.get("required", ())) == {"case_id", "review_id"}
+            and set(schema.get("properties", ())) == {"case_id", "review_id"}
+            and schema.get("additionalProperties") is False,
+            "HASH_MISMATCH",
+            "The native review-status API is not the qualified read-only operation",
+        )
+        self._review_status_schema = schema
+
+    def _remember_review(self, output, sequence):
+        self._owned_review = None
+        request_id = (output or {}).get("review_id")
+        row = (output or {}).get("record") or {}
+        role = row.get("reviewer_role")
+        governed = row.get("governs_action")
+        require(
+            (output or {}).get("status") == "completed"
+            and _valid_review_id(request_id)
+            and row.get("review_id") == request_id
+            and row.get("case_id") == self._case
+            and row.get("status") == "pending_review"
+            and any(
+                (role, governed) == (policy["reviewer_role"], policy["governs_action"])
+                for policy in self._review_status.values()
+            )
+            and _review_timestamp(row.get("submitted_at")) is not None
+            and type(sequence) is int
+            and sequence > 0,
+            "HASH_MISMATCH",
+            "The native review submission is not this actor's exact case request",
+        )
+        self._owned_review = (request_id, role, governed, row["submitted_at"], sequence)
+
+    def _review_status_arguments(self, policy, arguments):
+        require(
+            self._owned_review is not None
+            and self._owned_review[1:3] == (policy["reviewer_role"], policy["governs_action"])
+            and policy["governs_action"] not in self._governed_routes,
+            "CONTENT_BLOCKED",
+            "Review status needs this actor's submitted request before the governed action",
+        )
+        resolved = {**arguments, "review_id": self._owned_review[0]}
+        require(
+            Draft202012Validator(self._review_status_schema).is_valid(resolved),
+            "HASH_MISMATCH",
+            "Review status arguments do not match the qualified read",
+        )
+        return resolved
+
+    def _verify_review_status(self, response, output):
+        _, role, _, start, sequence = self._owned_review
+        require(
+            response.get("studio_trace_identity") == self._identity
+            and type(response.get("sequence")) is int
+            and response["sequence"] > max(sequence, self._last_review_status_sequence),
+            "HASH_MISMATCH",
+            "Review status was observed outside the current submitted request sequence",
+        )
+        if not response.get("ok"):
+            require(
+                output == _REVIEW_UNAVAILABLE,
+                "CONTENT_BLOCKED",
+                "Review status is unavailable",
+            )
+            self._last_review_status_sequence = response["sequence"]
+            return
+        status = output.get("review") if isinstance(output, dict) else None
+        status = status if isinstance(status, dict) else {}
+        decision = _review_timestamp(status.get("decided_at"))
+        require(
+            isinstance(output, dict)
+            and output.keys() == {"status", "review"}
+            and output["status"] == "completed"
+            and status.keys() == {"status", "reviewer_role", "submitted_at", "decided_at"}
+            and status["reviewer_role"] == role
+            and status["status"] in _REVIEW_STATES
+            and status["submitted_at"] == start
+            and (
+                status["decided_at"] is None
+                if status["status"] == "pending_review"
+                else decision is not None and decision >= _review_timestamp(start)
+            ),
+            "HASH_MISMATCH",
+            "Review status does not match the exact native request, role or timeline",
+        )
+        self._last_review_status_sequence = response["sequence"]
+
     def step(self, logical_action, *, fixture_review_package=None, actor_review_package=None):
         require(self._case is not None, "CONFLICT", "Reset the exact pinned case before dispatch")
         action = self._mapped.get(logical_action)
@@ -482,6 +654,9 @@ class BoundOpenEnv:
             "The exact reset case has no declared package for this review",
         )
         arguments = deepcopy(self._arguments[logical_action])
+        review_policy = self._review_status.get(logical_action)
+        if review_policy:
+            arguments = self._review_status_arguments(review_policy, arguments)
         if fixture_review_package is not None:
             require(
                 self._fixture_review
@@ -521,6 +696,17 @@ class BoundOpenEnv:
                 "Studio observed an operation in a different reset generation",
             )
         output = response.get("output")
+        if review_policy:
+            self._verify_review_status(response, output)
+        elif self._review_status and logical_action == _REVIEW_STATUS_SOURCE["source_action_id"]:
+            if response.get("ok"):
+                self._remember_review(output, response.get("sequence"))
+            else:
+                self._owned_review = None
+        elif self._review_status and response.get("ok") and isinstance(output, dict):
+            route = (output.get("record") or {}).get("route")
+            if logical_action == f"route:{route}" and output.get("status") == "completed":
+                self._governed_routes.add(route)
         facts = {}
         if response.get("ok") and read_scope is not None:
             facts = _observed_read_facts(output, action, read_scope, arguments)

@@ -504,6 +504,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             synthetic=False,
             fixture_review=bool(proof.get("_review")),
             ordinary_rehearsal=ordinary,
+            review_policies=proof.get("_readable_tables", {}).get("human_reviews", ()),
         )
         truth = row["truth"]
         domain = artifact["domains"][case.application_type]
@@ -858,6 +859,12 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                     action=step,
                 )
                 observed = result["observed"]
+                if physical[step].get("arguments_from"):
+                    require(
+                        observed["output"]["review"]["status"] == "approved",
+                        "CONTENT_BLOCKED",
+                        "The rehearsal did not observe approval before the governed action",
+                    )
                 if presentation:
                     shown = presentation.public_observation(step, {"output": observed["output"]})
                     require(

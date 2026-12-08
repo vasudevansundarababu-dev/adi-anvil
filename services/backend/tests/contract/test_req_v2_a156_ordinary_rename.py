@@ -344,3 +344,87 @@ def test_req_v2_a156_studio_composite_rename_keeps_its_verified_eval_case(rename
         ):
             with pytest.raises(GymError, match="Use the actor-visible operation"):
                 issued.canonical_action({"tool": handle, "args": {}})
+
+
+@pytest.mark.parametrize("missing_field", [False, True])
+def test_req_v2_a204_renamed_status_preserves_only_reversible_native_fields(renamed, missing_field):
+    sealed, spec, rows, mapping = deepcopy(renamed)
+    action = "read-review-status:independent-review"
+    physical = "case.read_review_status"
+    review_fields = {
+        "status": "review_phase",
+        "reviewer_role": "role_label",
+        "submitted_at": "submit_stamp",
+        "decided_at": "decision_stamp",
+    }
+    spec["schema"]["collections"].append(
+        {"name": "case_review", "fields": [{"name": name} for name in review_fields]}
+    )
+    for operation in spec["operations"]:
+        operation["tool_id"] = operation["operation_id"]
+    spec["operations"].append({"operation_id": physical, "tool_id": physical, "collections": []})
+    sealed["environment_spec_sha256"] = jcs_sha256(spec)
+    sealed["aliases"]["collections"]["case_review"] = "review_group"
+    if missing_field:
+        del review_fields["reviewer_role"]
+    sealed["aliases"]["fields"]["case_review"] = review_fields
+    sealed["aliases"]["tools"] = {
+        op["tool_id"]: f"tool_{index}" for index, op in enumerate(spec["operations"])
+    }
+    sealed["aliases"]["operations"][physical] = "status_observer"
+    mapping[action] = {
+        "operation_id": physical,
+        "effect_class": "READ",
+        "arguments_from": {
+            "source_action_id": "submit-for-review",
+            "source_result_path": "/review_id",
+            "target_argument": "review_id",
+        },
+        "result_paths": {"case_review.status": "/review/status"},
+    }
+    sealed["source"].update(
+        {
+            "source_dataset_version_id": "23015b57-417a-4555-86e6-94f728fcab2e",
+            "source_case_id": sealed["case_id"],
+            "source_actor_collections_sha256": sealed["actor_collections_sha256"],
+            "seed_id": sealed["seed_id"],
+        }
+    )
+    sealed["sha256"] = jcs_sha256({key: value for key, value in sealed.items() if key != "sha256"})
+    arguments = {
+        "case_id": sealed["case_id"],
+        "seed_id": sealed["seed_id"],
+        "spec": spec,
+        "actor_collections": rows,
+        "mapping": mapping,
+        "composite_snapshot": "f" * 64,
+    }
+    if missing_field:
+        with pytest.raises(GymError, match="review status"):
+            ordinary_rename.resolve(sealed, **arguments)
+        return
+    view = ordinary_rename.resolve(sealed, **arguments)
+    observation = {
+        "output": {
+            "status": "completed",
+            "review": {
+                "status": "approved",
+                "reviewer_role": "reviewer-a",
+                "submitted_at": "12:00",
+                "decided_at": "12:10",
+            },
+        }
+    }
+    shown = view.public_observation(action, observation)
+    assert shown == {
+        "output": {
+            "status": "completed",
+            "review": {
+                "review_phase": "approved",
+                "role_label": "reviewer-a",
+                "submit_stamp": "12:00",
+                "decision_stamp": "12:10",
+            },
+        }
+    }
+    assert view.canonical_observation(action, shown) == observation

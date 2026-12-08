@@ -8,6 +8,7 @@ from anvil.rlgym.common import require
 from anvil.rlgym.live.agent import live_agent
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3 import (
+    compiled_bundle,
     episode_records,
     failure_codes,
     native_metric_events,
@@ -38,6 +39,7 @@ def execute(
     metric_case=False,
     withheld=None,
     presentation=None,
+    review_policies=(),
 ):
     """Collect a real trace from a governed episode. The provider never receives grader truth."""
     require(
@@ -64,6 +66,7 @@ def execute(
         case_type=case_type,
         synthetic=False,
         capture_arguments=recorded_checks is not None,
+        review_policies=review_policies,
     )
     identity = bound.reset(case_id, prepared, case_sha256=case_sha256)
     domain = artifact["domains"][case_type]
@@ -644,6 +647,11 @@ def perform(
         actor_assignment=actor["assignment"],
         max_tool_calls=max_tool_calls,
         recorded_checks=recorder,
+        review_policies=(
+            compiled_bundle.review_tables(resolved_grading.compiled).get("human_reviews", ())
+            if recorder
+            else ()
+        ),
         **({"metric_case": True} if scope else {}),
         **({"withheld": withheld} if withheld else {}),
         **({"presentation": presentation} if presentation else {}),

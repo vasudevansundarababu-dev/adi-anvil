@@ -16,6 +16,15 @@ Label = Annotated[str, StringConstraints(min_length=1)]
 Alias = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_.:-]*$")]
 HARNESS = {"submit_plan", "submit_check"}
 _RECORD_KEYS = {"record", "records", "rows", "items"}
+_REVIEW_STATUS_FIELDS = {"status", "reviewer_role", "submitted_at", "decided_at"}
+
+
+def _review_status(mapping):
+    return (
+        mapping.get("operation_id") == "case.read_review_status"
+        and "arguments_from" in mapping
+        and mapping.get("result_paths") == {"case_review.status": "/review/status"}
+    )
 
 
 class _Document(BaseModel):
@@ -115,6 +124,12 @@ def resolve(raw, *, case_id, seed_id, spec, actor_collections, mapping, composit
     if composite_snapshot is not None:
         aliases = _ordinary_aliases(doc, spec, mapping)
         physical_tool_aliases = frozenset(doc.aliases.tools.values())
+        require(
+            not any(_review_status(item) for item in mapping.values())
+            or _REVIEW_STATUS_FIELDS <= aliases.fields.get("case_review", {}).keys(),
+            "CONTENT_BLOCKED",
+            "The renamed review status lacks exact actor field aliases",
+        )
     collections = {
         row["name"]: {field["name"] for field in row["fields"]}
         for row in spec["schema"]["collections"]
@@ -243,11 +258,14 @@ class Projection:
             for operation in operations
         ]
 
-    def _observation(self, value, scopes, *, record=False):
+    def _observation(self, value, scopes, *, record=False, review_status=False):
         if isinstance(value, str):
             return self.public_text(value)
         if isinstance(value, list):
-            return [self._observation(item, scopes, record=record) for item in value]
+            return [
+                self._observation(item, scopes, record=record, review_status=review_status)
+                for item in value
+            ]
         if not isinstance(value, dict):
             return value
         result = {}
@@ -264,9 +282,17 @@ class Projection:
             elif key in self.aliases.collections:
                 visible = self.aliases.collections[key]
                 shown = self._observation(item, (key,), record=True)
+            elif key == "review" and review_status:
+                visible = key
+                shown = self._observation(item, ("case_review",), record=True)
             else:
                 visible = self._typed_field(key, scopes) if record else key
-                shown = self._observation(item, scopes, record=record or key in _RECORD_KEYS)
+                shown = self._observation(
+                    item,
+                    scopes,
+                    record=record or key in _RECORD_KEYS,
+                    review_status=review_status,
+                )
             require(
                 visible not in result,
                 "CONTENT_BLOCKED",
@@ -276,11 +302,16 @@ class Projection:
         return result
 
     def public_observation(self, action, observation):
-        return self._observation(observation, self._scopes(action))
+        return self._observation(
+            observation,
+            self._scopes(action),
+            review_status=_review_status(self.mapping.get(action, {})),
+        )
 
     def canonical_observation(self, action, observation):
         """Resolve a scripted actor's shown observation to grader-supported native symbols."""
         scopes = self._scopes(action)
+        review_status = _review_status(self.mapping.get(action, {}))
         inverse_collections = {name: key for key, name in self.aliases.collections.items()}
 
         def walk(value, current, record=False):
@@ -302,6 +333,8 @@ class Projection:
                 elif key in inverse_collections:
                     name = inverse_collections[key]
                     native = walk(item, (name,), True)
+                elif key == "review" and review_status:
+                    name, native = key, walk(item, ("case_review",), True)
                 else:
                     name = fields.get(key, key) if record else key
                     native = walk(item, current, record or key in _RECORD_KEYS)
