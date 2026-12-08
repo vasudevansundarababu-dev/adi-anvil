@@ -1,9 +1,11 @@
 import json
+from decimal import Decimal
 
 import httpx
 import pytest
 from pydantic import SecretStr
 
+from anvil.rlgym.live.approvals import call_cost
 from anvil.rlgym.live.gateway import Ambiguous, Gateway
 
 MODEL = "Qwen/Qwen4-Max"
@@ -68,7 +70,16 @@ def test_req_i5_cf_m6_7_qwen_stream_reassembles_answer_and_preserves_billable_us
     result = _gateway(handler).complete("together", MODEL, MESSAGES)
     assert result.text == '{"decision":"done"}'
     assert result.reasoning == "separate"
-    assert (result.tokens_in, result.tokens_out) == (120, 60)
+    assert (result.tokens_in, result.tokens_out, result.cache_read_tokens) == (90, 60, 30)
+    assert result.prompt_tokens == 120
+    assert call_cost(
+        {
+            "price_in_per_mtok_usd": "1.50",
+            "price_out_per_mtok_usd": "4.50",
+            "price_cache_read_per_mtok_usd": "0.075",
+        },
+        result,
+    ) == Decimal("0.00040725")
     assert result.raw_usage["prompt_tokens_details"]["cached_tokens"] == 30
     assert result.raw_usage["completion_tokens_details"]["reasoning_tokens"] == 45
     assert (result.request_id, result.finish_reason, result.model_returned) == (
@@ -126,3 +137,39 @@ def test_req_i5_cf_m6_7_other_together_models_keep_json_transport():
 
     result = _gateway(handler).complete("together", "deepseek-ai/DeepSeek-V4.1-Flash", MESSAGES)
     assert (result.text, result.tokens_in, result.tokens_out) == ("done", 10, 3)
+
+
+@pytest.mark.parametrize(
+    ("cache", "uncached", "cached"),
+    [
+        ({"cached_tokens": 30}, 90, 30),
+        ({"cached_tokens": 999}, 120, 0),
+        ({"cached_tokens": 30, "prompt_tokens_details": {"cached_tokens": 29}}, 120, 0),
+    ],
+)
+def test_req_i5_together_billable_cache_uses_only_consistent_provider_usage(
+    cache, uncached, cached
+):
+    def handler(request):
+        assert "stream" not in json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "done"}}],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 60, **cache},
+            },
+        )
+
+    result = _gateway(handler).complete("together", "deepseek-ai/DeepSeek-V4.1-Flash", MESSAGES)
+    assert (result.tokens_in, result.cache_read_tokens, result.prompt_tokens) == (
+        uncached,
+        cached,
+        120,
+    )
+    assert result.report_usage["input"] == (uncached if cached else None)
+    price = {
+        "price_in_per_mtok_usd": "0.30",
+        "price_out_per_mtok_usd": "1.20",
+        "price_cache_read_per_mtok_usd": "0.006",
+    }
+    assert call_cost(price, result) == Decimal("0.00009918" if cached else "0.000108")

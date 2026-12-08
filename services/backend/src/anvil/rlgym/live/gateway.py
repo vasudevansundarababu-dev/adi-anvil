@@ -560,7 +560,8 @@ class Gateway:
                         f"{hosted_base(provider, serving)}/chat/completions",
                         {"Authorization": f"Bearer {key.get_secret_value()}"},
                         body,
-                    )
+                    ),
+                    together=provider == "together",
                 )
             if provider == "openai":
                 body = {
@@ -976,8 +977,22 @@ def _openai_stream(response, retries):
     }
 
 
-def _openai(data):
+def _openai(data, *, together=False):
     usage = data.get("usage") or {}
+    prompt = _reported(usage, "prompt_tokens")
+    cache = _reported(usage.get("prompt_tokens_details"), "cached_tokens")
+    settled_cache = 0
+    invalid_cache = False
+    if together:
+        flat_cache = _reported(usage, "cached_tokens")
+        invalid_cache = cache is not None and flat_cache is not None and cache != flat_cache
+        if cache is None:
+            cache = flat_cache
+        if cache is not None:
+            invalid_cache |= prompt is None or cache > prompt
+        if invalid_cache:
+            cache = None
+        settled_cache = cache or 0
     choice = (data.get("choices") or [{}])[0]
     message = choice.get("message") or {}
     text, thought = split_thinking(message.get("content") or "")
@@ -994,18 +1009,19 @@ def _openai(data):
     ]
     return Completion(
         text=text,
-        tokens_in=int(usage.get("prompt_tokens") or 0),
+        tokens_in=int(usage.get("prompt_tokens") or 0) - settled_cache,
         tokens_out=int(usage.get("completion_tokens") or 0),
         model_returned=data.get("model"),
         request_id=data.get("id"),
         finish_reason=choice.get("finish_reason"),
         raw_usage=usage,
+        cache_read_tokens=settled_cache,
         reasoning="\n\n".join(v for v in (field, thought) if v) or None,
         reasoning_source=" and ".join(sources) or None,
         report_usage=_report_usage(
-            _reported(usage, "prompt_tokens"),
+            None if invalid_cache else prompt,
             _reported(usage, "completion_tokens"),
-            _reported(usage.get("prompt_tokens_details") or {}, "cached_tokens"),
+            cache,
             input_includes_cache=True,
         ),
     )
