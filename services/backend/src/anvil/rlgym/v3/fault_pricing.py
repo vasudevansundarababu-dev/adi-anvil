@@ -153,17 +153,69 @@ def _comparison(before, after):
     }
 
 
-def compare_outcome(before, after):
-    if before is None and after is None:
+def _verify_final_turn(before, after, case_id, attempt, witnesses):
+    require(
+        before.turns.keys() == after.turns.keys(),
+        "CONTENT_BLOCKED",
+        "Outcome comparison needs the same priced turn roster",
+    )
+    left, right = witnesses
+    number = left["turn_number"]
+    old, new = left["transcript_sha256"], right["transcript_sha256"]
+    require(
+        number == right["turn_number"]
+        and old != new
+        and before.pins.keys() == after.pins.keys()
+        and {slot for slot in before.pins if before.pins[slot] != after.pins[slot]}
+        == {(case_id, attempt)},
+        "CONTENT_BLOCKED",
+        "Only the selected attempt's priced final submission may change",
+    )
+    selected = {
+        (case_id, attempt, catalog_version, number)
+        for catalog_version in scripted_ledger.PILOT_PRICE_CARDS
+    }
+    require(
+        selected <= before.turns.keys(),
+        "CONTENT_BLOCKED",
+        "The final submission needs each exact model's priced turn",
+    )
+    for slot, prior in before.turns.items():
+        later = after.turns[slot]
+        require(
+            prior == later
+            if slot not in selected
+            else (
+                prior["turn_count"] == prior["turn_number"] == number
+                and prior["replay_latency_ms"] == 0
+                and prior["transcript_sha256"] == old
+                and later == {**prior, "transcript_sha256": new}
+            ),
+            "CONTENT_BLOCKED",
+            "Outcome pricing can change only the terminal transcript digest, at the same prices and clock",
+        )
+
+
+def compare_outcome(before, after, *, final_change=None):
+    if before is None and after is None and final_change is None:
         return None
     require(
-        before is not None
-        and after is not None
-        and before.pins == after.pins
-        and before.totals == after.totals
-        and before.successes == after.successes + 1,
+        before is not None and after is not None and before.successes == after.successes + 1,
         "CONTENT_BLOCKED",
-        "Outcome coupling needs the same per-attempt pinned usage and exact numerators with one fewer success",
+        "Outcome coupling needs two priced cohorts with one fewer verified success",
+    )
+    if final_change is None:
+        require(
+            before.pins == after.pins,
+            "CONTENT_BLOCKED",
+            "Outcome coupling needs the same per-attempt pinned usage",
+        )
+    else:
+        _verify_final_turn(before, after, *final_change)
+    require(
+        before.totals == after.totals,
+        "CONTENT_BLOCKED",
+        "Outcome coupling needs the same exact priced numerators",
     )
     return _comparison(before, after)
 

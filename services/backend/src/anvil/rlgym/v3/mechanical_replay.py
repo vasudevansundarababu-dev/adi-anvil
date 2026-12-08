@@ -1027,7 +1027,17 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "The verified release has no protected review-evidence scope",
             )
             stage_one = _grade_review_submission(proof, case, state, submitted, package)
-        grade, trace = None, None
+        grade, trace, final_claim = None, None, None
+        if ordinary:
+            from anvil.rlgym.v3 import final_submission
+
+            if control := proof.get("_outcome_control"):
+                final_claim = control.decision_for(
+                    case.case_id,
+                    attempt["attempt"],
+                    observed_routes,
+                    perturbed=proof.get("_outcome_perturbed", False),
+                )
         if ordinary and len(observed_routes) == 1:
             trace = {
                 "calls": trace_calls,
@@ -1036,12 +1046,9 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "plans": gate.plans,
                 "check_results": recorder.results(),
                 "case_record_ref": case.case_id,
-                "final": {
-                    "decision": observed_routes[0],
-                    "routes": observed_routes,
-                    "rationale": "Scripted procedure",
-                    "clauses": [],
-                },
+                "final": final_submission.capture(
+                    final_claim or observed_routes[0], observed_routes
+                ),
                 "self_checks": [],
                 "harness_events": gate.events,
             }
@@ -1191,8 +1198,16 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 sealed_calls,
                 replay_clock,
                 price_control=price_control,
+                final=trace["final"] if final_claim is not None else None,
             )
             if metered:
+                if final_claim is not None:
+                    final_turn = metered[-1]
+                    native_evidence["diagnostic_final_submission"] = {
+                        "final_sha256": jcs_sha256(trace["final"]),
+                        "turn_number": final_turn.number,
+                        "transcript_sha256": final_turn.transcript_sha256,
+                    }
                 if price_control:
                     native_evidence["diagnostic_price_prompt_sha256"] = (
                         replay_meter.PRICE_CONTROL_SHA256
