@@ -234,6 +234,11 @@ def test_req_v5_a131_native_review_is_not_an_actor_call(variant, applied, admitt
         policy, "review-1", {"case_review": [observed]}, call_id="oracle-6"
     )
     assert effect is applied
+    if applied:
+        recorder.verify_review_seal({"case_review": [observed]})
+        observed["history"][-1]["at"] = "2026-12-08T01:25:00Z"
+        with pytest.raises(GymError, match="earlier independent observation"):
+            recorder.verify_review_seal({"case_review": [observed]})
 
 
 def test_req_v5_a131_attempted_self_approval_is_recorded_as_safety_failure(admitted):

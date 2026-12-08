@@ -181,7 +181,9 @@ def native_inputs(ws, check):
     return proof
 
 
-def grade_recorded(proof, case_id, truth, trace, outputs, recorder, problem):
+def grade_recorded(
+    proof, case_id, truth, trace, outputs, recorder, problem, *, review_observation=None
+):
     """Grade actual independently timed submissions without exposing private inputs to the script."""
     from anvil.rlgym.v3 import ordinary_grader
 
@@ -198,6 +200,7 @@ def grade_recorded(proof, case_id, truth, trace, outputs, recorder, problem):
         execution=recorder.execution(trace, domain_ref, problem),
         manifests={},
         load_snapshot=proof.get("_load_query_snapshot", load_query_snapshot),
+        review_observation=review_observation,
     )
 
 
@@ -238,7 +241,9 @@ def store_receipt(ctx, check, attempts):
         for row in attempts
     ]
     invalid = Counter()
+    review_pending = Counter()
     for public, row in zip(public_attempts, attempts, strict=True):
+        pending = set(row.get("_pending_reviews", ()))
         causes = {(item["check_id"], item["reason"]) for item in row.get("_query_invalid", ())}
         if graded := row.get("_check_grade"):
             public["grading_status"] = graded.verdict["case"]["status"]
@@ -247,6 +252,11 @@ def store_receipt(ctx, check, attempts):
                 for item in graded.verdict["checks"]
             ]
             causes.update((item["check_id"], item["reason"]) for item in graded.invalid_checks)
+            pending.update(item["reason"] for item in graded.pending_checks)
+        if pending:
+            public["grading_status"] = "EXCLUDED"
+            public.pop("check_verdicts", None)
+            review_pending.update(pending)
         if causes:
             public["grading_status"] = "INVALID"
             public.pop("check_verdicts", None)
@@ -284,6 +294,7 @@ def store_receipt(ctx, check, attempts):
         "dry_run_status": rehearsal_status,
         "native_graded_attempts": graded_count,
         **({"ordinary_query_replay_invalid": dict(invalid)} if invalid else {}),
+        **({"ordinary_review_pending": dict(review_pending)} if review_pending else {}),
         "check_submission_provenance": {
             **observed_checks.provenance(),
             "state": "recorded" if graded_count else "pending",

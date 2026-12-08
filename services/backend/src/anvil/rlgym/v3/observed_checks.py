@@ -169,6 +169,7 @@ class RecordedChecks:
             "reviewer_role": role,
             "decision_call_id": call_id,
             "history_sha256": jcs_sha256(history),
+            "history_length": len(history),
         }
         self._events.append(
             {
@@ -184,6 +185,24 @@ class RecordedChecks:
             }
         )
         return True
+
+    def verify_review_seal(self, collections):
+        """Ensure the final sealed generation retains each previously observed decision."""
+        rows = {
+            row["review_id"]: row
+            for row in collections.get("case_review", ())
+            if row.get("review_id") and row.get("case_id") == self.case_id
+        }
+        for request_id, review in self._reviews.items():
+            saved = rows.get(request_id, {})
+            history = (saved.get("history") or ())[: review["history_length"]]
+            require(
+                saved.get("reviewer_role") == review["reviewer_role"]
+                and len(history) == review["history_length"]
+                and jcs_sha256(history) == review["history_sha256"],
+                "HASH_MISMATCH",
+                "Sealed review history differs from the earlier independent observation",
+            )
 
     def results(self):
         return deepcopy(list(self._results.values()))

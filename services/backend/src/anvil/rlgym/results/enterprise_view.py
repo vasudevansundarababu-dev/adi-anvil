@@ -34,6 +34,11 @@ def execution_notes(manifest):
             f"{name.replace('_', ' ')} ({count})" for name, count in sorted(invalid.items())
         )
         notes.append(f"Invalid record-set checks ({sum(invalid.values())}). {reasons}.")
+    if pending := manifest.get("ordinary_review_pending"):
+        reasons = ", ".join(
+            f"{name.replace('_', ' ')} ({count})" for name, count in sorted(pending.items())
+        )
+        notes.append(f"Pending independent review evidence ({sum(pending.values())}). {reasons}.")
     return notes
 
 

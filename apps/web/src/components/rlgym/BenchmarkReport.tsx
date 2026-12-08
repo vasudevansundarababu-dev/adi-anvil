@@ -512,7 +512,10 @@ export function BenchmarkScorecard({ id }: { id: string }) {
                   </p>
                 )}
                 {view.header?.review_evidence && (
-                  <p>Review checks awaiting native evidence {view.header.review_evidence.pending_checks}</p>
+                  <p>
+                    Review checks awaiting native evidence{' '}
+                    {view.header.review_evidence.pending_checks}
+                  </p>
                 )}
                 <EnterpriseBenchmark data={view.presentation} />
                 <PilotComparison currentRun={id} workspace={ws} />

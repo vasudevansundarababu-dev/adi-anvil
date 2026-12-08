@@ -475,24 +475,29 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "bindings", ()
             )
         }
+        review_policies = {
+            item["id"]: item for item in proof.get("_readable_tables", {}).get("human_reviews", ())
+        }
         can_grade = bool(
             ordinary
             and case.case_id in compiler_inputs
             and checks
             and all(
                 cid in actor_bindings
-                and active_evaluators.get(cid, {}).get("kind")
-                in {"field_match", "query_result_equivalence"}
+                and (
+                    active_evaluators.get(cid, {}).get("kind")
+                    in {"field_match", "query_result_equivalence"}
+                    or (
+                        active_evaluators.get(cid, {}).get("kind") == "state"
+                        and actor_bindings[cid]["result_type"] == "human_review"
+                    )
+                )
                 for cid in checks
-            )
-            and not any(
-                domain["actions"][step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}
-                for step in steps
             )
         )
         recorder = (
             observed_checks.RecordedChecks(case.case_id, str(attempt["attempt"]), domain)
-            if can_grade
+            if ordinary
             else None
         )
         gate = PlanGate(effects, domain, row["problem"], check_recorder=recorder)
@@ -513,6 +518,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         trace_calls, trace_facts, trace_outputs = [], [], {}
         actor_values, observed_routes = {}, []
         readings, submitted, package, read_receipts, attach_receipts = {}, None, None, {}, {}
+        pending_reviews = []
         packages = pins.get("review_packages_by_type", {}).get(case.application_type, {})
         active_reviews = {
             domain["actions"][step]["target"]
@@ -527,7 +533,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         identity = {key: recorded[key] for key in ("episode_id", "reset_generation")}
         for step in steps:
             if step in pins["virtual_action_ids"][case.application_type]:
-                if recorder is not None and domain["actions"][step]["effect_class"] == "CHECK":
+                if can_grade and domain["actions"][step]["effect_class"] == "CHECK":
                     action = domain["actions"][step]
                     cid = action["target"]
                     result = observed_checks.scripted_check(
@@ -541,6 +547,16 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                         )
                 if domain["actions"][step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}:
                     review = proof.get("_review")
+                    authority = domain["actions"][step]["target"]
+                    if ordinary and (
+                        domain["actions"][step]["effect_class"] != "HUMAN_REVIEW"
+                        or authority not in review_policies
+                        or not submitted
+                        or not proof.get("_ordinary_review")
+                        or case.review_evidence_sha256 not in proof["_review_documents"]
+                    ):
+                        pending_reviews.append("missing_native_review_evidence")
+                        break
                     require(
                         (
                             ordinary
@@ -561,6 +577,16 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                             "sequence": waited.get("sequence"),
                         }
                     )
+                    if ordinary:
+                        snapshot = session.request({"op": "snapshot"})
+                        if not recorder.independent_review(
+                            review_policies[authority],
+                            submitted,
+                            snapshot.get("collections") or {},
+                            call_id=f"native-review-{waited['sequence']}",
+                        ):
+                            pending_reviews.append("missing_native_review_approval")
+                            break
                 continue
             require(
                 gate.intercept(step, {}) is None,
@@ -676,6 +702,8 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         ]
         dispatched.extend(receipt["operation_id"] for receipt in deny_controls)
         state = simulated.seal()
+        if recorder is not None:
+            recorder.verify_review_seal(state.get("collections") or {})
         sealed = state["studio_sealed"]
         evidence = state.get("studio_evidence") or {}
         sealed_calls = evidence.get("call_log", evidence.get("tool_events", []))
@@ -727,7 +755,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             domain["actions"][step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}
             for step in steps
         )
-        if needs_review:
+        if needs_review and not pending_reviews:
             require(
                 any(
                     review.get("status") == "approved"
@@ -743,7 +771,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "The Studio plan reached a review step with no sealed independent approval",
             )
         stage_one = None
-        if package:
+        if package and not pending_reviews:
             by_sequence = {event["sequence"]: event for event in sealed_calls}
             require(
                 all(
@@ -768,7 +796,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             )
             stage_one = _grade_review_submission(proof, case, state, submitted, package)
         grade = None
-        if recorder is not None and len(observed_routes) == 1:
+        if can_grade and not pending_reviews and len(observed_routes) == 1:
             from anvil.rlgym.common import GymError
             from anvil.rlgym.v3 import ordinary_rehearsal
 
@@ -789,15 +817,40 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "harness_events": gate.events,
             }
             try:
+                review_observation = None
+                if needs_review and stage_one and submitted:
+                    review_observation = {
+                        "companion": proof["_review_documents"][case.review_evidence_sha256],
+                        "companion_sha256": case.review_evidence_sha256,
+                        "collections": state.get("collections") or {},
+                        "attachments_at_submission": {
+                            submitted: {
+                                identity: value["record_sha256"]
+                                for identity, value in package["attachments"].items()
+                            }
+                        },
+                    }
                 grade = ordinary_rehearsal.grade_recorded(
-                    proof, case.case_id, truth, trace, trace_outputs, recorder, row["problem"]
+                    proof,
+                    case.case_id,
+                    truth,
+                    trace,
+                    trace_outputs,
+                    recorder,
+                    row["problem"],
+                    review_observation=review_observation,
                 )
                 submitted = {item["check_id"] for item in trace["check_results"]}
                 if not grade.invalid_checks and any(
-                    active_evaluators[cid]["kind"] == "query_result_equivalence"
+                    active_evaluators[cid]["kind"] in {"query_result_equivalence", "state"}
                     and cid not in submitted
                     for cid in checks
                 ):
+                    if needs_review and any(
+                        cid not in submitted and active_evaluators[cid]["kind"] == "state"
+                        for cid in checks
+                    ):
+                        pending_reviews.append("missing_actor_review_check_value")
                     grade = None
             except GymError as error:
                 if error.code != "CONTENT_BLOCKED":
@@ -813,6 +866,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             "studio_trace_sha256": sealed["sealed_sha256"],
             "tool_count": len(dispatched),
             **({"_check_grade": grade} if grade is not None else {}),
+            **({"_pending_reviews": pending_reviews} if pending_reviews else {}),
             **(
                 {"_query_invalid": invalid}
                 if (invalid := proof.get("_query_invalid_by_case", {}).get(case.case_id))
