@@ -184,6 +184,11 @@ def start(ctx, body, check):
         },
         "data_plan": {"case_ids": [case.case_id for case in bundle.cases]},
         "bundle_sha256": bundle.bundle_sha256,
+        **(
+            {"approval_provenance": frozen["approval_provenance"]}
+            if frozen.get("approval_provenance")
+            else {}
+        ),
         "case_origin_counts": case_manifest.provenance_counts(bundle),
         "effective_binding": {
             key: value for key, value in representative.items() if key not in {"model", "attempt"}
@@ -414,4 +419,5 @@ def release_inputs(ctx, project, body, activation, tables, provenance):
             "name": envelope["template"]["key"],
         },
         "report_tasks": [{"task_id": row["task_id"], "revision": row["revision"]} for row in tasks],
+        "approval_provenance": provenance.get("approval_provenance", []),
     }
