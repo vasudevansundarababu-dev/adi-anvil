@@ -131,6 +131,48 @@ def test_req_e5_selects_only_schema_pinned_arguments_by_reset_case(qualified):
         _adapter(qualified)
 
 
+def test_req_i5_ordinary_actor_populates_only_authored_review_package(qualified):
+    artifact, pins, parts, session = qualified
+    domain = artifact["domains"]["example"]["actions"]
+    declaration = artifact["environment_action_bindings"]
+    declaration["synthetic_control"] = False
+    domain["submit-for-review"] = {"effect_class": "CASE_ACTION", "fields": []}
+    declaration["by_type"]["example"]["submit-for-review"] = {
+        "operation_id": "case.submit_for_review",
+        "effect_class": "CASE_ACTION",
+        "review_package": {"case_ids": ["CASE-TEST"]},
+        "result_paths": {},
+    }
+    adapter = BoundOpenEnv(
+        session,
+        artifact=artifact,
+        artifact_sha256=jcs_sha256(artifact),
+        pins=pins,
+        case_type="example",
+    )
+    adapter.reset("CASE-TEST", parts, case_sha256="e" * 64)
+    package = {
+        "recommendation": "close",
+        "rationale": "Actor interpretation of the observed evidence",
+        "evidence_refs": [{"collection": "case_documents", "record_id": "D-1"}],
+    }
+    with pytest.raises(GymError, match="only a valid package"):
+        adapter.step("submit-for-review", actor_review_package={**package, "case_id": "different"})
+    with pytest.raises(GymError, match="only a valid package"):
+        adapter.step("inspect", actor_review_package=package)
+    with pytest.raises(GymError, match="Fixture review packages"):
+        adapter.step("submit-for-review", fixture_review_package=package)
+    assert session.request.call_count == 1
+    adapter.step("submit-for-review", actor_review_package=package)
+    session.request.assert_called_with(
+        {
+            "op": "call",
+            "tool": "case.submit_for_review",
+            "args": {"case_id": "CASE-TEST", **package},
+        }
+    )
+
+
 def test_req_e5_deny_only_action_never_dispatches_except_for_native_fixture_control(
     qualified, monkeypatch
 ):

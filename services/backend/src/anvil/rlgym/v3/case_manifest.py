@@ -87,8 +87,23 @@ def load(release_digest, *, bundle_digest, dataset, expected_manifest_sha256=Non
             "ADMISSION_REFUSED",
             "The exact Studio release and private case manifest must be supplied",
         )
+    raw, digest = integrations.studio_case_manifest(release_digest)
+    return verify(
+        raw,
+        digest,
+        release_digest=release_digest,
+        bundle_digest=bundle_digest,
+        dataset=dataset,
+        expected_manifest_sha256=expected_manifest_sha256,
+        fixture=fixture,
+    ), digest
+
+
+def verify(
+    raw, digest, *, release_digest, bundle_digest, dataset, expected_manifest_sha256, fixture=False
+):
+    """Validate the raw canonical manifest without changing its serialized representation."""
     try:
-        raw, digest = integrations.studio_case_manifest(release_digest)
         doc = CaseManifest.model_validate(raw)
     except ValidationError:
         raise GymError(
@@ -141,7 +156,7 @@ def load(release_digest, *, bundle_digest, dataset, expected_manifest_sha256=Non
         "ADMISSION_REFUSED",
         "The evaluation release needs unique ordered eval or held-out cases",
     )
-    return doc, digest
+    return doc
 
 
 def actor_case(c, dataset, case_id, digest):

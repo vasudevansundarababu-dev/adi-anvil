@@ -2,10 +2,12 @@
 
 from datetime import UTC, datetime
 
+from jsonschema import Draft202012Validator
+
 from anvil.rlgym.common import require
 from anvil.rlgym.live.agent import live_agent
 from anvil.rlgym.v3 import episode_records
-from anvil.rlgym.v3.environment_actions import BoundOpenEnv
+from anvil.rlgym.v3.environment_actions import REVIEW_PACKAGE_ARGUMENTS, BoundOpenEnv
 from anvil.rlgym.v3.plan_gate import PlanGate
 
 
@@ -60,8 +62,18 @@ def execute(
         for name, operation in mapping.items()
         if operation.get("action_kind") == "deny_only"
     }
+    reviews = {
+        name
+        for name, operation in mapping.items()
+        if case_id in operation.get("review_package", {}).get("case_ids", ())
+    }
     operations = [
-        {"operation_id": name, "input_schema": empty_args} for name in catalog if name not in denied
+        {
+            "operation_id": name,
+            "input_schema": REVIEW_PACKAGE_ARGUMENTS if name in reviews else empty_args,
+        }
+        for name, operation in mapping.items()
+        if name not in denied and ("review_package" not in operation or name in reviews)
     ]
     gate = PlanGate(catalog, domain, planning_problem, denied_operation_aliases=denied)
     log = {}
@@ -85,12 +97,14 @@ def execute(
     event = next(policy)
     while "tool" in event:
         arguments = event.get("args") or {}
-        if arguments:
+        tool = event["tool"]
+        schema = REVIEW_PACKAGE_ARGUMENTS if tool in reviews else empty_args
+        if not Draft202012Validator(schema).is_valid(arguments):
             event = policy.send(
-                {"ok": False, "error": "Arguments are fixed by the qualified case binding"}
+                {"ok": False, "error": "Arguments do not match the qualified case binding"}
             )
             continue
-        step = bound.step(event["tool"])
+        step = bound.step(tool, actor_review_package=arguments if tool in reviews else None)
         obs = step["observed"]
         call_id = f"call-{len(records) + 1}"
         result_ref = f"observation/{call_id}"
@@ -203,6 +217,108 @@ def read_inputs(c, ws, run_id, digest):
         "The sealed governed run inputs no longer match admission",
     )
     return row["document"]
+
+
+def private_reviewer_inputs(c, ws, manifest, env):
+    """Build the simulator's private handoff from the same immutable run and release scope."""
+    from anvil.rlgym import integrations
+    from anvil.rlgym.plugins.contract import jcs, jcs_sha256
+    from anvil.rlgym.v3 import compiled_bundle, run_pins
+    from anvil.rlgym.v3.governed_run import fixture_approved
+
+    pins = manifest["governed_v3"]
+    run_id = manifest["run_id"]
+    data = read_inputs(c, ws, run_id, pins["inputs_sha256"])
+    case_ids = manifest["data_plan"]["case_ids"]
+    artifact = data["artifact"]
+    require(
+        case_ids
+        and len(case_ids) == len(data["cases"])
+        and set(case_ids) == set(data["cases"])
+        and jcs_sha256(artifact) == data["artifact_sha256"],
+        "CONTENT_BLOCKED",
+        "The run's reviewer case and planning scope is not sealed",
+    )
+    mapping = artifact["environment_action_bindings"]
+    needs_reviewer = any(
+        action["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}
+        or mapping["by_type"][case["application_type"]].get(action_id, {}).get("operation_id")
+        == "case.submit_for_review"
+        for case in data["cases"].values()
+        for action_id, action in artifact["domains"][case["application_type"]]["actions"].items()
+    )
+    if not needs_reviewer:
+        return None
+
+    episode = c.execute(
+        """SELECT id,system_id,system_version,attempt FROM runs.episodes
+           WHERE workspace_id=%s AND run_id=%s ORDER BY id LIMIT 1""",
+        (ws, run_id),
+    ).fetchone()
+    require(episode, "CONTENT_BLOCKED", "The run has no matching sealed episode")
+    binding = episode_records.bound_episode(
+        c, ws, episode, pins["episode_bindings"].get(episode["id"])
+    )
+    spec = env["spec_sha256"]
+    require(
+        {key: val for key, val in binding.items() if key not in {"model", "attempt"}}
+        == manifest["effective_binding"]
+        and binding["release_sha256"] == pins["release_sha256"]
+        and binding["manifest_sha256"] == pins["manifest_sha256"]
+        and binding["template"]["bundle_sha256"] == manifest["bundle_sha256"]
+        and binding["environment"]["version"] == env["id"] == mapping["environment_version_id"]
+        and spec == mapping["spec_sha256"] == manifest["content"]["environment_spec"]["sha256"],
+        "CONTENT_BLOCKED",
+        "The reviewer release and simulator do not match the sealed effective binding",
+    )
+    template = manifest["template"]
+    compiled = c.execute(
+        """SELECT receipt,bundle_sha256,envelope,artifacts FROM catalog.compiled_bundles
+           WHERE workspace_id=%s AND template_id=%s AND version=%s AND bundle_sha256=%s""",
+        (ws, template["id"], template["version"], manifest["bundle_sha256"]),
+    ).fetchone()
+    require(compiled, "CONTENT_BLOCKED", "The run has no exact compiled reviewer declarations")
+    tables = compiled_bundle.review_tables(compiled)
+    require(
+        compiled["receipt"]["state"] == "active"
+        and compiled["envelope"]["pddl_domain"]["sha256"] == data["artifact_sha256"]
+        and not fixture_approved(tables),
+        "CONTENT_BLOCKED",
+        "The run has no ordinary approved compiled reviewer declarations",
+    )
+    release, truth = run_pins.resolve_reviewer_truth(binding, data["cases"])
+    documents = {}
+    for case_id, digest in truth.case_digests.items():
+        private = truth.by_hash(digest)
+        require(
+            jcs_sha256(private) == digest and private == data["truth"].get(case_id),
+            "HASH_MISMATCH",
+            "The simulator reviewer truth does not match the admitted case truth",
+        )
+        documents[digest] = private
+        if evidence := data["cases"][case_id].get("review_evidence_sha256"):
+            companion = integrations.studio_release_case_artifact("case-truth", evidence)
+            require(
+                companion.get("schema_version") == "studio.required-review-evidence.v1"
+                and companion.get("case_id") == case_id
+                and companion.get("case_truth_sha256") == digest,
+                "HASH_MISMATCH",
+                "The simulator reviewer evidence belongs to another admitted case",
+            )
+            documents[evidence] = companion
+    payload = {
+        "schema_version": "adi.reviewer-inputs.v1",
+        "tenant_id": str(ws),
+        "release_sha256": pins["release_sha256"],
+        "manifest_sha256": pins["manifest_sha256"],
+        "environment_spec_sha256": spec,
+        "case_manifest": release,
+        "compiled_bundle": compiled["envelope"],
+        "readable_tables": tables,
+        "case_ids": case_ids,
+        "documents": documents,
+    }
+    return jcs(payload).encode("utf-8"), jcs_sha256(payload)
 
 
 GRADER_FACTORY = None

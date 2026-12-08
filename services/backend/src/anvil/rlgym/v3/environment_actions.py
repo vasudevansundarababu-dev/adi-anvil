@@ -21,6 +21,33 @@ _PINS = (
 )
 _MISSING = object()
 
+REVIEW_PACKAGE_ARGUMENTS = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["recommendation", "rationale", "evidence_refs"],
+    "properties": {
+        "recommendation": {"type": "string", "minLength": 1},
+        "rationale": {"type": "string", "minLength": 1},
+        "evidence_refs": {
+            "type": "array",
+            "items": {
+                "anyOf": [
+                    {"type": "string", "minLength": 1},
+                    {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["collection", "record_id"],
+                        "properties": {
+                            name: {"type": "string", "minLength": 1}
+                            for name in ("collection", "record_id")
+                        },
+                    },
+                ]
+            },
+        },
+    },
+}
+
 
 def _result_value(document, pointer):
     for segment in pointer[1:].split("/"):
@@ -204,7 +231,7 @@ class BoundOpenEnv:
         self._identity = {key: response[key] for key in ("episode_id", "reset_generation")}
         return response
 
-    def step(self, logical_action, *, fixture_review_package=None):
+    def step(self, logical_action, *, fixture_review_package=None, actor_review_package=None):
         require(self._case is not None, "CONFLICT", "Reset the exact pinned case before dispatch")
         action = self._mapped.get(logical_action)
         require(
@@ -232,8 +259,21 @@ class BoundOpenEnv:
                 "Fixture review packages may populate only the mapped case review submission",
             )
             arguments.update(fixture_review_package)
+        if actor_review_package is not None:
+            from jsonschema import Draft202012Validator
+
+            require(
+                not self._fixture_review
+                and "review_package" in action
+                and Draft202012Validator(REVIEW_PACKAGE_ARGUMENTS).is_valid(actor_review_package),
+                "CONTENT_BLOCKED",
+                "An actor may supply only a valid package to its mapped review submission",
+            )
+            arguments.update(actor_review_package)
         require(
-            "review_package" not in action or fixture_review_package is not None,
+            "review_package" not in action
+            or fixture_review_package is not None
+            or actor_review_package is not None,
             "CONTENT_BLOCKED",
             "The mapped case review must receive an independently built package",
         )

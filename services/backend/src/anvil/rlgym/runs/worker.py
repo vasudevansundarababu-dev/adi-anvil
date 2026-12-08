@@ -13,6 +13,8 @@ import socket
 import threading
 import time
 import uuid
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -455,9 +457,7 @@ def prepare_runs(ws):
                     container = (
                         None
                         if laned
-                        else openenv.start_instance(
-                            run["id"], env, image["local_image_id"], at_reset
-                        )[0]
+                        else _start_openenv(c, ws, run["manifest"], run["id"], env, image, at_reset)
                     )
                 else:
                     image = images.build(c, vid)
@@ -551,6 +551,22 @@ def lanes_on():
     return os.environ.get("RLGYM_LANES", "on") != "off"
 
 
+def _start_openenv(c, ws, manifest, label, env, image, at_reset):
+    if manifest.get("governed_v3"):
+        from anvil.rlgym.v3.governed_worker import private_reviewer_inputs
+
+        review = private_reviewer_inputs(c, ws, manifest, env)
+        if review:
+            with TemporaryDirectory(prefix="adi-ordinary-review-") as private:
+                path = Path(private, "inputs.json")
+                path.write_bytes(review[0])
+                path.chmod(0o444)
+                return openenv.start_instance(
+                    label, env, image["local_image_id"], at_reset, ordinary_review=(path, review[1])
+                )[0]
+    return openenv.start_instance(label, env, image["local_image_id"], at_reset)[0]
+
+
 def _start_lane_instance(c, ws, lane):
     """Start one lane's instance from the run's environment version (the same image, digest and data as every other
     lane of the run). Returns the container name. Raises like prepare_runs' start."""
@@ -560,13 +576,17 @@ def _start_lane_instance(c, ws, lane):
     vid = manifest["environment"]["version_id"]
     env = c.execute("SELECT * FROM catalog.environment_versions WHERE id=%s", (vid,)).fetchone()
     label = f"{lane['run_id']}-{lane['system_id'][:12]}"
+    if manifest.get("governed_v3") and not openenv.is_openenv(env):
+        raise GymError(
+            "CONTENT_BLOCKED", "Governed run no longer resolves the qualified Studio runtime"
+        )
     if openenv.is_openenv(env):
         why = startable(env, manifest)
         if why:
             raise GymError("CONFLICT", why)
         at_reset = content.content_at_reset(manifest)
         image = openenv.resolve(c, vid, env, at_reset)
-        container, _ready = openenv.start_instance(label, env, image["local_image_id"], at_reset)
+        container = _start_openenv(c, ws, manifest, label, env, image, at_reset)
     else:
         image = images.build(c, vid)
         container = images.start_instance(label, image["local_image_id"])

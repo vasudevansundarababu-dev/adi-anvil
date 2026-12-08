@@ -1,4 +1,6 @@
 from hashlib import sha256
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -6,8 +8,10 @@ import pytest
 from anvil.config import ROOT
 from anvil.rlgym.catalog.evaluators import execution_capabilities
 from anvil.rlgym.common import GymError
-from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.v3.run_pins import check_conformance, preload_truth
+from anvil.rlgym.plugins.contract import jcs, jcs_sha256
+from anvil.rlgym.runs import openenv
+from anvil.rlgym.v3.case_manifest import CaseManifest
+from anvil.rlgym.v3.run_pins import check_conformance, preload_truth, resolve_reviewer_truth
 
 
 def test_req_e5_additive_truth_schema_keeps_exact_studio_bytes():
@@ -140,6 +144,164 @@ def test_req_e5_truth_actor_key_cannot_be_reused(pins, monkeypatch):
     install_studio(monkeypatch, unexpected)
     with pytest.raises(GymError, match="distinct Studio grader credential"):
         preload_truth(binding, [truth["case_id"]])
+
+
+@pytest.fixture
+def reviewer_release(pins):
+    binding, truth, _ = pins
+    release = {
+        "schema_version": "adi.case-manifest.v1",
+        "release_sha256": "c" * 64,
+        "bundle_sha256": binding["template"]["bundle_sha256"],
+        "canonical_model": {"ref": "test@2", "sha256": "4" * 64, "status": "approved"},
+        "dataset": binding["dataset"],
+        "coverage_verification_sha256": "a" * 64,
+        "coverage_approval_id": "local-review-contract",
+        "cases": [
+            {
+                **{key: truth[key] for key in ("case_id", "coverage_row_id", "seed_id", "split")},
+                "variant": "original",
+                "application_type": "reviewed-type",
+                "reset_digest": "b" * 64,
+                "planning_problem_digest": "f" * 64,
+                "truth_digest": jcs_sha256(truth),
+            }
+        ],
+    }
+    binding.update(release_sha256=release["release_sha256"], manifest_sha256=jcs_sha256(release))
+    cases = {case.case_id: case.model_dump() for case in CaseManifest.model_validate(release).cases}
+    return binding, release, cases, truth
+
+
+def test_req_i5_reviewer_uses_only_case_truth_pinned_by_the_ordinary_release(
+    monkeypatch, reviewer_release
+):
+    binding, release, cases, truth = reviewer_release
+    calls = []
+
+    def grader(request):
+        assert request.headers["authorization"] == "Bearer fixture-grader-reader"
+        calls.append(request.url.path)
+        document = release if len(calls) == 1 else truth
+        return httpx.Response(
+            200,
+            content=jcs(document).encode(),
+            headers={"X-ADI-Content-SHA256": jcs_sha256(document)},
+        )
+
+    install_studio(monkeypatch, grader)
+    raw, scoped = resolve_reviewer_truth(binding, cases)
+    assert raw == release
+    assert scoped.by_hash(jcs_sha256(truth)) == truth
+    assert calls == [
+        f"/api/v1/releases/{binding['release_sha256']}/case-manifest",
+        f"/api/v1/case-truth/{jcs_sha256(truth)}",
+    ]
+    calls.clear()
+    foreign_case = {**cases[truth["case_id"]], "coverage_row_id": "other-tenant"}
+    with pytest.raises(GymError, match="differ from the admitted release"):
+        resolve_reviewer_truth(binding, {truth["case_id"]: foreign_case})
+    assert len(calls) == 1
+
+
+def test_req_i5_reviewer_refuses_missing_or_mismatched_release_without_legacy_fallback(
+    monkeypatch, reviewer_release
+):
+    binding, release, cases, _ = reviewer_release
+    seen = []
+
+    def grader(request):
+        seen.append(request.url.path)
+        assert request.url.path.endswith("/case-manifest")
+        return httpx.Response(
+            200,
+            content=jcs(release).encode(),
+            headers={"X-ADI-Content-SHA256": jcs_sha256(release)},
+        )
+
+    install_studio(monkeypatch, grader)
+    with pytest.raises(GymError, match="Invalid effective-binding"):
+        resolve_reviewer_truth({**binding, "release_sha256": None}, cases)
+    assert not seen
+    with pytest.raises(GymError, match="does not match the release"):
+        resolve_reviewer_truth({**binding, "manifest_sha256": "d" * 64}, cases)
+    assert len(seen) == 1
+    monkeypatch.setenv("RLGYM_STUDIO_GRADER_KEY", "fixture-registry-reader")
+    with pytest.raises(GymError, match="distinct Studio grader"):
+        resolve_reviewer_truth(binding, cases)
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("acknowledged", [True, False])
+def test_req_i5_ordinary_reviewer_mount_is_private_and_acknowledged(
+    monkeypatch, tmp_path, acknowledged
+):
+    private = tmp_path / "inputs.json"
+    contents = b'{"grader_only":"fixture sentinel"}'
+    private.write_bytes(contents)
+    digest = sha256(contents).hexdigest()
+    image = "sha256:" + "e" * 64
+    env = {
+        "image_digest": image,
+        "image_recipe": {
+            "image_ref": "local-only-fixture",
+            "image_digest": image,
+            "port": 18100,
+            "qualification": {
+                "read_operation": "case.read",
+                "write_call": {"operation_id": "case.attach_evidence"},
+            },
+        },
+    }
+    run = Mock(
+        side_effect=[
+            SimpleNamespace(returncode=0),
+            SimpleNamespace(returncode=0, stdout=(digest + "\n").encode() if acknowledged else b""),
+        ]
+    )
+    stop = Mock()
+    monkeypatch.setenv("RLGYM_STUDIO_GRADER_KEY", "fixture-credential-sentinel")
+    monkeypatch.setattr(openenv.images, "_run", run)
+    monkeypatch.setattr(openenv.images, "stop_instance", stop)
+    monkeypatch.setattr(openenv, "Bridge", Mock())
+    monkeypatch.setattr(openenv, "wait_ready", lambda *_: {"ready": True})
+    if acknowledged:
+        assert openenv.start_instance(
+            "private", env, image, True, ordinary_review=(private, digest)
+        )[1] == {"ready": True}
+        stop.assert_not_called()
+    else:
+        with pytest.raises(GymError, match="did not acknowledge"):
+            openenv.start_instance("private", env, image, True, ordinary_review=(private, digest))
+        stop.assert_called_once()
+    start, confirmation = [call.args[0] for call in run.call_args_list]
+    assert start[start.index("--network") + 1] == "none"
+    assert "--read-only" in start
+    assert f"type=bind,src={private},dst=/run/adi-review/inputs.json,readonly" in start
+    assert f"SIMULATOR_REVIEW_INPUTS_SHA256={digest}" in start
+    assert all(
+        "fixture sentinel" not in argument and "fixture-credential-sentinel" not in argument
+        for argument in start
+    )
+    assert all("SIMULATOR_FIXTURE_REVIEW" not in argument for argument in start)
+    assert confirmation[2:] == ["cat", "/tmp/adi-review-inputs.loaded"]
+
+
+def test_req_i5_ordinary_reviewer_mount_does_not_fall_back_to_fixture(monkeypatch, tmp_path):
+    private = tmp_path / "inputs.json"
+    private.write_text("mismatched")
+    run = Mock()
+    monkeypatch.setattr(openenv.images, "_run", run)
+    with pytest.raises(GymError, match="requires exact bytes"):
+        openenv.start_container("private", "image", ordinary_review=(private, "0" * 64))
+    with pytest.raises(GymError, match="cannot share an instance"):
+        openenv.start_container(
+            "private",
+            "image",
+            fixture_review=(private, "0" * 64),
+            ordinary_review=(private, "0" * 64),
+        )
+    run.assert_not_called()
 
 
 def test_req_e5_held_out_membership_is_verified_and_unverifiable_memory_is_refused(

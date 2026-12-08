@@ -144,6 +144,45 @@ def preload_truth(binding, case_ids, *, expected_pins=None):
     return RunTruth(MappingProxyType(pins), held_out, MappingProxyType(documents))
 
 
+def resolve_reviewer_truth(binding, frozen_cases):
+    """Read ordinary reviewer truth only for cases in the immutable admitted release."""
+    from anvil.rlgym.v3 import case_manifest
+
+    _validate("effective-binding.v2.release-bound", binding)
+    raw, sha256 = integrations.studio_case_manifest(binding["release_sha256"])
+    release = case_manifest.verify(
+        raw,
+        sha256,
+        release_digest=binding["release_sha256"],
+        bundle_digest=binding["template"]["bundle_sha256"],
+        dataset=binding["dataset"],
+        expected_manifest_sha256=binding["manifest_sha256"],
+    )
+    cases = {case.case_id: case for case in release.cases}
+    require(
+        bool(frozen_cases)
+        and all(
+            case_id in cases and cases[case_id].model_dump() == frozen
+            for case_id, frozen in frozen_cases.items()
+        ),
+        "HASH_MISMATCH",
+        "The requested reviewer cases differ from the admitted release manifest",
+    )
+    pins = {case_id: cases[case_id].truth_digest for case_id in frozen_cases}
+    truth = preload_truth(binding, pins, expected_pins=pins)
+    for case_id, digest in pins.items():
+        private = truth.by_hash(digest)
+        case = cases[case_id]
+        require(
+            private.get("seed_id") == case.seed_id
+            and private.get("coverage_row_id") == case.coverage_row_id
+            and private.get("split") == case.split,
+            "HASH_MISMATCH",
+            "Reviewer truth differs from the case's admitted coverage",
+        )
+    return raw, truth
+
+
 @dataclass(frozen=True)
 class QualifiedRunBindings:
     """Server-built immutable bindings and a grader-only truth cache."""

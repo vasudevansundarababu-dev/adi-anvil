@@ -19,7 +19,7 @@
 | REQ-I2 | M1-T6 | contracts/studio-v3/, services/backend/tests/contract/test_req_i2_studio_contracts.py | test_req_i2_vendored_bytes_match_studio_and_profile_pin; test_req_i2_positive_fixture_schema; test_req_i2_exact_negative_schema_pointer; test_req_i2_all_schema_references_resolve_offline; test_req_i2_compiled_bundle_nonempty_release_gate | met |
 | REQ-I3 | M1-T1, Studio M1-T8, M3-T7, M4-T5, A-2 / E-1 | SNAPSHOT-BASE/routes.json | T1 repeat generation; Studio client parity accepts the existing E-1 caller until the M3-T7 / M4-T5 effective-binding flow | partial |
 | REQ-I4 | M1-T3, M2-T6/T10, M3-T9/T10, M5-T2/T3 | SNAPSHOT-BASE/routes.json | M1 empty route diff; idempotency and draft revision tests belong to the listed mutation tasks | partial |
-| REQ-I5 | M3–M6 | — | — | not started |
+| REQ-I5 | M3–M6 | `services/backend/src/anvil/rlgym/v3/run_pins.py`, `v3/governed_worker.py`, `runs/openenv.py`, `runs/worker.py` | `test_req_i5_reviewer_uses_only_case_truth_pinned_by_the_ordinary_release`, `test_req_i5_ordinary_reviewer_mount_is_private_and_acknowledged`, `test_req_i5_ordinary_actor_populates_only_authored_review_package`; native ordinary-shaped local evaluator proof | Qualified fixture path verified. Attributable pilot and Gate 9 real-release provider-free qualification remain open. |
 | REQ-O3 | M1 G1 | M1-REPORT.md | A-1 tracked filename gate | partial |
 
 | REQ-V4 | M2-T8/T14 | services/backend/src/anvil/rlgym/v3/pddl_lite.py and plan_validate.py | test_req_v4_vendored_planner_matches_studio_pin, test_req_v4_actual_order_and_goal_from_harness, test_req_v4_observation_and_authority_are_independent_of_overall_verdict | 40 fixture truth plans reached their goals; 91 wrong-order mutations also changed dependent checks |
