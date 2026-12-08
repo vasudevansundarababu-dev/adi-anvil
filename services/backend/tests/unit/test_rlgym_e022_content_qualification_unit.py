@@ -804,3 +804,78 @@ def test_a_run_that_passed_admission_resolves_the_shared_engines_image_by_the_sa
         runs.run_image(None, {**r, "env_row": {"id": ENV["id"], "image_recipe": None}}) == "built"
     )
     assert calls == [(ENV["id"], "built")]
+
+
+def test_req_e5_qualification_omits_profile_when_verified_spec_has_no_profile_map():
+    accepted = {
+        "environment_spec": ACCEPTS["environment_spec"],
+        "qualification": {"case": ACCEPTS["qualification"]["case"]},
+    }
+    qualified = content.qualification(accepted, ENV, load)
+    assert set(qualified["block"]) == {"environment_spec", "case"}
+    assert set(qualified["sent"]) == {"environment_spec", "case"}
+    assert set(qualified["refs"]) == {"environment_spec", "case"}
+
+
+def test_req_e5_qualification_missing_profile_refuses_profile_mapped_spec():
+    mapped = envelope(
+        {**SPEC["body"], "profile_map": {"model": "fixture@1", "collections": {}}},
+        "environment_spec",
+        SPEC["id"],
+        major=2,
+    )
+    accepted = {
+        "environment_spec": content.ref(mapped),
+        "qualification": {"case": ACCEPTS["qualification"]["case"]},
+    }
+    reads = []
+
+    def read(kind, pin):
+        reads.append(kind)
+        return content.verify(mapped, kind, pin["sha256"])
+
+    with pytest.raises(GymError, match="qualification.profile is missing"):
+        content.qualification(accepted, ENV, read)
+    assert reads == ["environment_spec"]
+
+
+def test_req_e5_qualification_uses_pinned_clock_and_requires_emitted_digest_echo():
+    clock = {"now": "2026-12-07T12:00:00", "time_zone": "UTC"}
+    digest = content.content_sha256(clock)
+    accepted = {
+        "environment_spec": ACCEPTS["environment_spec"],
+        "qualification": {
+            "case": ACCEPTS["qualification"]["case"],
+            "clock": {**clock, "sha256": digest},
+        },
+    }
+    qualified = content.qualification(accepted, ENV, load)
+    assert qualified["block"]["clock"] == clock
+    assert qualified["sent"]["clock"] == digest
+    assert qualified["refs"]["clock"] == {"sha256": digest}
+    with pytest.raises(GymError, match="loaded different clock"):
+        content.check_echo(
+            qualified["sent"],
+            {
+                "content": {
+                    f"{key}_sha256": val for key, val in qualified["sent"].items() if key != "clock"
+                }
+            },
+        )
+    accepted["qualification"]["clock"]["now"] = "2026-12-08T12:00:00"
+    with pytest.raises(GymError, match="differs from its pinned digest"):
+        content.qualification(accepted, ENV, load)
+    accepted["qualification"]["clock"]["now"] = "2026-12-08"
+    with pytest.raises(GymError, match="exact local ISO timestamp"):
+        content.qualification(accepted, ENV, load)
+
+
+def test_req_e5_qualification_normalizes_integer_envelope_versions_for_native_runtime():
+    qualified = content.qualification(
+        ACCEPTS,
+        ENV,
+        lambda kind, pin: {**load(kind, pin), "version": 1},
+    )
+    assert qualified["block"]["environment_spec"]["version"] == "1"
+    assert qualified["block"]["case"]["version"] == "1"
+    assert qualified["block"]["profiles"][0]["version"] == "1"
