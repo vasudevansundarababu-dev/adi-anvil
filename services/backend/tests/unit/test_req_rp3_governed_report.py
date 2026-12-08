@@ -143,3 +143,39 @@ def test_req_rp2_a130_invalid_check_count_requires_sealed_matching_verdict():
     assert actual["verdict_counts"] == {}
     evidence["verdict_sha256"] = "0" * 64
     assert "record_set_replay" not in governed.project(data)
+
+
+def test_req_rp2_a131_pending_review_is_separate_from_failed_episode_counts():
+    import json
+
+    path = Path(__file__).parents[4] / "contracts/studio-v3/fixtures/v3/aml-uc1"
+    verdict = json.loads((path / "verdict.rfwr.expected.json").read_bytes())
+    verdict["checks"] = []
+    verdict["case"]["status"] = "EXCLUDED"
+    digest = jcs_sha256(verdict)
+    evidence = {
+        "checks": [{"check_id": "approval", "reason": "review_history_missing"}],
+        "verdict_sha256": digest,
+    }
+    database = Mock()
+    database.execute.return_value.fetchall.return_value = [
+        {"episode_id": "case", "document": verdict, "record_sha256": digest}
+    ]
+    data = SimpleNamespace(
+        c=database,
+        ws="workspace",
+        run={"id": "run"},
+        manifest={},
+        episodes=[
+            {"id": "case", "kind": "case", "case_id": "a", "system_id": "fixture", "attempt": 1}
+        ],
+        sme_items={},
+        bundle=lambda episode: {"governed_pending_checks": evidence},
+    )
+    actual = governed.project(data)
+    assert actual["review_evidence"] == {
+        "pending_checks": 1,
+        "reasons": {"review_history_missing": 1},
+    }
+    assert not actual["verdict_counts"]
+    assert "record_set_replay" not in actual

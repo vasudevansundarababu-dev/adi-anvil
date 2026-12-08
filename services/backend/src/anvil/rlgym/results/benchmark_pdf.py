@@ -201,6 +201,10 @@ def render(view, appendix):
         protocol_note += (
             f"<p>Record-set checks with invalid replay evidence {e(replay['invalid_checks'])}</p>"
         )
+    if review := h.get("review_evidence"):
+        protocol_note += (
+            f"<p>Review checks awaiting native evidence {e(review['pending_checks'])}</p>"
+        )
     provenance = (
         f"<p>Manifest <span class='mono'>{e(h['manifest_sha256'])}</span></p>"
         f"<p>Report {e(appendix['revision'])} · view <span class='mono'>{e(appendix['view_sha256'])}</span></p>"

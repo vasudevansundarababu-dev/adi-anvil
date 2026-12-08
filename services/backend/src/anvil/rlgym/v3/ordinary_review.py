@@ -5,7 +5,7 @@ from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3.review_state import assess_with_observed_row
 
 
-def evaluate(observation, case_truth, tables, checks, execution, assessment):
+def evaluate(observation, case_truth, tables, checks, execution):
     case_id = case_truth["case_id"]
     expected = {
         item["check_id"]: item["value"]
@@ -18,10 +18,14 @@ def evaluate(observation, case_truth, tables, checks, execution, assessment):
         if check["result_type"] == "human_review" and check["id"] in expected
     ]
     require(
-        isinstance(observation, dict) and len(check_ids) == 1,
+        len(check_ids) == 1,
         "CONTENT_BLOCKED",
         "An ordinary review needs one exact protected review and a sealed native observation",
     )
+    cid = check_ids[0]
+    pending = ({"check_id": cid, "reason": "review_history_missing"},)
+    if observation is None:
+        return None, None, {}, pending
     companion = observation["companion"]
     require(
         jcs_sha256(companion) == observation["companion_sha256"]
@@ -54,6 +58,20 @@ def evaluate(observation, case_truth, tables, checks, execution, assessment):
         for event in collections.get("case_route", ())
         if event.get("case_id") == case_id
     ]
+    candidates = [
+        row
+        for row in collections.get("case_review", ())
+        if row.get("case_id") == case_id and row.get("governs_action") == policy["governs_action"]
+    ]
+    has_decision = any(
+        any(
+            event.get("status") in {"approved", "rejected", "returned_for_rework"}
+            for event in row.get("history") or ()
+        )
+        for row in candidates
+    )
+    if not has_decision:
+        return None, None, {}, pending
     verified = {
         review_id: {ref for ref, digest in refs.items() if required.get(ref, digest) == digest}
         for review_id, refs in observation["attachments_at_submission"].items()
@@ -64,17 +82,14 @@ def evaluate(observation, case_truth, tables, checks, execution, assessment):
         policy,
         verified,
         required_evidence_refs=set(required),
+        strictly_before=True,
     )
-    cid = check_ids[0]
+    if observed_row and observed_row["status"] == "pending_review":
+        return None, None, {}, pending
     actions = {
         action_id
         for action_id, action in execution.domain["actions"].items()
         if action.get("target_type") == "review" and action.get("target") == policy["id"]
-    }
-    independent_calls = {
-        event["call_id"]
-        for action_id, event in zip(assessment["actions"], execution.events, strict=True)
-        if action_id in actions and event["effect"] == "SET_REVIEW_STATUS"
     }
     # The independent authority assessment identifies the actual review used for grading.
     state = {"case_review": [observed_row] if observed_row is not None else []}
@@ -91,7 +106,6 @@ def evaluate(observation, case_truth, tables, checks, execution, assessment):
     }
     context = {
         "review_assessments": {cid: result},
-        "independent_review_calls": independent_calls,
         "review_actions_by_check": {f"check:{cid}": sorted(actions)} if actions else {},
     }
-    return state, reference, context
+    return state, reference, context, ()

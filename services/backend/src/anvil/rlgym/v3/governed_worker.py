@@ -478,6 +478,11 @@ def perform(c, ws, episode, manifest, actor, session, max_tool_calls, *, live_pr
             "checks": list(grading.invalid_checks),
             "verdict_sha256": jcs_sha256(grade),
         }
+    if isinstance(grading, GradedCase) and grading.pending_checks:
+        observed["governed_pending_checks"] = {
+            "checks": list(grading.pending_checks),
+            "verdict_sha256": jcs_sha256(grade),
+        }
     observed["governed_verdict"] = grade
     return observed
 
