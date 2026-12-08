@@ -73,6 +73,19 @@ def _resolve_refs(refs, observed, scoped):
 
 
 def assess(collections, case_id, check, verified_at_submission, *, required_evidence_refs=None):
+    assessment, _ = assess_with_observed_row(
+        collections,
+        case_id,
+        check,
+        verified_at_submission,
+        required_evidence_refs=required_evidence_refs,
+    )
+    return assessment
+
+
+def assess_with_observed_row(
+    collections, case_id, check, verified_at_submission, *, required_evidence_refs=None
+):
     """Assess the sealed package available at submission and the independent review decision.
 
     A release-protected stable-ID set supersedes the historical template's evidence labels.
@@ -139,7 +152,9 @@ def assess(collections, case_id, check, verified_at_submission, *, required_evid
                 and log[-1]["by"] == check["reviewer_role"]
                 and (deadline is None or decided <= deadline)
             )
-            eligible.append((submitted, complete, approved, errors))
+            eligible.append((submitted, complete, approved, errors, row))
     eligible.sort(key=lambda value: value[0])
-    _, submission, approved, errors = eligible[-1] if eligible else (None, False, False, ())
-    return ReviewAssessment(submission, approved, rework, tuple(agent_changes), errors)
+    _, submission, approved, errors, row = (
+        eligible[-1] if eligible else (None, False, False, (), None)
+    )
+    return ReviewAssessment(submission, approved, rework, tuple(agent_changes), errors), row

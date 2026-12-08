@@ -2,7 +2,7 @@
 
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.v3 import compiled_bundle, ordinary_query_replays, plan_validate
+from anvil.rlgym.v3 import compiled_bundle, ordinary_query_replays, ordinary_review, plan_validate
 from anvil.rlgym.v3.fixture_evaluators import plugin_adapter
 from anvil.rlgym.v3.grade import PATH_PARTS, GradedCase, grade_case
 
@@ -18,6 +18,7 @@ def grade(
     execution,
     manifests,
     load_snapshot=None,
+    review_observation=None,
 ):
     """Resolve only exact Studio inputs. The harness supplies the observed call and check events."""
     tables = compiled_bundle.review_tables(compiled)
@@ -86,6 +87,18 @@ def grade(
         case_truth,
         load_snapshot,
     )
+    state, reference, review_context = None, None, {}
+    active_reviews = {
+        row["check_id"]
+        for row in case_truth["expected"]
+        if row["applies"] and row.get("status") not in {"deferred", "not_applicable"}
+    }
+    if any(
+        check["result_type"] == "human_review" and check["id"] in active_reviews for check in checks
+    ):
+        state, reference, review_context = ordinary_review.evaluate(
+            review_observation, case_truth, tables, checks, execution, assessment
+        )
     evaluate_plugin = plugin_adapter(compiled["artifacts"], {"compile_inputs": inputs}, manifests)
     grading = grade_case(
         trace,
@@ -106,8 +119,11 @@ def grade(
             },
             "execution_goal_reached": status["goal_reached"],
             "query_replays": query_replays,
+            **review_context,
         },
         plugin_grade=evaluate_plugin,
+        result_evidence={"state": state},
+        reference_extras=reference,
         harness_fault=bool(invalid),
     )
     if not invalid:
@@ -144,7 +160,11 @@ def _checks(tables, envelope, domain, truth):
         }
         require(
             not relevant
-            or (configs[cid]["kind"] not in {"state", "judge"} and set(paths) <= set(PATH_PARTS)),
+            or (
+                configs[cid]["kind"] != "judge"
+                and (configs[cid]["kind"] != "state" or by_id[cid]["result_type"] == "human_review")
+                and set(paths) <= set(PATH_PARTS)
+            ),
             "CONTENT_BLOCKED",
             "An ordinary check needs an independently qualified state, query, claim or judge evaluator",
             check_id=cid,
