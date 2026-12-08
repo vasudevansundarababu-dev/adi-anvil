@@ -84,7 +84,13 @@ def assess(collections, case_id, check, verified_at_submission, *, required_evid
 
 
 def assess_with_observed_row(
-    collections, case_id, check, verified_at_submission, *, required_evidence_refs=None
+    collections,
+    case_id,
+    check,
+    verified_at_submission,
+    *,
+    required_evidence_refs=None,
+    strictly_before=False,
 ):
     """Assess the sealed package available at submission and the independent review decision.
 
@@ -150,7 +156,10 @@ def assess_with_observed_row(
                 and not agent_status
                 and row["status"] == "approved"
                 and log[-1]["by"] == check["reviewer_role"]
-                and (deadline is None or decided <= deadline)
+                and (
+                    deadline is None
+                    or (decided < deadline if strictly_before else decided <= deadline)
+                )
             )
             eligible.append((submitted, complete, approved, errors, row))
     eligible.sort(key=lambda value: value[0])

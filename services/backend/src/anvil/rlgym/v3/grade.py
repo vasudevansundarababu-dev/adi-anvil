@@ -17,6 +17,7 @@ class GradedCase:
     receipts: dict
     failure: dict = field(default_factory=dict)
     invalid_checks: tuple[dict, ...] = ()
+    pending_checks: tuple[dict, ...] = ()
 
 
 def _pointer(document, pointer):

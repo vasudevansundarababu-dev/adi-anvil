@@ -87,7 +87,7 @@ def grade(
         case_truth,
         load_snapshot,
     )
-    state, reference, review_context = None, None, {}
+    state, reference, review_context, pending = None, None, {}, ()
     active_reviews = {
         row["check_id"]
         for row in case_truth["expected"]
@@ -96,8 +96,8 @@ def grade(
     if any(
         check["result_type"] == "human_review" and check["id"] in active_reviews for check in checks
     ):
-        state, reference, review_context = ordinary_review.evaluate(
-            review_observation, case_truth, tables, checks, execution, assessment
+        state, reference, review_context, pending = ordinary_review.evaluate(
+            review_observation, case_truth, tables, checks, execution
         )
     evaluate_plugin = plugin_adapter(compiled["artifacts"], {"compile_inputs": inputs}, manifests)
     grading = grade_case(
@@ -124,12 +124,14 @@ def grade(
         plugin_grade=evaluate_plugin,
         result_evidence={"state": state},
         reference_extras=reference,
-        harness_fault=bool(invalid),
+        harness_fault=bool(invalid or pending),
     )
-    if not invalid:
+    if not invalid and not pending:
         return grading
-    verdict = {**grading.verdict, "case": {**grading.verdict["case"], "status": "INVALID"}}
-    return GradedCase(verdict, {}, invalid_checks=invalid)
+    verdict = grading.verdict
+    if invalid:
+        verdict = {**verdict, "case": {**verdict["case"], "status": "INVALID"}}
+    return GradedCase(verdict, {}, invalid_checks=invalid, pending_checks=pending)
 
 
 def _checks(tables, envelope, domain, truth):

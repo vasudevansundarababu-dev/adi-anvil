@@ -485,6 +485,7 @@ export function BenchmarkScorecard({ id }: { id: string }) {
       header?: {
         failure_code_mapping?: { version: number; sha256: string };
         record_set_replay?: { invalid_checks: number; reasons: Record<string, number> };
+        review_evidence?: { pending_checks: number; reasons: Record<string, number> };
       };
     };
     protocol?: { scope: 'full' | 'pilot'; unmeasured_by_model: Record<string, string[]> };
@@ -509,6 +510,9 @@ export function BenchmarkScorecard({ id }: { id: string }) {
                     Record-set checks with invalid replay evidence{' '}
                     {view.header.record_set_replay.invalid_checks}
                   </p>
+                )}
+                {view.header?.review_evidence && (
+                  <p>Review checks awaiting native evidence {view.header.review_evidence.pending_checks}</p>
                 )}
                 <EnterpriseBenchmark data={view.presentation} />
                 <PilotComparison currentRun={id} workspace={ws} />
