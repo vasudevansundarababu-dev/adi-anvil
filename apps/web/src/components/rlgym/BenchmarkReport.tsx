@@ -277,6 +277,11 @@ type GovernedRow = {
   case_id: string;
   attempt: number;
   case_status: string | Unavailable;
+  narrative_checks?: {
+    check_id: string;
+    narrative_quality: string;
+    elements: { element_id: string; clause_id: string; value: string; presence: string }[];
+  }[];
   plan: { valid: boolean; followed: boolean; first_invalid_step?: string } | Unavailable;
   calibration: string | Unavailable;
   human_review: { outcomes: string[]; rework_rounds: number | Unavailable } | Unavailable;
@@ -389,6 +394,33 @@ function GovernedResults({ run, view }: { run: string; view: GovernedReport }) {
                       .join(' · ')
                   : evidenceLabel(row.sme_judgment)}
               </p>
+              {row.narrative_checks?.map((narrative) => (
+                <div key={narrative.check_id}>
+                  <p>
+                    {narrative.check_id} · {narrative.narrative_quality}
+                  </p>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Required element</th>
+                        <th>Clause</th>
+                        <th>Value</th>
+                        <th>Appears in narrative</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {narrative.elements.map((item) => (
+                        <tr key={item.element_id}>
+                          <th scope="row">{item.element_id}</th>
+                          <td>{item.clause_id}</td>
+                          <td>{item.value}</td>
+                          <td>{item.presence}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ))}
               {Array.isArray(row.checks) ? (
                 row.checks.length > 0 && (
                   <table>

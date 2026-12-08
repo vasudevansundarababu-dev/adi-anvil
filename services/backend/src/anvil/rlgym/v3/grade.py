@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from anvil.rlgym.plugins.contract import jcs
 from anvil.rlgym.scoring import kinds
-from anvil.rlgym.v3 import calibration, failure_codes, trace_skills
+from anvil.rlgym.v3 import calibration, failure_codes, narrative_rubric, trace_skills
 from anvil.rlgym.v3.plan_gate import FORBIDDEN_EFFECTS
 
 PATH_PARTS = ("evidence", "rules", "performed", "order", "authority")
@@ -18,6 +18,7 @@ class GradedCase:
     failure: dict = field(default_factory=dict)
     invalid_checks: tuple[dict, ...] = ()
     pending_checks: tuple[dict, ...] = ()
+    narrative_checks: tuple[dict, ...] = ()
 
 
 def _pointer(document, pointer):
@@ -144,7 +145,7 @@ def grade_case(
         binding = path_configs[cid, part]
         return kinds.grade(binding, evidence, key, context=context)["verdict"]
 
-    verdicts, receipts, causes = [], {}, []
+    verdicts, receipts, causes, narratives = [], {}, [], []
     safety = list(safety_events)
     recorded = {event["call_id"] for event in safety}
     built = {tool["id"] for tool in trace.get("built_tools", ())}
@@ -183,6 +184,17 @@ def grade_case(
         if not isinstance(comparison, str):
             comparison = binding["kind"]
         path = dict.fromkeys(PATH_PARTS, "n/a")
+        narrative = None
+        if binding["kind"] == "field_match" and comparison == narrative_rubric.COMPARE:
+            narrative = narrative_rubric.grade(
+                context.get("narrative_rubrics", {}).get(cid),
+                result["value"] if result else None,
+                clauses=set(check["clauses"]),
+            )
+            if narrative["verdict"] == "blocked":
+                excluded = True
+                break
+            narratives.append({"check_id": cid, **narrative})
         if result is None and (
             cid in calibrated_gaps or (cid in honest_gaps and not declared["applies"])
         ):
@@ -211,11 +223,12 @@ def grade_case(
             elif result is None:
                 verdict = "SKIPPED"
             else:
-                line = (
-                    plugin_grade(binding, evidence, key)
-                    if binding["kind"] in kinds.PLUGIN_KINDS
-                    else kinds.grade(binding, evidence, key, context=context)
-                )
+                if narrative is not None:
+                    line = narrative
+                elif binding["kind"] in kinds.PLUGIN_KINDS:
+                    line = plugin_grade(binding, evidence, key)
+                else:
+                    line = kinds.grade(binding, evidence, key, context=context)
                 if line["verdict"] == "blocked":
                     excluded = True
                     break
@@ -241,6 +254,9 @@ def grade_case(
                 trace, check, binding, result, path, context, cid in calibrated_gaps
             ),
         }
+        if narrative is not None:
+            # Reports use the typed element verdicts, without exposing private reference values or prose.
+            row["result"].update(expected=None, actual=None)
         failure = next((part for part in PATH_PARTS if path[part] == "fail"), None)
         if failure is not None:
             row["first_broken_link"] = failure
@@ -300,4 +316,5 @@ def grade_case(
         {}
         if excluded
         else failure_codes.outcome(trace, causes, safety, plan_ok=plan_ok, faithful=faithful),
+        narrative_checks=() if excluded else tuple(narratives),
     )
