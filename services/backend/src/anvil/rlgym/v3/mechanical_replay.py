@@ -1303,6 +1303,11 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             from anvil.rlgym.live import replay_meter
 
             replay_clock = evidence.get("verified_replay_clock")
+            if verifiers := proof.get("_verifier_manifests"):
+                native_evidence["provider_free_verifiers"] = {
+                    name: {"version": manifest["version"], "image": manifest["image"]}
+                    for name, manifest in verifiers.items()
+                }
             if replay_meter.native_completion_rule_absent(
                 prepared,
                 pins["spec_sha256"],
