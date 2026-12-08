@@ -386,7 +386,7 @@ def start(ctx, body, check, *, launch_key=None):
     }
 
 
-def release_inputs(ctx, project, body, activation, tables, provenance):
+def release_inputs(ctx, project, body, activation, tables, provenance, *, provider_free=False):
     """Resolve the normal run exclusively from the signed release and the saved Gym suite."""
     from anvil.rlgym.catalog.evaluators import execution_capabilities
     from anvil.rlgym.plugins.contract import jcs_sha256
@@ -425,6 +425,10 @@ def release_inputs(ctx, project, body, activation, tables, provenance):
     ).fetchone()
     protocol = (protocol_row or {}).get("enterprise_metrics")
     scope = (protocol_row or {}).get("governed_scope")
+    if provider_free:
+        require(
+            scope, "ADMISSION_REFUSED", "An ordinary dry run needs an exact frozen variant suite"
+        )
     envelope = activation["envelope"]
     if scope:
         source = _verified_protocol_activation(ctx.c, ctx.ws, suite, activation["bundle_sha256"])
@@ -498,13 +502,23 @@ def release_inputs(ctx, project, body, activation, tables, provenance):
         "ADMISSION_REFUSED",
         "The ordered release includes an unbound case application type",
     )
-    _, members = legacy_settings._members(ctx, body)
-    models = [legacy_settings._model_line(ctx, name, version) for name, version in members]
-    require(
-        models and all(row["ok"] for row in models),
-        "ADMISSION_REFUSED",
-        "The governed run does not have qualified model versions",
-    )
+    if provider_free:
+        models = [
+            {
+                "system_id": "scripted-reference",
+                "version": 1,
+                "name": "Scripted reference",
+                "provider": "not_invoked",
+            }
+        ]
+    else:
+        _, members = legacy_settings._members(ctx, body)
+        models = [legacy_settings._model_line(ctx, name, version) for name, version in members]
+        require(
+            models and all(row["ok"] for row in models),
+            "ADMISSION_REFUSED",
+            "The governed run does not have qualified model versions",
+        )
     attempts = legacy_settings._int(body, "attempts", 1, 1, 10)
     registry = execution_capabilities()
     majors = {row["kind"]: row["major_version"] for row in registry["evaluator_kinds"]}
@@ -535,7 +549,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance):
     from anvil.rlgym.v3 import governed_worker
 
     require(
-        governed_worker.provider_available(models),
+        provider_free or governed_worker.provider_available(models),
         "ADMISSION_REFUSED",
         "The governed provider worker is not ready for the selected models",
     )
@@ -567,6 +581,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance):
         "cases": assigned,
         "protocol": protocol,
         "suite_scope": scope,
+        "manifest_sha256": manifest_sha,
         "artifact": artifact,
         "planning_problems": problems,
         "environment": env,

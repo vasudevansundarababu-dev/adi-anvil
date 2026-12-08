@@ -14,6 +14,7 @@ def seal(rows):
                 for key in (
                     "case_id",
                     "check_id",
+                    "action_id",
                     "domain",
                     "gate_id",
                     "expected_path",

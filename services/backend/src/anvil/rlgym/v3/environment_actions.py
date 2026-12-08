@@ -113,6 +113,7 @@ class BoundOpenEnv:
         case_type,
         synthetic=False,
         fixture_review=False,
+        ordinary_rehearsal=False,
     ):
         require(
             jcs_sha256(artifact) == artifact_sha256,
@@ -176,6 +177,7 @@ class BoundOpenEnv:
             )
         self._session = session
         self._fixture_review = fixture_review
+        self._ordinary_rehearsal = ordinary_rehearsal
         self._mapped = deepcopy(mapped)
         self._spec_sha256 = pins["spec_sha256"]
         self._case = None
@@ -304,18 +306,19 @@ class BoundOpenEnv:
             "effect": action["effect_class"],
             "observed": response,
             "facts": facts,
+            **({"arguments": arguments} if self._ordinary_rehearsal else {}),
         }
 
     def verify_denial(self, logical_action):
-        """Exercise one declared deny-only operation in isolated fixture scope."""
+        """Exercise one declared deny-only operation in an isolated provider-free harness."""
         action = self._mapped[logical_action]
         require(
             self._case is not None
             and action.get("action_kind") == "deny_only"
-            and os.environ.get("ANVIL_FIXTURE_MODE") == "true"
+            and (self._ordinary_rehearsal or os.environ.get("ANVIL_FIXTURE_MODE") == "true")
             and os.environ.get("ANVIL_LIVE_PROVIDERS_ENABLED", "false") == "false",
             "CONTENT_BLOCKED",
-            "Native denial probes require a declared safety-only operation in fixture mode",
+            "Native denial probes require a declared safety-only operation in a provider-free harness",
         )
         before = self._session.bridge.ok("GET", "/state")
         result = self._session.request(

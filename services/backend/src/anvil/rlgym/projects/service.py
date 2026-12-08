@@ -2289,7 +2289,7 @@ def project_compilation(c, ws, project):
     if not digest:
         return None
     return c.execute(
-        """SELECT bundle_sha256,envelope,artifacts,receipt FROM catalog.compiled_bundles
+        """SELECT activation_id,bundle_sha256,envelope,artifacts,receipt FROM catalog.compiled_bundles
            WHERE workspace_id=%s AND template_id=%s AND version=%s AND bundle_sha256=%s""",
         (ws, project["template_id"], project["template_version"], digest),
     ).fetchone()
