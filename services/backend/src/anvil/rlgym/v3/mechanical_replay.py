@@ -1066,6 +1066,11 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 verdict=grade.verdict if grade is not None else None,
                 applicable=native_metric_events.applicable_checks(truth),
                 attempt=attempt["attempt"],
+                route_context={
+                    "matchers": private.get("route_recoveries"),
+                    "truth": truth,
+                    "bindings": physical,
+                },
             )
         occurrences = (
             native_occurrence.observe(

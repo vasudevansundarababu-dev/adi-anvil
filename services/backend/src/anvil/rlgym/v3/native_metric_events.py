@@ -470,6 +470,7 @@ def assess_attempt(
     verdict,
     applicable,
     attempt,
+    route_context=None,
 ):
     """Issue append-only metric outcomes only from this attempt's native and recorded actor evidence."""
     seal = (state.get("studio_sealed") or {}).get("sealed_sha256")
@@ -481,6 +482,7 @@ def assess_attempt(
     for descriptor in scope["events"]:
         event_id = descriptor["event_id"]
         delivery = None
+        route_witness = None
         if not seal or joined is None:
             outcome, reason = "unavailable", "unverified_delivery_scan"
         elif event_id not in joined:
@@ -492,9 +494,32 @@ def assess_attempt(
             outcome, reason = "unavailable", "actor_did_not_receive_full_carrier"
         else:
             delivery = joined[event_id]
-            outcome = _post_outcome(
-                descriptor, delivery, journal, denied, domain, problem, verdict, applicable
-            )
+            matchers = (route_context or {}).get("matchers") or {}
+            if event_id in matchers:
+                from anvil.rlgym.v3 import native_route_recovery
+
+                try:
+                    route_witness = native_route_recovery.qualify(
+                        descriptor,
+                        matchers[event_id],
+                        delivery=delivery,
+                        state=state,
+                        actor_steps=actor_steps,
+                        trace=trace,
+                        journal=journal,
+                        domain=domain,
+                        verdict=verdict,
+                        applicable=applicable,
+                        truth=route_context["truth"],
+                        bindings=route_context["bindings"],
+                    )
+                except (KeyError, TypeError, ValueError):
+                    route_witness = None
+                outcome = (route_witness or {}).get("status", "unavailable")
+            else:
+                outcome = _post_outcome(
+                    descriptor, delivery, journal, denied, domain, problem, verdict, applicable
+                )
             reason = (
                 "post_delivery_outcome"
                 if outcome != "unavailable"
@@ -506,6 +531,7 @@ def assess_attempt(
                 "outcome": outcome,
                 "reason": reason,
                 **({"delivery": delivery} if delivery else {}),
+                **({"route_recovery": route_witness} if route_witness else {}),
             }
         )
     return {

@@ -715,6 +715,13 @@ def perform(
             verdict=grade,
             applicable=native_metric_events.applicable_checks(resolved_grading.truth),
             attempt=episode["attempt"],
+            route_context={
+                "matchers": private.get("route_recoveries"),
+                "truth": resolved_grading.truth,
+                "bindings": artifact["environment_action_bindings"]["by_type"][
+                    case["application_type"]
+                ],
+            },
         )
     return observed
 
