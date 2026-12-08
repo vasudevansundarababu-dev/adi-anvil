@@ -509,6 +509,7 @@ def _calculator():
 
 def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target, case_id, attempt):
     """Issuer-only entry point. Read the exact same canonical views exposed by GET benchmark."""
+    from anvil.rlgym.live import replay_meter
     from anvil.rlgym.results import service
     from anvil.rlgym.v3 import fault_pricing, native_step_fault, native_value_fault
 
@@ -697,6 +698,10 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
                 case_id,
                 attempt,
                 (left[selected]["final_submission"], right[selected]["final_submission"]),
+            ),
+            verified_terminal_counts=(
+                replay_meter.final_token_counts(case_id, prior["trace"]["final"]),
+                replay_meter.final_token_counts(case_id, moved["trace"]["final"]),
             ),
         )
         _add_pricing(result, priced)

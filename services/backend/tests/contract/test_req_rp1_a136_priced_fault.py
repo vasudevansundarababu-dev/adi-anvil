@@ -91,6 +91,37 @@ def test_req_rp1_a136_outcome_couples_exactly_one_verified_success_and_fixed_num
     assert proof["before"]["estimate_ledger_sha256"] != proof["after"]["estimate_ledger_sha256"]
 
 
+def test_req_rp1_a206_outcome_prices_only_verified_terminal_token_difference():
+    from anvil.rlgym.v3 import fault_pricing
+
+    before = fault_pricing.read(*_cohort("before"))
+    after = fault_pricing.read(*_cohort("after", fail=True, change=("a",)))
+    witness = (
+        {"turn_number": 1, "transcript_sha256": "a" * 64},
+        {"turn_number": 1, "transcript_sha256": "b" * 64},
+    )
+    proof = fault_pricing.compare_outcome(
+        before,
+        after,
+        final_change=("a", 1, witness),
+        verified_terminal_counts=((100, 10), (110, 10)),
+    )
+    for version, pair in proof["exact_target"].items():
+        assert pair["before"]["verified_successes"] == 3
+        assert pair["after"]["verified_successes"] == 2
+        assert (
+            Decimal(pair["after"]["estimated_usd"]) - Decimal(pair["before"]["estimated_usd"])
+            == scripted_ledger.PILOT_PRICE_CARDS[version].input_per_million / 100_000
+        )
+    with pytest.raises(GymError, match="terminal transcript"):
+        fault_pricing.compare_outcome(
+            before,
+            after,
+            final_change=("a", 1, witness),
+            verified_terminal_counts=((100, 10), (109, 10)),
+        )
+
+
 def test_req_rp1_a136_direct_pricing_changes_all_four_exact_cards_at_same_success_count():
     from anvil.rlgym.v3 import fault_pricing
 

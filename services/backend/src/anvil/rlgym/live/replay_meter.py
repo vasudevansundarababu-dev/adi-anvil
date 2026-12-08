@@ -127,6 +127,17 @@ def final_frames(case_id, final):
     )
 
 
+def final_token_counts(case_id, final):
+    tokenizer = _tokenizer()
+    require(
+        tokenizer is not None,
+        "CONTENT_BLOCKED",
+        "The terminal diagnostic requires the pinned tokenizer",
+    )
+    prompt, answer = final_frames(case_id, final)
+    return len(tokenizer.encode(jcs(prompt)).ids), len(tokenizer.encode(jcs(answer)).ids)
+
+
 def repeat_frames(case_id, operation, arguments):
     """Name the already-observed read selected for the terminal step diagnostic."""
     return {

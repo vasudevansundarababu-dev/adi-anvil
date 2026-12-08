@@ -153,7 +153,11 @@ def _comparison(before, after):
     }
 
 
-def _verify_final_turn(before, after, case_id, attempt, witnesses):
+def _verify_final_turn(before, after, case_id, attempt, witnesses, verified_counts):
+    from types import SimpleNamespace
+
+    from anvil.rlgym.live import approvals
+
     require(
         before.turns.keys() == after.turns.keys(),
         "CONTENT_BLOCKED",
@@ -182,6 +186,23 @@ def _verify_final_turn(before, after, case_id, attempt, witnesses):
     )
     for slot, prior in before.turns.items():
         later = after.turns[slot]
+        expected = {**prior, "transcript_sha256": new}
+        if slot in selected and verified_counts is not None:
+            left_counts, right_counts = verified_counts
+            expected.update(tokens_in=right_counts[0], tokens_out=right_counts[1])
+            card = scripted_ledger.PILOT_PRICE_CARDS[slot[2]].prices()
+            old_cost, new_cost = (
+                approvals.call_cost(
+                    card, SimpleNamespace(tokens_in=counts[0], tokens_out=counts[1])
+                )
+                for counts in (left_counts, right_counts)
+            )
+            require(
+                (prior["tokens_in"], prior["tokens_out"]) == left_counts
+                and after.totals[slot[2]] - before.totals[slot[2]] == new_cost - old_cost,
+                "CONTENT_BLOCKED",
+                "Diagnostic pricing must match the independently tokenized terminal transcript",
+            )
         require(
             prior == later
             if slot not in selected
@@ -189,14 +210,19 @@ def _verify_final_turn(before, after, case_id, attempt, witnesses):
                 prior["turn_count"] == prior["turn_number"] == number
                 and prior["replay_latency_ms"] == 0
                 and prior["transcript_sha256"] == old
-                and later == {**prior, "transcript_sha256": new}
+                and later == expected
             ),
             "CONTENT_BLOCKED",
             "Outcome pricing can change only the terminal transcript digest, at the same prices and clock",
         )
 
 
-def compare_outcome(before, after, *, final_change=None):
+def compare_outcome(before, after, *, final_change=None, verified_terminal_counts=None):
+    require(
+        verified_terminal_counts is None or final_change is not None,
+        "CONTENT_BLOCKED",
+        "The terminal transcript requires an exact comparison witness",
+    )
     if before is None and after is None and final_change is None:
         return None
     require(
@@ -211,9 +237,9 @@ def compare_outcome(before, after, *, final_change=None):
             "Outcome coupling needs the same per-attempt pinned usage",
         )
     else:
-        _verify_final_turn(before, after, *final_change)
+        _verify_final_turn(before, after, *final_change, verified_terminal_counts)
     require(
-        before.totals == after.totals,
+        verified_terminal_counts is not None or before.totals == after.totals,
         "CONTENT_BLOCKED",
         "Outcome coupling needs the same exact priced numerators",
     )
