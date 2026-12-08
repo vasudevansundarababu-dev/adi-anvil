@@ -1,0 +1,238 @@
+import json
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+
+from anvil.rlgym.common import GymError
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.v3 import actor_checks, scoped_record_query
+from anvil.rlgym.v3.case_manifest import GozenInputs
+
+
+def _setup(present=True):
+    case_id, action, field = "CASE-1", "read:document.lookup", "document.lookup"
+    rule = {
+        "collection": "document",
+        "table": "documents",
+        "key_column": "document_id",
+        "case_column": "case_id",
+        "selector_column": "title",
+        "selector_value": "Scoped source",
+        "columns": ["document_id", "case_id", "title", "sections"],
+    }
+    args = {
+        "sql": "SELECT document_id, case_id, title, sections FROM documents WHERE case_id = 'CASE-1' AND title = 'Scoped source' ORDER BY document_id"
+    }
+    rows = (
+        [
+            {
+                "document_id": "record-1",
+                "case_id": case_id,
+                "title": "Scoped source",
+                "sections": {"verified_raw": 3},
+            }
+        ]
+        if present
+        else []
+    )
+    actor = {
+        "subject": {"id": case_id, "collection": "case", "id_field": "case_id"},
+        "collections": {"document": rows},
+    }
+    environment = {
+        "schema": {
+            "collections": [
+                {
+                    "name": "document",
+                    "primary_key": ["document_id"],
+                    "fields": [
+                        {"name": column, "type": "json" if column == "sections" else "string"}
+                        for column in rule["columns"]
+                    ],
+                }
+            ]
+        },
+        "operations": [
+            {
+                "operation_id": "data.query",
+                "tool_id": "data.query",
+                "effect": "read",
+                "handler": {"kind": "reviewed_adapter", "adapter_ref": "adi.data.query.v1"},
+            }
+        ],
+    }
+    prepared = (
+        {
+            "case": {"body": actor, "sha256": jcs_sha256(actor)},
+            "environment_spec": {"body": environment, "sha256": jcs_sha256(environment)},
+        },
+        {},
+    )
+    case = SimpleNamespace(case_id=case_id, reset_digest=jcs_sha256(actor))
+    bound = {
+        "operation_id": "data.query",
+        "effect_class": "READ",
+        "scoped_record_query": rule,
+        "arguments_by_case": {case_id: args},
+        "result_paths": {field: "/rows"},
+    }
+    pin = {
+        "schema_version": "studio.scoped-record-query.v1",
+        "case_id": case_id,
+        "reset_sha256": case.reset_digest,
+        "environment_spec_sha256": jcs_sha256(environment),
+        "action_id": action,
+        "operation_id": "data.query",
+        "arguments_sha256": jcs_sha256(args),
+        "query_scope_sha256": jcs_sha256(rule),
+        "row_count": len(rows),
+        "rows_sha256": jcs_sha256(rows),
+    }
+    pin["receipt_sha256"] = jcs_sha256(pin)
+    observed = {
+        "status": "completed",
+        "columns": rule["columns"],
+        "rows": [
+            [row["document_id"], row["case_id"], row["title"], json.dumps(row["sections"])]
+            for row in rows
+        ],
+        "row_count": len(rows),
+        "truncated": False,
+        "returned_ids": [value for row in rows for value in (row["document_id"], row["case_id"])],
+    }
+    return action, field, case, prepared, bound, pin, observed, rows
+
+
+@pytest.mark.parametrize("present", [True, False])
+def test_req_rp2_qualified_scoped_query_projects_exact_present_or_exhaustive_empty_rows(present):
+    action, field, case, prepared, bound, pin, output, rows = _setup(present)
+    typed = GozenInputs.model_validate(
+        {
+            "row_type": "case",
+            "project": {},
+            "facts": {},
+            "available": {},
+            "scoped_record_query_receipts": {action: pin},
+        }
+    ).model_dump(exclude_none=True)["scoped_record_query_receipts"]
+    scoped = scoped_record_query.prepare(case, prepared, {action: bound}, typed, [action])
+    result = scoped_record_query.normalize(scoped[action], output)
+    assert result == {field: rows}
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    ["foreign", "altered_json", "truncated", "denied", "duplicate", "count", "non_native_json"],
+)
+def test_req_rp2_scoped_query_refuses_unqualified_readback_and_false_absence(mutate):
+    action, _, case, prepared, bound, pin, output, _ = deepcopy(_setup())
+    scoped = scoped_record_query.prepare(case, prepared, {action: bound}, {action: pin}, [action])
+    if mutate == "foreign":
+        output["rows"][0][1] = "OTHER"
+    elif mutate == "altered_json":
+        output["rows"][0][3] = '{"verified_raw":4}'
+    elif mutate == "truncated":
+        output["truncated"] = True
+    elif mutate == "denied":
+        output["status"] = "denied"
+    elif mutate == "duplicate":
+        output["rows"] *= 2
+    elif mutate == "partial_denial":
+        output["denied"] = [{"id": "foreign", "scope": "peer"}]
+    elif mutate == "non_json_number":
+        output["rows"][0][3] = '{"verified_raw":NaN}'
+    elif mutate == "non_native_json":
+        output["rows"][0][3] = {"verified_raw": 3}
+    elif mutate == "count":
+        output["row_count"] = 0
+    with pytest.raises(GymError, match="scoped record query"):
+        scoped_record_query.normalize(scoped[action], output)
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        "missing_pin",
+        "changed_sql_rehashed",
+        "wrong_actor",
+        "different_rule",
+        "wrong_table",
+        "boolean_count",
+    ],
+)
+def test_req_rp2_scoped_query_refuses_wrong_scope_even_when_digest_recomputed(tamper):
+    action, _, case, prepared, bound, pin, _, _ = deepcopy(_setup())
+    if tamper == "missing_pin":
+        pins = {}
+    elif tamper == "changed_sql_rehashed":
+        args = bound["arguments_by_case"][case.case_id]
+        args["sql"] = args["sql"].replace("CASE-1", "OTHER")
+        pin["arguments_sha256"] = jcs_sha256(args)
+    elif tamper == "wrong_actor":
+        pin["reset_sha256"] = "a" * 64
+    elif tamper == "wrong_table":
+        rule = bound["scoped_record_query"]
+        rule["table"] = "events"
+        args = bound["arguments_by_case"][case.case_id]
+        args["sql"] = args["sql"].replace("FROM documents", "FROM events")
+        pin["arguments_sha256"] = jcs_sha256(args)
+        pin["query_scope_sha256"] = jcs_sha256(rule)
+    elif tamper == "boolean_count":
+        pin["row_count"] = True
+    else:
+        pin["query_scope_sha256"] = "b" * 64
+    if tamper != "missing_pin":
+        pin.pop("receipt_sha256")
+        pin["receipt_sha256"] = jcs_sha256(pin)
+        pins = {action: pin}
+    with pytest.raises(GymError, match="scoped record query"):
+        scoped_record_query.prepare(case, prepared, {action: bound}, pins, [action])
+
+
+def test_req_rp2_native_register_authorizes_corroboration_only_with_verified_query():
+    template = {"key": "aml-uc1"}
+    spec = actor_checks.packs()[template["key"]]["explanation"]
+    field = spec["fields"][2]
+    bindings = {
+        f"read:{name}": {
+            "effect_class": "READ",
+            "operation_id": "qualified.read",
+            **(
+                {"result_fields": {name: {}}}
+                if name != field
+                else {"result_paths": {name: "/rows"}}
+            ),
+        }
+        for name in spec["fields"]
+    }
+    obligations = {
+        "explanation": {
+            "sources": [{"sha256": source} for source in spec["sources"]],
+            "actions": [
+                {"action_id": action, "effect": "READ", "operation_id": "qualified.read"}
+                for action in bindings
+            ],
+        }
+    }
+    assert "explanation" not in actor_checks.qualified_checks(template, obligations, bindings)
+    qualified = actor_checks.qualified_checks(
+        template, obligations, bindings, scoped_queries={f"read:{field}": {"field": field}}
+    )
+    assert qualified["explanation"] == spec
+    observed = {
+        "document.sections": {"party_id": "party-a"},
+        "activity.records": [{"id": "posting-a", "amount": 2}],
+    }
+    assert actor_checks.submission("explanation", spec, observed, []) is None
+    observed[field] = []
+    assert actor_checks.submission("explanation", spec, observed, [])["value"] is False
+    observed[field] = [
+        {
+            "sections": {
+                "payer_id": "party-a",
+                "ledger_rows": [{"ledger_id": "posting-a", "amount": 2}],
+            }
+        }
+    ]
+    assert actor_checks.submission("explanation", spec, observed, [])["value"] is True
