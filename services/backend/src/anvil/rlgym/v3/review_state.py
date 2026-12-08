@@ -91,6 +91,7 @@ def assess_with_observed_row(
     *,
     required_evidence_refs=None,
     strictly_before=False,
+    equal_time_ordered=frozenset(),
 ):
     """Assess the sealed package available at submission and the independent review decision.
 
@@ -158,7 +159,11 @@ def assess_with_observed_row(
                 and log[-1]["by"] == check["reviewer_role"]
                 and (
                     deadline is None
-                    or (decided < deadline if strictly_before else decided <= deadline)
+                    or decided < deadline
+                    or (
+                        decided == deadline
+                        and (not strictly_before or row["review_id"] in equal_time_ordered)
+                    )
                 )
             )
             eligible.append((submitted, complete, approved, errors, row))

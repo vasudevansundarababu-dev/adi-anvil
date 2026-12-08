@@ -1,5 +1,6 @@
 """Qualify ordinary review evidence without replaying or inventing a reviewer decision."""
 
+import json
 import re
 
 from anvil.rlgym.common import require
@@ -200,6 +201,63 @@ def authority_scope(domain, steps, check_actions, inputs, assessed_reviews, *, i
     return {"authority_not_applicable": frozenset(non_reviewed), "review_actions_by_check": scoped}
 
 
+def _native_check_value(execution, observation, row, check):
+    """Use status and rationale from the same sealed, independently observed request."""
+    if (
+        check["reads_required"]
+        or row["status"] != "approved"
+        or observation.get("submitted_review_id") != row["review_id"]
+    ):
+        return None
+    cid = check["id"]
+    receipts = [
+        receipt
+        for receipt in execution.reviews
+        if receipt.get("row_id") == row["review_id"]
+        and receipt.get("case_id") == row["case_id"]
+        and receipt.get("status") == "approved"
+        and receipt.get("reviewer_role") == row["reviewer_role"]
+    ]
+    if len(receipts) != 1:
+        return None
+    (receipt,) = receipts
+    if receipt.get("history_sha256") != jcs_sha256(row["history"]):
+        return None
+    checkpoints = [
+        i
+        for i, event in enumerate(execution.events)
+        if event.get("check_id") == cid
+        and event.get("review_row_id") == row["review_id"]
+        and event.get("review_decision_call_id") == receipt["decision_call_id"]
+    ]
+    if len(checkpoints) != 1:
+        return None
+    (position,) = checkpoints
+    governed = [
+        index
+        for index, event in enumerate(execution.events)
+        if event.get("native_action_id") == f"route:{row['governs_action']}"
+        and event.get("applied") is not False
+    ]
+    if len(governed) != 1 or governed[0] <= position:
+        return None
+    if not any(
+        event["effect"] == "HUMAN_REVIEW"
+        and event["call_id"] == receipt["decision_call_id"]
+        and event.get("review_row_id") == row["review_id"]
+        for event in execution.events[:position]
+    ):
+        return None
+    try:
+        rationale = json.loads(row["rationale"])
+    except (TypeError, ValueError):
+        return None
+    clauses = rationale.get("clauses") if isinstance(rationale, dict) else None
+    if not isinstance(clauses, list) or not all(isinstance(clause, str) for clause in clauses):
+        return None
+    return {"value": row["status"], "facts_used": [], "clauses": clauses}
+
+
 def evaluate(observation, case_truth, tables, checks, execution, *, inputs):
     case_id = case_truth["case_id"]
     expected = {
@@ -264,6 +322,14 @@ def evaluate(observation, case_truth, tables, checks, execution, *, inputs):
         review_id: {ref for ref, digest in refs.items() if required.get(ref, digest) == digest}
         for review_id, refs in observation["attachments_at_submission"].items()
     }
+    check = next(check for check in checks if check["id"] == cid)
+    native_results = {
+        row["review_id"]: value
+        for row in candidates
+        if (value := _native_check_value(execution, observation, row, check)) is not None
+    }
+    # Separate native calls can share one virtual-clock tick. Only the sealed
+    # same-request checkpoint supplies a strictly earlier execution position.
     result, observed_row = assess_with_observed_row(
         {**collections, "case_event": [*collections.get("case_event", ()), *routes]},
         case_id,
@@ -271,6 +337,7 @@ def evaluate(observation, case_truth, tables, checks, execution, *, inputs):
         verified,
         required_evidence_refs=set(required),
         strictly_before=True,
+        equal_time_ordered=native_results.keys(),
     )
     if observed_row and observed_row["status"] == "pending_review":
         return None, None, {}, pending
@@ -296,4 +363,6 @@ def evaluate(observation, case_truth, tables, checks, execution, *, inputs):
         "review_assessments": {cid: result},
         "review_actions_by_check": {f"check:{cid}": sorted(actions)} if actions else {},
     }
+    if result.approved and observed_row and observed_row["review_id"] in native_results:
+        context["native_review_results"] = {cid: native_results[observed_row["review_id"]]}
     return state, reference, context, ()

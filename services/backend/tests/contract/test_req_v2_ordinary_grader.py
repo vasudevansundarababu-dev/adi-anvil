@@ -783,3 +783,148 @@ def test_req_v2_a175_ordinary_grader_rejects_missing_private_trigger_authority(a
     admitted["protected_sha256"] = jcs_sha256(private)
     with pytest.raises(GymError, match="qualified process and private source authorities"):
         ordinary_grader.grade(**admitted)
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        None,
+        "same_clock",
+        "unrelated",
+        "read_required",
+        "late",
+        "late_same_clock",
+        "route_missing",
+        "unattached",
+        "wrong_request",
+        "rejected",
+    ],
+)
+def test_req_v5_a204_native_review_evaluates_without_actor_check_submission(admitted, problem):
+    from anvil.rlgym.v3.observed_checks import RecordedChecks
+
+    if problem in {"same_clock", "late_same_clock"}:
+        _admitted_review(admitted, decide_at="2026-12-08T00:04:00Z")
+    else:
+        _admitted_review(admitted)
+    case_id, attempt_id = admitted["execution"].case_id, admitted["execution"].attempt_id
+    compiled = admitted["compiled"]
+    envelope = compiled["envelope"]
+    policy_id, request_id, check_id = "review-policy", "review-a", "quality"
+    domain = {
+        "actions": {
+            "submit-for-review": {
+                **_action("CASE_ACTION", "submit", "case_action", [], [], ["submitted"]),
+                "parameters": {"status": "pending_review"},
+            },
+            "review:review-policy": _action(
+                "HUMAN_REVIEW", policy_id, "review", [], ["submitted"], ["reviewed"]
+            ),
+            "check:quality": _action(
+                "CHECK",
+                check_id,
+                "check",
+                ["actor_observation"] if problem == "read_required" else [],
+                ["reviewed"],
+                ["checked-quality"],
+            ),
+            "route:finish": {
+                **_action(
+                    "CASE_ACTION", "finish", "route", [], ["checked-quality"], ["route-finish"]
+                ),
+                "parameters": {"route": "finish"},
+            },
+        }
+    }
+    plan = {"version": 1, "steps": [{"action": name} for name in domain["actions"]]}
+    problem_doc = {"initial_facts": [], "goal_routes": ["finish"]}
+    truth = admitted["case_truth"]
+    truth.update(
+        decision="finish", routes=["finish"], valid_plan={"steps": list(domain["actions"])}
+    )
+    artifact = {"domains": {"row-type": domain}}
+    digest = jcs_sha256(artifact)
+    envelope["pddl_domain"] = ref = {
+        "sha256": digest,
+        "ref": f"/api/v1/compiled-bundle-artifacts/{digest}",
+    }
+    compiled["artifacts"][digest] = artifact
+    bundle = compiled_bundle.bundle_sha256(envelope)
+    compiled["bundle_sha256"] = compiled["receipt"]["bundle_sha256"] = bundle
+    admitted["protected"].update(bundle_sha256=bundle, case_truth_sha256=jcs_sha256(truth))
+    admitted["protected_sha256"] = jcs_sha256(admitted["protected"])
+    observation = admitted["review_observation"]
+    observation["companion"]["case_truth_sha256"] = jcs_sha256(truth)
+    observation["companion_sha256"] = jcs_sha256(observation["companion"])
+    row = observation["collections"]["case_review"][0]
+    row["rationale"] = '{"clauses":["pol-1"],"facts":{},"rule_ids":[]}'
+    if problem == "unattached":
+        observation["attachments_at_submission"].clear()
+    if problem == "wrong_request":
+        observation["submitted_review_id"] = "another-review"
+    else:
+        observation["submitted_review_id"] = request_id
+    if problem == "rejected":
+        row["status"] = row["history"][-1]["status"] = "rejected"
+    recorder = RecordedChecks(case_id, attempt_id, domain)
+    recorder.accepted_plan(plan)
+    submit = {
+        "case_id": case_id,
+        "attempt_id": attempt_id,
+        "call_id": "submit",
+        "effect": "CASE_ACTION",
+        "fields": [],
+        "review_row_id": request_id,
+        "parameters": {"status": "pending_review"},
+    }
+    route = {
+        **submit,
+        "call_id": "finish",
+        "native_action_id": "route:finish",
+        "parameters": {"route": "finish"},
+    }
+    if problem == "route_missing":
+        route["applied"] = False
+        route["parameters"] = {}
+        del route["native_action_id"]
+    recorder.record_call(submit)
+    if problem in {"late", "late_same_clock"}:
+        recorder.record_call(route)
+    policy = {"id": policy_id, "governs_action": "finish", "reviewer_role": "independent"}
+    if recorder.independent_review(
+        policy, request_id, observation["collections"], call_id="observed-review"
+    ):
+        recorded = recorder.native_review_check(
+            "check:quality",
+            request_id,
+            policy_id if problem != "unrelated" else "other-policy",
+            "finish",
+        )
+    else:
+        recorded = False
+    assert recorded is (
+        problem not in {"unrelated", "read_required", "late", "late_same_clock", "rejected"}
+    )
+    if problem not in {"late", "late_same_clock"}:
+        recorder.record_call(route)
+    recorder.verify_review_seal(observation["collections"])
+    trace = {
+        "case_record_ref": case_id,
+        "plans": [plan],
+        "facts": [],
+        "check_results": [],
+        "calls": [
+            {"call_id": item["call_id"], "effect": item["effect"]} for item in (submit, route)
+        ],
+        "final": {"decision": "finish", "routes": ["finish"]},
+    }
+    execution = recorder.execution(trace, ref, problem_doc)
+    result = ordinary_grader.grade(**{**admitted, "trace": trace, "execution": execution})
+    assert trace["check_results"] == []
+    expected = problem in {None, "same_clock"}
+    assert (
+        result.receipts.get(check_id, {}).get("result_source") == "native_independent_review"
+    ) is expected
+    if expected:
+        assert result.verdict["checks"][0]["verdict"] == "PASS"
+        assert result.verdict["case"]["case_pass"] is True

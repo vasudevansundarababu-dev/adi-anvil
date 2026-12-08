@@ -180,6 +180,15 @@ def grade_case(
         if not declared["applies"] and cid not in honest_gaps and cid not in calibrated_gaps:
             continue
         binding = configs[cid]
+        native_review_result = (
+            context.get("native_review_results", {}).get(cid)
+            if result is None
+            and check["result_type"] == "human_review"
+            and binding["kind"] == "state"
+            else None
+        )
+        if native_review_result is not None:
+            result = native_review_result
         comparison = binding["config"].get("compare", binding["kind"])
         if not isinstance(comparison, str):
             comparison = binding["kind"]
@@ -262,6 +271,8 @@ def grade_case(
             row["first_broken_link"] = failure
         verdicts.append(row)
         receipt = _receipt(cid, verdict, path)
+        if native_review_result is not None:
+            receipt["result_source"] = "native_independent_review"
         if cause := failure_codes.for_check(row, check["result_type"]):
             causes.append({"check_id": cid, **cause})
             receipt.update(failure_code=cause["code"], failure_source=cause["source"])

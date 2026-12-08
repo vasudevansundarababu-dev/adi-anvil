@@ -159,6 +159,46 @@ class RecordedChecks:
         )
         self._events.append(deepcopy(event))
 
+    def native_review_check(self, action_id, request_id, policy_id, governed_action):
+        """Record the planned verification of a native review, without an actor submission."""
+        if not self._plans or request_id not in self._reviews:
+            return False
+        review = self._reviews[request_id]
+        action = self.domain["actions"].get(action_id, {})
+        review_action, route = f"review:{policy_id}", f"route:{governed_action}"
+        planned = [step["action"] for step in self._plans[-1][0]["steps"]]
+        if (
+            action.get("effect_class") != "CHECK"
+            or action.get("target_type") != "check"
+            or action.get("fields") != []
+            or review["review_id"] != policy_id
+            or review["governs_action"] != governed_action
+            or any(planned.count(name) != 1 for name in (review_action, action_id, route))
+            or not planned.index(review_action) < planned.index(action_id) < planned.index(route)
+            or any(
+                event.get("native_action_id") == route
+                or event.get("parameters", {}).get("route") == governed_action
+                or event.get("check_id") == action["target"]
+                for event in self._events
+            )
+        ):
+            return False
+        self._events.append(
+            {
+                "case_id": self.case_id,
+                "attempt_id": self.attempt_id,
+                "call_id": f"native-review-check-{len(self._events) + 1}",
+                "effect": "CHECK",
+                "check_id": action["target"],
+                "fields": [],
+                "parameters": {},
+                "review_row_id": request_id,
+                "review_decision_call_id": review["decision_call_id"],
+                "native_action_id": action_id,
+            }
+        )
+        return True
+
     def independent_review(self, policy, request_id, collections, *, call_id):
         """Advance a virtual step only from native history observed at the current cursor."""
         if not request_id or request_id in self._reviews:
@@ -202,6 +242,7 @@ class RecordedChecks:
             "review_id": policy["id"],
             "status": "approved",
             "reviewer_role": role,
+            "governs_action": policy["governs_action"],
             "decision_call_id": call_id,
             "history_sha256": jcs_sha256(history),
             "history_length": len(history),

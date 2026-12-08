@@ -664,6 +664,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             for step in steps
             if domain["actions"][step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}
         }
+        observed_review = None
         submissions = {
             item["submit_action"]: item
             for review_id, item in packages.items()
@@ -683,7 +684,18 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                     action = domain["actions"][step]
                     cid = action["target"]
                     result = None
-                    if cid in semantic_checks and cid in actor_bindings:
+                    if (
+                        observed_review
+                        and (actor_bindings.get(cid) or {}).get("result_type") == "human_review"
+                        and (active_evaluators.get(cid) or {}).get("kind") == "state"
+                    ):
+                        recorder.native_review_check(
+                            step,
+                            submitted,
+                            observed_review["id"],
+                            observed_review["governs_action"],
+                        )
+                    elif cid in semantic_checks and cid in actor_bindings:
                         result = actor_checks.submission(
                             cid, semantic_checks[cid], actor_values, actor_bindings[cid]["clauses"]
                         )
@@ -755,6 +767,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                         ):
                             pending_reviews.append("missing_native_review_approval")
                             break
+                        observed_review = review_policies[authority]
                 continue
             require(
                 gate.intercept(step, {}) is None,
@@ -1179,6 +1192,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                         "companion": proof["_review_documents"][case.review_evidence_sha256],
                         "companion_sha256": case.review_evidence_sha256,
                         "collections": state.get("collections") or {},
+                        "submitted_review_id": submitted,
                         "attachments_at_submission": {
                             submitted: {
                                 identity: value["record_sha256"]
@@ -1197,14 +1211,17 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                     review_observation=review_observation,
                 )
                 submitted = {item["check_id"] for item in trace["check_results"]}
-                if not grade.invalid_checks and any(
-                    active_evaluators[cid]["kind"] in {"query_result_equivalence", "state"}
-                    and cid not in submitted
+                missing = {
+                    cid
                     for cid in checks
-                ):
+                    if active_evaluators[cid]["kind"] in {"query_result_equivalence", "state"}
+                    and cid not in submitted
+                    and grade.receipts.get(cid, {}).get("result_source")
+                    != "native_independent_review"
+                }
+                if not grade.invalid_checks and missing:
                     if needs_review and any(
-                        cid not in submitted and active_evaluators[cid]["kind"] == "state"
-                        for cid in checks
+                        active_evaluators[cid]["kind"] == "state" for cid in missing
                     ):
                         pending_reviews.append("missing_actor_review_check_value")
                     grade = None
