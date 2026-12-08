@@ -200,14 +200,16 @@ def resolve(c, vid, env, content_at_reset=False):
     ).fetchone()
 
 
-def start_container(label, image_id, *, fixture_review=None, ordinary_review=None):
+def start_container(
+    label, image_id, *, fixture_review=None, ordinary_review=None, metric_events=None
+):
     """A no-network instance running the image's own server (its default entrypoint)."""
     name = f"rlgym-{label}-{uuid.uuid4().hex[:6]}"
     private = []
     require(
-        not (fixture_review and ordinary_review),
+        not (fixture_review and (ordinary_review or metric_events)),
         "CONTENT_BLOCKED",
-        "Ordinary and fixture reviewer inputs cannot share an instance",
+        "Ordinary metric or reviewer inputs and fixture reviewer inputs cannot share an instance",
     )
     if reviewer := ordinary_review or fixture_review:
         path, digest = reviewer
@@ -243,6 +245,28 @@ def start_container(label, image_id, *, fixture_review=None, ordinary_review=Non
                 "-e",
                 f"SIMULATOR_REVIEW_INPUTS_SHA256={digest}",
             ]
+    if metric_events:
+        path, digest = metric_events
+        require(
+            os.environ.get("ANVIL_FIXTURE_MODE") != "true"
+            and path.is_absolute()
+            and path.is_file()
+            and "," not in str(path)
+            and re.fullmatch(r"[0-9a-f]{64}", digest)
+            and hashlib.sha256(path.read_bytes()).hexdigest() == digest,
+            "CONTENT_BLOCKED",
+            "The private native metric mount requires ordinary mode and exact bytes",
+        )
+        private.extend(
+            [
+                "--mount",
+                f"type=bind,src={path},dst=/run/adi-metric-events/inputs.json,readonly",
+                "-e",
+                "SIMULATOR_METRIC_EVENTS_ENABLED=true",
+                "-e",
+                f"SIMULATOR_METRIC_EVENTS_SHA256={digest}",
+            ]
+        )
     proc = images._run(
         [
             "run",
@@ -329,7 +353,14 @@ def admit(env, rec, readiness, content_at_reset=False):
 
 
 def start_instance(
-    run_id, env, image_id, content_at_reset=False, *, fixture_review=None, ordinary_review=None
+    run_id,
+    env,
+    image_id,
+    content_at_reset=False,
+    *,
+    fixture_review=None,
+    ordinary_review=None,
+    metric_events=None,
 ):
     """Start the run's instance and admit it. Raises GymError HASH_MISMATCH (refused, differences listed) or
     RuntimeError (infrastructure); the container is removed on any failure."""
@@ -340,6 +371,9 @@ def start_instance(
     if ordinary_review:
         require(content_at_reset, "CONTENT_BLOCKED", "The ordinary reviewer needs content reset")
         options["ordinary_review"] = ordinary_review
+    if metric_events:
+        require(content_at_reset, "CONTENT_BLOCKED", "Native metrics need content reset")
+        options["metric_events"] = metric_events
     container = start_container(run_id, image_id, **options)
     bridge = None
     try:
@@ -362,6 +396,16 @@ def start_instance(
                 "CONTENT_BLOCKED",
                 "The qualified simulator did not acknowledge the private ordinary reviewer",
             )
+        if metric_events:
+            confirmation = images._run(
+                ["exec", container, "cat", "/tmp/adi-metric-event-inputs.loaded"], timeout=10
+            )
+            require(
+                confirmation.returncode == 0
+                and confirmation.stdout == (metric_events[1] + "\n").encode("ascii"),
+                "CONTENT_BLOCKED",
+                "The qualified simulator did not acknowledge the private native metric inputs",
+            )
         return container, readiness
     except BaseException:
         images.stop_instance(container)
@@ -374,8 +418,18 @@ def start_instance(
 class OpenEnvSession:
     """One episode on a Studio simulator, speaking the runner's session protocol (`reset`, `call`, `state`)."""
 
-    def __init__(self, container, rec, deadline, bridge=None, library_revision=None):
+    def __init__(
+        self,
+        container,
+        rec,
+        deadline,
+        bridge=None,
+        library_revision=None,
+        *,
+        metric_events_bound=False,
+    ):
         self.rec = rec
+        self.metric_events_bound = metric_events_bound
         self.bridge = bridge or Bridge(container, rec["port"], deadline)
         self.generation = None
         self.episode = None
@@ -587,13 +641,21 @@ class OpenEnvSession:
             if k in src
         }
         if (
-            isinstance(src.get("clock"), dict)
+            (
+                self.metric_events_bound
+                or "metric_deliveries" in src
+                or isinstance(src.get("clock"), dict)
+            )
             and digest
             and src.get("sealed_sha256") == digest
             and jcs_sha256({key: val for key, val in src.items() if key != "sealed_sha256"})
             == digest
         ):
-            evidence["verified_replay_clock"] = src["clock"]
+            if isinstance(src.get("clock"), dict):
+                evidence["verified_replay_clock"] = src["clock"]
+            rows = src.get("metric_deliveries", [] if self.metric_events_bound else None)
+            if isinstance(rows, list):
+                evidence["verified_metric_deliveries"] = rows
         if "call_log" not in evidence and isinstance(src.get("tool_events"), list):
             evidence["tool_events"] = src["tool_events"]
         return evidence

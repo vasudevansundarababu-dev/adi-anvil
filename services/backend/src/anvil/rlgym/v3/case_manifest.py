@@ -78,6 +78,7 @@ class GozenInputs(BaseModel):
     missing_policy_facts: list[NonEmpty] | None = None
     query_replays: dict[str, dict] | None = None
     narrative_rubrics: dict[str, dict] | None = None
+    metric_events: dict | None = None
 
 
 class CaseCompileInputs(BaseModel):
