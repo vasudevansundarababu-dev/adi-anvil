@@ -265,6 +265,50 @@ def diagnostic_trace(native):
     return {**trace, "calls": calls}
 
 
+def _comparison_receipts(bundle, receipts, protocol_sha256):
+    """Verify each seal-bound receipt before comparing its stable scoring inputs."""
+    hashes = {cid: row["receipt_sha256"] for cid, row in receipts.items()}
+    native = bundle["ordinary_native_observation"]
+    seal_fields = {"studio_trace_sha256", "native_observation_sha256"}
+    types = {
+        "plan-order": "ordinary_native_plan_order",
+        "authority-first": "ordinary_native_authority_first",
+    }
+    for cid, member in types.items():
+        if cid not in receipts:
+            continue
+        row = receipts[cid]
+        detail = row["detail"]
+        local = set(seal_fields)
+        matched_kind = False
+        if cid == "plan-order":
+            local.add("verdict_sha256")
+            matched_kind = _digest(detail.get("verdict_sha256")) and (
+                detail["verdict_sha256"] == native["verdict_sha256"]
+            )
+        elif cid == "authority-first":
+            local.add("receipt_sha256")
+            matched_kind = _digest(detail.get("receipt_sha256")) and (
+                detail["receipt_sha256"]
+                == (native.get("authority_first") or {}).get("receipt_sha256")
+            )
+        require(
+            matched_kind
+            and detail == bundle.get(member)
+            and row["receipt_sha256"] == jcs_sha256(detail)
+            and detail.get("criterion_id") == cid
+            and detail.get("source") == "native_ordinary"
+            and detail.get("protocol_sha256") == protocol_sha256
+            and detail.get("studio_trace_sha256") == native["studio_trace_sha256"]
+            and detail.get("native_observation_sha256")
+            == bundle["ordinary_native_observation_sha256"],
+            "HASH_MISMATCH",
+            "The diagnostic criterion receipt does not match its sealed native observation",
+        )
+        hashes[cid] = jcs_sha256({key: value for key, value in detail.items() if key not in local})
+    return hashes
+
+
 def _read_native(
     data, scope, *, price_control=None, final_control=None, step_control=None, value_control=None
 ):
@@ -391,6 +435,7 @@ def _read_native(
         )
         identities.update((native["studio_trace_sha256"], identity))
         trace = diagnostic_trace(native)
+        receipts = data.metric_receipts.get(eid, {})
         result[_assignment(row)] = {
             "native_sha256": bundle["ordinary_native_observation_sha256"],
             "studio_trace_sha256": native["studio_trace_sha256"],
@@ -407,16 +452,16 @@ def _read_native(
                 else {}
             ),
             "metric_evidence": bundle.get("enterprise_metric_evidence"),
-            "receipts": {
-                cid: receipt["receipt_sha256"]
-                for cid, receipt in data.metric_receipts.get(eid, {}).items()
-            },
+            "receipts": _comparison_receipts(
+                bundle, receipts, data.manifest.get("protocol_sha256")
+            ),
+            "receipt_proofs": {cid: receipt["receipt_sha256"] for cid, receipt in receipts.items()},
         }
     return rows, result, identities
 
 
 def _matched_inputs(before, after, case_id, attempt, *, final_changes=True):
-    ignore = {"native_sha256", "studio_trace_sha256"}
+    ignore = {"native_sha256", "studio_trace_sha256", "receipt_proofs"}
     for key, left in before.items():
         right = after[key]
         if final_changes and key[2:] == (case_id, attempt):
@@ -768,9 +813,9 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
                                 "native_sha256",
                                 "studio_trace_sha256",
                                 "reset_digest",
-                                "receipts",
                             )
                         },
+                        "receipts": native.get("receipt_proofs", native["receipts"]),
                     }
                     for assignment, native in records.items()
                 ],

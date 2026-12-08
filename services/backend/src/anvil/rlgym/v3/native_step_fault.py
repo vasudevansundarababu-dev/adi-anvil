@@ -118,7 +118,7 @@ def compare_ratio(scope, baseline, perturbed, selected, before, after):
 
 def matched(baseline, perturbed, selected):
     """Require one native READ and preserve all other evidence and the successful verdict."""
-    ignore = {"native_sha256", "studio_trace_sha256"}
+    ignore = {"native_sha256", "studio_trace_sha256", "receipt_proofs"}
     for slot, prior in baseline.items():
         later = perturbed[slot]
         ignored = ignore

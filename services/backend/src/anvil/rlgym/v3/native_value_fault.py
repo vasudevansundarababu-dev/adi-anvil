@@ -134,7 +134,7 @@ def verify(case_id, attempt, trace, proof):
 
 def matched(reference, baseline, perturbed, selected, control):
     """Authenticate the one actor input and ordinary GradeCase change, with citation paths fixed."""
-    ignored = {"native_sha256", "studio_trace_sha256"}
+    ignored = {"native_sha256", "studio_trace_sha256", "receipt_proofs"}
     for slot, prior in baseline.items():
         moved = perturbed[slot]
         omit = ignored
