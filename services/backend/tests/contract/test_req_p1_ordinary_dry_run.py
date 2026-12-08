@@ -230,3 +230,56 @@ def test_req_g4_a134_scripted_metering_must_match_its_own_native_attempt(tamper)
         row.pop("_scripted_timing")
     with pytest.raises(GymError, match="scripted meter"):
         ordinary_rehearsal._verified_attempts(inputs, [row])
+
+
+@pytest.mark.parametrize("rows", [[], [{"id": "history-1", "state": "open"}]])
+def test_req_rp2_a175_record_query_submission_uses_native_observations(rows):
+    from anvil.rlgym.v3 import observed_checks
+
+    submitted = observed_checks.scripted_check(
+        {"target": "overlap", "fields": ["history.overlap"]},
+        {"clauses": ["SOP-L1-TRIAGE"]},
+        {
+            "kind": "query_result_equivalence",
+            "config": {
+                "field": "checks.overlap.value",
+                "from_key": "expected.overlap.value",
+                "key_columns": ["id"],
+            },
+        },
+        {"history.overlap": rows, "expected.overlap.value": [{"id": "protected-reference"}]},
+    )
+    assert submitted["value"] == rows
+    assert submitted["value"] is not rows
+    assert submitted["facts_used"] == ["history.overlap"]
+    assert "protected-reference" not in repr(submitted)
+
+
+@pytest.mark.parametrize(
+    "observed",
+    [
+        {},
+        {"history.overlap": None},
+        {"history.overlap": [None]},
+        {"history.overlap": [{"not_id": "ambiguous"}]},
+    ],
+)
+def test_req_rp2_a175_query_submission_does_not_conflate_absence_with_completed_empty(observed):
+    from anvil.rlgym.v3 import observed_checks
+
+    assert (
+        observed_checks.scripted_check(
+            {"target": "overlap", "fields": ["history.overlap"]},
+            {"clauses": ["SOP-L1-TRIAGE"]},
+            {
+                "kind": "query_result_equivalence",
+                "config": {
+                    "field": "checks.overlap.value",
+                    "from_key": "expected.overlap.value",
+                    "key_columns": ["id"],
+                },
+            },
+            observed,
+        )
+        is None
+    )
