@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "rlgym.metric-events.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "rlgym.metric-events.v1"
+    },
+    "validation": {
+      "enum": [
+        "valid",
+        "invalid"
+      ]
+    },
+    "recoverable_incident": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "completion_kind": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    }
+  },
+  "required": [
+    "schema",
+    "validation"
+  ]
+}

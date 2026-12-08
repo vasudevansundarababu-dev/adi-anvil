@@ -11,13 +11,15 @@ from neo4j.exceptions import Neo4jError, ServiceUnavailable
 from anvil.api import app
 from anvil.auth import hashed
 from anvil.cli import PROJECT
-from anvil.config import ROOT
+from anvil.config import ROOT, setting
 from anvil.db import digest, transaction
 from anvil.graph import project_graph
 
 compose = [
     "docker",
     "compose",
+    "--project-name",
+    setting("ANVIL_COMPOSE_PROJECT"),
     "--env-file",
     str(ROOT / ".env"),
     "-f",
