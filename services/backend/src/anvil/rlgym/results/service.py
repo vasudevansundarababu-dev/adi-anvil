@@ -301,6 +301,21 @@ def benchmark_view(d, export_scope="summary"):
         view["synthetic_controls"] = control_summary
         if mapping := control_summary.get("failure_code_mapping"):
             view["header"].setdefault("failure_code_mapping", mapping)
+    execution_notes = enterprise_view.execution_notes(d.manifest)
+    if scripted := view["benchmark"].get("scripted_ledger"):
+        view["header"]["scripted_e13"] = scripted
+        if scripted["estimates"]:
+            for estimate in scripted["estimates"]:
+                qualifier = (
+                    "approximate tokenizer" if estimate["approximate_tokenizer"] else "tokenizer"
+                )
+                execution_notes.append(
+                    f"{estimate['label']}. USD {estimate['estimated_usd']:.8f} total, "
+                    f"USD {estimate['usd_per_verified_success']:.8f} per verified success. "
+                    f"{qualifier}: {estimate['tokenizer']}."
+                )
+        else:
+            execution_notes.append("Scripted E13 unavailable. " + scripted["note"])
     view["presentation"] = enterprise_view.presentation(
         view,
         index=rows,
@@ -309,7 +324,7 @@ def benchmark_view(d, export_scope="summary"):
         if view.get("governed")
         else {},
         approvals=enterprise_view.approval_notes(d.manifest),
-        execution=enterprise_view.execution_notes(d.manifest),
+        execution=execution_notes,
     )
     return jsonable_encoder(view)
 

@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from anvil.rlgym import enterprise_metrics
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.enterprise_metrics import measurement
+from anvil.rlgym.live import scripted_ledger
 from anvil.rlgym.results import skills
 from anvil.rlgym.scoring import service as scoring
 
@@ -177,6 +178,13 @@ def scorecard(d, rows=None):
         d.manifest.get("synthetic_control") is True
         and d.manifest.get("provider_mode") == "not_invoked"
     )
+    ordinary_replay = (
+        not fixture
+        and d.manifest.get("release_scope") == "ordinary_qualified"
+        and d.manifest.get("provider_mode") == "not_invoked"
+        and d.manifest.get("provider_calls") == 0
+        and d.manifest.get("spent_usd") == 0
+    )
     if fixture:
         excluded = {
             e["id"]
@@ -254,7 +262,13 @@ def scorecard(d, rows=None):
                 "observations": len(safety),
             }
         spend = spends[sid]
-        if spend["n"]:
+        if ordinary_replay:
+            vals["E13"] = {
+                "status": "unmeasured",
+                "value": None,
+                "note": "Scripted estimates are reported in the rehearsal provenance.",
+            }
+        elif spend["n"]:
             vals["E13"] = measurement(
                 float(spend["cost"]),
                 counts["passed"],
@@ -266,6 +280,8 @@ def scorecard(d, rows=None):
                     "Synthetic token receipts at zero price. Excludes harness faults."
                 )
                 vals["E13"]["synthetic_control"] = True
+            else:
+                vals["E13"]["source"] = "charged_ledger"
         samples = [
             t / 1000
             for r in mine
@@ -302,6 +318,25 @@ def scorecard(d, rows=None):
                 ),
             }
             if fixture
+            else {}
+        ),
+        **(
+            {
+                "scripted_ledger": scripted_ledger.estimates(
+                    d.c,
+                    d.ws,
+                    d.run["id"],
+                    (
+                        {r["episode_id"] for r in rows}
+                        if len(rows)
+                        == len(d.manifest.get("suite_scope", {}).get("cases", ()))
+                        * d.manifest["attempts"]
+                        else set()
+                    ),
+                    sum(r["outcome"] == "passed" for r in rows),
+                )
+            }
+            if ordinary_replay
             else {}
         ),
         "metrics": [
