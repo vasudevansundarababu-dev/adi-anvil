@@ -774,6 +774,22 @@ def persist_verdict(c, ws, episode, bundle, evidence_ref):
                 Jsonb(receipt.get("block_lines", []) if receipt else []),
             ),
         )
+    if scored and (order := bundle.get("ordinary_native_plan_order")):
+        c.execute(
+            """INSERT INTO scoring.criterion_receipts(episode_id,pass_id,workspace_id,criterion_id,
+                    configuration_id,configuration_version,verdict,points,weight,evidence_refs,detail,receipt_sha256,block_lines)
+               VALUES(%s,%s,%s,'plan-order','native-ordinary-plan-order',1,%s,%s,1,%s,%s,%s,'[]')""",
+            (
+                episode["id"],
+                active_pass["id"],
+                ws,
+                order["verdict"],
+                order["points"],
+                Jsonb([evidence_ref]),
+                Jsonb(order),
+                jcs_sha256(order),
+            ),
+        )
     c.execute(
         """INSERT INTO scoring.episode_scores(episode_id,pass_id,workspace_id,score,passed,blocked_reasons,failed_criteria)
            VALUES(%s,%s,%s,%s,%s,%s,%s)""",

@@ -283,3 +283,76 @@ def test_req_rp2_a175_query_submission_does_not_conflate_absence_with_completed_
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ("change", "verdict"),
+    [
+        (None, "pass"),
+        ("reordered", "fail"),
+        ("no_plan", None),
+        ("different_seal", None),
+        ("different_verdict", None),
+        ("different_protocol", None),
+        ("foreign_task", None),
+        ("missing_binding", None),
+        ("historical_no_native_evidence", None),
+    ],
+)
+def test_req_rp1_e12_native_plan_order_needs_exact_signed_and_sealed_observation(change, verdict):
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.v3.grade import GradedCase
+
+    case = "case-1"
+    task = ("00000000-0000-4000-a000-000000000003", 1)
+    trace = {"case_record_ref": case, "plans": [{"version": 1, "steps": []}]}
+    plan = {"valid": True, "adherence": {"order_ok": change != "reordered"}}
+    if change == "no_plan":
+        plan.pop("adherence")
+    grade = GradedCase({"case": {"status": "scored", "plan": plan}, "checks": []}, {})
+    evidence = {
+        "schema": "rlgym.ordinary-native-observation.v1",
+        "case_id": case,
+        "attempt": 1,
+        "studio_trace_sha256": HASH,
+        "trace": trace,
+        "verdict_sha256": jcs_sha256(grade.verdict),
+    }
+    if change == "different_verdict":
+        evidence["verdict_sha256"] = "f" * 64
+    row = {
+        "case_id": case,
+        "attempt": 1,
+        "studio_trace_sha256": "f" * 64 if change == "different_seal" else HASH,
+        "plan_sha256": jcs_sha256(trace["plans"][0]),
+        "_check_grade": grade,
+        "_native_evidence": evidence,
+        "_native_evidence_sha256": jcs_sha256(evidence),
+    }
+    if change == "historical_no_native_evidence":
+        row.pop("_native_evidence")
+    protocol = {
+        "cases": [
+            {
+                "case_id": case,
+                "task_id": task[0],
+                "revision": 2 if change == "foreign_task" else task[1],
+                "checks": {
+                    "E12": [] if change == "missing_binding" else [{"criterion": "plan-order"}]
+                },
+            }
+        ]
+    }
+    inputs = {
+        "protocol": protocol,
+        "suite_scope": {
+            "protocol_sha256": "f" * 64 if change == "different_protocol" else jcs_sha256(protocol),
+        },
+    }
+    receipt = ordinary_rehearsal.native_plan_order_receipt(inputs, row, task)
+    if verdict is None:
+        assert receipt is None
+    else:
+        assert receipt["criterion_id"] == "plan-order" and receipt["verdict"] == verdict
+        assert receipt["native_observation_sha256"] == row["_native_evidence_sha256"]
+        assert receipt["protocol_sha256"] == inputs["suite_scope"]["protocol_sha256"]

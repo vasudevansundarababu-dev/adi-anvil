@@ -337,6 +337,57 @@ def _verified_attempts(inputs, attempts):
             )
 
 
+def native_plan_order_receipt(inputs, row, task):
+    """Bind the signed E12 plan-order criterion to this earned native verdict."""
+    from anvil.rlgym.v3.grade import GradedCase
+
+    protocol = inputs.get("protocol") or {}
+    protocol_sha = inputs["suite_scope"].get("protocol_sha256")
+    if jcs_sha256(protocol) != protocol_sha:
+        return None
+    case_id = row["case_id"]
+    if not any(
+        (item["task_id"], item["revision"], item["case_id"]) == (*task, case_id)
+        and {"criterion": "plan-order"} in item.get("checks", {}).get("E12", ())
+        for item in protocol.get("cases", ())
+    ):
+        return None
+    native = row.get("_native_evidence") or {}
+    grade = row.get("_check_grade")
+    if not isinstance(grade, GradedCase) or not native:
+        return None
+    trace = native.get("trace") or {}
+    plans = trace.get("plans") or ()
+    result = grade.verdict["case"]
+    plan = result.get("plan") or {}
+    ordered = (plan.get("adherence") or {}).get("order_ok")
+    if not (
+        result["status"] == "scored"
+        and plan.get("valid") is True
+        and type(ordered) is bool
+        and native.get("schema") == "rlgym.ordinary-native-observation.v1"
+        and (native.get("case_id"), native.get("attempt")) == (case_id, row["attempt"])
+        and trace.get("case_record_ref") == case_id
+        and len(plans) == 1
+        and jcs_sha256(plans[0]) == row["plan_sha256"]
+        and re.fullmatch(r"[a-f0-9]{64}", native.get("studio_trace_sha256") or "")
+        and native["studio_trace_sha256"] == row["studio_trace_sha256"]
+        and native.get("verdict_sha256") == jcs_sha256(grade.verdict)
+        and jcs_sha256(native) == row.get("_native_evidence_sha256")
+    ):
+        return None
+    return {
+        "criterion_id": "plan-order",
+        "source": "native_ordinary",
+        "verdict": "pass" if ordered else "fail",
+        "points": int(ordered),
+        "protocol_sha256": protocol_sha,
+        "studio_trace_sha256": native["studio_trace_sha256"],
+        "native_observation_sha256": row["_native_evidence_sha256"],
+        "verdict_sha256": native["verdict_sha256"],
+    }
+
+
 def _persist_attempts(ctx, inputs, run_id, digest, attempts, public_attempts, references):
     from anvil.rlgym import enterprise_metrics
     from anvil.rlgym.live import replay_meter
@@ -408,6 +459,8 @@ def _persist_attempts(ctx, inputs, run_id, digest, attempts, public_attempts, re
                 "tool_steps": evidence["actor_tool_steps"],
                 **row.get("_scripted_timing", {}),
             }
+            if plan_order := native_plan_order_receipt(inputs, row, task_key):
+                bundle["ordinary_native_plan_order"] = plan_order
         grade = row.get("_check_grade")
         if grade is not None:
             verdict_sha = jcs_sha256(grade.verdict)
