@@ -273,6 +273,8 @@ def grade(config, evidence, key, context):
         # The harness resolves applicable review IDs from template policy and case route.
         # A missing mapping is distinct from an assessed check with no review required.
         required = context.get("review_actions_by_check", {}).get(action)
+        if required is None and action in context.get("authority_not_applicable", ()):
+            return {"verdict": "n/a", "expected": None, "actual": None, "detail": []}
         if not isinstance(required, (list, tuple)) or any(
             fixture.domain["actions"].get(review, {}).get("target_type") != "review"
             for review in required

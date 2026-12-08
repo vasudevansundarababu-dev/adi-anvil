@@ -123,6 +123,63 @@ def require_native_review_observations(required, observed):
     )
 
 
+def authority_scope(domain, steps, check_actions, inputs, assessed_reviews, *, initial_facts=()):
+    """Resolve check-specific review applicability from the protected reference plan."""
+    from collections import Counter
+
+    from anvil.rlgym.v3.pddl_lite import _unmet
+
+    actions = domain["actions"]
+    review_effects = {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}
+    # A seeded approval cannot stand in for an independent decision in this replay.
+    review_atoms = {
+        atom
+        for item in actions.values()
+        if item["effect_class"] in review_effects
+        for atom in item["adds"]
+    }
+    initial_scope = {atom: {None} if atom in review_atoms else set() for atom in initial_facts}
+    reference_scope = dict(initial_scope)
+    inherited = {}
+    occurrences = Counter(steps)
+    for name in steps:
+        action = actions.get(name)
+        if action is None or _unmet(action["requires"], reference_scope.keys()):
+            return {"authority_not_applicable": frozenset(), "review_actions_by_check": {}}
+        required = set().union(*(reference_scope.get(atom, set()) for atom in action["requires"]))
+        if name in check_actions and occurrences[name] == 1 and action["effect_class"] == "CHECK":
+            inherited[name] = required
+        dependencies = required | {name} if action["effect_class"] in review_effects else required
+        for atom in action["deletes"]:
+            reference_scope.pop(atom, None)
+        for atom in action["adds"]:
+            reference_scope[atom] = dependencies
+
+    assessed = {
+        action
+        for names in assessed_reviews.values()
+        for action in names
+        if actions.get(action, {}).get("effect_class") == "HUMAN_REVIEW"
+    }
+    declared = inputs.get("source_obligations") or {}
+    non_reviewed, scoped = set(), {}
+    for name, prerequisites in inherited.items():
+        source = (declared.get(actions[name]["target"]) or {}).get("review")
+        if source is not None and (
+            not isinstance(source, dict)
+            or source.get("review_id")
+            not in {
+                actions[required]["target"] for required in prerequisites if required is not None
+            }
+        ):
+            continue
+        if prerequisites and prerequisites <= assessed:
+            scoped[name] = sorted(prerequisites)
+        elif not prerequisites and source is None and name not in assessed_reviews:
+            non_reviewed.add(name)
+    return {"authority_not_applicable": frozenset(non_reviewed), "review_actions_by_check": scoped}
+
+
 def evaluate(observation, case_truth, tables, checks, execution, *, inputs):
     case_id = case_truth["case_id"]
     expected = {
