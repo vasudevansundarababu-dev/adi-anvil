@@ -2,6 +2,7 @@ from copy import deepcopy
 
 import pytest
 
+from anvil.rlgym.common import GymError
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3 import native_route_recovery
 
@@ -210,3 +211,40 @@ def test_req_rp2_a174_matcher_routes_existing_sealed_metric_attempt_without_fall
     assert actual["outcome"] == ("unavailable" if alter else "recovered")
     assert actual["route_recovery"]["recovery_call_id"] == (None if alter else "native-2")
     assert "synthetic provider-free control" not in repr(actual)
+
+
+@pytest.mark.parametrize(
+    "change", [None, "other_attempt", "unknown_descriptor", "tampered_matcher", "nonterminal"]
+)
+def test_req_rp2_a206_diagnostic_stop_is_only_the_signed_terminal_native_route(change):
+    descriptor, matcher, case = native_case()
+    marker = {
+        "case_id": "case-a",
+        "attempt": 2,
+        "descriptor_sha256": descriptor["descriptor_sha256"],
+    }
+    case["truth"]["valid_plan"] = {"steps": [matcher["action_id"]]}
+    if change == "other_attempt":
+        marker["attempt"] = 1
+    elif change == "unknown_descriptor":
+        marker["descriptor_sha256"] = "e" * 64
+    elif change == "tampered_matcher":
+        matcher["receipt_sha256"] = "e" * 64
+    elif change == "nonterminal":
+        case["truth"]["valid_plan"]["steps"].append("route:foreign")
+    args = (
+        marker,
+        "case-a",
+        2,
+        {"case_id": "case-a", "events": [descriptor]},
+        {descriptor["event_id"]: matcher},
+        case["truth"],
+        case["domain"],
+        case["bindings"],
+    )
+    if change in {"unknown_descriptor", "tampered_matcher", "nonterminal"}:
+        with pytest.raises(GymError, match="qualified terminal route"):
+            native_route_recovery.diagnostic_stop_action(*args)
+    else:
+        expected = None if change == "other_attempt" else matcher["action_id"]
+        assert native_route_recovery.diagnostic_stop_action(*args) == expected

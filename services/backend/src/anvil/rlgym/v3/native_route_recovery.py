@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.projects.export_v3 import Digest
 
@@ -28,6 +29,28 @@ class Matcher(BaseModel):
     source: _Source
     result_path: Literal["/record/route"]
     receipt_sha256: Digest
+
+
+def diagnostic_stop_action(marker, case_id, attempt, scope, matchers, truth, domain, bindings):
+    """Resolve a diagnostic's stop point to one approved route for the selected attempt."""
+    if marker is None or (marker["case_id"], marker["attempt"]) != (case_id, attempt):
+        return None
+    events = [
+        event
+        for event in (scope or {}).get("events", ())
+        if event.get("descriptor_sha256") == marker["descriptor_sha256"]
+    ]
+    pin = (
+        _qualified(events[0], matchers.get(events[0]["event_id"]), truth, domain, bindings)
+        if len(events) == 1 and events[0]["event_id"] in matchers
+        else None
+    )
+    require(
+        pin and truth["valid_plan"]["steps"][-1:] == [pin.action_id],
+        "CONTENT_BLOCKED",
+        "A recovery stop needs one qualified terminal route in the exact native plan",
+    )
+    return pin.action_id
 
 
 def _qualified(descriptor, document, truth, domain, bindings):

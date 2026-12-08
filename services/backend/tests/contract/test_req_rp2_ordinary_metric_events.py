@@ -572,7 +572,10 @@ def test_req_rp2_a138_report_counts_verified_sealed_rows_and_excludes_untriggere
 @pytest.mark.parametrize(
     "altered", [None, "arguments", "payload", "generation", "operation", "metric"]
 )
-def test_req_rp2_native_route_retries_one_scoped_temporary_failure_only(altered):
+@pytest.mark.parametrize("stop_after_incident", [False, True])
+def test_req_rp2_native_route_retries_one_scoped_temporary_failure_only(
+    altered, stop_after_incident
+):
     from unittest.mock import Mock
 
     from anvil.rlgym.v3.mechanical_replay import _ordinary_step_results
@@ -629,11 +632,35 @@ def test_req_rp2_native_route_retries_one_scoped_temporary_failure_only(altered)
         descriptor["metric"] = "E07"
     descriptor["descriptor_sha256"] = jcs_sha256(descriptor)
     dispatch = Mock(side_effect=[first, retry])
+    if altered and stop_after_incident:
+        with pytest.raises(GymError, match="authenticated temporary failure"):
+            list(
+                _ordinary_step_results(
+                    dispatch,
+                    action,
+                    None,
+                    {"events": [descriptor]},
+                    identity,
+                    stop_after_incident=True,
+                )
+            )
+        dispatch.assert_called_once_with(action, actor_review_package=None)
+        return
     results = list(
-        _ordinary_step_results(dispatch, action, None, {"events": [descriptor]}, identity)
+        _ordinary_step_results(
+            dispatch,
+            action,
+            None,
+            {"events": [descriptor]},
+            identity,
+            stop_after_incident=stop_after_incident,
+        )
     )
     if altered:
         assert results == [(first, False)]
+        dispatch.assert_called_once_with(action, actor_review_package=None)
+    elif stop_after_incident:
+        assert results == [(first, True)]
         dispatch.assert_called_once_with(action, actor_review_package=None)
     else:
         assert results == [(first, True), (retry, False)]

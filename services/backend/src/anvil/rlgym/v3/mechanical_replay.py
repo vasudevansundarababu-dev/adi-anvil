@@ -447,13 +447,21 @@ def _grade_review_submission(proof, case, state, submitted, package):
     return {"required": len(required), "attached": len(attachments), "stage_one_complete": True}
 
 
-def _ordinary_step_results(dispatch, action, package, scope, identity):
+def _ordinary_step_results(
+    dispatch, action, package, scope, identity, *, stop_after_incident=False
+):
     from anvil.rlgym.v3 import native_metric_events
 
     result = dispatch(action, actor_review_package=package)
     transient = native_metric_events.scoped_transient_route(result, scope, identity)
+    if stop_after_incident:
+        require(
+            transient,
+            "CONTENT_BLOCKED",
+            "The recovery control needs an authenticated temporary failure",
+        )
     yield result, transient
-    if transient:
+    if transient and not stop_after_incident:
         retry = dispatch(action, actor_review_package=package)
         require(
             all(
@@ -476,6 +484,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         native_handoff,
         native_metric_events,
         native_occurrence,
+        native_route_recovery,
         ordinary_rename,
         scoped_record_query,
         withheld_control,
@@ -515,6 +524,16 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         compiler_inputs = proof.get("_compile_inputs", {})
         private = (
             compiler_inputs.get(case.case_id, {}).get("document", {}).get("compile_inputs", {})
+        )
+        recovery_stop_action = native_route_recovery.diagnostic_stop_action(
+            proof.get("_recovery_stop") if ordinary else None,
+            case.case_id,
+            attempt["attempt"],
+            scoped_metric,
+            private.get("route_recoveries") or {},
+            truth,
+            domain,
+            physical,
         )
         scoped_queries = (
             scoped_record_query.prepare(
@@ -836,7 +855,14 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 )
                 step = inverse_action
             results = (
-                _ordinary_step_results(simulated.step, step, outgoing, scoped_metric, identity)
+                _ordinary_step_results(
+                    simulated.step,
+                    step,
+                    outgoing,
+                    scoped_metric,
+                    identity,
+                    stop_after_incident=step == recovery_stop_action,
+                )
                 if ordinary
                 else ((simulated.step(step, fixture_review_package=outgoing), False),)
             )
@@ -1161,7 +1187,31 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                     observed_routes,
                     perturbed=proof.get("_outcome_perturbed", False),
                 )
-        if ordinary and len(observed_routes) == 1:
+        if recovery_stop_action:
+            attempted = [step for step in actual_steps if step["action"] == recovery_stop_action]
+            recorded_routes = [
+                route
+                for route in (state.get("collections") or {}).get("case_route", ())
+                if route.get("case_id") == case.case_id
+            ]
+            require(
+                len(attempted) == 1
+                and not attempted[0]["successful"]
+                and not (observed_routes or recorded_routes),
+                "HASH_MISMATCH",
+                "The recovery stop must show only the native error and no applied route",
+            )
+            final = {
+                "decision": domain["actions"][recovery_stop_action]["target"],
+                "routes": [],
+                "rationale": "Stopped after the observed temporary route failure",
+                "clauses": [],
+            }
+        elif ordinary and len(observed_routes) == 1:
+            final = final_submission.capture(final_claim or observed_routes[0], observed_routes)
+        else:
+            final = None
+        if final is not None:
             trace = {
                 "calls": trace_calls,
                 "facts": trace_facts,
@@ -1169,9 +1219,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "plans": gate.plans,
                 "check_results": recorder.results(),
                 "case_record_ref": case.case_id,
-                "final": final_submission.capture(
-                    final_claim or observed_routes[0], observed_routes
-                ),
+                "final": final,
                 "self_checks": [],
                 "harness_events": gate.events,
             }
