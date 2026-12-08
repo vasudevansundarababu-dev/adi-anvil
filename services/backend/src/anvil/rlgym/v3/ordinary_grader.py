@@ -117,6 +117,25 @@ def grade(
         state, reference, review_context, pending = ordinary_review.evaluate(
             review_observation, case_truth, tables, checks, execution, inputs=inputs
         )
+    authority_actions = {
+        f"check:{row['check_id']}"
+        for row in envelope["path_configs"]
+        if row["part"] == "authority"
+        and row["check_id"] in applicable_checks
+        and row["config"].get("action") == f"check:{row['check_id']}"
+    }
+    authority = (
+        ordinary_review.authority_scope(
+            domain,
+            case_truth.get("valid_plan", {}).get("steps", ()),
+            authority_actions,
+            inputs,
+            review_context.get("review_actions_by_check", {}),
+            initial_facts=execution.problem["initial_facts"],
+        )
+        if authority_actions
+        else {}
+    )
     narrative_rubrics = inputs.get("narrative_rubrics") or {}
     by_id = {check["id"]: check for check in checks}
     for binding in envelope["evaluator_configs"]:
@@ -153,6 +172,7 @@ def grade(
             "query_replays": query_replays,
             "narrative_rubrics": narrative_rubrics,
             **review_context,
+            **authority,
         },
         plugin_grade=evaluate_plugin,
         result_evidence={"state": state},
