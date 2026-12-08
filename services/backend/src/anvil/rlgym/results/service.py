@@ -298,6 +298,7 @@ def benchmark_view(d, export_scope="summary"):
         if view.get("governed")
         else {},
         approvals=enterprise_view.approval_notes(d.manifest),
+        execution=enterprise_view.execution_notes(d.manifest),
     )
     return jsonable_encoder(view)
 

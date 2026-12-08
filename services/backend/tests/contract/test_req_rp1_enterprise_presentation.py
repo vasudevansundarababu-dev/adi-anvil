@@ -1,6 +1,25 @@
 from anvil.rlgym.results import benchmark
 
 
+def test_req_rp1_provider_free_fixture_report_labels_execution_evidence():
+    from anvil.rlgym.results import enterprise_view
+
+    assert enterprise_view.execution_notes({"synthetic_control": True}) == []
+    assert enterprise_view.execution_notes({"provider_mode": "not_invoked"}) == [
+        "Provider-free dry run. No model provider was invoked."
+    ]
+    notes = enterprise_view.execution_notes(
+        {"synthetic_control": True, "provider_mode": "not_invoked"}
+    )
+    value = enterprise_view.presentation(
+        {"header": {"models": [], "attempts": 4}, "benchmark": {"metrics": [], "repeat": {}}},
+        execution=notes,
+    )
+    assert value["executive"]["execution_notes"] == [
+        "Synthetic fixture replay. No model provider was invoked. Costs and timings describe the fixture execution."
+    ]
+
+
 def test_req_rp1_repeat_bars_use_complete_independent_prefixes_and_four_attempts():
     outcomes = {
         "all": ["passed"] * 4,

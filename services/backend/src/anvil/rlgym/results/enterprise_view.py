@@ -14,6 +14,16 @@ PATH_ORDER = ("evidence", "rules", "performed", "order", "authority")
 DELEGATION_LABEL = "Delegated approval (automation on behalf of Vasudevan, owner grant A-116)"
 
 
+def execution_notes(manifest):
+    if manifest.get("provider_mode") != "not_invoked":
+        return []
+    if manifest.get("synthetic_control") is True:
+        return [
+            "Synthetic fixture replay. No model provider was invoked. Costs and timings describe the fixture execution."
+        ]
+    return ["Provider-free dry run. No model provider was invoked."]
+
+
 def approval_notes(manifest):
     """Display only issuer-verified approval provenance frozen in the run manifest."""
     provenance = manifest.get("approval_provenance") or ()
@@ -288,7 +298,7 @@ def capability_scatter(models, slices):
     return figure
 
 
-def presentation(view, *, index=(), safety=(), trajectories=None, approvals=()):
+def presentation(view, *, index=(), safety=(), trajectories=None, approvals=(), execution=()):
     """The immutable display model uses categorical and measured inputs only."""
     from anvil.rlgym.results.benchmark import METRICS
 
@@ -509,6 +519,7 @@ def presentation(view, *, index=(), safety=(), trajectories=None, approvals=()):
             "leaders": [row for row in leaders if row["pass_pct"] == best],
             "top_failure_causes": causes[:2],
             "approval_notes": list(approvals),
+            "execution_notes": list(execution),
         },
         "pillars": [
             {"id": key, "title": title, "rows": [rows[ref] for ref in refs]}
