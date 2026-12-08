@@ -108,6 +108,19 @@ def test_req_p1_suite_accepts_explicit_none_and_refuses_unverified_snapshots():
         suite_plan.freeze_memory({"id": "other", "sha256": "d" * 64})
 
 
+def test_req_p1_pilot_rejects_two_task_rows_for_one_case():
+    from anvil.rlgym.v3 import suite_plan
+
+    document = {
+        "cases": [
+            {"case_id": "case-a", "task_id": "task-1"},
+            {"case_id": "case-a", "task_id": "task-2"},
+        ]
+    }
+    with pytest.raises(GymError, match="exactly one task revision per case"):
+        suite_plan.scoped_protocol(document, ["case-a"])
+
+
 def test_req_p1_run_rejects_swapped_suite_digest_attempts_and_protocol(monkeypatch):
     from anvil.rlgym.plugins.contract import jcs_sha256
     from anvil.rlgym.v3 import suite_plan

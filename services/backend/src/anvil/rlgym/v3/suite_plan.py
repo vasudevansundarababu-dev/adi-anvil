@@ -277,7 +277,12 @@ def scoped_protocol(protocol, ordered_ids):
     )
     rows = [row for row in protocol["cases"] if row["case_id"] in selected]
     require(
-        list(dict.fromkeys(row["case_id"] for row in rows)) == list(ordered_ids),
+        len({row["case_id"] for row in rows}) == len(rows),
+        "ADMISSION_REFUSED",
+        "A scoped pilot suite needs exactly one task revision per case",
+    )
+    require(
+        [row["case_id"] for row in rows] == list(ordered_ids),
         "HASH_MISMATCH",
         "The source metric protocol does not exactly cover the ordered suite cases",
     )

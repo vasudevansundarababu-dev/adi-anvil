@@ -189,7 +189,7 @@ def admission(ctx, project, body):
         ctx,
         body,
         inputs["models"],
-        case_count=len(inputs["manifest"].cases),
+        case_count=len(inputs["protocol"]["cases"]),
         attempts=inputs["attempts"],
     )
     check["items"].extend(items)
