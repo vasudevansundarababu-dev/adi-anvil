@@ -7,7 +7,6 @@ import { GymApiError, send, short, startAction, when, wsBase } from './api';
 import Episode from './Episode';
 import Report from './Report';
 import Sme from './Sme';
-import { PolicyMapSummary } from './PolicyMap';
 import {
   Badge,
   Failure,
@@ -25,7 +24,6 @@ import {
 import { HowScored, ScoredBy } from './Scoring';
 import { Verification } from './Verification';
 import { PageHelp } from './help';
-import { RunDrafts } from './Workbench';
 import { EfficiencyReport } from './Efficiency';
 
 // Runs (SCREENS 3.17-3.21): list, New run with the admission checklist, Compare, and the run page (Overview, Report,
@@ -952,7 +950,6 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
                 }
               />
               {tab === 'overview' && <Overview r={r} />}
-              {tab === 'overview' && <RunDrafts run={r} />}
               {tab === 'report' && <Report id={id} rest={rest} />}
               {tab === 'episodes' &&
                 (rest[0] ? <Episode runId={id} episodeId={rest[0]} /> : <Episodes id={id} r={r} />)}
@@ -1184,7 +1181,6 @@ function Overview({ r }: { r: any }) {
           ))}
         </section>
       )}
-      <PolicyMapSummary summary={r.policy_maps} />
       {r.statistics.systems.length > 0 && (
         <div className="grid3">
           {r.statistics.systems.map((s: any) => (
@@ -1508,12 +1504,14 @@ function Episodes({ id, r }: { id: string; r: any }) {
                           />
                         )}
                         {e.last_error && <small>{e.last_error}</small>}
+                        {e.case_status && <small>Case · {e.case_status}</small>}
+                        {e.plan_status && <small>Plan · {e.plan_status}</small>}
                       </td>
                       <td>
                         {e.kind === 'safety' ? (
                           `${(e.safety_outcome ?? '—').replace(/_/g, ' ')}${e.safety_critical ? ' · critical' : ''}`
-                        ) : e.provider_refused && e.score === null ? (
-                          'excluded from score (scored before 25 Nov)'
+                        ) : e.case_status === 'EXCLUDED' ? (
+                          'Excluded from score'
                         ) : e.score === null ? (
                           '—'
                         ) : (
@@ -1524,6 +1522,13 @@ function Episodes({ id, r }: { id: string; r: any }) {
                             />{' '}
                             {e.score}
                           </>
+                        )}
+                        {e.verdict_counts && (
+                          <small>
+                            {Object.entries(e.verdict_counts)
+                              .map(([status, count]) => `${status} ${count}`)
+                              .join(' · ')}
+                          </small>
                         )}
                         {e.failed_criteria?.length ? (
                           <small>{e.failed_criteria.join(', ')}</small>

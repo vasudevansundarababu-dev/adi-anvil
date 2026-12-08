@@ -1,0 +1,143 @@
+{
+  "schema": "adi.verifier-plugin.v1",
+  "id": "pattern-match",
+  "name": "Pattern match",
+  "version": "1.0.0",
+  "image": "<filled at build>",
+  "entrypoint": [
+    "python",
+    "/app/verifier.py"
+  ],
+  "settings_schema": {
+    "type": "object",
+    "required": [
+      "field",
+      "from_key"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "field": {
+        "type": "string",
+        "minLength": 1
+      },
+      "from_key": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "reads": [
+    "output",
+    "case_reference"
+  ],
+  "calls_model": false,
+  "timeout_seconds": 10,
+  "known_cases": [
+    {
+      "name": "complete",
+      "expect": "pass",
+      "job": {
+        "schema": "adi.verifier-job.v1",
+        "run_id": "known-case",
+        "episode_id": "known-case",
+        "blocks": [
+          {
+            "id": "pattern",
+            "settings": {
+              "field": "output.patterns",
+              "from_key": "case_reference.patterns"
+            }
+          }
+        ],
+        "evidence": {
+          "output": {
+            "patterns": [
+              {
+                "id": "example",
+                "members": [
+                  "first",
+                  "second"
+                ]
+              }
+            ]
+          }
+        },
+        "case_reference": {
+          "patterns": [
+            {
+              "id": "example",
+              "members": [
+                "first",
+                "second"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "missing-member",
+      "expect": "fail",
+      "job": {
+        "schema": "adi.verifier-job.v1",
+        "run_id": "known-case",
+        "episode_id": "known-case",
+        "blocks": [
+          {
+            "id": "pattern",
+            "settings": {
+              "field": "output.patterns",
+              "from_key": "case_reference.patterns"
+            }
+          }
+        ],
+        "evidence": {
+          "output": {
+            "patterns": [
+              {
+                "id": "example",
+                "members": [
+                  "first"
+                ]
+              }
+            ]
+          }
+        },
+        "case_reference": {
+          "patterns": [
+            {
+              "id": "example",
+              "members": [
+                "first",
+                "second"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "missing-reference",
+      "expect": "blocked",
+      "job": {
+        "schema": "adi.verifier-job.v1",
+        "run_id": "known-case",
+        "episode_id": "known-case",
+        "blocks": [
+          {
+            "id": "pattern",
+            "settings": {
+              "field": "output.patterns",
+              "from_key": "case_reference.patterns"
+            }
+          }
+        ],
+        "evidence": {
+          "output": {
+            "patterns": []
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,5 +1,9 @@
 # Build status
 
+## Benchmark v3 M2 fixture checkpoint · 7 December 2026
+
+Eight authenticated native reports cover 40 synthetic cases and 80 ordinary attempts. The report returns all 13 skill IDs with unmeasured values. The G2 audit found 101 measured enterprise metric rows out of 128 and returned exit 1. The remaining metric, truth and single-fault findings are listed in the [Gym M2 report](docs/benchmark-v3/M2-REPORT.md). Provider calls and spend were zero.
+
 ## RL Gym local check-in candidate — 6 December 2026
 
 GitHub currently defaults to `codex/anvil-modern-workspace` at `8ddbf54`. The
