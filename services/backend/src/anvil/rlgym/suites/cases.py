@@ -134,12 +134,24 @@ def gradable_checker(c, ws, env_id, registry=None, placeholder_ok=False):
 
 def case_set(c, ws, sv_id):
     from anvil.rlgym.runs import sampling
+    from anvil.rlgym.suites.service import _sv
 
-    sv, env = _sv_env(c, ws, sv_id)
+    sv = _sv(c, ws, sv_id)
     plan = c.execute(
-        "SELECT * FROM suites.data_plans WHERE suite_version_id=%s", (sv_id,)
+        "SELECT * FROM suites.data_plans WHERE workspace_id=%s AND suite_version_id=%s", (ws, sv_id)
     ).fetchone()
     require(plan, "CONFLICT", "The suite version has no data plan")
+    if scope := plan.get("governed_scope"):
+        return {
+            "environment": scope["environment_version"],
+            "cases": scope["cases"],
+            "case_ids_sha256": scope["case_ids_sha256"],
+            "variant_mix": scope["variant_mix"],
+            "uncovered_original_cells": scope["uncovered_original_cells"],
+            "short": [],
+            "every_case_matches_a_task": True,
+        }
+    _, env = _sv_env(c, ws, sv_id)
     cells = c.execute(
         "SELECT * FROM suites.data_plan_cells WHERE suite_version_id=%s ORDER BY cell_key", (sv_id,)
     ).fetchall()
