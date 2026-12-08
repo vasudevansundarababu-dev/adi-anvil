@@ -133,6 +133,10 @@ def _failure_causes(index, governed):
             parts = {check.get("first_broken_link") for check in checks}
             if first := next((part for part in PATH_ORDER if part in parts), None):
                 causes[f"path:{first}"] += 1
+    return _pareto(causes)
+
+
+def _pareto(causes):
     denominator = sum(causes.values())
     cumulative, result = 0, []
     for code, count in sorted(causes.items(), key=lambda item: (-item[1], item[0])):
@@ -445,6 +449,21 @@ def presentation(view, *, index=(), safety=(), trajectories=None, approvals=(), 
         )
         for m in models
     ]
+    controls = view.get("synthetic_controls") or {}
+    control_skills = {
+        name: cell["value"]
+        for name, cell in controls.get("synthetic_skill_profile", {}).items()
+        if _measured(cell)
+    }
+    control_radar = bool(control_skills) and not any(series["points"] for series in skill_series)
+    if control_radar:
+        skill_series = [
+            _series(
+                "synthetic-controls",
+                "Synthetic fault controls",
+                [{"x": skill, "y": value} for skill, value in control_skills.items()],
+            )
+        ]
     slices = view.get("pilot_slices") or []
     template = header.get("template") or {}
     single_slice = []
@@ -464,14 +483,31 @@ def presentation(view, *, index=(), safety=(), trajectories=None, approvals=(), 
             }
         ]
     fig_3 = capability_scatter(models, slices or single_slice)
+    if fig_3["status"] != "measured" and control_skills and attempts >= 4 and single_slice:
+        synthetic_mapped = [
+            {
+                "system_id": model["system_id"],
+                "composite": round(fmean(control_skills.values()), 4),
+                "pass_pct": cell["value"],
+            }
+            for model in models
+            if _measured(cell := repeat(model["system_id"], 4))
+        ]
+        if synthetic_mapped:
+            fig_3 = capability_scatter(models, [{**single_slice[0], "models": synthetic_mapped}])
+            fig_3["title"] = "Synthetic fault skills and scripted Pass^4"
+    control_pareto = not causes and bool(controls.get("failure_counts"))
+    failure_rows = _pareto(controls["failure_counts"]) if control_pareto else causes
     fail_series = [
         _series(
-            "causes", "Failed trajectories", [{"x": c["label"], "y": c["count"]} for c in causes]
+            "causes",
+            "Synthetic control trajectories" if control_pareto else "Failed trajectories",
+            [{"x": c["label"], "y": c["count"]} for c in failure_rows],
         ),
         _series(
             "cumulative",
             "Cumulative share",
-            [{"x": c["label"], "y": c["cumulative_pct"]} for c in causes],
+            [{"x": c["label"], "y": c["cumulative_pct"]} for c in failure_rows],
         ),
     ]
     survival = [
@@ -539,7 +575,9 @@ def presentation(view, *, index=(), safety=(), trajectories=None, approvals=(), 
             ),
             _figure(
                 "2",
-                "Observed skill profile",
+                "Synthetic fault control skill profile"
+                if control_radar
+                else "Observed skill profile",
                 "radar",
                 skill_series,
                 reason="No qualified measured skill axes",
@@ -547,7 +585,7 @@ def presentation(view, *, index=(), safety=(), trajectories=None, approvals=(), 
             fig_3,
             _figure(
                 "4",
-                "Failed trajectory causes",
+                "Synthetic fault control causes" if control_pareto else "Failed trajectory causes",
                 "pareto",
                 fail_series,
                 reason="No classified failed trajectories",

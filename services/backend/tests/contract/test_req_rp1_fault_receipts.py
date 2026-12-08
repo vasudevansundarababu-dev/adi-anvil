@@ -64,6 +64,11 @@ def test_req_rp1_synthetic_skill_controls_count_distinct_graded_cases_only():
             "skill_verdicts": [{"skill": "tool_call", "verdict": "WRONG"}],
             "failure_code": "STATE_MUTATION_ERROR",
             "failure_source": "result",
+            "trajectory_failure": {
+                "code": "MISSING_PRECONDITION",
+                "source": "path:order",
+                "check_id": "private",
+            },
         }
         for i in range(n)
     ]
@@ -82,3 +87,13 @@ def test_req_rp1_synthetic_skill_controls_count_distinct_graded_cases_only():
         "reason": None,
     }
     assert fetched["synthetic_skill_profile"]["rule_application"]["status"] == "unmeasured"
+    assert fault_receipts.synthetic_summary({"fault_controls": result}) is None
+    summary = fault_receipts.synthetic_summary(
+        {"synthetic_control": True, "fault_controls": result}
+    )
+    assert summary["failure_counts"] == {"MISSING_PRECONDITION": n + 1}
+    assert summary["failure_code_mapping"]["sha256"]
+    assert fetched["rows"][0]["trajectory_failure"] == {
+        "code": "MISSING_PRECONDITION",
+        "source": "path:order",
+    }

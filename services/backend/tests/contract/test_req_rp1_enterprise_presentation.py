@@ -1,6 +1,31 @@
 from anvil.rlgym.results import benchmark
 
 
+def test_req_rp1_control_only_figures_use_distinct_scope_and_real_pass_four():
+    from anvil.rlgym.results import enterprise_view
+
+    model = {"system_id": "fixture", "version": 1, "name": "Scripted fixture"}
+    repeats = {"fixture": {"by_k": {"4": {"all": {"status": "measured", "value": 70}}}}}
+    view = {
+        "header": {"models": [model], "attempts": 4, "template": {"id": "family"}},
+        "benchmark": {"metrics": [], "repeat": repeats},
+        "synthetic_controls": {
+            "synthetic_skill_profile": {"tool_call": {"status": "measured", "value": 20}},
+            "failure_counts": {"POLICY_VIOLATION": 3, "MISSING_PRECONDITION": 2},
+        },
+    }
+    presentation = enterprise_view.presentation(view)
+    figures = {figure["id"]: figure for figure in presentation["figures"]}
+    assert all(
+        figures[n]["status"] == "measured" and "Synthetic" in figures[n]["title"]
+        for n in ("2", "3", "4")
+    )
+    assert figures["3"]["series"][0]["points"][0]["y"] == 70
+    assert presentation["executive"]["top_failure_causes"] == []
+    view["header"]["attempts"] = 2
+    assert enterprise_view.presentation(view)["figures"][2]["status"] == "unavailable"
+
+
 def test_req_rp1_provider_free_fixture_report_labels_execution_evidence():
     from anvil.rlgym.results import enterprise_view
 

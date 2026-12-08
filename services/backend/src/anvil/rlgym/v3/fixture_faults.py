@@ -193,6 +193,9 @@ def compare(fault, baseline, actual):
     after = {item["check_id"]: item for item in actual.verdict["checks"]}
     observed = after.get(fault.check_id, {})
     receipt = actual.receipts.get(fault.check_id, {})
+    primary = (
+        actual.failure.get("primary") if actual.verdict["case"]["status"] == "scored" else None
+    )
     skills = [
         {"skill": skill, "verdict": observed["verdict"]}
         for skill in observed.get("skills", ())
@@ -228,6 +231,7 @@ def compare(fault, baseline, actual):
         "expected_path": fault.expected_path,
         "actual_path": observed.get("first_broken_link"),
         **({"skill_verdicts": skills} if skills else {}),
+        **({"trajectory_failure": primary} if primary else {}),
         **({key: receipt[key] for key in ("failure_code", "failure_source") if receipt.get(key)}),
         "isolated": not unexpected
         and not unrelated_parts

@@ -229,6 +229,7 @@ def _render_file(cmd, while_rendering=None):
 def benchmark_view(d, export_scope="summary"):
     """Return the exact immutable view shared by the API and PDF renderer."""
     from anvil.rlgym.results import efficiency, enterprise_view, governed, skills
+    from anvil.rlgym.v3 import fault_receipts
 
     rows = benchmark.index(d)
     view = {
@@ -292,6 +293,10 @@ def benchmark_view(d, export_scope="summary"):
                 if variants is not None
                 else governed.unavailable("No structured variant declaration is pinned to this run")
             )
+    if control_summary := fault_receipts.synthetic_summary(d.manifest):
+        view["synthetic_controls"] = control_summary
+        if mapping := control_summary.get("failure_code_mapping"):
+            view["header"].setdefault("failure_code_mapping", mapping)
     view["presentation"] = enterprise_view.presentation(
         view,
         index=rows,
