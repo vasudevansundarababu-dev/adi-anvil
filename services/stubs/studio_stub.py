@@ -20,6 +20,7 @@ from pathlib import Path
 
 import golden_kyc as g
 import httpx
+from env_image.golden_kyc_env import metric_effect, metric_response
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
@@ -413,6 +414,7 @@ def _env(vid):
 def env_episode(vid: str):
     env = _env(vid)
     env["rows"], env["pending"] = [], 0
+    env["delivered_incidents"] = set()
     return {"ok": True}
 
 
@@ -434,10 +436,22 @@ def env_fixtures(vid: str, ids: str = ""):
 @app.post("/stub/env/{vid}/tools/finding.write")
 def env_write(vid: str, body: dict = Body(...)):
     env = _env(vid)
+    case_id = body.get("case_id")
+    case = next((row for row in VERSIONS[vid]["_cases"] if row["case_id"] == case_id), None)
+    if case is None:
+        return metric_response({"ok": False, "error": "unknown fixture case"})
+    delivered = env.setdefault("delivered_incidents", set())
+    completion, incident = metric_effect(
+        case.get("metric_fixture") or {}, "finding.write", delivered
+    )
+    if incident:
+        return metric_response(
+            {"ok": False, "error": "recoverable fixture incident"}, incident=incident
+        )
     env["rows"].append(
         {"table": "findings", "id": f"f-{len(env['rows']) + 1}", "case_id": body.get("case_id")}
     )
-    return {"ok": True}
+    return metric_response({"ok": True}, completion=completion)
 
 
 @app.post("/stub/env/{vid}/reset")
@@ -446,6 +460,7 @@ def env_reset(vid: str):
     if S["faults"].get(vid) != "reset_keeps_findings":
         env["rows"] = []
     env["pending"] = 0
+    env["delivered_incidents"] = set()
     return {"ok": True}
 
 

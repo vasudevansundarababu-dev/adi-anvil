@@ -10,7 +10,6 @@ import { useGym } from './ui';
 
 const VERBS: [RegExp, string][] = [
   [/\/runs\/([^/]+)\/rescore$/, 'Re-score $1'],
-  [/\/runs\/([^/]+)\/draft-rescore$/, 'Draft re-score of $1'],
   [/\/runs\/([^/]+)\/cancel$/, 'Cancel $1'],
   [/\/runs\/([^/]+)\/report\/pdf$/, 'Report PDF for $1'],
   [/\/runs$/, 'Start run'],
@@ -43,7 +42,7 @@ export function labelFor(path: string) {
 // Where the result lives, when the answer names it.
 export function linkFor(path: string, data: any): { href: string; label: string } | null {
   const p = decodeURIComponent(path.split('?')[0]);
-  const run = p.match(/\/runs\/(run-[^/]+)\/(rescore|draft-rescore|cancel)$/);
+  const run = p.match(/\/runs\/(run-[^/]+)\/(rescore|cancel)$/);
   if (run) return { href: `/gym/runs/${run[1]}/report`, label: `Open ${run[1]}` };
   if (typeof data?.id === 'string' && data.id.startsWith('run-'))
     return { href: `/gym/runs/${data.id}`, label: `Open ${data.id}` };

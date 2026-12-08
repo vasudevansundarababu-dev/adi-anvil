@@ -4,6 +4,7 @@ the same time; nothing is mocked below the SQL."""
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 import pytest
@@ -11,7 +12,7 @@ from conftest import seed_approval, seed_run
 
 from anvil.rlgym.common import system_scope
 from anvil.rlgym.live import approvals, pacing
-from anvil.rlgym.runs import worker
+from anvil.rlgym.runs import lanes, worker
 
 
 def _together(n, fn):
@@ -238,6 +239,44 @@ def test_lanes_beyond_the_cap_wait_in_order(owner, ws):
         assert states == {"a": "done", "b": "active", "c": "active"}
     finally:
         worker.SESSION_FACTORY = None
+
+
+def test_req_i4_run_and_lane_cleanup_share_the_workspace_lock(owner, ws):
+    run = seed_run(owner, ws, models=[("m1", "mock/diligent-v1")], cases=["c1"])
+    owner.execute("UPDATE runs.episodes SET state='errored' WHERE run_id=%s", (run,))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with system_scope(ws) as guard:
+            lanes.lock_lifecycle(guard, ws)
+            futures = [
+                pool.submit(finish, ws) for finish in (worker.finish_lanes, worker.finish_runs)
+            ]
+            deadline = time.monotonic() + 5
+            waiting = 0
+            while waiting != 2 and time.monotonic() < deadline:
+                waiting = owner.execute(
+                    """SELECT count(*) n FROM pg_locks waiting
+                       JOIN pg_locks held USING (locktype, database, classid, objid, objsubid)
+                       WHERE waiting.locktype='advisory' AND NOT waiting.granted
+                         AND held.granted AND held.pid=%s""",
+                    (guard.info.backend_pid,),
+                ).fetchone()["n"]
+                if waiting != 2:
+                    time.sleep(0.02)
+            assert waiting == 2
+        for future in futures:
+            future.result(timeout=10)
+
+    assert (
+        owner.execute("SELECT state FROM runs.runs WHERE id=%s", (run,)).fetchone()["state"]
+        == "failed"
+    )
+    assert (
+        owner.execute("SELECT state FROM runs.run_lanes WHERE run_id=%s", (run,)).fetchone()[
+            "state"
+        ]
+        == "done"
+    )
 
 
 def test_only_one_process_coordinates(owner):
