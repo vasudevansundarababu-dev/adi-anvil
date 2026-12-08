@@ -505,7 +505,10 @@ export function BenchmarkScorecard({ id }: { id: string }) {
                   </p>
                 )}
                 {view.header?.record_set_replay && (
-                  <p>Record-set checks with invalid replay evidence {view.header.record_set_replay.invalid_checks}</p>
+                  <p>
+                    Record-set checks with invalid replay evidence{' '}
+                    {view.header.record_set_replay.invalid_checks}
+                  </p>
                 )}
                 <EnterpriseBenchmark data={view.presentation} />
                 <PilotComparison currentRun={id} workspace={ws} />
