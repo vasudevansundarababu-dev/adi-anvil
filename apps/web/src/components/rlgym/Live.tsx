@@ -90,8 +90,7 @@ export default function LiveApprovals() {
             <p>
               A live approval names the exact provider and model, what it may be used for, a per-run
               cap and a total cap, and the prices you verified. A live run is refused without one,
-              or when its estimate is over a cap, and it stops at its cap. The person who records an
-              approval cannot also start the live run.{' '}
+              or when its estimate is over a cap, and it stops at its cap.{' '}
               <Badge
                 state={data.live_enabled ? 'ready' : 'draft'}
                 label={
