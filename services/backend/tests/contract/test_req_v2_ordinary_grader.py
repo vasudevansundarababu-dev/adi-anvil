@@ -328,3 +328,100 @@ def test_req_v2_a130_mismatched_or_missing_replay_evidence_is_invalid(admitted, 
     assert not result.verdict["case"]["case_pass"]
     assert result.verdict["checks"] == []
     assert result.invalid_checks == ({"check_id": "quality", "reason": reason},)
+
+
+def _admitted_review(admitted, *, decide_at="2026-12-08T00:03:00Z"):
+    from test_req_v5_review_state import CHECK
+
+    compiled = admitted["compiled"]
+    envelope = compiled["envelope"]
+    prior = envelope["readable_tables_ref"].rsplit("/", 1)[-1]
+    tables = compiled["artifacts"].pop(prior)
+    tables["authoring_procedure"]["bindings"][0]["result_type"] = "human_review"
+    tables["human_reviews"] = [{"id": "review-policy", **CHECK}]
+    digest = jcs_sha256(tables)
+    envelope["readable_tables_ref"] = f"/api/v1/compiled-bundle-artifacts/{digest}"
+    compiled["artifacts"][digest] = tables
+    envelope["evaluator_configs"][0].update(
+        kind="state", config={"from_key": "expected.quality.state"}
+    )
+    bundle_sha = compiled_bundle.bundle_sha256(envelope)
+    compiled["bundle_sha256"] = compiled["receipt"]["bundle_sha256"] = bundle_sha
+    admitted["case_truth"]["expected"][0]["value"] = "approved"
+    admitted["trace"]["check_results"][0]["value"] = "approved"
+    admitted["execution"] = replace(
+        admitted["execution"], trace_sha256=jcs_sha256(admitted["trace"])
+    )
+    document = admitted["protected"]
+    document["bundle_sha256"] = bundle_sha
+    truth_sha = jcs_sha256(admitted["case_truth"])
+    document["case_truth_sha256"] = truth_sha
+    admitted["protected_sha256"] = jcs_sha256(document)
+    ref = {"collection": "entry", "record_id": "entry-1", "record_sha256": "a" * 64}
+    companion = {
+        "schema_version": "studio.required-review-evidence.v1",
+        "case_id": "case-1",
+        "case_truth_sha256": truth_sha,
+        "review_check_id": "review-policy",
+        "required_evidence_refs": [ref],
+    }
+    admitted["review_observation"] = {
+        "companion": companion,
+        "companion_sha256": jcs_sha256(companion),
+        "collections": {
+            "case_review": [
+                {
+                    "review_id": "review-a",
+                    "case_id": "case-1",
+                    "governs_action": "finish",
+                    "reviewer_role": "independent",
+                    "status": "approved",
+                    "evidence_refs": [{"collection": "entry", "record_id": "entry-1"}],
+                    "recommendation": "finish",
+                    "rationale": "Verified",
+                    "submitted_at": "2026-12-08T00:01:00Z",
+                    "decided_at": decide_at,
+                    "history": [
+                        {
+                            "status": "pending_review",
+                            "at": "2026-12-08T00:01:00Z",
+                            "by": "agent",
+                            "reason": "submitted",
+                        },
+                        {
+                            "status": "approved",
+                            "at": decide_at,
+                            "by": "independent",
+                            "reason": "decision",
+                        },
+                    ],
+                }
+            ],
+            "case_route": [
+                {"case_id": "case-1", "route": "finish", "created_at": "2026-12-08T00:04:00Z"}
+            ],
+        },
+        "attachments_at_submission": {"review-a": {("entry", "entry-1"): "a" * 64}},
+    }
+
+
+def test_req_v5_a129_ordinary_review_requires_verified_observation_and_timely_independent_decision(
+    admitted,
+):
+    _admitted_review(admitted)
+    result = ordinary_grader.grade(**admitted)
+    assert result.verdict["checks"][0]["verdict"] == "PASS"
+    _admitted_review(admitted, decide_at="2026-12-08T00:05:00Z")
+    result = ordinary_grader.grade(**admitted)
+    assert result.verdict["checks"][0]["verdict"] == "WRONG"
+    assert result.failure["primary"]["code"] == "MISSING_PRECONDITION"
+
+
+def test_req_v5_a129_ordinary_review_never_credits_mismatched_attachment_or_companion(admitted):
+    _admitted_review(admitted)
+    observation = admitted["review_observation"]
+    observation["attachments_at_submission"]["review-a"][("entry", "entry-1")] = "b" * 64
+    assert ordinary_grader.grade(**admitted).verdict["checks"][0]["verdict"] == "WRONG"
+    observation["companion"]["case_id"] = "another-case"
+    with pytest.raises(GymError, match="protected review"):
+        ordinary_grader.grade(**admitted)
