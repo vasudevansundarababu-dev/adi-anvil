@@ -193,8 +193,8 @@ def _scope(data):
     }
 
 
-def _read_native(data, scope, *, price_control=None):
-    from anvil.rlgym.live.replay_meter import PRICE_CONTROL_SHA256
+def _read_native(data, scope, *, price_control=None, final_control=None):
+    from anvil.rlgym.live.replay_meter import PRICE_CONTROL_SHA256, final_frames
 
     rows = benchmark.index(data)
     catalog = {
@@ -236,6 +236,26 @@ def _read_native(data, scope, *, price_control=None):
             "HASH_MISMATCH",
             "The native scripted-price prompt differs from its one authorized attempt",
         )
+        submission = native.get("diagnostic_final_submission")
+        if final_control == (row["case_id"], row["attempt"]):
+            final = native["trace"]["final"]
+            prompt, answer = final_frames(row["case_id"], final)
+            require(
+                isinstance(submission, dict)
+                and submission.keys() == {"final_sha256", "turn_number", "transcript_sha256"}
+                and submission["final_sha256"] == jcs_sha256(final)
+                and submission["transcript_sha256"]
+                == jcs_sha256({"input": prompt, "output": answer})
+                and type(submission["turn_number"]) is int
+                and submission["turn_number"] > 0
+                and _digest(submission["transcript_sha256"]),
+                "HASH_MISMATCH",
+                "The selected attempt needs an independently recorded final submission",
+            )
+        else:
+            require(
+                submission is None, "HASH_MISMATCH", "An unselected attempt has a final control"
+            )
         require(
             native["studio_trace_sha256"] not in identities
             and identity not in identities
@@ -258,6 +278,7 @@ def _read_native(data, scope, *, price_control=None):
             "check_sha256": jcs_sha256(verdict["checks"]),
             "case": verdict["case"],
             "trace": trace,
+            **({"final_submission": submission} if submission else {}),
             "metric_evidence": bundle.get("enterprise_metric_evidence"),
             "receipts": {
                 cid: receipt["receipt_sha256"]
@@ -273,7 +294,12 @@ def _matched_inputs(before, after, case_id, attempt, *, final_changes=True):
         right = after[key]
         if final_changes and key[2:] == (case_id, attempt):
             require(
-                left["trace"]["final"] != right["trace"]["final"],
+                left["trace"]["final"]["decision"] != right["trace"]["final"]["decision"]
+                and right["trace"]["final"]
+                == {
+                    **left["trace"]["final"],
+                    "decision": right["trace"]["final"]["decision"],
+                },
                 "CONTENT_BLOCKED",
                 "The target has no independently observed diagnostic final change",
             )
@@ -285,7 +311,7 @@ def _matched_inputs(before, after, case_id, attempt, *, final_changes=True):
                     "CONTENT_BLOCKED",
                     "The outcome-only comparison changed another execution or grade input",
                 )
-            filtered = ignore | {"trace", "case"}
+            filtered = ignore | {"trace", "case", "final_submission"}
         else:
             filtered = ignore
         require(
@@ -342,10 +368,14 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
         "HASH_MISMATCH",
         "Both ordinary diagnostic runs need an exact issuer-pinned comparison marker",
     )
-    _, _, reference_seals = _read_native(reference, scope)
-    before_rows, left, baseline_seals = _read_native(before, scope)
+    _, reference_records, reference_seals = _read_native(reference, scope)
+    final_control = (case_id, attempt) if target in OUTCOME_TARGETS else None
+    before_rows, left, baseline_seals = _read_native(before, scope, final_control=final_control)
     after_rows, right, perturbed_seals = _read_native(
-        after, scope, price_control=(case_id, attempt) if target == "E13" else None
+        after,
+        scope,
+        price_control=(case_id, attempt) if target == "E13" else None,
+        final_control=final_control,
     )
     require(
         not (
@@ -387,8 +417,37 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
         result = compare_outcome(
             before, before_rows, after_rows, after_view["benchmark"], target, case_id, attempt
         )
-        if priced := fault_pricing.compare_outcome(pricing_before, pricing_after):
-            _add_pricing(result, priced)
+        selected = next(key for key in left if key[2:] == final_control)
+        prior = left[selected]
+        moved = right[selected]
+        observed = prior["trace"]["final"]["decision"]
+        claimed = moved["trace"]["final"]["decision"]
+        require(
+            prior["trace"]["final"]["routes"] == [observed]
+            and reference_records[selected]["trace"]["final"]["decision"] == observed
+            and prior["case"]["faithful"]
+            and not moved["case"]["faithful"]
+            and any(
+                assignment[:2] == selected[:2]
+                and assignment[2] != selected[2]
+                and row["case"]["case_pass"]
+                and row["trace"]["final"]["routes"] == [claimed]
+                and row["trace"]["final"]["decision"] == claimed
+                for assignment, row in reference_records.items()
+            ),
+            "CONTENT_BLOCKED",
+            "The diagnostic must change only the final claim to an alternate observed reference route",
+        )
+        priced = fault_pricing.compare_outcome(
+            pricing_before,
+            pricing_after,
+            final_change=(
+                case_id,
+                attempt,
+                (left[selected]["final_submission"], right[selected]["final_submission"]),
+            ),
+        )
+        _add_pricing(result, priced)
     pair = {
         "schema_id": SCHEMA,
         **marker,

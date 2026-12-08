@@ -1,6 +1,7 @@
 """Issue a provider-free diagnostic pair from an immutable ordinary reference."""
 
 import os
+from collections import defaultdict
 
 from anvil.rlgym.common import require
 from anvil.rlgym.results import report, service
@@ -8,6 +9,7 @@ from anvil.rlgym.v3 import (
     fault_pair,
     fault_pricing,
     fault_receipts,
+    final_submission,
     mechanical_replay,
     ordinary_rehearsal,
 )
@@ -65,16 +67,69 @@ def _existing(ctx, reference, target):
     return None
 
 
+def _outcome_control(target, reference, rows, native):
+    """Select an observed reference pass with a moved outcome at the target's attempt."""
+    manifest = reference.manifest
+    required = manifest["attempts"]
+    original = {
+        row["case_id"] for row in manifest["suite_scope"]["cases"] if row["variant"] == "original"
+    }
+    independent = {
+        row["case_id"]
+        for row in manifest["enterprise_metrics"]["cases"]
+        if not row.get("recoveries")
+    }
+    groups = defaultdict(list)
+    for row in rows:
+        groups[fault_pair._assignment(row)[:3]].append(row)
+    for identity, group in groups.items():
+        if identity[2] not in original & independent:
+            continue
+        if target == "E02" and (
+            len(group) != required or any(row["outcome"] != "passed" for row in group)
+        ):
+            continue
+        attempt = 1 if target == "E01" else required
+        selected = next(
+            (row for row in group if row["attempt"] == attempt and row["outcome"] == "passed"),
+            None,
+        )
+        if selected is None:
+            continue
+        observed = native[(*identity, attempt)]["trace"]["final"]
+        if observed["routes"] != [observed["decision"]]:
+            continue
+        # Only an actually observed alternative route from this same task revision is eligible.
+        alternates = [
+            other["trace"]["final"]["decision"]
+            for assignment, other in native.items()
+            if assignment[:2] == identity[:2]
+            and assignment[2] != identity[2]
+            and other["case"]["case_pass"]
+            and other["trace"]["final"]["routes"] == [other["trace"]["final"]["decision"]]
+            and other["trace"]["final"]["decision"] != observed["decision"]
+        ]
+        if alternates:
+            return final_submission.Control(
+                identity[2], attempt, observed["decision"], alternates[0]
+            )
+    require(
+        False,
+        "CONTENT_BLOCKED",
+        "The verified reference has no sensitive outcome and alternate route",
+    )
+
+
 def issue(ctx, reference_run_id, target):
-    """Use the server-owned E13 control. No caller can supply a case, score or diagnostic marker."""
+    """Use server-owned controls without a caller-supplied case, score or marker."""
     from anvil.rlgym.scoring import service as scoring
 
     ctx.actor.require_person()
     require(ctx.actor.profile == "admin", "FORBIDDEN", "Only a scoped Admin can issue a diagnostic")
     require(
-        isinstance(target, str) and target == "E13",
+        isinstance(target, str) and target in fault_pair.SUPPORTED,
         "CONTENT_BLOCKED",
-        "Only the native scripted-price diagnostic has a qualified server control",
+        "This metric does not have a qualified server control",
     )
     require(
         os.environ.get("ANVIL_LIVE_PROVIDERS_ENABLED", "false") == "false",
@@ -97,17 +152,24 @@ def issue(ctx, reference_run_id, target):
             )
             if existing := _existing(ctx, reference, target):
                 return {"metric": target, "receipt_sha256": existing}
-            readonly, _, _ = fault_pair._read_native(reference, scope)
+            readonly, records, _ = fault_pair._read_native(reference, scope)
             priced = fault_pricing.read(reference, readonly, service.benchmark_view(reference))
             require(
                 priced and priced.successes,
                 "CONTENT_BLOCKED",
                 "The reference lacks measured scripted prices and verified successes",
             )
-            selected = next(row for row in readonly if row["outcome"] == "passed")
-            case_id, attempt = selected["case_id"], selected["attempt"]
+            control = None
+            if target in fault_pair.OUTCOME_TARGETS:
+                control = _outcome_control(target, reference, readonly, records)
+                case_id, attempt = control.case_id, control.attempt
+            else:
+                selected = next(row for row in readonly if row["outcome"] == "passed")
+                case_id, attempt = selected["case_id"], selected["attempt"]
             check = _admit_reference(ctx, reference)
             proof = ordinary_rehearsal.native_inputs(ctx.ws, check)
+            if control is not None:
+                proof = {**proof, "_outcome_control": control}
             marker = {
                 "reference_run_id": reference_run_id,
                 "reference_manifest_sha256": reference.manifest_sha256,
@@ -117,9 +179,13 @@ def issue(ctx, reference_run_id, target):
             }
             runs = {}
             for side in ("baseline", "perturbed"):
-                native = mechanical_replay.exercise(
-                    proof if side == "baseline" else {**proof, "_price_control": (case_id, attempt)}
-                )
+                if side == "baseline":
+                    inputs = proof
+                elif control is not None:
+                    inputs = {**proof, "_outcome_perturbed": True}
+                else:
+                    inputs = {**proof, "_price_control": (case_id, attempt)}
+                native = mechanical_replay.exercise(inputs)
                 saved = ordinary_rehearsal._store_receipt(
                     ctx, check, native.attempts, references, diagnostic={**marker, "side": side}
                 )

@@ -12,8 +12,9 @@ from anvil.rlgym.v3 import fault_diagnostics
     [
         ("service", "admin", "E13", "false", "FORBIDDEN"),
         ("person", "reviewer", "E13", "false", "FORBIDDEN"),
-        ("person", "admin", "E01", "false", "CONTENT_BLOCKED"),
-        ("person", "admin", "E02", "false", "CONTENT_BLOCKED"),
+        ("person", "admin", "E03", "false", "CONTENT_BLOCKED"),
+        ("person", "admin", "E01", "true", "ADMISSION_REFUSED"),
+        ("person", "admin", "E02", "true", "ADMISSION_REFUSED"),
         ("person", "admin", "E13", "true", "ADMISSION_REFUSED"),
     ],
 )

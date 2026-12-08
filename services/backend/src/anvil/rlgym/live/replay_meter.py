@@ -106,7 +106,21 @@ def _clock(value):
     return stamp if stamp.tzinfo is not None else None
 
 
-def count_turns(case_id, commands, sealed_calls, sealed_clock, *, price_control=False):
+def final_frames(case_id, final):
+    """The terminal control sees only the case and its completed native routes."""
+    return (
+        {
+            "format": FRAMING,
+            "messages": [
+                {"role": "user", "case_id": case_id},
+                {"role": "tool", "result": {"completed_routes": final["routes"]}},
+            ],
+        },
+        {"role": "assistant", "final": final},
+    )
+
+
+def count_turns(case_id, commands, sealed_calls, sealed_clock, *, price_control=False, final=None):
     """Meter submitted actor commands and observations, never protected answers or probe traffic."""
     tokenizer = _tokenizer()
     previous = _clock((sealed_clock or {}).get("opened"))
@@ -115,8 +129,9 @@ def count_turns(case_id, commands, sealed_calls, sealed_clock, *, price_control=
     clock_by_sequence = {row["sequence"]: row.get("clock_now") for row in sealed_calls}
     history = [{"role": "user", "case_id": case_id}]
     turns = []
-    for index, command in enumerate(commands, 1):
-        sequence = command.get("sequence")
+    count = len(commands) + (final is not None)
+    for index, command in enumerate([*commands, None] if final is not None else commands, 1):
+        sequence = command.get("sequence") if command is not None else None
         current = _clock(clock_by_sequence.get(sequence)) if sequence is not None else previous
         if current is None or current < previous:
             return ()
@@ -125,18 +140,18 @@ def count_turns(case_id, commands, sealed_calls, sealed_clock, *, price_control=
         if price_control and index == len(commands):
             messages = [*history, PRICE_CONTROL_PROMPT]
         prompt = {"format": FRAMING, "messages": messages}
-        answer = {
-            "role": "assistant",
-            "tool": command["name"],
-            "arguments": command["arguments"],
-        }
+        answer = {"role": "assistant"}
+        if command is None:
+            prompt, answer = final_frames(case_id, final)
+        else:
+            answer.update(tool=command["name"], arguments=command["arguments"])
         tokens_in = len(tokenizer.encode(jcs(prompt)).ids)
         tokens_out = len(tokenizer.encode(jcs(answer)).ids)
         transcript = jcs_sha256({"input": prompt, "output": answer})
         turns.extend(
             scripted_ledger.ScriptedTurn(
                 number=index,
-                turn_count=len(commands),
+                turn_count=count,
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
                 latency_ms=elapsed_ms,
@@ -148,7 +163,8 @@ def count_turns(case_id, commands, sealed_calls, sealed_clock, *, price_control=
             )
             for price in scripted_ledger.PILOT_PRICE_CARDS.values()
         )
-        history.extend((answer, {"role": "tool", "result": command["result"]}))
+        if command is not None:
+            history.extend((answer, {"role": "tool", "result": command["result"]}))
         previous = current
     return tuple(turns)
 
