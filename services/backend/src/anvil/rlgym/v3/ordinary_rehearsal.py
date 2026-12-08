@@ -120,6 +120,30 @@ def load_query_snapshot(digest):
     return integrations.studio_release_case_artifact("case-truth", digest)
 
 
+def required_verifier_images(envelope, truths):
+    """Use only locally installed deterministic plug-ins selected by applicable signed checks."""
+    from anvil.rlgym.scoring import kinds
+    from anvil.rlgym.v3 import dry_run
+
+    applicable = {
+        row["check_id"]
+        for truth in truths
+        for row in truth["expected"]
+        if row["applies"] and row.get("status") not in {"deferred", "not_applicable"}
+    }
+    selected = {
+        item["kind"]
+        for item in envelope.get("evaluator_configs", ())
+        if item["check_id"] in applicable and item["kind"] in kinds.PLUGIN_KINDS
+    }
+    require(
+        "judge" not in selected,
+        "CONTENT_BLOCKED",
+        "Ordinary provider-free rehearsal cannot run a model-backed verifier",
+    )
+    return dry_run.verifier_images({kinds.PLUGIN_KINDS[kind] for kind in selected})
+
+
 def native_inputs(ws, check):
     from anvil.rlgym import enterprise_metrics
     from anvil.rlgym.v3 import governed_worker, ordinary_query_replays
@@ -159,6 +183,7 @@ def native_inputs(ws, check):
         },
         "_compile_inputs": compile_inputs,
         "_load_query_snapshot": load_snapshot,
+        "_verifier_manifests": required_verifier_images(envelope, truth.values()),
         "_query_invalid_by_case": invalid,
         "_metric_mount": run.get("native_metric_mount"),
         "_withheld_mount": run.get("native_withheld_mount"),
@@ -209,7 +234,7 @@ def grade_recorded(
         trace=trace,
         outputs=outputs,
         execution=recorder.execution(trace, domain_ref, problem),
-        manifests={},
+        manifests=proof.get("_verifier_manifests", {}),
         load_snapshot=proof.get("_load_query_snapshot", load_query_snapshot),
         review_observation=review_observation,
     )
@@ -542,8 +567,22 @@ def _store_receipt(ctx, check, attempts, references, *, diagnostic=None):
         }
         for entry in evaluated
     ]
+    verifier_pins = (
+        (attempts[0].get("_native_evidence") or {}).get("provider_free_verifiers")
+        if attempts
+        else None
+    )
+    require(
+        all(
+            (row.get("_native_evidence") or {}).get("provider_free_verifiers") == verifier_pins
+            for row in attempts
+        ),
+        "HASH_MISMATCH",
+        "The ordinary scorer did not use the same local verifier pins for every attempt",
+    )
     manifest = {
         "schema": "rlgym.run-manifest.v1",
+        **({"provider_free_verifiers": verifier_pins} if verifier_pins else {}),
         "run_id": run_id,
         **({"fault_diagnostic": diagnostic} if diagnostic else {}),
         "execution_mode": "controlled_mock",

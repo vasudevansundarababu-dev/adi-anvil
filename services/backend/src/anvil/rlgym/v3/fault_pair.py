@@ -214,6 +214,7 @@ def _scope(data):
     } | {
         "comparator_sha256": provenance["comparator_sha256"],
         "tool_sha256": provenance["tool_sha256"],
+        "provider_free_verifiers": manifest.get("provider_free_verifiers") or {},
     }
 
 
@@ -255,6 +256,12 @@ def _read_native(
         )
         native, verdict = bundle["ordinary_native_observation"], bundle["governed_verdict"]
         identity = (native["episode_id"], native["reset_generation"])
+        require(
+            (native.get("provider_free_verifiers") or {})
+            == scope.get("provider_free_verifiers", {}),
+            "HASH_MISMATCH",
+            "The sealed native grade did not use the pinned local verifier images",
+        )
         value_receipt = None
         require(
             native.get("diagnostic_price_prompt_sha256")

@@ -4,8 +4,9 @@ import json
 import subprocess
 
 from anvil.config import ROOT
-from anvil.rlgym.common import require
+from anvil.rlgym.common import GymError, require
 from anvil.rlgym.enterprise_metrics import TELEMETRY
+from anvil.rlgym.plugins import contract
 from anvil.rlgym.v3 import (
     fixture_evaluators,
     fixture_faults,
@@ -16,27 +17,59 @@ from anvil.rlgym.v3 import (
 from anvil.rlgym.v3.fixture_report import ReplayEpisode
 
 
-def verifier_images():
-    """Use cached verifier images by immutable ID. Never pull or build an image."""
+def verifier_images(required=None):
+    """Resolve approved local verifier manifests. Never pull or build an image."""
     manifests = {}
-    for path in sorted((ROOT / "services/plugins").glob("*/manifest.json")):
-        item = json.loads(path.read_bytes())
-        if item["calls_model"] is not False:
+    catalog = ROOT / "services/plugins"
+    if required is not None:
+        require(
+            all(isinstance(plugin, str) and contract.ID.fullmatch(plugin) for plugin in required),
+            "CONTENT_BLOCKED",
+            "A selected verifier is not a registered provider-free verifier",
+        )
+        paths = [catalog / plugin / "manifest.json" for plugin in sorted(required)]
+    else:
+        paths = sorted(catalog.glob("*/manifest.json"))
+    for path in paths:
+        try:
+            item = json.loads(path.read_bytes())
+        except (OSError, ValueError) as error:
+            raise GymError(
+                "CONTENT_BLOCKED", "A selected verifier is not a registered provider-free verifier"
+            ) from error
+        approved = isinstance(item, dict) and item.get("calls_model") is False
+        if required is not None:
+            require(
+                approved
+                and item.get("id") == path.parent.name
+                and contract.SEMVER.fullmatch(str(item.get("version", ""))),
+                "CONTENT_BLOCKED",
+                "A selected verifier is not a registered provider-free verifier",
+            )
+        if not approved:
             continue
         tag = f"rlgym-local/verifier-{item['id']}:{item['version']}"
-        pin = subprocess.run(
-            ["docker", "image", "inspect", "--format", "{{.Id}}", tag],
-            text=True,
-            capture_output=True,
-            timeout=15,
-            check=True,
-        ).stdout.strip()
+        try:
+            pin = subprocess.run(
+                ["docker", "image", "inspect", "--format", "{{.Id}}", tag],
+                text=True,
+                capture_output=True,
+                timeout=15,
+                check=True,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError) as error:
+            raise GymError(
+                "CONTENT_BLOCKED", "The required provider-free verifier image is not cached locally"
+            ) from error
         require(
-            pin.startswith("sha256:") and len(pin) == 71,
-            "VALIDATION_FAILED",
+            pin.startswith("sha256:") and contract.IMAGE.fullmatch(pin),
+            "CONTENT_BLOCKED",
             "Missing verifier image pin",
         )
-        manifests[item["id"]] = {**item, "image": pin}
+        manifest = {**item, "image": pin}
+        manifests[item["id"]] = (
+            contract.check_manifest(manifest) if required is not None else manifest
+        )
     return manifests
 
 
