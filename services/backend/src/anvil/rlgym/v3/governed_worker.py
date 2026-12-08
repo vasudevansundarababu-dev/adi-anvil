@@ -232,8 +232,19 @@ def _call_event(recorder, call_id, step):
         "call_id": call_id,
         "effect": step["effect"],
         "applied": applied,
-        "fields": list(step["facts"]) if applied and step["effect"] == "READ" else [],
+        "fields": [field for field in action["fields"] if field in step["facts"]]
+        if applied
+        else [],
         "parameters": parameters if applied else {},
+        **({"native_action_id": step["logical_action"]} if applied else {}),
+        **(
+            {"review_row_id": row["review_id"]}
+            if applied
+            and step["operation_id"] == "case.submit_for_review"
+            and row.get("status") == "pending_review"
+            and row.get("review_id")
+            else {}
+        ),
     }
 
 

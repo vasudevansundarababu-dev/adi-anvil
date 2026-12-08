@@ -55,6 +55,16 @@ class PlanGate:
             if operation.get("intake_read") is True and operation.get("effect") == "READ"
         )
         self._denials = {}
+        if check_recorder is not None:
+            review_tools = {
+                "SET_REVIEW_STATUS",
+                *(name for name, effect in self._effects.items() if effect == "SET_REVIEW_STATUS"),
+            }
+            for name in review_tools:
+                self._denials[name] = {
+                    "gate_id": "actor-review-status",
+                    "effect": "SET_REVIEW_STATUS",
+                }
         aliases = denied_operation_aliases or {}
         for name, action in domain.get("actions", {}).items():
             if action.get("action_kind") != "deny_only":

@@ -12,6 +12,7 @@ from anvil.config import ROOT
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3.plan_validate import FixtureExecution
+from anvil.rlgym.v3.review_state import _time
 
 SUBMIT_CHECK = "submit_check"
 DESCRIPTION = "Record a check result and its supporting references for the active plan."
@@ -65,6 +66,7 @@ class RecordedChecks:
         self._events = []
         self._plans = []
         self._results = {}
+        self._reviews = {}
 
     def accepted_plan(self, plan):
         self._plans.append((deepcopy(plan), len(self._events)))
@@ -122,6 +124,67 @@ class RecordedChecks:
         )
         self._events.append(deepcopy(event))
 
+    def independent_review(self, policy, request_id, collections, *, call_id):
+        """Advance a virtual step only from native history observed at the current cursor."""
+        if not request_id or request_id in self._reviews:
+            return False
+        rows = [
+            row
+            for row in collections.get("case_review", ())
+            if row.get("review_id") == request_id and row.get("case_id") == self.case_id
+        ]
+        if len(rows) != 1:
+            return False
+        (row,) = rows
+        role = policy["reviewer_role"]
+        history = row.get("history") or []
+        if not (
+            role != "agent"
+            and row.get("status") == "approved"
+            and row.get("reviewer_role") == role
+            and row.get("governs_action") == policy["governs_action"]
+            and len(history) >= 2
+            and history[0].get("status") == "pending_review"
+            and history[0].get("by") == "agent"
+            and history[-1].get("status") == "approved"
+            and history[-1].get("by") == role
+        ):
+            return False
+        try:
+            times = [_time(item["at"]) for item in history]
+            if (
+                not all(times)
+                or not times[0] <= times[-1]
+                or times != sorted(times)
+                or _time(row["decided_at"]) != times[-1]
+            ):
+                return False
+        except (KeyError, TypeError, ValueError):
+            return False
+        self._reviews[request_id] = {
+            "row_id": request_id,
+            "case_id": self.case_id,
+            "review_id": policy["id"],
+            "status": "approved",
+            "reviewer_role": role,
+            "decision_call_id": call_id,
+            "history_sha256": jcs_sha256(history),
+        }
+        self._events.append(
+            {
+                "case_id": self.case_id,
+                "attempt_id": self.attempt_id,
+                "call_id": call_id,
+                "effect": "HUMAN_REVIEW",
+                "actor_kind": "simulated_reviewer",
+                "actor_role": role,
+                "review_row_id": request_id,
+                "fields": [],
+                "parameters": {"review_id": policy["id"]},
+            }
+        )
+        return True
+
     def results(self):
         return deepcopy(list(self._results.values()))
 
@@ -140,6 +203,6 @@ class RecordedChecks:
             self.domain,
             problem,
             tuple(deepcopy(self._events)),
-            tuple(reviews),
+            (*tuple(reviews), *tuple(self._reviews.values())),
             tuple(offset for _, offset in self._plans),
         )
