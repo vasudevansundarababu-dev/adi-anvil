@@ -22,11 +22,12 @@ the image (`image_recipe.image_ref`) and its identity (`image_digest`, the local
 
 import hashlib
 import json
+import os
 import re
 import time
 import uuid
 
-from anvil.rlgym.common import GymError
+from anvil.rlgym.common import GymError, require
 from anvil.rlgym.runs import content, images, library_pin
 
 KIND = "studio-openenv"
@@ -198,9 +199,49 @@ def resolve(c, vid, env, content_at_reset=False):
     ).fetchone()
 
 
-def start_container(label, image_id):
+def start_container(label, image_id, *, fixture_review=None, ordinary_review=None):
     """A no-network instance running the image's own server (its default entrypoint)."""
     name = f"rlgym-{label}-{uuid.uuid4().hex[:6]}"
+    private = []
+    require(
+        not (fixture_review and ordinary_review),
+        "CONTENT_BLOCKED",
+        "Ordinary and fixture reviewer inputs cannot share an instance",
+    )
+    if reviewer := ordinary_review or fixture_review:
+        path, digest = reviewer
+        fixture_allowed = not fixture_review or (
+            os.environ.get("ANVIL_FIXTURE_MODE") == "true"
+            and os.environ.get("ANVIL_LIVE_PROVIDERS_ENABLED", "false") == "false"
+        )
+        require(
+            fixture_allowed
+            and path.is_absolute()
+            and path.is_file()
+            and "," not in str(path)
+            and re.fullmatch(r"[0-9a-f]{64}", digest)
+            and hashlib.sha256(path.read_bytes()).hexdigest() == digest,
+            "CONTENT_BLOCKED",
+            "The private reviewer mount requires isolated fixture mode and exact bytes"
+            if fixture_review
+            else "The private reviewer mount requires exact bytes",
+        )
+        if fixture_review:
+            private = [
+                "--mount",
+                f"type=bind,src={path},dst=/run/adi-fixture-review/inputs.json,readonly",
+                "-e",
+                "SIMULATOR_FIXTURE_REVIEW_ENABLED=true",
+                "-e",
+                f"SIMULATOR_FIXTURE_REVIEW_SHA256={digest}",
+            ]
+        else:
+            private = [
+                "--mount",
+                f"type=bind,src={path},dst=/run/adi-review/inputs.json,readonly",
+                "-e",
+                f"SIMULATOR_REVIEW_INPUTS_SHA256={digest}",
+            ]
     proc = images._run(
         [
             "run",
@@ -226,6 +267,7 @@ def start_container(label, image_id):
             f"ai.adi-labs.rlgym.run={label}",
             "-e",
             f"SIMULATOR_INSTANCE_ID={uuid.uuid4()}",
+            *private,
             image_id,
         ],
         timeout=60,
@@ -285,11 +327,19 @@ def admit(env, rec, readiness, content_at_reset=False):
     return mismatches
 
 
-def start_instance(run_id, env, image_id, content_at_reset=False):
+def start_instance(
+    run_id, env, image_id, content_at_reset=False, *, fixture_review=None, ordinary_review=None
+):
     """Start the run's instance and admit it. Raises GymError HASH_MISMATCH (refused, differences listed) or
     RuntimeError (infrastructure); the container is removed on any failure."""
     rec = recipe(env, content_at_reset)
-    container = start_container(run_id, image_id)
+    options = {}
+    if fixture_review:
+        options["fixture_review"] = fixture_review
+    if ordinary_review:
+        require(content_at_reset, "CONTENT_BLOCKED", "The ordinary reviewer needs content reset")
+        options["ordinary_review"] = ordinary_review
+    container = start_container(run_id, image_id, **options)
     bridge = None
     try:
         bridge = Bridge(container, rec["port"], time.monotonic() + READY_WAIT_S)
@@ -300,6 +350,16 @@ def start_instance(run_id, env, image_id, content_at_reset=False):
                 "HASH_MISMATCH",
                 "The simulator differs from the registered environment version",
                 {"mismatches": mismatches},
+            )
+        if ordinary_review:
+            confirmation = images._run(
+                ["exec", container, "cat", "/tmp/adi-review-inputs.loaded"], timeout=10
+            )
+            require(
+                confirmation.returncode == 0
+                and confirmation.stdout == (ordinary_review[1] + "\n").encode("ascii"),
+                "CONTENT_BLOCKED",
+                "The qualified simulator did not acknowledge the private ordinary reviewer",
             )
         return container, readiness
     except BaseException:
@@ -518,11 +578,14 @@ class OpenEnvSession:
         except RuntimeError:
             return None
         src = body.get("evidence") if isinstance(body.get("evidence"), dict) else body
-        return {
-            k: src.get(k)
+        evidence = {
+            k: src[k]
             for k in ("scenario_events_fired", "notices_published", "call_log")
             if k in src
         }
+        if "call_log" not in evidence and isinstance(src.get("tool_events"), list):
+            evidence["tool_events"] = src["tool_events"]
+        return evidence
 
     def close(self):
         self.bridge.close()

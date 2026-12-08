@@ -1,17 +1,39 @@
 """Report, drill-down, PDF, diagnosis and package routes (ARCHITECTURE 9.6 Results; SCREENS 3.22-3.36)."""
 
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Query, Request
+from fastapi import APIRouter, Body, Path, Query, Request
 from fastapi.responses import Response
 
 from anvil.rlgym.common import idempotent, require, scope
 from anvil.rlgym.results import benchmark, jobs, report, service
 from anvil.rlgym.routes import W, ok
+from anvil.rlgym.v3 import episode_records
+from anvil.rlgym.v3.archive import require_writable_runs
 
 
 def routes():
     r = APIRouter()
+
+    @r.get(W + "/runs/{run_id}/episode-records")
+    def run_episode_records(
+        ws: str,
+        run_id: str,
+        request: Request,
+        episode_id: Annotated[str | None, Query(max_length=160)] = None,
+        after: Annotated[str, Query(max_length=160)] = "",
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    ):
+        with scope(request, ws, services=("studio",)) as ctx:
+            return ok(episode_records.list_run(ctx, run_id, episode_id, after, limit), request)
+
+    @r.get(W + "/episode-records/by-hash/{digest}")
+    def episode_record(
+        ws: str, request: Request, digest: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")]
+    ):
+        with scope(request, ws, services=("studio",)) as ctx:
+            return ok(episode_records.by_hash(ctx, digest), request)
 
     @r.get(W + "/runs/{run_id}/report")
     def report_tab(ws: str, run_id: str, request: Request, tab: str = "overview"):
@@ -26,17 +48,69 @@ def routes():
             return ok(report.drill(ctx.c, ctx.ws, run_id, kind, key, ctx.actor), request)
 
     @r.get(W + "/runs/{run_id}/report/benchmark")
-    def scorecard(ws: str, run_id: str, request: Request):
+    def scorecard(
+        ws: str,
+        run_id: str,
+        request: Request,
+        render_scope: Literal["summary", "failed", "all"] = "summary",
+    ):
         with scope(request, ws) as ctx:
             d = report.Data(ctx.c, ctx.ws, run_id)
+            view = service.benchmark_view(d, render_scope)
             return ok(
                 {
-                    "header": report.header(d),
-                    **benchmark.scorecard(d),
-                    "agent_skills": (d.pass_row.get("skill_profile") or {}).get("profile", {}),
+                    "header": view["header"],
+                    **view["benchmark"],
+                    "agent_skills": view["agent_skills"],
+                    "view": view,
+                    "view_sha256": report.view_sha(view),
                 },
                 request,
             )
+
+    def governed_report(ws: str, run_id: str, part: str, request: Request):
+        from anvil.rlgym.results import governed
+
+        with scope(request, ws) as ctx:
+            data = governed.project(report.Data(ctx.c, ctx.ws, run_id))
+            fields = {
+                "result-path": ("checks", "case_status", "safety", "human_review", "sme_judgment"),
+                "plans": ("plan",),
+                "calibration": ("calibration",),
+            }
+            fields = ("episode_id", "case_id", "system_id", "attempt", *fields[part])
+            rows = [{key: row[key] for key in fields} for row in data["rows"]]
+            totals = {
+                "result-path": {"verdict_counts": data["verdict_counts"]},
+                "plans": {"plan_matrix": data["plan_matrix"]},
+                "calibration": {},
+            }
+            return ok({"run_id": run_id, "rows": rows, **totals[part]}, request)
+
+    @r.get(W + "/runs/{run_id}/report/result-path")
+    def report_result_path(ws: str, run_id: str, request: Request):
+        return governed_report(ws, run_id, "result-path", request)
+
+    @r.get(W + "/runs/{run_id}/report/plans")
+    def report_plans(ws: str, run_id: str, request: Request):
+        return governed_report(ws, run_id, "plans", request)
+
+    @r.get(W + "/runs/{run_id}/report/faults")
+    def report_faults(
+        ws: str,
+        run_id: str,
+        request: Request,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    ):
+        from anvil.rlgym.v3 import fault_receipts
+
+        with scope(request, ws) as ctx:
+            return ok(fault_receipts.page(ctx.c, ctx.ws, run_id, offset, limit), request)
+
+    @r.get(W + "/runs/{run_id}/report/calibration")
+    def report_calibration(ws: str, run_id: str, request: Request):
+        return governed_report(ws, run_id, "calibration", request)
 
     @r.get(W + "/runs/{run_id}/report/cases")
     def case_search(
@@ -185,6 +259,9 @@ def routes():
     @r.post(W + "/packages", status_code=201)
     def package(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws) as ctx:
+            run_ids = body.get("run_ids")
+            if isinstance(run_ids, list):
+                require_writable_runs(ctx.c, ctx.ws, *run_ids)
             return ok(
                 idempotent(
                     ctx,
