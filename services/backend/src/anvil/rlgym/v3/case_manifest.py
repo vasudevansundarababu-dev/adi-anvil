@@ -9,6 +9,7 @@ from anvil.rlgym.common import GymError, require
 from anvil.rlgym.projects.export_v3 import Dataset, Digest
 from anvil.rlgym.v3.governed_run import fixture_approved
 from anvil.rlgym.v3.native_route_recovery import Matcher
+from anvil.rlgym.v3.scoped_record_query import Receipt as ScopedRecordQueryReceipt
 
 NonEmpty = Annotated[str, StringConstraints(min_length=1)]
 
@@ -119,6 +120,7 @@ class GozenInputs(BaseModel):
     narrative_rubrics: dict[str, dict] | None = None
     metric_events: dict | None = None
     route_recoveries: dict[NonEmpty, Matcher] | None = None
+    scoped_record_query_receipts: dict[NonEmpty, ScopedRecordQueryReceipt] | None = None
     withheld_control: dict | None = None
     rename_projection: dict | None = None
     source_obligations: dict[NonEmpty, SourceObligation] | None = None

@@ -7,6 +7,13 @@
       "sources": ["84e796c2a8f8846194580156f4625934e2dc695cd3627153078e3b8675da0217"],
       "settings": {}
     },
+    "explanation": {
+      "method": "independent_record_match",
+      "fields": ["document.sections", "activity.records", "document.cash_receipt_register"],
+      "authored_read_count": 3,
+      "sources": ["84e796c2a8f8846194580156f4625934e2dc695cd3627153078e3b8675da0217"],
+      "settings": {}
+    },
     "trigger": {
       "method": "bounded_aggregate",
       "fields": ["alert.scenario_code", "alert.transaction_ids", "activity.records", "document.sections", "case.clock_now"],

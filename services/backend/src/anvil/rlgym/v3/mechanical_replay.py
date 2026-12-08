@@ -476,6 +476,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         native_metric_events,
         native_occurrence,
         ordinary_rename,
+        scoped_record_query,
         withheld_control,
     )
 
@@ -503,8 +504,6 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             fixture_review=bool(proof.get("_review")),
             ordinary_rehearsal=ordinary,
         )
-        recorded = simulated.reset(case.case_id, prepared, case_sha256=case.reset_digest)
-        native_started = time.monotonic_ns()
         truth = row["truth"]
         domain = artifact["domains"][case.application_type]
         steps = truth["valid_plan"]["steps"]
@@ -512,6 +511,19 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         deferred = [cid for cid in checks if f"check:{cid}" not in steps]
         registered = pins["by_type"][case.application_type]
         physical = withheld_control.offered_operations(registered, withheld)
+        compiler_inputs = proof.get("_compile_inputs", {})
+        private = (
+            compiler_inputs.get(case.case_id, {}).get("document", {}).get("compile_inputs", {})
+        )
+        scoped_queries = (
+            scoped_record_query.prepare(
+                case, prepared, physical, private.get("scoped_record_query_receipts") or {}, steps
+            )
+            if ordinary
+            else {}
+        )
+        recorded = simulated.reset(case.case_id, prepared, case_sha256=case.reset_digest)
+        native_started = time.monotonic_ns()
         inventory = None
         if withheld:
             inventory = withheld_control.verify_inventory(
@@ -525,10 +537,6 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         effects = {name: {"effect": item["effect_class"]} for name, item in physical.items()}
         from anvil.rlgym.v3 import observed_checks
 
-        compiler_inputs = proof.get("_compile_inputs", {})
-        private = (
-            compiler_inputs.get(case.case_id, {}).get("document", {}).get("compile_inputs", {})
-        )
         handoff_source = (
             native_handoff.source_binding(private.get("source_obligations") or {}, physical)
             if ordinary and native_handoff.ACCEPT in steps
@@ -550,6 +558,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 proof.get("_compiled", {}).get("envelope", {}).get("template") or {},
                 private.get("source_obligations") or {},
                 physical,
+                scoped_queries=scoped_queries,
             )
             if ordinary
             else {}
@@ -855,6 +864,10 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                                 "value": value["value"],
                                 "citation": {"call_id": call_id, "locator": value["locator"]},
                             }
+                        )
+                    if step in scoped_queries and observed.get("ok") is True:
+                        actor_values.update(
+                            scoped_record_query.normalize(scoped_queries[step], observed["output"])
                         )
                     if observed.get("ok") and domain["actions"][step].get("target_type") == "route":
                         observed_routes.append(result["facts"]["case.route"]["value"])

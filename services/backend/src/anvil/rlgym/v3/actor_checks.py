@@ -150,9 +150,18 @@ def explanation(registration, postings, receipts):
     return ledger == corroborated and registration["party_id"] == receipts["payer_id"]
 
 
-def qualified_checks(template, obligations, bindings):
+def register_explanation(registration, postings, rows):
+    if not _rows(rows) or len(rows) > 1:
+        return None
+    if not rows:
+        return False
+    return explanation(registration, postings, rows[0].get("sections"))
+
+
+def qualified_checks(template, obligations, bindings, *, scoped_queries=None):
     """Accept independently pinned source instructions and qualified native read names only."""
     qualified = {}
+    scoped_queries = scoped_queries or {}
     for check_id, spec in packs().get(template.get("key"), {}).items():
         fields = spec["fields"]
         authorities = set(spec["sources"])
@@ -163,7 +172,10 @@ def qualified_checks(template, obligations, bindings):
             for field in fields
             if (read := bindings.get(f"read:{field}"))
             and read.get("effect_class") == "READ"
-            and field in (read.get("result_fields") or {})
+            and (
+                field in (read.get("result_fields") or {})
+                or (scoped_queries.get(f"read:{field}") or {}).get("field") == field
+            )
         }
         authored_reads = {
             row["action_id"]
@@ -188,7 +200,7 @@ def submission(check_id, spec, observed, clauses):
     derive = {
         "linked_records": scope,
         "bounded_aggregate": trigger,
-        "independent_record_match": explanation,
+        "independent_record_match": register_explanation,
     }[spec["method"]]
     value = derive(
         *(observed.get(field) for field in fields),
