@@ -1,10 +1,13 @@
 """Grade an ordinary governed case from pinned private inputs and independent execution."""
 
+from dataclasses import replace
+
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3 import (
     actor_checks,
     compiled_bundle,
+    h02_exclusion,
     narrative_rubric,
     ordinary_query_replays,
     ordinary_review,
@@ -49,6 +52,11 @@ def grade(
         "Protected grading inputs do not match the admitted case, truth and bundle",
     )
     inputs = protected["compile_inputs"]
+    excluded_checks = h02_exclusion.verified(
+        inputs.get("h02_acceptance_exclusion"),
+        (tables.get("ordinary_compile") or {}).get("family"),
+        case_truth,
+    )
     template = envelope.get("template") or {}
     require(
         all(
@@ -180,11 +188,13 @@ def grade(
         harness_fault=bool(invalid or pending),
     )
     if not invalid and not pending:
-        return grading
+        return replace(grading, excluded_checks=excluded_checks) if excluded_checks else grading
     verdict = grading.verdict
     if invalid:
         verdict = {**verdict, "case": {**verdict["case"], "status": "INVALID"}}
-    return GradedCase(verdict, {}, invalid_checks=invalid, pending_checks=pending)
+    return GradedCase(
+        verdict, {}, invalid_checks=invalid, pending_checks=pending, excluded_checks=excluded_checks
+    )
 
 
 def _checks(tables, envelope, domain, truth):
