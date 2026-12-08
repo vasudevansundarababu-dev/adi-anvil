@@ -468,6 +468,20 @@ def _ordinary_step_results(dispatch, action, package, scope, identity):
         yield retry, False
 
 
+def _repeatable_native_read(steps, bindings):
+    """Select a previously observed static read; dynamic review reads expire at the route."""
+    for step in reversed(steps):
+        action = bindings.get(step["action"], {})
+        if (
+            step["effect"] == action.get("effect_class") == "READ"
+            and step["successful"] is True
+            and "arguments_from" not in action
+            and ("arguments" in action or "arguments_by_case" in action)
+        ):
+            return step
+    return None
+
+
 def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
     artifact = proof["_artifact"]
     pins = artifact["environment_action_bindings"]
@@ -992,14 +1006,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             from anvil.rlgym.v3 import native_step_fault
             from anvil.rlgym.v3.governed_worker import _call_event
 
-            prior = next(
-                (
-                    record
-                    for record in reversed(actual_steps)
-                    if record["effect"] == "READ" and record["successful"]
-                ),
-                None,
-            )
+            prior = _repeatable_native_read(actual_steps, physical)
             require(
                 prior and observed_routes,
                 "CONTENT_BLOCKED",
