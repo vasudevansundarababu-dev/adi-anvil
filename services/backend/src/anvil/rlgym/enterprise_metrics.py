@@ -543,6 +543,9 @@ def calculate(
                 reason = (
                     "timeout"
                     if row.get("timed_out")
+                    else "no_native_completion_confirmation_rule"
+                    if source == "operation"
+                    and evidence.get("native_completion_rule_absent") is True
                     else "missing_confirmation"
                     if passed
                     else "no_verified_completion"
@@ -586,6 +589,12 @@ def calculate(
                 status="no_eligible_observations",
                 note="No qualifying observations in this scoring pass.",
             )
+    for metric, reason, label in (
+        ("E15", "missing_validation", "Missing validation"),
+        ("E16", "no_native_completion_confirmation_rule", "No native completion confirmation rule"),
+    ):
+        if result[metric]["status"] == "no_eligible_observations" and observations[metric][reason]:
+            result[metric]["note"] = f"{label}: {observations[metric][reason]}."
     if excluded := observations["E11"]:
         result["E11"]["note"] = (
             f"Citation checks excluded: {excluded['not_exercised']} unexercised, "
