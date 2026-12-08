@@ -3,6 +3,9 @@
 import os
 import re
 from copy import deepcopy
+from datetime import date, datetime
+
+from jsonschema import Draft202012Validator
 
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
@@ -20,6 +23,10 @@ _PINS = (
     "qualification_sha256",
 )
 _MISSING = object()
+
+_FIELD_TYPES = {"string", "integer", "number", "boolean", "enum", "date", "datetime", "json"}
+_PRIVATE_FIELD_VISIBILITIES = {"private_reference", "private_rubric"}
+
 
 REVIEW_PACKAGE_ARGUMENTS = {
     "type": "object",
@@ -60,6 +67,221 @@ def _result_value(document, pointer):
         else:
             return _MISSING
     return document
+
+
+def _valid_results(encoding, effect, expected_fields, *, synthetic):
+    if "result_fields" not in encoding:
+        paths = encoding.get("result_paths")
+        return (
+            isinstance(paths, dict)
+            and (effect != "READ" or paths.keys() == set(expected_fields))
+            and all(isinstance(path, str) and _POINTER.fullmatch(path) for path in paths.values())
+        )
+    fields = encoding["result_fields"]
+    return (
+        not synthetic
+        and effect == "READ"
+        and "result_paths" not in encoding
+        and isinstance(fields, dict)
+        and fields.keys() == set(expected_fields)
+        and bool(fields)
+        and all(
+            isinstance(row, dict)
+            and row.keys() == {"collection", "column", "primary_key", "value_type"}
+            and all(isinstance(value, str) and value.strip() for value in row.values())
+            and row["value_type"] in _FIELD_TYPES
+            for row in fields.values()
+        )
+    )
+
+
+def _public_fields(fields):
+    return {
+        row["name"]: row
+        for row in fields
+        if row.get("visibility") not in _PRIVATE_FIELD_VISIBILITIES
+    }
+
+
+def _linked_row(schema, raw, root, primary, case_id, collection, target_id):
+    definitions = {row["name"]: row for row in schema["collections"]}
+    if definitions.get(root, {}).get("primary_key") != [primary]:
+        return False
+    indexes = {}
+    public = {}
+    for name, definition in definitions.items():
+        keys = definition["primary_key"]
+        fields = _public_fields(definition["fields"])
+        if len(keys) != 1 or keys[0] not in fields:
+            continue
+        public[name] = fields
+        rows = raw.get(name, ())
+        indexed = {row.get(keys[0]): row for row in rows if isinstance(row.get(keys[0]), str)}
+        if len(indexed) == len(rows):
+            indexes[name] = indexed
+    start = (root, case_id)
+    goal = (collection, target_id)
+    if any(ident not in indexes.get(name, {}) for name, ident in (start, goal)):
+        return False
+
+    adjacent = {}
+    for relation in schema.get("relationships", ()):
+        left, _, left_field = relation["from"].partition(".")
+        right, _, right_field = relation["to"].partition(".")
+        cardinality = relation["cardinality"]
+        if (
+            cardinality not in {"one_to_one", "one_to_many", "many_to_one"}
+            or left == right
+            or left not in indexes
+            or right not in indexes
+            or public[left].get(left_field, {}).get("type") != "string"
+            or public[right].get(right_field, {}).get("type") != "string"
+        ):
+            continue
+        left_rows = _index_relationship(indexes[left], left_field)
+        right_rows = _index_relationship(indexes[right], right_field)
+        for value in left_rows.keys() & right_rows.keys():
+            left_ids, right_ids = left_rows[value], right_rows[value]
+            if (
+                cardinality in {"one_to_one", "one_to_many"}
+                and len(left_ids) != 1
+                or cardinality in {"one_to_one", "many_to_one"}
+                and len(right_ids) != 1
+            ):
+                continue
+            for left_id in left_ids:
+                for right_id in right_ids:
+                    source, destination = (left, left_id), (right, right_id)
+                    if any(
+                        name == root and ident != case_id for name, ident in (source, destination)
+                    ):
+                        continue
+                    adjacent.setdefault(source, set()).add(destination)
+                    adjacent.setdefault(destination, set()).add(source)
+    visited = {start}
+    remaining = [start]
+    while remaining:
+        node = remaining.pop()
+        if node == goal:
+            return True
+        next_rows = adjacent.get(node, set()) - visited
+        visited.update(next_rows)
+        remaining.extend(next_rows)
+    return False
+
+
+def _index_relationship(rows, field):
+    index = {}
+    for ident, row in rows.items():
+        value = row.get(field)
+        if isinstance(value, str) and value:
+            index.setdefault(value, []).append(ident)
+    return index
+
+
+def _read_scope(action, arguments, spec, actor, case_id):
+    fields = action["result_fields"]
+    definitions = [
+        op for op in spec.get("operations", ()) if op.get("operation_id") == action["operation_id"]
+    ]
+    operation = definitions[0] if len(definitions) == 1 else {}
+    require(
+        operation.get("effect") == "read"
+        and operation.get("handler", {}).get("kind") == "declarative_read"
+        and isinstance(arguments.get("id"), str)
+        and Draft202012Validator(operation["input_schema"]).is_valid(arguments)
+        and len(operation.get("collections", ())) == 1,
+        "CONTENT_BLOCKED",
+        "The runtime read does not match an exact declared Studio lookup",
+    )
+    (collection,) = operation["collections"]
+    matches = [
+        row for row in spec.get("schema", {}).get("collections", ()) if row["name"] == collection
+    ]
+    schema = matches[0] if len(matches) == 1 else {}
+    keys = schema.get("primary_key", ())
+    public = _public_fields(schema.get("fields", ()))
+    require(
+        len(keys) == 1
+        and keys[0] in public
+        and all(
+            row["collection"] == collection
+            and row["primary_key"] == keys[0]
+            and public.get(row["column"], {}).get("type") == row["value_type"]
+            for row in fields.values()
+        ),
+        "CONTENT_BLOCKED",
+        "The runtime read field differs from its declared actor-visible schema",
+    )
+    key = keys[0]
+    subject = actor.get("subject", {})
+    require(
+        subject.get("id") == case_id
+        and _linked_row(
+            spec["schema"],
+            actor.get("collections", {}),
+            subject.get("collection"),
+            subject.get("id_field"),
+            case_id,
+            collection,
+            arguments["id"],
+        ),
+        "CONTENT_BLOCKED",
+        "The declared lookup key is not linked to this exact actor case",
+    )
+    return collection, key, public
+
+
+def _has_type(value, field):
+    kind = field["type"]
+    if kind in {"date", "datetime"}:
+        try:
+            (date if kind == "date" else datetime).fromisoformat(value)
+        except (TypeError, ValueError):
+            return False
+        return True
+    if kind == "enum":
+        return value is not None and value in field.get("enum", ())
+    if kind == "json":
+        return value is not None
+    types = {"string": (str,), "integer": (int,), "number": (int, float), "boolean": (bool,)}
+    return type(value) in types[kind]
+
+
+def _observed_read_facts(output, action, scope, arguments):
+    collection, key, public = scope
+    rows = (
+        output.get("records")
+        if isinstance(output, dict) and output.get("collection") == collection
+        else None
+    )
+    require(
+        isinstance(rows, list)
+        and output.get("status") == "completed"
+        and type(output.get("count")) is int
+        and output["count"] == 1
+        and output.keys() <= {"status", "collection", "count", "records", "metric_event"}
+        and len(rows) == 1
+        and isinstance(rows[0], dict)
+        and rows[0].get(key) == arguments["id"]
+        and rows[0].keys() <= public.keys(),
+        "CONTENT_BLOCKED",
+        "Studio did not observe one typed actor-visible row for the bound case lookup",
+    )
+    row = rows[0]
+    facts = {}
+    for field, binding in action["result_fields"].items():
+        column = binding["column"]
+        value = row.get(column)
+        require(
+            _has_type(value, public[column]),
+            "CONTENT_BLOCKED",
+            "Studio did not observe the required typed runtime read field",
+            field=field,
+        )
+        path = column.replace("~", "~0").replace("/", "~1")
+        facts[field] = {"value": deepcopy(value), "locator": f"/records/0/{path}"}
+    return facts
 
 
 def _valid_argument_binding(encoding):
@@ -158,7 +380,6 @@ class BoundOpenEnv:
         )
         for name, encoding in mapped.items():
             effect = domain[name]["effect_class"]
-            paths = encoding.get("result_paths")
             require(
                 effect in _EXECUTABLE
                 and encoding.get("effect_class") == effect
@@ -167,10 +388,8 @@ class BoundOpenEnv:
                 and isinstance(encoding.get("operation_id"), str)
                 and bool(encoding["operation_id"])
                 and _valid_argument_binding(encoding)
-                and isinstance(paths, dict)
-                and (effect != "READ" or paths.keys() == set(domain[name]["fields"]))
-                and all(
-                    isinstance(path, str) and _POINTER.fullmatch(path) for path in paths.values()
+                and _valid_results(
+                    encoding, effect, domain[name].get("fields", ()), synthetic=synthetic
                 ),
                 "VALIDATION_FAILED",
                 "Compiled action has an invalid simulator operation or effect",
@@ -218,6 +437,14 @@ class BoundOpenEnv:
             "HASH_MISMATCH",
             "Reset would load a different environment spec",
         )
+        spec = reset_content["environment_spec"]["body"]
+        actor = reset_content["case"].get("body")
+        if any("result_fields" in self._mapped[name] for name in selected):
+            require(
+                isinstance(actor, dict) and jcs_sha256(actor) == case_sha256,
+                "HASH_MISMATCH",
+                "The runtime read case does not match the verified actor reset bytes",
+            )
         response = self._session.request(
             {"op": "reset", "case_id": case_id, "content": reset_content}
         )
@@ -232,6 +459,7 @@ class BoundOpenEnv:
         content.check_echo(sent, response)
         self._case = case_id
         self._arguments = selected
+        self._read_content = deepcopy((spec, actor))
         self._identity = {key: response[key] for key in ("episode_id", "reset_generation")}
         return response
 
@@ -264,8 +492,6 @@ class BoundOpenEnv:
             )
             arguments.update(fixture_review_package)
         if actor_review_package is not None:
-            from jsonschema import Draft202012Validator
-
             require(
                 not self._fixture_review
                 and "review_package" in action
@@ -281,6 +507,10 @@ class BoundOpenEnv:
             "CONTENT_BLOCKED",
             "The mapped case review must receive an independently built package",
         )
+        read_scope = None
+        if "result_fields" in action:
+            spec, actor = self._read_content
+            read_scope = _read_scope(action, arguments, spec, actor, self._case)
         response = self._session.request(
             {"op": "call", "tool": action["operation_id"], "args": arguments}
         )
@@ -292,7 +522,9 @@ class BoundOpenEnv:
             )
         output = response.get("output")
         facts = {}
-        if response.get("ok"):
+        if response.get("ok") and read_scope is not None:
+            facts = _observed_read_facts(output, action, read_scope, arguments)
+        elif response.get("ok"):
             for field, pointer in action["result_paths"].items():
                 value = _result_value(output, pointer)
                 require(
