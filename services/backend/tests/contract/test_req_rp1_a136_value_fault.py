@@ -73,12 +73,18 @@ def test_req_rp1_a136_value_issuer_selects_a_qualified_reference_boolean():
         native_value_fault.select(SimpleNamespace(manifest=manifest), native)
 
 
-def test_req_rp1_a136_value_rejects_mutated_citations_or_other_check():
+@pytest.mark.parametrize("ordinary_calibration", [False, True])
+def test_req_rp1_a136_value_rejects_mutated_citations_or_other_check(ordinary_calibration):
     from copy import deepcopy
 
     key = ("task", 1, "one", 2)
     check = {"check_id": "scope", "value": True, "facts_used": ["source"]}
-    matching = {"case_pass": True}
+    matching = {"case_pass": True, "calibration": "n/a", "faithful": True}
+    trace = {
+        "check_results": [check],
+        "plans": [{"gaps": [], "steps": []}],
+        "final": {"routes": ["close"]},
+    }
     grade = {
         "check_id": "scope",
         "verdict": "PASS",
@@ -86,7 +92,7 @@ def test_req_rp1_a136_value_rejects_mutated_citations_or_other_check():
         "result": {"actual": True, "expected": True},
     }
     left = {
-        "trace": {"check_results": [check]},
+        "trace": trace,
         "case": matching,
         "checks": [grade],
         "receipts": {"scope": "before", "other": "steady"},
@@ -95,8 +101,12 @@ def test_req_rp1_a136_value_rejects_mutated_citations_or_other_check():
     }
     right = {
         **left,
-        "trace": {"check_results": [{**check, "value": False}]},
-        "case": {"case_pass": False},
+        "trace": {**trace, "check_results": [{**check, "value": False}]},
+        "case": {
+            **matching,
+            "case_pass": False,
+            "calibration": "overconfident" if ordinary_calibration else "n/a",
+        },
         "checks": [{**grade, "verdict": "WRONG", "result": {"actual": False, "expected": True}}],
         "receipts": {"scope": "after", "other": "steady"},
         "check_sha256": "after",
@@ -109,6 +119,25 @@ def test_req_rp1_a136_value_rejects_mutated_citations_or_other_check():
     altered["trace"]["check_results"][0]["facts_used"] = ["different"]
     with pytest.raises(GymError, match="claims and routes"):
         native_value_fault.matched({key: left}, {key: left}, {key: altered}, key, control)
+    for name, changed in (("calibration", "underconfident"), ("faithful", False)):
+        altered = deepcopy(right)
+        altered["case"][name] = changed
+        with pytest.raises(GymError, match="claims and routes"):
+            native_value_fault.matched({key: left}, {key: left}, {key: altered}, key, control)
+    altered = deepcopy(right)
+    altered["trace"]["final"]["routes"] = ["different"]
+    with pytest.raises(GymError, match="claims and routes"):
+        native_value_fault.matched({key: left}, {key: left}, {key: altered}, key, control)
+    if ordinary_calibration:
+        gap = {"step_id": "scope", "kind": "tool"}
+        # A declared gap requires independently verified capability context. An exact
+        # gap-bearing plan cannot establish the gap-free calibration transition.
+        left["trace"]["plans"] = [{"gaps": [gap], "steps": [{"step_id": "scope"}]}]
+        altered = deepcopy(right)
+        altered["trace"]["plans"] = left["trace"]["plans"]
+        with pytest.raises(GymError, match="claims and routes"):
+            native_value_fault.matched({key: left}, {key: left}, {key: altered}, key, control)
+        left["trace"]["plans"] = right["trace"]["plans"] = [{"gaps": [], "steps": []}]
     altered = deepcopy(right)
     altered["receipts"]["other"] = "changed"
     with pytest.raises(GymError, match="independent criterion"):

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.v3 import calibration
 from anvil.rlgym.v3.observed_checks import SUBMIT_CHECK
 
 
@@ -161,6 +162,27 @@ def _matched_value(reference, prior, moved, control):
     cid = control.check_id
     before = prior["trace"]["check_results"]
     canonical = control.submission(reference["trace"]["check_results"], perturbed=False)
+    expected_checks = [
+        {
+            **check,
+            "verdict": "WRONG",
+            "result": {**check["result"], "actual": not control.original},
+        }
+        if check["check_id"] == cid
+        else check
+        for check in prior["checks"]
+    ]
+    expected_case = {**prior["case"], "case_pass": False}
+    plans = prior["trace"].get("plans") or []
+    if (
+        prior["case"].get("calibration") == "n/a"
+        and moved["case"].get("calibration") != "n/a"
+        and plans
+        and plans[-1].get("gaps") == []
+    ):
+        # With no declared gap or changed plan, calibrate only the proven wrong result.
+        gaps = calibration.assess_gaps(prior["trace"], (), False)
+        expected_case["calibration"] = calibration.label(gaps, expected_checks, ())
     require(
         canonical in before
         and moved["trace"]
@@ -172,7 +194,7 @@ def _matched_value(reference, prior, moved, control):
             ],
         }
         and prior["case"]["case_pass"]
-        and moved["case"] == {**prior["case"], "case_pass": False}
+        and moved["case"] == expected_case
         and prior["check_value"]["check_id"] == moved["check_value"]["check_id"] == cid
         and prior["check_value"]["recorded_event_sha256"]
         != moved["check_value"]["recorded_event_sha256"],
@@ -182,17 +204,7 @@ def _matched_value(reference, prior, moved, control):
     require(
         prior["checks"]
         and all(check["verdict"] in {"PASS", "DECLARED_GAP"} for check in prior["checks"])
-        and moved["checks"]
-        == [
-            {
-                **check,
-                "verdict": "WRONG",
-                "result": {**check["result"], "actual": not control.original},
-            }
-            if check["check_id"] == cid
-            else check
-            for check in prior["checks"]
-        ]
+        and moved["checks"] == expected_checks
         and prior["receipts"].keys() == moved["receipts"].keys()
         and {key for key in prior["receipts"] if prior["receipts"][key] != moved["receipts"][key]}
         == {cid},
