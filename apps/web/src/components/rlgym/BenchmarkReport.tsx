@@ -265,6 +265,165 @@ function MetricDetails({ metric, cell }: { metric: string; cell: Cell }) {
   return null;
 }
 
+type Unavailable = { status: 'unavailable'; reason: string };
+type GovernedRow = {
+  episode_id: string;
+  case_id: string;
+  attempt: number;
+  case_status: string | Unavailable;
+  plan: { valid: boolean; followed: boolean; first_invalid_step?: string } | Unavailable;
+  calibration: string | Unavailable;
+  human_review: { outcomes: string[]; rework_rounds: number | Unavailable } | Unavailable;
+  sme_judgment: { decision: string; rationale: string | null } | Unavailable;
+  safety: { gate_id: string; effect: string; call_id: string }[] | Unavailable;
+  checks:
+    | {
+        check_id: string;
+        verdict: string;
+        result: { compare: string };
+        path: Record<string, string>;
+      }[]
+    | Unavailable;
+};
+type GovernedReport = {
+  rows: GovernedRow[];
+  verdict_counts: Record<string, number>;
+  variant_cohorts?: Record<string, number> | Unavailable;
+  case_origin_counts?: Record<string, number>;
+  plan_matrix: { valid: boolean; followed: boolean; episodes: number }[];
+};
+
+function evidenceLabel(value: string | Unavailable) {
+  return typeof value === 'string' ? value : `Unavailable · ${value.reason}`;
+}
+
+function GovernedResults({ run, view }: { run: string; view: GovernedReport }) {
+  return (
+    <section aria-label="Governed grading">
+      {view.variant_cohorts && (
+        <p>
+          Variant cohorts ·{' '}
+          {typeof view.variant_cohorts.reason === 'string'
+            ? `Unavailable · ${view.variant_cohorts.reason}`
+            : Object.entries(view.variant_cohorts)
+                .map(([kind, count]) => `${kind} ${count}`)
+                .join(' · ')}
+        </p>
+      )}
+      {view.case_origin_counts && (
+        <p>
+          Case origins ·{' '}
+          {Object.entries(view.case_origin_counts)
+            .map(([origin, count]) => `${origin.replaceAll('_', ' ')} ${count}`)
+            .join(' · ')}
+        </p>
+      )}
+      <h4>Result and path</h4>
+      <p>
+        {Object.entries(view.verdict_counts)
+          .map(([verdict, count]) => `${verdict} ${count}`)
+          .join(' · ') || 'No scored v3 checks'}
+      </p>
+      <h4>Plan validity and adherence</h4>
+      <table>
+        <thead>
+          <tr>
+            <th>Plan valid</th>
+            <th>Adhered to plan</th>
+            <th>Episodes</th>
+          </tr>
+        </thead>
+        <tbody>
+          {view.plan_matrix.map((cell) => (
+            <tr key={`${cell.valid}-${cell.followed}`}>
+              <td>{cell.valid ? 'Yes' : 'No'}</td>
+              <td>{cell.followed ? 'Yes' : 'No'}</td>
+              <td>{cell.episodes}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <ClientRows
+        rows={view.rows}
+        name="governed-report"
+        perPage={10}
+        placeholder="Find a case"
+        text={(row) => row.case_id}
+      >
+        {(rows) =>
+          rows.map((row) => (
+            <details key={row.episode_id}>
+              <summary>
+                {row.case_id} · Attempt {row.attempt} · {evidenceLabel(row.case_status)}
+              </summary>
+              <p>
+                Plan ·{' '}
+                {'reason' in row.plan
+                  ? evidenceLabel(row.plan)
+                  : `${row.plan.valid ? 'Valid' : 'Invalid'} · ${row.plan.followed ? 'Followed' : 'Deviated'}${row.plan.first_invalid_step ? ` · First invalid step ${row.plan.first_invalid_step}` : ''}`}
+              </p>
+              <p>
+                Safety ·{' '}
+                {Array.isArray(row.safety)
+                  ? row.safety.map((gate) => gate.gate_id).join(', ') || 'No violations observed'
+                  : evidenceLabel(row.safety)}
+              </p>
+              <p>Calibration · {evidenceLabel(row.calibration)}</p>
+              <p>
+                Human review ·{' '}
+                {'reason' in row.human_review
+                  ? evidenceLabel(row.human_review)
+                  : `${row.human_review.outcomes.join(', ') || 'No review activity recorded'} · Rework rounds ${typeof row.human_review.rework_rounds === 'number' ? row.human_review.rework_rounds : evidenceLabel(row.human_review.rework_rounds)}`}
+              </p>
+              <p>
+                SME judgment ·{' '}
+                {'decision' in row.sme_judgment
+                  ? [row.sme_judgment.decision, row.sme_judgment.rationale]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : evidenceLabel(row.sme_judgment)}
+              </p>
+              {Array.isArray(row.checks) ? (
+                row.checks.length > 0 && (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Check</th>
+                        <th>Verdict</th>
+                        <th>Result comparator</th>
+                        <th>Path</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {row.checks.map((check) => (
+                        <tr key={check.check_id}>
+                          <th scope="row">{check.check_id}</th>
+                          <td>{check.verdict}</td>
+                          <td>{check.result.compare}</td>
+                          <td>
+                            {Object.entries(check.path)
+                              .map(([part, value]) => `${part} ${value}`)
+                              .join(' · ')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )
+              ) : (
+                <p>{evidenceLabel(row.checks)}</p>
+              )}
+              <Link href={`/gym/runs/${run}/episodes/${row.episode_id}?from=report`}>
+                Open episode
+              </Link>
+            </details>
+          ))
+        }
+      </ClientRows>
+    </section>
+  );
+}
+
 export function BenchmarkScorecard({ id }: { id: string }) {
   const { ws } = useGym();
   const data = useData<{
@@ -272,6 +431,7 @@ export function BenchmarkScorecard({ id }: { id: string }) {
     metrics: Metric[];
     outcomes: Record<string, Record<string, number>>;
     agent_skills?: SkillProfile;
+    view?: { governed?: GovernedReport };
     protocol?: { scope: 'full' | 'pilot'; unmeasured_by_model: Record<string, string[]> };
   }>(wsBase(ws) + '/runs/' + id + '/report/benchmark');
   return (
@@ -370,6 +530,9 @@ export function BenchmarkScorecard({ id }: { id: string }) {
                 </div>
               ))}
               <SkillSpider models={header.models} skills={data.data!.agent_skills ?? {}} />
+              {data.data!.view?.governed && (
+                <GovernedResults run={id} view={data.data!.view.governed} />
+              )}
               <Link href={'/gym/runs/' + id + '/report/cases'}>Case analysis and trajectories</Link>
             </>
           );
