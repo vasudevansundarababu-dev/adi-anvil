@@ -481,7 +481,8 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             and checks
             and all(
                 cid in actor_bindings
-                and active_evaluators.get(cid, {}).get("kind") == "field_match"
+                and active_evaluators.get(cid, {}).get("kind")
+                in {"field_match", "query_result_equivalence"}
                 for cid in checks
             )
             and not any(
@@ -495,7 +496,13 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             else None
         )
         gate = PlanGate(effects, domain, row["problem"], check_recorder=recorder)
-        plan = fixture_trace._plan(steps, domain, checks, deferred, truth["decision"])
+        plan = fixture_trace._plan(
+            steps,
+            domain,
+            checks,
+            deferred,
+            "Follow the bound procedure" if ordinary else truth["decision"],
+        )
         require(
             gate.intercept(SUBMIT_PLAN, plan)["ok"],
             "CONTENT_BLOCKED",
@@ -761,7 +768,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             )
             stage_one = _grade_review_submission(proof, case, state, submitted, package)
         grade = None
-        if recorder is not None:
+        if recorder is not None and len(observed_routes) == 1:
             from anvil.rlgym.common import GymError
             from anvil.rlgym.v3 import ordinary_rehearsal
 
@@ -773,7 +780,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "check_results": recorder.results(),
                 "case_record_ref": case.case_id,
                 "final": {
-                    "decision": truth["decision"],
+                    "decision": observed_routes[0],
                     "routes": observed_routes,
                     "rationale": "Scripted procedure",
                     "clauses": [],
@@ -785,6 +792,13 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 grade = ordinary_rehearsal.grade_recorded(
                     proof, case.case_id, truth, trace, trace_outputs, recorder, row["problem"]
                 )
+                submitted = {item["check_id"] for item in trace["check_results"]}
+                if not grade.invalid_checks and any(
+                    active_evaluators[cid]["kind"] == "query_result_equivalence"
+                    and cid not in submitted
+                    for cid in checks
+                ):
+                    grade = None
             except GymError as error:
                 if error.code != "CONTENT_BLOCKED":
                     raise
@@ -799,6 +813,11 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             "studio_trace_sha256": sealed["sealed_sha256"],
             "tool_count": len(dispatched),
             **({"_check_grade": grade} if grade is not None else {}),
+            **(
+                {"_query_invalid": invalid}
+                if (invalid := proof.get("_query_invalid_by_case", {}).get(case.case_id))
+                else {}
+            ),
             **(
                 {
                     "_observations": {

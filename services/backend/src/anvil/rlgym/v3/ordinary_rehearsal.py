@@ -3,6 +3,8 @@
 import json
 import os
 import re
+from collections import Counter
+from functools import lru_cache
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
@@ -112,8 +114,14 @@ def admission(ctx, body):
     }
 
 
+def load_query_snapshot(digest):
+    from anvil.rlgym import integrations
+
+    return integrations.studio_release_case_artifact("case-truth", digest)
+
+
 def native_inputs(ws, check):
-    from anvil.rlgym.v3 import governed_worker
+    from anvil.rlgym.v3 import governed_worker, ordinary_query_replays
 
     run = check["_ordinary"]
     envelope = check["_activation"]["envelope"]
@@ -121,6 +129,22 @@ def native_inputs(ws, check):
     cases = run["manifest"].cases
     truth = {case.case_id: run["binding"].truth.by_hash(case.truth_digest) for case in cases}
     attempts = [{"attempt": i} for i in range(1, run["attempts"] + 1)]
+    compile_inputs = run.get("compile_inputs_by_case", {})
+    load_snapshot = lru_cache(maxsize=None)(load_query_snapshot)
+    invalid = {}
+    for case in cases:
+        case_inputs = (
+            compile_inputs.get(case.case_id, {}).get("document", {}).get("compile_inputs", {})
+        )
+        _, errors = ordinary_query_replays.prepare(
+            case_inputs,
+            run["artifact"]["environment_action_bindings"],
+            envelope,
+            truth[case.case_id],
+            load_snapshot,
+        )
+        if errors:
+            invalid[case.case_id] = errors
     proof = {
         "_ordinary": True,
         "_environment": run["environment"],
@@ -128,7 +152,9 @@ def native_inputs(ws, check):
         "_artifact_sha256": envelope["pddl_domain"]["sha256"],
         "_readable_tables": tables,
         "_compiled": check["_activation"],
-        "_compile_inputs": run.get("compile_inputs_by_case", {}),
+        "_compile_inputs": compile_inputs,
+        "_load_query_snapshot": load_snapshot,
+        "_query_invalid_by_case": invalid,
         "_cases": [
             (
                 case,
@@ -171,6 +197,7 @@ def grade_recorded(proof, case_id, truth, trace, outputs, recorder, problem):
         outputs=outputs,
         execution=recorder.execution(trace, domain_ref, problem),
         manifests={},
+        load_snapshot=proof.get("_load_query_snapshot", load_query_snapshot),
     )
 
 
@@ -210,13 +237,21 @@ def store_receipt(ctx, check, attempts):
         }
         for row in attempts
     ]
+    invalid = Counter()
     for public, row in zip(public_attempts, attempts, strict=True):
+        causes = {(item["check_id"], item["reason"]) for item in row.get("_query_invalid", ())}
         if graded := row.get("_check_grade"):
+            public["grading_status"] = graded.verdict["case"]["status"]
             public["check_verdicts"] = [
                 {key: item[key] for key in ("check_id", "verdict", "skills")}
                 for item in graded.verdict["checks"]
             ]
-    graded_count = sum(bool(row.get("_check_grade")) for row in attempts)
+            causes.update((item["check_id"], item["reason"]) for item in graded.invalid_checks)
+        if causes:
+            public["grading_status"] = "INVALID"
+            public.pop("check_verdicts", None)
+            invalid.update(reason for _, reason in causes)
+    graded_count = sum(row.get("grading_status") == "scored" for row in public_attempts)
     rehearsal_status = (
         "native_checks_graded_controls_pending"
         if graded_count == len(attempts) and attempts
@@ -248,6 +283,7 @@ def store_receipt(ctx, check, attempts):
         "dry_run_passed": False,
         "dry_run_status": rehearsal_status,
         "native_graded_attempts": graded_count,
+        **({"ordinary_query_replay_invalid": dict(invalid)} if invalid else {}),
         "check_submission_provenance": {
             **observed_checks.provenance(),
             "state": "recorded" if graded_count else "pending",

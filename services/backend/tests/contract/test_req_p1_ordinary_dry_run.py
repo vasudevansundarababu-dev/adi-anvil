@@ -48,3 +48,18 @@ def test_req_p1_ordinary_saved_suite_dry_run_does_not_resolve_models_or_fixture(
     project["test_only"] = True
     assert not dry_run.admission(ctx, REQUEST)["passed"]
     assert calls == [SUITE]
+
+
+def test_req_p1_a130_replay_snapshot_uses_only_the_exact_grader_read(monkeypatch):
+    from anvil.rlgym import integrations
+    from anvil.rlgym.v3 import ordinary_rehearsal
+
+    observed = []
+
+    def read(artifact, digest):
+        observed.append((artifact, digest))
+        return {"collections": {}}
+
+    monkeypatch.setattr(integrations, "studio_release_case_artifact", read)
+    assert ordinary_rehearsal.load_query_snapshot(HASH) == {"collections": {}}
+    assert observed == [("case-truth", HASH)]

@@ -29,6 +29,11 @@ def execution_notes(manifest):
         notes.append(
             f"Check submission contract SHA-256 {proof['tool_sha256']}. Comparator SHA-256 {proof['comparator_sha256']}."
         )
+    if invalid := manifest.get("ordinary_query_replay_invalid"):
+        reasons = ", ".join(
+            f"{name.replace('_', ' ')} ({count})" for name, count in sorted(invalid.items())
+        )
+        notes.append(f"Invalid record-set checks ({sum(invalid.values())}). {reasons}.")
     return notes
 
 
