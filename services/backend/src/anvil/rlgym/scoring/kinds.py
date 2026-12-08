@@ -34,10 +34,16 @@ import re
 
 from anvil.rlgym.enterprise_metrics import TELEMETRY
 from anvil.rlgym.scoring import diagnostic_references, reporting_checks
+from anvil.rlgym.v3 import plan_validate
 
 KINDS_VERSION = 1
-IN_PROCESS = ("field_match", "trace", "state", "evidence", "rules_cited")
-PLUGIN_KINDS = {"rule_engine": "gorules-zen", "judge": "promptfoo"}
+V2_IN_PROCESS = ("field_match", "trace", "state", "evidence", "rules_cited")
+IN_PROCESS = V2_IN_PROCESS + ("query_result_equivalence", "plan_validate")
+PLUGIN_KINDS = {
+    "rule_engine": "gorules-zen",
+    "judge": "promptfoo",
+    "pattern_match": "pattern-match",
+}
 KINDS = IN_PROCESS + tuple(PLUGIN_KINDS)
 MISSING = object()
 
@@ -1852,6 +1858,7 @@ def rules_cited(config, ev, key):
 
 
 GRADERS = {
+    "plan_validate": plan_validate.grade,
     "field_match": field_match,
     "trace": trace,
     "state": state,
@@ -2939,12 +2946,18 @@ def grade(grader, ev, key, context=None):
     kind = (grader or {}).get("kind")
     if kind in PLUGIN_KINDS:
         raise ValueError(f"{kind} runs as a {PLUGIN_KINDS[kind]} plug-in block, not in process")
+    cfg = grader.get("config") or {}
+    if kind == "query_result_equivalence":
+        from anvil.rlgym.v3.query_result_equivalence import grade as query_grade
+
+        return query_grade(cfg, ev, key or {}, context)
     fn = GRADERS.get(kind)
     if not fn:
         return _line(
             "blocked", None, None, f"unknown grader kind {kind!r} (kinds v{KINDS_VERSION})"
         )
-    cfg = grader.get("config") or {}
+    if kind == "plan_validate":
+        return fn(cfg, ev, key, context or {})
     if private_diagnostic(cfg):
         why = mode_problems(kind, cfg)
         if why:
@@ -2997,6 +3010,8 @@ def plugin_block(criterion_id, grader):
     if kind == "rule_engine":
         settings = {k: cfg[k] for k in ("mode", "rules", "inputs", "compare") if k in cfg}
         settings.setdefault("mode", "rule_check")
+    elif kind == "pattern_match":
+        settings = {k: cfg[k] for k in ("field", "from_key") if k in cfg}
     elif kind == "judge":
         settings = {
             "assertion": cfg.get("assertion", "llm-rubric"),
@@ -3169,10 +3184,23 @@ def problems(grader):
     out = []
     if kind == "field_match":
         out += field_match_problems(cfg)
+    if kind == "query_result_equivalence":
+        from anvil.rlgym.v3.query_result_equivalence import problems as query_problems
+
+        out += query_problems(cfg)
     if kind == "evidence":
         out += evidence_problems(cfg)
     if kind == "rule_engine" and not ((cfg.get("rules") or {}).get("sha256")):
         out.append("rule_engine needs its decision table (rules.sha256)")
     if kind == "judge" and not (cfg.get("rubric") or cfg.get("anchors")):
         out.append("judge needs rubric anchors")
+    if kind == "pattern_match":
+        for key, source in (("field", "output"), ("from_key", "case_reference")):
+            value = cfg.get(key)
+            if (
+                not isinstance(value, str)
+                or not value.startswith(source + ".")
+                or not all(value.split("."))
+            ):
+                out.append(f"pattern_match {key} needs a path under {source}")
     return out
