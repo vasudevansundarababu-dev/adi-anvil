@@ -300,6 +300,7 @@ type GovernedRow = {
 type GovernedReport = {
   rows: GovernedRow[];
   verdict_counts: Record<string, number>;
+  check_exclusions?: { excluded_checks: number };
   variant_cohorts?: Record<string, number> | Unavailable;
   case_origin_counts?: Record<string, number>;
   plan_matrix: { valid: boolean; followed: boolean; episodes: number }[];
@@ -331,6 +332,12 @@ function GovernedResults({ run, view }: { run: string; view: GovernedReport }) {
         </p>
       )}
       <h4>Result and path</h4>
+      {view.check_exclusions && (
+        <p>
+          H02 recipient acceptance checks excluded {view.check_exclusions.excluded_checks}{' '}
+          (recipient authority not issued)
+        </p>
+      )}
       <p>
         {Object.entries(view.verdict_counts)
           .map(([verdict, count]) => `${verdict} ${count}`)
