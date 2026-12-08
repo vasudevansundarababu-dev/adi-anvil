@@ -103,6 +103,7 @@ def _fixture():
                                     "value": 0,
                                     "numerator": 0,
                                     "denominator": 4,
+                                    "reason": "Qualified fixture observations",
                                 }
                             },
                         }
@@ -152,6 +153,7 @@ def test_req_rp2_enterprise_pdf_presents_scorecard_then_all_charts_and_cross_run
     assert "SME sign-off delegated" in html
     assert "Scale / target" in html and "A &amp; B" in html
     assert "0%" in html and "&lt; 1%" in html
+    assert "Qualified fixture observations" in html
     assert "80% threshold" in html and "0.75" in html
     assert "AML UC1" in html and "0.42" in html
     assert "a" * 64 in html and "b" * 64 in html

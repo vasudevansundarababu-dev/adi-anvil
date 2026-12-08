@@ -391,6 +391,8 @@ def _scorecard(data):
                 entry = _format(value, unit)
                 if cell.get("denominator") is not None and cell.get("numerator") is not None:
                     entry += f"<br><small>{_format(cell['numerator'])} / {_format(cell['denominator'])}</small>"
+                if reason := cell.get("reason"):
+                    entry += f"<br><small>{e(reason)}</small>"
                 cols.append(entry)
             result.append("<tr>" + "".join(f"<td>{col}</td>" for col in cols) + "</tr>")
     return "".join(result) + "</tbody></table>"
@@ -422,9 +424,8 @@ def _executive(data, names, base):
         )
     else:
         content += _status({"reason": "No qualifying graded failure causes"})
-    return content + "".join(
-        f'<p class="note">{e(note)}</p>' for note in data.get("approval_notes", [])
-    )
+    notes = [*data.get("execution_notes", []), *data.get("approval_notes", [])]
+    return content + "".join(f'<p class="note">{e(note)}</p>' for note in notes)
 
 
 def _slices(data, names, k):

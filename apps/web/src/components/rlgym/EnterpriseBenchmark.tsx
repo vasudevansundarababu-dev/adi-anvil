@@ -48,6 +48,7 @@ export type EnterprisePresentation = {
     leaders: { system_id: string; pass_pct: number; pvr_pct: number | null }[];
     top_failure_causes: { code: string; label: string; count: number; share_pct: number }[];
     approval_notes: string[];
+    execution_notes?: string[];
   };
   pillars: {
     id: string;
@@ -586,7 +587,7 @@ export function EnterpriseBenchmark({ data }: { data: EnterprisePresentation }) 
             <Missing reason="No qualifying graded failure causes" />
           </p>
         )}
-        {executive.approval_notes.map((note) => (
+        {[...(executive.execution_notes ?? []), ...executive.approval_notes].map((note) => (
           <p key={note}>{note}</p>
         ))}
       </section>
@@ -632,6 +633,7 @@ export function EnterpriseBenchmark({ data }: { data: EnterprisePresentation }) 
                                     {cell.numerator} / {cell.denominator}
                                   </small>
                                 )}
+                                {cell.reason && <small className="block">{cell.reason}</small>}
                               </>
                             )}
                           </td>

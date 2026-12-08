@@ -65,7 +65,15 @@ test('REQ-RP2 web shows the common enterprise chart data and unavailable states 
             label: 'Pass@1',
             unit: '%',
             target: null,
-            cells: { m: { status: 'measured', value: 78, denominator: 50, numerator: 39 } },
+            cells: {
+              m: {
+                status: 'measured',
+                value: 78,
+                denominator: 50,
+                numerator: 39,
+                reason: 'Qualified fixture observations',
+              },
+            },
           },
         ],
       },
@@ -92,6 +100,7 @@ test('REQ-RP2 web shows the common enterprise chart data and unavailable states 
   assert.match(html, /role="img"[^>]*aria-label="Reliability"/);
   assert.match(html, /Missing proof/);
   assert.match(html, /60%/);
+  assert.match(html, /Qualified fixture observations/);
   assert.match(html, /independent SME review pending/);
   assert.match(html, /Not run/);
   assert.match(html, /No minimal harness/);
