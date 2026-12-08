@@ -92,6 +92,14 @@ def problems(config):
     return []
 
 
+def _record_array(snapshot, selector):
+    key, column = selector["primary_key"], selector["column"]
+    rows = [row for row in snapshot["rows"] if row[key] == selector["record_id"]]
+    if len(rows) != 1 or not isinstance(rows[0][column], list):
+        raise ValueError("The pinned record array must be present on one exact snapshot row")
+    return rows[0][column]
+
+
 def verified_reference(config, replay, pinned):
     from anvil.rlgym.scoring import kinds
 
@@ -99,16 +107,18 @@ def verified_reference(config, replay, pinned):
     if jcs_sha256(snapshot) != replay["snapshot_sha256"]:
         raise ValueError("The replay snapshot does not match its pin")
     columns = config["key_columns"]
-    expected = _by_key(
-        _replay(
+    rows = (
+        _record_array(snapshot, replay["selector"])
+        if replay.get("kind") == "native_record_array"
+        else _replay(
             snapshot,
             replay["query"],
             kinds._SQLITE_READS,
             kinds._UNSTABLE | frozenset(kinds._TIME_FUNCTIONS) | frozenset(kinds._CURRENT),
             kinds._SQLITE_STEPS,
-        ),
-        columns,
+        )
     )
+    expected = _by_key(rows, columns)
     if expected != _by_key(pinned, columns):
         raise ValueError("The replay result differs from pinned case truth")
     return expected
