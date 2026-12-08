@@ -16,6 +16,7 @@ from anvil.rlgym.v3 import (
     case_manifest,
     fixture_safety,
     fixture_trace,
+    ordinary_review,
     review_package,
     review_state,
     run_pins,
@@ -654,6 +655,8 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         actor_values, observed_routes = {}, []
         readings, read_facts, submitted, package = {}, {}, None, None
         read_receipts, attach_receipts = {}, {}
+        observed_review_queries = {}
+        review_query_sequences = {}
         pending_reviews = []
         packages = pins.get("review_packages_by_type", {}).get(case.application_type, {})
         active_reviews = {
@@ -666,6 +669,11 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             for review_id, item in packages.items()
             if review_id in active_reviews
         }
+        review_dependencies = (
+            ordinary_review.native_review_dependencies(private, steps, packages, scoped_queries)
+            if ordinary
+            else {}
+        )
         identity = {key: recorded[key] for key in ("episode_id", "reset_generation")}
         for step in steps:
             if step in pins["virtual_action_ids"][case.application_type]:
@@ -753,6 +761,10 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             )
             outgoing = None
             if step in submissions:
+                required_queries = review_dependencies.get(step, {})
+                ordinary_review.require_native_review_observations(
+                    required_queries, observed_review_queries
+                )
                 setup = submissions[step]
                 operation_id = setup["attachment_operation_id"]
                 require(
@@ -892,9 +904,12 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                             }
                         )
                     if step in scoped_queries and observed.get("ok") is True:
+                        scoped = scoped_queries[step]
                         actor_values.update(
-                            scoped_record_query.normalize(scoped_queries[step], observed["output"])
+                            scoped_record_query.normalize(scoped, observed["output"])
                         )
+                        observed_review_queries[step] = scoped["pin"].receipt_sha256
+                        review_query_sequences[step] = observed["sequence"]
                     if observed.get("ok") and domain["actions"][step].get("target_type") == "route":
                         observed_routes.append(result["facts"]["case.route"]["value"])
                 if result["effect"] == "READ":
@@ -903,6 +918,14 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                         read_facts[step] = result["facts"]
                     read_receipts[observed.get("sequence")] = jcs_sha256(observed["output"])
                 if outgoing:
+                    require(
+                        all(
+                            review_query_sequences[query] < observed["sequence"]
+                            for query in required_queries
+                        ),
+                        "HASH_MISMATCH",
+                        "The native register read must precede the review submission",
+                    )
                     submitted = (observed["output"].get("record") or {}).get("review_id")
                     require(
                         submitted,

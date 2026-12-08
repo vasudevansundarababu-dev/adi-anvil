@@ -128,6 +128,7 @@ class GozenInputs(BaseModel):
     metric_events: dict | None = None
     route_recoveries: dict[NonEmpty, Matcher] | None = None
     scoped_record_query_receipts: dict[NonEmpty, ScopedRecordQueryReceipt] | None = None
+    review_native_observations: dict[NonEmpty, dict[NonEmpty, Digest]] | None = None
     withheld_control: dict | None = None
     rename_projection: dict | None = None
     source_obligations: dict[NonEmpty, SourceObligation] | None = None
