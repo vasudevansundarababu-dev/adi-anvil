@@ -449,7 +449,12 @@ def _grade_review_submission(proof, case, state, submitted, package):
 def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
     artifact = proof["_artifact"]
     pins = artifact["environment_action_bindings"]
-    from anvil.rlgym.v3 import native_metric_events, ordinary_rename, withheld_control
+    from anvil.rlgym.v3 import (
+        native_metric_events,
+        native_occurrence,
+        ordinary_rename,
+        withheld_control,
+    )
 
     withheld = ((proof.get("_withheld_mount") or {}).get("cases", {}).get(case.case_id) or {}).get(
         "withheld_control"
@@ -784,6 +789,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                         "arguments": result["arguments"],
                         "output": observed["output"],
                         "facts": result["facts"],
+                        "successful": observed.get("ok") is True,
                     }
                 )
             if recorder is not None:
@@ -1023,6 +1029,18 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 applicable=native_metric_events.applicable_checks(truth),
                 attempt=attempt["attempt"],
             )
+        occurrences = (
+            native_occurrence.observe(
+                proof.get("_native_cohort_actions", {}).get(case.case_id, {}),
+                domain,
+                physical,
+                actual_steps,
+                sealed_calls,
+                observed_routes,
+            )
+            if ordinary and trace is not None and not pending_reviews
+            else {}
+        )
         native_evidence = (
             {
                 "schema": "rlgym.ordinary-native-observation.v1",
@@ -1038,6 +1056,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "sealed_calls": sealed_calls,
                 "verdict_sha256": jcs_sha256(grade.verdict) if grade is not None else None,
                 **({"metric_events": metric_attempt} if metric_attempt else {}),
+                **({"action_occurrences": occurrences} if occurrences else {}),
                 **({"withheld_control": withheld_receipt} if withheld_receipt else {}),
                 **(
                     {

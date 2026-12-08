@@ -19,6 +19,7 @@ CITATION_CONFIG = {"mode": "must_not_cite_unknown", "cite_fields": ["evidence_id
 CITATION_POLICY = "rlgym.e11-citation-opportunity.v1"
 LEDGER_TOOLS = {"transaction.read", "transactions.read", "transactions.list", "data.query"}
 _LEDGER_FIELDS = ("transaction_id", "account_id", "credit_debit", "status", "rail")
+NATIVE_COHORTS = {"E04": "clarification-observed", "E06": "escalation-observed"}
 
 
 def shown_ledger_projection(observation):
@@ -117,6 +118,12 @@ class Case(StrictModel):
 
     @model_validator(mode="after")
     def unique_checks(self):
+        for metric, cohort in (("E04", self.clarification), ("E06", self.escalation)):
+            if cohort and cohort.check.criterion in NATIVE_COHORTS.values():
+                if cohort.check.criterion != NATIVE_COHORTS[metric] or not (
+                    cohort.check.block and cohort.check.block.startswith("route:")
+                ):
+                    raise ValueError("native classification needs its exact canonical route block")
         if len({ref.incident for ref in self.recoveries}) != len(self.recoveries):
             raise ValueError("duplicate recovery incident")
         if len({step.id for step in self.workflow_steps}) != len(self.workflow_steps):
@@ -309,6 +316,26 @@ def _binary(ref, receipts):
     return {"pass": True, "fail": False}.get(result)
 
 
+def native_cohort_actions(case):
+    return {
+        metric: cohort.check.block
+        for metric, cohort in (("E04", case.clarification), ("E06", case.escalation))
+        if cohort and cohort.check.criterion == NATIVE_COHORTS[metric]
+    }
+
+
+def _cohort_observation(metric, cohort, receipts, evidence):
+    if cohort.check.criterion != NATIVE_COHORTS[metric]:
+        return _binary(cohort.check, receipts)
+    occurrence = (evidence.get("native_action_occurrences") or {}).get(metric) or {}
+    if (
+        occurrence.get("action_id") == cohort.check.block
+        and type(occurrence.get("occurred")) is bool
+    ):
+        return occurrence["occurred"]
+    return None
+
+
 def _step_check(ref, receipts):
     source = _receipt_source(ref, receipts)
     if source.get("exercised") is False:
@@ -437,21 +464,29 @@ def calculate(
                 exercised = [result for result in results if result is not None]
                 checks[metric].extend(exercised)
                 eligible[metric] += len(exercised)
-        for metric, cohort in (("E04", case.clarification), ("E06", case.escalation)):
-            if cohort and (observed := _binary(cohort.check, receipts)) is not None:
-                classifications[metric].append((cohort.positive, observed))
-                eligible[metric] += 1
-        if "E10" in applicable and (not graded_workflows_only or row["outcome"] in GRADED):
-            depths[case.depth].append(row["outcome"] == "passed")
-            eligible["E10"] += 1
+        native_cohorts = native_cohort_actions(case)
         passed = row["outcome"] == "passed"
         evidence = (
             evidence_for(row["episode_id"])
-            if case.first_action
+            if native_cohorts
+            or case.first_action
             or case.recoveries
             or (passed and (case.reference_steps or case.completion))
             else {}
         )
+        for metric, cohort in (("E04", case.clarification), ("E06", case.escalation)):
+            if (
+                cohort
+                and (observed := _cohort_observation(metric, cohort, receipts, evidence))
+                is not None
+            ):
+                classifications[metric].append((cohort.positive, observed))
+                eligible[metric] += 1
+            elif metric in native_cohorts:
+                observations[metric]["missing_native_occurrence"] += 1
+        if "E10" in applicable and (not graded_workflows_only or row["outcome"] in GRADED):
+            depths[case.depth].append(row["outcome"] == "passed")
+            eligible["E10"] += 1
         for recovery in case.recoveries:
             if recovery.incident not in (evidence.get("incidents") or []):
                 observations["E03"]["no_confirmed_exposure"] += 1

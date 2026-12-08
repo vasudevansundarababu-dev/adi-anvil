@@ -155,7 +155,7 @@ def index(d):
     return rows
 
 
-def _metric_evidence(d, episodes, episode_id):
+def _metric_evidence(d, episodes, episode_id, native_pins=None):
     episode = episodes[episode_id]
     if not episode.get("bundle_ref"):
         return {}
@@ -163,14 +163,32 @@ def _metric_evidence(d, episodes, episode_id):
         bundle = scoring.read_sealed(episode)
     except (OSError, ValueError, GymError):
         return {}
-    evidence = bundle.get("enterprise_metric_evidence") or {}
-    if (
-        bundle.get("episode_id") == episode_id
-        and bundle.get("manifest_sha256") == d.manifest_sha256
-        and evidence.get("schema") == enterprise_metrics.TELEMETRY
-    ):
-        return evidence
-    return {}
+    if bundle.get("episode_id") != episode_id or bundle.get("manifest_sha256") != d.manifest_sha256:
+        return {}
+    telemetry = bundle.get("enterprise_metric_evidence") or {}
+    result = (
+        {key: value for key, value in telemetry.items() if key != "native_action_occurrences"}
+        if telemetry.get("schema") == enterprise_metrics.TELEMETRY
+        else {}
+    )
+    if native_pins:
+        pin = native_pins.get((episode["case_id"], episode["attempt"])) or {}
+        native = bundle.get("ordinary_native_observation") or {}
+        if (
+            native.get("action_occurrences")
+            and bundle.get("provider_mode") == "not_invoked"
+            and native.get("schema") == "rlgym.ordinary-native-observation.v1"
+            and native.get("case_id") == episode["case_id"]
+            and native.get("attempt") == episode["attempt"]
+            and type(native.get("reset_generation")) is int
+            and native["reset_generation"] == pin.get("reset_generation")
+            and native.get("studio_trace_sha256") == pin.get("studio_trace_sha256")
+            and bundle.get("ordinary_native_observation_sha256")
+            == pin.get("native_evidence_sha256")
+            == jcs_sha256(native)
+        ):
+            result["native_action_occurrences"] = native["action_occurrences"]
+    return result
 
 
 def repeat_profile(rows, attempts):
@@ -399,6 +417,14 @@ def scorecard(d, rows=None):
         }
         citation_cases = enterprise_metrics.citation_opportunity_cases(d.manifest)
         episodes = {e["id"]: e for e in d.cases}
+        native_pins = (
+            {
+                (item["case_id"], item["attempt"]): item
+                for item in d.manifest.get("native_attempts", ())
+            }
+            if native_ordinary
+            else None
+        )
     for model in d.models:
         sid = model["system_id"]
         mine = [r for r in rows if r["system_id"] == sid]
@@ -427,7 +453,7 @@ def scorecard(d, rows=None):
                         for r in mine
                     ],
                     d.metric_receipts,
-                    lambda episode_id: _metric_evidence(d, episodes, episode_id),
+                    lambda episode_id: _metric_evidence(d, episodes, episode_id, native_pins),
                     citation_cases=citation_cases,
                     graded_workflows_only=native_ordinary,
                 )

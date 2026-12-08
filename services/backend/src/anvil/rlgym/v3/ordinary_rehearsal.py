@@ -121,6 +121,7 @@ def load_query_snapshot(digest):
 
 
 def native_inputs(ws, check):
+    from anvil.rlgym import enterprise_metrics
     from anvil.rlgym.v3 import governed_worker, ordinary_query_replays
 
     run = check["_ordinary"]
@@ -152,6 +153,10 @@ def native_inputs(ws, check):
         "_artifact_sha256": envelope["pddl_domain"]["sha256"],
         "_readable_tables": tables,
         "_compiled": check["_activation"],
+        "_native_cohort_actions": {
+            case.case_id: enterprise_metrics.native_cohort_actions(case)
+            for case in enterprise_metrics.Profile.model_validate(run["protocol"]).cases
+        },
         "_compile_inputs": compile_inputs,
         "_load_query_snapshot": load_snapshot,
         "_query_invalid_by_case": invalid,
