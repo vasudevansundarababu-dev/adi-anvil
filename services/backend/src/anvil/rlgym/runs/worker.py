@@ -792,10 +792,15 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
             "CONTENT_BLOCKED", "The governed episode provider differs from the sealed run mode"
         )
     caller = None
+    resolved_grading = None
     if live:
         if not governed_worker.provider_available([model]):
             raise GymError(
                 "CONTENT_BLOCKED", "The governed live transport or private grader is unavailable"
+            )
+        with system_scope(ws) as c:
+            resolved_grading = governed_worker.resolve_live_grading(
+                c, ws, episode, manifest, (instance or {}).get("env")
             )
 
         def before_dispatch(reservation):
@@ -832,7 +837,11 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
                 actor or {},
                 session,
                 limits.for_run(manifest["template"])["tool_calls"],
-                **({"live_provider": caller} if caller is not None else {}),
+                **(
+                    {"live_provider": caller, "resolved_grading": resolved_grading}
+                    if caller is not None
+                    else {}
+                ),
             )
     finally:
         session.close()

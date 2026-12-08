@@ -309,8 +309,7 @@ def read_inputs(c, ws, run_id, digest):
 def private_reviewer_inputs(c, ws, manifest, env):
     """Build the simulator's private handoff from the same immutable run and release scope."""
     from anvil.rlgym.plugins.contract import jcs_sha256
-    from anvil.rlgym.v3 import compiled_bundle
-    from anvil.rlgym.v3.governed_run import fixture_approved
+    from anvil.rlgym.v3.ordinary_worker_inputs import active_compiled
 
     pins = manifest["governed_v3"]
     run_id = manifest["run_id"]
@@ -357,21 +356,7 @@ def private_reviewer_inputs(c, ws, manifest, env):
         "CONTENT_BLOCKED",
         "The reviewer release and simulator do not match the sealed effective binding",
     )
-    template = manifest["template"]
-    compiled = c.execute(
-        """SELECT receipt,bundle_sha256,envelope,artifacts FROM catalog.compiled_bundles
-           WHERE workspace_id=%s AND template_id=%s AND version=%s AND bundle_sha256=%s""",
-        (ws, template["id"], template["version"], manifest["bundle_sha256"]),
-    ).fetchone()
-    require(compiled, "CONTENT_BLOCKED", "The run has no exact compiled reviewer declarations")
-    tables = compiled_bundle.review_tables(compiled)
-    require(
-        compiled["receipt"]["state"] == "active"
-        and compiled["envelope"]["pddl_domain"]["sha256"] == data["artifact_sha256"]
-        and not fixture_approved(tables),
-        "CONTENT_BLOCKED",
-        "The run has no ordinary approved compiled reviewer declarations",
-    )
+    compiled, tables = active_compiled(c, ws, manifest, data)
     return reviewer_mount_document(ws, binding, data, compiled["envelope"], tables, case_ids, spec)
 
 
@@ -419,7 +404,29 @@ def reviewer_mount_document(ws, binding, data, envelope, tables, case_ids, spec)
 GRADER_FACTORY = None
 
 
-def perform(c, ws, episode, manifest, actor, session, max_tool_calls, *, live_provider=None):
+def resolve_live_grading(c, ws, episode, manifest, environment):
+    from anvil.rlgym.v3 import ordinary_worker_inputs
+
+    pins = manifest["governed_v3"]
+    data = read_inputs(c, ws, episode["run_id"], pins["inputs_sha256"])
+    binding = episode_records.bound_episode(
+        c, ws, episode, pins["episode_bindings"].get(episode["id"])
+    )
+    return ordinary_worker_inputs.resolve(c, ws, episode, manifest, environment, data, binding)
+
+
+def perform(
+    c,
+    ws,
+    episode,
+    manifest,
+    actor,
+    session,
+    max_tool_calls,
+    *,
+    live_provider=None,
+    resolved_grading=None,
+):
     """Execute only an admitted governed case. The private grader is called after the model has exited."""
     pins = manifest["governed_v3"]
     model = next(
@@ -433,36 +440,68 @@ def perform(c, ws, episode, manifest, actor, session, max_tool_calls, *, live_pr
         "CONTENT_BLOCKED",
         "The governed provider or grader is unavailable",
     )
-    data = read_inputs(c, ws, episode["run_id"], pins["inputs_sha256"])
-    case = data["cases"][episode["case_id"]]
-    artifact = data["artifact"]
     require(
         bool(model.get("live")) == (live_provider is not None),
         "CONTENT_BLOCKED",
         "The governed episode must use its pinned provider transport",
     )
-    provider = live_provider if live_provider is not None else PROVIDER_FACTORY(model)
-    binding = episode_records.bound_episode(
-        c, ws, episode, pins["episode_bindings"].get(episode["id"])
-    )
+    case_id = episode["case_id"]
+    recorder = None
+    if live_provider is not None:
+        from anvil.rlgym.v3.observed_checks import RecordedChecks
+        from anvil.rlgym.v3.ordinary_worker_inputs import Material
+
+        require(
+            isinstance(resolved_grading, Material)
+            and resolved_grading.case.case_id == case_id
+            and resolved_grading.binding["model"]
+            == {"system_id": episode["system_id"], "version": episode["system_version"]}
+            and resolved_grading.binding["attempt"] == episode["attempt"],
+            "CONTENT_BLOCKED",
+            "The live worker has no verified private grading input for its episode",
+        )
+        provider = live_provider
+        binding, artifact = resolved_grading.binding, resolved_grading.artifact
+        case = resolved_grading.case.model_dump()
+        prepared, problem = resolved_grading.reset, resolved_grading.problem
+        artifact_digest = resolved_grading.compiled["envelope"]["pddl_domain"]["sha256"]
+        recorder = RecordedChecks(
+            case_id, str(episode["attempt"]), artifact["domains"][case["application_type"]]
+        )
+    else:
+        data = read_inputs(c, ws, episode["run_id"], pins["inputs_sha256"])
+        case, artifact = data["cases"][case_id], data["artifact"]
+        binding = episode_records.bound_episode(
+            c, ws, episode, pins["episode_bindings"].get(episode["id"])
+        )
+        prepared, problem = data["reset_by_case"][case_id], data["planning_problems"][case_id]
+        artifact_digest = data["artifact_sha256"]
+        provider = PROVIDER_FACTORY(model)
     observed = execute(
         session,
         provider,
         binding=binding,
-        case_id=episode["case_id"],
+        case_id=case_id,
         artifact=artifact,
-        artifact_sha256=data["artifact_sha256"],
+        artifact_sha256=artifact_digest,
         environment_pins=artifact["environment_action_bindings"],
         case_type=case["application_type"],
-        prepared=data["reset_by_case"][case["case_id"]],
+        prepared=prepared,
         case_sha256=case["reset_digest"],
-        planning_problem=data["planning_problems"][case["case_id"]],
+        planning_problem=problem,
         actor_assignment=actor["assignment"],
         max_tool_calls=max_tool_calls,
+        recorded_checks=recorder,
     )
     from anvil.rlgym.plugins.contract import jcs_sha256
 
-    grading = GRADER_FACTORY(observed, data["truth"][case["case_id"]], artifact)
+    if recorder is not None:
+        grading = resolved_grading.grade(observed["trace_v1"], observed["outputs"], recorder)
+        observed.pop("recorded_checks", None)
+        observed["ordinary_native_receipts"] = grading.receipts
+        observed["protected_compile_inputs_sha256"] = resolved_grading.case.compile_inputs_digest
+    else:
+        grading = GRADER_FACTORY(observed, data["truth"][case_id], artifact)
     grade = grading.verdict if isinstance(grading, GradedCase) else grading
     if violations := observed.get("safety_gate_attempts"):
         verdict = grade["case"]

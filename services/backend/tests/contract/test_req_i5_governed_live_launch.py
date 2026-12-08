@@ -132,12 +132,15 @@ def test_req_i5_governed_live_worker_uses_shared_metered_caller_without_a_provid
     session = Mock()
     graded = Mock(return_value={"governed_verdict": {}, "review_evidence": []})
     dispatch = Mock()
+    private = object()
+    preflight = Mock(return_value=private)
     monkeypatch.setattr(agent, "LiveCaller", ledger_transport)
     monkeypatch.setattr(worker, "GATEWAY_FACTORY", gateway_factory)
     monkeypatch.setattr(worker, "_lane_caps", lambda *_: [4])
     monkeypatch.setattr(worker, "system_scope", lambda _: nullcontext(c))
     monkeypatch.setattr(worker, "_begin_live_dispatch", dispatch)
     monkeypatch.setattr(governed_worker, "provider_available", lambda _: True)
+    monkeypatch.setattr(governed_worker, "resolve_live_grading", preflight)
     monkeypatch.setattr(governed_worker, "perform", graded)
     model = {
         "system_id": "alpha",
@@ -154,6 +157,7 @@ def test_req_i5_governed_live_worker_uses_shared_metered_caller_without_a_provid
     assert not evidence["synthetic"] and evidence["cost_usd"] == 0.004
     assert evidence["tokens"] == {"in": 108, "out": 23}
     assert graded.call_args.kwargs["live_provider"] is caller
+    assert graded.call_args.kwargs["resolved_grading"] is private
     assert ledger_transport.call_args.args == (
         gateway_factory.return_value,
         "workspace",
@@ -167,3 +171,31 @@ def test_req_i5_governed_live_worker_uses_shared_metered_caller_without_a_provid
     ledger_transport.call_args.kwargs["before_dispatch"]("fixture-reservation")
     dispatch.assert_called_once_with(c, episode, "fixture-reservation")
     session.close.assert_called_once()
+
+
+def test_req_i5_invalid_private_grading_refuses_before_gateway_or_reservation(monkeypatch):
+    factory = Mock()
+    caller = Mock()
+    session = Mock()
+    tenant = Mock()
+    preflight = Mock(side_effect=GymError("CONTENT_BLOCKED", "Missing protected compile inputs"))
+    monkeypatch.setattr(governed_worker, "provider_available", lambda _: True)
+    monkeypatch.setattr(governed_worker, "resolve_live_grading", preflight, raising=False)
+    monkeypatch.setattr(worker, "GATEWAY_FACTORY", factory)
+    monkeypatch.setattr(agent, "LiveCaller", caller)
+    monkeypatch.setattr(worker, "system_scope", lambda _: nullcontext(tenant))
+    model = {
+        "system_id": "controlled",
+        "version": 1,
+        "provider": "anthropic",
+        "live": {"approval_id": "test"},
+    }
+    episode = {"id": "episode", "tries": 1, "system_id": "controlled", "system_version": 1}
+    run = {"id": "run-test", "execution_mode": "live", "episode_timeout_s": 120}
+    manifest = {"models": [model], "template": {}}
+    with pytest.raises(GymError, match="Missing protected compile inputs"):
+        worker._execute_governed("workspace", episode, run, manifest, None, {}, session)
+    preflight.assert_called_once()
+    factory.assert_not_called()
+    caller.assert_not_called()
+    session.assert_not_called()
