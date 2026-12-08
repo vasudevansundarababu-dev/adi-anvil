@@ -100,6 +100,7 @@ def project(data):
     counts = Counter()
     matrix = Counter()
     failure_map = None
+    invalid_checks = Counter()
     missing = unavailable("No verified v3 verdict was saved for this episode")
     ordered = {
         case_id: index
@@ -142,6 +143,12 @@ def project(data):
                 row["failure_primary"] = causes["primary"]
                 row["failure_checks"] = causes["checks"]
             case = verdict["case"]
+            invalid = sealed.get("governed_invalid_checks") or {}
+            if case["status"] in {"INVALID", "EXCLUDED"} and invalid.get(
+                "verdict_sha256"
+            ) == jcs_sha256(verdict):
+                row["invalid_checks"] = invalid["checks"]
+                invalid_checks.update(item["reason"] for item in invalid["checks"])
             plan = case["plan"]
             adherence = plan["adherence"]
             followed = (
@@ -170,6 +177,16 @@ def project(data):
         "rows": rows,
         "verdict_counts": dict(sorted(counts.items())),
         **({"failure_code_mapping": failure_map} if failure_map else {}),
+        **(
+            {
+                "record_set_replay": {
+                    "invalid_checks": sum(invalid_checks.values()),
+                    "reasons": dict(invalid_checks),
+                }
+            }
+            if invalid_checks
+            else {}
+        ),
         "plan_matrix": [
             {"valid": valid, "followed": followed, "episodes": matrix[(valid, followed)]}
             for valid in (True, False)

@@ -197,6 +197,10 @@ def render(view, appendix):
             f"<p>Failure-code mapping v{e(mapping['version'])} "
             f"<span class='mono'>{e(mapping['sha256'])}</span></p>"
         )
+    if replay := h.get("record_set_replay"):
+        protocol_note += (
+            f"<p>Record-set checks with invalid replay evidence {e(replay['invalid_checks'])}</p>"
+        )
     provenance = (
         f"<p>Manifest <span class='mono'>{e(h['manifest_sha256'])}</span></p>"
         f"<p>Report {e(appendix['revision'])} · view <span class='mono'>{e(appendix['view_sha256'])}</span></p>"

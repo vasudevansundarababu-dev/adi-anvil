@@ -76,6 +76,7 @@ class GozenInputs(BaseModel):
     deferred: dict[str, bool] | None = None
     policy_facts: dict | None = None
     missing_policy_facts: list[NonEmpty] | None = None
+    query_replays: dict[str, dict] | None = None
 
 
 class CaseCompileInputs(BaseModel):

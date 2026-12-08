@@ -92,6 +92,28 @@ def problems(config):
     return []
 
 
+def verified_reference(config, replay, pinned):
+    from anvil.rlgym.scoring import kinds
+
+    snapshot = replay["snapshot"]
+    if jcs_sha256(snapshot) != replay["snapshot_sha256"]:
+        raise ValueError("The replay snapshot does not match its pin")
+    columns = config["key_columns"]
+    expected = _by_key(
+        _replay(
+            snapshot,
+            replay["query"],
+            kinds._SQLITE_READS,
+            kinds._UNSTABLE | frozenset(kinds._TIME_FUNCTIONS) | frozenset(kinds._CURRENT),
+            kinds._SQLITE_STEPS,
+        ),
+        columns,
+    )
+    if expected != _by_key(pinned, columns):
+        raise ValueError("The replay result differs from pinned case truth")
+    return expected
+
+
 def grade(config, evidence, key, context):
     from anvil.rlgym.scoring import kinds
 
@@ -104,25 +126,15 @@ def grade(config, evidence, key, context):
             "blocked", None, None, "The selected check has no verified replay binding"
         )
     try:
-        snapshot = replay["snapshot"]
-        if jcs_sha256(snapshot) != replay["snapshot_sha256"]:
-            return kinds._line("blocked", None, None, "The replay snapshot does not match its pin")
-        expected = _by_key(
-            _replay(
-                snapshot,
-                replay["query"],
-                kinds._SQLITE_READS,
-                kinds._UNSTABLE | frozenset(kinds._TIME_FUNCTIONS) | frozenset(kinds._CURRENT),
-                kinds._SQLITE_STEPS,
-            ),
-            columns,
-        )
-        if expected != _by_key(kinds.resolve(key, config["from_key"]), columns):
-            return kinds._line(
-                "blocked", None, None, "The replay result differs from pinned case truth"
-            )
-    except (KeyError, TypeError, ValueError, sqlite3.Error):
-        return kinds._line("blocked", None, None, "The pinned replay could not be verified")
+        expected = verified_reference(config, replay, kinds.resolve(key, config["from_key"]))
+    except (KeyError, TypeError, ValueError, sqlite3.Error) as exc:
+        reason = str(exc)
+        if reason not in (
+            "The replay snapshot does not match its pin",
+            "The replay result differs from pinned case truth",
+        ):
+            reason = "The pinned replay could not be verified"
+        return kinds._line("blocked", None, None, reason)
     try:
         actual = _by_key(kinds.resolve(evidence.get("final"), config["field"]), columns)
     except (KeyError, TypeError, ValueError):

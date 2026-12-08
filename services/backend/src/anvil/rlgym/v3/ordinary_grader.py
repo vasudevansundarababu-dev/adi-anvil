@@ -2,13 +2,22 @@
 
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.v3 import compiled_bundle, plan_validate
+from anvil.rlgym.v3 import compiled_bundle, ordinary_query_replays, plan_validate
 from anvil.rlgym.v3.fixture_evaluators import plugin_adapter
-from anvil.rlgym.v3.grade import PATH_PARTS, grade_case
+from anvil.rlgym.v3.grade import PATH_PARTS, GradedCase, grade_case
 
 
 def grade(
-    *, compiled, protected, protected_sha256, case_truth, trace, outputs, execution, manifests
+    *,
+    compiled,
+    protected,
+    protected_sha256,
+    case_truth,
+    trace,
+    outputs,
+    execution,
+    manifests,
+    load_snapshot=None,
 ):
     """Resolve only exact Studio inputs. The harness supplies the observed call and check events."""
     tables = compiled_bundle.review_tables(compiled)
@@ -70,8 +79,15 @@ def grade(
             "HASH_MISMATCH",
             "A policy graph does not match its compiled pin",
         )
+    query_replays, invalid = ordinary_query_replays.prepare(
+        inputs,
+        artifact.get("environment_action_bindings", {}),
+        envelope,
+        case_truth,
+        load_snapshot,
+    )
     evaluate_plugin = plugin_adapter(compiled["artifacts"], {"compile_inputs": inputs}, manifests)
-    return grade_case(
+    grading = grade_case(
         trace,
         case_truth,
         checks,
@@ -89,9 +105,15 @@ def grade(
                 if action and action.startswith("check:")
             },
             "execution_goal_reached": status["goal_reached"],
+            "query_replays": query_replays,
         },
         plugin_grade=evaluate_plugin,
+        harness_fault=bool(invalid),
     )
+    if not invalid:
+        return grading
+    verdict = {**grading.verdict, "case": {**grading.verdict["case"], "status": "INVALID"}}
+    return GradedCase(verdict, {}, invalid_checks=invalid)
 
 
 def _checks(tables, envelope, domain, truth):
@@ -122,10 +144,7 @@ def _checks(tables, envelope, domain, truth):
         }
         require(
             not relevant
-            or (
-                configs[cid]["kind"] not in {"state", "query_result_equivalence", "judge"}
-                and set(paths) <= set(PATH_PARTS)
-            ),
+            or (configs[cid]["kind"] not in {"state", "judge"} and set(paths) <= set(PATH_PARTS)),
             "CONTENT_BLOCKED",
             "An ordinary check needs an independently qualified state, query, claim or judge evaluator",
             check_id=cid,
