@@ -1,0 +1,13 @@
+{
+  "aml-uc1": {
+    "trigger": {
+      "source": {
+        "sha256": "36c5393251efc12b7c2faed7f1997d6ecd2913b827b5f88db26345ebca1e1437",
+        "locator": "worksheet 2 B8 and B10; worksheet 3 A27",
+        "translation_entry_sha256": "e436e0d2e1cc1171331e0e0911c2b2a379392705ae9b96ed81a155e969849d25"
+      },
+      "process_locator": "SOP-L1-TRIAGE step 3, v0.4 paragraphs 12–15",
+      "clause_id": "SOP-L1-TRIAGE"
+    }
+  }
+}

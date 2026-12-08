@@ -421,10 +421,10 @@ def criterion_check_problems(profile):
                 f"criterion {cid}: its check's summary is 1–{SUMMARY_MAX} characters of plain words"
             )
         kind, params = check.get("kind"), check.get("params")
-        if kind not in kinds.IN_PROCESS:
+        if kind not in kinds.V2_IN_PROCESS:
             out.append(
                 f"criterion {cid}: its check's kind {kind!r} is not one the RL Gym grades in process "
-                f"({', '.join(kinds.IN_PROCESS)})"
+                f"({', '.join(kinds.V2_IN_PROCESS)})"
             )
             continue
         if allowed is not None and kind not in allowed:

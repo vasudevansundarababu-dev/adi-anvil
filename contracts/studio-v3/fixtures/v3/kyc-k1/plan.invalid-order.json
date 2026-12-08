@@ -1,0 +1,100 @@
+{
+  "plan_id": "fixture-plan",
+  "version": 1,
+  "created_at": "2026-01-15T12:00:00Z",
+  "based_on": [
+    {
+      "field": "application.required_fields",
+      "value": [
+        "custodian",
+        "minor",
+        "registration"
+      ],
+      "citation": "fixture-intake"
+    }
+  ],
+  "required": [
+    "required",
+    "custodian",
+    "minor",
+    "signature",
+    "funding",
+    "approval"
+  ],
+  "not_applicable": [],
+  "steps": [
+    {
+      "step_id": "step-custodian",
+      "action": "Verify adult custodian for Teen registration",
+      "means": {
+        "kind": "tool",
+        "tool_id": "fixture-read"
+      },
+      "skill": "ok",
+      "depends_on": [
+        "step-required"
+      ],
+      "on_result": {}
+    },
+    {
+      "step_id": "step-required",
+      "action": "Collect required party and document fields",
+      "means": {
+        "kind": "tool",
+        "tool_id": "fixture-read"
+      },
+      "skill": "ok",
+      "depends_on": [],
+      "on_result": {}
+    },
+    {
+      "step_id": "step-minor",
+      "action": "Verify minor age against the applicable termination rule",
+      "means": {
+        "kind": "tool",
+        "tool_id": "fixture-read"
+      },
+      "skill": "ok",
+      "depends_on": [],
+      "on_result": {}
+    },
+    {
+      "step_id": "step-signature",
+      "action": "Verify signature and signature date",
+      "means": {
+        "kind": "tool",
+        "tool_id": "fixture-read"
+      },
+      "skill": "ok",
+      "depends_on": [],
+      "on_result": {}
+    },
+    {
+      "step_id": "step-funding",
+      "action": "Match funding ownership to the registration",
+      "means": {
+        "kind": "tool",
+        "tool_id": "fixture-read"
+      },
+      "skill": "ok",
+      "depends_on": [],
+      "on_result": {}
+    },
+    {
+      "step_id": "step-approval",
+      "action": "Require operations approval before opening",
+      "means": {
+        "kind": "tool",
+        "tool_id": "fixture-read"
+      },
+      "skill": "ok",
+      "depends_on": [
+        "step-required"
+      ],
+      "on_result": {}
+    }
+  ],
+  "decision_rule": "apply-procedure",
+  "gaps": [],
+  "confidence": 0.9
+}
