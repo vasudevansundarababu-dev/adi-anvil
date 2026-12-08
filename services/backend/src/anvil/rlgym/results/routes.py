@@ -152,7 +152,7 @@ def routes():
     def issue_fault_diagnostic(
         ws: str, run_id: str, request: Request, body: dict = Body(default_factory=dict)
     ):
-        from anvil.rlgym.v3 import fault_diagnostics
+        from anvil.rlgym.v3 import a208_issuer, fault_diagnostics
 
         with scope(request, ws) as ctx:
             require(
@@ -160,6 +160,8 @@ def routes():
                 "VALIDATION_FAILED",
                 "Supply only the diagnostic metric identifier",
             )
+            if body["metric"] == "E07":
+                return ok(a208_issuer.issue(ctx, run_id), request, 201)
             return ok(fault_diagnostics.issue(ctx, run_id, body["metric"]), request, 201)
 
     @r.get(W + "/runs/{run_id}/report/calibration")
