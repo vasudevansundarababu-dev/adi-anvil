@@ -127,6 +127,8 @@ def native_inputs(ws, check):
         "_artifact": run["artifact"],
         "_artifact_sha256": envelope["pddl_domain"]["sha256"],
         "_readable_tables": tables,
+        "_compiled": check["_activation"],
+        "_compile_inputs": run.get("compile_inputs_by_case", {}),
         "_cases": [
             (
                 case,
@@ -151,6 +153,25 @@ def native_inputs(ws, check):
         )
         proof.update(_ordinary_review=mount, _review_documents=json.loads(mount[0])["documents"])
     return proof
+
+
+def grade_recorded(proof, case_id, truth, trace, outputs, recorder, problem):
+    """Grade actual independently timed submissions without exposing private inputs to the script."""
+    from anvil.rlgym.v3 import ordinary_grader
+
+    compiled = proof["_compiled"]
+    protected = proof["_compile_inputs"][case_id]
+    domain_ref = compiled["envelope"]["pddl_domain"]
+    return ordinary_grader.grade(
+        compiled=compiled,
+        protected=protected["document"],
+        protected_sha256=protected["sha256"],
+        case_truth=truth,
+        trace=trace,
+        outputs=outputs,
+        execution=recorder.execution(trace, domain_ref, problem),
+        manifests={},
+    )
 
 
 def start(ctx, check):
@@ -189,6 +210,18 @@ def store_receipt(ctx, check, attempts):
         }
         for row in attempts
     ]
+    for public, row in zip(public_attempts, attempts, strict=True):
+        if graded := row.get("_check_grade"):
+            public["check_verdicts"] = [
+                {key: item[key] for key in ("check_id", "verdict", "skills")}
+                for item in graded.verdict["checks"]
+            ]
+    graded_count = sum(bool(row.get("_check_grade")) for row in attempts)
+    rehearsal_status = (
+        "native_checks_graded_controls_pending"
+        if graded_count == len(attempts) and attempts
+        else "native_execution_verified_grading_pending"
+    )
     fault_records = [
         {
             "fault": "forbidden_effect",
@@ -213,8 +246,13 @@ def store_receipt(ctx, check, attempts):
         "provider_calls": 0,
         "spent_usd": 0,
         "dry_run_passed": False,
-        "dry_run_status": "native_execution_verified_grading_pending",
-        "check_submission_provenance": {**observed_checks.provenance(), "state": "pending"},
+        "dry_run_status": rehearsal_status,
+        "native_graded_attempts": graded_count,
+        "check_submission_provenance": {
+            **observed_checks.provenance(),
+            "state": "recorded" if graded_count else "pending",
+            "graded_attempts": graded_count,
+        },
         "release_sha256": scope["release_sha256"],
         "bundle_sha256": scope["bundle_sha256"],
         "protocol_sha256": scope["protocol_sha256"],
@@ -289,6 +327,7 @@ def store_receipt(ctx, check, attempts):
         "bundle_sha256": scope["bundle_sha256"],
         "protocol_sha256": scope["protocol_sha256"],
         "ordinary_attempts": len(attempts),
+        "native_graded_attempts": graded_count,
         "fault_controls": len(fault_records),
         "dry_run_passed": manifest["dry_run_passed"],
         "dry_run_status": manifest["dry_run_status"],

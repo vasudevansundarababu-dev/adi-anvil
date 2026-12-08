@@ -3,6 +3,7 @@
 import re
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -461,7 +462,39 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         deferred = [cid for cid in checks if f"check:{cid}" not in steps]
         physical = pins["by_type"][case.application_type]
         effects = {name: {"effect": item["effect_class"]} for name, item in physical.items()}
-        gate = PlanGate(effects, domain, row["problem"])
+        from anvil.rlgym.v3 import observed_checks
+
+        compiler_inputs = proof.get("_compile_inputs", {})
+        active_evaluators = {
+            item["check_id"]: item
+            for item in proof.get("_compiled", {}).get("envelope", {}).get("evaluator_configs", ())
+        }
+        actor_bindings = {
+            item["id"]: item
+            for item in (proof.get("_readable_tables", {}).get("authoring_procedure") or {}).get(
+                "bindings", ()
+            )
+        }
+        can_grade = bool(
+            ordinary
+            and case.case_id in compiler_inputs
+            and checks
+            and all(
+                cid in actor_bindings
+                and active_evaluators.get(cid, {}).get("kind") == "field_match"
+                for cid in checks
+            )
+            and not any(
+                domain["actions"][step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}
+                for step in steps
+            )
+        )
+        recorder = (
+            observed_checks.RecordedChecks(case.case_id, str(attempt["attempt"]), domain)
+            if can_grade
+            else None
+        )
+        gate = PlanGate(effects, domain, row["problem"], check_recorder=recorder)
         plan = fixture_trace._plan(steps, domain, checks, deferred, truth["decision"])
         require(
             gate.intercept(SUBMIT_PLAN, plan)["ok"],
@@ -470,6 +503,8 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         )
         dispatched, harness_clock = [], []
         actual_steps = []
+        trace_calls, trace_facts, trace_outputs = [], [], {}
+        actor_values, observed_routes = {}, []
         readings, submitted, package, read_receipts, attach_receipts = {}, None, None, {}, {}
         packages = pins.get("review_packages_by_type", {}).get(case.application_type, {})
         active_reviews = {
@@ -485,6 +520,18 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         identity = {key: recorded[key] for key in ("episode_id", "reset_generation")}
         for step in steps:
             if step in pins["virtual_action_ids"][case.application_type]:
+                if recorder is not None and domain["actions"][step]["effect_class"] == "CHECK":
+                    action = domain["actions"][step]
+                    cid = action["target"]
+                    result = observed_checks.scripted_check(
+                        action, actor_bindings[cid], active_evaluators[cid], actor_values
+                    )
+                    if result is not None:
+                        require(
+                            gate.intercept(observed_checks.SUBMIT_CHECK, result)["ok"],
+                            "CONTENT_BLOCKED",
+                            "The scripted actor's observed check failed the qualified harness submission",
+                        )
                 if domain["actions"][step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}:
                     review = proof.get("_review")
                     require(
@@ -578,6 +625,34 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                         "facts": result["facts"],
                     }
                 )
+            if recorder is not None:
+                from anvil.rlgym.v3.governed_worker import _call_event
+
+                call_id = f"native-{observed['sequence']}"
+                recorder.record_call(_call_event(recorder, call_id, result))
+                trace_calls.append(
+                    {
+                        "call_id": call_id,
+                        "tool": result["operation_id"],
+                        "effect": result["effect"],
+                        "at": datetime.now(UTC).isoformat(),
+                        "result_ref": call_id,
+                        "args": result["arguments"],
+                    }
+                )
+                trace_outputs[call_id] = observed["output"]
+                for field, value in result["facts"].items():
+                    if result["effect"] == "READ":
+                        actor_values[field] = value["value"]
+                    trace_facts.append(
+                        {
+                            "field": field,
+                            "value": value["value"],
+                            "citation": {"call_id": call_id, "locator": value["locator"]},
+                        }
+                    )
+                if domain["actions"][step].get("target_type") == "route":
+                    observed_routes.append(result["facts"]["case.route"]["value"])
             if result["effect"] == "READ":
                 readings[step] = observed["output"]
                 read_receipts[observed.get("sequence")] = jcs_sha256(observed["output"])
@@ -685,6 +760,34 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "The verified release has no protected review-evidence scope",
             )
             stage_one = _grade_review_submission(proof, case, state, submitted, package)
+        grade = None
+        if recorder is not None:
+            from anvil.rlgym.common import GymError
+            from anvil.rlgym.v3 import ordinary_rehearsal
+
+            trace = {
+                "calls": trace_calls,
+                "facts": trace_facts,
+                "built_tools": [],
+                "plans": gate.plans,
+                "check_results": recorder.results(),
+                "case_record_ref": case.case_id,
+                "final": {
+                    "decision": truth["decision"],
+                    "routes": observed_routes,
+                    "rationale": "Scripted procedure",
+                    "clauses": [],
+                },
+                "self_checks": [],
+                "harness_events": gate.events,
+            }
+            try:
+                grade = ordinary_rehearsal.grade_recorded(
+                    proof, case.case_id, truth, trace, trace_outputs, recorder, row["problem"]
+                )
+            except GymError as error:
+                if error.code != "CONTENT_BLOCKED":
+                    raise
         return {
             "case_id": case.case_id,
             "attempt": attempt["attempt"],
@@ -695,6 +798,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             "reset_generation": recorded["reset_generation"],
             "studio_trace_sha256": sealed["sealed_sha256"],
             "tool_count": len(dispatched),
+            **({"_check_grade": grade} if grade is not None else {}),
             **(
                 {
                     "_observations": {

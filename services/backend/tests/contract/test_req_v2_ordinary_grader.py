@@ -177,6 +177,17 @@ def test_req_v2_ordinary_grader_never_synthesizes_missing_check_event(admitted):
     assert result.failure["primary"]["code"] == "MISSING_PRECONDITION"
 
 
+def test_req_p1_a129_scripted_checks_extract_only_actor_observed_exact_fields(admitted):
+    from anvil.rlgym.v3.observed_checks import scripted_check
+
+    action = admitted["execution"].domain["actions"]["check:quality"]
+    authored = {"clauses": ["pol-1"]}
+    evaluator = {"kind": "field_match"}
+    assert scripted_check(action, authored, evaluator, {"status": "actual"})["value"] == "actual"
+    assert scripted_check(action, authored, evaluator, {"other": "cannot fill"}) is None
+    assert scripted_check(action, authored, {"kind": "rule_engine"}, {"status": "actual"}) is None
+
+
 @pytest.mark.parametrize(
     "behavior, expected",
     [

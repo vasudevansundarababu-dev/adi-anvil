@@ -42,6 +42,21 @@ def provenance():
     }
 
 
+def scripted_check(action, authored, evaluator, observed):
+    """Copy one directly observed field for a pinned exact-value check; never use private expected values."""
+    fields = action["fields"]
+    if evaluator["kind"] != "field_match" or len(fields) != 1 or fields[0] not in observed:
+        return None
+    (field,) = fields
+    return {
+        "check_id": action["target"],
+        "value": deepcopy(observed[field]),
+        "facts_used": [field],
+        "clauses": list(authored["clauses"]),
+        "confidence": 1,
+    }
+
+
 class RecordedChecks:
     def __init__(self, case_id, attempt_id, domain):
         self.case_id = case_id
