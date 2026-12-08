@@ -139,6 +139,8 @@ def _comparison(receipt, run_id, row):
         "denominator",
         "coverage",
         "breakdown",
+        "estimates",
+        "estimate_ledger_sha256",
     }
     return {
         "pair_sha256": digest,
@@ -150,6 +152,7 @@ def _comparison(receipt, run_id, row):
         "changed_cells": pair["changed_cells"],
         "rounded_display_tied": pair["rounded_display_tied"],
         "exact_target": pair["exact_target"],
+        **({key: pair[key] for key in ("exact_pricing", "changed_priced_turn") if key in pair}),
         "before": {
             code: {k: v for k, v in pair["before"][code].items() if k in visible_cells}
             for code in pair["changed_cells"]

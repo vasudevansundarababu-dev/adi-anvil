@@ -205,7 +205,7 @@ def test_req_rp1_a136_scope_verifies_issuer_manifest_before_metric_comparison(va
     )
     if variant == "tampered":
         manifest["suite"]["id"] = "another"
-    if variant == "pristine":
+    if variant in {"pristine", "priced"}:
         assert fault_pair._scope(data)["suite_scope"] == scope
     else:
         with pytest.raises(GymError, match="ordinary native scope"):

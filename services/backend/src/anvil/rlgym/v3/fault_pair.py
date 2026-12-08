@@ -12,7 +12,8 @@ from anvil.rlgym.results import benchmark, report
 
 SCHEMA = "rlgym.ordinary-fault-pair.v1"
 MODEL = "scripted-reference"
-SUPPORTED = {"E01", "E02"}
+OUTCOME_TARGETS = {"E01", "E02"}
+SUPPORTED = OUTCOME_TARGETS | {"E13"}
 _DIGEST = re.compile(r"^[a-f0-9]{64}$")
 
 
@@ -31,7 +32,7 @@ def _assignment(row):
 def compare_outcome(data, before_rows, after_rows, readback, target, case_id, attempt):
     """Recompute all observed metric changes with only the proved outcome changed."""
     require(
-        target in SUPPORTED and (attempt == 1 if target == "E01" else attempt > 1),
+        target in OUTCOME_TARGETS and (attempt == 1 if target == "E01" else attempt > 1),
         "CONTENT_BLOCKED",
         "This target and attempt do not have a qualified outcome comparison",
     )
@@ -89,6 +90,49 @@ def compare_outcome(data, before_rows, after_rows, readback, target, case_id, at
     }
 
 
+def _add_pricing(result, pricing):
+    for side in ("before", "after"):
+        result[side]["E13"] = pricing[side]
+    if changed_turn := pricing.get("changed_turn"):
+        result["changed_priced_turn"] = changed_turn
+    else:
+        result["exact_pricing"] = pricing["exact_target"]
+        result["changed_cells"] = sorted({*result["changed_cells"], "E13"})
+        result["actual_path"] = "coupled"
+
+
+def compare_price(before_rows, after_rows, before_card, after_card, pricing):
+    """A pure transcript fault may move only the separately reported scripted E13 cohort."""
+    left, right = _metrics(before_card), _metrics(after_card)
+    require(
+        [(_assignment(row), row["outcome"], row["score"]) for row in before_rows]
+        == [(_assignment(row), row["outcome"], row["score"]) for row in after_rows]
+        and left == right
+        and before_card["repeat"] == after_card["repeat"],
+        "HASH_MISMATCH",
+        "A direct E13 fault changed an ordinary outcome, metric or complete repeat group",
+    )
+    reported = [
+        {
+            item["catalog_version"]: item["usd_per_verified_success"]
+            for item in pricing[side]["estimates"]
+        }
+        for side in ("before", "after")
+    ]
+    result = {
+        "target": "E13",
+        "before": left,
+        "after": right,
+        "changed_cells": ["E13"],
+        "actual_path": "isolated",
+        "exact_target": pricing["exact_target"],
+        "rounded_display_tied": any(reported[0][key] == reported[1][key] for key in reported[0]),
+        "repeat": {"before": before_card["repeat"], "after": after_card["repeat"]},
+    }
+    _add_pricing(result, pricing)
+    return result
+
+
 def _scope(data):
     from anvil.rlgym.v3 import governed_run
 
@@ -105,9 +149,6 @@ def _scope(data):
         and not manifest.get("live_approvals")
         and not governed_run.fixture_approved(manifest)
         and not governed_run.proposed_model(manifest)
-        and not any(
-            item.get("scripted_turns_sha256") for item in manifest.get("native_attempts", ())
-        )
         and report.available(data.run, data.pass_row)
         and data.pass_row["reason"] == "initial"
         and jcs_sha256(manifest) == data.manifest_sha256
@@ -141,7 +182,7 @@ def _scope(data):
         and _digest(provenance.get("tool_sha256"))
         and not data.safety,
         "HASH_MISMATCH",
-        "This outcome-only fault pair requires a finished ordinary native scope without priced turns",
+        "A fault pair requires a finished, provider-free ordinary native scope and protocol",
     )
     return {
         key: manifest[key]
@@ -216,11 +257,11 @@ def _read_native(data, scope):
     return rows, result, identities
 
 
-def _matched_inputs(before, after, case_id, attempt):
+def _matched_inputs(before, after, case_id, attempt, *, final_changes=True):
     ignore = {"native_sha256", "studio_trace_sha256"}
     for key, left in before.items():
         right = after[key]
-        if key[2:] == (case_id, attempt):
+        if final_changes and key[2:] == (case_id, attempt):
             require(
                 left["trace"]["final"] != right["trace"]["final"],
                 "CONTENT_BLOCKED",
@@ -246,9 +287,14 @@ def _matched_inputs(before, after, case_id, attempt):
 
 
 def _calculator():
+    from anvil.rlgym.live import scripted_ledger
+    from anvil.rlgym.v3 import fault_pricing
+
     paths = (
         Path(benchmark.__file__),
         Path(enterprise_metrics.__file__),
+        Path(scripted_ledger.__file__),
+        Path(fault_pricing.__file__),
         Path(__file__),
     )
     return {source.name: sha256(source.read_bytes()).hexdigest() for source in paths}
@@ -257,6 +303,7 @@ def _calculator():
 def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target, case_id, attempt):
     """Issuer-only entry point. Read the exact same canonical views exposed by GET benchmark."""
     from anvil.rlgym.results import service
+    from anvil.rlgym.v3 import fault_pricing
 
     require(
         target in SUPPORTED and len({reference_run_id, baseline_run_id, perturbed_run_id}) == 3,
@@ -297,16 +344,15 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
         "HASH_MISMATCH",
         "Reference and diagnostic runs must use different native reset seals",
     )
-    _matched_inputs(left, right, case_id, attempt)
+    _matched_inputs(left, right, case_id, attempt, final_changes=target != "E13")
     before_view, after_view = (service.benchmark_view(data) for data in (before, after))
     require(
-        not any(
-            (view["benchmark"].get("scripted_ledger") or {}).get("status") == "measured"
-            or (view["header"].get("scripted_e13") or {}).get("status") == "measured"
+        all(
+            _metrics(view["benchmark"])["E13"]["status"] != "measured"
             for view in (before_view, after_view)
         ),
         "CONTENT_BLOCKED",
-        "A priced outcome comparison also needs the verified E13 denominator formula",
+        "An ordinary diagnostic must have no charged E13 evidence",
     )
     expected_before = benchmark.scorecard(before, before_rows)
     require(
@@ -315,9 +361,22 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
         "HASH_MISMATCH",
         "The baseline differs from the canonical calculator",
     )
-    result = compare_outcome(
-        before, before_rows, after_rows, after_view["benchmark"], target, case_id, attempt
-    )
+    pricing_before = fault_pricing.read(before, before_rows, before_view)
+    pricing_after = fault_pricing.read(after, after_rows, after_view)
+    if target == "E13":
+        result = compare_price(
+            before_rows,
+            after_rows,
+            before_view["benchmark"],
+            after_view["benchmark"],
+            fault_pricing.compare_price(pricing_before, pricing_after, case_id, attempt),
+        )
+    else:
+        result = compare_outcome(
+            before, before_rows, after_rows, after_view["benchmark"], target, case_id, attempt
+        )
+        if priced := fault_pricing.compare_outcome(pricing_before, pricing_after):
+            _add_pricing(result, priced)
     pair = {
         "schema_id": SCHEMA,
         **marker,
