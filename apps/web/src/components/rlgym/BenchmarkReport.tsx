@@ -505,6 +505,46 @@ function PilotComparison({ currentRun, workspace }: { currentRun: string; worksp
   );
 }
 
+type Gate9Readback = {
+  status: 'pending' | 'passed';
+  scoring_note: string;
+  attempts: { planned: number; passed: number };
+  metrics: { required: number; verified: string[]; missing: { id: string; status: string }[] };
+  faults: { required: number; verified_targets: string[]; missing_targets: string[] };
+  blockers: string[];
+};
+
+function Gate9Evidence({ evidence }: { evidence: Gate9Readback }) {
+  return (
+    <section aria-label="Gate 9 evidence">
+      <h4>Gate 9 · {evidence.status === 'passed' ? 'Passed' : 'Pending'}</h4>
+      <p>
+        {evidence.scoring_note} {evidence.attempts.passed} of {evidence.attempts.planned} reference
+        attempts passed.
+      </p>
+      <ul>
+        <li>
+          Metric evidence {evidence.metrics.verified.length}/{evidence.metrics.required}
+          {evidence.metrics.missing.length > 0 &&
+            ` · Missing ${evidence.metrics.missing.map(({ id }) => id).join(', ')}`}
+        </li>
+        <li>
+          Verified fault controls {evidence.faults.verified_targets.length}/
+          {evidence.faults.required}
+          {evidence.faults.missing_targets.length > 0 &&
+            ` · Missing ${evidence.faults.missing_targets.join(', ')}`}
+        </li>
+      </ul>
+      {evidence.blockers.includes('native_scoring_pass_unavailable') && (
+        <p>A completed native scoring pass is required.</p>
+      )}
+      {evidence.blockers.length === 1 && evidence.blockers[0] === 'approved_pass_missing' && (
+        <p>The evidence is complete. The reference still needs its recorded Gate 9 pass.</p>
+      )}
+    </section>
+  );
+}
+
 export function BenchmarkScorecard({ id }: { id: string }) {
   const { ws } = useGym();
   const data = useData<{
@@ -512,6 +552,7 @@ export function BenchmarkScorecard({ id }: { id: string }) {
     metrics: Metric[];
     outcomes: Record<string, Record<string, number>>;
     agent_skills?: SkillProfile;
+    gate9?: Gate9Readback;
     view?: {
       governed?: GovernedReport;
       presentation?: EnterprisePresentation;
@@ -528,10 +569,11 @@ export function BenchmarkScorecard({ id }: { id: string }) {
       <h3>Enterprise scorecard</h3>
       <Loading data={data.data} error={data.error}>
         {() => {
-          const { header, metrics, outcomes, protocol, view } = data.data!;
+          const { header, metrics, outcomes, protocol, view, gate9 } = data.data!;
           if (view?.presentation?.schema_version === 'adi.enterprise-presentation.v1') {
             return (
               <>
+                {gate9 && <Gate9Evidence evidence={gate9} />}
                 {view.header?.failure_code_mapping && (
                   <p>
                     Failure-code mapping v{view.header.failure_code_mapping.version}{' '}
@@ -561,6 +603,7 @@ export function BenchmarkScorecard({ id }: { id: string }) {
           }
           return (
             <>
+              {gate9 && <Gate9Evidence evidence={gate9} />}
               <div className="row" aria-label="Scoring coverage by model">
                 {header.models.map((model) => {
                   const counts = outcomes[model.system_id];

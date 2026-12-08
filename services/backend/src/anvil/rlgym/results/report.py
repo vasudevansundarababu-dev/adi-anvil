@@ -446,7 +446,7 @@ def partial_note(d):
     }
 
 
-def header(d):
+def header(d, *, frozen_scoring_note=False):
     m = d.manifest
     attempts = m["attempts"]
     return {
@@ -476,7 +476,7 @@ def header(d):
         **({"placeholder_note": PLACEHOLDER_NOTE} if m.get("placeholder_graded") else {}),
         "template": m["template"],
         # D-036: how episodes were scored (S7 as published, or the RL Gym's scale for runs and tasks without S7).
-        "scoring": scoring_note(m),
+        "scoring": scoring_note(m, frozen=frozen_scoring_note),
         # Owner decision 24 Nov 2026 (D-039): IDs hidden from the agent; data leaks still in this version's cases.
         "agent_view": agent_view(m),
         "suite": m["suite"],
@@ -1685,7 +1685,7 @@ def build(c, ws, run_id):
 
     d = Data(c, ws, run_id)
     view = {
-        "header": header(d),
+        "header": header(d, frozen_scoring_note=True),
         "overview": overview(d),
         "tasks": task_results(d),
         "agent": agent_performance(d),
@@ -1746,9 +1746,10 @@ def tab(c, ws, run_id, name):
             "view_sha256": archived["view_sha256"],
         }
     d, view = build(c, ws, run_id)
+    display_header = {**view["header"], "scoring": scoring_note(d.manifest)}
     if not available(d.run, d.pass_row):
         return {
-            "header": view["header"],
+            "header": display_header,
             "ready": False,
             "message": unavailable_message(d.run, d.pass_row),
         }
@@ -1758,7 +1759,7 @@ def tab(c, ws, run_id, name):
             "This run has no readiness gate: none of its tasks is graded by its own rubric",
         )
     return {
-        "header": view["header"],
+        "header": display_header,
         "ready": True,
         "tab": name,
         "view": view[name],
@@ -1821,12 +1822,15 @@ def delivered_as(c, manifest):
     return "user_message" if env and openenv.is_openenv(env) else ts["placement"]
 
 
-def scoring_note(m):
+def scoring_note(m, *, frozen=False):
     """One line on the scale the run used. D-036: S7's points and threshold when its tasks carry a profile."""
     if m.get("synthetic_control") is True and m.get("provider_mode") == "not_invoked":
         return "Scripted fixture case verdict: pass 100, fail 0. Excluded cases have no score."
     if m.get("release_scope") == "ordinary_qualified" and m.get("provider_mode") == "not_invoked":
         if m.get("dry_run_passed") is not True:
+            if not frozen and (count := m.get("native_graded_attempts", 0)) > 0:
+                total = len(m.get("native_attempts", ()))
+                return f"{count} of {total} native procedure attempts graded. Gate 9 is pending."
             return "Native procedure receipts are available. Outcome grading is pending."
         return "The qualified benchmark evaluators graded the provider-free procedure."
     profs = [t["scoring"] for t in m.get("tasks") or [] if t.get("scoring")]

@@ -54,16 +54,24 @@ def routes():
         request: Request,
         render_scope: Literal["summary", "failed", "all"] = "summary",
     ):
+        from anvil.rlgym.results import gate9
+
         with scope(request, ws) as ctx:
             d = report.Data(ctx.c, ctx.ws, run_id)
             view = service.benchmark_view(d, render_scope)
+            progress = gate9.project(d, view)
             return ok(
                 {
-                    "header": view["header"],
+                    "header": (
+                        {**view["header"], "scoring": progress["scoring_note"]}
+                        if progress is not None
+                        else view["header"]
+                    ),
                     **view["benchmark"],
                     "agent_skills": view["agent_skills"],
                     "view": view,
                     "view_sha256": report.view_sha(view),
+                    **({"gate9": progress} if progress is not None else {}),
                 },
                 request,
             )

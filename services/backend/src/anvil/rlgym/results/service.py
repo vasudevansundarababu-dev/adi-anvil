@@ -237,7 +237,7 @@ def benchmark_view(d, export_scope="summary"):
         "presentation_revision": "enterprise-benchmark.v2",
         "agent_skills": skills.benchmark_profile(d),
         "scope": export_scope,
-        "header": report.header(d),
+        "header": report.header(d, frozen_scoring_note=True),
         "benchmark": benchmark.scorecard(d, rows),
         "skills": (d.pass_row.get("skill_profile") or {}).get("profile", {}),
         "criteria": {},

@@ -1,0 +1,170 @@
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+
+from anvil.rlgym.common import GymError
+from anvil.rlgym.live import replay_meter, scripted_ledger
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.results import benchmark, gate9, report
+from anvil.rlgym.v3 import fault_receipts
+
+_MODEL = "scripted-reference"
+
+
+def _report():
+    plan = {
+        "status": "verified",
+        "plan_sha256": jcs_sha256(replay_meter.studio_plan()),
+        "manifest_sha256": "a" * 64,
+    }
+    manifest = {
+        "run_id": "run-0001",
+        "release_scope": "ordinary_qualified",
+        "provider_mode": "not_invoked",
+        "provider_calls": 0,
+        "spent_usd": 0,
+        "attempts": 2,
+        "dry_run_passed": False,
+        "native_graded_attempts": 2,
+        "native_attempts": [{}, {}],
+        "scripted_ledger_plan": plan,
+        "suite_scope": {"cases": [{"case_id": "a"}]},
+    }
+    estimates = {
+        "source": scripted_ledger.SOURCE,
+        "status": "measured",
+        "studio_plan": plan,
+        "estimates": [
+            {
+                "catalog_version": name,
+                "verified_successes": 2,
+                "scoped_attempts": 2,
+                "actual_spend_usd": 0,
+                "estimated_usd": 0.1,
+                "usd_per_verified_success": 0.05,
+            }
+            for name in scripted_ledger.PILOT_PRICE_CARDS
+        ],
+    }
+    metrics = [
+        {
+            "id": code,
+            "models": {
+                _MODEL: {
+                    "value": 0,
+                    "status": "measured",
+                    "source": (
+                        scripted_ledger.SOURCE if code in {"E15", "E16"} else "native_ordinary"
+                    ),
+                }
+            },
+        }
+        for code, *_ in benchmark.METRICS
+    ]
+    return SimpleNamespace(
+        c=object(),
+        ws="workspace",
+        run={"id": "run-0001", "state": "completed"},
+        pass_row={"finished_at": "2026-12-08T09:00:00Z", "reason": "initial"},
+        manifest=manifest,
+        manifest_sha256=jcs_sha256(manifest),
+        cases=[{"case_id": "a", "attempt": 1}, {"case_id": "a", "attempt": 2}],
+    ), {
+        "benchmark": {
+            "metrics": metrics,
+            "scripted_ledger": estimates,
+            "outcomes": {
+                _MODEL: {"assigned": 2, "rubric_graded": 2, "passed": 2},
+            },
+        }
+    }
+
+
+def _verified_faults(monkeypatch, targets):
+    monkeypatch.setattr(
+        fault_receipts,
+        "page",
+        lambda *_: {
+            "paired_coverage": {"verified_targets": list(targets), "required_targets": 16},
+            "receipt_sha256": "b" * 64,
+        },
+    )
+
+
+def test_req_rp1_gate9_reports_grades_and_remaining_pairs_without_changing_view(monkeypatch):
+    data, view = _report()
+    del view["benchmark"]["metrics"][2]["models"][_MODEL]
+    _verified_faults(monkeypatch, ["E13"])
+    before = deepcopy(view)
+    progress = gate9.project(data, view)
+    assert progress["status"] == "pending"
+    assert progress["attempts"] == {"planned": 2, "recorded": 2, "graded": 2, "passed": 2}
+    assert progress["metrics"]["missing"] == [{"id": "E03", "status": "unmeasured"}]
+    assert progress["faults"]["verified_targets"] == ["E13"]
+    assert len(progress["faults"]["missing_targets"]) == 15
+    assert "Outcome grading is pending" not in progress["scoring_note"]
+    assert view == before
+    assert progress["scoring_note"] == "2 of 2 native procedure attempts graded."
+
+
+def test_req_rp1_gate9_all_readbacks_still_require_explicit_immutable_pass(monkeypatch):
+    data, view = _report()
+    _verified_faults(monkeypatch, [code for code, *_ in benchmark.METRICS])
+    assert gate9.project(data, view)["blockers"] == ["approved_pass_missing"]
+    data.manifest["dry_run_passed"] = True
+    data.manifest_sha256 = jcs_sha256(data.manifest)
+    assert gate9.project(data, view)["status"] == "passed"
+    data.cases[1]["attempt"] = 1
+    assert gate9.project(data, view)["status"] == "pending"
+
+
+@pytest.mark.parametrize("damage", ["model_set", "usage_scope", "nonfinite", "source"])
+def test_req_rp1_gate9_requires_verified_priced_cohort_and_native_cells(monkeypatch, damage):
+    data, view = _report()
+    _verified_faults(monkeypatch, [])
+    if damage == "model_set":
+        view["benchmark"]["scripted_ledger"]["estimates"].pop()
+    elif damage == "usage_scope":
+        view["benchmark"]["scripted_ledger"]["estimates"][0]["scoped_attempts"] = 1
+    elif damage == "nonfinite":
+        view["benchmark"]["metrics"][0]["models"][_MODEL]["value"] = float("nan")
+    elif damage == "source":
+        view["benchmark"]["metrics"][0]["models"][_MODEL]["source"] = "synthetic"
+    progress = gate9.project(data, view)
+    assert [row["id"] for row in progress["metrics"]["missing"]] == [
+        "E13" if damage in {"model_set", "usage_scope"} else "E01"
+    ]
+
+
+def test_req_rp1_gate9_refuses_altered_reference_and_disregards_fixture_controls(monkeypatch):
+    data, view = _report()
+    monkeypatch.setattr(
+        fault_receipts, "page", lambda *_: {"status": "measured", "rows": [{"fault": "metric:E01"}]}
+    )
+    assert gate9.project(data, view)["faults"]["verified_targets"] == []
+    data.manifest["spent_usd"] = 1
+    with pytest.raises(GymError, match="manifest"):
+        gate9.project(data, view)
+    data.manifest_sha256 = jcs_sha256(data.manifest)
+    assert gate9.project(data, view) is None
+
+
+def test_req_rp1_gate9_scoring_note_separates_scores_and_controls_from_legacy_view_hash():
+    data, _ = _report()
+    assert report.scoring_note(data.manifest) == (
+        "2 of 2 native procedure attempts graded. Gate 9 is pending."
+    )
+    assert report.scoring_note(data.manifest, frozen=True) == (
+        "Native procedure receipts are available. Outcome grading is pending."
+    )
+
+
+@pytest.mark.parametrize(
+    "scope", [{"synthetic_control": True}, {"fault_diagnostic": {"side": "baseline"}}]
+)
+def test_req_rp1_gate9_only_projects_the_ordinary_reference(scope):
+    data, view = _report()
+    data.manifest.update(scope)
+    data.manifest_sha256 = jcs_sha256(data.manifest)
+    assert gate9.project(data, view) is None
