@@ -465,7 +465,13 @@ def admission(ctx, body):
 
 def start_api(ctx, body):
     from anvil.rlgym.runs import service as runs
-    from anvil.rlgym.v3 import fixture_reader, fixture_report, fixture_suite, mechanical_replay
+    from anvil.rlgym.v3 import (
+        fault_receipts,
+        fixture_reader,
+        fixture_report,
+        fixture_suite,
+        mechanical_replay,
+    )
 
     runs._can_run(ctx.actor)
     check = admission(ctx, body)
@@ -507,6 +513,7 @@ def start_api(ctx, body):
         ledger_id=ledger,
         safety_results=safety,
         fixture_qualification=qualification,
+        fault_controls=fault_receipts.seal(faults),
     )
     return {
         "run_id": run_id,

@@ -333,6 +333,11 @@ def start(ctx, body, check, *, launch_key=None):
             "seed_sha256": env["seed_sha256"],
         },
         "data_plan": {"case_ids": [case.case_id for case in bundle.cases]},
+        **(
+            {"suite_scope": frozen["suite_scope"], "enterprise_metrics": frozen["protocol"]}
+            if frozen.get("suite_scope")
+            else {}
+        ),
         "bundle_sha256": bundle.bundle_sha256,
         "case_origin_counts": case_manifest.provenance_counts(bundle),
         "effective_binding": {
@@ -386,8 +391,8 @@ def release_inputs(ctx, project, body, activation, tables, provenance):
     from anvil.rlgym.catalog.evaluators import execution_capabilities
     from anvil.rlgym.plugins.contract import jcs_sha256
     from anvil.rlgym.runs import service as legacy_settings
-    from anvil.rlgym.suites.service import _sv
-    from anvil.rlgym.v3 import case_manifest, run_pins
+    from anvil.rlgym.suites.service import _sv, _verified_protocol_activation
+    from anvil.rlgym.v3 import case_manifest, run_pins, suite_plan
 
     dataset = provenance.get("dataset")
     require(
@@ -415,22 +420,30 @@ def release_inputs(ctx, project, body, activation, tables, provenance):
         "A governed run needs a saved suite of this project",
     )
     protocol_row = ctx.c.execute(
-        "SELECT enterprise_metrics FROM suites.data_plans WHERE workspace_id=%s AND suite_version_id=%s",
+        "SELECT enterprise_metrics,governed_scope FROM suites.data_plans WHERE workspace_id=%s AND suite_version_id=%s",
         (ctx.ws, suite["id"]),
     ).fetchone()
     protocol = (protocol_row or {}).get("enterprise_metrics")
+    scope = (protocol_row or {}).get("governed_scope")
     envelope = activation["envelope"]
-    require(
-        protocol and jcs_sha256(protocol) == envelope["metric_protocol_ref"]["sha256"],
-        "HASH_MISMATCH",
-        "The suite does not pin the exact Studio metric protocol",
-    )
-    suite_order = list(dict.fromkeys(item["case_id"] for item in protocol["cases"]))
-    require(
-        suite_order == [row.case_id for row in manifest.cases],
-        "HASH_MISMATCH",
-        "The suite does not match the ordered Studio case manifest",
-    )
+    if scope:
+        source = _verified_protocol_activation(ctx.c, ctx.ws, suite, activation["bundle_sha256"])
+        selected = suite_plan.verify_frozen_scope(
+            suite, manifest, manifest_sha, scope, protocol, source["protocol"], body
+        )
+        manifest = manifest.model_copy(update={"cases": selected})
+    else:
+        require(
+            protocol and jcs_sha256(protocol) == envelope["metric_protocol_ref"]["sha256"],
+            "HASH_MISMATCH",
+            "The suite does not pin the exact Studio metric protocol",
+        )
+        suite_order = list(dict.fromkeys(item["case_id"] for item in protocol["cases"]))
+        require(
+            suite_order == [row.case_id for row in manifest.cases],
+            "HASH_MISMATCH",
+            "The suite does not match the ordered Studio case manifest",
+        )
     tasks = ctx.c.execute(
         """SELECT t.id,t.task_id,t.revision,t.state,t.case_selector,t.package_sha256,p.content actor
            FROM suites.suite_tasks s JOIN projects.task_imports t ON t.id=s.task_import_id
@@ -553,6 +566,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance):
         "attempts": attempts,
         "cases": assigned,
         "protocol": protocol,
+        "suite_scope": scope,
         "artifact": artifact,
         "planning_problems": problems,
         "environment": env,
