@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "adi.check.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "applies_when": {
+      "type": "string",
+      "minLength": 1
+    },
+    "result_type": {
+      "enum": [
+        "field_set",
+        "field_value",
+        "number",
+        "date",
+        "record_set",
+        "pattern",
+        "rule_result",
+        "decision",
+        "human_review",
+        "free_text"
+      ]
+    },
+    "expected_from": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reads_required": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "clauses": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "mandatory": {
+      "type": "boolean"
+    },
+    "requires": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "establishes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tolerance": {
+          "type": "number",
+          "minimum": 0
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "normalizers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "compare": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": []
+    },
+    "wrong_but_plausible": {
+      "type": "array",
+      "items": {}
+    },
+    "path_parts": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "evidence",
+          "rules",
+          "performed",
+          "order",
+          "authority"
+        ]
+      }
+    }
+  },
+  "required": [
+    "id",
+    "title",
+    "applies_when",
+    "result_type",
+    "expected_from",
+    "reads_required",
+    "clauses",
+    "mandatory",
+    "requires",
+    "establishes",
+    "settings",
+    "path_parts"
+  ]
+}
