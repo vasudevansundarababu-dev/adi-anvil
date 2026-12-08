@@ -181,10 +181,15 @@ PROVIDER_FACTORY = None
 
 
 def provider_available(models):
-    return (
-        PROVIDER_FACTORY is not None
-        and GRADER_FACTORY is not None
-        and all(model.get("provider") == "mock" for model in models)
+    from anvil.rlgym.live import gateway
+
+    if not models or GRADER_FACTORY is None:
+        return False
+    if all(model.get("provider") == "mock" for model in models):
+        return PROVIDER_FACTORY is not None
+    return gateway.live_enabled() and all(
+        model.get("provider") in gateway.PROVIDERS and (model.get("live") or {}).get("approval_id")
+        for model in models
     )
 
 
@@ -324,7 +329,7 @@ def private_reviewer_inputs(c, ws, manifest, env):
 GRADER_FACTORY = None
 
 
-def perform(c, ws, episode, manifest, actor, session, max_tool_calls):
+def perform(c, ws, episode, manifest, actor, session, max_tool_calls, *, live_provider=None):
     """Execute only an admitted governed case. The private grader is called after the model has exited."""
     pins = manifest["governed_v3"]
     model = next(
@@ -341,7 +346,12 @@ def perform(c, ws, episode, manifest, actor, session, max_tool_calls):
     data = read_inputs(c, ws, episode["run_id"], pins["inputs_sha256"])
     case = data["cases"][episode["case_id"]]
     artifact = data["artifact"]
-    provider = PROVIDER_FACTORY(model)
+    require(
+        bool(model.get("live")) == (live_provider is not None),
+        "CONTENT_BLOCKED",
+        "The governed episode must use its pinned provider transport",
+    )
+    provider = live_provider if live_provider is not None else PROVIDER_FACTORY(model)
     binding = episode_records.bound_episode(
         c, ws, episode, pins["episode_bindings"].get(episode["id"])
     )
