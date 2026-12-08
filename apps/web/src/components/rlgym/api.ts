@@ -172,13 +172,12 @@ export async function send<T = any>(
   }
 }
 
-// D-082: actions that make live calls (re-score, draft re-score, evaluator fix version and known-case tests, Test now,
+// D-082: actions that make live calls (re-score, evaluator fix version and known-case tests, Test now,
 // key test) run as background jobs. POST /actions answers at once with the job (or the job already open for the same
 // action and subject); GET /actions/{id} is followed until done (its result, with a link) or failed (the server's
 // message and code). A job is followed once however many buttons or reloads ask for it.
 export type ActionKind =
   | 'rescore'
-  | 'draft_rescore'
   | 'evaluator_fix'
   | 'evaluator_test'
   | 'system_probe'
