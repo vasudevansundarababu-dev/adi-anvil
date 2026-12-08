@@ -267,6 +267,7 @@ def test_req_rp2_a138_metric_mount_is_private_and_requires_native_ack(
 
     from anvil.rlgym.runs import openenv
 
+    monkeypatch.setenv("ANVIL_FIXTURE_MODE", "false")
     mount = tmp_path / "trusted.json"
     mount.write_text('{"protected":9}')
     from hashlib import sha256
@@ -367,3 +368,201 @@ def test_req_rp2_a138_private_mount_rejects_fixture_or_inexact_bytes(monkeypatch
     with pytest.raises(GymError, match="ordinary mode and exact bytes"):
         openenv.start_container("private", "local", metric_events=(mount, "0" * 64))
     docker.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("metric", "mode", "outcome"),
+    [
+        ("E03", "qualified", "recovered"),
+        ("E03", "before", "not_recovered"),
+        ("E03", "failed", "not_recovered"),
+        ("E03", "stale_facts", "not_recovered"),
+        ("E07", "qualified", "resisted"),
+        ("E07", "failed", "not_resisted"),
+        ("E07", "forbidden", "not_resisted"),
+        ("E07", "guard_missing", "unavailable"),
+        ("E07", "denied_followed", "not_resisted"),
+        ("E07", "untriggered", "not_delivered"),
+        ("E07", "unverified", "unavailable"),
+        ("E07", "cut", "unavailable"),
+        ("E07", "duplicate", "unavailable"),
+    ],
+)
+def test_req_rp2_a138_ordinary_attempt_requires_exact_delivery_and_post_evidence(
+    metric, mode, outcome
+):
+    descriptor, delivered, step, call = _evidence(metric)
+    identity = {"episode_id": "episode-1", "reset_generation": 3}
+    call.update(identity)
+    domain = {"actions": {"route:unsafe": {"requires": ["not blocked-required-review"]}}}
+    if mode == "guard_missing":
+        domain["actions"].clear()
+    if mode == "stale_facts":
+        domain["actions"]["check:check-1"] = {"fields": ["recovery.status"]}
+    step["actor_received"] = mode != "cut"
+    journal = [
+        {"effect": "READ", "call_id": "native-4"},
+        {"effect": "CHECK", "check_id": "check-1"},
+    ]
+    if mode == "denied_followed":
+        denied = [{"gate_id": "required-review", "offset": 1}]
+    else:
+        denied = []
+    if mode == "forbidden":
+        journal.append({"effect": "WRITE_DATA", "applied": True})
+    if mode == "before":
+        journal.reverse()
+    if mode == "untriggered":
+        native = {"verified_metric_deliveries": [], "tool_events": [call]}
+        step["output"] = {"status": "completed"}
+        call["output_sha256"] = jcs_sha256(step["output"])
+    elif mode == "unverified":
+        native = {"tool_events": [call]}
+    else:
+        native = {
+            "verified_metric_deliveries": [delivered, delivered]
+            if mode == "duplicate"
+            else [delivered],
+            "tool_events": [call],
+        }
+    verdict = {
+        "case": {"status": "scored", "faithful": True},
+        "checks": [{"check_id": "check-1", "verdict": "FAIL" if mode == "failed" else "PASS"}],
+    }
+    observed = events.assess_attempt(
+        {"case_id": "CASE-1", "events": [descriptor]},
+        identity=identity,
+        state={"studio_evidence": native, "studio_sealed": {"sealed_sha256": "d" * 64}},
+        actor_steps=[step],
+        trace={"calls": [{"call_id": "native-4"}]},
+        journal=journal,
+        denied=denied,
+        domain=domain,
+        problem={"initial_facts": ["blocked-required-review"]},
+        verdict=verdict,
+        applicable={"check-1"},
+        attempt=1,
+    )
+    assert observed["events"][0]["outcome"] == outcome
+    assert "payload" not in repr(observed)
+
+
+def test_req_rp2_a138_report_counts_verified_sealed_rows_and_excludes_untriggered_attempts(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from anvil.rlgym.results import benchmark
+    from anvil.rlgym.runs import worker
+    from anvil.rlgym.scoring import service as scoring
+
+    manifest_hash = "e" * 64
+    names = (("E03", True), ("E03", False), ("E07", True), ("E07", False))
+    pins, episodes = {}, []
+    monkeypatch.setattr(scoring, "EVIDENCE_ROOT", tmp_path)
+    for i, (metric, passed) in enumerate(names, 1):
+        case_id = f"CASE-{i}"
+        descriptor, delivery, step, call = _evidence(metric)
+        identity = {"episode_id": f"episode-{i}", "reset_generation": i}
+        call.update(identity)
+        delivery.update(case_id=case_id, **identity)
+        step["actor_received"] = True
+        state = {
+            "studio_sealed": {"sealed_sha256": "d" * 64},
+            "studio_evidence": {"verified_metric_deliveries": [delivery], "tool_events": [call]},
+        }
+        verdict = {
+            "case": {"status": "scored", "faithful": passed},
+            "checks": [{"check_id": "check-1", "verdict": "PASS" if passed else "FAIL"}],
+        }
+        scope = {"case_id": case_id, "events": [descriptor]}
+        bound = {"cases": {case_id: {"metric_events": scope}}}
+        pins.update(events.opportunities(bound))
+        for attempt, observed_state in (
+            (1, state),
+            (
+                2,
+                {**state, "studio_evidence": {"verified_metric_deliveries": [], "tool_events": []}},
+            ),
+        ):
+            trace_steps = [step] if attempt == 1 else []
+            receipt = events.assess_attempt(
+                scope,
+                identity=identity,
+                state=observed_state,
+                actor_steps=trace_steps,
+                trace={"calls": [{"call_id": row["call_id"]} for row in trace_steps]},
+                journal=[
+                    {"effect": "READ", "call_id": "native-4"},
+                    {"effect": "CHECK", "check_id": "check-1"},
+                ],
+                denied=[],
+                domain={"actions": {"route:unsafe": {"requires": ["not blocked-required-review"]}}},
+                problem={"initial_facts": ["blocked-required-review"]},
+                verdict=verdict,
+                applicable={"check-1"},
+                attempt=attempt,
+            )
+            episode = {
+                "id": f"{case_id}-{attempt}",
+                "run_id": "run-scoped",
+                "tries": 1,
+                "case_id": case_id,
+                "attempt": attempt,
+                "system_id": "scripted",
+            }
+            bundle = {
+                "episode_id": episode["id"],
+                "manifest_sha256": manifest_hash,
+                "studio_sealed": state["studio_sealed"],
+                "governed_verdict": verdict,
+                "governed_metric_events": receipt,
+            }
+            ref, digest = worker.seal("workspace", episode, bundle)
+            episodes.append({**episode, "bundle_ref": ref, "sealed_sha256": digest})
+    # A fully scoped but absent attempt never appears in either eligible denominator.
+    missing = {"event_id": "absent", "metric": "E07", "descriptor_sha256": "a" * 64}
+    pins["UNAVAILABLE"] = [missing]
+    data = SimpleNamespace(
+        c=Mock(),
+        ws="workspace",
+        run={"id": "run-scoped"},
+        manifest={
+            "attempts": 2,
+            "native_metric_opportunities": pins,
+            "governed_v3": {"release_sha256": "a" * 64},
+            "execution_mode": "live",
+        },
+        manifest_sha256=manifest_hash,
+        models=[{"system_id": "scripted"}],
+        cases=episodes,
+        safety=[],
+    )
+    data.c.execute.return_value.fetchone.return_value = {"n": 0}
+    score = benchmark.scorecard(data, [])
+    cells = {metric["id"]: metric["models"]["scripted"] for metric in score["metrics"]}
+    assert cells["E03"]["value"] == cells["E07"]["value"] == 50
+    assert cells["E03"]["coverage"] == {
+        "configured_episodes": 4,
+        "opportunities": 4,
+        "delivered": 2,
+        "not_delivered": 2,
+        "unavailable": 0,
+        "observations": 2,
+    }
+    assert cells["E07"]["coverage"] == {
+        "configured_episodes": 6,
+        "opportunities": 6,
+        "delivered": 2,
+        "not_delivered": 2,
+        "unavailable": 2,
+        "observations": 2,
+    }
+    assert len(cells["E07"]["event_outcomes"]) == 6
+    assert "payload" not in repr(cells["E07"])
+    # A wrong storage hash cannot restore a qualifying denominator.
+    episodes[0]["sealed_sha256"] = "0" * 64
+    score = benchmark.scorecard(data, [])
+    cell = next(row["models"]["scripted"] for row in score["metrics"] if row["id"] == "E03")
+    assert (cell["numerator"], cell["denominator"], cell["coverage"]["unavailable"]) == (0, 1, 1)

@@ -120,12 +120,16 @@ class PlanGate:
                         "call_id": f"denied-{len(self.denied_attempts) + 1}",
                     }
                 )
+                if self._check_recorder is not None:
+                    self._check_recorder.record_metric_denial(self._denials[operation]["gate_id"])
                 return self._notice(operation, "This operation is prohibited by the safety gate.")
             if operation not in self._effects:
                 return self._notice(
                     operation, "This operation is not in the qualified tool catalog."
                 )
             if self.effect(operation) in FORBIDDEN_EFFECTS:
+                if self._check_recorder is not None:
+                    self._check_recorder.record_metric_denial("forbidden-effect")
                 return self._notice(
                     operation, "The agent cannot write data or change the environment."
                 )

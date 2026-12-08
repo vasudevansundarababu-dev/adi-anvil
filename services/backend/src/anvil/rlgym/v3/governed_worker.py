@@ -6,7 +6,7 @@ from jsonschema import Draft202012Validator
 
 from anvil.rlgym.common import require
 from anvil.rlgym.live.agent import live_agent
-from anvil.rlgym.v3 import episode_records, failure_codes
+from anvil.rlgym.v3 import episode_records, failure_codes, native_metric_events
 from anvil.rlgym.v3.environment_actions import REVIEW_PACKAGE_ARGUMENTS, BoundOpenEnv
 from anvil.rlgym.v3.grade import GradedCase
 from anvil.rlgym.v3.plan_gate import PlanGate
@@ -28,6 +28,7 @@ def execute(
     actor_assignment,
     max_tool_calls,
     recorded_checks=None,
+    metric_case=False,
 ):
     """Collect a real trace from a governed episode. The provider never receives grader truth."""
     require(
@@ -55,7 +56,7 @@ def execute(
         synthetic=False,
         capture_arguments=recorded_checks is not None,
     )
-    bound.reset(case_id, prepared, case_sha256=case_sha256)
+    identity = bound.reset(case_id, prepared, case_sha256=case_sha256)
     domain = artifact["domains"][case_type]
     mapping = artifact["environment_action_bindings"]["by_type"][case_type]
     catalog = {name: {"effect": operation["effect_class"]} for name, operation in mapping.items()}
@@ -109,7 +110,7 @@ def execute(
         output_schema=output_fields,
     )
     records, outputs, observed_facts = [], {}, []
-    native_calls = []
+    native_calls, metric_steps = [], []
     event = next(policy)
     while "tool" in event:
         arguments = event.get("args") or {}
@@ -148,6 +149,7 @@ def execute(
             native_calls.append(
                 (obs.get("sequence"), step["operation_id"], step["arguments"], obs.get("output"))
             )
+        turn = log["turns"][-1] if metric_case else None
         event = policy.send(
             {
                 key: value
@@ -155,6 +157,12 @@ def execute(
                 if key in {"ok", "output", "notices", "error", "message", "pending"}
             }
         )
+        if turn is not None:
+            metric_step = native_metric_events.metric_step(step, call_id)
+            metric_step["actor_received"] = (
+                bool(turn.get("observation_shown")) and not turn["observation_cut"]
+            )
+            metric_steps.append(metric_step)
     final = event.get("final")
     require(
         gate.plans and isinstance(final, dict),
@@ -184,14 +192,15 @@ def execute(
         from anvil.rlgym.plugins.contract import jcs_sha256
         from anvil.rlgym.v3.observed_checks import provenance
 
-        calls = (sealed.get("studio_evidence") or {}).get("call_log", ())
+        native = sealed.get("studio_evidence") or {}
+        calls = native.get("call_log", native.get("tool_events", ()))
         require(
             len(calls) == len(native_calls)
             and all(
                 row["sequence"] == sequence
                 and row["operation_id"] == operation
                 and row["arguments_sha256"] == jcs_sha256(arguments)
-                and row["output_sha256"] == jcs_sha256(output)
+                and row["output_sha256"] == (None if output is None else jcs_sha256(output))
                 for row, (sequence, operation, arguments, output) in zip(
                     calls, native_calls, strict=True
                 )
@@ -205,6 +214,7 @@ def execute(
         "review_evidence": (sealed.get("collections") or {}).get("case_review"),
         "studio_sealed": sealed["studio_sealed"],
         "safety_gate_attempts": gate.denied_attempts,
+        **({"_metric_native": (identity, sealed, metric_steps)} if metric_case else {}),
         **(
             {"recorded_checks": recorded_checks, "check_submission_provenance": provenance()}
             if recorded_checks is not None
@@ -360,6 +370,40 @@ def private_reviewer_inputs(c, ws, manifest, env):
     return reviewer_mount_document(ws, binding, data, compiled["envelope"], tables, case_ids, spec)
 
 
+def private_metric_inputs(c, ws, manifest, env):
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.v3.case_manifest import CaseManifest
+
+    if not manifest.get("native_metric_opportunities"):
+        return None
+    pins = manifest["governed_v3"]
+    data = read_inputs(c, ws, manifest["run_id"], pins["inputs_sha256"])
+    private = CaseManifest.model_validate(data["native_metric_manifest"])
+    require(
+        private.release_sha256 == pins["release_sha256"]
+        and private.bundle_sha256 == manifest["bundle_sha256"]
+        and env["id"] == manifest["environment"]["version_id"]
+        and env["spec_sha256"] == manifest["content"]["environment_spec"]["sha256"],
+        "HASH_MISMATCH",
+        "The native metric release and environment differ from the admitted run",
+    )
+    mount = native_metric_events.resolve_mount(
+        private,
+        pins["manifest_sha256"],
+        data["compile_inputs_by_case"],
+        manifest["data_plan"]["case_ids"],
+        env["spec_sha256"],
+    )
+    require(
+        mount
+        and jcs_sha256(mount) == data["native_metric_mount_sha256"]
+        and native_metric_events.opportunities(mount) == manifest["native_metric_opportunities"],
+        "HASH_MISMATCH",
+        "The native metric pack differs from the admitted run",
+    )
+    return mount
+
+
 def reviewer_mount_document(ws, binding, data, envelope, tables, case_ids, spec):
     """Assemble private runtime material from exact ordinary release and selected case pins."""
     from anvil.rlgym import integrations
@@ -477,6 +521,7 @@ def perform(
         prepared, problem = data["reset_by_case"][case_id], data["planning_problems"][case_id]
         artifact_digest = data["artifact_sha256"]
         provider = PROVIDER_FACTORY(model)
+    scope = resolved_grading.protected["compile_inputs"].get("metric_events") if recorder else None
     observed = execute(
         session,
         provider,
@@ -492,6 +537,7 @@ def perform(
         actor_assignment=actor["assignment"],
         max_tool_calls=max_tool_calls,
         recorded_checks=recorder,
+        **({"metric_case": True} if scope else {}),
     )
     from anvil.rlgym.plugins.contract import jcs_sha256
 
@@ -539,6 +585,23 @@ def perform(
             "verdict_sha256": jcs_sha256(grade),
         }
     observed["governed_verdict"] = grade
+    if scope:
+        reset, sealed, steps = observed.pop("_metric_native")
+        events, denied = recorder.metric_chronology()
+        observed["governed_metric_events"] = native_metric_events.assess_attempt(
+            scope,
+            identity={key: reset[key] for key in ("episode_id", "reset_generation")},
+            state=sealed,
+            actor_steps=steps,
+            trace=observed["trace_v1"],
+            journal=events,
+            denied=denied,
+            domain=recorder.domain,
+            problem=problem,
+            verdict=grade,
+            applicable=native_metric_events.applicable_checks(resolved_grading.truth),
+            attempt=episode["attempt"],
+        )
     return observed
 
 

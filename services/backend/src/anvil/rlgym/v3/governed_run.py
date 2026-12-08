@@ -212,6 +212,14 @@ def _worker_document(frozen):
             "artifact_sha256": jcs_sha256(frozen["artifact"]),
             "reset_by_case": frozen["reset_by_case"],
             **(
+                {
+                    "native_metric_manifest": frozen["manifest"].model_dump(exclude_none=True),
+                    "native_metric_mount_sha256": jcs_sha256(frozen["native_metric_mount"]),
+                }
+                if frozen.get("native_metric_mount")
+                else {}
+            ),
+            **(
                 {"compile_inputs_by_case": frozen["compile_inputs_by_case"]}
                 if frozen.get("compile_inputs_by_case")
                 else {}
@@ -376,6 +384,11 @@ def start(ctx, body, check, *, launch_key=None):
             else {}
         ),
         "case_origin_counts": case_manifest.provenance_counts(bundle),
+        **(
+            {"native_metric_opportunities": frozen["native_metric_opportunities"]}
+            if frozen.get("native_metric_opportunities")
+            else {}
+        ),
         "effective_binding": {
             key: value for key, value in representative.items() if key not in {"model", "attempt"}
         },
@@ -584,7 +597,15 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
     compile_inputs = case_manifest.compiled_case_inputs(manifest)
     from anvil.rlgym import integrations
     from anvil.rlgym.runs import content, openenv
-    from anvil.rlgym.v3 import governed_worker, ordinary_worker_inputs
+    from anvil.rlgym.v3 import governed_worker, native_metric_events, ordinary_worker_inputs
+
+    metric_mount = native_metric_events.resolve_mount(
+        manifest,
+        manifest_sha,
+        compile_inputs,
+        [row.case_id for row in manifest.cases],
+        mapping["spec_sha256"],
+    )
 
     require(
         provider_free or governed_worker.provider_available(models),
@@ -623,6 +644,8 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         "artifact": artifact,
         "planning_problems": problems,
         "compile_inputs_by_case": compile_inputs,
+        "native_metric_mount": metric_mount,
+        "native_metric_opportunities": native_metric_events.opportunities(metric_mount),
         "environment": env,
         "reset_by_case": reset_by_case,
         "project_name": project["name"],

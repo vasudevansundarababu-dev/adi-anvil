@@ -258,6 +258,10 @@ def exercise(proof, safety_specs=()):
             path.write_bytes(review[0])
             path.chmod(0o444)
             options["ordinary_review"] = (path, review[1])
+        if mount := proof.get("_metric_mount"):
+            from anvil.rlgym.v3 import native_metric_events
+
+            options["metric_events"] = native_metric_events.write_mount(Path(private), mount)
         container, _ = openenv.start_instance(
             f"g3rm-{uuid4().hex[:16]}", env, image, True, **options
         )
@@ -441,7 +445,17 @@ def _grade_review_submission(proof, case, state, submitted, package):
 def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
     artifact = proof["_artifact"]
     pins = artifact["environment_action_bindings"]
-    session = openenv.OpenEnvSession(container, recipe, time.monotonic() + 90)
+    from anvil.rlgym.v3 import native_metric_events
+
+    scoped_metric = (
+        (proof.get("_metric_mount") or {}).get("cases", {}).get(case.case_id) or {}
+    ).get("metric_events")
+    session = openenv.OpenEnvSession(
+        container,
+        recipe,
+        time.monotonic() + 90,
+        **({"metric_events_bound": True} if scoped_metric else {}),
+    )
     try:
         ordinary = bool(proof.get("_ordinary"))
         simulated = BoundOpenEnv(
@@ -526,7 +540,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             [{"name": SUBMIT_PLAN, "arguments": plan, "result": plan_result}] if ordinary else []
         )
         dispatched, harness_clock = [], []
-        actual_steps = []
+        actual_steps, metric_steps = [], []
         trace_calls, trace_facts, trace_outputs = [], [], {}
         actor_values, observed_routes = {}, []
         readings, submitted, package, read_receipts, attach_receipts = {}, None, None, {}, {}
@@ -664,11 +678,26 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 if ordinary
                 else simulated.step(step, fixture_review_package=outgoing)
             )
+            seen = result["observed"]
+            marker = (seen.get("output") or {}).get("metric_event")
+            expected_incident = (
+                scoped_metric
+                and isinstance(marker, dict)
+                and (seen["output"].get("status"), seen["output"].get("reason"))
+                == ("error", "temporary_failure")
+                and any(
+                    event["event_id"] == marker.get("id") and event["metric"] == "E03"
+                    for event in scoped_metric["events"]
+                )
+            )
             require(
-                result["observed"].get("ok")
-                and not result["observed"].get("environment_error")
-                and _matches_observation(
-                    domain["actions"][step], result, None if ordinary else row["case"]["facts"]
+                not seen.get("environment_error")
+                and (
+                    expected_incident
+                    or seen.get("ok")
+                    and _matches_observation(
+                        domain["actions"][step], result, None if ordinary else row["case"]["facts"]
+                    )
                 ),
                 "CONTENT_BLOCKED",
                 "The qualified simulator rejected an operation or returned a divergent fact",
@@ -700,6 +729,8 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
 
                 call_id = f"native-{observed['sequence']}"
                 recorder.record_call(_call_event(recorder, call_id, result))
+                if scoped_metric:
+                    metric_steps.append(native_metric_events.metric_step(result, call_id))
                 trace_calls.append(
                     {
                         "call_id": call_id,
@@ -721,7 +752,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                             "citation": {"call_id": call_id, "locator": value["locator"]},
                         }
                     )
-                if domain["actions"][step].get("target_type") == "route":
+                if observed.get("ok") and domain["actions"][step].get("target_type") == "route":
                     observed_routes.append(result["facts"]["case.route"]["value"])
             if result["effect"] == "READ":
                 readings[step] = observed["output"]
@@ -893,6 +924,23 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             except GymError as error:
                 if error.code != "CONTENT_BLOCKED":
                     raise
+        metric_attempt = None
+        if scoped_metric:
+            journal, denied = recorder.metric_chronology()
+            metric_attempt = native_metric_events.assess_attempt(
+                scoped_metric,
+                identity=identity,
+                state=state,
+                actor_steps=metric_steps,
+                trace=trace or {"calls": trace_calls},
+                journal=journal,
+                denied=denied,
+                domain=domain,
+                problem=row["problem"],
+                verdict=grade.verdict if grade is not None else None,
+                applicable=native_metric_events.applicable_checks(truth),
+                attempt=attempt["attempt"],
+            )
         native_evidence = (
             {
                 "schema": "rlgym.ordinary-native-observation.v1",
@@ -907,6 +955,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "trace": trace,
                 "sealed_calls": sealed_calls,
                 "verdict_sha256": jcs_sha256(grade.verdict) if grade is not None else None,
+                **({"metric_events": metric_attempt} if metric_attempt else {}),
             }
             if ordinary
             else None

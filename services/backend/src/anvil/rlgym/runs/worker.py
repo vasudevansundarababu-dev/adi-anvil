@@ -553,16 +553,24 @@ def lanes_on():
 
 def _start_openenv(c, ws, manifest, label, env, image, at_reset):
     if manifest.get("governed_v3"):
-        from anvil.rlgym.v3.governed_worker import private_reviewer_inputs
+        from anvil.rlgym.v3 import governed_worker, native_metric_events
 
-        review = private_reviewer_inputs(c, ws, manifest, env)
-        if review:
-            with TemporaryDirectory(prefix="adi-ordinary-review-") as private:
-                path = Path(private, "inputs.json")
-                path.write_bytes(review[0])
-                path.chmod(0o444)
+        review = governed_worker.private_reviewer_inputs(c, ws, manifest, env)
+        metrics = governed_worker.private_metric_inputs(c, ws, manifest, env)
+        if review or metrics:
+            with TemporaryDirectory(prefix="adi-ordinary-runtime-") as private:
+                options = {}
+                if review:
+                    path = Path(private, "review.json")
+                    path.write_bytes(review[0])
+                    path.chmod(0o444)
+                    options["ordinary_review"] = (path, review[1])
+                if metrics:
+                    options["metric_events"] = native_metric_events.write_mount(
+                        Path(private), metrics
+                    )
                 return openenv.start_instance(
-                    label, env, image["local_image_id"], at_reset, ordinary_review=(path, review[1])
+                    label, env, image["local_image_id"], at_reset, **options
                 )[0]
     return openenv.start_instance(label, env, image["local_image_id"], at_reset)[0]
 
@@ -825,7 +833,15 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
         if not openenv.is_openenv((instance or {}).get("env")):
             raise GymError("CONTENT_BLOCKED", "Governed episode has no Studio OpenEnv instance")
         session = openenv.OpenEnvSession(
-            instance["container"], openenv.recipe(instance["env"], True), deadline
+            instance["container"],
+            openenv.recipe(instance["env"], True),
+            deadline,
+            **(
+                {"metric_events_bound": True}
+                if resolved_grading
+                and episode["case_id"] in manifest.get("native_metric_opportunities", {})
+                else {}
+            ),
         )
     try:
         with system_scope(ws) as c:
@@ -1599,6 +1615,8 @@ def run_episode(ws, episode, session_factory=None, score=True):
             bundle = _execute_governed(
                 ws, episode, run, manifest["manifest"], instance, actor, session_factory
             )
+            if "governed_metric_events" in bundle:
+                bundle.update(episode_id=episode["id"], manifest_sha256=manifest["manifest_sha256"])
         else:
             # E-022: the episode's pinned content (its task's and its case's), loaded and re-verified (CONTENT_BLOCKED if
             # missing).

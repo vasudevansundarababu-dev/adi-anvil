@@ -641,13 +641,13 @@ class OpenEnvSession:
             if k in src
         }
         if (
-            (
+            digest
+            and src.get("sealed_sha256") == digest
+            and (
                 self.metric_events_bound
                 or "metric_deliveries" in src
                 or isinstance(src.get("clock"), dict)
             )
-            and digest
-            and src.get("sealed_sha256") == digest
             and jcs_sha256({key: val for key, val in src.items() if key != "sealed_sha256"})
             == digest
         ):

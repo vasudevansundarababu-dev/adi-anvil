@@ -79,6 +79,7 @@ class RecordedChecks:
         self._plans = []
         self._results = {}
         self._reviews = {}
+        self._metric_denials = []
 
     def accepted_plan(self, plan):
         self._plans.append((deepcopy(plan), len(self._events)))
@@ -125,6 +126,12 @@ class RecordedChecks:
         )
         self._results[cid] = deepcopy(result)
         return {"ok": True, "output": {"check_id": cid, "recorded": True}}
+
+    def record_metric_denial(self, gate_id):
+        self._metric_denials.append({"gate_id": gate_id, "offset": len(self._events)})
+
+    def metric_chronology(self):
+        return deepcopy(self._events), deepcopy(self._metric_denials)
 
     def record_call(self, event):
         require(
