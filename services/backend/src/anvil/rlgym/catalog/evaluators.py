@@ -13,7 +13,8 @@ from psycopg.types.json import Jsonb
 
 from anvil.rlgym.catalog import verifier
 from anvil.rlgym.common import GymError, audit, emit, require, sha
-from anvil.rlgym.scoring import sandbox
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.scoring import kinds, sandbox
 
 KNOWN_CASE_EXPECT = {"allowed": "pass", "disallowed": "fail", "missing_evidence": "blocked"}
 # contracts-e022 addendum A1 §3: a control's check with a condition (`when`) also proves the condition: its violating
@@ -26,6 +27,23 @@ GRADER_KIND_RUNNER = (
 JUDGE_GATEWAY = (
     None  # tests: a fake gateway factory for the rationale v3 judge (never the real network)
 )
+
+
+def execution_capabilities(expected_digest=None):
+    """The exact evaluator kind registry used by this Gym runtime."""
+    registry = {
+        "registry_version": kinds.KINDS_VERSION,
+        "evaluator_kinds": [
+            {"kind": name, "major_version": kinds.KINDS_VERSION} for name in sorted(kinds.KINDS)
+        ],
+    }
+    digest = jcs_sha256(registry)
+    require(
+        expected_digest is None or expected_digest == digest,
+        "NOT_FOUND",
+        "The pinned evaluator registry is not installed",
+    )
+    return {**registry, "registry_sha256": digest}
 
 
 def _framework(c, runtime_id, version):
