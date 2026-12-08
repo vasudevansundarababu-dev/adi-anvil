@@ -1,0 +1,134 @@
+"""Grade an ordinary governed case from pinned private inputs and independent execution."""
+
+from anvil.rlgym.common import require
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.v3 import compiled_bundle, plan_validate
+from anvil.rlgym.v3.fixture_evaluators import plugin_adapter
+from anvil.rlgym.v3.grade import PATH_PARTS, grade_case
+
+
+def grade(
+    *, compiled, protected, protected_sha256, case_truth, trace, outputs, execution, manifests
+):
+    """Resolve only exact Studio inputs. The harness supplies the observed call and check events."""
+    tables = compiled_bundle.review_tables(compiled)
+    envelope = compiled["envelope"]
+    case_id = case_truth["case_id"]
+    require(
+        compiled["receipt"]["state"] == "active"
+        and tables.get("dry_run", {}).get("synthetic_control") is False
+        and "fixture_replay" not in tables,
+        "CONTENT_BLOCKED",
+        "Ordinary scoring requires an active ordinary Studio bundle",
+    )
+    require(
+        isinstance(protected, dict)
+        and jcs_sha256(protected) == protected_sha256
+        and protected.get("schema_version") == "studio.case-compile-inputs.v1"
+        and protected.get("bundle_sha256") == compiled["bundle_sha256"]
+        and protected.get("case_truth_sha256") == jcs_sha256(case_truth)
+        and protected.get("case_id") == trace.get("case_record_ref") == case_id,
+        "HASH_MISMATCH",
+        "Protected grading inputs do not match the admitted case, truth and bundle",
+    )
+    inputs = protected["compile_inputs"]
+    domain_ref = envelope["pddl_domain"]
+    digest = domain_ref["sha256"]
+    artifact = compiled["artifacts"].get(digest)
+    require(
+        artifact is not None and jcs_sha256(artifact) == digest,
+        "HASH_MISMATCH",
+        "The scoring domain does not match the pinned planning artifact",
+    )
+    domain = artifact["domains"].get(inputs["row_type"])
+    require(
+        isinstance(execution, plan_validate.FixtureExecution)
+        and execution.domain_ref == domain_ref
+        and domain is not None
+        and execution.domain == domain,
+        "HASH_MISMATCH",
+        "The harness execution does not match the compiled case type",
+    )
+    checks = _checks(tables, envelope, domain, case_truth)
+    assessment = plan_validate.assess(trace, execution, case_id, execution.attempt_id)
+    status = assessment["execution"]
+    summary = {
+        "valid": all(item["valid"] and item["goal_reached"] for item in assessment["versions"]),
+        "adherence": assessment["adherence"],
+    }
+    if status["first_invalid"] is not None:
+        summary["first_invalid_step"] = status["first_invalid"]["action"] or "unmapped-action"
+    require(
+        not assessment["unmapped_steps"],
+        "CONTENT_BLOCKED",
+        "Ordinary scoring requires an independent mapping of every applied action",
+    )
+    for binding in envelope.get("gozen_graphs", ()):
+        graph = compiled["artifacts"].get(binding["sha256"])
+        require(
+            graph is not None and jcs_sha256(graph) == binding["sha256"],
+            "HASH_MISMATCH",
+            "A policy graph does not match its compiled pin",
+        )
+    evaluate_plugin = plugin_adapter(compiled["artifacts"], {"compile_inputs": inputs}, manifests)
+    return grade_case(
+        trace,
+        case_truth,
+        checks,
+        envelope,
+        outputs=outputs,
+        plan=summary,
+        context={
+            "case_id": case_id,
+            "attempt_id": execution.attempt_id,
+            "fixture_execution": execution,
+            "require_executed_checks": True,
+            "executed_checks": {
+                action.removeprefix("check:")
+                for action in assessment["actions"]
+                if action and action.startswith("check:")
+            },
+            "execution_goal_reached": status["goal_reached"],
+        },
+        plugin_grade=evaluate_plugin,
+    )
+
+
+def _checks(tables, envelope, domain, truth):
+    bindings = tables.get("authoring_procedure", {}).get("bindings", [])
+    by_id = {check["id"]: check for check in bindings}
+    configs = {check["check_id"]: check for check in envelope["evaluator_configs"]}
+    expected = {row["check_id"]: row for row in truth["expected"]}
+    actions = {
+        action["target"]: action
+        for action in domain["actions"].values()
+        if action.get("target_type") == "check" and action["effect_class"] == "CHECK"
+    }
+    require(
+        actions
+        and len(bindings) == len(by_id)
+        and len(truth["expected"]) == len(expected)
+        and actions.keys() <= (by_id.keys() & expected.keys() & configs.keys())
+        and all(not row["applies"] for cid, row in expected.items() if cid not in actions),
+        "CONTENT_BLOCKED",
+        "Ordinary scoring check identities do not match the exact case type",
+    )
+    result = []
+    for cid, action in actions.items():
+        paths = [row["part"] for row in envelope["path_configs"] if row["check_id"] == cid]
+        relevant = expected[cid]["applies"] and expected[cid].get("status") not in {
+            "deferred",
+            "not_applicable",
+        }
+        require(
+            not relevant
+            or (
+                configs[cid]["kind"] not in {"state", "query_result_equivalence", "judge"}
+                and set(paths) <= set(PATH_PARTS)
+            ),
+            "CONTENT_BLOCKED",
+            "An ordinary check needs an independently qualified state, query, claim or judge evaluator",
+            check_id=cid,
+        )
+        result.append({**by_id[cid], "reads_required": action["fields"], "path_parts": paths})
+    return result
