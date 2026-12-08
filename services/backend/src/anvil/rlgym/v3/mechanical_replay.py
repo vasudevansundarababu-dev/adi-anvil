@@ -478,8 +478,15 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         review_policies = {
             item["id"]: item for item in proof.get("_readable_tables", {}).get("human_reviews", ())
         }
+        pending_narrative_checks = [
+            cid
+            for cid in checks
+            if ordinary
+            and observed_checks.requires_narrative_elements(active_evaluators.get(cid, {}))
+        ]
         can_grade = bool(
             ordinary
+            and not pending_narrative_checks
             and case.case_id in compiler_inputs
             and checks
             and all(
@@ -867,6 +874,11 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             "tool_count": len(dispatched),
             **({"_check_grade": grade} if grade is not None else {}),
             **({"_pending_reviews": pending_reviews} if pending_reviews else {}),
+            **(
+                {"_pending_narrative_checks": pending_narrative_checks}
+                if pending_narrative_checks
+                else {}
+            ),
             **(
                 {"_query_invalid": invalid}
                 if (invalid := proof.get("_query_invalid_by_case", {}).get(case.case_id))

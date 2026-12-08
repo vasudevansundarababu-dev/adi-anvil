@@ -242,6 +242,7 @@ def store_receipt(ctx, check, attempts):
     ]
     invalid = Counter()
     review_pending = Counter()
+    narrative_pending = 0
     for public, row in zip(public_attempts, attempts, strict=True):
         pending = set(row.get("_pending_reviews", ()))
         causes = {(item["check_id"], item["reason"]) for item in row.get("_query_invalid", ())}
@@ -253,7 +254,9 @@ def store_receipt(ctx, check, attempts):
             ]
             causes.update((item["check_id"], item["reason"]) for item in graded.invalid_checks)
             pending.update(item["reason"] for item in graded.pending_checks)
-        if pending:
+        narrative_checks = set(row.get("_pending_narrative_checks", ()))
+        narrative_pending += len(narrative_checks)
+        if pending or narrative_checks:
             public["grading_status"] = "EXCLUDED"
             public.pop("check_verdicts", None)
             review_pending.update(pending)
@@ -295,6 +298,11 @@ def store_receipt(ctx, check, attempts):
         "native_graded_attempts": graded_count,
         **({"ordinary_query_replay_invalid": dict(invalid)} if invalid else {}),
         **({"ordinary_review_pending": dict(review_pending)} if review_pending else {}),
+        **(
+            {"ordinary_narrative_pending": {"missing_actor_narrative_sources": narrative_pending}}
+            if narrative_pending
+            else {}
+        ),
         "check_submission_provenance": {
             **observed_checks.provenance(),
             "state": "recorded" if graded_count else "pending",

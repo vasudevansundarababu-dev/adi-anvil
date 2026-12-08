@@ -99,6 +99,7 @@ def test_req_p1_governed_scope_and_provider_free_receipt_remain_independently_bo
             "studio_trace_sha256": bundle_hash,
             "tool_count": 2,
             "truth_digest": "forbidden output",
+            "_pending_narrative_checks": ["narrative"],
             "deny_only_controls": [{"logical_action": "route:hold", "outcome": "denied"}],
         }
     ]
@@ -150,3 +151,6 @@ def test_req_p1_governed_scope_and_provider_free_receipt_remain_independently_bo
         ).fetchone()["manifest"]
         assert jcs_sha256(manifest) == receipt["manifest_sha256"]
         assert "truth_digest" not in manifest["native_attempts"][0]
+        assert manifest["ordinary_narrative_pending"] == {"missing_actor_narrative_sources": 1}
+        assert manifest["native_attempts"][0]["grading_status"] == "EXCLUDED"
+        assert "check_verdicts" not in manifest["native_attempts"][0]

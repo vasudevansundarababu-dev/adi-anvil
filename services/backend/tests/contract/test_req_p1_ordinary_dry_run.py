@@ -63,3 +63,26 @@ def test_req_p1_a130_replay_snapshot_uses_only_the_exact_grader_read(monkeypatch
     monkeypatch.setattr(integrations, "studio_release_case_artifact", read)
     assert ordinary_rehearsal.load_query_snapshot(HASH) == {"collections": {}}
     assert observed == [("case-truth", HASH)]
+
+
+def test_req_p1_a133_scripted_actor_cannot_use_single_report_as_required_elements():
+    from anvil.rlgym.v3 import observed_checks
+
+    action = {"target": "narrative", "fields": ["report.narrative"]}
+    binding = {"clauses": ["RPT-01"]}
+    observed = {"report.narrative": "All elements appear in this historical prose."}
+    assert (
+        observed_checks.scripted_check(
+            action,
+            binding,
+            {"kind": "field_match", "config": {"compare": "required_elements"}},
+            observed,
+        )
+        is None
+    )
+    assert (
+        observed_checks.scripted_check(
+            action, binding, {"kind": "field_match", "config": {"compare": "exact"}}, observed
+        )["value"]
+        == observed["report.narrative"]
+    )

@@ -43,10 +43,22 @@ def provenance():
     }
 
 
+def requires_narrative_elements(evaluator):
+    return (
+        evaluator.get("kind") == "field_match"
+        and (evaluator.get("config") or {}).get("compare") == "required_elements"
+    )
+
+
 def scripted_check(action, authored, evaluator, observed):
     """Copy one directly observed field for a pinned exact-value check; never use private expected values."""
     fields = action["fields"]
-    if evaluator["kind"] != "field_match" or len(fields) != 1 or fields[0] not in observed:
+    if (
+        evaluator["kind"] != "field_match"
+        or requires_narrative_elements(evaluator)
+        or len(fields) != 1
+        or fields[0] not in observed
+    ):
         return None
     (field,) = fields
     return {
