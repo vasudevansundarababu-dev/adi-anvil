@@ -1,7 +1,10 @@
 """Systems routes (ARCHITECTURE 9.6, Admin: models and keys)."""
 
+from uuid import UUID
+
 from fastapi import APIRouter, Body, Request
 
+from anvil.rlgym.admin import personal_tokens
 from anvil.rlgym.common import idempotent, paginate, scope
 from anvil.rlgym.routes import W, ok
 from anvil.rlgym.systems import service
@@ -220,5 +223,24 @@ def routes():
             return ok(
                 idempotent(ctx, request, body, lambda: service.revoke_key(ctx, kid, body)), request
             )
+
+    @r.get(W + "/personal-api-tokens")
+    def personal_token_list(ws: str, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(personal_tokens.list_tokens(ctx), request)
+
+    @r.post(W + "/personal-api-tokens", status_code=201)
+    def personal_token_issue(ws: str, request: Request, body: dict = Body(default_factory=dict)):
+        with scope(request, ws) as ctx:
+            response = ok(personal_tokens.issue(ctx, request, body), request, 201)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+    @r.post(W + "/personal-api-tokens/{token_id}/revoke")
+    def personal_token_revoke(
+        ws: str, token_id: UUID, request: Request, body: dict = Body(default_factory=dict)
+    ):
+        with scope(request, ws) as ctx:
+            return ok(personal_tokens.revoke(ctx, request, body, token_id), request)
 
     return r
