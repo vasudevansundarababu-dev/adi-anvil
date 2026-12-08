@@ -10,6 +10,8 @@ if (ROOT / ".env").exists():
             os.environ.setdefault(key, value)
 
 LOCAL_ORIGIN = "http://127.0.0.1:3202"
+PILOT_ORIGIN = "http://127.0.0.1:18082"
+PILOT_ISSUER = "http://127.0.0.1:8180/realms/adi-v3-pilot"
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 
 
@@ -56,7 +58,14 @@ def validate_cloud():
 
 def environment() -> str:
     env = setting("ANVIL_ENV")
-    if env == "local":
+    if os.environ.get("RLGYM_PILOT_OIDC_ENABLED") == "true":
+        if (env, setting("WEB_ORIGIN"), setting("OIDC_ISSUER")) != (
+            "local",
+            PILOT_ORIGIN,
+            PILOT_ISSUER,
+        ):
+            raise RuntimeError("Unqualified isolated pilot OIDC origin")
+    elif env == "local":
         if setting("WEB_ORIGIN") != LOCAL_ORIGIN:
             raise RuntimeError("Unqualified web origin")
     elif env == "cloud":
