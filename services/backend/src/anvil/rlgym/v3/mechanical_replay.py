@@ -455,6 +455,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             ordinary_rehearsal=ordinary,
         )
         recorded = simulated.reset(case.case_id, prepared, case_sha256=case.reset_digest)
+        native_started = time.monotonic_ns()
         truth = row["truth"]
         domain = artifact["domains"][case.application_type]
         steps = truth["valid_plan"]["steps"]
@@ -802,11 +803,8 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "The verified release has no protected review-evidence scope",
             )
             stage_one = _grade_review_submission(proof, case, state, submitted, package)
-        grade = None
-        if can_grade and not pending_reviews and len(observed_routes) == 1:
-            from anvil.rlgym.common import GymError
-            from anvil.rlgym.v3 import ordinary_rehearsal
-
+        grade, trace = None, None
+        if ordinary and len(observed_routes) == 1:
             trace = {
                 "calls": trace_calls,
                 "facts": trace_facts,
@@ -823,6 +821,10 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "self_checks": [],
                 "harness_events": gate.events,
             }
+        if can_grade and not pending_reviews and trace is not None:
+            from anvil.rlgym.common import GymError
+            from anvil.rlgym.v3 import ordinary_rehearsal
+
             try:
                 review_observation = None
                 if needs_review and stage_one and submitted:
@@ -862,6 +864,24 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             except GymError as error:
                 if error.code != "CONTENT_BLOCKED":
                     raise
+        native_evidence = (
+            {
+                "schema": "rlgym.ordinary-native-observation.v1",
+                "case_id": case.case_id,
+                "attempt": attempt["attempt"],
+                "reset_digest": case.reset_digest,
+                "episode_id": recorded["episode_id"],
+                "reset_generation": recorded["reset_generation"],
+                "studio_trace_sha256": sealed["sealed_sha256"],
+                "elapsed_native_ms": (time.monotonic_ns() - native_started) // 1_000_000,
+                "actor_tool_steps": len(trace_calls) + len(attach_receipts),
+                "trace": trace,
+                "sealed_calls": sealed_calls,
+                "verdict_sha256": jcs_sha256(grade.verdict) if grade is not None else None,
+            }
+            if ordinary
+            else None
+        )
         return {
             "case_id": case.case_id,
             "attempt": attempt["attempt"],
@@ -872,6 +892,14 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             "reset_generation": recorded["reset_generation"],
             "studio_trace_sha256": sealed["sealed_sha256"],
             "tool_count": len(dispatched),
+            **(
+                {
+                    "_native_evidence": native_evidence,
+                    "_native_evidence_sha256": jcs_sha256(native_evidence),
+                }
+                if ordinary
+                else {}
+            ),
             **({"_check_grade": grade} if grade is not None else {}),
             **({"_pending_reviews": pending_reviews} if pending_reviews else {}),
             **(

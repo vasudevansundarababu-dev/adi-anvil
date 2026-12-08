@@ -525,27 +525,30 @@ def persist_verdict(c, ws, episode, bundle, evidence_ref):
     causes = {
         item["check_id"]: item for item in bundle.get("governed_failure", {}).get("checks", [])
     }
+    native = bundle.get("ordinary_native_receipts", {})
     for check in applicable:
         cid = check["check_id"]
         detail = {"governed_verdict": check["verdict"]}
         if cause := causes.get(cid):
             detail.update(failure_code=cause["code"], failure_source=cause["source"])
         passed = check["verdict"] == "PASS"
+        receipt = native.get(cid)
         c.execute(
             """INSERT INTO scoring.criterion_receipts(episode_id,pass_id,workspace_id,criterion_id,
                     configuration_id,configuration_version,verdict,points,weight,evidence_refs,detail,receipt_sha256,block_lines)
-               VALUES(%s,%s,%s,%s,%s,1,%s,%s,1,%s,%s,%s,'[]')""",
+               VALUES(%s,%s,%s,%s,%s,1,%s,%s,1,%s,%s,%s,%s)""",
             (
                 episode["id"],
                 active_pass["id"],
                 ws,
                 cid,
                 "governed-v3",
-                "pass" if passed else "fail",
-                int(passed),
+                receipt["verdict"] if receipt else "pass" if passed else "fail",
+                receipt["points"] if receipt else int(passed),
                 Jsonb([evidence_ref]),
                 Jsonb(detail),
-                jcs_sha256(check),
+                jcs_sha256(receipt if receipt else check),
+                Jsonb(receipt.get("block_lines", []) if receipt else []),
             ),
         )
     c.execute(
