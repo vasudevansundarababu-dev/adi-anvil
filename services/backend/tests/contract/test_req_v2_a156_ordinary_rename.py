@@ -252,3 +252,95 @@ def test_req_v2_a156_actor_sends_only_aliases_while_native_and_grade_receive_exa
     result = policy.send({"ok": True, "output": {"record": {"amount": 13}, "cites": ["RULE-ONE"]}})
     assert result == {"final": {"decision": "complete", "clauses": ["RULE-ONE"]}}
     assert "p_sum" in messages_seen[1] and "policy_blue" in messages_seen[1]
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        None,
+        "foreign_case",
+        "foreign_seed",
+        "foreign_rows",
+        "composite_snapshot",
+        "invalid_component",
+        "wrong_split",
+        "missing_physical_tool",
+        "missing_physical_operation",
+    ],
+)
+def test_req_v2_a156_studio_composite_rename_keeps_its_verified_eval_case(renamed, changed):
+    sealed, spec, rows, mapping = deepcopy(renamed)
+    composite_sha = "f" * 64
+    spec["operations"][0]["tool_id"] = "record.read"
+    spec["operations"][1]["tool_id"] = "case.route"
+    sealed["environment_spec_sha256"] = jcs_sha256(spec)
+    sealed["aliases"]["tools"] = {"record.read": "physical_reader", "case.route": "physical_router"}
+    if changed == "missing_physical_tool":
+        del sealed["aliases"]["tools"]["record.read"]
+    if changed == "missing_physical_operation":
+        del sealed["aliases"]["operations"]["native.read-payment"]
+    mapping["read:payment.status"] = mapping["read:payment.amount"]
+    source = {
+        **sealed["source"],
+        "source_dataset_version_id": "23015b57-417a-4555-86e6-94f728fcab2e",
+        "source_case_id": sealed["case_id"],
+        "source_actor_collections_sha256": sealed["actor_collections_sha256"],
+        "seed_id": sealed["seed_id"],
+    }
+    if changed == "foreign_case":
+        source["source_case_id"] = "another-eval-case"
+    if changed == "foreign_seed":
+        source["seed_id"] = "2" * 64
+    if changed == "foreign_rows":
+        source["source_actor_collections_sha256"] = "1" * 64
+    if changed == "composite_snapshot":
+        source["source_snapshot_sha256"] = composite_sha
+    if changed == "invalid_component":
+        source["source_dataset_version_id"] = "unverified-eval-component"
+    if changed == "wrong_split":
+        source["split"] = "held_out"
+    sealed["source"] = source
+    sealed["sha256"] = jcs_sha256({key: value for key, value in sealed.items() if key != "sha256"})
+    case = {
+        "case_id": sealed["case_id"],
+        "variant": "renamed",
+        "split": "eval",
+        "seed_id": sealed["seed_id"],
+        "application_type": "case-type",
+    }
+    artifact = {
+        "environment_action_bindings": {
+            "dataset_sha256": composite_sha,
+            "by_type": {"case-type": mapping},
+        },
+    }
+    prepared = ({"environment_spec": {"body": spec}, "case": {"body": {"collections": rows}}}, {})
+    if changed:
+        with pytest.raises(GymError):
+            ordinary_rename.for_case(sealed, case, prepared, artifact)
+    else:
+        issued = ordinary_rename.for_case(sealed, case, prepared, artifact)
+        assert issued.public_text("payment.amount") == "entity_one.p_sum"
+        operations = [
+            {"operation_id": action, "input_schema": {"type": "object"}} for action in mapping
+        ]
+        projected = issued.public_operations(operations)
+        assert len({item["operation_id"] for item in projected}) == len(mapping)
+        for action, public in zip(mapping, projected, strict=True):
+            assert (
+                issued.canonical_action({"tool": public["operation_id"], "args": {}})["tool"]
+                == action
+            )
+            assert action not in public["operation_id"]
+        assert issued.public_operations(operations) == ordinary_rename.for_case(
+            sealed, case, prepared, artifact
+        ).public_operations(operations)
+        for handle in (
+            "physical_reader",
+            "native_alias",
+            "record.read",
+            "native.read-payment",
+            "read:payment.amount",
+        ):
+            with pytest.raises(GymError, match="Use the actor-visible operation"):
+                issued.canonical_action({"tool": handle, "args": {}})

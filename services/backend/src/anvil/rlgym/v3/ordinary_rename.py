@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
@@ -50,24 +51,70 @@ class _Protected(_Document):
     sha256: Digest
 
 
-def resolve(raw, *, case_id, seed_id, spec, actor_collections, mapping):
+def _source_matches(doc, case_id, seed_id, actor_digest, composite_snapshot):
+    if composite_snapshot is None:
+        return doc.source.source_case_id != case_id
+    try:
+        UUID(doc.source.source_dataset_version_id)
+    except ValueError:
+        return False
+    return (
+        doc.source.source_case_id == case_id
+        and doc.source.seed_id == seed_id
+        and doc.source.source_actor_collections_sha256 == actor_digest
+        and doc.source.source_snapshot_sha256 != composite_snapshot
+    )
+
+
+def _ordinary_aliases(doc, spec, mapping):
+    tool_by_operation = {row["operation_id"]: row["tool_id"] for row in spec["operations"]}
+    require(
+        doc.aliases.tools.keys() <= set(tool_by_operation.values())
+        and all(
+            tool_by_operation.get(item["operation_id"]) in doc.aliases.tools
+            and item["operation_id"] in doc.aliases.operations
+            for item in mapping.values()
+        ),
+        "HASH_MISMATCH",
+        "The actor rename projection does not cover the exact declared case and tools",
+    )
+    tools = {
+        action: "action_"
+        + jcs_sha256(
+            [
+                doc.sha256,
+                doc.aliases.operations[item["operation_id"]],
+                action,
+            ]
+        )[:20]
+        for action, item in mapping.items()
+    }
+    return doc.aliases.model_copy(update={"tools": {**doc.aliases.tools, **tools}})
+
+
+def resolve(raw, *, case_id, seed_id, spec, actor_collections, mapping, composite_snapshot=None):
     if raw is None:
         return None
     try:
         doc = _Protected.model_validate(raw)
     except ValidationError:
         raise GymError("CONTENT_BLOCKED", "Malformed protected actor rename projection") from None
+    actor_digest = jcs_sha256(actor_collections)
     require(
         raw["sha256"] == jcs_sha256({key: value for key, value in raw.items() if key != "sha256"})
         and doc.case_id == case_id
         and doc.seed_id == seed_id
-        and doc.source.source_case_id != case_id
+        and _source_matches(doc, case_id, seed_id, actor_digest, composite_snapshot)
         and doc.environment_spec_sha256 == jcs_sha256(spec)
-        and doc.actor_collections_sha256 == jcs_sha256(actor_collections),
+        and doc.actor_collections_sha256 == actor_digest,
         "HASH_MISMATCH",
         "The actor rename projection does not match the current case and environment",
     )
     aliases = doc.aliases
+    physical_tool_aliases = frozenset()
+    if composite_snapshot is not None:
+        aliases = _ordinary_aliases(doc, spec, mapping)
+        physical_tool_aliases = frozenset(doc.aliases.tools.values())
     collections = {
         row["name"]: {field["name"] for field in row["fields"]}
         for row in spec["schema"]["collections"]
@@ -109,7 +156,7 @@ def resolve(raw, *, case_id, seed_id, spec, actor_collections, mapping):
         "CONTENT_BLOCKED",
         "Actor rename aliases collide or replace a reserved harness identifier",
     )
-    return Projection(aliases, mapping, operations)
+    return Projection(aliases, mapping, operations, physical_tool_aliases)
 
 
 @dataclass(frozen=True)
@@ -117,6 +164,7 @@ class Projection:
     aliases: _Aliases
     mapping: dict
     operations: dict
+    physical_tool_aliases: frozenset[str] = frozenset()
 
     @cached_property
     def _references(self):
@@ -304,7 +352,8 @@ class Projection:
         require(
             raw_tool not in self.aliases.tools
             and raw_tool not in self.aliases.operations
-            and raw_tool not in self.aliases.operations.values(),
+            and raw_tool not in self.aliases.operations.values()
+            and raw_tool not in self.physical_tool_aliases,
             "VALIDATION_FAILED",
             "Use the actor-visible operation",
         )
@@ -343,6 +392,13 @@ def for_case(raw, case, prepared, artifact):
     require(
         case["split"] == "eval", "CONTENT_BLOCKED", "A renamed control requires the exact eval case"
     )
+    bindings = artifact["environment_action_bindings"]
+    snapshot = bindings.get("dataset_sha256")
+    require(
+        isinstance(snapshot, str) and re.fullmatch(r"[a-f0-9]{64}", snapshot),
+        "HASH_MISMATCH",
+        "The actor rename projection has no qualified composite snapshot",
+    )
     reset, _ = prepared
     return resolve(
         raw,
@@ -350,5 +406,6 @@ def for_case(raw, case, prepared, artifact):
         seed_id=case["seed_id"],
         spec=reset["environment_spec"]["body"],
         actor_collections=reset["case"]["body"]["collections"],
-        mapping=artifact["environment_action_bindings"]["by_type"][case["application_type"]],
+        mapping=bindings["by_type"][case["application_type"]],
+        composite_snapshot=snapshot,
     )
