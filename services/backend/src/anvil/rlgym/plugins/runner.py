@@ -20,6 +20,7 @@ from anvil.rlgym.runs import images
 def docker_args(manifest):
     return [
         "run",
+        *(["--pull=never"] if image_ref(manifest).startswith("sha256:") else []),
         "--rm",
         "-i",
         "--network",

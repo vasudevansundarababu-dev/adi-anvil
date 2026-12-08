@@ -1215,7 +1215,12 @@ def image_seed(rows):
                     "completeness": c["completeness"],
                     "edge_cases": c["edge_cases"],
                     "actor": c["actor"],
-                    "env": {"screening_hits": hits},
+                    "env": {
+                        "screening_hits": hits,
+                        **(
+                            {"metric_fixture": c["metric_fixture"]} if "metric_fixture" in c else {}
+                        ),
+                    },
                 }
             )
         )
