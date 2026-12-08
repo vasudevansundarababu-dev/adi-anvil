@@ -539,11 +539,14 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         effects = {name: {"effect": item["effect_class"]} for name, item in physical.items()}
         from anvil.rlgym.v3 import observed_checks
 
-        handoff_source = (
-            native_handoff.source_binding(private.get("source_obligations") or {}, physical)
-            if ordinary and native_handoff.ACCEPT in steps
-            else None
-        )
+        handoff_source, linked_handoff = None, False
+        if ordinary and native_handoff.ACCEPT in steps:
+            linked_handoff = native_handoff.parent_linked(
+                physical.get(native_handoff.ACCEPT, {}), prepared[0]["environment_spec"]["body"]
+            )
+            handoff_source = native_handoff.source_binding(
+                private.get("source_obligations") or {}, physical, parent_linked=linked_handoff
+            )
         rename = private.get("rename_projection")
         presentation = (
             ordinary_rename.for_case(rename, case.model_dump(), prepared, artifact)
@@ -1106,11 +1109,14 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 sealed_calls,
                 state,
                 read_operation=read_operation,
+                parent_linked=linked_handoff,
+                actor=prepared[0]["case"]["body"] if linked_handoff else None,
+                case_sha256=case.reset_digest if linked_handoff else None,
             )
             require(
                 observed_handoff,
                 "CONTENT_BLOCKED",
-                "Native acceptance lacks its sealed case assignment and write",
+                "Native acceptance lacks its sealed case assignment, write or required parent",
             )
             handoff = {**observed_handoff, "source_obligation_sha256": source_sha256}
         needs_review = any(
