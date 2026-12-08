@@ -104,7 +104,8 @@ def test_req_rp1_a136_unqualified_target_or_self_comparison_refuses_before_reads
         )
 
 
-def test_req_rp1_a136_first_attempt_couples_real_workflow_depth():
+@pytest.mark.parametrize("target", ["E01", "E10"])
+def test_req_rp1_a136_first_attempt_couples_real_workflow_depth(target):
     from anvil.rlgym.v3 import fault_pair
 
     data = _calculator()
@@ -115,8 +116,8 @@ def test_req_rp1_a136_first_attempt_couples_real_workflow_depth():
         "authoring_coverage_sha256": "a" * 64,
         "studio_evidence_sha256": "a" * 64,
         "cases": [
-            {"task_id": "task", "revision": 1, "case_id": case_id, "depth": 3}
-            for case_id in ("a", "b")
+            {"task_id": "task", "revision": 1, "case_id": case_id, "depth": depth}
+            for case_id, depth in (("a", 3), ("b", 5))
         ],
     }
     for episode in data.cases:
@@ -125,12 +126,13 @@ def test_req_rp1_a136_first_attempt_couples_real_workflow_depth():
     before = _rows({"a": ["passed", "failed"], "b": ["passed", "passed"]})
     after = [{**before[0], "outcome": "failed"}, *before[1:]]
     pair = fault_pair.compare_outcome(
-        data, before, after, benchmark.scorecard(data, after), "E01", "a", 1
+        data, before, after, benchmark.scorecard(data, after), target, "a", 1
     )
     assert pair["changed_cells"] == ["E01", "E02", "E10"]
     assert pair["after"]["E02"] == pair["before"]["E02"]
     assert pair["repeat"]["after"]["scripted-reference"]["by_k"]["2"]["any"]["value"] == 50
-    assert pair["after"]["E10"]["breakdown"]["3"]["value"] == 50
+    assert pair["after"]["E10"]["breakdown"]["3"]["value"] == 0
+    assert pair["after"]["E10"]["breakdown"]["5"] == pair["before"]["E10"]["breakdown"]["5"]
 
 
 def test_req_rp1_a136_inputs_must_keep_exact_criterion_and_metric_receipts():

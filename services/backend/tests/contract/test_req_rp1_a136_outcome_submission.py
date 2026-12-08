@@ -36,7 +36,7 @@ def test_req_rp1_a136_terminal_claim_matches_only_selected_case_and_attempt():
         control.decision_for("case", 2, ("different",), perturbed=True)
 
 
-@pytest.mark.parametrize(("target", "expected"), [("E01", 1), ("E02", 4)])
+@pytest.mark.parametrize(("target", "expected"), [("E01", 1), ("E02", 4), ("E10", 1)])
 def test_req_rp1_a136_issuer_selects_only_a_passing_verified_attempt(target, expected):
     from types import SimpleNamespace
 
@@ -61,7 +61,7 @@ def test_req_rp1_a136_issuer_selects_only_a_passing_verified_attempt(target, exp
             "suite_scope": {
                 "cases": [{"case_id": case, "variant": "original"} for case in ("a", "b")]
             },
-            "enterprise_metrics": {"cases": [{"case_id": case} for case in ("a", "b")]},
+            "enterprise_metrics": {"cases": [{"case_id": case, "depth": 3} for case in ("a", "b")]},
         }
     )
     control = _outcome_control(target, reference, rows, native)

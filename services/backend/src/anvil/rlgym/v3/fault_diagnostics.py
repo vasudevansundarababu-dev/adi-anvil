@@ -77,7 +77,7 @@ def _outcome_control(target, reference, rows, native):
     independent = {
         row["case_id"]
         for row in manifest["enterprise_metrics"]["cases"]
-        if not row.get("recoveries")
+        if not row.get("recoveries") and (target != "E10" or row.get("depth"))
     }
     groups = defaultdict(list)
     for row in rows:
@@ -89,7 +89,7 @@ def _outcome_control(target, reference, rows, native):
             len(group) != required or any(row["outcome"] != "passed" for row in group)
         ):
             continue
-        attempt = 1 if target == "E01" else required
+        attempt = required if target == "E02" else 1
         selected = next(
             (row for row in group if row["attempt"] == attempt and row["outcome"] == "passed"),
             None,
