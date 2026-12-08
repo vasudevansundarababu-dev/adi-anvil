@@ -20,6 +20,8 @@ import hashlib
 import json
 import math
 import re
+from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from anvil.rlgym.common import GymError
 
@@ -230,11 +232,15 @@ def reset_content(
     for name in ENVELOPE_PARTS:
         env = given[name]
         if env:
-            content[name] = {k: env[k] for k in ("id", "version", "sha256", "body")}
+            content[name] = {
+                **{k: env[k] for k in ("id", "sha256", "body")},
+                "version": str(env["version"]),
+            }
             sent[name] = env["sha256"]
     if profiles:
         content["profiles"] = [
-            {k: p[k] for k in ("id", "version", "sha256", "body")} for p in profiles
+            {**{k: p[k] for k in ("id", "sha256", "body")}, "version": str(p["version"])}
+            for p in profiles
         ]
         sent["profiles"] = [p["sha256"] for p in profiles]
     for name, value in (("script", script), ("clock", clock), ("refuse", refuse)):
@@ -535,9 +541,9 @@ def content_at_reset(manifest):
 
 
 # Studio's stage 6 design (G6, agreed 30 Nov): a content-at-reset version's record names the content the RL Gym
-# qualifies it with: `accepts_content.qualification {case {id, version, sha256}, profile {id, version, sha256}}`, a
-# published dataset case of its dataset and a TEST profile, both Studio's and served by hash. Studio's own qualification
-# and Try it use the same pair.
+# qualifies it with: `accepts_content.qualification {case {id, version, sha256}, profile? {id, version, sha256}}`. The
+# published dataset case and any TEST profile are Studio records served by hash. Specs with a profile map require the
+# TEST profile. Studio's qualification and Try it use the same declared inputs.
 QUALIFICATION = "qualification"
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 
@@ -551,11 +557,39 @@ def _ref_problem(name, ref):
     return None
 
 
+def _qualification_clock(pin, clock_field, subject, profile):
+    if not isinstance(pin, dict) or set(pin) != {"now", "time_zone", "sha256"}:
+        raise GymError("VALIDATION_FAILED", "Qualification clock needs now, time_zone and sha256")
+    clock = {key: pin[key] for key in ("now", "time_zone")}
+    try:
+        if not isinstance(clock["now"], str) or not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?", clock["now"]
+        ):
+            raise ValueError
+        datetime.fromisoformat(clock["now"])
+        ZoneInfo(clock["time_zone"])
+    except (ValueError, TypeError, ZoneInfoNotFoundError):
+        raise GymError(
+            "VALIDATION_FAILED",
+            "Qualification clock needs an exact local ISO timestamp and IANA time zone",
+        ) from None
+    if content_sha256(clock) != pin["sha256"]:
+        raise GymError("HASH_MISMATCH", "Qualification clock differs from its pinned digest")
+    collection, _, field = (clock_field or "").partition(".")
+    if collection != subject.get("collection") or not field:
+        raise GymError(
+            "VALIDATION_FAILED", "Qualification clock needs the spec's subject clock field"
+        )
+    if profile and profile["body"].get("time_zone") != clock["time_zone"]:
+        raise GymError(
+            "VALIDATION_FAILED", "Qualification clock does not use its profile time zone"
+        )
+    return clock
+
+
 def qualification(accepted, version, load):
-    """What a content-at-reset version is qualified with (Studio's G6): its spec and its qualification case and profile,
-    each loaded by `load(content_type, ref)` (fetched by hash from Studio and verified: type, body schema, approval,
-    owner, id and version), checked as admission checks a run's content, and the reset that sends them: the spec, the
-    case and the profile, nothing else (no library, script, refusals or clock; the case's own clock stays).
+    """Resolve the spec, qualification case and optional profile or clock by verified hash.
+    Without a declared qualification clock, the case's own clock stays in effect.
     Returns {"block", "sent", "subject", "refs"}. Raises GymError: content the version names that can't be used, or
     the owner's unavailability (REGISTRY_UNAVAILABLE)."""
     accepted = accepted or {}
@@ -568,10 +602,6 @@ def qualification(accepted, version, load):
                 "accepts_content.qualification.case",
                 (q or {}).get("case") if isinstance(q, dict) else None,
             ),
-            _ref_problem(
-                "accepts_content.qualification.profile",
-                (q or {}).get("profile") if isinstance(q, dict) else None,
-            ),
         )
         if p
     ]
@@ -581,8 +611,15 @@ def qualification(accepted, version, load):
             "The version can't be qualified with content: " + "; ".join(problems),
         )
     spec = load("environment_spec", accepted["environment_spec"])
+    profile_pin = q.get("profile")
+    if "profile" in q or (spec.get("body") or {}).get("profile_map") is not None:
+        problem = _ref_problem("accepts_content.qualification.profile", profile_pin)
+        if problem:
+            raise GymError(
+                "VALIDATION_FAILED", "The version can't be qualified with content: " + problem
+            )
     case = load("dataset_case", q["case"])
-    profile = load("profile", q["profile"])
+    profile = load("profile", profile_pin) if profile_pin else None
     # G1: the spec names the engine image it runs on, which must be the version's (else the engine refuses every
     # reset as engine_mismatch).
     want = ((spec.get("body") or {}).get("deployment") or {}).get("image_digest")
@@ -607,12 +644,27 @@ def qualification(accepted, version, load):
             "VALIDATION_FAILED",
             "The qualification case names no subject {collection, id_field, id} to read",
         )
-    block, sent = reset_content(spec, case, [profile])
+    clock = (
+        _qualification_clock(
+            q["clock"],
+            ((spec.get("body") or {}).get("input") or {}).get("clock_field"),
+            subject,
+            profile,
+        )
+        if "clock" in q
+        else None
+    )
+    block, sent = reset_content(spec, case, [profile] if profile else None, clock=clock)
     return {
         "block": block,
         "sent": sent,
         "subject": {k: subject.get(k) for k in ("collection", "id_field", "id")},
-        "refs": {"environment_spec": ref(spec), "case": ref(case), "profile": ref(profile)},
+        "refs": {
+            "environment_spec": ref(spec),
+            "case": ref(case),
+            **({"profile": ref(profile)} if profile else {}),
+            **({"clock": {"sha256": q["clock"]["sha256"]}} if clock else {}),
+        },
     }
 
 
