@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from anvil.rlgym import enterprise_metrics
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.enterprise_metrics import measurement
-from anvil.rlgym.live import scripted_ledger
+from anvil.rlgym.live import replay_meter, scripted_ledger
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.results import skills
 from anvil.rlgym.scoring import service as scoring
@@ -400,17 +400,24 @@ def scorecard(d, rows=None):
     protocol = d.manifest.get("enterprise_metrics")
     native_ordinary = _ordinary_rehearsal(d.manifest)
     governed_live = d.manifest.get("governed_v3") and d.manifest.get("execution_mode") == "live"
+    ledger_plan = d.manifest.get("scripted_ledger_plan")
+    meter = replay_meter.verified_report_meter(ledger_plan) if ordinary_replay else None
     scripted = (
         scripted_ledger.estimates(
             d.c,
             d.ws,
             d.run["id"],
-            _ordinary_ledger_pins(d, rows),
+            _ordinary_ledger_pins(d, rows) if meter else {},
             sum(r["outcome"] == "passed" for r in rows),
+            tokenizer_pin=meter,
         )
         if ordinary_replay
         else None
     )
+    if scripted and meter:
+        scripted["studio_plan"] = ledger_plan
+    elif scripted:
+        scripted["note"] = "An exact Studio scripted-ledger plan and source pin are required."
     if protocol:
         cases = {
             case.key: case for case in enterprise_metrics.Profile.model_validate(protocol).cases

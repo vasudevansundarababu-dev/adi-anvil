@@ -135,6 +135,18 @@ def test_req_g4_scripted_append_is_ordinary_tenant_scoped_and_charge_independent
         ]
         assert all(r["actual_spend_usd"] == 0 for r in report["estimates"])
         assert all(r["approximate_tokenizer"] for r in report["estimates"])
+        assert (
+            estimates(*report_args, tokenizer_pin=("wrong meter", "9" * 64, True))["status"]
+            == "unavailable"
+        )
+        observed = report["estimates"][0]
+        assert (
+            estimates(
+                *report_args,
+                tokenizer_pin=(observed["tokenizer"], observed["tokenizer_sha256"], True),
+            )
+            == report
+        )
         assert estimates(*report_args[:-1], 0)["status"] == "unavailable"
         assert approvals._run_spent(c, ws, ordinary["run_id"]) == Decimal(0)
         for table in ("live_calls", "live_approvals", "live_reservations"):

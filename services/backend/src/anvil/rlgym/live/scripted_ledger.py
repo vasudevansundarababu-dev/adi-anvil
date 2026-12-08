@@ -288,7 +288,7 @@ def _ledger_rows(turns, episodes, catalog_version, reference):
     return flattened if len({_meter_pin(turn) for turn in flattened}) == 1 else None
 
 
-def estimates(c, ws, run_id, episode_pins, successes):
+def estimates(c, ws, run_id, episode_pins, successes, *, tokenizer_pin=None):
     """Read all four estimates over the same complete ordinary replay transcript."""
     unavailable = {
         "metric_id": "E13",
@@ -327,7 +327,10 @@ def estimates(c, ws, run_id, episode_pins, successes):
         if not validated:
             return unavailable
         price = PILOT_PRICE_CARDS[version]
-        tokenizer, tokenizer_sha256, approximate = _meter_pin(validated[0])
+        observed_tokenizer = _meter_pin(validated[0])
+        if tokenizer_pin is not None and observed_tokenizer != tokenizer_pin:
+            return unavailable
+        tokenizer, tokenizer_sha256, approximate = observed_tokenizer
         total = sum(row["estimated_usd"] for row in validated)
         estimates.append(
             {
