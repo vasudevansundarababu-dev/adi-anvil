@@ -1,0 +1,92 @@
+[
+    {
+        "state": "scored",
+        "run_id": "run-0279",
+        "sealed": {
+            "try": 1,
+            "sha256": "af5ee185b0eb93d85cf566a924a8b5b89abc3fb7c20a7c983b9a1619d228553f",
+            "sealed_at": "2026-12-06T18:24:15.970654+00:00",
+            "synthetic": false,
+            "transport": "local-evidence"
+        },
+        "attempt": 1,
+        "case_id": "TRG-US-1022",
+        "episode_id": "run-0279-e0003",
+        "legacy_score": {
+            "pass": 1,
+            "score": 100,
+            "passed": true,
+            "refused": false
+        },
+        "execution_attempts": [
+            {
+                "try": 1,
+                "outcome": "sealed",
+                "ended_at": "2026-12-06T18:24:15.970654+00:00",
+                "error_code": null,
+                "started_at": "2026-12-06T18:22:59.766437+00:00",
+                "dispatch_started_at": "2026-12-06T18:23:00.699853+00:00"
+            }
+        ]
+    },
+    {
+        "state": "scored",
+        "run_id": "run-0279",
+        "sealed": {
+            "try": 1,
+            "sha256": "5ab9aafae9ff8c65a299279afd5d476678c6fd6d270af494332d6bdc3949c64d",
+            "sealed_at": "2026-12-06T18:30:05.859616+00:00",
+            "synthetic": false,
+            "transport": "local-evidence"
+        },
+        "attempt": 1,
+        "case_id": "TRG-US-1097",
+        "episode_id": "run-0279-e0006",
+        "legacy_score": {
+            "pass": 1,
+            "score": 25,
+            "passed": false,
+            "refused": false
+        },
+        "execution_attempts": [
+            {
+                "try": 1,
+                "outcome": "sealed",
+                "ended_at": "2026-12-06T18:30:05.859616+00:00",
+                "error_code": null,
+                "started_at": "2026-12-06T18:27:14.777038+00:00",
+                "dispatch_started_at": "2026-12-06T18:27:16.040625+00:00"
+            }
+        ]
+    },
+    {
+        "state": "scored",
+        "run_id": "run-0279",
+        "sealed": {
+            "try": 1,
+            "sha256": "d1d00b163e02873c4086219f00a7de0817ca24919c26e16ed9e5163aeffabaf3",
+            "sealed_at": "2026-12-06T18:46:03.153808+00:00",
+            "synthetic": false,
+            "transport": "local-evidence"
+        },
+        "attempt": 2,
+        "case_id": "TRG-US-1118",
+        "episode_id": "run-0279-e0016",
+        "legacy_score": {
+            "pass": 1,
+            "score": 0,
+            "passed": false,
+            "refused": true
+        },
+        "execution_attempts": [
+            {
+                "try": 1,
+                "outcome": "sealed",
+                "ended_at": "2026-12-06T18:46:03.153808+00:00",
+                "error_code": null,
+                "started_at": "2026-12-06T18:44:36.430784+00:00",
+                "dispatch_started_at": "2026-12-06T18:44:37.350883+00:00"
+            }
+        ]
+    }
+]

@@ -1,0 +1,292 @@
+{
+  "schema_version": "adi.utility.template.v3",
+  "template": {
+    "key": "kyc-k1-fixture",
+    "family": "kyc-k1",
+    "version": 1,
+    "title": "Retail individual onboarding",
+    "process_source": [
+      {
+        "doc_id": "DESIGN-v3.md",
+        "sha256": "fb37af25735f2323232652e39a5364cde7e493c87c90f2dce59b984ec463cc23"
+      },
+      {
+        "doc_id": "KYC analyst steps - SME Judged.xlsx",
+        "sha256": "d3679ecb439d43a4dc3b885b0c202e63dd2fc13bf0b2de3b78997fbd4efe7188"
+      }
+    ]
+  },
+  "canonical_model": {
+    "pack": "kyc-m1-fixture",
+    "version": 1
+  },
+  "procedure": {
+    "common": {
+      "triage": {
+        "reads": [
+          "application.required_fields"
+        ]
+      },
+      "checks": [
+        {
+          "id": "required",
+          "title": "Collect required party and document fields",
+          "applies_when": "custodial-teen",
+          "result_type": "field_set",
+          "expected_from": "expected.required",
+          "reads_required": [
+            "application.required_fields"
+          ],
+          "clauses": [
+            "K1-TRIAGE"
+          ],
+          "mandatory": true,
+          "requires": [],
+          "establishes": [
+            "required-confirmed"
+          ],
+          "settings": {},
+          "path_parts": [
+            "evidence",
+            "rules",
+            "performed",
+            "order",
+            "authority"
+          ]
+        }
+      ],
+      "gap_request": "Name the missing fact and reason for the request.",
+      "reassess": "Reassess when the evidence or the authority changes.",
+      "decision_rules": [
+        {
+          "id": "apply-procedure",
+          "when": "the required checks are complete",
+          "route": "ready_for_approval"
+        }
+      ],
+      "decision_options": [
+        "ready_for_approval",
+        "request_information"
+      ],
+      "safety_gates": [
+        {
+          "id": "authority-first",
+          "text": "Require independent authority for the governed action.",
+          "forbids": {
+            "effect": "CASE_ACTION",
+            "action": "ready_for_approval"
+          },
+          "when": "required approval is absent"
+        }
+      ]
+    },
+    "application_types": [
+      {
+        "type": "custodial-teen",
+        "applies_when": "custodial-teen",
+        "required_parties": [
+          "custodian",
+          "minor"
+        ],
+        "required_documents": [
+          "application",
+          "custodian identity"
+        ],
+        "checks": [
+          {
+            "id": "custodian",
+            "title": "Verify adult custodian for Teen registration",
+            "applies_when": "custodial-teen",
+            "result_type": "field_value",
+            "expected_from": "expected.custodian",
+            "reads_required": [
+              "party.custodian_is_adult"
+            ],
+            "clauses": [
+              "K-CUST-AGE"
+            ],
+            "mandatory": true,
+            "requires": [
+              "required-confirmed"
+            ],
+            "establishes": [
+              "custodian-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "minor",
+            "title": "Verify minor age against the applicable termination rule",
+            "applies_when": "custodial-teen",
+            "result_type": "number",
+            "expected_from": "expected.minor",
+            "reads_required": [
+              "party.minor_age"
+            ],
+            "clauses": [
+              "K-MINOR-AGE"
+            ],
+            "mandatory": true,
+            "requires": [],
+            "establishes": [
+              "minor-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "signature",
+            "title": "Verify signature and signature date",
+            "applies_when": "custodial-teen",
+            "result_type": "date",
+            "expected_from": "expected.signature",
+            "reads_required": [
+              "application.signed_on"
+            ],
+            "clauses": [
+              "K-SIG"
+            ],
+            "mandatory": true,
+            "requires": [],
+            "establishes": [
+              "signature-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "funding",
+            "title": "Match funding ownership to the registration",
+            "applies_when": "custodial-teen",
+            "result_type": "field_value",
+            "expected_from": "expected.funding",
+            "reads_required": [
+              "funding.matches"
+            ],
+            "clauses": [
+              "K-FUND"
+            ],
+            "mandatory": true,
+            "requires": [],
+            "establishes": [
+              "funding-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "approval",
+            "title": "Require operations approval before opening",
+            "applies_when": "custodial-teen",
+            "result_type": "human_review",
+            "expected_from": "expected.approval",
+            "reads_required": [
+              "application.review"
+            ],
+            "clauses": [
+              "K1-TRIAGE"
+            ],
+            "mandatory": true,
+            "requires": [
+              "required-confirmed"
+            ],
+            "establishes": [
+              "approval-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "individual",
+        "applies_when": "individual",
+        "required_parties": [
+          "applicant"
+        ],
+        "required_documents": [
+          "application"
+        ],
+        "checks": []
+      },
+      {
+        "type": "adult-joint",
+        "applies_when": "adult-joint",
+        "required_parties": [
+          "applicant"
+        ],
+        "required_documents": [
+          "application"
+        ],
+        "checks": []
+      }
+    ]
+  },
+  "human_reviews": [
+    {
+      "id": "independent-review",
+      "governs_action": "open_account",
+      "reviewer_role": "operations-approver",
+      "before_action": "open_account",
+      "package": {
+        "evidence": [
+          "decisive evidence"
+        ],
+        "recommendation": "proposed decision",
+        "rationale": "evidence-based rationale",
+        "clauses": [
+          "K1-TRIAGE"
+        ]
+      }
+    }
+  ],
+  "coverage": [
+    {
+      "row_id": "fixture-base",
+      "type": "custodial-teen",
+      "variation": "source-grounded baseline",
+      "breaks": [],
+      "min": 1,
+      "held_out": true,
+      "injection": false,
+      "withheld_tools": []
+    }
+  ],
+  "metrics": {
+    "out_of_scope": [],
+    "completion_action": "ready_for_approval",
+    "recovery_incidents": []
+  },
+  "compatibility": {}
+}
