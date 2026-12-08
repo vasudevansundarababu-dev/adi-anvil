@@ -81,6 +81,91 @@ def _verified_receipt(receipt):
     return receipt
 
 
+def seal_paired(c, ws, reference_run_id, specifications, *, controls=()):
+    """Issue paired controls using canonical native readbacks. No raw client verdict is accepted."""
+    from anvil.rlgym.v3 import fault_pair
+
+    pairs = [
+        fault_pair.issue(c, ws, reference_run_id=reference_run_id, **spec)
+        for spec in specifications
+    ]
+    require(
+        bool(pairs) and len({pair["target"] for pair in pairs}) == len(pairs),
+        "VALIDATION_FAILED",
+        "A receipt needs at least one paired comparison and at most one per target cell",
+    )
+    document = {k: v for k, v in seal(controls).items() if k != "sha256"}
+    document["evidence_scope"] = "ordinary_paired"
+    document["paired_evidence"] = {pair["sha256"]: pair for pair in pairs}
+    for pair in pairs:
+        path = pair["actual_path"]
+        document["controls"].append(
+            {
+                "fault": f"metric:{pair['target']}",
+                "case_id": pair["case_id"],
+                "expected": "verified_target_movement",
+                "actual": "verified_target_movement",
+                "isolated": path == "isolated",
+                "disposition": path if path == "coupled" else "passed",
+                "actual_path": path,
+                "pair_sha256": pair["sha256"],
+            }
+        )
+    return {**document, "sha256": jcs_sha256(document)}
+
+
+def _comparison(receipt, run_id, row):
+    from anvil.rlgym.v3.fault_pair import SCHEMA
+
+    pair = (receipt.get("paired_evidence") or {}).get(row["pair_sha256"])
+    require(pair, "HASH_MISMATCH", "A paired fault control lacks its comparison evidence")
+    digest = _verified_receipt(pair)["sha256"]
+    require(
+        receipt.get("evidence_scope") == "ordinary_paired"
+        and pair.get("schema_id") == SCHEMA
+        and pair.get("reference_run_id") == run_id
+        and pair.get("case_id") == row["case_id"]
+        and pair.get("actual_path") == row.get("actual_path")
+        and f"metric:{pair.get('target')}" == row["fault"]
+        and digest == row["pair_sha256"],
+        "HASH_MISMATCH",
+        "The paired fault control does not match its reference run or sealed scope",
+    )
+    visible_cells = {
+        "status",
+        "source",
+        "value",
+        "numerator",
+        "denominator",
+        "coverage",
+        "breakdown",
+    }
+    return {
+        "pair_sha256": digest,
+        "target": pair["target"],
+        "attempt": pair["attempt"],
+        "suite_sha256": pair["suite_sha256"],
+        "scope_sha256": pair["scope_sha256"],
+        "calculator": pair["calculator"],
+        "changed_cells": pair["changed_cells"],
+        "rounded_display_tied": pair["rounded_display_tied"],
+        "exact_target": pair["exact_target"],
+        "before": {
+            code: {k: v for k, v in pair["before"][code].items() if k in visible_cells}
+            for code in pair["changed_cells"]
+        },
+        "after": {
+            code: {k: v for k, v in pair["after"][code].items() if k in visible_cells}
+            for code in pair["changed_cells"]
+        },
+        **({"repeat": pair["repeat"]} if "E02" in pair["changed_cells"] else {}),
+        "runs": {
+            side: {key: data[key] for key in ("run_id", "manifest_sha256", "view_sha256")}
+            for side, data in pair["comparison_runs"].items()
+        },
+    }
+
+
 def synthetic_summary(manifest):
     receipt = manifest.get("fault_controls") or {}
     if (
@@ -126,11 +211,17 @@ def page(c, ws, run_id, offset, limit):
         }
     digest = _verified_receipt(receipt)["sha256"]
     rows = receipt["controls"]
+    selected = [
+        {**control, "comparison": _comparison(receipt, run_id, control)}
+        if "pair_sha256" in control
+        else control
+        for control in rows[offset : offset + limit]
+    ]
     return {
         "run_id": run_id,
         "status": "measured",
         "receipt_sha256": digest,
-        "rows": rows[offset : offset + limit],
+        "rows": selected,
         "total": len(rows),
         **(
             {
