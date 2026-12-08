@@ -120,6 +120,20 @@ def final_frames(case_id, final):
     )
 
 
+def repeat_frames(case_id, operation, arguments):
+    """Name the already-observed read selected for the terminal step diagnostic."""
+    return {
+        "format": FRAMING,
+        "messages": [
+            {
+                "role": "user",
+                "case_id": case_id,
+                "repeat_read": {"operation": operation, "arguments": arguments},
+            }
+        ],
+    }
+
+
 def count_turns(case_id, commands, sealed_calls, sealed_clock, *, price_control=False, final=None):
     """Meter submitted actor commands and observations, never protected answers or probe traffic."""
     tokenizer = _tokenizer()
@@ -145,6 +159,8 @@ def count_turns(case_id, commands, sealed_calls, sealed_clock, *, price_control=
             prompt, answer = final_frames(case_id, final)
         else:
             answer.update(tool=command["name"], arguments=command["arguments"])
+            if command.get("observed_repeat"):
+                prompt = repeat_frames(case_id, command["name"], command["arguments"])
         tokens_in = len(tokenizer.encode(jcs(prompt)).ids)
         tokens_out = len(tokenizer.encode(jcs(answer)).ids)
         transcript = jcs_sha256({"input": prompt, "output": answer})
