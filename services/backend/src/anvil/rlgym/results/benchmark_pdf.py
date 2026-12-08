@@ -1,8 +1,8 @@
-"""Bounded eleven-page overview, followed by optional case evidence."""
+"""Benchmark overview with governed verification and optional case evidence."""
 
 from collections import Counter, defaultdict
 
-from anvil.rlgym.results import pdf
+from anvil.rlgym.results import enterprise_pdf, pdf
 
 PAGES = (
     "Executive summary",
@@ -78,9 +78,10 @@ def render(view, appendix):
             rows.append(line)
         return table(["Metric", *names], rows)
 
-    def panel(title, content, cover=False, anchor=None):
+    def panel(title, content, cover=False, anchor=None, *, flow=False):
         target = f' id="{e(anchor)}"' if anchor else ""
-        return f'<section{target} class="{"cover" if cover else ""}"><h2>{e(title)}</h2>{content}</section>'
+        style = "cover" if cover else "enterprise-flow" if flow else ""
+        return f'<section{target} class="{style}"><h2>{e(title)}</h2>{content}</section>'
 
     def counts(keys):
         return table(
@@ -191,6 +192,11 @@ def render(view, appendix):
             f"<p>Authoring coverage <span class='mono'>{e(protocol['authoring_coverage_sha256'])}</span><br>"
             f"Studio evidence <span class='mono'>{e(protocol['studio_evidence_sha256'])}</span></p>"
         )
+    provenance = (
+        f"<p>Manifest <span class='mono'>{e(h['manifest_sha256'])}</span></p>"
+        f"<p>Report {e(appendix['revision'])} · view <span class='mono'>{e(appendix['view_sha256'])}</span></p>"
+        + protocol_note
+    )
     pages = [
         base + f"<p>{e(h.get('scoring'))}</p>" + summary + f"<p>{e(notes)}</p>",
         metric_table(True)
@@ -218,12 +224,7 @@ def render(view, appendix):
         + (efficiency_table or duration_table)
         + "<p>Recorded wall-clock execution duration and exact state completion are different measures. "
         "A cost frontier requires a comparable study cohort.</p>",
-        "<ol>"
-        + "".join(f"<li>{e(title)}</li>" for title in PAGES)
-        + "</ol>"
-        + f"<p>Manifest <span class='mono'>{e(h['manifest_sha256'])}</span></p>"
-        f"<p>Report {e(appendix['revision'])} · view <span class='mono'>{e(appendix['view_sha256'])}</span></p>"
-        + protocol_note,
+        "<ol>" + "".join(f"<li>{e(title)}</li>" for title in PAGES) + "</ol>" + provenance,
         metric_table()
         + f"<p>{e(notes)} Unmeasured values have no qualifying evidence in this report.</p>",
         table(
@@ -250,14 +251,105 @@ def render(view, appendix):
         )
         + "<p>Open case analysis for all criteria and supporting evidence.</p>",
     ]
+    presentation = view.get("presentation")
+    enterprise = (
+        presentation and presentation.get("schema_version") == "adi.enterprise-presentation.v1"
+    )
     parts = [
         f"<!doctype html><html lang='en'><head><meta charset='utf-8'><title>{e(h['run_id'])}</title>"
-        f"<style>{pdf.CSS}</style></head><body>"
+        f"<style>{pdf.CSS}{enterprise_pdf.CSS if enterprise else ''}</style></head><body>"
     ]
+    overview = zip(PAGES, pages, strict=True)
+    if enterprise:
+        overview = [
+            *enterprise_pdf.panels(presentation, base + f"<p>{e(h.get('scoring'))}</p>"),
+            ("Evidence and provenance", provenance),
+            ("Enterprise metric results", pages[-2]),
+            ("Rubric and observed skills", pages[-1]),
+        ]
     parts.extend(
-        panel(title, content, i == 0)
-        for i, (title, content) in enumerate(zip(PAGES, pages, strict=True))
+        panel(
+            title,
+            content,
+            i == 0,
+            flow=bool(enterprise and i in (3, 5, 7, 8, 10)),
+        )
+        for i, (title, content) in enumerate(overview)
     )
+    if governed := view.get("governed"):
+
+        def label(value):
+            if isinstance(value, dict) and value.get("status") == "unavailable":
+                return f"Unavailable — {value['reason']}"
+            return value
+
+        variants = label(governed.get("variant_cohorts"))
+        variant_note = (
+            ", ".join(f"{key} {count}" for key, count in variants.items())
+            if isinstance(variants, dict)
+            else variants
+        )
+        origins = governed.get("case_origin_counts")
+        origin_note = (
+            ", ".join(f"{key.replace('_', ' ')} {count}" for key, count in origins.items())
+            if origins
+            else None
+        )
+        parts.append(
+            panel(
+                "Governed grading",
+                (f"<p>Variant cohorts · {e(variant_note)}</p>" if variant_note else "")
+                + (f"<p>Case origins · {e(origin_note)}</p>" if origin_note else "")
+                + table(
+                    ["Verdict", "Checks"],
+                    [[e(status), count] for status, count in governed["verdict_counts"].items()],
+                )
+                + table(
+                    ["Plan valid", "Adhered to plan", "Episodes"],
+                    [
+                        [e(cell["valid"]), e(cell["followed"]), cell["episodes"]]
+                        for cell in governed["plan_matrix"]
+                    ],
+                ),
+            )
+        )
+        for row in governed["rows"]:
+            plan, checks, safety, sme = (
+                row[key] for key in ("plan", "checks", "safety", "sme_judgment")
+            )
+            plan_note = label(plan)
+            if isinstance(plan_note, dict):
+                plan_note = plan_note.get("first_invalid_step") or "No invalid step recorded"
+            check_grid = (
+                table(
+                    ["Check", "Verdict", "Result comparator", "Path"],
+                    [
+                        [
+                            e(check["check_id"]),
+                            e(check["verdict"]),
+                            e(check["result"]["compare"]),
+                            e(", ".join(f"{key} {value}" for key, value in check["path"].items())),
+                        ]
+                        for check in checks
+                    ],
+                )
+                if isinstance(checks, list)
+                else f"<p>{e(label(checks))}</p>"
+            )
+            human = row["human_review"]
+            human_note = label(human)
+            if isinstance(human_note, dict):
+                outcomes = ", ".join(human["outcomes"]) or "No review activity recorded"
+                human_note = f"{outcomes} · Rework rounds {label(human['rework_rounds'])}"
+            parts.append(
+                panel(
+                    f"Case {row['case_id']} • attempt {row['attempt']}",
+                    f"<p>Case status {e(label(row['case_status']))} · Plan {e(plan_note)} · Calibration {e(label(row['calibration']))}</p>"
+                    f"<p>Safety {e(', '.join(gate['gate_id'] for gate in safety) or 'No violations observed' if isinstance(safety, list) else label(safety))}</p>"
+                    f"<p>Human review {e(human_note)} · SME judgment {e(sme.get('decision') or label(sme))}</p>"
+                    + check_grid,
+                )
+            )
     details = view.get("details", [])
     if view["scope"] != "summary":
         parts.append(

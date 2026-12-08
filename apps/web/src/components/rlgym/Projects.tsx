@@ -18,9 +18,8 @@ import {
   useGym,
 } from './ui';
 import { HowScored, ScoredBy } from './Scoring';
-import { GraderWorkbench } from './Workbench';
-import { RubricCriteria, TaskV2 } from './RubricViews';
 import { PageHelp } from './help';
+import { CompiledChecks, type CompiledTemplateView } from './CompiledChecks';
 
 function caseText(sel: any) {
   if (!sel) return '—';
@@ -30,6 +29,26 @@ function caseText(sel: any) {
   return [sel.application_type, sel.completeness, ...(sel.edge_cases ?? [])]
     .filter(Boolean)
     .join(' · ');
+}
+
+function ProjectVersion({ project }: { project: any }) {
+  const values = project.config?.authoring_export?.values?.revision;
+  const conformance = project.config?.conformance;
+  return (
+    <>
+      <small>Template version {project.template_version}</small>
+      {project.config?.bundle_sha256 && (
+        <>
+          <small>Values revision {values ?? 'unavailable'}</small>
+          <small>
+            {conformance?.result
+              ? `Conformance ${conformance.result}`
+              : 'Conformance unavailable · no qualified check is recorded'}
+          </small>
+        </>
+      )}
+    </>
+  );
 }
 
 function SuggestedAction({ actions }: { actions: any[] }) {
@@ -87,6 +106,7 @@ export function ProjectsList() {
             <option value="ready">Ready</option>
             <option value="blocked">Blocked</option>
             <option value="revoked">Revoked</option>
+            <option value="archived">Archived</option>
           </select>
         </label>
       </div>
@@ -133,6 +153,7 @@ export function ProjectsList() {
                     <td>
                       {p.template_name}
                       <small>Template ID {p.template_id}</small>
+                      <ProjectVersion project={p} />
                     </td>
                     <td>
                       {p.environments.map((e: any) => (
@@ -250,6 +271,14 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                       {p.template_id} V{p.template_version}
                     </code>
                   </span>
+                  {p.config?.bundle_sha256 && (
+                    <span>
+                      <small>Current binding</small>
+                      <Hash value={p.config.bundle_sha256} />
+                      <ProjectVersion project={p} />
+                      <Link href={`${base}/exports`}>View Authoring export and rebind history</Link>
+                    </span>
+                  )}
                 </div>
               </section>
               <Tabs
@@ -258,7 +287,7 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                   { key: 'tasks', label: 'Tasks', href: `${base}/tasks` },
                   {
                     key: 'selection-rules',
-                    label: 'Selection rules',
+                    label: p.config?.bundle_sha256 ? 'Scoring' : 'Selection rules',
                     href: `${base}/selection-rules`,
                     badge: p.overrides_waiting,
                   },
@@ -388,7 +417,29 @@ function TaskDetail({ project, taskId }: { project: string; taskId: string }) {
                 ))}
               </dd>
             </dl>
-            <small>Bindings are set per project under Selection rules, never per task.</small>
+            {data.compiled_project && (
+              <section className="card">
+                <h4>Coverage cases</h4>
+                {data.coverage_cases.length ? (
+                  <ul>
+                    {data.coverage_cases.map(
+                      (item: { case_id: string; coverage_row_id: string }) => (
+                        <li key={item.case_id}>
+                          <code>{item.case_id}</code> · {item.coverage_row_id}
+                        </li>
+                      ),
+                    )}
+                  </ul>
+                ) : (
+                  <p>Unavailable · no coverage row mapping is recorded for this task revision.</p>
+                )}
+              </section>
+            )}
+            <small>
+              {data.compiled_project
+                ? 'Scoring comes from the compiled project binding.'
+                : 'Bindings are set per project under Selection rules.'}
+            </small>
           </aside>
           <main>
             <div className="row">
@@ -417,22 +468,16 @@ function TaskDetail({ project, taskId }: { project: string; taskId: string }) {
                 <Hash value={data.task.package_sha256} />
               </dd>
             </dl>
-            {data.v2 ? (
-              <TaskV2 project={project} v2={data.v2} />
-            ) : (
-              <>
-                <section className="card">
-                  <h4>As the agent sees it</h4>
-                  <PartView value={data.actor} labels={ACTOR_LABELS} />
-                </section>
-                <section className="card">
-                  <h4>
-                    Rubric and expected result{' '}
-                    <Badge state="deprecated" label={data.private_label} />
-                  </h4>
-                  <PartView value={data.private} labels={PRIVATE_LABELS} />
-                </section>
-              </>
+            <section className="card">
+              <h4>As the agent sees it</h4>
+              <PartView value={data.actor} labels={ACTOR_LABELS} />
+            </section>
+            {data.private && (
+              <section className="card">
+                <h4>Stored expected result</h4>
+                <Badge state="deprecated" label={data.private_label} />
+                <PartView value={data.private} labels={PRIVATE_LABELS} />
+              </section>
             )}
             {data.workflow && (data.workflow.nodes ?? []).length > 0 && (
               <section className="card">
@@ -655,6 +700,14 @@ function SelectionRules({
     name: 'overrides',
     text: (r) => `${r.alias ?? ''} ${r.reason ?? ''} ${r.state ?? ''}`,
   });
+  if (view.data?.compiled_project) {
+    const compiled: CompiledTemplateView | null = view.data.compiled;
+    return compiled ? (
+      <CompiledChecks view={compiled} />
+    ) : (
+      <p>Scoring unavailable · the exact compiled activation is missing.</p>
+    );
+  }
   return (
     <Loading data={view.data} error={view.error}>
       {() => (
@@ -769,11 +822,7 @@ function SelectionRules({
                 </ul>
               </details>
             )}
-            <GraderWorkbench project={project} criteria={view.data.criteria} />
           </section>
-          {view.data.rubric_criteria && (
-            <RubricCriteria project={project} rows={view.data.rubric_criteria} reload={reload} />
-          )}
           <section className="card">
             <h4>Overrides</h4>
             <>
