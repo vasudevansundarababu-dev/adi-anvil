@@ -215,8 +215,195 @@ def start(ctx, check):
     return store_receipt(ctx, check, native.attempts)
 
 
+def _verified_attempts(inputs, attempts):
+    """Refuse an unsealed grade, reused reset or evidence detached from admitted inputs."""
+    from anvil.rlgym.v3 import episode_records
+    from anvil.rlgym.v3.grade import GradedCase
+
+    cases = (
+        {case.case_id: case for case in inputs["manifest"].cases} if "manifest" in inputs else {}
+    )
+    seen = set()
+    for row in attempts:
+        evidence = row.get("_native_evidence")
+        grade = row.get("_check_grade")
+        if evidence is None and grade is None:
+            continue
+        require(
+            evidence
+            and evidence.get("schema") == "rlgym.ordinary-native-observation.v1"
+            and jcs_sha256(evidence) == row.get("_native_evidence_sha256")
+            and all(
+                evidence.get(key) == row.get(key)
+                for key in (
+                    "case_id",
+                    "attempt",
+                    "reset_digest",
+                    "reset_generation",
+                    "studio_trace_sha256",
+                )
+            )
+            and re.fullmatch(r"[a-f0-9]{64}", evidence["studio_trace_sha256"])
+            and evidence.get("episode_id")
+            and type(evidence.get("reset_generation")) is int
+            and evidence["reset_generation"] >= 1
+            and type(evidence.get("elapsed_native_ms")) is int
+            and evidence["elapsed_native_ms"] >= 0
+            and type(evidence.get("actor_tool_steps")) is int
+            and 0 <= evidence["actor_tool_steps"] <= row["tool_count"]
+            and len(evidence["sealed_calls"]) == row["tool_count"],
+            "HASH_MISMATCH",
+            "A rehearsal attempt must contain its exact sealed native evidence",
+        )
+        case = cases.get(row["case_id"])
+        require(
+            case is not None
+            and case.reset_digest == row["reset_digest"]
+            and case.truth_digest == row["truth_digest"]
+            and case.planning_problem_digest == row["planning_problem_digest"],
+            "HASH_MISMATCH",
+            "The native attempt differs from its admitted case pins",
+        )
+        generation = (evidence["episode_id"], evidence["reset_generation"])
+        require(
+            generation not in seen and evidence["studio_trace_sha256"] not in seen,
+            "HASH_MISMATCH",
+            "Each attempt needs a separate verified native reset and seal",
+        )
+        seen.update((generation, evidence["studio_trace_sha256"]))
+        trace = evidence["trace"]
+        if trace is not None:
+            require(
+                episode_records._validators()[episode_records.TRACE].is_valid(trace)
+                and trace["case_record_ref"] == row["case_id"]
+                and len(trace["plans"]) == 1
+                and jcs_sha256(trace["plans"][0]) == row["plan_sha256"],
+                "HASH_MISMATCH",
+                "The native trace does not match the observed case and plan",
+            )
+        if grade is not None:
+            require(
+                trace is not None
+                and isinstance(grade, GradedCase)
+                and episode_records._validators()[episode_records.VERDICT].is_valid(grade.verdict)
+                and evidence["verdict_sha256"] == jcs_sha256(grade.verdict),
+                "HASH_MISMATCH",
+                "The grade does not match the sealed native verdict",
+            )
+
+
+def _persist_attempts(ctx, inputs, run_id, digest, attempts, public_attempts, references):
+    from anvil.rlgym import enterprise_metrics
+    from anvil.rlgym.runs import worker
+    from anvil.rlgym.v3 import episode_records, governed_worker
+
+    model = inputs["models"][0]
+    protocol = {
+        row["case_id"]: (row["task_id"], row["revision"])
+        for row in inputs["protocol"].get("cases", [])
+    }
+    case_types = (
+        {case.case_id: case.application_type for case in inputs["manifest"].cases}
+        if "manifest" in inputs
+        else {}
+    )
+    for i, (row, public) in enumerate(zip(attempts, public_attempts, strict=True), start=1):
+        if not (evidence := row.get("_native_evidence")):
+            continue
+        cid = row["case_id"]
+        task_key = protocol.get(cid)
+        task = inputs["cases"].get((*task_key, cid)) if task_key else None
+        require(task, "CONTENT_BLOCKED", "The native attempt has no exact admitted task")
+        eid = f"{run_id}-c{i:04d}"
+        created = ctx.c.execute(
+            """INSERT INTO runs.episodes(id,run_id,workspace_id,kind,task_import_id,task_id,task_revision,
+                         case_id,application_type,completeness,edge_cases,system_id,system_version,attempt,state,tries)
+               SELECT %s,%s,t.workspace_id,'case',t.id,t.task_id,t.revision,%s,%s,'complete','{}',%s,%s,%s,'scored',1
+               FROM suites.suite_tasks s JOIN projects.task_imports t ON t.id=s.task_import_id
+               WHERE s.suite_version_id=%s AND s.workspace_id=%s AND t.workspace_id=%s
+                 AND t.id=%s AND t.task_id=%s AND t.revision=%s AND t.state IN ('ready','verified')
+               RETURNING id""",
+            (
+                eid,
+                run_id,
+                cid,
+                case_types[cid],
+                model["system_id"],
+                model["version"],
+                row["attempt"],
+                inputs["suite"]["id"],
+                ctx.ws,
+                ctx.ws,
+                task["id"],
+                *task_key,
+            ),
+        ).fetchone()
+        require(
+            created, "CONTENT_BLOCKED", "The admitted task is no longer attached to the saved suite"
+        )
+        episode = {"id": eid, "run_id": run_id, "tries": 1}
+        trace = evidence["trace"]
+        status = public["grading_status"]
+        bundle = {
+            "episode_id": eid,
+            "manifest_sha256": digest,
+            "provider_mode": "not_invoked",
+            "ordinary_native_observation_sha256": row["_native_evidence_sha256"],
+            "ordinary_native_observation": evidence,
+            **({"trace_v1": trace} if trace is not None else {}),
+        }
+        if status == "scored":
+            # Only successful actor operations from the verified trace count towards the step ratio.
+            # Harness clock, fixture probes and transport wall time are separate from model replay telemetry.
+            bundle["enterprise_metric_evidence"] = {
+                "schema": enterprise_metrics.TELEMETRY,
+                "source": "native_ordinary",
+                "tool_steps": evidence["actor_tool_steps"],
+            }
+        grade = row.get("_check_grade")
+        if grade is not None:
+            verdict_sha = jcs_sha256(grade.verdict)
+            bundle["governed_verdict"] = grade.verdict
+            if status == grade.verdict["case"]["status"]:
+                bundle["ordinary_native_receipts"] = grade.receipts
+            if grade.failure:
+                bundle["governed_failure"] = {**grade.failure, "verdict_sha256": verdict_sha}
+            for key, bodies in (
+                ("governed_invalid_checks", grade.invalid_checks),
+                ("governed_pending_checks", grade.pending_checks),
+                ("governed_narrative_checks", grade.narrative_checks),
+            ):
+                if bodies:
+                    bundle[key] = {"checks": list(bodies), "verdict_sha256": verdict_sha}
+        ref, sha = worker.seal(ctx.ws, episode, bundle)
+        references.append(ref)
+        ctx.c.execute(
+            """INSERT INTO runs.sealed_evidence(episode_id,workspace_id,try,bundle_ref,sealed_sha256,
+                          tokens_in,tokens_out,cost_usd,timings,synthetic)
+               VALUES(%s,%s,1,%s,%s,0,0,0,'{}',false)""",
+            (eid, ctx.ws, ref, sha),
+        )
+        if status == "scored" or (grade is not None and status == grade.verdict["case"]["status"]):
+            governed_worker.persist_verdict(ctx.c, ctx.ws, episode, bundle, ref)
+        elif trace is not None:
+            episode_records.store(ctx.c, ctx.ws, eid, {episode_records.TRACE: trace})
+
+
 def store_receipt(ctx, check, attempts):
-    """Persist native preflight receipts without presenting them as model scores."""
+    """Persist one scoped native rehearsal and its canonical scoring pass atomically."""
+    from anvil.rlgym.scoring import service as scoring
+
+    references = []
+    try:
+        with ctx.c.transaction():
+            return _store_receipt(ctx, check, attempts, references)
+    except Exception:
+        for ref in references:
+            scoring.evidence_path(ref).unlink(missing_ok=True)
+        raise
+
+
+def _store_receipt(ctx, check, attempts, references):
     from anvil.rlgym.runs import service as runs
     from anvil.rlgym.scoring import service as scoring
     from anvil.rlgym.v3 import fault_receipts, observed_checks
@@ -233,6 +420,20 @@ def store_receipt(ctx, check, attempts):
         "CONTENT_BLOCKED",
         "Native execution did not return all exact saved-suite attempts in order",
     )
+    _verified_attempts(inputs, attempts)
+    current = ctx.c.execute(
+        """SELECT state,project_id,suite_sha256 FROM suites.suite_versions
+           WHERE workspace_id=%s AND id=%s FOR SHARE""",
+        (ctx.ws, suite["id"]),
+    ).fetchone()
+    require(
+        current
+        and current["state"] == "saved"
+        and current["project_id"] == suite["project_id"]
+        and current["suite_sha256"] == suite["suite_sha256"],
+        "HASH_MISMATCH",
+        "The saved suite changed before native evidence could be stored",
+    )
     public_attempts = [
         {
             key: row[key]
@@ -244,10 +445,18 @@ def store_receipt(ctx, check, attempts):
     review_pending = Counter()
     narrative_pending = 0
     for public, row in zip(public_attempts, attempts, strict=True):
+        public["grading_status"] = "EXCLUDED"
+        if evidence := row.get("_native_evidence"):
+            public.update(
+                native_evidence_sha256=row["_native_evidence_sha256"],
+                reset_generation=evidence["reset_generation"],
+            )
         pending = set(row.get("_pending_reviews", ()))
         causes = {(item["check_id"], item["reason"]) for item in row.get("_query_invalid", ())}
         if graded := row.get("_check_grade"):
             public["grading_status"] = graded.verdict["case"]["status"]
+            if public["grading_status"] == "scored":
+                public["case_pass"] = graded.verdict["case"]["case_pass"]
             public["check_verdicts"] = [
                 {key: item[key] for key in ("check_id", "verdict", "skills")}
                 for item in graded.verdict["checks"]
@@ -258,13 +467,21 @@ def store_receipt(ctx, check, attempts):
         narrative_pending += len(narrative_checks)
         if pending or narrative_checks:
             public["grading_status"] = "EXCLUDED"
+            public.pop("case_pass", None)
             public.pop("check_verdicts", None)
             review_pending.update(pending)
         if causes:
             public["grading_status"] = "INVALID"
+            public.pop("case_pass", None)
             public.pop("check_verdicts", None)
             invalid.update(reason for _, reason in causes)
     graded_count = sum(row.get("grading_status") == "scored" for row in public_attempts)
+    dispositions = Counter(
+        ("passed" if row["case_pass"] else "failed")
+        if row["grading_status"] == "scored"
+        else row["grading_status"]
+        for row in public_attempts
+    )
     rehearsal_status = (
         "native_checks_graded_controls_pending"
         if graded_count == len(attempts) and attempts
@@ -285,6 +502,16 @@ def store_receipt(ctx, check, attempts):
     ]
     run_id = runs._next_id(ctx.c)
     models = inputs["models"]
+    evaluated = (check.get("_activation") or {}).get("envelope", {}).get("evaluator_configs", ())
+    evaluators = [
+        {
+            "criterion_id": entry["check_id"],
+            "configuration_id": entry["kind"],
+            "version": entry.get("kind_version", 1),
+            "binding_sha256": jcs_sha256(entry),
+        }
+        for entry in evaluated
+    ]
     manifest = {
         "schema": "rlgym.run-manifest.v1",
         "run_id": run_id,
@@ -296,6 +523,7 @@ def store_receipt(ctx, check, attempts):
         "dry_run_passed": False,
         "dry_run_status": rehearsal_status,
         "native_graded_attempts": graded_count,
+        "native_attempt_dispositions": dict(dispositions),
         **({"ordinary_query_replay_invalid": dict(invalid)} if invalid else {}),
         **({"ordinary_review_pending": dict(review_pending)} if review_pending else {}),
         **(
@@ -327,7 +555,7 @@ def store_receipt(ctx, check, attempts):
             "seed_family": env["seed_family"],
         },
         "models": models,
-        "evaluators": [],
+        "evaluators": evaluators,
         "tasks": inputs["report_tasks"],
         "attempts": inputs["attempts"],
         "data_plan": {"case_ids": [row["case_id"] for row in scope["cases"]]},
@@ -335,7 +563,7 @@ def store_receipt(ctx, check, attempts):
         "enterprise_metrics": inputs["protocol"],
         "approval_provenance": check["_approval_provenance"],
         "native_attempts": public_attempts,
-        "note": "Provider-free native procedure rehearsal. Outcome grading and remaining fault controls are pending.",
+        "note": "Provider-free native procedure rehearsal. Remaining fault and provider-estimate controls are pending.",
         **({"fault_controls": fault_receipts.seal(fault_records)} if fault_records else {}),
     }
     digest = jcs_sha256(manifest)
@@ -358,7 +586,8 @@ def store_receipt(ctx, check, attempts):
         "INSERT INTO runs.run_manifests(run_id,workspace_id,manifest,manifest_sha256) VALUES(%s,%s,%s,%s)",
         (run_id, ctx.ws, Jsonb(manifest), digest),
     )
-    scoring.create_pass(ctx.c, ctx.ws, run_id, "initial", [], ctx.actor.id)
+    scoring.create_pass(ctx.c, ctx.ws, run_id, "initial", evaluators, ctx.actor.id)
+    _persist_attempts(ctx, inputs, run_id, digest, attempts, public_attempts, references)
     ctx.c.execute(
         "UPDATE scoring.scoring_passes SET finished_at=now() WHERE workspace_id=%s AND run_id=%s",
         (ctx.ws, run_id),

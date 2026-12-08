@@ -8,6 +8,7 @@ from anvil.rlgym import enterprise_metrics
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.enterprise_metrics import measurement
 from anvil.rlgym.live import scripted_ledger
+from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.results import skills
 from anvil.rlgym.scoring import service as scoring
 
@@ -42,6 +43,40 @@ OUTCOMES = (
 UNSUCCESSFUL = {"failed", "refused", "runtime_error"}
 
 
+def _ordinary_rehearsal(manifest):
+    return (
+        manifest.get("release_scope") == "ordinary_qualified"
+        and manifest.get("provider_mode") == "not_invoked"
+        and not manifest.get("synthetic_control")
+    )
+
+
+def _verified_native_grade(d, episode, pinned):
+    if not pinned or not episode.get("bundle_ref"):
+        return False
+    try:
+        bundle = scoring.read_sealed(episode)
+        native = bundle["ordinary_native_observation"]
+        verdict = bundle["governed_verdict"]
+        return (
+            bundle["episode_id"] == episode["id"]
+            and bundle["manifest_sha256"] == d.manifest_sha256
+            and bundle["provider_mode"] == "not_invoked"
+            and bundle["ordinary_native_observation_sha256"]
+            == pinned["native_evidence_sha256"]
+            == jcs_sha256(native)
+            and native["case_id"] == episode["case_id"]
+            and native["attempt"] == episode["attempt"]
+            and native["studio_trace_sha256"] == pinned["studio_trace_sha256"]
+            and native["verdict_sha256"] == jcs_sha256(verdict)
+            and pinned["grading_status"] == "scored"
+            and verdict["case"]["status"] == "scored"
+            and verdict["case"]["case_pass"] == episode["passed"] == pinned["case_pass"]
+        )
+    except (KeyError, OSError, TypeError, ValueError, GymError):
+        return False
+
+
 def outcome(episode, refused, rescored=False):
     if any(
         row.get("verdict") == "environment_error"
@@ -65,9 +100,21 @@ def index(d):
     """Case rows use approved receipt skill tags only, with no reference answers or trace payloads."""
     tasks = {(t["task_id"], t["revision"]): t.get("scoring") or {} for t in d.manifest["tasks"]}
     models = {m["system_id"]: m for m in d.models}
+    ordinary = _ordinary_rehearsal(d.manifest)
+    pinned = (
+        {(item["case_id"], item["attempt"]): item for item in d.manifest.get("native_attempts", ())}
+        if ordinary
+        else {}
+    )
     rows = []
     for e in d.cases:
         state = outcome(e, d.refused_ids, d.pass_row["reason"] == "rescore")
+        if (
+            ordinary
+            and state in enterprise_metrics.GRADED
+            and not _verified_native_grade(d, e, pinned.get((e["case_id"], e["attempt"])))
+        ):
+            state = "ungraded"
         graded = state in {"passed", "failed", "refused"}
         profile = tasks.get((e["task_id"], e["task_revision"]), {})
         receipts = d.by_episode.get(e["id"], {})
@@ -179,9 +226,7 @@ def scorecard(d, rows=None):
         and d.manifest.get("provider_mode") == "not_invoked"
     )
     ordinary_replay = (
-        not fixture
-        and d.manifest.get("release_scope") == "ordinary_qualified"
-        and d.manifest.get("provider_mode") == "not_invoked"
+        _ordinary_rehearsal(d.manifest)
         and d.manifest.get("provider_calls") == 0
         and d.manifest.get("spent_usd") == 0
     )
@@ -208,6 +253,7 @@ def scorecard(d, rows=None):
     values, outcomes, repeat, duration = {}, {}, {}, {}
     timings = {e["id"]: e.get("timings") or {} for e in d.cases}
     protocol = d.manifest.get("enterprise_metrics")
+    native_ordinary = _ordinary_rehearsal(d.manifest)
     if protocol:
         cases = {
             case.key: case for case in enterprise_metrics.Profile.model_validate(protocol).cases
@@ -217,7 +263,12 @@ def scorecard(d, rows=None):
     for model in d.models:
         sid = model["system_id"]
         mine = [r for r in rows if r["system_id"] == sid]
-        first = [r for r in mine if r["attempt"] == 1]
+        first = [
+            r
+            for r in mine
+            if r["attempt"] == 1
+            and (not native_ordinary or r["outcome"] in enterprise_metrics.GRADED)
+        ]
         counts = Counter(r["outcome"] for r in mine)
         graded = [r["score"] for r in mine if r["score"] is not None]
         outcomes[sid] = {
@@ -239,6 +290,7 @@ def scorecard(d, rows=None):
                     d.metric_receipts,
                     lambda episode_id: _metric_evidence(d, episodes, episode_id),
                     citation_cases=citation_cases,
+                    graded_workflows_only=native_ordinary,
                 )
             )
         k = d.manifest.get("attempts", 1)
@@ -296,8 +348,31 @@ def scorecard(d, rows=None):
                 if len(samples) > 1
                 else None,
             }
+        if native_ordinary:
+            for code in (
+                "E01",
+                "E02",
+                "E03",
+                "E04",
+                "E05",
+                "E06",
+                "E08",
+                "E09",
+                "E10",
+                "E11",
+                "E12",
+                "E14",
+            ):
+                cell = vals.get(code)
+                if cell and cell["status"] == "measured":
+                    cell["source"] = "native_ordinary"
         values[sid] = vals
     return {
+        **(
+            {"native_attempt_dispositions": d.manifest["native_attempt_dispositions"]}
+            if native_ordinary and "native_attempt_dispositions" in d.manifest
+            else {}
+        ),
         **(
             {
                 "synthetic_control": True,

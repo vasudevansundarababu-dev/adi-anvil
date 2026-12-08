@@ -65,6 +65,52 @@ def test_req_p1_a130_replay_snapshot_uses_only_the_exact_grader_read(monkeypatch
     assert observed == [("case-truth", HASH)]
 
 
+def test_req_p1_a134_grade_without_native_receipt_never_reaches_database():
+    from contextlib import nullcontext
+
+    import pytest
+
+    from anvil.rlgym.common import GymError
+    from anvil.rlgym.v3 import ordinary_rehearsal
+    from anvil.rlgym.v3.grade import GradedCase
+
+    scope = {"cases": [{"case_id": "case-1"}]}
+    check = {"_ordinary": {"suite": {}, "suite_scope": scope, "environment": {}, "attempts": 1}}
+    forged = GradedCase({"case": {"status": "scored", "case_pass": True}, "checks": []}, {})
+    with pytest.raises(GymError, match="exact sealed native evidence"):
+        ordinary_rehearsal.store_receipt(
+            SimpleNamespace(c=SimpleNamespace(transaction=nullcontext)),
+            check,
+            [
+                {
+                    "case_id": "case-1",
+                    "attempt": 1,
+                    "plan_sha256": HASH,
+                    "studio_trace_sha256": HASH,
+                    "tool_count": 2,
+                    "_check_grade": forged,
+                }
+            ],
+        )
+
+
+def test_req_p1_a134_missing_or_duplicate_attempts_refuse_before_persistence():
+    from contextlib import nullcontext
+
+    import pytest
+
+    from anvil.rlgym.common import GymError
+    from anvil.rlgym.v3 import ordinary_rehearsal
+
+    scope = {"cases": [{"case_id": "case-1"}]}
+    check = {"_ordinary": {"suite": {}, "suite_scope": scope, "environment": {}, "attempts": 2}}
+    ctx = SimpleNamespace(c=SimpleNamespace(transaction=nullcontext))
+    row = {"case_id": "case-1", "attempt": 1}
+    for rows in ([row], [row, row]):
+        with pytest.raises(GymError, match="all exact saved-suite attempts in order"):
+            ordinary_rehearsal.store_receipt(ctx, check, rows)
+
+
 def test_req_p1_a133_scripted_actor_cannot_use_single_report_as_required_elements():
     from anvil.rlgym.v3 import observed_checks
 
