@@ -471,6 +471,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
     artifact = proof["_artifact"]
     pins = artifact["environment_action_bindings"]
     from anvil.rlgym.v3 import (
+        actor_checks,
         native_metric_events,
         native_occurrence,
         ordinary_rename,
@@ -538,6 +539,15 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             item["check_id"]: item
             for item in proof.get("_compiled", {}).get("envelope", {}).get("evaluator_configs", ())
         }
+        semantic_checks = (
+            actor_checks.qualified_checks(
+                proof.get("_compiled", {}).get("envelope", {}).get("template") or {},
+                private.get("source_obligations") or {},
+                physical,
+            )
+            if ordinary
+            else {}
+        )
         actor_bindings = {
             item["id"]: item
             for item in (proof.get("_readable_tables", {}).get("authoring_procedure") or {}).get(
@@ -561,7 +571,8 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             and all(
                 cid in actor_bindings
                 and (
-                    active_evaluators.get(cid, {}).get("kind")
+                    cid in semantic_checks
+                    or active_evaluators.get(cid, {}).get("kind")
                     in {"field_match", "query_result_equivalence"}
                     or (
                         active_evaluators.get(cid, {}).get("kind") == "state"
@@ -625,12 +636,18 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         identity = {key: recorded[key] for key in ("episode_id", "reset_generation")}
         for step in steps:
             if step in pins["virtual_action_ids"][case.application_type]:
-                if can_grade and domain["actions"][step]["effect_class"] == "CHECK":
+                if ordinary and domain["actions"][step]["effect_class"] == "CHECK":
                     action = domain["actions"][step]
                     cid = action["target"]
-                    result = observed_checks.scripted_check(
-                        action, actor_bindings[cid], active_evaluators[cid], actor_values
-                    )
+                    result = None
+                    if cid in semantic_checks and cid in actor_bindings:
+                        result = actor_checks.submission(
+                            cid, semantic_checks[cid], actor_values, actor_bindings[cid]["clauses"]
+                        )
+                    elif can_grade:
+                        result = observed_checks.scripted_check(
+                            action, actor_bindings[cid], active_evaluators[cid], actor_values
+                        )
                     if result is not None:
                         checked = gate.intercept(observed_checks.SUBMIT_CHECK, result)
                         require(
@@ -966,7 +983,13 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "self_checks": [],
                 "harness_events": gate.events,
             }
-        if can_grade and not pending_reviews and trace is not None:
+        if (
+            can_grade
+            and not pending_reviews
+            and trace is not None
+            and set(semantic_checks).intersection(checks)
+            <= {row["check_id"] for row in trace["check_results"]}
+        ):
             from anvil.rlgym.common import GymError
             from anvil.rlgym.v3 import ordinary_rehearsal
 
