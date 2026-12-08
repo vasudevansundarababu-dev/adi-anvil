@@ -1483,7 +1483,9 @@ def patch(c, ws, actor, sv_id, body):
         if "variant_mix" in draft_plan:
             from anvil.rlgym.v3 import suite_plan
 
-            activation = _verified_protocol_activation(c, ws, sv)
+            activation = _verified_protocol_activation(c, ws, sv, allow_unbound=True)
+            environment = activation["protocol"]["environment_version"]
+            _pin_governed_draft_inputs(c, ws, sv_id, pid, environment)
             scope, protocol = suite_plan.resolve(c, ws, sv, draft_plan, activation)
             plan.update(
                 sample_size=len(scope["cases"]),
@@ -1584,7 +1586,39 @@ def patch(c, ws, actor, sv_id, body):
     return view(c, ws, sv_id)
 
 
-def _verified_protocol_activation(c, ws, sv, bundle_pin=None):
+def _pin_governed_draft_inputs(c, ws, sv_id, project_id, environment):
+    from anvil.rlgym.catalog import registry
+
+    registered = c.execute(
+        "SELECT state FROM catalog.environment_versions WHERE id=%s", (environment,)
+    ).fetchone()
+    receipts = registry.latest_receipts(c, environment, limit=1) if registered else []
+    require(
+        registered
+        and registered["state"] == "qualified"
+        and receipts
+        and receipts[0]["result"] == "qualified",
+        "ADMISSION_REFUSED",
+        "The Studio protocol must name an independently qualified environment",
+    )
+    # Verified v3 imports are admitted only to a governed data plan. Its resolver checks each task's exact
+    # dataset, release coverage rows and selection eligibility within this transaction.
+    c.execute(
+        """INSERT INTO suites.suite_tasks(suite_version_id,workspace_id,task_import_id)
+           SELECT %s,workspace_id,id FROM projects.task_imports
+           WHERE workspace_id=%s AND project_id=%s AND state='verified'
+             AND starts_with(package_ref, 'authoring-export:')
+           ON CONFLICT DO NOTHING""",
+        (sv_id, ws, project_id),
+    )
+    c.execute(
+        """UPDATE suites.suite_versions SET planned_on_env_version=%s
+           WHERE id=%s AND workspace_id=%s AND state='draft'""",
+        (environment, sv_id, ws),
+    )
+
+
+def _verified_protocol_activation(c, ws, sv, bundle_pin=None, *, allow_unbound=False):
     from anvil.rlgym.plugins.contract import jcs_sha256
     from anvil.rlgym.v3.compiled_bundle import bundle_sha256
 
@@ -1611,6 +1645,7 @@ def _verified_protocol_activation(c, ws, sv, bundle_pin=None):
     )
     require(
         not sv["planned_on_env_version"]
+        or (allow_unbound and sv["state"] == "draft" and sv["planned_on_env_version"] == "pending")
         or protocol["environment_version"] == sv["planned_on_env_version"],
         "VALIDATION_FAILED",
         "The Studio protocol pins a different environment version",

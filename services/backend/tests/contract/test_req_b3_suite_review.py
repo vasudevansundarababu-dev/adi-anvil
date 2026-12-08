@@ -72,6 +72,20 @@ def test_req_i5_req_b3_changed_protocol_and_saved_suite_do_not_write(activation)
     assert saved.updates == rows.updates == []
 
 
+def test_req_p1_explicit_v3_scope_binds_an_unbound_pilot_draft(activation):
+    rows = SuiteRows(activation)
+    pending = {"state": "draft", "planned_on_env_version": "pending", "project_id": "project"}
+    with pytest.raises(GymError, match="different environment"):
+        service._verified_protocol_activation(rows, "ws", pending)
+    assert (
+        service._verified_protocol_activation(rows, "ws", pending, allow_unbound=True) == activation
+    )
+
+    mismatched = {**pending, "planned_on_env_version": "other@1"}
+    with pytest.raises(GymError, match="different environment"):
+        service._verified_protocol_activation(rows, "ws", mismatched, allow_unbound=True)
+
+
 def test_req_i7_req_b3_reference_denies_non_admin_before_loading_truth(monkeypatch):
     from anvil.rlgym.projects import service as projects
 
