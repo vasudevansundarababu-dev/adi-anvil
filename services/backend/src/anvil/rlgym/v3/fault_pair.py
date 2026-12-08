@@ -1,6 +1,7 @@
 """Issue benchmark fault comparisons from sealed, same-workspace ordinary runs."""
 
 import re
+from copy import copy
 from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
@@ -13,7 +14,7 @@ from anvil.rlgym.results import benchmark, report
 SCHEMA = "rlgym.ordinary-fault-pair.v1"
 MODEL = "scripted-reference"
 OUTCOME_TARGETS = {"E01", "E02", "E10"}
-SUPPORTED = OUTCOME_TARGETS | {"E13", "E14"}
+SUPPORTED = OUTCOME_TARGETS | {"E09", "E13", "E14"}
 _DIGEST = re.compile(r"^[a-f0-9]{64}$")
 
 
@@ -216,9 +217,11 @@ def _scope(data):
     }
 
 
-def _read_native(data, scope, *, price_control=None, final_control=None, step_control=None):
+def _read_native(
+    data, scope, *, price_control=None, final_control=None, step_control=None, value_control=None
+):
     from anvil.rlgym.live.replay_meter import PRICE_CONTROL_SHA256, final_frames, repeat_frames
-    from anvil.rlgym.v3 import native_step_fault
+    from anvil.rlgym.v3 import native_step_fault, native_value_fault
 
     rows = benchmark.index(data)
     catalog = {
@@ -252,6 +255,7 @@ def _read_native(data, scope, *, price_control=None, final_control=None, step_co
         )
         native, verdict = bundle["ordinary_native_observation"], bundle["governed_verdict"]
         identity = (native["episode_id"], native["reset_generation"])
+        value_receipt = None
         require(
             native.get("diagnostic_price_prompt_sha256")
             == (
@@ -260,6 +264,29 @@ def _read_native(data, scope, *, price_control=None, final_control=None, step_co
             "HASH_MISMATCH",
             "The native scripted-price prompt differs from its one authorized attempt",
         )
+        diagnostic_value = native.get("diagnostic_check_value")
+        if value_control == (row["case_id"], row["attempt"]):
+            require(
+                native_value_fault.verify(
+                    row["case_id"], row["attempt"], native["trace"], diagnostic_value
+                ),
+                "HASH_MISMATCH",
+                "The E09 value probe does not match its independently accepted check submission",
+            )
+            value_receipt = (bundle.get("ordinary_native_receipts") or {}).get(
+                diagnostic_value["check_id"]
+            )
+            require(
+                isinstance(value_receipt, dict),
+                "HASH_MISMATCH",
+                "The independently graded E09 value has no sealed native receipt",
+            )
+        else:
+            require(
+                diagnostic_value is None,
+                "HASH_MISMATCH",
+                "An unselected attempt has a value control",
+            )
         diagnostic_read = native.get("diagnostic_native_read")
         if step_control == (row["case_id"], row["attempt"]):
             trace = native["trace"]
@@ -321,10 +348,16 @@ def _read_native(data, scope, *, price_control=None, final_control=None, step_co
             "studio_trace_sha256": native["studio_trace_sha256"],
             "reset_digest": native["reset_digest"],
             "check_sha256": jcs_sha256(verdict["checks"]),
+            "checks": verdict["checks"],
             "case": verdict["case"],
             "trace": trace,
             **({"final_submission": submission} if submission else {}),
             **({"step_read": diagnostic_read} if diagnostic_read else {}),
+            **(
+                {"check_value": diagnostic_value, "value_receipt": value_receipt}
+                if diagnostic_value
+                else {}
+            ),
             "metric_evidence": bundle.get("enterprise_metric_evidence"),
             "receipts": {
                 cid: receipt["receipt_sha256"]
@@ -368,9 +401,91 @@ def _matched_inputs(before, after, case_id, attempt, *, final_changes=True):
         )
 
 
+def compare_value(
+    before, after, before_rows, after_rows, baseline, observed, selected, check_id, left, right
+):
+    from anvil.rlgym.v3 import native_value_fault
+
+    adjusted = copy(before)
+    adjusted.metric_receipts = dict(before.metric_receipts)
+    require(
+        [_assignment(row) for row in before_rows] == [_assignment(row) for row in after_rows],
+        "HASH_MISMATCH",
+        "E09 needs the same ordered roster",
+    )
+    expected = []
+    for prior, moved in zip(before_rows, after_rows, strict=True):
+        if _assignment(prior) != selected:
+            require(
+                (prior["outcome"], prior["score"]) == (moved["outcome"], moved["score"]),
+                "CONTENT_BLOCKED",
+                "E09 changed another graded case",
+            )
+            expected.append(prior)
+            continue
+        require(
+            prior["outcome"] == "passed" and moved["outcome"] == "failed",
+            "CONTENT_BLOCKED",
+            "E09 needs a result failure on the exact passing attempt",
+        )
+        old_receipts = before.metric_receipts[prior["episode_id"]]
+        new_receipts = after.metric_receipts[moved["episode_id"]]
+        native_value_fault.verify_receipt(
+            old_receipts[check_id],
+            new_receipts[check_id],
+            left,
+            right,
+            check_id,
+        )
+        adjusted.metric_receipts[prior["episode_id"]] = {
+            **old_receipts,
+            check_id: new_receipts[check_id],
+        }
+        scored = [row for row in right["checks"] if row["verdict"] != "DECLARED_GAP"]
+        require(
+            scored
+            and moved["score"]
+            == (100 * sum(row["verdict"] == "PASS" for row in scored) / len(scored)),
+            "HASH_MISMATCH",
+            "The persisted episode score differs from the actual diagnostic grade",
+        )
+        expected.append({**prior, "outcome": "failed", "score": moved["score"]})
+    predicted = benchmark.scorecard(adjusted, expected)
+    old, approved, new = map(_metrics, (baseline, predicted, observed))
+    require(
+        approved == new and predicted["repeat"] == observed["repeat"],
+        "HASH_MISMATCH",
+        "The E09 readback differs from recomputation with only the verified value receipt changed",
+    )
+    prior, moved = old["E09"], new["E09"]
+    require(
+        prior["status"] == moved["status"] == "measured"
+        and prior["denominator"] == moved["denominator"] > 0
+        and prior["numerator"] == moved["numerator"] + 1,
+        "CONTENT_BLOCKED",
+        "E09 needs one verified failed result with a fixed eligible denominator",
+    )
+    changed = {code for code in old if old[code] != new[code]}
+    if baseline["repeat"] != observed["repeat"]:
+        changed.add("E02")
+    return {
+        "target": "E09",
+        "before": old,
+        "after": new,
+        "changed_cells": sorted(changed),
+        "actual_path": "coupled" if changed != {"E09"} else "isolated",
+        "exact_target": {
+            name: str(Fraction(cell["numerator"], cell["denominator"]))
+            for name, cell in (("before", prior), ("after", moved))
+        },
+        "rounded_display_tied": prior["value"] == moved["value"],
+        "repeat": {"before": baseline["repeat"], "after": observed["repeat"]},
+    }
+
+
 def _calculator():
     from anvil.rlgym.live import scripted_ledger
-    from anvil.rlgym.v3 import fault_pricing, native_step_fault
+    from anvil.rlgym.v3 import fault_pricing, native_step_fault, native_value_fault
 
     paths = (
         Path(benchmark.__file__),
@@ -378,6 +493,7 @@ def _calculator():
         Path(scripted_ledger.__file__),
         Path(fault_pricing.__file__),
         Path(native_step_fault.__file__),
+        Path(native_value_fault.__file__),
         Path(__file__),
     )
     return {source.name: sha256(source.read_bytes()).hexdigest() for source in paths}
@@ -386,7 +502,7 @@ def _calculator():
 def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target, case_id, attempt):
     """Issuer-only entry point. Read the exact same canonical views exposed by GET benchmark."""
     from anvil.rlgym.results import service
-    from anvil.rlgym.v3 import fault_pricing, native_step_fault
+    from anvil.rlgym.v3 import fault_pricing, native_step_fault, native_value_fault
 
     require(
         target in SUPPORTED and len({reference_run_id, baseline_run_id, perturbed_run_id}) == 3,
@@ -417,13 +533,20 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
     )
     _, reference_records, reference_seals = _read_native(reference, scope)
     final_control = (case_id, attempt) if target in OUTCOME_TARGETS else None
-    before_rows, left, baseline_seals = _read_native(before, scope, final_control=final_control)
+    value_control = (case_id, attempt) if target == "E09" else None
+    before_rows, left, baseline_seals = _read_native(
+        before,
+        scope,
+        final_control=final_control,
+        value_control=value_control,
+    )
     after_rows, right, perturbed_seals = _read_native(
         after,
         scope,
         price_control=(case_id, attempt) if target == "E13" else None,
         final_control=final_control,
         step_control=(case_id, attempt) if target == "E14" else None,
+        value_control=value_control,
     )
     require(
         not (
@@ -434,7 +557,16 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
         "HASH_MISMATCH",
         "Reference and diagnostic runs must use different native reset seals",
     )
-    if target == "E14":
+    if target == "E09":
+        control = native_value_fault.select(reference, reference_records)
+        require(
+            value_control == (control.case_id, control.attempt),
+            "CONTENT_BLOCKED",
+            "The E09 diagnostic does not match the eligible reference attempt",
+        )
+        selected = next(key for key in left if key[2:] == value_control)
+        native_value_fault.matched(reference_records, left, right, selected, control)
+    elif target == "E14":
         selected = next(key for key in left if key[2:] == (case_id, attempt))
         native_step_fault.matched(left, right, selected)
     else:
@@ -464,6 +596,31 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
             before_view["benchmark"],
             after_view["benchmark"],
             fault_pricing.compare_price(pricing_before, pricing_after, case_id, attempt),
+        )
+    elif target == "E09":
+        result = compare_value(
+            before,
+            after,
+            before_rows,
+            after_rows,
+            before_view["benchmark"],
+            after_view["benchmark"],
+            selected,
+            control.check_id,
+            left[selected],
+            right[selected],
+        )
+        _add_pricing(
+            result,
+            fault_pricing.compare_outcome(
+                pricing_before,
+                pricing_after,
+                final_change=(
+                    case_id,
+                    attempt,
+                    (left[selected]["check_value"], right[selected]["check_value"]),
+                ),
+            ),
         )
     elif target == "E14":
         baseline = before_view["benchmark"]

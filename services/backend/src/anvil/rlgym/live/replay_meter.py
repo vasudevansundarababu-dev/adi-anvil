@@ -161,6 +161,10 @@ def count_turns(case_id, commands, sealed_calls, sealed_clock, *, price_control=
             answer.update(tool=command["name"], arguments=command["arguments"])
             if command.get("observed_repeat"):
                 prompt = repeat_frames(case_id, command["name"], command["arguments"])
+            if command.get("diagnostic_value"):
+                from anvil.rlgym.v3 import native_value_fault
+
+                prompt, answer = native_value_fault.frames(case_id, command["arguments"])
         tokens_in = len(tokenizer.encode(jcs(prompt)).ids)
         tokens_out = len(tokenizer.encode(jcs(answer)).ids)
         transcript = jcs_sha256({"input": prompt, "output": answer})

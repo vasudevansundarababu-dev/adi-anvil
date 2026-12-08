@@ -933,6 +933,38 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                         "Studio did not identify the observed submission",
                     )
                 dispatched.append(result["operation_id"])
+        diagnostic_value = None
+        value_control = proof.get("_value_control")
+        if (
+            ordinary
+            and value_control
+            and (case.case_id, attempt["attempt"])
+            == (
+                value_control.case_id,
+                value_control.attempt,
+            )
+        ):
+            from anvil.rlgym.v3 import native_value_fault
+
+            require(
+                observed_routes,
+                "CONTENT_BLOCKED",
+                "The value control requires a completed native path",
+            )
+            submission = value_control.submission(
+                recorder.results(), perturbed=proof.get("_value_perturbed", False)
+            )
+            accepted = gate.intercept(observed_checks.SUBMIT_CHECK, submission)
+            events, _ = recorder.metric_chronology()
+            diagnostic_value = native_value_fault.witness(submission, accepted, events)
+            commands.append(
+                {
+                    "name": observed_checks.SUBMIT_CHECK,
+                    "arguments": submission,
+                    "result": accepted,
+                    "diagnostic_value": True,
+                }
+            )
         diagnostic_read = None
         if ordinary and proof.get("_step_control") == (case.case_id, attempt["attempt"]):
             from anvil.rlgym.v3 import native_step_fault
@@ -1245,6 +1277,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "verdict_sha256": jcs_sha256(grade.verdict) if grade is not None else None,
                 **({"metric_events": metric_attempt} if metric_attempt else {}),
                 **({"diagnostic_native_read": diagnostic_read} if diagnostic_read else {}),
+                **({"diagnostic_check_value": diagnostic_value} if diagnostic_value else {}),
                 **({"handoff_acceptance": handoff} if handoff else {}),
                 **({"action_occurrences": occurrences} if occurrences else {}),
                 **({"withheld_control": withheld_receipt} if withheld_receipt else {}),
@@ -1285,6 +1318,11 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 final=trace["final"] if final_claim is not None else None,
             )
             if metered:
+                if diagnostic_value:
+                    diagnostic_value.update(
+                        turn_number=metered[-1].number,
+                        transcript_sha256=metered[-1].transcript_sha256,
+                    )
                 if diagnostic_read:
                     diagnostic_read["transcript_sha256"] = metered[-1].transcript_sha256
                 if final_claim is not None:

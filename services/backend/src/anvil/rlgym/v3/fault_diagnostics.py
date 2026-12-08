@@ -11,6 +11,7 @@ from anvil.rlgym.v3 import (
     fault_receipts,
     final_submission,
     mechanical_replay,
+    native_value_fault,
     ordinary_rehearsal,
 )
 
@@ -159,8 +160,11 @@ def issue(ctx, reference_run_id, target):
                 "CONTENT_BLOCKED",
                 "The reference lacks measured scripted prices and verified successes",
             )
-            control = None
-            if target in fault_pair.OUTCOME_TARGETS:
+            control = value = None
+            if target == "E09":
+                value = native_value_fault.select(reference, records)
+                case_id, attempt = value.case_id, value.attempt
+            elif target in fault_pair.OUTCOME_TARGETS:
                 control = _outcome_control(target, reference, readonly, records)
                 case_id, attempt = control.case_id, control.attempt
             else:
@@ -198,6 +202,8 @@ def issue(ctx, reference_run_id, target):
             proof = ordinary_rehearsal.native_inputs(ctx.ws, check)
             if control is not None:
                 proof = {**proof, "_outcome_control": control}
+            if value is not None:
+                proof = {**proof, "_value_control": value}
             marker = {
                 "reference_run_id": reference_run_id,
                 "reference_manifest_sha256": reference.manifest_sha256,
@@ -211,6 +217,8 @@ def issue(ctx, reference_run_id, target):
                     inputs = proof
                 elif control is not None:
                     inputs = {**proof, "_outcome_perturbed": True}
+                elif value is not None:
+                    inputs = {**proof, "_value_perturbed": True}
                 elif target == "E14":
                     inputs = {**proof, "_step_control": (case_id, attempt)}
                 else:
