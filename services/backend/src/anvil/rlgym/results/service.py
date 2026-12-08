@@ -263,6 +263,8 @@ def benchmark_view(d, export_scope="summary"):
 
     if d.manifest.get("bundle_sha256") or d.manifest.get("effective_binding"):
         view["governed"] = governed.project(d)
+        if mapping := view["governed"].get("failure_code_mapping"):
+            view["header"]["failure_code_mapping"] = mapping
         if observed := governed.observed_skills(d, view["governed"]):
             view["agent_skills"] = observed
         if origins := d.manifest.get("case_origin_counts"):
