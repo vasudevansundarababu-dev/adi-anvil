@@ -5,6 +5,7 @@ from copy import copy
 from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from anvil.rlgym import enterprise_metrics
 from anvil.rlgym.common import require
@@ -218,6 +219,52 @@ def _scope(data):
     }
 
 
+def diagnostic_trace(native):
+    """Compare the proved actor action across separate Studio reset namespaces."""
+    from anvil.rlgym.live.replay_meter import DIAGNOSTIC_IDENTITY_PROJECTION
+
+    trace = native["trace"]
+    calls = [{key: value for key, value in call.items() if key != "at"} for call in trace["calls"]]
+    if native.get("diagnostic_identity_projection") != DIAGNOSTIC_IDENTITY_PROJECTION:
+        return {**trace, "calls": calls}
+    episode_id, case_id = native["episode_id"], native["case_id"]
+    local = {
+        f"native-{event['sequence']}": event
+        for event in native["sealed_calls"]
+        if event.get("episode_id") == episode_id and event.get("state") == "completed"
+    }
+    submissions = [
+        event["sequence"]
+        for event in local.values()
+        if event.get("operation_id") == "case.submit_for_review"
+    ]
+    for call in calls:
+        if call["tool"] != "case.read_review_status":
+            continue
+        event = local.get(call["call_id"], {})
+        args = call["args"]
+        issued = [
+            seq
+            for seq in submissions
+            if seq < event.get("sequence", 0)
+            and args.get("review_id") == str(uuid5(UUID(episode_id), f"submit_for_review:{seq}"))
+        ]
+        require(
+            event.get("operation_id") == call["tool"]
+            and args.get("case_id") == case_id
+            and event.get("arguments_sha256") == jcs_sha256(args)
+            and len(issued) == 1,
+            "HASH_MISMATCH",
+            "The diagnostic status read does not match the submitted same-episode review",
+        )
+        alias = uuid5(
+            NAMESPACE_URL,
+            f"{DIAGNOSTIC_IDENTITY_PROJECTION}:{case_id}:case.submit_for_review:{issued[0]}",
+        )
+        call["args"] = {**args, "review_id": str(alias)}
+    return {**trace, "calls": calls}
+
+
 def _read_native(
     data, scope, *, price_control=None, final_control=None, step_control=None, value_control=None
 ):
@@ -343,13 +390,7 @@ def _read_native(
             "The native seal is reused or the recorded decision differs from the graded one",
         )
         identities.update((native["studio_trace_sha256"], identity))
-        trace = {
-            **native["trace"],
-            "calls": [
-                {key: value for key, value in call.items() if key != "at"}
-                for call in native["trace"]["calls"]
-            ],
-        }
+        trace = diagnostic_trace(native)
         result[_assignment(row)] = {
             "native_sha256": bundle["ordinary_native_observation_sha256"],
             "studio_trace_sha256": native["studio_trace_sha256"],

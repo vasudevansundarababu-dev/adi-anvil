@@ -1,10 +1,68 @@
+from copy import deepcopy
 from types import SimpleNamespace
+from uuid import UUID, uuid5
 
 import pytest
 
 from anvil.rlgym.common import GymError
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.results import benchmark
+
+
+def _status_trace(episode_id):
+    request = str(uuid5(UUID(episode_id), "submit_for_review:18"))
+    args = {"case_id": "case-a", "review_id": request}
+    return {
+        "case_id": "case-a",
+        "episode_id": episode_id,
+        "diagnostic_identity_projection": "studio-opaque-effect-id.v1",
+        "sealed_calls": [
+            {
+                "operation_id": "case.submit_for_review",
+                "sequence": 18,
+                "episode_id": episode_id,
+                "state": "completed",
+            },
+            {
+                "operation_id": "case.read_review_status",
+                "sequence": 20,
+                "episode_id": episode_id,
+                "state": "completed",
+                "arguments_sha256": jcs_sha256(args),
+            },
+        ],
+        "trace": {
+            "calls": [
+                {
+                    "call_id": "native-20",
+                    "tool": "case.read_review_status",
+                    "args": args,
+                    "at": episode_id,
+                },
+                {
+                    "call_id": "native-21",
+                    "tool": "unrelated.read",
+                    "args": {"review_id": "unrelated"},
+                },
+            ],
+        },
+    }
+
+
+def test_req_rp1_a206_diagnostic_trace_projects_only_same_episode_issued_review():
+    from anvil.rlgym.v3 import fault_pair
+
+    first = _status_trace("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+    second = _status_trace("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+    original = deepcopy(first)
+    left, right = fault_pair.diagnostic_trace(first), fault_pair.diagnostic_trace(second)
+    assert left == right
+    assert left["calls"][1]["args"] == {"review_id": "unrelated"}
+    assert first == original
+    second["trace"]["calls"][0]["args"] = first["trace"]["calls"][0]["args"]
+    second["sealed_calls"][1]["arguments_sha256"] = jcs_sha256(second["trace"]["calls"][0]["args"])
+    with pytest.raises(GymError, match="same-episode review"):
+        fault_pair.diagnostic_trace(second)
 
 
 def _calculator():
