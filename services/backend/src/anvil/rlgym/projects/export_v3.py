@@ -265,7 +265,8 @@ def pull(ctx, project_id, command):
     template = source["template"]
     bundle = template["bundle_sha256"]
     candidates = c.execute(
-        """SELECT template_id,template_version_id,version,envelope,receipt FROM catalog.compiled_bundles
+        """SELECT template_id,template_version_id,version,envelope,receipt,bundle_sha256,protocol_sha256,protocol,artifacts
+           FROM catalog.compiled_bundles
            WHERE workspace_id=%s AND bundle_sha256=%s AND version=%s
              AND envelope->'template'->>'key'=%s AND receipt->>'state'='active'""",
         (ws, bundle, template["version"], template["key"]),
@@ -276,6 +277,18 @@ def pull(ctx, project_id, command):
         "Import requires one exact active Studio bundle in this workspace",
     )
     activation = candidates[0]
+    if source.get("delegated_review_reference_sha256"):
+        from anvil.rlgym.projects import task_reservation
+        from anvil.rlgym.v3.compiled_bundle import review_tables
+
+        require(
+            jcs_sha256(activation["protocol"])
+            == activation["protocol_sha256"]
+            == activation["envelope"]["metric_protocol_ref"]["sha256"],
+            "HASH_MISMATCH",
+            "The native metric protocol differs from the archived compilation",
+        )
+        task_reservation.verify_import(activation, source, review_tables(activation), tasks)
     cfg = {"bundle_sha256": bundle, "authoring_export": source}
     old = c.execute(
         "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR UPDATE",

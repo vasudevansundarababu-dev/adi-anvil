@@ -378,6 +378,12 @@ def authoring_delegated_review(digest):
     return _content_read("authoring", path, "delegated review reference", 15, exact_sha256=digest)
 
 
+def authoring_task_reservation(digest):
+    _require_digest(digest)
+    path = f"/api/v1/integrations/studio/task-reservations/{digest}"
+    return _content_read("authoring", path, "task reservation", 15, exact_sha256=digest)
+
+
 def authoring_delegated_signoff(project_id, bundle_sha256, scope, digest):
     _require_digest(bundle_sha256)
     _require_digest(digest)

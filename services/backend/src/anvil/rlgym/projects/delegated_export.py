@@ -57,6 +57,7 @@ class ReviewEvidence(Document):
     procedure_sha256: Digest
     coverage_attestation_sha256: Digest
     approval_provenance: Proof
+    task_reservation_sha256: Digest | None = None
 
 
 class Reference(Document):
@@ -225,6 +226,11 @@ def resolve(ctx, document, project):
         "project_id": str(ref.project_id),
         "review_project_id": str(ref.review_project_id),
         "delegated_review_reference_sha256": reference_sha,
+        **(
+            {"task_reservation_sha256": evidence.task_reservation_sha256}
+            if evidence.task_reservation_sha256
+            else {}
+        ),
         "template": ref.template.model_dump(),
         "release_sha256": ref.release_sha256,
         "release_evidence_sha256": ref.release_evidence_sha256,
@@ -247,7 +253,7 @@ def resolve(ctx, document, project):
         "private": {
             "reference_sha256": reference_sha,
             "review_project_id": str(ref.review_project_id),
-            "evidence": evidence.model_dump(mode="json"),
+            "evidence": evidence.model_dump(mode="json", exclude_none=True),
         },
     }
     return source, task
