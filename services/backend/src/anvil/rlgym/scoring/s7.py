@@ -220,7 +220,7 @@ def profile(s7):
         from anvil.rlgym.scoring import kinds
 
         for check in diagnostics:
-            if check["id"] in weights or check["grader"]["kind"] not in kinds.IN_PROCESS:
+            if check["id"] in weights or check["grader"]["kind"] not in kinds.V2_IN_PROCESS:
                 return (
                     None,
                     f"S7: {check['id']} must be separate from official criteria and use an in-process grader",

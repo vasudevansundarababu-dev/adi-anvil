@@ -279,11 +279,13 @@ def plugin_build(name):
 
     src = ROOT / "services/plugins" / name
     manifest = json.loads((src / "manifest.json").read_text())
-    up = manifest["upstream"]
+    up = manifest.get("upstream") or {}
     if "lockfile_sha256" in up:
         return _node_plugin_build(name, src, manifest)
-    wheel = LOCAL / "vendor" / name / up["wheel"]
-    if not wheel.is_file() or hashlib.sha256(wheel.read_bytes()).hexdigest() != up["sha256"]:
+    wheel = LOCAL / "vendor" / name / up["wheel"] if up else None
+    if wheel is not None and (
+        not wheel.is_file() or hashlib.sha256(wheel.read_bytes()).hexdigest() != up["sha256"]
+    ):
         raise SystemExit(
             f"{wheel} is missing or does not match its pinned SHA-256; nothing is downloaded here"
         )
@@ -292,7 +294,10 @@ def plugin_build(name):
     shutil.copytree(
         src, build, ignore=shutil.ignore_patterns("manifest.json", "*.jdm.json", "__pycache__")
     )
-    shutil.copy2(wheel, build / up["wheel"])
+    wheel_args = []
+    if wheel is not None:
+        shutil.copy2(wheel, build / wheel.name)
+        wheel_args = ["--build-arg", f"ZEN_WHEEL={wheel.name}"]
     tag = f"rlgym-local/verifier-{name}:{manifest['version']}"
     run(
         [
@@ -303,8 +308,7 @@ def plugin_build(name):
             "none",
             "--build-arg",
             f"BASE_IMAGE={PLUGIN_BASE}",
-            "--build-arg",
-            f"ZEN_WHEEL={up['wheel']}",
+            *wheel_args,
             "-t",
             tag,
             str(build),
