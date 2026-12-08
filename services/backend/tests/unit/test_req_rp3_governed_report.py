@@ -214,3 +214,22 @@ def test_req_rp2_a133_report_reads_only_narrative_verdicts_bound_to_scored_case(
     assert governed.project(data)["rows"][0]["narrative_checks"] == [row]
     evidence["verdict_sha256"] = "0" * 64
     assert "narrative_checks" not in governed.project(data)["rows"][0]
+
+
+def test_req_rp2_a133_ordinary_report_counts_unavailable_narrative_sources():
+    from anvil.rlgym.results import enterprise_view
+
+    manifest = {
+        "provider_mode": "not_invoked",
+        "ordinary_narrative_pending": {
+            "missing_actor_narrative_sources": 3,
+            "unrecognized": "not intended for the audience",
+        },
+    }
+    assert enterprise_view.execution_notes(manifest) == [
+        "Provider-free dry run. No model provider was invoked.",
+        "Narrative checks pending (3). Required actor-visible source fields were unavailable.",
+    ]
+    assert enterprise_view.execution_notes({**manifest, "ordinary_narrative_pending": {}}) == [
+        "Provider-free dry run. No model provider was invoked."
+    ]

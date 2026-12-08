@@ -39,6 +39,13 @@ def execution_notes(manifest):
             f"{name.replace('_', ' ')} ({count})" for name, count in sorted(pending.items())
         )
         notes.append(f"Pending independent review evidence ({sum(pending.values())}). {reasons}.")
+    narrative = (manifest.get("ordinary_narrative_pending") or {}).get(
+        "missing_actor_narrative_sources"
+    )
+    if type(narrative) is int and narrative > 0:
+        notes.append(
+            f"Narrative checks pending ({narrative}). Required actor-visible source fields were unavailable."
+        )
     return notes
 
 
