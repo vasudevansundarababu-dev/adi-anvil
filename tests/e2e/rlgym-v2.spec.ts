@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
@@ -345,7 +346,7 @@ test('a viewer sees runs but cannot start one', async ({ browser }) => {
   await expect(page.getByRole('button', { name: 'Start run' })).toBeDisabled();
 });
 
-test('report: five views, drill-downs, diagnosis and PDF export', async ({ browser }) => {
+test('REQ-RP2 report: five views, drill-downs, diagnosis and PDF export', async ({ browser }) => {
   test.setTimeout(240000);
   const page = await signIn(browser, 'researcher');
   const runs = await page.request.get('/api/v1/workspaces/adi-labs-research/runs?state=completed');
@@ -438,19 +439,62 @@ test('report: five views, drill-downs, diagnosis and PDF export', async ({ brows
   expect(readFileSync(path!).equals(responseBytes), 'Download must match the pinned HTTP PDF').toBe(
     true,
   );
-  const pageSizes = JSON.parse(
+  const reportBase = `/api/v1/workspaces/adi-labs-research/runs/${run.id}/report`;
+  const [currentView, index] = await Promise.all([
+    page.request.get(`${reportBase}/benchmark?render_scope=summary`),
+    page.request.get(reportBase),
+  ]);
+  expect(currentView.ok()).toBeTruthy();
+  expect(index.ok()).toBeTruthy();
+  const viewSha = (await currentView.json()).data.view_sha256;
+  expect(viewSha).toMatch(/^[a-f0-9]{64}$/);
+  const receipt = (await index.json()).data.renders.find(
+    (render: { revision: number }) => render.revision === Number(revision),
+  );
+  expect(receipt?.view_sha256).toMatch(/^[a-f0-9]{64}$/);
+  // The initial download may precede the diagnosis above. Its immutable receipt remains valid.
+  // A new render must pin the current API view for the same scope.
+  const csrf = (await page.context().cookies()).find(
+    (cookie) => cookie.name === 'anvil_csrf',
+  )?.value;
+  expect(csrf).toBeTruthy();
+  const fresh = await page.request.post(`${reportBase}/pdf`, {
+    data: { scope: 'summary' },
+    headers: {
+      Origin: new URL(page.url()).origin,
+      'X-CSRF-Token': csrf!,
+      'Idempotency-Key': randomUUID(),
+    },
+  });
+  expect(fresh.ok(), `Fresh PDF returned HTTP ${fresh.status()}`).toBeTruthy();
+  expect((await fresh.json()).data.view_sha256).toBe(viewSha);
+  expect(receipt?.pdf_sha256).toBe(createHash('sha256').update(responseBytes).digest('hex'));
+  const document = JSON.parse(
     execFileSync(
       'services/backend/.venv/bin/python',
       [
         '-c',
-        'import json, sys; from pypdf import PdfReader; print(json.dumps([[round(float(p.mediabox.width)), round(float(p.mediabox.height))] for p in PdfReader(sys.argv[1]).pages]))',
+        'import json, sys; from pypdf import PdfReader; pages = PdfReader(sys.argv[1]).pages; print(json.dumps({"sizes": [[round(float(p.mediabox.width)), round(float(p.mediabox.height))] for p in pages], "text": " ".join(p.extract_text() for p in pages)}))',
         path!,
       ],
       { encoding: 'utf8' },
     ),
   );
-  expect(pageSizes).toHaveLength(11);
-  for (const [width, height] of pageSizes) {
+  expect(document.sizes.length).toBeGreaterThan(0);
+  expect(document.text.replace(/\s/g, '')).toContain(receipt.view_sha256);
+  const headings = [
+    'Executive summary',
+    'Unified scorecard',
+    ...['1', '2', '3', '4', '5', '6A', '6B', '7'].map((id) => `Figure ${id}.`),
+    'Use-case comparison',
+  ];
+  let previous = -1;
+  for (const heading of headings) {
+    const position = document.text.indexOf(heading);
+    expect(position, `PDF must include ${heading} in order`).toBeGreaterThan(previous);
+    previous = position;
+  }
+  for (const [width, height] of document.sizes) {
     expect(Math.abs(width - 595)).toBeLessThanOrEqual(2);
     expect(Math.abs(height - 842)).toBeLessThanOrEqual(2);
   }

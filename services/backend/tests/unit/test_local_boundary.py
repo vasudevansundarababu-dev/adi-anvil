@@ -125,3 +125,21 @@ def test_local_mode_refuses_invitations():
     )
     assert result.returncode != 0
     assert "cloud-only" in result.stderr
+
+
+def test_req_i5_pilot_oidc_origin_is_exact_and_opt_in():
+    pilot = {
+        "ANVIL_ENV": "local",
+        "WEB_ORIGIN": "http://127.0.0.1:18082",
+        "OIDC_ISSUER": "http://127.0.0.1:8180/realms/adi-v3-pilot",
+        "RLGYM_PILOT_OIDC_ENABLED": "true",
+    }
+    assert run_config(pilot).returncode == 0
+    for altered in (
+        {"RLGYM_PILOT_OIDC_ENABLED": "false"},
+        {"OIDC_ISSUER": "http://127.0.0.1:8180/realms/anvil"},
+        {"WEB_ORIGIN": "http://127.0.0.1:18083"},
+        {"WEB_ORIGIN": "http://127.0.0.1:3202"},
+        CLOUD,
+    ):
+        assert run_config({**pilot, **altered}).returncode != 0
