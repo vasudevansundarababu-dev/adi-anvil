@@ -679,6 +679,7 @@ def _store_receipt(ctx, check, attempts, references, *, diagnostic=None):
             "version_id": env["id"],
             "registry_image_digest": env["image_digest"],
             "seed_family": env["seed_family"],
+            **({"spec_sha256": env["spec_sha256"]} if env.get("spec_sha256") else {}),
         },
         "models": models,
         "evaluators": evaluators,

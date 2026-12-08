@@ -751,6 +751,11 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
             "id": project["template_id"],
             "version": project["template_version"],
             "name": envelope["template"]["key"],
+            **(
+                {"spec_sha256": envelope["template"]["sha256"]}
+                if envelope["template"].get("sha256")
+                else {}
+            ),
         },
         "report_tasks": [{"task_id": row["task_id"], "revision": row["revision"]} for row in tasks],
         "approval_provenance": provenance.get("approval_provenance", []),

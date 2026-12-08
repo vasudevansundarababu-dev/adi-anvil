@@ -6,7 +6,7 @@ from math import isfinite
 from anvil.rlgym.common import require
 from anvil.rlgym.live import replay_meter, scripted_ledger
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.results import benchmark, report
+from anvil.rlgym.results import benchmark, report, timing_declarations
 from anvil.rlgym.v3 import fault_receipts
 
 _MODEL = "scripted-reference"
@@ -42,8 +42,9 @@ def _priced_cohort(card, manifest, attempts, successes):
     )
 
 
-def _metric_evidence(card, manifest, attempts):
+def _metric_evidence(card, manifest, attempts, declaration):
     cells = {row["id"]: row["models"].get(_MODEL, {}) for row in card["metrics"]}
+    declared = {row["id"] for row in declaration.get("metrics", ())}
     measured, missing = [], []
     for code in _REQUIRED:
         cell = cells.get(code, {})
@@ -60,9 +61,14 @@ def _metric_evidence(card, manifest, attempts):
                 status = "unverified_native_measurement"
         if ok:
             measured.append(code)
-        else:
+        elif code not in declared:
             missing.append({"id": code, "status": status})
-    return {"required": len(_REQUIRED), "verified": measured, "missing": missing}
+    return {
+        "required": len(_REQUIRED),
+        "verified": measured,
+        "missing": missing,
+        **({"declared_unavailable": declaration["metrics"]} if declared else {}),
+    }
 
 
 def _attempt_evidence(data, card):
@@ -108,7 +114,11 @@ def project(data, view):
     ):
         return None
     attempts, exact = _attempt_evidence(data, view["benchmark"])
-    metrics = _metric_evidence(view["benchmark"], manifest, attempts)
+    card = view["benchmark"]
+    declaration = timing_declarations.qualified(
+        {row["id"]: row["models"].get(_MODEL, {}) for row in card["metrics"]}, manifest
+    )
+    metrics = _metric_evidence(card, manifest, attempts, declaration)
     fault_report = fault_receipts.page(data.c, data.ws, data.run["id"], 0, len(_REQUIRED))
     targets = set((fault_report.get("paired_coverage") or {}).get("verified_targets", ()))
     matched = [code for code in _REQUIRED if code in targets]
@@ -140,6 +150,7 @@ def project(data, view):
         ),
         "attempts": attempts,
         "metrics": metrics,
+        **({"timing_declarations": declaration} if declaration else {}),
         "faults": {
             "required": len(_REQUIRED),
             "verified_targets": matched,

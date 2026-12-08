@@ -9,7 +9,7 @@ from anvil.rlgym.common import GymError, require
 from anvil.rlgym.enterprise_metrics import measurement
 from anvil.rlgym.live import replay_meter, scripted_ledger
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.results import skills
+from anvil.rlgym.results import skills, timing_declarations
 from anvil.rlgym.scoring import service as scoring
 from anvil.rlgym.v3 import native_metric_events
 
@@ -555,7 +555,7 @@ def scorecard(d, rows=None):
                 cell = vals.get(code)
                 if cell and cell["status"] == "measured":
                     cell.update(source=scripted_ledger.SOURCE, note=scripted_ledger.WATERMARK)
-        values[sid] = vals
+        values[sid] = timing_declarations.project(vals, d.manifest) if native_ordinary else vals
     return {
         **(
             {"native_attempt_dispositions": d.manifest["native_attempt_dispositions"]}

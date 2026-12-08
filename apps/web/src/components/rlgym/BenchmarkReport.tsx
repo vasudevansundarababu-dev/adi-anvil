@@ -228,6 +228,7 @@ const METRIC_STATUS: Record<string, string> = {
   available_in_provenance: 'Estimated in dry-run provenance',
   not_applicable: 'No configured cases',
   no_eligible_observations: 'No qualifying observations',
+  declared_unavailable: 'Declared unavailable',
   insufficient_sample: 'Insufficient sample',
 };
 

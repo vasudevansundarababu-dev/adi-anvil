@@ -32,6 +32,11 @@ def build(data, view, progress):
             code: scripted_ledger.SOURCE if code in {"E13", "E15", "E16"} else "native_ordinary"
             for code in progress["metrics"]["verified"]
         },
+        **(
+            {"timing_declarations": progress["timing_declarations"]}
+            if "timing_declarations" in progress
+            else {}
+        ),
         "dry_run_passed": True,
     }
 

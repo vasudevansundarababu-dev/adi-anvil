@@ -38,6 +38,7 @@ def render(view, appendix):
             return {
                 "not_applicable": "No configured cases",
                 "no_eligible_observations": "No observations",
+                "declared_unavailable": "Declared unavailable",
                 "insufficient_sample": "Insufficient sample",
             }.get(cell.get("status"), "Unmeasured")
         shown = e(f"{cell['value']:g} {unit}")

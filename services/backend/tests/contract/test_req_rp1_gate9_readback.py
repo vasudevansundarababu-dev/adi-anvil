@@ -243,3 +243,113 @@ def test_req_rp1_gate9_certifies_only_through_scoped_admin_route():
         route for route in routes().routes if route.path.endswith("/report/gate-9/certify")
     ]
     assert endpoint.methods == {"POST"}
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        None,
+        "no_grant",
+        "old_release",
+        "foreign_environment",
+        "wrong_template",
+        "wrong_count",
+        "wrong_reason",
+        "missing_e14",
+        "missing_pair",
+        "wrong_case_manifest",
+        "wrong_saved_suite",
+        "wrong_suite_protocol",
+    ],
+)
+def test_req_rp1_a206_only_exact_ordinary_uc1_timing_declarations_can_qualify(monkeypatch, damage):
+    from anvil.rlgym.results import gate9_certificate, timing_declarations
+
+    data, view = _report()
+    data.manifest.update(
+        release_sha256="a" * 64,
+        bundle_sha256="b" * 64,
+        protocol_sha256="3" * 64,
+        source_protocol_sha256="c" * 64,
+        manifest_sha256="d" * 64,
+        template={"name": "aml-uc1", "version": 3, "spec_sha256": "e" * 64},
+        environment={
+            "version_id": "qualified-v3@1",
+            "spec_sha256": "f" * 64,
+            "registry_image_digest": "sha256:" + "1" * 64,
+        },
+        suite={"id": "saved-suite", "sha256": "2" * 64},
+    )
+    scope = {
+        key: deepcopy(data.manifest[key])
+        for key in (
+            "release_sha256",
+            "bundle_sha256",
+            "protocol_sha256",
+            "source_protocol_sha256",
+            "manifest_sha256",
+            "environment",
+            "template",
+            "suite",
+        )
+    }
+    if damage not in {"no_grant"}:
+        monkeypatch.setattr(timing_declarations, "APPROVED_A206_SCOPE", scope)
+    if damage == "old_release":
+        data.manifest["release_sha256"] = (
+            "dceb78c9f22449af86fcb647380b0dae0ddc554ef2763dc3b6771c52d10cec76"
+        )
+    if damage == "foreign_environment":
+        data.manifest["environment"]["spec_sha256"] = "0" * 64
+    if damage == "wrong_template":
+        data.manifest["template"]["name"] = "aml-uc2"
+    if damage == "wrong_case_manifest":
+        data.manifest["manifest_sha256"] = "0" * 64
+    if damage == "wrong_saved_suite":
+        data.manifest["suite"]["sha256"] = "0" * 64
+    if damage == "wrong_suite_protocol":
+        data.manifest["protocol_sha256"] = "0" * 64
+    data.manifest_sha256 = jcs_sha256(data.manifest)
+    models = {row["id"]: row["models"] for row in view["benchmark"]["metrics"]}
+    reasons = {"E15": "missing_validation", "E16": "no_native_completion_confirmation_rule"}
+    for code, reason in reasons.items():
+        models[code][_MODEL] = {
+            "status": "no_eligible_observations",
+            "value": None,
+            "coverage": {"configured_episodes": 2, "observations": 0, reason: 2},
+            "breakdown": {"samples": 0},
+        }
+    if damage == "wrong_reason":
+        models["E16"][_MODEL]["coverage"]["missing_validation"] = models["E16"][_MODEL][
+            "coverage"
+        ].pop(reasons["E16"])
+    if damage == "wrong_count":
+        models["E15"][_MODEL]["coverage"][reasons["E15"]] = 1
+    if damage == "missing_e14":
+        del models["E14"][_MODEL]
+    _verified_faults(
+        monkeypatch,
+        [code for code, *_ in benchmark.METRICS if damage != "missing_pair" or code != "E16"],
+    )
+    progress = gate9.project(data, view)
+    if damage:
+        with pytest.raises(GymError, match="Gate 9 evidence is incomplete"):
+            gate9_certificate.build(data, view, progress)
+        return
+    assert progress["blockers"] == ["approved_pass_missing"]
+    assert len(progress["metrics"]["verified"]) == 14
+    assert {
+        row["id"]: row["reason"] for row in progress["metrics"]["declared_unavailable"]
+    } == reasons
+    assert progress["faults"]["verified_targets"] == [code for code, *_ in benchmark.METRICS]
+    issued = gate9_certificate.build(data, view, progress)
+    assert issued["timing_declarations"]["owner_decision"] == "A-206"
+    assert issued["timing_declarations"]["scope_sha256"] == jcs_sha256(scope)
+    assert gate9_certificate.verify(issued, jcs_sha256(issued), data, view, progress) is issued
+    projected = timing_declarations.project(
+        {code: row[_MODEL] for code, row in models.items()}, data.manifest
+    )
+    assert {code: projected[code]["status"] for code in reasons} == {
+        "E15": "declared_unavailable",
+        "E16": "declared_unavailable",
+    }
