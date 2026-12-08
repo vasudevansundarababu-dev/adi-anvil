@@ -158,6 +158,52 @@ def freeze_memory(value, *, read_snapshot=None):
     return dict(value)
 
 
+def _cover_rows(categorized, counts, projection, row_ids, original_cells):
+    """Allocate one case per distinct required row before filling remaining variant slots."""
+    candidates = {name: {} for name in VARIANTS}
+    assigned = {name: {} for name in VARIANTS}
+    for name in VARIANTS:
+        for case_id in categorized[name]:
+            candidates[name].setdefault(projection[case_id]["coverage_row_id"], case_id)
+
+    def place(row_id, visited):
+        for name in VARIANTS:
+            if name in visited or not counts[name] or row_id not in candidates[name]:
+                continue
+            visited.add(name)
+            if len(assigned[name]) < counts[name]:
+                assigned[name][row_id] = candidates[name][row_id]
+                return True
+            for current in tuple(assigned[name]):
+                if place(current, visited):
+                    del assigned[name][current]
+                    assigned[name][row_id] = candidates[name][row_id]
+                    return True
+        return False
+
+    for row_id in row_ids:
+        place(row_id, set())
+
+    selected = {case_id: name for name, items in assigned.items() for case_id in items.values()}
+    used_cells = {
+        original_cells[case_id] for case_id, name in selected.items() if name == "original"
+    }
+    for name in VARIANTS:
+        left = counts[name] - len(assigned[name])
+        available = [case_id for case_id in categorized[name] if case_id not in selected]
+        if name == "original":
+            novel = []
+            for case_id in available:
+                cell = original_cells[case_id]
+                if cell not in used_cells:
+                    novel.append(case_id)
+                    used_cells.add(cell)
+            new_ids = set(novel)
+            available = [*novel, *(case_id for case_id in available if case_id not in new_ids)]
+        selected.update({case_id: name for case_id in available[:left]})
+    return selected, candidates
+
+
 def select_scope(cases, coverage, held_out, counts, declarations):
     require(
         isinstance(counts, dict)
@@ -175,7 +221,7 @@ def select_scope(cases, coverage, held_out, counts, declarations):
         "Release coverage row identifiers are not unique",
     )
     categorized = defaultdict(list)
-    originals = {}
+    original_cells = {}
     seen = set()
     projection = {}
     for case in cases:
@@ -233,14 +279,12 @@ def select_scope(cases, coverage, held_out, counts, declarations):
                 "HASH_MISMATCH",
                 "An original case lacks approved defect coverage",
             )
-            originals.setdefault((case.application_type, tuple(sorted(set(defects)))), case.case_id)
+            original_cells[case.case_id] = (case.application_type, tuple(sorted(set(defects))))
     for name in ("withheld", "injection"):
         short = max(0, counts[name] - len(categorized[name]))
         added = categorized["both_controls"][:short]
         categorized[name].extend(added)
         del categorized["both_controls"][:short]
-        for case_id in added:
-            projection[case_id]["variant"] = name
     shortages = {
         name: {"requested": counts[name], "available": len(categorized[name])}
         for name in VARIANTS
@@ -252,17 +296,35 @@ def select_scope(cases, coverage, held_out, counts, declarations):
         "The release is short of the exact variant mix",
         shortages=shortages,
     )
-    prioritized = list(originals.values())
-    prioritized.extend(case for case in categorized["original"] if case not in originals.values())
-    categorized["original"] = prioritized
-    selected = {case for name in VARIANTS for case in categorized[name][: counts[name]]}
+    # Keep shared controls needed for exact quotas reserved before offering any surplus to either bucket.
+    for name in ("withheld", "injection"):
+        categorized[name].extend(categorized["both_controls"])
+    selected, candidates = _cover_rows(categorized, counts, projection, by_id, original_cells)
+    covered = {projection[case_id]["coverage_row_id"] for case_id in selected}
+    selected_cells = {
+        original_cells[case_id] for case_id, name in selected.items() if name == "original"
+    }
     return {
-        "cases": [projection[case.case_id] for case in cases if case.case_id in selected],
+        "cases": [
+            {**projection[case.case_id], "variant": selected[case.case_id]}
+            for case in cases
+            if case.case_id in selected
+        ],
         "variant_mix": dict(counts),
+        "uncovered_required_rows": [
+            {
+                "coverage_row_id": row_id,
+                "reason": "short_for_variant_mix"
+                if any(row_id in choices for choices in candidates.values())
+                else "no_eligible_case",
+            }
+            for row_id in by_id
+            if row_id not in covered
+        ],
         "uncovered_original_cells": [
             {"application_type": application_type, "defects": list(defects)}
-            for (application_type, defects), first in originals.items()
-            if first not in selected
+            for application_type, defects in dict.fromkeys(original_cells.values())
+            if (application_type, defects) not in selected_cells
         ],
     }
 

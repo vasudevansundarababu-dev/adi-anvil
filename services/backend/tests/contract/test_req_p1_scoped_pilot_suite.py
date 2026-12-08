@@ -100,6 +100,29 @@ def test_req_p1_pilot_variant_mix_spends_shared_control_once(released_cases):
         suite_plan.select_scope(source, coverage, {"case-held"}, wanted, declarations)
 
 
+def test_req_p1_ordinary_mix_maximizes_distinct_coverage_rows_and_reports_shortfalls():
+    from anvil.rlgym.v3 import suite_plan
+
+    rows = [
+        _case("shared-original", "a"),
+        _case("exclusive-original", "b"),
+        _case("shared-renamed", "a", "renamed"),
+    ]
+    coverage = [{"row_id": row, "type": "case", "breaks": []} for row in "abc"]
+    declarations = {name: {} for name in ("original", "renamed", "withheld", "injection")}
+    for case in rows:
+        declarations[case.variant][case.case_id] = case.seed_id
+    wanted = {"original": 1, "renamed": 1, "withheld": 0, "injection": 0, "held_out": 0}
+    selected = suite_plan.select_scope(rows, coverage, (), wanted, declarations)
+    assert [case["case_id"] for case in selected["cases"]] == [
+        "exclusive-original",
+        "shared-renamed",
+    ]
+    assert selected["uncovered_required_rows"] == [
+        {"coverage_row_id": "c", "reason": "no_eligible_case"}
+    ]
+
+
 def test_req_p1_suite_accepts_explicit_none_and_refuses_unverified_snapshots():
     from anvil.rlgym.v3 import suite_plan
 

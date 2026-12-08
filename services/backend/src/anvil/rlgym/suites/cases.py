@@ -148,6 +148,7 @@ def case_set(c, ws, sv_id):
             "case_ids_sha256": scope["case_ids_sha256"],
             "variant_mix": scope["variant_mix"],
             "uncovered_original_cells": scope["uncovered_original_cells"],
+            "uncovered_required_rows": scope.get("uncovered_required_rows", []),
             "short": [],
             "every_case_matches_a_task": True,
         }
