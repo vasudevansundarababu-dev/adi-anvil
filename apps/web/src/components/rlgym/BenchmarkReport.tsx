@@ -4,6 +4,12 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { wsBase } from './api';
+import {
+  EnterpriseBenchmark,
+  EnterprisePilotComparison,
+  type EnterprisePresentation,
+  type PilotRollupReceipt,
+} from './EnterpriseBenchmark';
 import { ClientRows, Loading, useData, useGym } from './ui';
 
 type Model = { system_id: string; name: string; version: number };
@@ -424,6 +430,48 @@ function GovernedResults({ run, view }: { run: string; view: GovernedReport }) {
   );
 }
 
+function PilotComparisonResponse({ path }: { path: string }) {
+  const result = useData<PilotRollupReceipt>(path);
+  return (
+    <Loading data={result.data} error={result.error}>
+      {() => <EnterprisePilotComparison receipt={result.data!} />}
+    </Loading>
+  );
+}
+
+function PilotComparison({ currentRun, workspace }: { currentRun: string; workspace: string }) {
+  const [input, setInput] = useState(currentRun);
+  const [path, setPath] = useState('');
+  const selected = input.split(/[\s,]+/).filter(Boolean);
+  const ready =
+    selected.length >= 2 && selected.length <= 40 && new Set(selected).size === selected.length;
+  return (
+    <details>
+      <summary>Compare pilot runs</summary>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!ready) return;
+          const query = new URLSearchParams(selected.map((runId) => ['run_id', runId]));
+          setPath(wsBase(workspace) + '/reports/pilot?' + query);
+        }}
+      >
+        <label htmlFor="pilot-compare-run-ids">Completed run IDs, one per use case</label>
+        <textarea
+          id="pilot-compare-run-ids"
+          rows={4}
+          value={input}
+          onChange={(event) => setInput(event.target.value)}
+        />
+        <button type="submit" disabled={!ready}>
+          Compare runs
+        </button>
+      </form>
+      {path && <PilotComparisonResponse key={path} path={path} />}
+    </details>
+  );
+}
+
 export function BenchmarkScorecard({ id }: { id: string }) {
   const { ws } = useGym();
   const data = useData<{
@@ -431,7 +479,7 @@ export function BenchmarkScorecard({ id }: { id: string }) {
     metrics: Metric[];
     outcomes: Record<string, Record<string, number>>;
     agent_skills?: SkillProfile;
-    view?: { governed?: GovernedReport };
+    view?: { governed?: GovernedReport; presentation?: EnterprisePresentation };
     protocol?: { scope: 'full' | 'pilot'; unmeasured_by_model: Record<string, string[]> };
   }>(wsBase(ws) + '/runs/' + id + '/report/benchmark');
   return (
@@ -439,7 +487,19 @@ export function BenchmarkScorecard({ id }: { id: string }) {
       <h3>Enterprise scorecard</h3>
       <Loading data={data.data} error={data.error}>
         {() => {
-          const { header, metrics, outcomes, protocol } = data.data!;
+          const { header, metrics, outcomes, protocol, view } = data.data!;
+          if (view?.presentation?.schema_version === 'adi.enterprise-presentation.v1') {
+            return (
+              <>
+                <EnterpriseBenchmark data={view.presentation} />
+                <PilotComparison currentRun={id} workspace={ws} />
+                {view.governed && <GovernedResults run={id} view={view.governed} />}
+                <Link href={'/gym/runs/' + id + '/report/cases'}>
+                  Case analysis and trajectories
+                </Link>
+              </>
+            );
+          }
           return (
             <>
               <div className="row" aria-label="Scoring coverage by model">
