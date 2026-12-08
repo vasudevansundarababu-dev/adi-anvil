@@ -282,7 +282,7 @@ def compiled_case_inputs(manifest):
             "HASH_MISMATCH",
             "Protected compile inputs do not match the exact release case",
         )
-        rows[case.case_id] = document["compile_inputs"]
+        rows[case.case_id] = {"sha256": digest, "document": document}
     return rows
 
 

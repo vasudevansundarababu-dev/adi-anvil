@@ -40,7 +40,9 @@ def test_req_i5_grader_only_compile_inputs_match_case_truth_and_bundle(monkeypat
         return payload
 
     monkeypatch.setattr(case_manifest.integrations, "studio_release_case_artifact", read)
-    assert case_manifest.compiled_case_inputs(source) == {"case-1": payload["compile_inputs"]}
+    assert case_manifest.compiled_case_inputs(source) == {
+        "case-1": {"sha256": case.compile_inputs_digest, "document": payload}
+    }
     assert calls == [case.compile_inputs_digest]
     payload["case_id"] = "other"
     case.compile_inputs_digest = jcs_sha256(payload)
