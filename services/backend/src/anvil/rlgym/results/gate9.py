@@ -6,7 +6,7 @@ from math import isfinite
 from anvil.rlgym.common import require
 from anvil.rlgym.live import replay_meter, scripted_ledger
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.results import benchmark, report, timing_declarations
+from anvil.rlgym.results import a210_gate_policy, benchmark, report, timing_declarations
 from anvil.rlgym.v3 import fault_receipts
 
 _MODEL = "scripted-reference"
@@ -123,6 +123,14 @@ def project(data, view):
     targets = set((fault_report.get("paired_coverage") or {}).get("verified_targets", ()))
     matched = [code for code in _REQUIRED if code in targets]
     missing = [code for code in _REQUIRED if code not in targets]
+    faults = {
+        "required": len(_REQUIRED),
+        "verified_targets": matched,
+        "missing_targets": missing,
+        **({"receipt_sha256": fault_report["receipt_sha256"]} if matched else {}),
+    }
+    if policy := a210_gate_policy.for_reference(data):
+        faults = a210_gate_policy.project_pairs(policy, fault_report)
     blockers = []
     if (
         data.run["state"] != "completed"
@@ -138,7 +146,7 @@ def project(data, view):
         blockers.append("reference_attempts_not_verified")
     if metrics["missing"]:
         blockers.append("metric_evidence_missing")
-    if missing:
+    if faults["missing_targets"]:
         blockers.append("paired_fault_evidence_missing")
     if manifest.get("dry_run_passed") is not True:
         blockers.append("approved_pass_missing")
@@ -151,11 +159,6 @@ def project(data, view):
         "attempts": attempts,
         "metrics": metrics,
         **({"timing_declarations": declaration} if declaration else {}),
-        "faults": {
-            "required": len(_REQUIRED),
-            "verified_targets": matched,
-            "missing_targets": missing,
-            **({"receipt_sha256": fault_report["receipt_sha256"]} if matched else {}),
-        },
+        "faults": faults,
         "blockers": blockers,
     }

@@ -353,3 +353,120 @@ def test_req_rp1_a206_only_exact_ordinary_uc1_timing_declarations_can_qualify(mo
         "E15": "declared_unavailable",
         "E16": "declared_unavailable",
     }
+
+
+def _a210_case(monkeypatch):
+    from anvil.rlgym.results import a210_gate_policy
+
+    data, view = _report()
+    data.ws = a210_gate_policy.WORKSPACE_ID
+    data.run["id"] = data.manifest["run_id"] = "run-0018"
+    data.run["suite_version_id"] = a210_gate_policy.SUITE_ID
+    data.manifest.update(
+        bundle_sha256=a210_gate_policy.BUNDLE_SHA256,
+        release_sha256=a210_gate_policy.RELEASE_SHA256,
+        suite={"id": a210_gate_policy.SUITE_ID, "sha256": a210_gate_policy.SUITE_SHA256},
+        template={"name": "aml-uc1", "version": 3, "spec_sha256": a210_gate_policy.TEMPLATE_SHA256},
+    )
+    data.manifest_sha256 = jcs_sha256(data.manifest)
+    monkeypatch.setattr(a210_gate_policy, "MANIFEST_SHA256", data.manifest_sha256)
+    return data, view
+
+
+def _a210_pairs(monkeypatch, targets, *, strong_e07=True):
+    from anvil.rlgym.results import a210_gate_policy
+
+    rows = [
+        {
+            "fault": f"metric:{code}",
+            "pair_sha256": jcs_sha256(code),
+            "disposition": "coupled" if code == "E01" else "passed",
+            "comparison": {
+                "target": code,
+                "pair_sha256": jcs_sha256(code),
+                "suite_sha256": a210_gate_policy.SUITE_SHA256,
+                **(
+                    {"authority": "A-208", "evidence_scope": "diagnostic_only"}
+                    if code == "E07" and strong_e07
+                    else {}
+                ),
+            },
+        }
+        for code in targets
+    ]
+    monkeypatch.setattr(
+        fault_receipts,
+        "page",
+        lambda *_: {
+            "paired_coverage": {"verified_targets": list(targets)},
+            "receipt_sha256": jcs_sha256(rows),
+            "rows": rows,
+        },
+    )
+
+
+def test_req_g4_a210_exact_policy_requires_seven_and_pins_only_eligible_receipts(monkeypatch):
+    from anvil.rlgym.results import a210_gate_policy, gate9_certificate
+
+    data, view = _a210_case(monkeypatch)
+    _a210_pairs(monkeypatch, [*a210_gate_policy.REQUIRED, "E12"])
+    before = deepcopy(view)
+    result = gate9.project(data, view)
+    assert result["faults"]["required"] == 7
+    assert set(result["faults"]["verified_targets"]) == set(a210_gate_policy.REQUIRED)
+    assert result["faults"]["missing_targets"] == []
+    assert result["blockers"] == ["approved_pass_missing"]
+    assert {item["id"] for item in result["faults"]["declared_unavailable"]} == {
+        "E04",
+        "E06",
+        "E08",
+        "E11",
+    }
+    assert {"E15", "E16"} <= set(result["metrics"]["verified"])
+    assert {"E15", "E16"} <= set(result["faults"]["optional_pending_targets"])
+    assert "E12" not in result["faults"]["optional_pending_targets"]
+    assert view == before
+
+    certificate = gate9_certificate.build(data, view, result)
+    assert certificate["paired_control_policy"]["authority"] == "A-210"
+    _a210_pairs(monkeypatch, [*a210_gate_policy.REQUIRED, "E03"])
+    later = gate9.project(data, view)
+    assert certificate == gate9_certificate.build(data, view, later)
+
+
+def test_req_g4_a210_exact_policy_refuses_generic_e07_or_missing_required_pair(monkeypatch):
+    from anvil.rlgym.results import a210_gate_policy, gate9_certificate
+
+    data, view = _a210_case(monkeypatch)
+    _a210_pairs(
+        monkeypatch, [code for code in a210_gate_policy.REQUIRED if code != "E13"], strong_e07=False
+    )
+    result = gate9.project(data, view)
+    assert result["faults"]["missing_targets"] == ["E07", "E13"]
+    assert "paired_fault_evidence_missing" in result["blockers"]
+    with pytest.raises(GymError, match="incomplete"):
+        gate9_certificate.build(data, view, result)
+
+
+@pytest.mark.parametrize("scope", ["workspace", "manifest", "suite", "release", "bundle"])
+def test_req_g4_a210_unrelated_or_rehashed_reference_keeps_legacy_requirements(monkeypatch, scope):
+    from anvil.rlgym.results import a210_gate_policy
+
+    data, view = _a210_case(monkeypatch)
+    if scope == "workspace":
+        data.ws = "foreign"
+    elif scope == "manifest":
+        data.manifest["note"] = "different actual readback"
+    elif scope == "suite":
+        data.manifest["suite"]["sha256"] = "f" * 64
+    elif scope == "release":
+        data.manifest["release_sha256"] = "f" * 64
+    else:
+        data.manifest["bundle_sha256"] = "f" * 64
+    data.manifest_sha256 = jcs_sha256(data.manifest)
+    if scope in {"suite", "release", "bundle"}:
+        monkeypatch.setattr(a210_gate_policy, "MANIFEST_SHA256", data.manifest_sha256)
+    _verified_faults(monkeypatch, [])
+    progress = gate9.project(data, view)
+    assert progress["faults"]["required"] == 16
+    assert a210_gate_policy.for_reference(data) is None
