@@ -79,12 +79,21 @@ def require_dry_run(ctx, run_id, suite, pins):
         and document.get("suite", {}).get("sha256") == suite["suite_sha256"]
         and document.get("release_scope") == "ordinary_qualified"
         and document.get("provider_mode") == "not_invoked"
-        and document.get("dry_run_passed") is True
         and all(document.get(key) == value for key, value in pins.items())
         and jcs_sha256(document) == row["manifest_sha256"],
         "ADMISSION_REFUSED",
         "A matching provider-free replay of the exact saved suite is required",
     )
+    if document.get("dry_run_passed") is not True:
+        from anvil.rlgym.results import gate9_certificate, report, service
+
+        data = report.Data(ctx.c, ctx.ws, run_id)
+        summary = service.benchmark_view(data, "summary")
+        require(
+            gate9_certificate.verify_current(data, summary) is not None,
+            "ADMISSION_REFUSED",
+            "A matching provider-free replay of the exact saved suite is required",
+        )
     return run_id
 
 

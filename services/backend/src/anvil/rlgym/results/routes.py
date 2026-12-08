@@ -54,12 +54,27 @@ def routes():
         request: Request,
         render_scope: Literal["summary", "failed", "all"] = "summary",
     ):
-        from anvil.rlgym.results import gate9
+        from anvil.rlgym.results import gate9, gate9_certificate
 
         with scope(request, ws) as ctx:
             d = report.Data(ctx.c, ctx.ws, run_id)
             view = service.benchmark_view(d, render_scope)
-            progress = gate9.project(d, view)
+            summary = (
+                service.benchmark_view(d, "summary")
+                if render_scope != "summary" and benchmark._ordinary_rehearsal(d.manifest)
+                else view
+            )
+            progress = gate9.project(d, summary)
+            if progress is not None:
+                certificate = gate9_certificate.verify_current(d, summary, progress)
+                if certificate:
+                    progress["status"] = "passed"
+                    progress["blockers"] = [
+                        blocker
+                        for blocker in progress["blockers"]
+                        if blocker != "approved_pass_missing"
+                    ]
+                    progress["certificate_sha256"] = certificate["receipt_sha256"]
             return ok(
                 {
                     "header": (
@@ -75,6 +90,18 @@ def routes():
                 },
                 request,
             )
+
+    @r.post(W + "/runs/{run_id}/report/gate-9/certify", status_code=201)
+    def certify_gate9(
+        ws: str, run_id: str, request: Request, body: dict = Body(default_factory=dict)
+    ):
+        from anvil.rlgym.results import gate9_certificate
+
+        with scope(request, ws) as ctx:
+            require(
+                not body, "VALIDATION_FAILED", "Gate 9 certification derives from stored evidence"
+            )
+            return ok(gate9_certificate.issue(ctx, run_id), request, 201)
 
     @r.get(W + "/reports/pilot")
     def pilot_rollup(ws: str, request: Request, run_id: Annotated[list[str], Query()]):

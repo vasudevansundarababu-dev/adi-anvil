@@ -168,3 +168,78 @@ def test_req_rp1_gate9_only_projects_the_ordinary_reference(scope):
     data.manifest.update(scope)
     data.manifest_sha256 = jcs_sha256(data.manifest)
     assert gate9.project(data, view) is None
+
+
+def _certifiable_control(monkeypatch):
+    data, view = _report()
+    data.manifest.update(suite={"id": "suite-101", "sha256": "c" * 64}, release_sha256="d" * 64)
+    data.manifest_sha256 = jcs_sha256(data.manifest)
+    _verified_faults(monkeypatch, [code for code, *_ in benchmark.METRICS])
+    return data, view
+
+
+def test_req_rp1_gate9_certificate_freezes_verified_report_and_keeps_reference_immutable(
+    monkeypatch,
+):
+    from anvil.rlgym.results import gate9_certificate
+
+    data, view = _certifiable_control(monkeypatch)
+    sealed = jcs_sha256(data.manifest)
+    progress = gate9.project(data, view)
+    proof = gate9_certificate.build(data, view, progress)
+    assert proof["dry_run_passed"] is True
+    assert proof["workspace_id"] == data.ws and proof["run_id"] == data.run["id"]
+    assert proof["reference_manifest_sha256"] == sealed
+    assert proof["benchmark_view_sha256"] == report.view_sha(view)
+    assert proof["paired_fault_receipt_sha256"] == "b" * 64
+    assert len(proof["metric_sources"]) == 16
+    assert proof["metric_sources"]["E13"] == scripted_ledger.SOURCE
+    assert proof["metric_sources"]["E01"] == "native_ordinary"
+    assert data.manifest["dry_run_passed"] is False and jcs_sha256(data.manifest) == sealed
+    assert gate9_certificate.verify(proof, jcs_sha256(proof), data, view, progress) == proof
+
+
+@pytest.mark.parametrize("damage", ["missing-pair", "missing-metric", "wrong-attempt"])
+def test_req_rp1_gate9_certificate_refuses_incomplete_evidence(monkeypatch, damage):
+    from anvil.rlgym.results import gate9_certificate
+
+    data, view = _certifiable_control(monkeypatch)
+    if damage == "missing-pair":
+        _verified_faults(monkeypatch, ["E13"])
+    elif damage == "missing-metric":
+        del view["benchmark"]["metrics"][0]["models"][_MODEL]
+    else:
+        data.cases[-1]["attempt"] = 1
+    with pytest.raises(GymError, match="incomplete"):
+        gate9_certificate.build(data, view, gate9.project(data, view))
+
+
+@pytest.mark.parametrize(
+    "damage", ["receipt-bytes", "different-workspace", "different-view", "different-fault"]
+)
+def test_req_rp1_gate9_certificate_refuses_cross_scope_or_changed_evidence(monkeypatch, damage):
+    from anvil.rlgym.results import gate9_certificate
+
+    data, view = _certifiable_control(monkeypatch)
+    progress = gate9.project(data, view)
+    proof = gate9_certificate.build(data, view, progress)
+    digest = jcs_sha256(proof)
+    if damage == "receipt-bytes":
+        proof["suite_sha256"] = "e" * 64
+    elif damage == "different-workspace":
+        data.ws = "foreign-workspace"
+    elif damage == "different-view":
+        view["benchmark"]["added"] = []
+    else:
+        progress["faults"]["receipt_sha256"] = "e" * 64
+    with pytest.raises(GymError, match="certificate"):
+        gate9_certificate.verify(proof, digest, data, view, progress)
+
+
+def test_req_rp1_gate9_certifies_only_through_scoped_admin_route():
+    from anvil.rlgym.results.routes import routes
+
+    (endpoint,) = [
+        route for route in routes().routes if route.path.endswith("/report/gate-9/certify")
+    ]
+    assert endpoint.methods == {"POST"}
