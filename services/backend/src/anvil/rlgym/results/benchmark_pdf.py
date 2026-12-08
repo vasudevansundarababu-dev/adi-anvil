@@ -192,6 +192,11 @@ def render(view, appendix):
             f"<p>Authoring coverage <span class='mono'>{e(protocol['authoring_coverage_sha256'])}</span><br>"
             f"Studio evidence <span class='mono'>{e(protocol['studio_evidence_sha256'])}</span></p>"
         )
+    if mapping := h.get("failure_code_mapping"):
+        protocol_note += (
+            f"<p>Failure-code mapping v{e(mapping['version'])} "
+            f"<span class='mono'>{e(mapping['sha256'])}</span></p>"
+        )
     provenance = (
         f"<p>Manifest <span class='mono'>{e(h['manifest_sha256'])}</span></p>"
         f"<p>Report {e(appendix['revision'])} · view <span class='mono'>{e(appendix['view_sha256'])}</span></p>"

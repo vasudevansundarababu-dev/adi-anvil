@@ -120,6 +120,9 @@ def _failure_causes(index, governed):
         verdict = verdicts.get(row["episode_id"], {})
         if verdict.get("case_status") != "scored":
             continue
+        if primary := verdict.get("failure_primary"):
+            causes[primary["code"]] += 1
+            continue
         checks = verdict["checks"]
         violations = sorted({item["gate_id"] for item in verdict["safety"]})
         if violations:

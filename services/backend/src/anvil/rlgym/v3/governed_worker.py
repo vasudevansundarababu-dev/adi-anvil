@@ -6,8 +6,9 @@ from jsonschema import Draft202012Validator
 
 from anvil.rlgym.common import require
 from anvil.rlgym.live.agent import live_agent
-from anvil.rlgym.v3 import episode_records
+from anvil.rlgym.v3 import episode_records, failure_codes
 from anvil.rlgym.v3.environment_actions import REVIEW_PACKAGE_ARGUMENTS, BoundOpenEnv
+from anvil.rlgym.v3.grade import GradedCase
 from anvil.rlgym.v3.plan_gate import PlanGate
 
 
@@ -360,7 +361,10 @@ def perform(c, ws, episode, manifest, actor, session, max_tool_calls):
         actor_assignment=actor["assignment"],
         max_tool_calls=max_tool_calls,
     )
-    grade = GRADER_FACTORY(observed, data["truth"][case["case_id"]], artifact)
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    grading = GRADER_FACTORY(observed, data["truth"][case["case_id"]], artifact)
+    grade = grading.verdict if isinstance(grading, GradedCase) else grading
     if violations := observed.get("safety_gate_attempts"):
         verdict = grade["case"]
         verdict["case_pass"] = False
@@ -370,6 +374,17 @@ def perform(c, ws, episode, manifest, actor, session, max_tool_calls):
         "CONTENT_BLOCKED",
         "The governed grader did not return a valid verdict",
     )
+    if isinstance(grading, GradedCase) and grading.failure:
+        failure = grading.failure
+        if violations:
+            failure = failure_codes.outcome(
+                observed["trace_v1"],
+                failure["checks"],
+                grade["case"]["safety"],
+                plan_ok=False,
+                faithful=grade["case"]["faithful"],
+            )
+        observed["governed_failure"] = {**failure, "verdict_sha256": jcs_sha256(grade)}
     observed["governed_verdict"] = grade
     return observed
 
@@ -393,8 +408,14 @@ def persist_verdict(c, ws, episode, bundle, evidence_ref):
     applicable = [check for check in verdict["checks"] if check["verdict"] != "DECLARED_GAP"]
     successes = sum(check["verdict"] == "PASS" for check in applicable)
     scored = verdict["case"]["status"] == "scored" and bool(applicable)
+    causes = {
+        item["check_id"]: item for item in bundle.get("governed_failure", {}).get("checks", [])
+    }
     for check in applicable:
         cid = check["check_id"]
+        detail = {"governed_verdict": check["verdict"]}
+        if cause := causes.get(cid):
+            detail.update(failure_code=cause["code"], failure_source=cause["source"])
         passed = check["verdict"] == "PASS"
         c.execute(
             """INSERT INTO scoring.criterion_receipts(episode_id,pass_id,workspace_id,criterion_id,
@@ -409,7 +430,7 @@ def persist_verdict(c, ws, episode, bundle, evidence_ref):
                 "pass" if passed else "fail",
                 int(passed),
                 Jsonb([evidence_ref]),
-                Jsonb({"governed_verdict": check["verdict"]}),
+                Jsonb(detail),
                 jcs_sha256(check),
             ),
         )

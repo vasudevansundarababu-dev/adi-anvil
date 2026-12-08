@@ -479,7 +479,11 @@ export function BenchmarkScorecard({ id }: { id: string }) {
     metrics: Metric[];
     outcomes: Record<string, Record<string, number>>;
     agent_skills?: SkillProfile;
-    view?: { governed?: GovernedReport; presentation?: EnterprisePresentation };
+    view?: {
+      governed?: GovernedReport;
+      presentation?: EnterprisePresentation;
+      header?: { failure_code_mapping?: { version: number; sha256: string } };
+    };
     protocol?: { scope: 'full' | 'pilot'; unmeasured_by_model: Record<string, string[]> };
   }>(wsBase(ws) + '/runs/' + id + '/report/benchmark');
   return (
@@ -491,6 +495,12 @@ export function BenchmarkScorecard({ id }: { id: string }) {
           if (view?.presentation?.schema_version === 'adi.enterprise-presentation.v1') {
             return (
               <>
+                {view.header?.failure_code_mapping && (
+                  <p>
+                    Failure-code mapping v{view.header.failure_code_mapping.version}{' '}
+                    <code>{view.header.failure_code_mapping.sha256}</code>
+                  </p>
+                )}
                 <EnterpriseBenchmark data={view.presentation} />
                 <PilotComparison currentRun={id} workspace={ws} />
                 {view.governed && <GovernedResults run={id} view={view.governed} />}
