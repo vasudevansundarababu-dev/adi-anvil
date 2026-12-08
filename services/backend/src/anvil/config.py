@@ -78,6 +78,17 @@ def environment() -> str:
 ENV = environment()
 CLOUD = ENV == "cloud"
 
+SINGLE_OPERATOR_PILOT_WORKSPACE = "3981732d-51f5-5fd2-a151-ec2b6687a27d"
+
+
+def single_operator_live(workspace_id) -> bool:
+    """The A170 authorization applies only to the isolated local pilot workspace."""
+    return (
+        ENV == "local"
+        and str(workspace_id) == SINGLE_OPERATOR_PILOT_WORKSPACE
+        and os.environ.get("RLGYM_SINGLE_OPERATOR_LIVE", "false") == "true"
+    )
+
 
 def harbor_live_enabled():
     flag = "ANVIL_HARBOR_LIVE_PROVIDERS_ENABLED" if CLOUD else "ANVIL_LIVE_PROVIDERS_ENABLED"

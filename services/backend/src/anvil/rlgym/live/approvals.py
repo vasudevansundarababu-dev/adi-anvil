@@ -4,7 +4,7 @@ An approval names the exact provider, model id (and, for Hugging Face, the pinne
 (agent, judge, generator, probe, key_test), a per-run cap and a total cap in USD, the input and output prices per
 million tokens the approver verified, who approved, and when it expires. It is final; it can only be revoked.
 
-- Only an Admin, as a person, records one. The person who starts a live run must not be the approver (two people).
+- Only a person with the Admin profile records one. The scoped local pilot can use REQ-I6 single-operator approval.
 - Admission refuses a live run without a matching, unexpired, unrevoked approval, or when its worst-case estimate
   exceeds the per-run cap or what is left of the total cap.
 - Every live call is written to `systems.live_calls` with its tokens and cost (an ambiguous call at its maximum cost).
@@ -16,12 +16,14 @@ from decimal import Decimal
 
 from psycopg.types.json import Jsonb
 
+from anvil import config
 from anvil.rlgym.common import GymError, audit, new_id, require
 from anvil.rlgym.live import scripted_ledger
 from anvil.rlgym.live.gateway import PROVIDERS
 
 USES = ("agent", "judge", "generator", "probe", "key_test")
 MAX_DAYS = 31
+SINGLE_OPERATOR_LABEL = "single-operator approval (REQ-I6)"
 
 # Prompt caching and prompt tiers (migration 074). All optional: an approval without them prices as before.
 #   price_cache_write / price_cache_read: what one cached token costs to write and to read, per MTok.
@@ -266,13 +268,15 @@ def create(ctx, body):
             field="hf_revision",
         )
     aid = new_id("la-")
+    operator_mode = "single_operator" if config.single_operator_live(ctx.ws) else "dual_control"
+    label = {"approval_label": SINGLE_OPERATOR_LABEL} if operator_mode == "single_operator" else {}
     row = ctx.c.execute(
         """INSERT INTO systems.live_approvals(id,workspace_id,provider,model_id,hf_revision,uses,per_run_cap_usd,total_cap_usd,
              price_in_per_mtok_usd,price_out_per_mtok_usd,prices_note,approved_by,expires_at,
              price_cache_write_per_mtok_usd,price_cache_read_per_mtok_usd,tier_threshold_tokens,
              price_in_above_per_mtok_usd,price_out_above_per_mtok_usd,price_cache_write_above_per_mtok_usd,
-             price_cache_read_above_per_mtok_usd,price_per_hour_usd)
-           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+             price_cache_read_above_per_mtok_usd,price_per_hour_usd,approval_mode)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
         (
             aid,
             ctx.ws,
@@ -295,6 +299,7 @@ def create(ctx, body):
             prices["price_cache_write_above_per_mtok_usd"],
             prices["price_cache_read_above_per_mtok_usd"],
             prices[HOURLY_FIELD],
+            operator_mode,
         ),
     ).fetchone()
     audit(
@@ -303,7 +308,7 @@ def create(ctx, body):
         ctx.actor,
         "live_approval.recorded",
         aid,
-        details={"provider": provider, "model_id": model_id},
+        details={"provider": provider, "model_id": model_id, **label},
     )
     return view(ctx.c, ctx.ws, row)
 
@@ -337,6 +342,11 @@ def view(c, ws, row):
     active = row["revoked_at"] is None and row["expires_at"] > _now()
     return {
         **row,
+        **(
+            {"approval_label": SINGLE_OPERATOR_LABEL}
+            if row.get("approval_mode") == "single_operator"
+            else {}
+        ),
         "spent_usd": used,
         "remaining_usd": max(Decimal(0), Decimal(str(row["total_cap_usd"])) - used),
         "state": "revoked" if row["revoked_at"] else ("active" if active else "expired"),

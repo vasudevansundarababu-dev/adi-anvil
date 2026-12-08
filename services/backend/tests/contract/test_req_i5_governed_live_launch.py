@@ -16,7 +16,9 @@ from anvil.rlgym.v3 import governed_run, governed_worker
 def live_plan(monkeypatch):
     owner = "fixture-plan-owner"
     ctx = SimpleNamespace(
-        c=Mock(), ws="fixture-workspace", actor=SimpleNamespace(id=owner, profile="admin")
+        c=Mock(),
+        ws="fixture-workspace",
+        actor=SimpleNamespace(id=owner, profile="admin", kind="person"),
     )
     models = [
         {
@@ -29,7 +31,7 @@ def live_plan(monkeypatch):
             "live": {"approval_id": "fixture-approval", "per_run_cap_usd": 2.00},
         }
     ]
-    pin = {"id": "fixture-approval", "approved_by": owner, "per_run_cap_usd": 2.00}
+    pin = {"id": "fixture-approval", "approved_by": "independent-admin", "per_run_cap_usd": 2.00}
     verify = Mock(return_value=pin)
     monkeypatch.setattr(approvals, "require_for", verify)
     return ctx, models, pin, verify
@@ -51,7 +53,7 @@ def test_req_i5_live_admission_projects_exact_case_attempt_and_reviewed_cap(live
 
 def test_req_i5_live_admission_refuses_budget_and_another_admin_approval(live_plan):
     ctx, models, pin, _ = live_plan
-    pin["approved_by"] = "different-admin"
+    pin["approved_by"] = ctx.actor.id
     items, _ = governed_run.live_launch_check(
         ctx, {"budget_usd": "0.63"}, models, case_count=16, attempts=4
     )
@@ -198,3 +200,68 @@ def test_req_i5_invalid_private_grading_refuses_before_gateway_or_reservation(mo
     factory.assert_not_called()
     caller.assert_not_called()
     session.assert_not_called()
+
+
+def test_req_i6_same_admin_requires_flag_exact_pilot_and_label(live_plan, monkeypatch):
+    from anvil import config
+
+    ctx, models, pin, _ = live_plan
+    ctx.ws = "3981732d-51f5-5fd2-a151-ec2b6687a27d"
+    ctx.actor.kind = "person"
+    pin["approved_by"] = ctx.actor.id
+    launch = {"budget_usd": "0.64"}
+    pin["approval_mode"] = "single_operator"
+
+    def policy():
+        return governed_run.live_launch_check(ctx, launch, models, case_count=16, attempts=4)
+
+    monkeypatch.delenv("RLGYM_SINGLE_OPERATOR_LIVE", raising=False)
+    assert not policy()[0][0]["ok"]
+    monkeypatch.setenv("RLGYM_SINGLE_OPERATOR_LIVE", "true")
+    items, totals = policy()
+    assert all(item["ok"] for item in items)
+    assert totals["live_approval_provenance"]["label"] == "single-operator approval (REQ-I6)"
+    del pin["approval_mode"]
+    assert not policy()[0][0]["ok"]
+    pin["approval_mode"] = "single_operator"
+    ctx.ws = "another-workspace"
+    assert not policy()[0][0]["ok"]
+    ctx.ws = "3981732d-51f5-5fd2-a151-ec2b6687a27d"
+    monkeypatch.setattr(config, "ENV", "cloud")
+    assert not policy()[0][0]["ok"]
+
+
+def test_req_i6_single_operator_never_overrides_reviewed_approval_or_budget(live_plan, monkeypatch):
+    ctx, models, pin, require_for = live_plan
+    ctx.ws = "3981732d-51f5-5fd2-a151-ec2b6687a27d"
+    ctx.actor.kind = "person"
+    pin["approved_by"] = ctx.actor.id
+    pin["approval_mode"] = "single_operator"
+    monkeypatch.setenv("RLGYM_SINGLE_OPERATOR_LIVE", "true")
+    pin["id"] = "wrong-approval"
+    items, _ = governed_run.live_launch_check(
+        ctx, {"budget_usd": "0.63"}, models, case_count=16, attempts=4
+    )
+    assert {item["key"] for item in items if not item["ok"]} == {"live_approval", "budget"}
+    require_for.side_effect = GymError("ADMISSION_REFUSED", "Expired or over cap")
+    items, _ = governed_run.live_launch_check(
+        ctx, {"budget_usd": "0.64"}, models, case_count=16, attempts=4
+    )
+    assert not items[0]["ok"]
+
+
+def test_req_i6_persisted_single_operator_label_only_in_live_report_provenance():
+    from anvil.rlgym.results.enterprise_view import approval_notes
+
+    manifest = {
+        "execution_mode": "live",
+        "live_approval_provenance": {
+            "label": approvals.SINGLE_OPERATOR_LABEL,
+            "operator_id": "owner-person",
+            "approval_ids": ["la-verified"],
+        },
+    }
+    assert approval_notes(manifest) == [approvals.SINGLE_OPERATOR_LABEL]
+    assert approvals.SINGLE_OPERATOR_LABEL not in approval_notes(
+        {**manifest, "execution_mode": "controlled_mock"}
+    )
