@@ -164,7 +164,35 @@ def issue(ctx, reference_run_id, target):
                 control = _outcome_control(target, reference, readonly, records)
                 case_id, attempt = control.case_id, control.attempt
             else:
-                selected = next(row for row in readonly if row["outcome"] == "passed")
+                candidates = readonly
+                if target == "E14":
+                    metric_pins = reference.manifest.get("native_metric_opportunities") or {}
+                    lengths = {
+                        (case["task_id"], case["revision"], case["case_id"])
+                        for case in reference.manifest["enterprise_metrics"]["cases"]
+                        if case.get("reference_steps")
+                    }
+                    originals = {
+                        case["case_id"]
+                        for case in scope["suite_scope"]["cases"]
+                        if case["variant"] == "original" and case["case_id"] not in metric_pins
+                    }
+                    candidates = [
+                        row
+                        for row in readonly
+                        if row["case_id"] in originals
+                        and fault_pair._assignment(row)[:3] in lengths
+                        and any(
+                            call["effect"] == "READ"
+                            for call in records[fault_pair._assignment(row)]["trace"]["calls"]
+                        )
+                    ]
+                selected = next((row for row in candidates if row["outcome"] == "passed"), None)
+                require(
+                    selected,
+                    "CONTENT_BLOCKED",
+                    "No passing native case supports the selected fault",
+                )
                 case_id, attempt = selected["case_id"], selected["attempt"]
             check = _admit_reference(ctx, reference)
             proof = ordinary_rehearsal.native_inputs(ctx.ws, check)
@@ -183,6 +211,8 @@ def issue(ctx, reference_run_id, target):
                     inputs = proof
                 elif control is not None:
                     inputs = {**proof, "_outcome_perturbed": True}
+                elif target == "E14":
+                    inputs = {**proof, "_step_control": (case_id, attempt)}
                 else:
                     inputs = {**proof, "_price_control": (case_id, attempt)}
                 native = mechanical_replay.exercise(inputs)

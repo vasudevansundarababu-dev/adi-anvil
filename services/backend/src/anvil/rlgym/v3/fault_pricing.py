@@ -261,3 +261,55 @@ def compare_price(before, after, case_id, attempt):
             "after_transcript_sha256": new,
         },
     }
+
+
+def compare_extra_read(before, after, slot, witness):
+    """Verify the same native estimate plus the precise four extra terminal-read prices."""
+    from types import SimpleNamespace
+
+    from anvil.rlgym.live import approvals
+
+    require(
+        before is not None
+        and after is not None
+        and before.successes == after.successes
+        and before.pins.keys() == after.pins.keys()
+        and {key for key in before.pins if before.pins[key] != after.pins[key]} == {slot}
+        and before.turns.keys() <= after.turns.keys(),
+        "CONTENT_BLOCKED",
+        "E14 requires equal verified success and the same four priced cohorts",
+    )
+    for key, prior in before.turns.items():
+        continued = key[:2] == slot
+        expected = {**prior, "turn_count": prior["turn_count"] + 1} if continued else prior
+        require(
+            after.turns[key] == expected,
+            "CONTENT_BLOCKED",
+            "A prior priced turn changed beyond one added read",
+        )
+    extra = after.turns.keys() - before.turns.keys()
+    require(
+        len(extra) == len(scripted_ledger.PILOT_PRICE_CARDS)
+        and {key[:2] for key in extra} == {slot}
+        and {key[2] for key in extra} == scripted_ledger.PILOT_PRICE_CARDS.keys(),
+        "CONTENT_BLOCKED",
+        "E14 requires exactly one new terminal read turn for each pinned model",
+    )
+    for key in extra:
+        version, number = key[2:]
+        turn = after.turns[key]
+        prior = after.turns.get((*slot, version, number - 1), {})
+        cost = approvals.call_cost(
+            scripted_ledger.PILOT_PRICE_CARDS[version].prices(),
+            SimpleNamespace(tokens_in=turn["tokens_in"], tokens_out=turn["tokens_out"]),
+        )
+        require(
+            turn["turn_count"] == turn["turn_number"] == number
+            and turn["replay_latency_ms"] == 0
+            and prior.get("turn_count") == number
+            and turn["transcript_sha256"] == witness["transcript_sha256"]
+            and before.totals[version] + cost == after.totals[version],
+            "CONTENT_BLOCKED",
+            "E14 pricing needs the exact additional turn at unchanged native clock and model prices",
+        )
+    return _comparison(before, after)

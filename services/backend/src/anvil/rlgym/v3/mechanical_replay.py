@@ -910,6 +910,52 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                         "Studio did not identify the observed submission",
                     )
                 dispatched.append(result["operation_id"])
+        diagnostic_read = None
+        if ordinary and proof.get("_step_control") == (case.case_id, attempt["attempt"]):
+            from anvil.rlgym.v3 import native_step_fault
+            from anvil.rlgym.v3.governed_worker import _call_event
+
+            prior = next(
+                (
+                    record
+                    for record in reversed(actual_steps)
+                    if record["effect"] == "READ" and record["successful"]
+                ),
+                None,
+            )
+            require(
+                prior and observed_routes,
+                "CONTENT_BLOCKED",
+                "The step fault needs a completed plan and one prior native read",
+            )
+            before = session.bridge.ok("GET", "/state")
+            repeated = simulated.step(prior["action"])
+            after = session.bridge.ok("GET", "/state")
+            diagnostic_read = native_step_fault.capture(prior, repeated, before, after, identity)
+            observed = repeated["observed"]
+            call_id = f"native-{observed['sequence']}"
+            recorder.record_call(_call_event(recorder, call_id, repeated))
+            trace_calls.append(
+                {
+                    "call_id": call_id,
+                    "tool": repeated["operation_id"],
+                    "effect": "READ",
+                    "at": datetime.now(UTC).isoformat(),
+                    "result_ref": call_id,
+                    "args": repeated["arguments"],
+                }
+            )
+            trace_outputs[call_id] = observed["output"]
+            dispatched.append(repeated["operation_id"])
+            commands.append(
+                {
+                    "name": repeated["operation_id"],
+                    "arguments": repeated["arguments"],
+                    "result": observed["output"],
+                    "sequence": observed["sequence"],
+                    "observed_repeat": True,
+                }
+            )
         deny_controls = [
             simulated.verify_denial(name)
             for name, operation in physical.items()
@@ -931,6 +977,13 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             "CONTENT_BLOCKED",
             "The exact Studio generation and tool calls did not produce a sealed trace",
         )
+        if diagnostic_read:
+            require(
+                evidence.get("verified_native_seal_sha256") == sealed["sealed_sha256"]
+                and evidence.get("verified_final_state_sha256") == diagnostic_read["state_sha256"],
+                "HASH_MISMATCH",
+                "The repeated read does not match the verified native final state",
+            )
         trusted_waits = {row["sequence"] for row in harness_clock}
         clock_events = [
             call
@@ -1168,6 +1221,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "sealed_calls": sealed_calls,
                 "verdict_sha256": jcs_sha256(grade.verdict) if grade is not None else None,
                 **({"metric_events": metric_attempt} if metric_attempt else {}),
+                **({"diagnostic_native_read": diagnostic_read} if diagnostic_read else {}),
                 **({"handoff_acceptance": handoff} if handoff else {}),
                 **({"action_occurrences": occurrences} if occurrences else {}),
                 **({"withheld_control": withheld_receipt} if withheld_receipt else {}),
@@ -1201,6 +1255,8 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 final=trace["final"] if final_claim is not None else None,
             )
             if metered:
+                if diagnostic_read:
+                    diagnostic_read["transcript_sha256"] = metered[-1].transcript_sha256
                 if final_claim is not None:
                     final_turn = metered[-1]
                     native_evidence["diagnostic_final_submission"] = {
