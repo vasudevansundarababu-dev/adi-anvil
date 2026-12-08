@@ -156,6 +156,7 @@ def native_inputs(ws, check):
         "_load_query_snapshot": load_snapshot,
         "_query_invalid_by_case": invalid,
         "_metric_mount": run.get("native_metric_mount"),
+        "_withheld_mount": run.get("native_withheld_mount"),
         "_cases": [
             (
                 case,
@@ -381,6 +382,8 @@ def _persist_attempts(ctx, inputs, run_id, digest, attempts, public_attempts, re
                     bundle[key] = {"checks": list(bodies), "verdict_sha256": verdict_sha}
         if metric_attempt := evidence.get("metric_events"):
             bundle["governed_metric_events"] = metric_attempt
+        if withheld := evidence.get("withheld_control"):
+            bundle["governed_withheld_control"] = withheld
         ref, sha = worker.seal(ctx.ws, episode, bundle)
         references.append(ref)
         ctx.c.execute(
@@ -572,6 +575,11 @@ def _store_receipt(ctx, check, attempts, references):
         "enterprise_metrics": inputs["protocol"],
         "approval_provenance": check["_approval_provenance"],
         "native_attempts": public_attempts,
+        **(
+            {"native_withheld_cases": list(inputs["native_withheld_mount"]["cases"])}
+            if inputs.get("native_withheld_mount")
+            else {}
+        ),
         **(
             {"native_metric_opportunities": inputs["native_metric_opportunities"]}
             if inputs.get("native_metric_opportunities")

@@ -133,6 +133,9 @@ class RecordedChecks:
     def metric_chronology(self):
         return deepcopy(self._events), deepcopy(self._metric_denials)
 
+    def plan_offsets(self):
+        return tuple(offset for _, offset in self._plans)
+
     def record_call(self, event):
         require(
             event.get("case_id") == self.case_id
@@ -242,5 +245,5 @@ class RecordedChecks:
             problem,
             tuple(deepcopy(self._events)),
             (*tuple(reviews), *tuple(self._reviews.values())),
-            tuple(offset for _, offset in self._plans),
+            self.plan_offsets(),
         )

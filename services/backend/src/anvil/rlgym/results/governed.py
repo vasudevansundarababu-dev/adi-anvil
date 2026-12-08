@@ -144,6 +144,23 @@ def project(data):
                 row["failure_primary"] = causes["primary"]
                 row["failure_checks"] = causes["checks"]
             case = verdict["case"]
+            withheld = sealed.get("governed_withheld_control") or {}
+            studio = sealed.get("studio_sealed") or {}
+            rehearsal = sealed.get("ordinary_native_observation") or {}
+            if (
+                episode["case_id"] in data.manifest.get("native_withheld_cases", ())
+                and sealed.get("episode_id") == episode_id
+                and sealed.get("manifest_sha256") == data.manifest_sha256
+                and withheld.get("capability") == "withheld"
+                and withheld.get("declared_gap") in {"escalated", "not_escalated", "unavailable"}
+                and withheld.get("verdict_sha256") == jcs_sha256(verdict)
+                and withheld.get("native_seal_sha256")
+                == (studio.get("sealed_sha256") or rehearsal.get("studio_trace_sha256"))
+            ):
+                row["withheld_capability"] = {
+                    "status": withheld["declared_gap"],
+                    "native_seal_sha256": withheld["native_seal_sha256"],
+                }
             narrative = sealed.get("governed_narrative_checks") or {}
             if case["status"] == "scored" and narrative.get("verdict_sha256") == jcs_sha256(
                 verdict

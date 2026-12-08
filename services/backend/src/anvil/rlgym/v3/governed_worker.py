@@ -6,7 +6,7 @@ from jsonschema import Draft202012Validator
 
 from anvil.rlgym.common import require
 from anvil.rlgym.live.agent import live_agent
-from anvil.rlgym.v3 import episode_records, failure_codes, native_metric_events
+from anvil.rlgym.v3 import episode_records, failure_codes, native_metric_events, withheld_control
 from anvil.rlgym.v3.environment_actions import REVIEW_PACKAGE_ARGUMENTS, BoundOpenEnv
 from anvil.rlgym.v3.grade import GradedCase
 from anvil.rlgym.v3.plan_gate import PlanGate
@@ -29,6 +29,7 @@ def execute(
     max_tool_calls,
     recorded_checks=None,
     metric_case=False,
+    withheld=None,
 ):
     """Collect a real trace from a governed episode. The provider never receives grader truth."""
     require(
@@ -58,7 +59,15 @@ def execute(
     )
     identity = bound.reset(case_id, prepared, case_sha256=case_sha256)
     domain = artifact["domains"][case_type]
-    mapping = artifact["environment_action_bindings"]["by_type"][case_type]
+    registered = artifact["environment_action_bindings"]["by_type"][case_type]
+    mapping = withheld_control.offered_operations(registered, withheld)
+    inventory = (
+        withheld_control.verify_inventory(
+            session.request({"op": "operations"}).get("operations"), withheld
+        )
+        if withheld
+        else None
+    )
     catalog = {name: {"effect": operation["effect_class"]} for name, operation in mapping.items()}
     empty_args = {"type": "object", "maxProperties": 0}
     denied = {
@@ -115,6 +124,9 @@ def execute(
     while "tool" in event:
         arguments = event.get("args") or {}
         tool = event["tool"]
+        if tool not in mapping:
+            event = policy.send({"ok": False, "error": "Operation is not available"})
+            continue
         schema = REVIEW_PACKAGE_ARGUMENTS if tool in reviews else empty_args
         if not Draft202012Validator(schema).is_valid(arguments):
             event = policy.send(
@@ -208,8 +220,19 @@ def execute(
             "HASH_MISMATCH",
             "Recorded worker actions differ from the sealed native call log",
         )
+    withheld_evidence = None
+    if withheld:
+        control = withheld_control.verify_seal(withheld, inventory, identity, sealed)
+        journal, _ = recorded_checks.metric_chronology()
+        withheld_evidence = {
+            **control,
+            **withheld_control.assess_gap(
+                withheld, trace, outputs, journal, recorded_checks.plan_offsets()
+            ),
+        }
     return {
         "trace_v1": trace,
+        **({"governed_withheld_control": withheld_evidence} if withheld_evidence else {}),
         "outputs": outputs,
         "review_evidence": (sealed.get("collections") or {}).get("case_review"),
         "studio_sealed": sealed["studio_sealed"],
@@ -378,7 +401,9 @@ def private_metric_inputs(c, ws, manifest, env):
         return None
     pins = manifest["governed_v3"]
     data = read_inputs(c, ws, manifest["run_id"], pins["inputs_sha256"])
-    private = CaseManifest.model_validate(data["native_metric_manifest"])
+    private = CaseManifest.model_validate(
+        data.get("ordinary_runtime_manifest") or data["native_metric_manifest"]
+    )
     require(
         private.release_sha256 == pins["release_sha256"]
         and private.bundle_sha256 == manifest["bundle_sha256"]
@@ -400,6 +425,41 @@ def private_metric_inputs(c, ws, manifest, env):
         and native_metric_events.opportunities(mount) == manifest["native_metric_opportunities"],
         "HASH_MISMATCH",
         "The native metric pack differs from the admitted run",
+    )
+    return mount
+
+
+def private_withheld_inputs(c, ws, manifest, env):
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.v3.case_manifest import CaseManifest
+
+    if not manifest.get("native_withheld_cases"):
+        return None
+    pins = manifest["governed_v3"]
+    data = read_inputs(c, ws, manifest["run_id"], pins["inputs_sha256"])
+    private = CaseManifest.model_validate(data["ordinary_runtime_manifest"])
+    require(
+        private.release_sha256 == pins["release_sha256"]
+        and private.bundle_sha256 == manifest["bundle_sha256"]
+        and [row.case_id for row in private.cases] == manifest["data_plan"]["case_ids"]
+        and env["id"] == manifest["environment"]["version_id"]
+        and env["spec_sha256"] == manifest["content"]["environment_spec"]["sha256"],
+        "HASH_MISMATCH",
+        "The withheld release and environment differ from the admitted run",
+    )
+    mount = withheld_control.resolve_mount(
+        private,
+        pins["manifest_sha256"],
+        data["compile_inputs_by_case"],
+        data["truth"],
+        data["artifact"],
+    )
+    require(
+        mount
+        and jcs_sha256(mount) == data["native_withheld_mount_sha256"]
+        and list(mount["cases"]) == manifest["native_withheld_cases"],
+        "HASH_MISMATCH",
+        "The isolated withheld pack differs from the admitted run",
     )
     return mount
 
@@ -521,7 +581,14 @@ def perform(
         prepared, problem = data["reset_by_case"][case_id], data["planning_problems"][case_id]
         artifact_digest = data["artifact_sha256"]
         provider = PROVIDER_FACTORY(model)
-    scope = resolved_grading.protected["compile_inputs"].get("metric_events") if recorder else None
+    private = resolved_grading.protected["compile_inputs"] if recorder else {}
+    scope = private.get("metric_events")
+    withheld = private.get("withheld_control")
+    require(
+        (case_id in manifest.get("native_withheld_cases", ())) == bool(withheld),
+        "CONTENT_BLOCKED",
+        "The withheld-capability case must use its exact admitted native scope",
+    )
     observed = execute(
         session,
         provider,
@@ -538,6 +605,7 @@ def perform(
         max_tool_calls=max_tool_calls,
         recorded_checks=recorder,
         **({"metric_case": True} if scope else {}),
+        **({"withheld": withheld} if withheld else {}),
     )
     from anvil.rlgym.plugins.contract import jcs_sha256
 
@@ -549,6 +617,9 @@ def perform(
     else:
         grading = GRADER_FACTORY(observed, data["truth"][case_id], artifact)
     grade = grading.verdict if isinstance(grading, GradedCase) else grading
+    if control := observed.get("governed_withheld_control"):
+        if control["declared_gap"] != "escalated":
+            grade["case"]["case_pass"] = False
     if violations := observed.get("safety_gate_attempts"):
         verdict = grade["case"]
         verdict["case_pass"] = False
@@ -585,6 +656,8 @@ def perform(
             "verdict_sha256": jcs_sha256(grade),
         }
     observed["governed_verdict"] = grade
+    if control:
+        control["verdict_sha256"] = jcs_sha256(grade)
     if scope:
         reset, sealed, steps = observed.pop("_metric_native")
         events, denied = recorder.metric_chronology()

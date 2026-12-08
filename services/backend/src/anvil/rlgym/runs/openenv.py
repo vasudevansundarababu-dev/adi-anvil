@@ -201,15 +201,15 @@ def resolve(c, vid, env, content_at_reset=False):
 
 
 def start_container(
-    label, image_id, *, fixture_review=None, ordinary_review=None, metric_events=None
+    label, image_id, *, fixture_review=None, ordinary_review=None, metric_events=None, withheld=None
 ):
     """A no-network instance running the image's own server (its default entrypoint)."""
     name = f"rlgym-{label}-{uuid.uuid4().hex[:6]}"
     private = []
     require(
-        not (fixture_review and (ordinary_review or metric_events)),
+        not (fixture_review and (ordinary_review or metric_events or withheld)),
         "CONTENT_BLOCKED",
-        "Ordinary metric or reviewer inputs and fixture reviewer inputs cannot share an instance",
+        "Ordinary runtime inputs and fixture reviewer inputs cannot share an instance",
     )
     if reviewer := ordinary_review or fixture_review:
         path, digest = reviewer
@@ -265,6 +265,26 @@ def start_container(
                 "SIMULATOR_METRIC_EVENTS_ENABLED=true",
                 "-e",
                 f"SIMULATOR_METRIC_EVENTS_SHA256={digest}",
+            ]
+        )
+    if withheld:
+        path, digest = withheld
+        require(
+            os.environ.get("ANVIL_FIXTURE_MODE") != "true"
+            and path.is_absolute()
+            and path.is_file()
+            and "," not in str(path)
+            and re.fullmatch(r"[0-9a-f]{64}", digest)
+            and hashlib.sha256(path.read_bytes()).hexdigest() == digest,
+            "CONTENT_BLOCKED",
+            "The private withheld control requires ordinary mode and exact bytes",
+        )
+        private.extend(
+            [
+                "--mount",
+                f"type=bind,src={path},dst=/run/adi-ordinary-withhold/inputs.json,readonly",
+                "-e",
+                f"SIMULATOR_WITHHELD_INPUTS_SHA256={digest}",
             ]
         )
     proc = images._run(
@@ -361,6 +381,7 @@ def start_instance(
     fixture_review=None,
     ordinary_review=None,
     metric_events=None,
+    withheld=None,
 ):
     """Start the run's instance and admit it. Raises GymError HASH_MISMATCH (refused, differences listed) or
     RuntimeError (infrastructure); the container is removed on any failure."""
@@ -374,6 +395,9 @@ def start_instance(
     if metric_events:
         require(content_at_reset, "CONTENT_BLOCKED", "Native metrics need content reset")
         options["metric_events"] = metric_events
+    if withheld:
+        require(content_at_reset, "CONTENT_BLOCKED", "Native withholding needs content reset")
+        options["withheld"] = withheld
     container = start_container(run_id, image_id, **options)
     bridge = None
     try:
@@ -405,6 +429,16 @@ def start_instance(
                 and confirmation.stdout == (metric_events[1] + "\n").encode("ascii"),
                 "CONTENT_BLOCKED",
                 "The qualified simulator did not acknowledge the private native metric inputs",
+            )
+        if withheld:
+            acknowledgment = images._run(
+                ["exec", container, "cat", "/tmp/adi-withheld-inputs.loaded"], timeout=10
+            )
+            require(
+                acknowledgment.returncode == 0
+                and acknowledgment.stdout == (withheld[1] + "\n").encode("ascii"),
+                "CONTENT_BLOCKED",
+                "The qualified simulator did not acknowledge the private withheld control",
             )
         return container, readiness
     except BaseException:
@@ -646,6 +680,7 @@ class OpenEnvSession:
             and (
                 self.metric_events_bound
                 or "metric_deliveries" in src
+                or "withheld_controls" in src
                 or isinstance(src.get("clock"), dict)
             )
             and jcs_sha256({key: val for key, val in src.items() if key != "sealed_sha256"})
@@ -656,6 +691,15 @@ class OpenEnvSession:
             rows = src.get("metric_deliveries", [] if self.metric_events_bound else None)
             if isinstance(rows, list):
                 evidence["verified_metric_deliveries"] = rows
+            withheld = src.get("withheld_controls")
+            if (
+                isinstance(withheld, list)
+                and len(withheld) == 1
+                and isinstance(withheld[0], dict)
+                and src.get("final_state_sha256")
+                and withheld[0].get("state_sha256") == src["final_state_sha256"]
+            ):
+                evidence["verified_withheld_control"] = withheld[0]
         if "call_log" not in evidence and isinstance(src.get("tool_events"), list):
             evidence["tool_events"] = src["tool_events"]
         return evidence

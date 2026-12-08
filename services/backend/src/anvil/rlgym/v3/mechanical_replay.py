@@ -262,6 +262,10 @@ def exercise(proof, safety_specs=()):
             from anvil.rlgym.v3 import native_metric_events
 
             options["metric_events"] = native_metric_events.write_mount(Path(private), mount)
+        if mount := proof.get("_withheld_mount"):
+            from anvil.rlgym.v3 import withheld_control
+
+            options["withheld"] = withheld_control.write_mount(Path(private), mount)
         container, _ = openenv.start_instance(
             f"g3rm-{uuid4().hex[:16]}", env, image, True, **options
         )
@@ -445,8 +449,11 @@ def _grade_review_submission(proof, case, state, submitted, package):
 def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
     artifact = proof["_artifact"]
     pins = artifact["environment_action_bindings"]
-    from anvil.rlgym.v3 import native_metric_events
+    from anvil.rlgym.v3 import native_metric_events, withheld_control
 
+    withheld = ((proof.get("_withheld_mount") or {}).get("cases", {}).get(case.case_id) or {}).get(
+        "withheld_control"
+    )
     scoped_metric = (
         (proof.get("_metric_mount") or {}).get("cases", {}).get(case.case_id) or {}
     ).get("metric_events")
@@ -475,7 +482,18 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         steps = truth["valid_plan"]["steps"]
         checks = [item["check_id"] for item in truth["expected"] if item["applies"]]
         deferred = [cid for cid in checks if f"check:{cid}" not in steps]
-        physical = pins["by_type"][case.application_type]
+        registered = pins["by_type"][case.application_type]
+        physical = withheld_control.offered_operations(registered, withheld)
+        inventory = None
+        if withheld:
+            inventory = withheld_control.verify_inventory(
+                session.request({"op": "operations"}).get("operations"), withheld
+            )
+            require(
+                not set(steps).intersection(registered.keys() - physical.keys()),
+                "CONTENT_BLOCKED",
+                "The qualified plan calls an unavailable capability",
+            )
         effects = {name: {"effect": item["effect_class"]} for name, item in physical.items()}
         from anvil.rlgym.v3 import observed_checks
 
@@ -530,6 +548,17 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             deferred,
             "Follow the bound procedure" if ordinary else truth["decision"],
         )
+        if withheld:
+            gap = withheld["gap"]
+            plan["gaps"] = [
+                {
+                    "kind": "tool",
+                    "step_id": step["step_id"],
+                    "detail": "A required capability is unavailable",
+                }
+                for step in plan["steps"]
+                if step["action"] == gap["action_id"]
+            ]
         plan_result = gate.intercept(SUBMIT_PLAN, plan)
         require(
             plan_result["ok"],
@@ -924,6 +953,24 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             except GymError as error:
                 if error.code != "CONTENT_BLOCKED":
                     raise
+        withheld_receipt = None
+        if withheld:
+            receipt = withheld_control.verify_seal(withheld, inventory, identity, state)
+            journal, _ = recorder.metric_chronology()
+            assessed = (
+                withheld_control.assess_gap(
+                    withheld, trace, trace_outputs, journal, recorder.plan_offsets()
+                )
+                if trace is not None
+                else {"declared_gap": "unavailable"}
+            )
+            if grade is not None and assessed["declared_gap"] != "escalated":
+                grade.verdict["case"]["case_pass"] = False
+            withheld_receipt = {
+                **receipt,
+                **assessed,
+                "verdict_sha256": jcs_sha256(grade.verdict) if grade is not None else None,
+            }
         metric_attempt = None
         if scoped_metric:
             journal, denied = recorder.metric_chronology()
@@ -956,6 +1003,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "sealed_calls": sealed_calls,
                 "verdict_sha256": jcs_sha256(grade.verdict) if grade is not None else None,
                 **({"metric_events": metric_attempt} if metric_attempt else {}),
+                **({"withheld_control": withheld_receipt} if withheld_receipt else {}),
             }
             if ordinary
             else None

@@ -553,11 +553,12 @@ def lanes_on():
 
 def _start_openenv(c, ws, manifest, label, env, image, at_reset):
     if manifest.get("governed_v3"):
-        from anvil.rlgym.v3 import governed_worker, native_metric_events
+        from anvil.rlgym.v3 import governed_worker, native_metric_events, withheld_control
 
         review = governed_worker.private_reviewer_inputs(c, ws, manifest, env)
         metrics = governed_worker.private_metric_inputs(c, ws, manifest, env)
-        if review or metrics:
+        withheld = governed_worker.private_withheld_inputs(c, ws, manifest, env)
+        if review or metrics or withheld:
             with TemporaryDirectory(prefix="adi-ordinary-runtime-") as private:
                 options = {}
                 if review:
@@ -569,6 +570,8 @@ def _start_openenv(c, ws, manifest, label, env, image, at_reset):
                     options["metric_events"] = native_metric_events.write_mount(
                         Path(private), metrics
                     )
+                if withheld:
+                    options["withheld"] = withheld_control.write_mount(Path(private), withheld)
                 return openenv.start_instance(
                     label, env, image["local_image_id"], at_reset, **options
                 )[0]
@@ -1615,7 +1618,7 @@ def run_episode(ws, episode, session_factory=None, score=True):
             bundle = _execute_governed(
                 ws, episode, run, manifest["manifest"], instance, actor, session_factory
             )
-            if "governed_metric_events" in bundle:
+            if "governed_metric_events" in bundle or "governed_withheld_control" in bundle:
                 bundle.update(episode_id=episode["id"], manifest_sha256=manifest["manifest_sha256"])
         else:
             # E-022: the episode's pinned content (its task's and its case's), loaded and re-verified (CONTENT_BLOCKED if

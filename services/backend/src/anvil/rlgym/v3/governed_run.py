@@ -212,11 +212,18 @@ def _worker_document(frozen):
             "artifact_sha256": jcs_sha256(frozen["artifact"]),
             "reset_by_case": frozen["reset_by_case"],
             **(
-                {
-                    "native_metric_manifest": frozen["manifest"].model_dump(exclude_none=True),
-                    "native_metric_mount_sha256": jcs_sha256(frozen["native_metric_mount"]),
-                }
+                {"ordinary_runtime_manifest": frozen["manifest"].model_dump(exclude_none=True)}
+                if frozen.get("native_metric_mount") or frozen.get("native_withheld_mount")
+                else {}
+            ),
+            **(
+                {"native_metric_mount_sha256": jcs_sha256(frozen["native_metric_mount"])}
                 if frozen.get("native_metric_mount")
+                else {}
+            ),
+            **(
+                {"native_withheld_mount_sha256": jcs_sha256(frozen["native_withheld_mount"])}
+                if frozen.get("native_withheld_mount")
                 else {}
             ),
             **(
@@ -384,6 +391,11 @@ def start(ctx, body, check, *, launch_key=None):
             else {}
         ),
         "case_origin_counts": case_manifest.provenance_counts(bundle),
+        **(
+            {"native_withheld_cases": list(frozen["native_withheld_mount"]["cases"])}
+            if frozen.get("native_withheld_mount")
+            else {}
+        ),
         **(
             {"native_metric_opportunities": frozen["native_metric_opportunities"]}
             if frozen.get("native_metric_opportunities")
@@ -597,7 +609,12 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
     compile_inputs = case_manifest.compiled_case_inputs(manifest)
     from anvil.rlgym import integrations
     from anvil.rlgym.runs import content, openenv
-    from anvil.rlgym.v3 import governed_worker, native_metric_events, ordinary_worker_inputs
+    from anvil.rlgym.v3 import (
+        governed_worker,
+        native_metric_events,
+        ordinary_worker_inputs,
+        withheld_control,
+    )
 
     metric_mount = native_metric_events.resolve_mount(
         manifest,
@@ -606,6 +623,27 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         [row.case_id for row in manifest.cases],
         mapping["spec_sha256"],
     )
+
+    withheld_mount = withheld_control.resolve_mount(
+        manifest,
+        manifest_sha,
+        compile_inputs,
+        {row.case_id: qualified.truth.by_hash(row.truth_digest) for row in manifest.cases},
+        artifact,
+    )
+    if scope and scope.get("variant_mix") == {
+        "original": 10,
+        "renamed": 2,
+        "withheld": 1,
+        "injection": 1,
+        "held_out": 2,
+    }:
+        require(
+            set((withheld_mount or {}).get("cases", {}))
+            == {row["case_id"] for row in scope["cases"] if row["variant"] == "withheld"},
+            "CONTENT_BLOCKED",
+            "The saved mixed pilot suite needs exactly its released withheld-capability scope",
+        )
 
     require(
         provider_free or governed_worker.provider_available(models),
@@ -645,6 +683,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         "planning_problems": problems,
         "compile_inputs_by_case": compile_inputs,
         "native_metric_mount": metric_mount,
+        "native_withheld_mount": withheld_mount,
         "native_metric_opportunities": native_metric_events.opportunities(metric_mount),
         "environment": env,
         "reset_by_case": reset_by_case,
