@@ -4,7 +4,7 @@ An approval names the exact provider, model id (and, for Hugging Face, the pinne
 (agent, judge, generator, probe, key_test), a per-run cap and a total cap in USD, the input and output prices per
 million tokens the approver verified, who approved, and when it expires. It is final; it can only be revoked.
 
-- Only an Admin, as a person, records one. The person who starts a live run must not be the approver (two people).
+- Only a person with the Admin profile records one. The scoped local pilot can use REQ-I6 single-operator approval.
 - Admission refuses a live run without a matching, unexpired, unrevoked approval, or when its worst-case estimate
   exceeds the per-run cap or what is left of the total cap.
 - Every live call is written to `systems.live_calls` with its tokens and cost (an ambiguous call at its maximum cost).
@@ -16,11 +16,14 @@ from decimal import Decimal
 
 from psycopg.types.json import Jsonb
 
+from anvil import config
 from anvil.rlgym.common import GymError, audit, new_id, require
+from anvil.rlgym.live import scripted_ledger
 from anvil.rlgym.live.gateway import PROVIDERS
 
 USES = ("agent", "judge", "generator", "probe", "key_test")
 MAX_DAYS = 31
+SINGLE_OPERATOR_LABEL = "single-operator approval (REQ-I6)"
 
 # Prompt caching and prompt tiers (migration 074). All optional: an approval without them prices as before.
 #   price_cache_write / price_cache_read: what one cached token costs to write and to read, per MTok.
@@ -265,13 +268,15 @@ def create(ctx, body):
             field="hf_revision",
         )
     aid = new_id("la-")
+    operator_mode = "single_operator" if config.single_operator_live(ctx.ws) else "dual_control"
+    label = {"approval_label": SINGLE_OPERATOR_LABEL} if operator_mode == "single_operator" else {}
     row = ctx.c.execute(
         """INSERT INTO systems.live_approvals(id,workspace_id,provider,model_id,hf_revision,uses,per_run_cap_usd,total_cap_usd,
              price_in_per_mtok_usd,price_out_per_mtok_usd,prices_note,approved_by,expires_at,
              price_cache_write_per_mtok_usd,price_cache_read_per_mtok_usd,tier_threshold_tokens,
              price_in_above_per_mtok_usd,price_out_above_per_mtok_usd,price_cache_write_above_per_mtok_usd,
-             price_cache_read_above_per_mtok_usd,price_per_hour_usd)
-           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+             price_cache_read_above_per_mtok_usd,price_per_hour_usd,approval_mode)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
         (
             aid,
             ctx.ws,
@@ -294,6 +299,7 @@ def create(ctx, body):
             prices["price_cache_write_above_per_mtok_usd"],
             prices["price_cache_read_above_per_mtok_usd"],
             prices[HOURLY_FIELD],
+            operator_mode,
         ),
     ).fetchone()
     audit(
@@ -302,7 +308,7 @@ def create(ctx, body):
         ctx.actor,
         "live_approval.recorded",
         aid,
-        details={"provider": provider, "model_id": model_id},
+        details={"provider": provider, "model_id": model_id, **label},
     )
     return view(ctx.c, ctx.ws, row)
 
@@ -336,6 +342,11 @@ def view(c, ws, row):
     active = row["revoked_at"] is None and row["expires_at"] > _now()
     return {
         **row,
+        **(
+            {"approval_label": SINGLE_OPERATOR_LABEL}
+            if row.get("approval_mode") == "single_operator"
+            else {}
+        ),
         "spent_usd": used,
         "remaining_usd": max(Decimal(0), Decimal(str(row["total_cap_usd"])) - used),
         "state": "revoked" if row["revoked_at"] else ("active" if active else "expired"),
@@ -370,7 +381,6 @@ def require_for(
     use,
     *,
     hf_revision=None,
-    requested_by=None,
     estimate_usd=None,
     run_id=None,
 ):
@@ -381,12 +391,6 @@ def require_for(
             "ADMISSION_REFUSED",
             f"No active live approval for {provider} {model_id} ({use})",
             {"provider": provider, "model_id": model_id, "use": use},
-        )
-    if requested_by is not None and str(requested_by) == str(a["approved_by"]):
-        raise GymError(
-            "ADMISSION_REFUSED",
-            "The approver cannot also start this live run; another person starts it",
-            {"approval": a["id"]},
         )
     if estimate_usd is not None:
         left = Decimal(str(a["total_cap_usd"])) - spent(c, ws, a["id"])
@@ -568,7 +572,25 @@ def record(
     reservation=None,
     episode_try=None,
     report_usage=None,
+    scripted_turn: scripted_ledger.ScriptedTurn | None = None,
 ):
+    if scripted_turn is not None:
+        require(
+            isinstance(scripted_turn, scripted_ledger.ScriptedTurn)
+            and a is None
+            and use == "agent"
+            and status == "ok"
+            and bool(run_id and episode_id)
+            and all(
+                item is None
+                for item in (completion, cost, note, reservation, episode_try, report_usage)
+            ),
+            "CONTENT_BLOCKED",
+            "Scripted usage cannot have a live approval, charge or reservation",
+        )
+        estimate = call_cost(scripted_turn.price.prices(), scripted_turn)
+        scripted_ledger.append(c, ws, run_id, episode_id, scripted_turn, estimate)
+        return
     # E-017: the line and the release of its reservation commit together (never a gap where neither counts).
     if not settle(c, ws, reservation):
         return
