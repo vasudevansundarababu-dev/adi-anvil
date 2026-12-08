@@ -77,6 +77,12 @@ export type EnterprisePresentation = {
 };
 
 const ORDER = ['1', '2', '3', '4', '5', '6A', '6B', '7'];
+const FIGURE_SECTIONS: Record<string, string> = {
+  '1': '02 Task reliability and observed skills',
+  '3': '03 Capability attribution and failure causes',
+  '5': '04 Trajectory survival and governance risk',
+  '7': '05 Economics and deployment thresholds',
+};
 const COLORS = ['#087264', '#2e67ab', '#a85513', '#7b4aae', '#9d3c55', '#4c667a'];
 const LEFT = 70,
   RIGHT = 597,
@@ -641,13 +647,18 @@ export function EnterpriseBenchmark({ data }: { data: EnterprisePresentation }) 
       </section>
       {ORDER.map((id) => {
         const figure = data.figures.find((item) => item.id === id);
-        return figure ? (
-          <FigurePanel key={id} figure={figure} />
-        ) : (
-          <section key={id} className="card">
-            <h4>Figure {id}.</h4>
-            <Missing />
-          </section>
+        return (
+          <Fragment key={id}>
+            {FIGURE_SECTIONS[id] && <h4>{FIGURE_SECTIONS[id]}</h4>}
+            {figure ? (
+              <FigurePanel figure={figure} />
+            ) : (
+              <section className="card">
+                <h4>Figure {id}.</h4>
+                <Missing />
+              </section>
+            )}
+          </Fragment>
         );
       })}
       <UseCaseSlices slices={slices} models={models} attempts={executive.k} />

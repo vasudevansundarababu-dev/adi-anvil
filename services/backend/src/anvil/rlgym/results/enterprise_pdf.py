@@ -22,6 +22,12 @@ section.enterprise-flow { break-before: auto; break-inside: avoid; margin-top: 1
 """
 
 FIGURES = ("1", "2", "3", "4", "5", "6A", "6B", "7")
+FIGURE_SECTIONS = {
+    "1": "02 Task reliability and observed skills",
+    "3": "03 Capability attribution and failure causes",
+    "5": "04 Trajectory survival and governance risk",
+    "7": "05 Economics and deployment thresholds",
+}
 WIDTH, HEIGHT = 640, 296
 LEFT, RIGHT, TOP, BOTTOM = 64, 580, 30, 238
 
@@ -458,8 +464,11 @@ def panels(presentation, base):
     yield "01 Unified scorecard", _scorecard(data)
     for figure_id in FIGURES:
         figure = figures.get(figure_id)
-        if figure is None:
-            yield f"Figure {figure_id}.", _status({})
+        section = FIGURE_SECTIONS.get(figure_id)
+        title = f"Figure {figure_id}." + (f" {figure['title']}" if figure else "")
+        body = _figure(figure) if figure else _status({})
+        if section:
+            yield section, f"<h3>{e(title)}</h3>" + body
         else:
-            yield f"Figure {figure_id}. {figure['title']}", _figure(figure)
+            yield title, body
     yield "Use-case comparison", _slices(data["use_case_slices"], names, data["executive"]["k"])
