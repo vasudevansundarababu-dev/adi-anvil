@@ -508,6 +508,11 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
     from anvil.rlgym.suites.service import _sv, _verified_protocol_activation
     from anvil.rlgym.v3 import case_manifest, run_pins, suite_plan
 
+    require(
+        not provenance.get("owner_task_binding"),
+        "CONTENT_BLOCKED",
+        "The verified owner binding needs its own saved-suite protocol path",
+    )
     dataset = provenance.get("dataset")
     require(
         dataset,

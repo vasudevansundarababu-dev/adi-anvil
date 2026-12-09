@@ -211,7 +211,10 @@ def routes():
                 "Only a workspace Admin may bind a project",
             )
             result = idempotent(
-                ctx, request, body.model_dump(mode="json"), lambda: export_v3.pull(ctx, pid, body)
+                ctx,
+                request,
+                body.model_dump(mode="json", exclude_none=True),
+                lambda: export_v3.pull(ctx, pid, body),
             )
             return ok(result, request, 201)
 

@@ -305,6 +305,17 @@ def studio_case_manifest(release_sha256):
     )
 
 
+def studio_owner_task_binding(release_sha256, review_input_sha256, export_sha256):
+    for digest in (release_sha256, review_input_sha256, export_sha256):
+        _require_digest(digest)
+    return _studio_benchmark_document(
+        f"/releases/{release_sha256}/owner-task-binding",
+        _grader_headers(),
+        params={"review_input_sha256": review_input_sha256, "export_sha256": export_sha256},
+        exact_wire=True,
+    )
+
+
 def studio_fixture_review(release_sha256):
     _require_digest(release_sha256)
     return _studio_benchmark_document(
@@ -370,6 +381,20 @@ def authoring_project_export(project_id, digest):
     _require_digest(digest)
     path = f"/api/v1/integrations/anvil/exports/projects/{quote(str(project_id), safe='')}/{digest}"
     return _content_read("authoring", path, "project export", 15, exact_sha256=digest)
+
+
+def authoring_human_task_verification(project_id, digest, task_id, verification_sha256):
+    _require_digest(digest)
+    _require_digest(verification_sha256)
+    project = quote(str(project_id), safe="")
+    task = quote(str(task_id), safe="")
+    return _content_read(
+        "authoring",
+        f"/api/v1/integrations/anvil/exports/projects/{project}/{digest}/tasks/{task}/human-verification",
+        "approved human export verification",
+        15,
+        exact_sha256=verification_sha256,
+    )
 
 
 def authoring_delegated_review(digest):

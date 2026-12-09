@@ -1623,7 +1623,8 @@ def _verified_protocol_activation(c, ws, sv, bundle_pin=None, *, allow_unbound=F
     from anvil.rlgym.v3.compiled_bundle import bundle_sha256
 
     activation = c.execute(
-        """SELECT b.bundle_sha256,b.protocol_sha256,b.envelope,b.protocol,b.receipt,b.artifacts
+        """SELECT b.bundle_sha256,b.protocol_sha256,b.envelope,b.protocol,b.receipt,b.artifacts,
+                  p.config->'authoring_export'->'owner_task_binding' owner_task_binding
            FROM projects.projects p JOIN catalog.compiled_bundles b
              ON b.workspace_id=p.workspace_id AND b.template_id=p.template_id AND b.version=p.template_version
             AND b.bundle_sha256=p.config->>'bundle_sha256'
@@ -1631,6 +1632,11 @@ def _verified_protocol_activation(c, ws, sv, bundle_pin=None, *, allow_unbound=F
         (ws, sv["project_id"]),
     ).fetchone()
     require(activation, "NOT_FOUND", "This project has no verified Studio compilation")
+    require(
+        not activation.get("owner_task_binding"),
+        "CONTENT_BLOCKED",
+        "The verified owner binding needs its own saved-suite protocol path",
+    )
     envelope, protocol = activation["envelope"], activation["protocol"]
     bundle_pin = bundle_pin or activation["bundle_sha256"]
     require(

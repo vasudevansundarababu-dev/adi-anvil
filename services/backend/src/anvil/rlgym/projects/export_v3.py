@@ -63,12 +63,25 @@ class Package(Document):
     tasks: Annotated[list[Task], Field(min_length=1)]
 
 
+OwnerRevision = Annotated[int, Field(gt=0, strict=True)]
+
+
+class OwnerTaskRequest(Document):
+    review_input_sha256: Digest
+    binding_sha256: Digest
+    release_sha256: Digest
+    task_id: UUID
+    submission_id: UUID
+    submission_version: OwnerRevision
+
+
 class PullRequest(Document):
     authoring_project_id: UUID
     export_sha256: Digest
+    owner_task: OwnerTaskRequest | None = None
 
 
-def validate(document, project):
+def validate(document, project, *, coverage_rows_sha256=None):
     try:
         package = Package.model_validate(document)
     except ValidationError:
@@ -118,12 +131,16 @@ def validate(document, project):
             "coverage_rows": task.coverage_rows,
             "dataset": task.dataset.model_dump(),
         }
+        if coverage_rows_sha256:
+            coverage["coverage_rows_sha256"] = coverage_rows_sha256
         require(
             jcs_sha256(coverage) == task.coverage_approval_sha256,
             "HASH_MISMATCH",
             "The task coverage differs from its approval digest",
         )
         authored_record = {"bundle_sha256": package.template.bundle_sha256, "authored": authored}
+        if coverage_rows_sha256:
+            authored_record["coverage_rows_sha256"] = coverage_rows_sha256
         require(
             jcs_sha256(authored_record) == task.revision_chain[-1].sha256,
             "HASH_MISMATCH",
@@ -230,7 +247,10 @@ def _source_and_tasks(ctx, document, target, digest):
     ):
         source, task = delegated_export.resolve(ctx, document, target)
         return {**source, "export_sha256": digest}, [task]
-    package = validate(document, target)
+    return _package_source(validate(document, target), digest)
+
+
+def _package_source(package, digest):
     source = {
         "project_id": str(package.project_id),
         "export_sha256": digest,
@@ -248,14 +268,54 @@ def _source_and_tasks(ctx, document, target, digest):
 def pull(ctx, project_id, command):
     c, ws = ctx.c, ctx.ws
     digest = command.export_sha256
+    if command.owner_task:
+        from anvil.rlgym.projects import owner_task_binding
+
+        require(
+            project_id
+            == owner_task_binding.project_id(
+                command.authoring_project_id, command.owner_task.submission_id
+            ),
+            "HASH_MISMATCH",
+            "The owner submission requires its own Gym project binding",
+        )
     c.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"v3-export:{ws}:{project_id}",)
     )
     prior = receipt(c, ws, project_id, digest)
     if prior:
+        if command.owner_task:
+            pinned = c.execute(
+                "SELECT config FROM projects.projects WHERE workspace_id=%s AND project_id=%s",
+                (ws, project_id),
+            ).fetchone()
+            require(
+                pinned
+                and (pinned["config"].get("authoring_export") or {})
+                .get("owner_task_binding", {})
+                .get("binding_sha256")
+                == command.owner_task.binding_sha256,
+                "HASH_MISMATCH",
+                "The existing import belongs to another owner binding",
+            )
         return prior
     document = integrations.authoring_project_export(command.authoring_project_id, digest)
-    source, tasks = _source_and_tasks(ctx, document, command.authoring_project_id, digest)
+    if command.owner_task:
+        require(
+            isinstance(document, dict)
+            and document.get("schema_version") == "adi.forge.project-export.v3",
+            "HASH_MISMATCH",
+            "The owner binding requires an approved human export",
+        )
+        try:
+            template = Package.model_validate(document).template.model_dump()
+        except ValidationError:
+            raise GymError(
+                "VALIDATION_FAILED", "Authoring owner export did not match its proposal"
+            ) from None
+        source, tasks = {"template": template}, []
+    else:
+        source, tasks = _source_and_tasks(ctx, document, command.authoring_project_id, digest)
     if source.get("delegated_review_reference_sha256"):
         require(
             project_id == f"prj_{command.authoring_project_id.hex}",
@@ -289,6 +349,8 @@ def pull(ctx, project_id, command):
             "The native metric protocol differs from the archived compilation",
         )
         task_reservation.verify_import(activation, source, review_tables(activation), tasks)
+    if command.owner_task:
+        source, tasks = owner_task_binding.resolve(command, document, activation)
     cfg = {"bundle_sha256": bundle, "authoring_export": source}
     old = c.execute(
         "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR UPDATE",
@@ -305,6 +367,8 @@ def pull(ctx, project_id, command):
                 or previous.get("delegated_review_reference_sha256")
                 == source.get("delegated_review_reference_sha256")
             )
+            and previous.get("owner_task_binding") == source.get("owner_task_binding")
+            and (not command.owner_task or previous == source)
             and old["template_id"] == activation["template_id"]
             and old["template_version"] <= template["version"]
             and all(
@@ -333,7 +397,11 @@ def pull(ctx, project_id, command):
             str(activation["template_version_id"]),
             activation["version"],
             Jsonb(cfg),
-            "Awaiting Studio conformance and qualified case sequence",
+            (
+                "Owner submission verified; successor suite wiring is pending"
+                if command.owner_task
+                else "Awaiting Studio conformance and qualified case sequence"
+            ),
         ),
     )
     if old and old["template_version"] < activation["version"]:
