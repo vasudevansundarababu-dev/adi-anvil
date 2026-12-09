@@ -19,6 +19,8 @@ class QualifiedReview:
     queries: dict
     required_queries: dict
     clock_minutes: int
+    required_attachments: dict
+    recommendation: str
 
 
 def qualify(*, case, truth, inputs, domain, mapping, packages, tables, reset, load):
@@ -68,6 +70,15 @@ def qualify(*, case, truth, inputs, domain, mapping, packages, tables, reset, lo
     )
     companion = load(case.review_evidence_sha256)
     ordinary_review.verify_companion(companion, case.review_evidence_sha256, truth, inputs=inputs)
+    declared_sources = {
+        read["collection"] for read in package["reads"].values() if read.get("source_locator")
+    }
+    decisive_refs = companion["required_evidence_refs"]
+    require(
+        all(ref["collection"] in declared_sources for ref in decisive_refs),
+        "CONTENT_BLOCKED",
+        "The decisive hand-off records must have source-bound package reads",
+    )
     queries = scoped_record_query.prepare(
         case, reset, mapping, inputs.get("scoped_record_query_receipts") or {}, steps
     )
@@ -84,6 +95,8 @@ def qualify(*, case, truth, inputs, domain, mapping, packages, tables, reset, lo
         queries,
         dependencies.get(submit, {}),
         5 + int(case.truth_digest[:4], 16) % 11,
+        {(ref["collection"], ref["record_id"]): ref["record_sha256"] for ref in decisive_refs},
+        governed,
     )
 
 

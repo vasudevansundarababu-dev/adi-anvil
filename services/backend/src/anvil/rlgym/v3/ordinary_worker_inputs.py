@@ -78,6 +78,7 @@ class Material:
             manifests=self.verifiers,
             load_snapshot=self.snapshots.get,
             review_observation=review_observation,
+            handoff_scope=self.review,
         )
 
 

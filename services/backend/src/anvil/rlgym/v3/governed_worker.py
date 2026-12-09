@@ -363,6 +363,11 @@ def _call_event(recorder, call_id, step):
         "parameters": parameters if applied else {},
         **({"native_action_id": step["logical_action"]} if applied else {}),
         **(
+            {"attempted_action_id": step["logical_action"]}
+            if not applied and step["effect"] == "CASE_ACTION"
+            else {}
+        ),
+        **(
             {"review_row_id": row["review_id"]}
             if applied
             and step["operation_id"] == "case.submit_for_review"

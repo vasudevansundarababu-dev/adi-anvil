@@ -180,6 +180,7 @@ def grade_case(
         if not declared["applies"] and cid not in honest_gaps and cid not in calibrated_gaps:
             continue
         binding = configs[cid]
+        handoff = context.get("native_review_handoffs", {}).get(cid)
         native_review_result = (
             context.get("native_review_results", {}).get(cid)
             if result is None
@@ -204,7 +205,13 @@ def grade_case(
                 excluded = True
                 break
             narratives.append({"check_id": cid, **narrative})
-        if result is None and (
+        if handoff is not None:
+            for part in check["path_parts"]:
+                path[part] = "pass" if handoff[part] else "fail"
+            comparison = "review_handoff_completeness"
+            complete = all(handoff.values())
+            verdict = "PASS" if complete else "WRONG"
+        elif result is None and (
             cid in calibrated_gaps or (cid in honest_gaps and not declared["applies"])
         ):
             verdict = "DECLARED_GAP"
@@ -263,6 +270,10 @@ def grade_case(
                 trace, check, binding, result, path, context, cid in calibrated_gaps
             ),
         }
+        if handoff is not None:
+            row["result"].update(
+                expected="complete", actual="complete" if complete else "incomplete"
+            )
         if narrative is not None:
             # Reports use the typed element verdicts, without exposing private reference values or prose.
             row["result"].update(expected=None, actual=None)
@@ -271,7 +282,9 @@ def grade_case(
             row["first_broken_link"] = failure
         verdicts.append(row)
         receipt = _receipt(cid, verdict, path)
-        if native_review_result is not None:
+        if handoff is not None:
+            receipt["result_source"] = "native_review_handoff"
+        elif native_review_result is not None:
             receipt["result_source"] = "native_independent_review"
         if cause := failure_codes.for_check(row, check["result_type"]):
             causes.append({"check_id": cid, **cause})

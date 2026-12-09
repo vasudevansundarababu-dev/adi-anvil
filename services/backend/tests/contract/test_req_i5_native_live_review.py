@@ -60,6 +60,8 @@ def context(status=None, *, identity=IDENTITY):
         {},
         {},
         10,
+        {},
+        "close",
     )
     recorder = observed_checks.RecordedChecks(CASE, "1", DOMAIN)
     recorder.reserve_native_review(scope.check)

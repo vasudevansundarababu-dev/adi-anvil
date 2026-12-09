@@ -26,6 +26,7 @@ def grade(
     manifests,
     load_snapshot=None,
     review_observation=None,
+    handoff_scope=None,
 ):
     """Resolve only exact Studio inputs. The harness supplies the observed call and check events."""
     tables = compiled_bundle.review_tables(compiled)
@@ -105,12 +106,31 @@ def grade(
         load_snapshot,
     )
     state, reference, review_context, pending = None, None, {}, ()
+    safety_events = ()
     applicable_checks = {
         row["check_id"]
         for row in case_truth["expected"]
         if row["applies"] and row.get("status") not in {"deferred", "not_applicable"}
     }
-    if any(
+    if handoff_scope is not None:
+        from anvil.rlgym.v3 import ordinary_handoff
+
+        matches = [
+            check
+            for check in checks
+            if check["result_type"] == "human_review" and check["id"] in applicable_checks
+        ]
+        require(
+            len(matches) == 1 and handoff_scope.check == f"check:{matches[0]['id']}",
+            "CONTENT_BLOCKED",
+            "The assessed hand-off does not match the signed human-review check",
+        )
+        (check,) = matches
+        handoff, safety_events = ordinary_handoff.assess(
+            handoff_scope, review_observation, execution, check["clauses"]
+        )
+        review_context = {"native_review_handoffs": {check["id"]: handoff}}
+    elif any(
         check["result_type"] == "human_review" and check["id"] in applicable_checks
         for check in checks
     ):
@@ -175,6 +195,7 @@ def grade(
             **authority,
         },
         plugin_grade=evaluate_plugin,
+        safety_events=safety_events,
         result_evidence={"state": state},
         reference_extras=reference,
         harness_fault=bool(invalid or pending),
