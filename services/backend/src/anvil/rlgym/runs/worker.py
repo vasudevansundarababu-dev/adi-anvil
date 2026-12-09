@@ -26,6 +26,7 @@ from anvil.rlgym.enterprise_metrics import (
     citation_opportunity_cases,
     shown_ledger_projection,
 )
+from anvil.rlgym.live.gateway import AuthenticationRefused
 from anvil.rlgym.runs import (
     aliasing,
     clauses,
@@ -1656,17 +1657,23 @@ def run_episode(ws, episode, session_factory=None, score=True):
         return "timed_out"
     except (RuntimeError, OSError, ValueError, KeyError, StopIteration, GymError) as exc:
         message = exc.message if isinstance(exc, GymError) else str(exc)
-        final = isinstance(exc, GymError) and exc.code in (
-            "LIVE_CAP",
-            "LIVE_EPISODE_CAP",
-            "LIVE_AMBIGUOUS",
-            "LIVE_DISABLED",
-            "RUN_LEASE_LOST",
-            "TASK_NO_INSTRUCTIONS",
-            # E-012: the pinned library revision can't be loaded or isn't what was served; retrying can't fix it.
-            "LIBRARY_REVISION_BLOCKED",
-            # E-022: pinned content missing from the store, or not what the engine loaded; retrying can't fix it.
-            "CONTENT_BLOCKED",
+        auth_refused = isinstance(exc, AuthenticationRefused)
+        final = (
+            auth_refused
+            or isinstance(exc, GymError)
+            and exc.code
+            in (
+                "LIVE_CAP",
+                "LIVE_EPISODE_CAP",
+                "LIVE_AMBIGUOUS",
+                "LIVE_DISABLED",
+                "RUN_LEASE_LOST",
+                "TASK_NO_INSTRUCTIONS",
+                # E-012: the pinned library revision can't be loaded or isn't what was served; retrying can't fix it.
+                "LIBRARY_REVISION_BLOCKED",
+                # E-022: pinned content missing from the store, or not what the engine loaded; retrying can't fix it.
+                "CONTENT_BLOCKED",
+            )
         )
         with system_scope(ws) as c:
             attempt = _leased_attempt(c, episode)
@@ -1675,6 +1682,8 @@ def run_episode(ws, episode, session_factory=None, score=True):
             dispatched = attempt["dispatch_started_at"] is not None
             if dispatched:
                 _settle_unresolved_dispatches(c, ws, episode)
+            if auth_refused and dispatched and run["execution_mode"] == "live":
+                lanes.stop_for_authentication(c, ws, episode, exc.provider_status)
             if dispatched and not final:
                 message = f"episode replay blocked after possible live dispatch: {message}"
             kept = keep_trajectory(ws, episode, exc, "errored", message)
