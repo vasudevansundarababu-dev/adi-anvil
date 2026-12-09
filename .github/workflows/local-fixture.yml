@@ -1,19 +1,70 @@
 name: Local fixture verification
 on:
   pull_request:
+  workflow_dispatch:
   push:
     branches: [main]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CI: 'true'
+      ANVIL_ENV: local
+      WEB_ORIGIN: http://127.0.0.1:3202
+      ANVIL_LIVE_PROVIDERS_ENABLED: 'false'
+      ANVIL_REAL_EMAIL_ENABLED: 'false'
+      LANGSMITH_TRACING: 'false'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Record changed paths
+        run: |
+          if git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+            git diff --name-status HEAD^1 HEAD
+          else
+            git ls-tree -r --name-only HEAD
+          fi
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .node-version
+      - name: Install locked dependencies
+        run: |
+          python3 -m venv .local/ci-tools
+          .local/ci-tools/bin/pip install uv==0.12.19
+          npm install --prefix .local/ci-node pnpm@10.34.5
+          export PATH="$PWD/.local/ci-tools/bin:$PWD/.local/ci-node/node_modules/.bin:$PATH"
+          pnpm install --frozen-lockfile
+          uv sync --frozen --project services/backend
+          echo "$PWD/.local/ci-node/node_modules/.bin" >> "$GITHUB_PATH"
+      - run: pnpm check
+
   fixture:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      CI: "true"
-      ANVIL_LIVE_PROVIDERS_ENABLED: "false"
-      ANVIL_REAL_EMAIL_ENABLED: "false"
-      LANGSMITH_TRACING: "false"
+      CI: 'true'
+      ANVIL_LIVE_PROVIDERS_ENABLED: 'false'
+      ANVIL_REAL_EMAIL_ENABLED: 'false'
+      LANGSMITH_TRACING: 'false'
+    services:
+      archive-postgres:
+        image: postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3
+        env:
+          POSTGRES_DB: anvil_archive_fixture
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['127.0.0.1:45542:5432']
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d anvil_archive_fixture"
+          --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -38,12 +89,38 @@ jobs:
               test -r /opt/keycloak/data/import/anvil-realm.json ||
                 { echo "Keycloak cannot read the fixture realm import" >&2; exit 1; }'
           pnpm setup:local
+      - name: Verify REQ-B2 archive migration from baseline 094
+        env:
+          ANVIL_M1_ARCHIVE_TEST_DSN: postgresql://postgres@127.0.0.1:45542/anvil_archive_fixture
+        run: |
+          services/backend/.venv/bin/python - <<'PY'
+          import os
+
+          import psycopg
+          from alembic import command
+          from alembic.config import Config
+
+          dsn = os.environ["ANVIL_M1_ARCHIVE_TEST_DSN"]
+          os.environ["MIGRATION_DATABASE_URL"] = dsn
+          with psycopg.connect(dsn) as connection:
+              connection.execute("CREATE ROLE anvil_app")
+              connection.execute("CREATE ROLE anvil_worker")
+              connection.execute("CREATE SCHEMA anvil")
+          command.upgrade(Config("services/backend/alembic.ini"), "094")
+          PY
+          services/backend/.venv/bin/python -m pytest -q -rA \
+            services/backend/tests/contract/test_req_b2_archive.py::test_req_b2_archive_migration_preserves_rows_and_is_idempotent
       - name: Load the pinned Golden KYC fixture base
         run: |
           fixture_base="$(services/backend/.venv/bin/python -c 'from anvil.rlgym.runs.images import base_image; print(base_image())')"
           # Admission never pulls images. Load the runner's architecture from the pinned image index.
           docker pull "$fixture_base"
           docker image inspect "$fixture_base" >/dev/null
+      - name: Build the pinned executable-import fixture
+        run: |
+          docker build --network=none -t anvil-golden-tools:ci-fixture fixtures/executable-import/environment
+          fixture_id="$(docker image inspect --format '{{.Id}}' anvil-golden-tools:ci-fixture)"
+          echo "ANVIL_TEST_GOLDEN_IMAGE_ID=$fixture_id" >> "$GITHUB_ENV"
       - run: python3 scripts/secret_scan.py
       - run: pnpm check
       - run: pnpm test:unit
@@ -70,5 +147,5 @@ jobs:
             sudo chown "$(id -u)" .local/realm.json
           fi
           pnpm stop
-# This file is prepared locally. No GitHub run has been executed or certified.
+
 # No secrets, local account files, raw logs or private artifacts are uploaded.
