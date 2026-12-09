@@ -367,3 +367,96 @@ def test_req_p1_a213_immutable_template_and_owner_source_required_for_new_scope(
         {action: {**bound, "result_fields": {field: {}}}},
         scoped_queries={},
     )
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_req_p1_a214_all_signed_read_fields_support_the_negative_submission(monkeypatch, present):
+    template, obligations, action, field, bound, _, scoped, _, output = _qualified_absence(
+        monkeypatch, present=present
+    )
+    from anvil.rlgym.v3.grade import _path_verdicts
+
+    auxiliary = {
+        "document.document_id": "source-document",
+        "document.sections": {"title": "Case independent invoice search record"},
+        "event.payload": {"kind": "customer_explanation"},
+    }
+    fields = [*auxiliary, field]
+    pack = actor_checks.packs()
+    monkeypatch.setattr(actor_checks, "packs", lambda: pack)
+    rule = pack[template["key"]]["independent"]
+    rule.update(
+        fields=fields,
+        authored_read_count=len(fields),
+        settings={
+            "absence_field": field,
+            "query_scope_sha256": scoped[action]["pin"].query_scope_sha256,
+        },
+    )
+    seed = {
+        f"read:{name}": {
+            "effect_class": "READ",
+            "operation_id": "record.read",
+            "result_fields": {name: {}},
+        }
+        for name in auxiliary
+    }
+    compiled = {**seed, action: bound}
+    actions = obligations["independent"]["actions"]
+    actions.extend(
+        {"action_id": name, "effect": "READ", "operation_id": "record.read"} for name in seed
+    )
+    prepared = actor_checks.qualified_checks(template, obligations, compiled, scoped_queries=scoped)
+    assert set(prepared) == {"independent"}
+    recipe_scope = rule["settings"]["query_scope_sha256"]
+    rule["settings"]["query_scope_sha256"] = "f" * 64
+    assert not actor_checks.qualified_checks(template, obligations, compiled, scoped_queries=scoped)
+    rule["settings"]["query_scope_sha256"] = recipe_scope
+    proof = {action: scoped[action]["pin"].receipt_sha256}
+    observed = {**auxiliary, **scoped_record_query.normalize(scoped[action], output)}
+
+    def result(facts):
+        return actor_checks.submission(
+            "independent", prepared["independent"], facts, ["INV-01"], observed_scoped_queries=proof
+        )
+
+    for name in fields:
+        assert result({key: value for key, value in observed.items() if key != name}) is None
+    actual = result(observed)
+    if present:
+        assert actual is None
+        assert result({**observed, field: []}) is None
+        return
+    assert actual["value"] is False
+    assert actual["facts_used"] == fields
+    assert not actor_checks.qualified_checks(
+        template,
+        {"independent": {**obligations["independent"], "actions": actions[:-1]}},
+        compiled,
+        scoped_queries=scoped,
+    )
+    outputs = {
+        **{name: {"read": value} for name, value in auxiliary.items()},
+        field: output,
+    }
+    trace = {
+        "facts": [
+            {
+                "field": name,
+                "value": observed[name],
+                "citation": {"call_id": name, "locator": "/rows" if name == field else "/read"},
+            }
+            for name in fields
+        ],
+        "calls": [{"call_id": name, "result_ref": name} for name in fields],
+    }
+    check = {"id": "independent", "clauses": ["INV-01"], "reads_required": fields}
+    assert (
+        _path_verdicts(trace, check, actual, ["evidence", "rules"], outputs, None)["evidence"]
+        == "pass"
+    )
+    del outputs["event.payload"]
+    assert (
+        _path_verdicts(trace, check, actual, ["evidence", "rules"], outputs, None)["evidence"]
+        == "fail"
+    )

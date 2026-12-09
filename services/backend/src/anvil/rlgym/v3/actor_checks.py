@@ -215,16 +215,31 @@ def qualified_checks(
             continue
         fields = spec["fields"]
         if spec["method"] == "verified_record_absence":
+            decisive = spec["settings"].get("absence_field")
+            if decisive is None and len(fields) == 1:
+                decisive = fields[0]
             if (
-                len(fields) != 1
+                decisive not in fields
+                or len(fields) != len(set(fields))
+                or spec.get("authored_read_count") != len(fields)
                 or not spec.get("source_citations")
                 or not spec.get("template_sha256")
             ):
                 continue
-            scoped = scoped_queries.get(f"read:{fields[0]}")
-            if not scoped or scoped["field"] != fields[0]:
+            scoped = scoped_queries.get(f"read:{decisive}")
+            if not scoped or scoped["field"] != decisive:
                 continue
-            spec = {**spec, "scoped_receipt_sha256": scoped["pin"].receipt_sha256}
+            query_scope = spec["settings"].get("query_scope_sha256")
+            if (len(fields) > 1 or query_scope is not None) and (
+                not query_scope or query_scope != scoped["pin"].query_scope_sha256
+            ):
+                continue
+            spec = {
+                **spec,
+                "absence_field": decisive,
+                "scoped_receipt_sha256": scoped["pin"].receipt_sha256,
+                "scoped_row_count": scoped["pin"].row_count,
+            }
         elif spec["method"] == application_operands.METHOD:
             receipts = application_operands.verified_scope(spec, scoped_queries)
             if receipts is None:
@@ -274,11 +289,14 @@ def submission(check_id, spec, observed, clauses, *, observed_scoped_queries=Non
     """Build a neutral A129 submission from values that the native actor already read."""
     fields = spec["fields"]
     if spec["method"] == "verified_record_absence":
-        (field,) = fields
+        decisive = spec["absence_field"]
         digest = spec["scoped_receipt_sha256"]
-        if (observed_scoped_queries or {}).get(f"read:{field}") != digest or observed.get(
-            field
-        ) != []:
+        if (
+            spec["scoped_row_count"] != 0
+            or (observed_scoped_queries or {}).get(f"read:{decisive}") != digest
+            or observed.get(decisive) != []
+            or any(observed.get(field) is None for field in fields)
+        ):
             return None
         value = False
     elif spec["method"] == application_operands.METHOD:
