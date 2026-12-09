@@ -14,6 +14,7 @@ from psycopg.rows import dict_row
 from test_rlgym_v2 import PROJECT, activated, exported, person, post, service, ws  # noqa: F401
 
 from anvil.config import setting
+from anvil.rlgym.common import sha
 from anvil.rlgym.runs import images, worker
 from anvil.rlgym.scoring import service as scoring
 
@@ -281,14 +282,25 @@ def test_compare_same_suite_and_refuse_different(finished):
     ).json()["data"]
     assert cmp["comparable"] and cmp["paired_episodes"] == 24
     assert cmp["delta"] == 0 and cmp["disagreements"] == []  # the controlled mock is deterministic
+    assert cmp["efficiency"]["baseline"]["recorded_run_cost_usd"] == "0"
     saved = post(
         admin,
         base + "/comparisons",
         {"baseline": finished["run"]["id"], "compared": second["run"]["id"]},
         201,
     )
-    assert saved.json()["data"]["id"].startswith("cmp-")
-    refused = admin.get(base + "/runs?state=refused").json()["data"]["items"][0]["id"]
+    saved_data = saved.json()["data"]
+    comparison_id = saved_data.pop("id")
+    assert comparison_id.startswith("cmp-")
+    assert saved_data == cmp
+    with psycopg.connect(setting("MIGRATION_DATABASE_URL"), row_factory=dict_row) as c:
+        stored = c.execute(
+            "SELECT result, result_sha256 FROM runs.comparisons WHERE id=%s", (comparison_id,)
+        ).fetchone()
+    assert stored == {"result": cmp, "result_sha256": sha(cmp)}
+    rejected = post(admin, base + "/runs", body(finished, budget_usd=0.05), expected=None)
+    assert rejected.status_code == 409 and rejected.json()["error"]["code"] == "ADMISSION_REFUSED"
+    refused = rejected.json()["error"]["details"]["run_id"]
     bad = admin.get(
         base + f"/comparisons?baseline={finished['run']['id']}&compared={refused}"
     ).json()["data"]
