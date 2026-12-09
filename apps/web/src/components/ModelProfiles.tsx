@@ -54,7 +54,7 @@ export default function ModelProfiles({ base }: { base: string }) {
     [cursor, setCursor] = useState<string | null>(null),
     [editing, setEditing] = useState(false),
     [source, setSource] = useState<Model | null>(null),
-    [busy, setBusy] = useState(false),
+    [busy, setBusy] = useState(true),
     [error, setError] = useState(''),
     [message, setMessage] = useState('');
   const [history, setHistory] = useState<{ items: Model[]; next_cursor: number | null } | null>(
