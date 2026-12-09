@@ -1,0 +1,26 @@
+{
+  "id": "scope",
+  "title": "Verify the party and accounts",
+  "applies_when": "transaction-review",
+  "result_type": "invented",
+  "expected_from": "expected.scope",
+  "reads_required": [
+    "scope.verified"
+  ],
+  "clauses": [
+    "SOP-L1-TRIAGE"
+  ],
+  "mandatory": true,
+  "requires": [],
+  "establishes": [
+    "scope-confirmed"
+  ],
+  "settings": {},
+  "path_parts": [
+    "evidence",
+    "rules",
+    "performed",
+    "order",
+    "authority"
+  ]
+}
