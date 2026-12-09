@@ -265,3 +265,14 @@ def test_req_i6_persisted_single_operator_label_only_in_live_report_provenance()
     assert approvals.SINGLE_OPERATOR_LABEL not in approval_notes(
         {**manifest, "execution_mode": "controlled_mock"}
     )
+
+
+def test_owner_reviewed_launch_requires_room_after_open_holds(live_plan, monkeypatch):
+    ctx, models, pin, _ = live_plan
+    room = Mock(return_value=False)
+    monkeypatch.setattr(approvals, "room", room)
+    items, _ = governed_run.live_launch_check(
+        ctx, {"budget_usd": "0.64"}, models, case_count=16, attempts=4, include_holds=True
+    )
+    room.assert_called_once_with(ctx.c, ctx.ws, pin, None, Decimal("0.64"))
+    assert [item["key"] for item in items if not item["ok"]] == ["live_approval"]

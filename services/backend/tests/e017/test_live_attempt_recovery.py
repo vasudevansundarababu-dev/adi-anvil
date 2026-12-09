@@ -237,3 +237,80 @@ def test_database_recovery_settles_answered_dispatch_without_replaying_the_episo
             "SELECT status,cost_usd FROM systems.live_calls WHERE episode_id=%s",
             (first["id"],),
         ).fetchall() == [{"status": "ok", "cost_usd": Decimal("0.05")}]
+
+
+@pytest.mark.parametrize("status", [401, 403, 429])
+def test_first_auth_refusal_stops_only_its_lane(owner, ws, live_run, status, monkeypatch):
+    import httpx
+    from pydantic import SecretStr
+
+    from anvil.rlgym.live.gateway import Gateway
+    from anvil.rlgym.runs import lanes
+
+    first = worker.lease(ws)
+    assert first["system_id"] == "m1"
+    approval = seed_approval(owner, ws, total=2, per_run=2)
+    responses = []
+
+    def provider_response(_request):
+        responses.append(status)
+        return httpx.Response(status, json={"error": {"message": "mock provider rejected"}})
+
+    def before_dispatch(hold):
+        with system_scope(ws) as c:
+            worker._begin_live_dispatch(c, first, hold)
+
+    monkeypatch.setattr(
+        worker,
+        "_context",
+        lambda *args: ({"infra_retries": 2, "execution_mode": "live"}, {"manifest": {}}, {}, None),
+    )
+    monkeypatch.setattr(agent.pacing, "send", lambda _provider, _rpm, call, **kwargs: call())
+    caller = agent.LiveCaller(
+        Gateway(
+            transport=httpx.MockTransport(provider_response),
+            credentials={approval["provider"]: SecretStr("fake-transport-only-value")},
+        ),
+        ws,
+        live_run,
+        first["id"],
+        {
+            "provider": approval["provider"],
+            "model_id": approval["model_id"],
+            "live": {"approval_id": approval["id"]},
+        },
+        system_id="m1",
+        before_dispatch=before_dispatch,
+        episode_try=first["tries"],
+    )
+    monkeypatch.setattr(
+        worker,
+        "execute",
+        lambda *args, **kwargs: caller([{"role": "user", "content": "synthetic case"}]),
+    )
+    assert worker.run_episode(ws, first, score=False) == "errored"
+    assert responses == [status]
+    worker.finish_lanes(ws)
+    with system_scope(ws) as c:
+        notes = {lane["system_id"]: lane for lane in lanes.progress(c, live_run)}
+        ledger = c.execute(
+            "SELECT status,cost_usd FROM systems.live_calls WHERE episode_id=%s", (first["id"],)
+        ).fetchall()
+        assert ledger == [{"status": "error", "cost_usd": Decimal(0)}]
+        assert approvals.held(c, ws, approval["id"]) == 0
+    assert (
+        notes["m2"]["state"] == "active" and notes["m2"]["queued"] == 2 and not notes["m2"]["note"]
+    )
+    if status in (401, 403):
+        assert notes["m1"]["state"] == "done" and notes["m1"]["queued"] == 0
+        assert f"HTTP {status}" in notes["m1"]["note"]
+        assert worker.lease(ws)["system_id"] == "m2"
+        queue = owner.execute(
+            """SELECT tries,last_error FROM runs.episodes
+               WHERE run_id=%s AND system_id='m1' AND case_id='c2'""",
+            (live_run,),
+        ).fetchone()
+        assert queue["tries"] == 0 and "Remaining episodes were not run" in queue["last_error"]
+    else:
+        assert notes["m1"]["state"] == "active" and notes["m1"]["queued"] == 1
+        assert not notes["m1"]["note"]

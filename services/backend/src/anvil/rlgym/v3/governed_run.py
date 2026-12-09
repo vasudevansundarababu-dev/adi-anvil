@@ -103,7 +103,7 @@ def require_dry_run(ctx, run_id, suite, pins):
     return run_id
 
 
-def live_launch_check(ctx, body, models, *, case_count, attempts):
+def live_launch_check(ctx, body, models, *, case_count, attempts, include_holds=False):
     """Fit the exact episode allocation inside reviewed per-episode, approval and run caps."""
     from anvil.rlgym.live import approvals
 
@@ -155,6 +155,12 @@ def live_launch_check(ctx, body, models, *, case_count, attempts):
                 "ADMISSION_REFUSED",
                 "The reviewed model must name the exact active Live Approval",
             )
+            if include_holds:
+                require(
+                    approvals.room(ctx.c, ctx.ws, pin, None, estimated),
+                    "ADMISSION_REFUSED",
+                    "Outstanding reservations leave insufficient approval headroom for the reviewed lane",
+                )
             same_person = str(pin["approved_by"]) == str(ctx.actor.id)
             single_operator = (
                 config.single_operator_live(ctx.ws)
@@ -239,6 +245,7 @@ def admission(ctx, project, body):
         inputs["models"],
         case_count=len(inputs["protocol"]["cases"]),
         attempts=inputs["attempts"],
+        include_holds=inputs.get("owner_paid", False),
     )
     check["items"].extend(items)
     if inputs.get("owner_paid") and all(item["ok"] for item in check["items"]):
@@ -357,7 +364,7 @@ def start(ctx, body, check, *, launch_key=None):
         pins = _dry_run_pins(frozen)
         if frozen.get("owner_paid"):
             owner_paid.require_request(ctx, body)
-            owner_paid.require_correlation(launch_key)
+            owner_paid.require_correlation(launch_key, ctx)
             owner_paid.require_approvals(check)
             identity["dry_run_id"] = owner_paid.require_reference(ctx, suite, pins)
             identity["dry_run_manifest_sha256"] = owner_paid.REFERENCE_SHA256

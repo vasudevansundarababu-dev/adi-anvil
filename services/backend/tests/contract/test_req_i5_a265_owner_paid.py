@@ -252,3 +252,36 @@ def test_owner_start_checks_correlation_then_proof_before_first_write(monkeypatc
     reference.assert_called_once()
     boundary.assert_called_once()
     ctx.c.execute.assert_not_called()
+
+
+def test_second_key_requires_the_completed_exact_first_run():
+    from unittest.mock import Mock
+
+    ctx = context()
+    doc = {
+        "run_id": "run-0042",
+        "plan_sha256": owner_paid.PLAN_SHA256,
+        "dry_run_manifest_sha256": owner_paid.REFERENCE_SHA256,
+        "idempotency_key": owner_paid.LAUNCH_KEY,
+        "suite": {"id": owner_paid.SUITE_ID, "sha256": owner_paid.SUITE_SHA256},
+        "suite_scope": {"owner_task_binding_sha256": owner_paid.OWNER_BINDING_SHA256},
+    }
+    first = {
+        "state": "running",
+        "created_by": ctx.actor.id,
+        "project_id": owner_paid.PROJECT_ID,
+        "suite_version_id": owner_paid.SUITE_ID,
+        "execution_mode": "live",
+        "manifest": doc,
+        "manifest_sha256": jcs_sha256(doc),
+    }
+    ctx.c = Mock()
+    ctx.c.execute.return_value.fetchone.return_value = first
+    with pytest.raises(GymError, match="first owner benchmark must be finished"):
+        owner_paid.require_correlation(owner_paid.SECOND_LAUNCH_KEY, ctx)
+    first["state"] = "completed"
+    owner_paid.require_correlation(owner_paid.SECOND_LAUNCH_KEY, ctx)
+    doc["idempotency_key"] = owner_paid.SECOND_LAUNCH_KEY
+    assert owner_paid.is_live_scope(ctx.ws, doc)
+    with pytest.raises(GymError, match="first owner benchmark must be finished"):
+        owner_paid.require_correlation(owner_paid.SECOND_LAUNCH_KEY, ctx)

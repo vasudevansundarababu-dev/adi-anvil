@@ -158,6 +158,14 @@ class Ambiguous(GymError):
         super().__init__("LIVE_AMBIGUOUS", message, details)
 
 
+class AuthenticationRefused(GymError):
+    """A model completion endpoint definitively returned HTTP 401 or 403."""
+
+    def __init__(self, details):
+        self.provider_status = details["status"]
+        super().__init__("LIVE_REFUSED", f"Provider answered {self.provider_status}", details)
+
+
 @dataclass(frozen=True)
 class Completion:
     text: str
@@ -327,11 +335,10 @@ class Gateway:
                 ) from None
         if r.status_code >= 400:
             # The provider's answer, scrubbed of every header value sent (the key) and of key shapes.
-            raise GymError(
-                "LIVE_REFUSED",
-                f"Provider answered {r.status_code}",
-                provider_answer(r, [v for v in headers.values() if isinstance(v, str)]),
-            )
+            answer = provider_answer(r, [v for v in headers.values() if isinstance(v, str)])
+            if r.status_code in (401, 403):
+                raise AuthenticationRefused(answer)
+            raise GymError("LIVE_REFUSED", f"Provider answered {r.status_code}", answer)
         if body.get("stream") is True:
             return _openai_stream(r, retries)
         return r.json()

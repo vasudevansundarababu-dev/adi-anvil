@@ -21,6 +21,7 @@ REFERENCE_SHA256 = "8329fe98a40551a9c18d6dd5fce60eda7a8a7113e5ec775a3de640e3509e
 PLAN_SHA256 = "627ebb35c23b2e4d63892a10e0bb466a5895aefe80929746b49ad668a1397254"
 REQUEST_SHA256 = "8b792eb7a233f8bcd89e586b036a2cdccede53ddca905003414b6ce2446d55db"
 LAUNCH_KEY = "e6db46cb80de51904908403f6ccce19b4e36be01da88182a"
+SECOND_LAUNCH_KEY = "1891e5fbf8f6956800cfc7b3ecb48d291e7df98fdfe11068"
 RULE_VERIFIER = {
     "version": "1.0.0",
     "image": "sha256:97853340cf17a79889d11249ee4706c58718d606a77cbec148cc71f2ecb2c2a7",
@@ -70,9 +71,38 @@ def require_request(ctx, body):
     )
 
 
-def require_correlation(key):
+def require_correlation(key, ctx=None):
     require(
-        key == LAUNCH_KEY, "ADMISSION_REFUSED", "The exact reviewed owner launch key is required"
+        key in (LAUNCH_KEY, SECOND_LAUNCH_KEY),
+        "ADMISSION_REFUSED",
+        "The exact reviewed owner launch key is required",
+    )
+    if key == LAUNCH_KEY:
+        return
+    require(ctx is not None, "ADMISSION_REFUSED", "The first owner benchmark must be verified")
+    first = ctx.c.execute(
+        """SELECT r.state,r.created_by,r.project_id,r.suite_version_id,r.execution_mode,
+                  m.manifest,m.manifest_sha256
+           FROM runs.runs r JOIN runs.run_manifests m
+             ON (r.workspace_id,r.id)=(m.workspace_id,m.run_id)
+           WHERE r.workspace_id=%s AND r.id='run-0042'""",
+        (ctx.ws,),
+    ).fetchone()
+    doc = first["manifest"] if first else {}
+    require(
+        first
+        and str(ctx.ws) == WORKSPACE_ID
+        and first["state"] in {"completed", "failed", "cancelled"}
+        and str(first["created_by"]) == str(ctx.actor.id) == OPERATOR_ID
+        and first["project_id"] == PROJECT_ID
+        and str(first["suite_version_id"]) == SUITE_ID
+        and first["execution_mode"] == "live"
+        and doc.get("run_id") == "run-0042"
+        and doc.get("idempotency_key") == LAUNCH_KEY
+        and is_live_scope(ctx.ws, doc)
+        and jcs_sha256(doc) == first["manifest_sha256"],
+        "ADMISSION_REFUSED",
+        "The exact first owner benchmark must be finished before the second start",
     )
 
 
@@ -126,7 +156,7 @@ def is_live_scope(workspace, manifest):
         and scope.get("owner_task_binding_sha256") == OWNER_BINDING_SHA256
         and manifest.get("plan_sha256") == PLAN_SHA256
         and manifest.get("dry_run_manifest_sha256") == REFERENCE_SHA256
-        and manifest.get("idempotency_key") == LAUNCH_KEY
+        and manifest.get("idempotency_key") in (LAUNCH_KEY, SECOND_LAUNCH_KEY)
     )
 
 
