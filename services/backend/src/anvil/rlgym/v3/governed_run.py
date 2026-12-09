@@ -837,13 +837,11 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         {row.case_id: qualified.truth.by_hash(row.truth_digest) for row in manifest.cases},
         artifact,
     )
-    if scope and scope.get("variant_mix") == {
-        "original": 10,
-        "renamed": 2,
-        "withheld": 1,
-        "injection": 1,
-        "held_out": 2,
-    }:
+    if scope and (
+        selection
+        or scope.get("variant_mix")
+        == {"original": 10, "renamed": 2, "withheld": 1, "injection": 1, "held_out": 2}
+    ):
         require(
             set((withheld_mount or {}).get("cases", {}))
             == {row["case_id"] for row in scope["cases"] if row["variant"] == "withheld"},
