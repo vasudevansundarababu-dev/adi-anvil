@@ -316,6 +316,11 @@ def _worker_document(frozen):
                 if frozen.get("compile_inputs_by_case")
                 else {}
             ),
+            **(
+                {"actor_procedures": frozen["actor_procedures"]}
+                if frozen.get("actor_procedures")
+                else {}
+            ),
         }
     )
 
@@ -719,6 +724,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         (ctx.ws, suite["id"]),
     ).fetchall()
     by_task = {(row["task_id"], row["revision"]): row for row in tasks}
+    actor_procedures = {}
     expected = {row.case_id: row for row in manifest.cases}
     assigned = {}
     for line in protocol["cases"]:
@@ -735,6 +741,21 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
             "A selected task does not have matching approved case coverage and instructions",
         )
         assigned[(row["task_id"], row["revision"], case.case_id)] = row
+        task_id = str(row["id"])
+        if paid_owner and task_id not in actor_procedures:
+            from anvil.rlgym.v3 import actor_plan
+
+            private = ctx.c.execute(
+                """SELECT content FROM projects.task_payloads
+                   WHERE workspace_id=%s AND package_sha256=%s AND part='private'""",
+                (ctx.ws, row["package_sha256"]),
+            ).fetchone()
+            actor_procedures[task_id] = actor_plan.procedure(
+                {**row, "private": (private or {}).get("content")},
+                provenance,
+                activation["bundle_sha256"],
+                bindings=tables["authoring_procedure"]["bindings"],
+            )
     pddl_digest = envelope["pddl_domain"]["sha256"]
     artifact = activation["artifacts"].get(pddl_digest)
     require(
@@ -910,6 +931,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         },
         "report_tasks": [{"task_id": row["task_id"], "revision": row["revision"]} for row in tasks],
         "approval_provenance": provenance.get("approval_provenance", []),
+        "actor_procedures": actor_procedures,
         **({"owner_paid": True} if paid_owner else {}),
         **({"selection": selection} if selection else {}),
     }

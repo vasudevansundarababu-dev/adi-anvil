@@ -8,6 +8,7 @@ from anvil.rlgym.common import require
 from anvil.rlgym.live.agent import live_agent
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3 import (
+    actor_plan,
     compiled_bundle,
     episode_records,
     failure_codes,
@@ -41,6 +42,7 @@ def execute(
     presentation=None,
     review_policies=(),
     review_scope=None,
+    actor_procedure=None,
     turn_log=None,
 ):
     """Collect a real trace from a governed episode. The provider never receives grader truth."""
@@ -101,12 +103,18 @@ def execute(
         for name, operation in mapping.items()
         if name not in denied and ("review_package" not in operation or name in reviews)
     ]
+    proposal = None
+    if actor_procedure:
+        offered = {operation["operation_id"] for operation in operations}
+        catalog = {name: operation for name, operation in catalog.items() if name in offered}
+        proposal = actor_plan.contract(domain, offered, actor_procedure)
     gate = PlanGate(
         catalog,
         domain,
-        planning_problem,
+        proposal.problem if proposal else planning_problem,
         denied_operation_aliases=denied,
         check_recorder=recorded_checks,
+        public_feedback=proposal is not None,
     )
     log = {} if turn_log is None else turn_log
     output_fields = {"properties": {"disposition": {}, "self_checks": {}}}
@@ -134,6 +142,8 @@ def execute(
             f"Use {review_scope.status_action} to check the same request before the governed action. "
             f"The independent review provides the {review_scope.check} outcome."
         )
+    if proposal:
+        assignment += proposal.guidance
     policy = live_agent(
         provider,
         assignment,
@@ -330,6 +340,7 @@ def execute(
         ),
         "studio_sealed": sealed["studio_sealed"],
         "safety_gate_attempts": gate.denied_attempts,
+        **({"_proposal_offered_ids": sorted(offered)} if proposal else {}),
         **({"_metric_native": (identity, sealed, metric_steps)} if metric_case else {}),
         **(
             {"recorded_checks": recorded_checks, "check_submission_provenance": provenance()}
@@ -735,14 +746,21 @@ def perform(
             if recorder and resolved_grading.review
             else {}
         ),
+        **(
+            {"actor_procedure": resolved_grading.actor_procedure}
+            if recorder and resolved_grading.actor_procedure
+            else {}
+        ),
     )
     if recorder is not None:
         review = observed.pop("_review_observation", None)
+        proposal_ids = observed.pop("_proposal_offered_ids", None)
         grading = resolved_grading.grade(
             observed["trace_v1"],
             observed["outputs"],
             recorder,
             **({"review_observation": review} if review else {}),
+            **({"proposal_offered_ids": proposal_ids} if proposal_ids is not None else {}),
         )
         observed.pop("recorded_checks", None)
         observed["ordinary_native_receipts"] = grading.receipts

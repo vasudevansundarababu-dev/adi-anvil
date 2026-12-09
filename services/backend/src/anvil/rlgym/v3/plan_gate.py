@@ -39,7 +39,14 @@ def validator():
 
 class PlanGate:
     def __init__(
-        self, catalog, domain, problem, *, denied_operation_aliases=None, check_recorder=None
+        self,
+        catalog,
+        domain,
+        problem,
+        *,
+        denied_operation_aliases=None,
+        check_recorder=None,
+        public_feedback=False,
     ):
         from anvil.rlgym.v3.observed_checks import SUBMIT_CHECK
 
@@ -87,6 +94,11 @@ class PlanGate:
                     self._denials[identifier] = entry
         self.denied_attempts = []
         self._domain = executable_domain(domain)
+        self._public_feedback = public_feedback
+        if public_feedback:
+            from anvil.rlgym.v3.actor_plan import public_actions
+
+            self._domain["actions"] = public_actions(domain, catalog, problem["initial_facts"])
         self._problem = problem
         self.plans = []
         self.events = []
@@ -140,8 +152,26 @@ class PlanGate:
             return self._notice(operation, PLAN_REQUIRED)
         error = next(validator().iter_errors(arguments), None)
         if error is not None:
+            if self._public_feedback:
+                path = ".".join(str(part) for part in error.path) or "plan"
+                if error.validator == "required":
+                    missing = ", ".join(
+                        name for name in error.validator_value if name not in error.instance
+                    )
+                    return self._notice(
+                        operation, f"Add these required fields at {path}: {missing}."
+                    )
+                return self._notice(
+                    operation,
+                    f"The plan schema failed at {path} ({error.validator}). Use the submit_plan schema.",
+                )
             return self._notice(operation, "Plan does not match adi.plan.v1.")
         if arguments["version"] != len(self.plans) + 1:
+            if self._public_feedback:
+                return self._notice(
+                    operation,
+                    f"Submit version {len(self.plans) + 1}. A rejected plan does not advance the version.",
+                )
             return self._notice(operation, "Plan versions must be contiguous and start at one.")
         if self.plans and (
             arguments["plan_id"] != self.plans[0]["plan_id"]
@@ -151,6 +181,28 @@ class PlanGate:
         steps = [step["action"] for step in arguments["steps"]]
         assessment = pddl_lite.validate(self._domain, self._problem, steps)
         if not assessment["valid"] or not assessment["goal_reached"]:
+            if self._public_feedback:
+                from anvil.rlgym.v3.actor_plan import prerequisite
+
+                failure = assessment["first_invalid"]
+                if failure and failure["action"] not in self._domain["actions"]:
+                    return self._notice(
+                        operation,
+                        f"Step {failure['index'] + 1} must use one exact available planning action ID, not prose.",
+                    )
+                if failure:
+                    before = "; ".join(
+                        prerequisite(atom, self._domain["actions"]) for atom in failure["unmet"]
+                    )
+                    return self._notice(
+                        operation,
+                        f"Step {failure['index'] + 1} ({failure['action']}) is out of order or unavailable. "
+                        f"Resolve these prerequisites first: {before}.",
+                    )
+                return self._notice(
+                    operation,
+                    "Include an authored routing action after its prerequisites. Choose based on the evidence.",
+                )
             return self._notice(operation, "The plan does not satisfy the compiled procedure.")
         self.plans.append(deepcopy(arguments))
         if self._check_recorder is not None:

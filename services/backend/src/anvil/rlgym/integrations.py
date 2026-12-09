@@ -147,7 +147,9 @@ CONTENT_OWNERS = {
 }
 
 
-def _content_read(owner, path, what, timeout, *, exact_sha256=None, signoff_sha256=None):
+def _content_read(
+    owner, path, what, timeout, *, exact_sha256=None, signoff_sha256=None, revision_sha256=None
+):
     """One read of an owner's API: the document, as JSON. NOT_FOUND when the
     owner has none; HASH_MISMATCH when it holds a body that no longer matches its hash; the owner's unavailability code
     when it doesn't answer (the caller then refuses, never guesses)."""
@@ -187,6 +189,8 @@ def _content_read(owner, path, what, timeout, *, exact_sha256=None, signoff_sha2
             )
     if signoff_sha256 is not None and r.headers.get("X-Signoff-SHA256") != signoff_sha256:
         raise GymError("HASH_MISMATCH", "ADI Forge returned a different sign-off digest")
+    if revision_sha256 is not None and r.headers.get("X-Policy-Library-SHA256") != revision_sha256:
+        raise GymError("HASH_MISMATCH", "ADI Forge returned a different policy revision digest")
     return document
 
 
@@ -381,6 +385,51 @@ def authoring_project_export(project_id, digest):
     _require_digest(digest)
     path = f"/api/v1/integrations/anvil/exports/projects/{quote(str(project_id), safe='')}/{digest}"
     return _content_read("authoring", path, "project export", 15, exact_sha256=digest)
+
+
+def authoring_plan_sources(project_id, bundle_sha256, policy_pin, values_pin):
+    """Resolve the exact published law/policy library and accepted project clause map."""
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    policy, values = policy_pin["sha256"], values_pin["sha256"]
+    _require_digest(policy)
+    _require_digest(values)
+    revision = values_pin["revision"]
+    if type(revision) is not int or revision < 1:
+        raise GymError("VALIDATION_FAILED", "The approved project Values revision is invalid")
+    params = urlencode({"project_id": str(project_id)})
+    library = _content_read(
+        "authoring",
+        f"/api/v1/integrations/studio/policy-library/{policy}?{params}",
+        "published analyst policy library",
+        15,
+        exact_sha256=policy,
+    )
+    project = quote(str(project_id), safe="")
+    snapshot = _content_read(
+        "authoring",
+        f"/api/v1/integrations/studio/policy-libraries/{project}/revisions/{revision}",
+        "approved analyst clause mapping",
+        15,
+        revision_sha256=values,
+    )
+    published = library.get("export") if isinstance(library, dict) else None
+    if (
+        not isinstance(published, dict)
+        or published.get("project_id") != str(project_id)
+        or published.get("library_revision") != policy_pin["revision"]
+        or not isinstance(snapshot, dict)
+        or snapshot.get("project_id") != str(project_id)
+        or snapshot.get("revision") != revision
+        or snapshot.get("bundle_sha256") != bundle_sha256
+        or snapshot.get("sha256") != values
+        or not isinstance(snapshot.get("values"), dict)
+        or jcs_sha256(snapshot["values"]) != values
+    ):
+        raise GymError(
+            "HASH_MISMATCH", "The analyst policy sources do not match the approved project"
+        )
+    return library, snapshot["values"]
 
 
 def authoring_human_task_verification(project_id, digest, task_id, verification_sha256):

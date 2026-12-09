@@ -63,8 +63,16 @@ class Material:
     snapshots: dict
     review: live_review.QualifiedReview | None = None
     verifiers: dict = field(default_factory=dict)
+    actor_procedure: dict | None = None
 
-    def grade(self, trace, outputs, recorder, *, review_observation=None):
+    def grade(
+        self, trace, outputs, recorder, *, review_observation=None, proposal_offered_ids=None
+    ):
+        require(
+            bool(self.actor_procedure) == (proposal_offered_ids is not None),
+            "HASH_MISMATCH",
+            "The recorded public plan catalog does not match the admitted procedure",
+        )
         return ordinary_grader.grade(
             compiled=self.compiled,
             protected=self.protected,
@@ -79,6 +87,7 @@ class Material:
             load_snapshot=self.snapshots.get,
             review_observation=review_observation,
             handoff_scope=self.review,
+            proposal_offered_ids=proposal_offered_ids,
         )
 
 
@@ -435,6 +444,13 @@ def resolve(c, ws, episode, manifest, environment, inputs, binding):
         owner_review=owner_review,
         reset=reset,
     )
+    procedures = inputs.get("actor_procedures") or {}
+    actor_procedure = procedures.get(str(episode.get("task_import_id")))
+    require(
+        not procedures or (owner_review and isinstance(actor_procedure, dict)),
+        "HASH_MISMATCH",
+        "The sealed analyst procedure does not match the admitted task",
+    )
     return Material(
         binding,
         case,
@@ -447,4 +463,5 @@ def resolve(c, ws, episode, manifest, environment, inputs, binding):
         snapshots,
         review,
         verifiers,
+        actor_procedure,
     )

@@ -27,6 +27,7 @@ def grade(
     load_snapshot=None,
     review_observation=None,
     handoff_scope=None,
+    proposal_offered_ids=None,
 ):
     """Resolve only exact Studio inputs. The harness supplies the observed call and check events."""
     tables = compiled_bundle.review_tables(compiled)
@@ -81,7 +82,7 @@ def grade(
     assessment = plan_validate.assess(trace, execution, case_id, execution.attempt_id)
     status = assessment["execution"]
     summary = {
-        "valid": all(item["valid"] and item["goal_reached"] for item in assessment["versions"]),
+        "valid": _valid_plan_history(domain, trace["plans"], assessment, proposal_offered_ids),
         "adherence": assessment["adherence"],
     }
     if status["first_invalid"] is not None:
@@ -206,6 +207,23 @@ def grade(
     if invalid:
         verdict = {**verdict, "case": {**verdict["case"], "status": "INVALID"}}
     return GradedCase(verdict, {}, invalid_checks=invalid, pending_checks=pending)
+
+
+def _valid_plan_history(domain, plans, assessment, proposal_offered_ids):
+    versions = assessment["versions"]
+    if proposal_offered_ids is None:
+        return all(item["valid"] and item["goal_reached"] for item in versions)
+
+    from anvil.rlgym.v3.actor_plan import revalidate
+
+    # An earlier provisional route can be revised. Actual actions and the final
+    # version still have to satisfy the exact protected planning problem.
+    return (
+        bool(versions)
+        and versions[-1]["valid"]
+        and versions[-1]["goal_reached"]
+        and revalidate(domain, proposal_offered_ids, plans)
+    )
 
 
 def _checks(tables, envelope, domain, truth):
