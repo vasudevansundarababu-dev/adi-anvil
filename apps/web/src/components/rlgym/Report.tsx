@@ -256,6 +256,12 @@ export function Radar({
   models: Model[];
   size?: number;
 }) {
+  if (
+    axes.length &&
+    axes.every((axis) => models.every((model) => axis.per_model?.[model.system_id] == null))
+  ) {
+    return <p className="muted">No capability scores are available.</p>;
+  }
   const n = axes.length;
   if (n < 3) return null;
   const c = size / 2;
@@ -1019,7 +1025,7 @@ function Drill({ id, kind, keyName }: { id: string; kind: string; keyName: strin
                 ]}
                 rows={d.criteria.map((c: any) => [
                   c.criterion_id,
-                  c.weight,
+                  c.weight ?? '—',
                   ...models.map((m) => pct(c.per_model[m.system_id])),
                   `${c.coverage} episodes`,
                   <span key="d">
@@ -1097,7 +1103,11 @@ function Drill({ id, kind, keyName }: { id: string; kind: string; keyName: strin
                     <Link key="a" href={drill(id, 'capability', a.capability)}>
                       {a.capability}
                     </Link>,
-                    a.criteria.map((c: any) => `${c.criterion_id} (${c.weight})`).join(', '),
+                    a.criteria
+                      .map((c: any) =>
+                        c.weight == null ? c.criterion_id : `${c.criterion_id} (${c.weight})`,
+                      )
+                      .join(', '),
                     `${a.coverage} criterion awards`,
                   ])}
                 />

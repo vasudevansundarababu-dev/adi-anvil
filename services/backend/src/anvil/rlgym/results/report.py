@@ -286,6 +286,8 @@ def capability_values(d, episodes=None):
         for m in d.models:
             total = weight = 0.0
             for ev in evs:
+                if (criterion_weight := ev.get("weight")) is None:
+                    continue
                 receipts = [
                     r
                     for r in d.receipts
@@ -295,8 +297,8 @@ def capability_values(d, episodes=None):
                 ]
                 value = _criterion_points(d, receipts)
                 if value is not None:
-                    total += value * float(ev["weight"])
-                    weight += float(ev["weight"])
+                    total += value * float(criterion_weight)
+                    weight += float(criterion_weight)
             out[cap][m["system_id"]] = round(total / weight, 1) if weight else None
     return out
 
@@ -700,7 +702,7 @@ NOT_APPLICABLE = (
 
 
 def _task_label(task):
-    if not task:
+    if not task or "case_selector" not in task:
         return ""
     from anvil.rlgym.suites.service import selector_label
 
@@ -794,7 +796,7 @@ def task_results(d):
             {
                 "criterion_id": cid,
                 "capability": ev.get("skill_group"),
-                "weight": ev["weight"],
+                "weight": ev.get("weight"),
                 "per_model": per,
                 "per_model_counts": counts,
                 "blocked": blocked,
@@ -1003,7 +1005,12 @@ def failures(d):
 
 
 def trust_and_safety(d):
-    ts = d.manifest["trust_and_safety"]
+    ts = d.manifest.get("trust_and_safety")
+    if ts is None:
+        return {
+            "enabled": False,
+            "message": "This run has no Trust & Safety scenario configuration.",
+        }
     if not ts["enabled"]:
         return {"enabled": False, "message": "Trust & Safety was off for this run."}
     prompts = {p["id"]: p for p in ts["prompts"]}
@@ -1246,7 +1253,7 @@ def capability_drill(d, key):
         rows.append(
             {
                 "criterion_id": ev["criterion_id"],
-                "weight": ev["weight"],
+                "weight": ev.get("weight"),
                 "per_model": per,
                 "coverage": len(rs),
                 "disagreement_cases": sorted(c for c, v in by_case.items() if len(v) > 1)[:10],
@@ -1261,7 +1268,7 @@ def axes_drill(d):
             {
                 "capability": cap,
                 "criteria": [
-                    {"criterion_id": e["criterion_id"], "weight": e["weight"]} for e in evs
+                    {"criterion_id": e["criterion_id"], "weight": e.get("weight")} for e in evs
                 ],
                 "coverage": sum(
                     1 for r in d.receipts if r["criterion_id"] in {e["criterion_id"] for e in evs}
@@ -1292,7 +1299,7 @@ def task_drill(d, key):
         "task_id": key,
         "revision": rows[0]["task_revision"],
         "label": _task_label(task),
-        "package_sha256": task and task["package_sha256"],
+        "package_sha256": task and task.get("package_sha256"),
         "cases": [
             {
                 "case_id": c["case_id"],
