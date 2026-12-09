@@ -1,13 +1,13 @@
 'use client';
 
 import Link from 'next/link';
-import { EdgeCaseForm, edgeBody, edgeReady, emptyEdge, type EdgeParts } from './EdgeCase';
 import { useEffect, useState } from 'react';
 import LiveApprovals from './Live';
 import PluginsPanel from './Plugins';
 import { GymApiError, get, send, short, startAction, when, wsBase } from './api';
 import { Keys, Models } from './Models';
 import { PageHelp } from './help';
+import { CompiledChecks, type CompiledTemplateView } from './CompiledChecks';
 import { labelOf } from './RLGym';
 import { templateTitle } from './templateTitle';
 import {
@@ -380,6 +380,11 @@ function EnvironmentPage({ vid }: { vid: string }) {
                     {q.failure_class ? ` · ${q.failure_class.replace('_', ' ')}` : ''} · mode{' '}
                     {q.mode.replace(/_/g, ' ')}
                   </small>
+                  {q.receipt_sha256 && (
+                    <small>
+                      Receipt SHA-256 <Hash value={q.receipt_sha256} />
+                    </small>
+                  )}
                   {data.can_requalify && <button onClick={requalify}>Re-qualify</button>}
                 </>
               ) : (
@@ -399,6 +404,10 @@ function EnvironmentPage({ vid }: { vid: string }) {
                 <small>From Studio&apos;s registry</small>
               </div>
               <dl className="kv">
+                <dt>Environment specification</dt>
+                <dd>
+                  <Hash value={data.spec_sha256} />
+                </dd>
                 <dt>Image</dt>
                 <dd>
                   <Hash value={data.image_digest} />
@@ -746,6 +755,12 @@ function useUrlFilter(name: string): [string, (v: string) => void] {
 }
 
 function Evaluators() {
+  const { ws } = useGym();
+  const registry = useData<{
+    registry_version: number;
+    registry_sha256: string;
+    evaluator_kinds: { kind: string; major_version: number }[];
+  }>(`${wsBase(ws)}/catalog/execution-capabilities`);
   const [tab, setTab] = useEvaluatorTab();
   return (
     <>
@@ -754,6 +769,28 @@ function Evaluators() {
         configuration versions arrive from Studio&apos;s S7 bindings; fix versions are made on a
         configuration&apos;s page. A run binds configurations by its project&apos;s rules.
       </small>
+      <section className="card">
+        <h4>Evaluator kind registry</h4>
+        <Loading data={registry.data} error={registry.error}>
+          {() =>
+            registry.data && (
+              <>
+                <p>
+                  Version {registry.data.registry_version} ·{' '}
+                  <Hash value={registry.data.registry_sha256} />
+                </p>
+                <ul>
+                  {registry.data.evaluator_kinds.map((kind) => (
+                    <li key={kind.kind}>
+                      <code>{kind.kind}</code> · major version {kind.major_version}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )
+          }
+        </Loading>
+      </section>
       <nav className="tabs" aria-label="Evaluator sections">
         {EVALUATOR_TABS.map((t) => (
           <a
@@ -1513,15 +1550,19 @@ function Templates() {
                       </Link>
                       <small>
                         {t.template_key} · Template ID {t.template_id} ·{' '}
-                        {t.mode === 'single_agent' ? 'Single agent' : 'Multi agent'} ·{' '}
-                        {t.criteria_count} criteria
+                        {t.compiled
+                          ? 'Compiled bundle'
+                          : t.mode === 'single_agent'
+                            ? 'Single agent'
+                            : 'Multi agent'}{' '}
+                        · {t.criteria_count} criteria
                       </small>
                     </td>
                     <td>
                       V{t.version} <Badge state={t.state} />
                     </td>
                     <td>
-                      {t.environments.map((e: any) => (
+                      {(t.environments ?? []).map((e: any) => (
                         <Env
                           key={e.alias}
                           ok={e.ok}
@@ -1530,11 +1571,14 @@ function Templates() {
                       ))}
                     </td>
                     <td>
-                      {t.used_by.map((p: any) => `${p.name} (${p.project_id})`).join(', ') || '—'}
+                      {(t.used_by ?? [])
+                        .map((p: any) => `${p.name} (${p.project_id})`)
+                        .join(', ') || '—'}
                     </td>
                     <td>
                       <small>
-                        Studio <Hash value={t.spec_sha256} />
+                        {t.compiled ? 'Bundle' : 'Studio'}{' '}
+                        <Hash value={t.bundle_sha256 ?? t.spec_sha256} />
                       </small>
                       <small>
                         Template <Hash value={t.template_sha256} />
@@ -1553,18 +1597,13 @@ function Templates() {
 }
 
 function TemplatePage({ tid, version }: { tid: string; version: string }) {
-  const { ws, say } = useGym();
-  const { data, error, reload } = useData<any>(
-    `${wsBase(ws)}/templates/${tid}/versions/${version}`,
-  );
-  const [summary, setSummary] = useState('');
-  const [evidence, setEvidence] = useState('');
-  const [edge, setEdge] = useState<EdgeParts>(emptyEdge);
-  const [failure, setFailure] = useState<GymApiError | null>(null);
+  const { ws } = useGym();
+  const { data, error } = useData<any>(`${wsBase(ws)}/templates/${tid}/versions/${version}`);
   const list_tcrit = useClientList<any>(data?.criteria, {
     name: 'tcrit',
     text: (r) => `${r.criterion_id ?? ''} ${r.rule ?? ''}`,
   });
+  if (data?.activation_id) return <CompiledTemplatePage view={data} />;
   return (
     <Loading data={data} error={error}>
       {() => (
@@ -1594,11 +1633,11 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
               ['criteria_can_bind', 'Every criterion can bind'],
               [
                 'known_case_tests_passed',
-                `Known-case tests passed (${data.checks.known_case_tests})`,
+                `Known-case tests passed (${data.checks?.known_case_tests ?? 'unavailable'})`,
               ],
             ].map(([k, label]) => (
               <div className="check" key={k}>
-                <i className={data.checks[k] ? 'ok' : 'no'}>{data.checks[k] ? '✓' : '✕'}</i>
+                <i className={data.checks?.[k] ? 'ok' : 'no'}>{data.checks?.[k] ? '✓' : '✕'}</i>
                 <span>{label}</span>
               </div>
             ))}
@@ -1613,7 +1652,7 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
             </div>
             <section className="card">
               <h4>Environments</h4>
-              {data.environments.map((e: any) => (
+              {(data.environments ?? []).map((e: any) => (
                 <Env
                   key={e.alias}
                   ok={e.ok}
@@ -1660,12 +1699,12 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
               <h4>Case dimensions</h4>
               <dl className="kv">
                 <dt>Application type</dt>
-                <dd>{data.case_dimensions.application_type.join(', ')}</dd>
+                <dd>{data.case_dimensions?.application_type?.join(', ') || 'Unavailable'}</dd>
                 <dt>Completeness</dt>
-                <dd>{data.case_dimensions.completeness.join(', ')}</dd>
+                <dd>{data.case_dimensions?.completeness?.join(', ') || 'Unavailable'}</dd>
                 <dt>Edge cases</dt>
                 <dd>
-                  {Object.entries(data.case_dimensions.edge_cases).map(([k, v]: any) => (
+                  {Object.entries(data.case_dimensions?.edge_cases ?? {}).map(([k, v]: any) => (
                     <small key={k}>
                       <code>{k}</code> · {v}
                     </small>
@@ -1675,7 +1714,7 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
             </section>
             <section className="card">
               <h4>Used by</h4>
-              {data.used_by.map((p: any) => (
+              {(data.used_by ?? []).map((p: any) => (
                 <div key={p.project_id}>
                   <Link href={`/gym/projects/${p.project_id}`}>{p.name}</Link> ·{' '}
                   <code>{p.project_id}</code> · <Badge state={p.state} />
@@ -1684,8 +1723,8 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
             </section>
             <section className="card">
               <h4>Inbox items for this template</h4>
-              {data.inbox_items.length === 0 && <small>None.</small>}
-              {data.inbox_items.map((i: any) => (
+              {!data.inbox_items?.length && <small>None.</small>}
+              {(data.inbox_items ?? []).map((i: any) => (
                 <small key={i.id}>
                   {i.studio_id ?? i.id} · {i.kind} · {i.summary} · {i.state}
                 </small>
@@ -1707,50 +1746,69 @@ function TemplatePage({ tid, version }: { tid: string; version: string }) {
                   ))}
                 </>
               )}
-              <h4>Send to Studio inbox (new case kind)</h4>
-              <small>
-                The current template version is final: the item changes nothing now and reaches
-                tasks only as a new template version.
-              </small>
-              <label>
-                Summary
-                <textarea value={summary} onChange={(e) => setSummary(e.target.value)} rows={2} />
-              </label>
-              <label>
-                Evidence (episodes, the case and why it is a new kind)
-                <input value={evidence} onChange={(e) => setEvidence(e.target.value)} />
-              </label>
-              <EdgeCaseForm value={edge} onChange={setEdge} lists={data.slice_lists ?? undefined} />
-              <button
-                disabled={!summary.trim() || !edgeReady(edge, true)}
-                onClick={async () => {
-                  setFailure(null);
-                  try {
-                    const item = await send('POST', `${wsBase(ws)}/inbox-items`, {
-                      kind: 'new_case_kind',
-                      template_id: data.template_id,
-                      version: data.version,
-                      summary,
-                      evidence: { why: evidence },
-                      edge_case: edgeBody(edge),
-                    });
-                    say(`New case kind item ${item.id} queued for Studio.`);
-                    setSummary('');
-                    setEdge(emptyEdge);
-                    reload();
-                  } catch (e) {
-                    setFailure(e as GymApiError);
-                  }
-                }}
-              >
-                Send to Studio inbox
-              </button>
-              <Failure error={failure} />
             </section>
           </main>
         </div>
       )}
     </Loading>
+  );
+}
+
+function CompiledTemplatePage({ view }: { view: CompiledTemplateView }) {
+  return (
+    <div className="work">
+      <aside>
+        <Link href="/gym/admin/templates">← Back to templates</Link>
+        <h4>Activation receipt</h4>
+        <dl className="kv">
+          <dt>Activation</dt>
+          <dd>
+            <code>{view.activation_id}</code>
+          </dd>
+          <dt>State</dt>
+          <dd>
+            <Badge state={view.state} />
+          </dd>
+          <dt>Template</dt>
+          <dd>
+            <code>
+              {view.template_id}@{view.version}
+            </code>
+          </dd>
+          <dt>Template SHA-256</dt>
+          <dd>
+            <Hash value={view.template_sha256} />
+          </dd>
+          <dt>Bundle SHA-256</dt>
+          <dd>
+            <Hash value={view.bundle_sha256} />
+          </dd>
+          <dt>Protocol SHA-256</dt>
+          <dd>
+            <Hash value={view.metric_protocol_ref.sha256} />
+          </dd>
+        </dl>
+      </aside>
+      <main>
+        <h3>
+          {view.template_key} · version {view.version}
+        </h3>
+        {view.checks.length > 0 && (
+          <section className="card">
+            <h4>Release checks</h4>
+            <ul>
+              {view.checks.map((issue, i) => (
+                <li key={i}>
+                  {issue.path ? `${issue.path} · ` : ''}
+                  {issue.message}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        <CompiledChecks view={view} />
+      </main>
+    </div>
   );
 }
 

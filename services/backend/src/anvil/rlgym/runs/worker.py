@@ -13,6 +13,8 @@ import socket
 import threading
 import time
 import uuid
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -24,6 +26,7 @@ from anvil.rlgym.enterprise_metrics import (
     citation_opportunity_cases,
     shown_ledger_projection,
 )
+from anvil.rlgym.live.gateway import AuthenticationRefused
 from anvil.rlgym.runs import (
     aliasing,
     clauses,
@@ -438,6 +441,11 @@ def prepare_runs(ws):
             driver = openenv.KIND if openenv.is_openenv(env) else "bridge"
             laned = lanes_on()
             try:
+                if run["manifest"].get("governed_v3") and driver != openenv.KIND:
+                    raise GymError(
+                        "CONTENT_BLOCKED",
+                        "Governed run no longer resolves the qualified Studio runtime",
+                    )
                 if driver == openenv.KIND:
                     why = startable(env, run["manifest"])
                     if why:
@@ -450,9 +458,7 @@ def prepare_runs(ws):
                     container = (
                         None
                         if laned
-                        else openenv.start_instance(
-                            run["id"], env, image["local_image_id"], at_reset
-                        )[0]
+                        else _start_openenv(c, ws, run["manifest"], run["id"], env, image, at_reset)
                     )
                 else:
                     image = images.build(c, vid)
@@ -546,6 +552,33 @@ def lanes_on():
     return os.environ.get("RLGYM_LANES", "on") != "off"
 
 
+def _start_openenv(c, ws, manifest, label, env, image, at_reset):
+    if manifest.get("governed_v3"):
+        from anvil.rlgym.v3 import governed_worker, native_metric_events, withheld_control
+
+        review = governed_worker.private_reviewer_inputs(c, ws, manifest, env)
+        metrics = governed_worker.private_metric_inputs(c, ws, manifest, env)
+        withheld = governed_worker.private_withheld_inputs(c, ws, manifest, env)
+        if review or metrics or withheld:
+            with TemporaryDirectory(prefix="adi-ordinary-runtime-") as private:
+                options = {}
+                if review:
+                    path = Path(private, "review.json")
+                    path.write_bytes(review[0])
+                    path.chmod(0o444)
+                    options["ordinary_review"] = (path, review[1])
+                if metrics:
+                    options["metric_events"] = native_metric_events.write_mount(
+                        Path(private), metrics
+                    )
+                if withheld:
+                    options["withheld"] = withheld_control.write_mount(Path(private), withheld)
+                return openenv.start_instance(
+                    label, env, image["local_image_id"], at_reset, **options
+                )[0]
+    return openenv.start_instance(label, env, image["local_image_id"], at_reset)[0]
+
+
 def _start_lane_instance(c, ws, lane):
     """Start one lane's instance from the run's environment version (the same image, digest and data as every other
     lane of the run). Returns the container name. Raises like prepare_runs' start."""
@@ -555,13 +588,17 @@ def _start_lane_instance(c, ws, lane):
     vid = manifest["environment"]["version_id"]
     env = c.execute("SELECT * FROM catalog.environment_versions WHERE id=%s", (vid,)).fetchone()
     label = f"{lane['run_id']}-{lane['system_id'][:12]}"
+    if manifest.get("governed_v3") and not openenv.is_openenv(env):
+        raise GymError(
+            "CONTENT_BLOCKED", "Governed run no longer resolves the qualified Studio runtime"
+        )
     if openenv.is_openenv(env):
         why = startable(env, manifest)
         if why:
             raise GymError("CONFLICT", why)
         at_reset = content.content_at_reset(manifest)
         image = openenv.resolve(c, vid, env, at_reset)
-        container, _ready = openenv.start_instance(label, env, image["local_image_id"], at_reset)
+        container = _start_openenv(c, ws, manifest, label, env, image, at_reset)
     else:
         image = images.build(c, vid)
         container = images.start_instance(label, image["local_image_id"])
@@ -573,7 +610,7 @@ def start_lanes(ws):
     instance. A lane whose instance can't start errors its own episodes only; the other lanes go on."""
     while True:
         with system_scope(ws) as c:
-            lanes.lock_starts(c, ws)
+            lanes.lock_lifecycle(c, ws)
             if lanes.active_count(c, ws) >= lanes.settings(c, ws)["max_lanes"]:
                 return
             lane = lanes.next_waiting(c, ws, _live_ok())
@@ -598,7 +635,7 @@ def start_lanes(ws):
                 )
                 c.rollback()
                 set_scope(c, ws)
-                lanes.lock_starts(c, ws)
+                lanes.lock_lifecycle(c, ws)
                 c.execute(
                     """UPDATE runs.episodes SET state='errored', last_error=%s
                        WHERE run_id=%s AND system_id=%s AND system_version=%s AND state='queued'""",
@@ -651,6 +688,7 @@ def finish_lanes(ws):
     """A lane with nothing left (or whose run ended or was cancelled, with nothing running) stops its instance and
     frees its slot."""
     with system_scope(ws) as c:
+        lanes.lock_lifecycle(c, ws)
         for lane in lanes.finished(c, ws):
             if lane["instance_id"]:
                 inst = c.execute(
@@ -746,6 +784,97 @@ def _context(ws, episode):
             (episode["task_import_id"],),
         ).fetchone()
     return run, manifest, instance, actor["content"] if actor else None
+
+
+def _execute_governed(ws, episode, run, manifest, instance, actor, session_factory):
+    from anvil.rlgym.live.agent import LiveCaller
+    from anvil.rlgym.v3 import governed_worker
+
+    started = time.monotonic()
+    deadline = started + run["episode_timeout_s"]
+    model = next(
+        item
+        for item in manifest["models"]
+        if item["system_id"] == episode["system_id"]
+        and item["version"] == episode["system_version"]
+    )
+    live = bool(model.get("live"))
+    if live != (run["execution_mode"] == "live"):
+        raise GymError(
+            "CONTENT_BLOCKED", "The governed episode provider differs from the sealed run mode"
+        )
+    caller = None
+    resolved_grading = None
+    if live:
+        if not governed_worker.provider_available([model]):
+            raise GymError(
+                "CONTENT_BLOCKED", "The governed live transport or private grader is unavailable"
+            )
+        with system_scope(ws) as c:
+            resolved_grading = governed_worker.resolve_live_grading(
+                c, ws, episode, manifest, (instance or {}).get("env")
+            )
+
+        def before_dispatch(reservation):
+            with system_scope(ws) as c:
+                _begin_live_dispatch(c, episode, reservation)
+
+        caller = LiveCaller(
+            GATEWAY_FACTORY(),
+            ws,
+            run["id"],
+            episode["id"],
+            model,
+            system_id=episode["system_id"],
+            lane_caps=_lane_caps(ws, manifest),
+            before_dispatch=before_dispatch,
+            deadline=deadline,
+            episode_try=episode["tries"],
+        )
+    if session_factory:
+        session = session_factory()
+    else:
+        if not openenv.is_openenv((instance or {}).get("env")):
+            raise GymError("CONTENT_BLOCKED", "Governed episode has no Studio OpenEnv instance")
+        session = openenv.OpenEnvSession(
+            instance["container"],
+            openenv.recipe(instance["env"], True),
+            deadline,
+            **(
+                {"metric_events_bound": True}
+                if resolved_grading
+                and episode["case_id"] in manifest.get("native_metric_opportunities", {})
+                else {}
+            ),
+        )
+    try:
+        with system_scope(ws) as c:
+            observed = governed_worker.perform(
+                c,
+                ws,
+                episode,
+                manifest,
+                actor or {},
+                session,
+                limits.for_run(manifest["template"])["tool_calls"],
+                **(
+                    {"live_provider": caller, "resolved_grading": resolved_grading}
+                    if caller is not None
+                    else {}
+                ),
+            )
+    finally:
+        session.close()
+    return {
+        **observed,
+        "synthetic": not live,
+        "tokens": {"in": caller.tokens_in, "out": caller.tokens_out}
+        if caller
+        else {"in": 0, "out": 0},
+        "cost_usd": float(caller.cost) if caller else 0,
+        "timings": {"wall_ms": int((time.monotonic() - started) * 1000)},
+        "case_review_evidence": observed.get("review_evidence") or [],
+    }
 
 
 def execute(episode, run, manifest, instance, actor, session_factory=None, episode_content=None):
@@ -1045,7 +1174,7 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 ):
                     metric_incidents.add(incident)
             entry = {"step": step, "tool": tool, "args": args, "observation": obs}
-            if metric_protocol and on_openenv:
+            if metric_protocol:
                 if trace_identity is not None:
                     entry["studio_trace_identity"] = trace_identity
                 if isinstance(metadata, dict) and metadata.get("schema") == TELEMETRY:
@@ -1486,19 +1615,26 @@ def run_episode(ws, episode, session_factory=None, score=True):
             not instance or not images.instance_alive(instance["container"])
         ):
             raise RuntimeError("environment instance is not running")
-        # E-022: the episode's pinned content (its task's and its case's), loaded and re-verified (CONTENT_BLOCKED if
-        # missing).
-        with system_scope(ws) as c:
-            episode_content = content.load_episode(c, ws, manifest["manifest"], episode)
-        bundle = execute(
-            episode,
-            run,
-            manifest,
-            instance,
-            actor,
-            session_factory,
-            episode_content=episode_content,
-        )
+        if manifest["manifest"].get("governed_v3"):
+            bundle = _execute_governed(
+                ws, episode, run, manifest["manifest"], instance, actor, session_factory
+            )
+            if "governed_metric_events" in bundle or "governed_withheld_control" in bundle:
+                bundle.update(episode_id=episode["id"], manifest_sha256=manifest["manifest_sha256"])
+        else:
+            # E-022: the episode's pinned content (its task's and its case's), loaded and re-verified (CONTENT_BLOCKED if
+            # missing).
+            with system_scope(ws) as c:
+                episode_content = content.load_episode(c, ws, manifest["manifest"], episode)
+            bundle = execute(
+                episode,
+                run,
+                manifest,
+                instance,
+                actor,
+                session_factory,
+                episode_content=episode_content,
+            )
     except (DatabaseLost, psycopg.OperationalError) as exc:
         # D-173: before the generic handler (DatabaseLost is a RuntimeError), whose own writes would need the database.
         return database_lost(ws, episode, run, exc)
@@ -1521,17 +1657,23 @@ def run_episode(ws, episode, session_factory=None, score=True):
         return "timed_out"
     except (RuntimeError, OSError, ValueError, KeyError, StopIteration, GymError) as exc:
         message = exc.message if isinstance(exc, GymError) else str(exc)
-        final = isinstance(exc, GymError) and exc.code in (
-            "LIVE_CAP",
-            "LIVE_EPISODE_CAP",
-            "LIVE_AMBIGUOUS",
-            "LIVE_DISABLED",
-            "RUN_LEASE_LOST",
-            "TASK_NO_INSTRUCTIONS",
-            # E-012: the pinned library revision can't be loaded or isn't what was served; retrying can't fix it.
-            "LIBRARY_REVISION_BLOCKED",
-            # E-022: pinned content missing from the store, or not what the engine loaded; retrying can't fix it.
-            "CONTENT_BLOCKED",
+        auth_refused = isinstance(exc, AuthenticationRefused)
+        final = (
+            auth_refused
+            or isinstance(exc, GymError)
+            and exc.code
+            in (
+                "LIVE_CAP",
+                "LIVE_EPISODE_CAP",
+                "LIVE_AMBIGUOUS",
+                "LIVE_DISABLED",
+                "RUN_LEASE_LOST",
+                "TASK_NO_INSTRUCTIONS",
+                # E-012: the pinned library revision can't be loaded or isn't what was served; retrying can't fix it.
+                "LIBRARY_REVISION_BLOCKED",
+                # E-022: pinned content missing from the store, or not what the engine loaded; retrying can't fix it.
+                "CONTENT_BLOCKED",
+            )
         )
         with system_scope(ws) as c:
             attempt = _leased_attempt(c, episode)
@@ -1540,6 +1682,8 @@ def run_episode(ws, episode, session_factory=None, score=True):
             dispatched = attempt["dispatch_started_at"] is not None
             if dispatched:
                 _settle_unresolved_dispatches(c, ws, episode)
+            if auth_refused and dispatched and run["execution_mode"] == "live":
+                lanes.stop_for_authentication(c, ws, episode, exc.provider_status)
             if dispatched and not final:
                 message = f"episode replay blocked after possible live dispatch: {message}"
             kept = keep_trajectory(ws, episode, exc, "errored", message)
@@ -1609,6 +1753,16 @@ def run_episode(ws, episode, session_factory=None, score=True):
                 bundle["synthetic"],
             ),
         )
+        if "governed_verdict" in bundle:
+            from anvil.rlgym.v3 import governed_worker
+
+            governed_worker.persist_verdict(c, ws, episode, bundle, ref)
+            _finish_attempt(c, episode, "sealed")
+            c.execute(
+                "UPDATE runs.episodes SET state='scored', lease_until=NULL WHERE id=%s",
+                (episode["id"],),
+            )
+            return "scored"
         _finish_attempt(c, episode, "sealed")
         c.execute(
             "UPDATE runs.episodes SET state='scoring', lease_until=NULL WHERE id=%s",
@@ -1676,7 +1830,9 @@ def score_pending(ws, limit=25):
         with system_scope(ws) as c:
             row = c.execute(
                 """SELECT e.id FROM runs.episodes e JOIN runs.sealed_evidence s ON s.episode_id=e.id
-                   WHERE e.workspace_id=%s AND e.state='scoring' ORDER BY s.sealed_at, e.id
+                   JOIN runs.run_manifests m ON m.run_id=e.run_id
+                   WHERE e.workspace_id=%s AND e.state='scoring' AND NOT (m.manifest ? 'governed_v3')
+                   ORDER BY s.sealed_at, e.id
                    LIMIT 1 FOR UPDATE OF e SKIP LOCKED""",
                 (ws,),
             ).fetchone()
@@ -1690,6 +1846,9 @@ def score_pending(ws, limit=25):
 def finish_runs(ws):
     finished = []
     with system_scope(ws) as c:
+        # Lane finalization locks the lane before its instance. Run finalization visits instances before lanes.
+        # Take their common lock before either set of rows to avoid opposite lock ordering across coordinators.
+        lanes.lock_lifecycle(c, ws)
         for run in c.execute(
             """SELECT r.* FROM runs.runs r WHERE r.workspace_id=%s AND r.state='running'
                AND NOT EXISTS (SELECT 1 FROM runs.episodes e WHERE e.run_id=r.id AND e.state IN ('queued','running','scoring'))
