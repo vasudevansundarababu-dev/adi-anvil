@@ -29,6 +29,7 @@ STATUS = {
     "NOT_FOUND": 404,
     "HASH_MISMATCH": 422,
     "TEMPLATE_NOT_ACTIVE": 409,
+    "USE_API_HANDOFF": 409,
     "BINDING_INCOMPATIBLE": 409,
     "ADMISSION_REFUSED": 409,
     "REGISTRY_UNAVAILABLE": 503,
@@ -39,6 +40,7 @@ STATUS = {
     "UNAUTHENTICATED": 401,
     "FORBIDDEN": 403,
     "CONFLICT": 409,
+    "ARCHIVED_SCHEMA": 409,
     "SIGNATURE_INVALID": 401,
     "KEY_MISSING": 422,
     "BUDGET_EXCEEDED": 409,
@@ -131,6 +133,8 @@ SERVICE_KEYS = {
 
 
 def service_client(request: Request):
+    from anvil.rlgym.admin.personal_tokens import PREFIX
+
     header = request.headers.get("authorization", "")
     if not header.lower().startswith("bearer "):
         return None
@@ -139,27 +143,16 @@ def service_client(request: Request):
         expected = os.environ.get(env_name)
         if expected and secrets.compare_digest(presented, expected):
             return client
+    if presented.startswith(PREFIX):
+        return None
     raise GymError("UNAUTHENTICATED", "Unknown service client key")
 
 
-@contextmanager
-def scope(request: Request, slug: str, services=(), people=True):
-    """Authenticate the caller, check workspace membership, open one scoped transaction."""
-    client = service_client(request)
-    if client is not None:
-        if client not in services:
-            raise GymError("FORBIDDEN", f"Client {client} may not call this route")
-        with _connect() as c:
-            ws = workspace_row(c, slug)
-            _scope(c, ws["id"])
-            yield Ctx(c, ws, Actor(client, "service", client))
-        return
-    if not people:
-        raise GymError("UNAUTHENTICATED", "Service client key required")
+def _session_identity(request):
     try:
-        user = auth.identity(request)
+        return auth.identity(request)
     except psycopg.OperationalError:
-        # The sign-in lookup couldn't reach the database (after its retries): a server problem, never "signed out".
+        # A connection failure is a server problem, never a signed-out response.
         raise GymError(
             "DATABASE_UNAVAILABLE", "The database is not answering; try again in a moment"
         ) from None
@@ -169,19 +162,43 @@ def scope(request: Request, slug: str, services=(), people=True):
             "UNAUTHENTICATED" if status == 401 else "FORBIDDEN",
             getattr(exc, "detail", "Sign in required"),
         ) from None
+
+
+@contextmanager
+def scope(request: Request, slug: str, services=(), people=True):
+    """Authenticate the caller, check workspace membership, open one scoped transaction."""
+    from anvil.rlgym.admin import personal_tokens
+    from anvil.rlgym.v3.archive import check_path
+
+    client = service_client(request)
+    if client is not None:
+        if client not in services:
+            raise GymError("FORBIDDEN", f"Client {client} may not call this route")
+        with _connect() as c:
+            ws = workspace_row(c, slug)
+            _scope(c, ws["id"])
+            ctx = Ctx(c, ws, Actor(client, "service", client))
+            check_path(ctx, request)
+            yield ctx
+        return
+    if not people:
+        raise GymError("UNAUTHENTICATED", "Service client key required")
+    personal = personal_tokens.presented(request)
+    user = _session_identity(request) if personal is None else None
     with _connect() as c:
         ws = workspace_row(c, slug)
-        member = c.execute(
-            "SELECT * FROM admin.membership(%s,%s)", (ws["id"], user["id"])
-        ).fetchone()
-        if not member or member["status"] != "active":
-            raise GymError("TENANT_SCOPE_VIOLATION", "Not in this workspace")
-        _scope(c, ws["id"])
-        c.execute(
-            "UPDATE admin.users SET last_seen_at=now() WHERE workspace_id=%s AND id=%s",
-            (ws["id"], user["id"]),
-        )
-        yield Ctx(
+        if personal is not None:
+            _scope(c, ws["id"])
+            user = member = personal_tokens.authenticate(c, personal, workspace=ws["id"])
+            require(user, "UNAUTHENTICATED", "Invalid or expired personal token")
+        else:
+            member = c.execute(
+                "SELECT * FROM admin.membership(%s,%s)", (ws["id"], user["id"])
+            ).fetchone()
+            if not member or member["status"] != "active":
+                raise GymError("TENANT_SCOPE_VIOLATION", "Not in this workspace")
+            _scope(c, ws["id"])
+        ctx = Ctx(
             c,
             ws,
             Actor(
@@ -192,6 +209,12 @@ def scope(request: Request, slug: str, services=(), people=True):
                 member["binding_approver"],
             ),
         )
+        check_path(ctx, request)
+        c.execute(
+            "UPDATE admin.users SET last_seen_at=now() WHERE workspace_id=%s AND id=%s",
+            (ws["id"], user["id"]),
+        )
+        yield ctx
 
 
 @contextmanager

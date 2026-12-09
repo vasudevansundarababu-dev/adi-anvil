@@ -970,6 +970,135 @@ function ModelSets() {
   );
 }
 
+type PersonalToken = {
+  id: string;
+  name: string;
+  issued_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+};
+
+function PersonalTokens({ ws }: { ws: string }) {
+  const endpoint = `${wsBase(ws)}/personal-api-tokens`;
+  const { data, error, reload } = useData<PersonalToken[]>(endpoint);
+  const [name, setName] = useState('');
+  const [expiry, setExpiry] = useState('');
+  const [token, setToken] = useState('');
+  const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<GymApiError | null>(null);
+
+  async function issue() {
+    setPending(true);
+    setFailure(null);
+    try {
+      const issued = await send('POST', endpoint, {
+        name,
+        expires_at: new Date(expiry).toISOString(),
+      });
+      setToken(issued.token ?? '');
+      setName('');
+      setExpiry('');
+      reload();
+    } catch (e) {
+      setFailure(e as GymApiError);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function revoke(id: string) {
+    setPending(true);
+    setFailure(null);
+    try {
+      await send('POST', `${endpoint}/${id}/revoke`, {});
+      setToken('');
+      reload();
+    } catch (e) {
+      setFailure(e as GymApiError);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <section className="panel">
+      <h2>Personal API tokens</h2>
+      <form
+        className="toolbar"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void issue();
+        }}
+      >
+        <label>
+          Name
+          <input value={name} maxLength={100} required onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label>
+          Expires
+          <input
+            type="datetime-local"
+            value={expiry}
+            required
+            onChange={(e) => setExpiry(e.target.value)}
+          />
+        </label>
+        <button className="primary" type="submit" disabled={pending || Boolean(token)}>
+          Issue token
+        </button>
+      </form>
+      {token && (
+        <div className="toolbar">
+          <label>
+            Copy this token now. It is shown once.
+            <input readOnly value={token} onFocus={(event) => event.target.select()} />
+          </label>
+          <button onClick={() => setToken('')}>Done</button>
+        </div>
+      )}
+      <Failure error={failure} />
+      <Loading data={data} error={error}>
+        {() => (
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Expires</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(data ?? []).map((item) => {
+                const expires = new Date(item.expires_at);
+                const status = item.revoked_at
+                  ? 'Revoked'
+                  : expires.getTime() <= Date.now()
+                    ? 'Expired'
+                    : 'Active';
+                return (
+                  <tr key={item.id}>
+                    <td>{item.name}</td>
+                    <td>{expires.toLocaleString()}</td>
+                    <td>{status}</td>
+                    <td>
+                      {status === 'Active' && (
+                        <button disabled={pending} onClick={() => void revoke(item.id)}>
+                          Revoke
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </Loading>
+    </section>
+  );
+}
+
 export function Keys() {
   const { ws, me, say } = useGym();
   // B: search (masked fields only) and page kept in the URL; 25 per page.
@@ -1006,6 +1135,7 @@ export function Keys() {
   }
   return (
     <>
+      {me.profile === 'admin' && <PersonalTokens ws={ws} />}
       <div className="toolbar">
         <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search keys" />
         <small>

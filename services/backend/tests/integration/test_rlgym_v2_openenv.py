@@ -6,6 +6,7 @@ identity from the image's own labels and skips when no such image is present. No
 qualification and episodes run in containers with no network."""
 
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -18,30 +19,37 @@ from test_rlgym_v2 import person, ws  # noqa: F401
 from test_rlgym_v2_registry import _event
 
 from anvil.config import setting
+from anvil.rlgym import integrations
 from anvil.rlgym.catalog import registry
 from anvil.rlgym.common import emit, system_scope
 from anvil.rlgym.runs import images, openenv
 
-LABEL = "ai.adi-labs.utility.environment-key=golden-kyc-openenv"
+LABEL = "ai.adi-labs.utility.environment-key"
 
 
 def _studio_image():
+    pinned = os.environ.get("ANVIL_TEST_STUDIO_OPENENV_IMAGE")
     if not shutil.which("docker") or not images.docker_status()[0]:
+        assert not pinned, "The pinned OpenEnv fixture requires Docker"
         return None
     ids = subprocess.run(
-        ["docker", "images", "-q", "--no-trunc", "--filter", f"label={LABEL}"],
+        ["docker", "images", "-q", "--no-trunc", "--filter", f"label={LABEL}=golden-kyc-openenv"],
         capture_output=True,
         text=True,
         check=False,
     ).stdout.split()
-    if not ids:
+    if not ids and not pinned:
         return None
     meta = json.loads(
         subprocess.run(
-            ["docker", "image", "inspect", ids[0]], capture_output=True, text=True, check=True
+            ["docker", "image", "inspect", pinned or ids[0]],
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout
     )[0]
     labels = meta["Config"]["Labels"]
+    assert labels[LABEL] == "golden-kyc-openenv"
     return {
         "id": meta["Id"],
         "port": int(next(iter(meta["Config"]["ExposedPorts"])).split("/")[0]),
@@ -96,6 +104,14 @@ def _version(vid, seed=None):
 def _mirror(monkeypatch, version):
     reg = f"http://127.0.0.1:8060/it-{uuid.uuid4().hex[:8]}"
     monkeypatch.setattr(registry, "registry_id", lambda: reg)
+
+    def version_record(path, *, base, timeout=10):
+        assert path == f"/versions/{version['id']}" and base == reg
+        return version
+
+    # The synthetic release has a baked fixture image and no remote content record.
+    monkeypatch.setattr(integrations, "registry_get", version_record)
+    monkeypatch.setattr(registry, "registry_get", version_record)
     with system_scope() as c:
         assert registry.apply_event(c, _event(1, "version.registered", version), "webhook")
     return reg
@@ -216,7 +232,7 @@ def test_b1_mock_agents_use_studios_operations():
     """OpenEnv B1: the mock agents speak Studio's own operations. Studio's generator gives each product the same
     cycle of five (ready, name mismatch, expired ID, screening, no proof of address), so the expected recommendation
     of case n is known without reading a reference. Diligent matches all; skips-screening misses only the screening
-    cases; no call is refused by the simulator."""
+    cases. Later images reject the two legacy no-argument reads and the policy must recover with scoped reads."""
     from anvil.rlgym.systems import mock_provider
 
     if not _has_operation("recommend"):
@@ -237,13 +253,26 @@ def test_b1_mock_agents_use_studios_operations():
                 for n in range(1, 6):
                     cid = f"kyc-{product}-{n:03d}"
                     s = openenv.OpenEnvSession(container, rec, time.monotonic() + 120)
-                    s.request({"op": "reset"})
+                    assert s.request({"op": "reset", "case_id": cid})["ok"]
                     policy = mock_provider.agent(
                         profile, "", f"{cid}:t:1:None", world="studio-openenv", application_id=cid
                     )
                     act = next(policy)
                     while "final" not in act:
                         obs = s.request({"op": "call", "tool": act["tool"], "args": act["args"]})
+                        if (
+                            obs.get("error") == "SCHEMA_INVALID"
+                            and not act["args"]
+                            and act["tool"] in {"application.read", "documents.list"}
+                        ):
+                            scoped = (
+                                "application.read"
+                                if act["tool"] == "application.read"
+                                else "parties.list"
+                            )
+                            act = policy.send(obs)
+                            assert act == {"tool": scoped, "args": {"application_id": cid}}
+                            continue
                         assert obs["ok"], (profile, cid, act["tool"], obs)
                         act = policy.send(obs)
                     end = s.request({"op": "state"})
