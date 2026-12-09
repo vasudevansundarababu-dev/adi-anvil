@@ -314,3 +314,33 @@ def test_first_auth_refusal_stops_only_its_lane(owner, ws, live_run, status, mon
     else:
         assert notes["m1"]["state"] == "active" and notes["m1"]["queued"] == 1
         assert not notes["m1"]["note"]
+
+
+def test_owner_selected_lanes_reserve_against_frozen_allocations_and_run_budget(owner, ws):
+    run = seed_run(owner, ws, models=[("m1", "m1"), ("m2", "m2")], cases=["only"], budget="0.50")
+    first = seed_approval(owner, ws, total=1, per_run="0.50", model="model-1")
+    second = seed_approval(owner, ws, total=1, per_run="0.50", model="model-2")
+    caps = worker._lane_caps(
+        ws,
+        {
+            "owner_selection": True,
+            "models": [
+                {"system_id": "m1", "live": {"run_allocation_usd": "0.40"}},
+                {"system_id": "m2", "live": {"run_allocation_usd": "0.10"}},
+            ],
+        },
+    )
+
+    def hold(pin, system, amount):
+        return approvals.reserve(
+            ws, pin, Decimal(amount), "agent", run_id=run, system_id=system, lane_caps=caps
+        )
+
+    assert hold(first, "m1", "0.30")
+    assert hold(first, "m1", "0.11") is None
+    assert hold(second, "m2", "0.11") is None
+    assert hold(second, "m2", "0.10")
+    assert hold(first, "m1", "0.10")
+    assert hold(first, "m1", "0.01") is None
+    with system_scope(ws) as c:
+        assert approvals.held(c, ws, run_id=run) == Decimal("0.50")

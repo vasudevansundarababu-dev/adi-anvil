@@ -531,6 +531,8 @@ def prepare_runs(ws):
 
 def _lane_caps(ws, m):
     """E-017 fairness: the per-run cap of each live model's approval in the run (one entry per lane)."""
+    if m.get("owner_selection") is True:
+        return {model["system_id"]: model["live"]["run_allocation_usd"] for model in m["models"]}
     ids = [(x.get("live") or {}).get("approval_id") for x in m.get("models") or []]
     ids = [i for i in ids if i]
     if not ids:
