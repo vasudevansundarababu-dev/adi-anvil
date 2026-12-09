@@ -4,7 +4,6 @@ import pytest
 
 from anvil.rlgym.projects import service
 
-
 BUNDLE = "b" * 64
 PROTOCOL = "c" * 64
 
