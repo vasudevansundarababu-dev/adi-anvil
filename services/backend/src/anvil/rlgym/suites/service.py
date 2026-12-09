@@ -557,8 +557,8 @@ def _write_plan(c, ws, sv_id, plan, catalog, source="manual", ai=None):
     c.execute("DELETE FROM suites.data_plans WHERE suite_version_id=%s", (sv_id,))
     c.execute(
         """INSERT INTO suites.data_plans(suite_version_id,workspace_id,sample_size,stratify_by,completeness_quotas,required_edges,sampling_seed,
-             missing_policy,source,ai_suggested,case_set_name,untagged_cases,own_cases,enterprise_metrics)
-           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+             missing_policy,source,ai_suggested,case_set_name,untagged_cases,own_cases,enterprise_metrics,governed_scope)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (
             sv_id,
             ws,
@@ -574,9 +574,13 @@ def _write_plan(c, ws, sv_id, plan, catalog, source="manual", ai=None):
             bool(plan.get("untagged_cases")),
             Jsonb(plan["own_cases"]) if plan.get("own_cases") else None,
             Jsonb(plan["enterprise_metrics"]) if plan.get("enterprise_metrics") else None,
+            Jsonb(plan["governed_scope"]) if plan.get("governed_scope") else None,
         ),
     )
-    for cell in compute_cells(plan, catalog, _task_types(c, sv_id)):
+    cells = (
+        [] if plan.get("governed_scope") else compute_cells(plan, catalog, _task_types(c, sv_id))
+    )
+    for cell in cells:
         c.execute(
             """INSERT INTO suites.data_plan_cells(suite_version_id,workspace_id,cell_key,dimension_values,quota_kind,quota_value,quota,available)
                VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
@@ -1065,7 +1069,9 @@ def create_suite(c, ws, actor, pid, name, from_default=True, is_default=False):
         _default_bindings(c, ws, pid, sv_id)
         plan, ts = None, None
     env, catalog = _catalog_for(c, ws, pid, sv_id)
-    plan_body = DEFAULT_PLAN if not plan else {k: plan[k] for k in DEFAULT_PLAN}
+    plan_body = (
+        DEFAULT_PLAN if not plan else {k: plan[k] for k in (*DEFAULT_PLAN, "governed_scope")}
+    )
     if not plan and env:
         plan_body = sized_to_catalog(plan_body, catalog)
     edges = _edge_cases(c, ws, pid)
@@ -1133,7 +1139,8 @@ def new_draft(c, ws, actor, pid, suite_id):
         _default_bindings(c, ws, pid, sv_id)
         plan, ts = None, None
     env, catalog = _catalog_for(c, ws, pid, sv_id)
-    _write_plan(c, ws, sv_id, {k: plan[k] for k in DEFAULT_PLAN} if plan else DEFAULT_PLAN, catalog)
+    plan_body = {k: plan[k] for k in (*DEFAULT_PLAN, "governed_scope")} if plan else DEFAULT_PLAN
+    _write_plan(c, ws, sv_id, plan_body, catalog)
     if latest:
         # Keep lowered quotas and inbox links from the saved version, re-checked against today's data.
         for cell in c.execute(
@@ -1205,6 +1212,8 @@ def plan_content(plan):
             out["case_ids_sha256"] = sha(plan["own_cases"]["ordered_case_ids"])
     if plan.get("enterprise_metrics"):
         out["enterprise_metrics"] = plan["enterprise_metrics"]
+    if plan.get("governed_scope"):
+        out["governed_scope"] = plan["governed_scope"]
     return out
 
 
@@ -1257,6 +1266,25 @@ def _content(c, sv_id):
 
 def save(c, ws, actor, sv_id):
     sv = _draft(c, ws, sv_id)
+    current = c.execute(
+        "SELECT governed_scope,enterprise_metrics FROM suites.data_plans WHERE workspace_id=%s AND suite_version_id=%s",
+        (ws, sv_id),
+    ).fetchone()
+    current_scope = (current or {}).get("governed_scope")
+    if current_scope:
+        from anvil.rlgym.v3 import suite_plan
+
+        activation = _verified_protocol_activation(c, ws, sv, current_scope["bundle_sha256"])
+        body = {
+            key: current_scope[key]
+            for key in ("release_sha256", "variant_mix", "attempts", "memory_snapshot")
+        }
+        scope, protocol = suite_plan.resolve(c, ws, sv, body, activation)
+        require(
+            scope == current_scope and protocol == current["enterprise_metrics"],
+            "CONFLICT",
+            "Project bindings changed. Refresh the exact suite selection before saving.",
+        )
     _, catalog = _catalog_for(c, ws, sv["project_id"], sv_id)
     _refresh_availability(c, ws, sv_id, catalog)
     check = checklist(c, ws, sv)
@@ -1343,6 +1371,18 @@ def patch(c, ws, actor, sv_id, body):
     """Draft edits: bindings, criterion bindings, data plan, lower/lower-all, Trust & Safety settings and categories."""
     sv = _draft(c, ws, sv_id)
     pid = sv["project_id"]
+    draft_plan = body.get("data_plan", {})
+    require(isinstance(draft_plan, dict), "VALIDATION_FAILED", "The data plan must be an object")
+    if "enterprise_metrics" in draft_plan:
+        project = c.execute(
+            "SELECT config FROM projects.projects WHERE workspace_id=%s AND project_id=%s",
+            (ws, pid),
+        ).fetchone()
+        require(
+            not ((project or {}).get("config") or {}).get("bundle_sha256"),
+            "CONFLICT",
+            "Load a v3 suite protocol from its exact Studio compiled bundle",
+        )
     if "bindings" in body:
         for b in body["bindings"]:
             kind = b.get("rule_kind", "project_rule")
@@ -1404,7 +1444,7 @@ def patch(c, ws, actor, sv_id, body):
         plan = c.execute(
             "SELECT * FROM suites.data_plans WHERE suite_version_id=%s", (sv_id,)
         ).fetchone()
-        _write_plan(c, ws, sv_id, {k: plan[k] for k in DEFAULT_PLAN}, catalog)
+        _write_plan(c, ws, sv_id, {k: plan[k] for k in (*DEFAULT_PLAN, "governed_scope")}, catalog)
     if "criterion_bindings" in body:
         for b in body["criterion_bindings"]:
             kind = b.get("rule_kind", "project_rule")
@@ -1439,7 +1479,33 @@ def patch(c, ws, actor, sv_id, body):
         current = c.execute(
             "SELECT * FROM suites.data_plans WHERE suite_version_id=%s", (sv_id,)
         ).fetchone()
-        plan = {**{k: current[k] for k in DEFAULT_PLAN}, **body["data_plan"]}
+        plan = {k: current[k] for k in DEFAULT_PLAN}
+        if "variant_mix" in draft_plan:
+            from anvil.rlgym.v3 import suite_plan
+
+            activation = _verified_protocol_activation(c, ws, sv, allow_unbound=True)
+            environment = activation["protocol"]["environment_version"]
+            _pin_governed_draft_inputs(c, ws, sv_id, pid, environment)
+            scope, protocol = suite_plan.resolve(c, ws, sv, draft_plan, activation)
+            plan.update(
+                sample_size=len(scope["cases"]),
+                governed_scope=scope,
+                enterprise_metrics=protocol,
+                own_cases=None,
+                untagged_cases=False,
+            )
+        else:
+            require(
+                not current.get("governed_scope"),
+                "VALIDATION_FAILED",
+                "Use the exact release variant mix when editing a governed suite",
+            )
+            require(
+                "governed_scope" not in draft_plan,
+                "VALIDATION_FAILED",
+                "Only verified release scope can be stored",
+            )
+            plan.update(draft_plan)
         _write_plan(
             c, ws, sv_id, plan, catalog, body.get("plan_source", "manual"), body.get("ai_suggested")
         )
@@ -1518,6 +1584,188 @@ def patch(c, ws, actor, sv_id, body):
         details={"sections": sorted(k for k in body if k != "ai_suggested")},
     )
     return view(c, ws, sv_id)
+
+
+def _pin_governed_draft_inputs(c, ws, sv_id, project_id, environment):
+    from anvil.rlgym.catalog import registry
+
+    registered = c.execute(
+        "SELECT state FROM catalog.environment_versions WHERE id=%s", (environment,)
+    ).fetchone()
+    receipts = registry.latest_receipts(c, environment, limit=1) if registered else []
+    require(
+        registered
+        and registered["state"] == "qualified"
+        and receipts
+        and receipts[0]["result"] == "qualified",
+        "ADMISSION_REFUSED",
+        "The Studio protocol must name an independently qualified environment",
+    )
+    # Verified v3 imports are admitted only to a governed data plan. Its resolver checks each task's exact
+    # dataset, release coverage rows and selection eligibility within this transaction.
+    c.execute(
+        """INSERT INTO suites.suite_tasks(suite_version_id,workspace_id,task_import_id)
+           SELECT %s,workspace_id,id FROM projects.task_imports
+           WHERE workspace_id=%s AND project_id=%s AND state='verified'
+             AND starts_with(package_ref, 'authoring-export:')
+           ON CONFLICT DO NOTHING""",
+        (sv_id, ws, project_id),
+    )
+    c.execute(
+        """UPDATE suites.suite_versions SET planned_on_env_version=%s
+           WHERE id=%s AND workspace_id=%s AND state='draft'""",
+        (environment, sv_id, ws),
+    )
+
+
+def _verified_protocol_activation(c, ws, sv, bundle_pin=None, *, allow_unbound=False):
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.v3.compiled_bundle import bundle_sha256
+
+    activation = c.execute(
+        """SELECT b.bundle_sha256,b.protocol_sha256,b.envelope,b.protocol,b.receipt,b.artifacts,
+                  p.config->'authoring_export'->'owner_task_binding' owner_task_binding
+           FROM projects.projects p JOIN catalog.compiled_bundles b
+             ON b.workspace_id=p.workspace_id AND b.template_id=p.template_id AND b.version=p.template_version
+            AND b.bundle_sha256=p.config->>'bundle_sha256'
+           WHERE p.workspace_id=%s AND p.project_id=%s""",
+        (ws, sv["project_id"]),
+    ).fetchone()
+    require(activation, "NOT_FOUND", "This project has no verified Studio compilation")
+    require(
+        not activation.get("owner_task_binding"),
+        "CONTENT_BLOCKED",
+        "The verified owner binding needs its own saved-suite protocol path",
+    )
+    envelope, protocol = activation["envelope"], activation["protocol"]
+    bundle_pin = bundle_pin or activation["bundle_sha256"]
+    require(
+        activation["receipt"]["state"] == "active"
+        and bundle_pin == activation["bundle_sha256"] == bundle_sha256(envelope)
+        and jcs_sha256(protocol)
+        == activation["protocol_sha256"]
+        == envelope["metric_protocol_ref"]["sha256"]
+        and protocol["studio_evidence_sha256"] == bundle_pin,
+        "HASH_MISMATCH",
+        "Suite protocol does not match the project's verified Studio activation",
+    )
+    require(
+        not sv["planned_on_env_version"]
+        or (allow_unbound and sv["state"] == "draft" and sv["planned_on_env_version"] == "pending")
+        or protocol["environment_version"] == sv["planned_on_env_version"],
+        "VALIDATION_FAILED",
+        "The Studio protocol pins a different environment version",
+    )
+    return activation
+
+
+def load_studio_metric_protocol(c, ws, sv_id, bundle_pin):
+    """Reuse the verified compile read to pin a draft without accepting uploaded protocol bytes."""
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.v3.suite_plan import scoped_protocol
+
+    sv = _draft(c, ws, sv_id)
+    activation = _verified_protocol_activation(c, ws, sv, bundle_pin)
+    protocol = activation["protocol"]
+    plan = c.execute(
+        "SELECT governed_scope FROM suites.data_plans WHERE workspace_id=%s AND suite_version_id=%s",
+        (ws, sv_id),
+    ).fetchone()
+    scope = (plan or {}).get("governed_scope")
+    if scope:
+        require(
+            scope["bundle_sha256"] == activation["bundle_sha256"]
+            and scope["source_protocol_sha256"] == activation["protocol_sha256"],
+            "HASH_MISMATCH",
+            "The selected suite pins a different source protocol",
+        )
+        protocol = scoped_protocol(protocol, [row["case_id"] for row in scope["cases"]])
+        require(
+            jcs_sha256(protocol) == scope["protocol_sha256"],
+            "HASH_MISMATCH",
+            "The scoped protocol changed",
+        )
+    saved = c.execute(
+        """UPDATE suites.data_plans SET enterprise_metrics=%s
+           WHERE workspace_id=%s AND suite_version_id=%s RETURNING suite_version_id""",
+        (Jsonb(protocol), ws, sv_id),
+    ).fetchone()
+    require(saved, "NOT_FOUND", "Suite data plan not found")
+    return {
+        "bundle_sha256": bundle_pin,
+        "protocol_sha256": jcs_sha256(protocol),
+        **({"source_protocol_sha256": scope["source_protocol_sha256"]} if scope else {}),
+    }
+
+
+def compiled_reference(c, ws, actor, sv_id):
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.projects.service import get_project_row, project_compilation
+    from anvil.rlgym.v3.compiled_bundle import review_tables
+
+    sv = _sv(c, ws, sv_id)
+    project = get_project_row(c, ws, sv["project_id"])
+    if not (project.get("config") or {}).get("bundle_sha256"):
+        return None
+    require(
+        actor.kind == "person" and actor.profile == "admin",
+        "FORBIDDEN",
+        "Only workspace Admins can view compiled expected truth",
+    )
+    activation = project_compilation(c, ws, project)
+    plan = (
+        c.execute(
+            "SELECT enterprise_metrics FROM suites.data_plans WHERE workspace_id=%s AND suite_version_id=%s",
+            (ws, sv_id),
+        ).fetchone()
+        or {}
+    )
+    protocol = plan.get("enterprise_metrics")
+    if not activation or not protocol:
+        return {"cases": [], "unavailable": "The suite has no verified compiled protocol."}
+    envelope = activation["envelope"]
+    require(
+        jcs_sha256(protocol) == envelope["metric_protocol_ref"]["sha256"],
+        "HASH_MISMATCH",
+        "The suite protocol differs from the pinned Studio protocol",
+    )
+    tables = review_tables(activation)
+    if not project.get("test_only") or not tables.get("dry_run", {}).get("synthetic_control"):
+        return {
+            "cases": [],
+            "unavailable": "Verified case-truth pins are unavailable on this suite.",
+        }
+    truth_by_case = {
+        item["truth"]["case_id"]: item["truth"]
+        for item in tables.get("fixture_replay", {}).get("cases", [])
+    }
+    cases = []
+    for item in protocol["cases"]:
+        case_id = item["case_id"]
+        truth = truth_by_case.get(case_id)
+        if truth:
+            cases.append(
+                {
+                    "case_id": case_id,
+                    "truth_sha256": jcs_sha256(truth),
+                    "decision": truth["decision"],
+                    "expected": truth["expected"],
+                }
+            )
+    audit(
+        c,
+        ws,
+        actor,
+        "suite.compiled_reference_viewed",
+        str(sv_id),
+        details={"case_count": len(cases)},
+    )
+    return {
+        "cases": cases,
+        "unavailable": None
+        if cases
+        else "The pinned bundle has no reference cases for this suite.",
+    }
 
 
 GENERATOR_GATEWAY = None  # tests set a fake gateway factory
@@ -1933,18 +2181,20 @@ def view(c, ws, sv_id):
         if rows and tasks and plan
         else {}
     )
-    test_only = bool(
-        (
-            c.execute(
-                "SELECT test_only FROM projects.projects WHERE workspace_id=%s AND project_id=%s",
-                (ws, pid),
-            ).fetchone()
-            or {}
-        ).get("test_only")
+    project = (
+        c.execute(
+            "SELECT test_only,config FROM projects.projects WHERE workspace_id=%s AND project_id=%s",
+            (ws, pid),
+        ).fetchone()
+        or {}
     )
+    bundle_pin = (project.get("config") or {}).get("bundle_sha256")
+    cohort_counts = _compiled_cohort_counts(c, ws, pid, plan) if bundle_pin else None
     return {
         **sv,
-        "test_only": test_only,
+        "test_only": bool(project.get("test_only")),
+        **({"compiled_bundle_sha256": bundle_pin} if bundle_pin else {}),
+        **({"compiled_cohorts": cohort_counts} if cohort_counts is not None else {}),
         "bindings": bindings,
         "criteria": criteria,
         "plan": plan,
@@ -2000,6 +2250,40 @@ def view(c, ws, sv_id):
         else f"{sv['suite_id']} (draft)",
         # E-008 / D-047: read-only header facts (version picker, environment and why, run size, leaderboard, changes).
         "header": header.header(c, ws, sv),
+    }
+
+
+def _compiled_cohort_counts(c, ws, pid, plan):
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.projects.service import get_project_row, project_compilation
+    from anvil.rlgym.v3.compiled_bundle import review_tables, variant_counts
+
+    protocol = (plan or {}).get("enterprise_metrics")
+    if not protocol:
+        return None
+    activation = project_compilation(c, ws, get_project_row(c, ws, pid))
+    if (
+        not activation
+        or jcs_sha256(protocol) != activation["envelope"]["metric_protocol_ref"]["sha256"]
+    ):
+        return None
+    tables = review_tables(activation)
+    coverage = {row["row_id"]: row for row in tables.get("coverage", [])}
+    dry_run = tables.get("dry_run", {})
+    case_rows = {row["case_id"]: row["row_id"] for row in dry_run.get("ordinary_cases", [])}
+    ids = [item["case_id"] for item in protocol["cases"]]
+    rows = [coverage[row_id] for case_id in ids if (row_id := case_rows.get(case_id)) in coverage]
+    explicit = variant_counts(tables, ids)
+    if len(rows) != len(ids):
+        return (
+            None if explicit is None else {"ordered_cases": len(ids), **explicit, "held_out": None}
+        )
+    return {
+        "ordered_cases": len(ids),
+        "withheld": sum(bool(row["withheld_tools"]) for row in rows),
+        "injection": sum(row["injection"] for row in rows),
+        "held_out": sum(row["held_out"] for row in rows),
+        **(explicit or {}),
     }
 
 
