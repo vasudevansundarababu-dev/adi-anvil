@@ -1,6 +1,15 @@
 --- a/gym-native-pilot-registry.py
 +++ b/gym-native-pilot-registry.py
-@@ -43,7 +43,10 @@
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env python3
+ """Start the provider-off, disposable native Gym registry peer and offer a local Studio exec handoff."""
+ from datetime import datetime, timezone
+-from hashlib import file_digest
++from hashlib import file_digest, sha256
+ import json
+ import os
+ from pathlib import Path
+@@ -43,7 +43,14 @@
      "1b635be145364bd5e877ae85d5ff71063d4d764d",
      "70beb31b5d9eddfc6b16c0aaa08a3b8d7ba2aae2",
      "6dffdec1701975846d01e5b01e6e0fa4473af5d1",
@@ -8,10 +17,14 @@
  }
 +A223_HEAD = "6dffdec1701975846d01e5b01e6e0fa4473af5d1"
 +A235_HEAD = "5269380ce9a2cc22d9383696ba9aa82fcad3c539"
++A235_STOP_AT = datetime.fromisoformat("2026-12-12T01:00:00+00:00")
++A235_ROOT_PATH_SHA256 = "80d68c61ac69e79a7dbecfe95ab17e5d3ec061a8550996fdcbae376f0ea607df"
++A235_WEB_ASSET = "/_next/static/chunks/app/gym/%5B%5B...path%5D%5D/page-0d03018bdb305b4d.js"
++A235_WEB_ASSET_SHA256 = "3f0b836967100f6c45a942a534633dd1f653ac97a4677933a6636726a7e2d722"
 
 
  def setup_database(python, repo, env):
-@@ -187,9 +190,26 @@
+@@ -187,9 +194,35 @@
      migrate_pilot(python, repo, env, "102")
 
 
@@ -24,11 +37,20 @@
 +    if previous_root is None or not previous_root.is_absolute():
 +        raise SystemExit("Use the exact existing absolute A223 runtime root")
 +    root = previous_root.resolve(strict=True)
-+    if root == repo.resolve() or (root / ".env").exists():
++    if (
++        sha256(os.fsencode(root)).hexdigest() != A235_ROOT_PATH_SHA256
++        or root == repo.resolve()
++        or (root / ".env").exists()
++    ):
 +        raise SystemExit("Keep the A223 runtime root separate from the A235 checkout")
 +    if subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip() != A223_HEAD:
 +        raise SystemExit("The A235 runtime root must be the exact previous A223 checkout")
 +    subprocess.run(["git", "-C", root, "diff", "--quiet", "HEAD", "--"], check=True)
++    for relative in (".local", ".local/rlgym", ".local/workspace-secrets"):
++        location = root / relative
++        info = location.lstat()
++        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
++            raise SystemExit("The original pilot storage directories are required")
 +    return root, 18183
 +
 +
@@ -39,7 +61,7 @@
      # Refuse an existing state directory or a mismatched worktree before starting any mutations.
      observed = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
      if observed != expected or (repo / ".env").exists() or not re.fullmatch(r"[a-f0-9]{40}", expected):
-@@ -211,16 +231,22 @@
+@@ -211,16 +244,23 @@
          raise SystemExit("Exact draft is missing the reviewed migration 102")
      if a219_web and not (
          pilot_oidc and ordinary_suite_peer and attach and not recovery
@@ -49,6 +71,7 @@
          raise SystemExit("The A219 workspace requires the exact attached pilot and reciprocal peer")
 +    if observed == A235_HEAD and not (
 +        a219_web and migrate_104 and single_operator and authoring_peer and a235_root
++        and datetime.fromisoformat(deadline) == A235_STOP_AT
 +    ):
 +        raise SystemExit("A235 requires the attached A223 profile and its existing runtime root")
 +    runtime_root, web_port = same_origin_runtime(repo, observed, a235_root)
@@ -64,7 +87,7 @@
          "ANVIL_ENV": "local",
          "ANVIL_FIXTURE_MODE": "false",
          "ANVIL_LIVE_PROVIDERS_ENABLED": "false",
-@@ -270,7 +296,8 @@
+@@ -270,7 +310,8 @@
      if expected in {
          "1b635be145364bd5e877ae85d5ff71063d4d764d",
          "70beb31b5d9eddfc6b16c0aaa08a3b8d7ba2aae2",
@@ -74,7 +97,26 @@
      }:
          service_env["ANVIL_RLGYM_A208_CAPTURE_PATH"] = "/private/tmp/adi-a208-e07.X62zkk"
      if pilot_oidc:
-@@ -315,7 +342,7 @@
+@@ -289,7 +330,10 @@
+     if attach and recovery:
+         raise SystemExit("Choose the exact running database or private recovery archive")
+     rendezvous = state / "studio-peer.sock"
+-    accepted_heads = tuple(str(head) for head in range(101, int(migration or "101") + 1))
++    accepted_heads = (
++        ("104",) if observed == A235_HEAD
++        else tuple(str(head) for head in range(101, int(migration or "101") + 1))
++    )
+     try:
+         if attach:
+             validate_attached_database(attach, accepted_heads)
+@@ -309,15 +353,19 @@
+             restore_database(database, *recovery, accepted_heads)
+         elif not attach:
+             setup_database(python, repo, service_env)
+-        if migration:
++        if migration and observed != A235_HEAD:
+             migrate_pilot(python, repo, service_env, migration)
+         uvicorn_app = ["anvil.api:app"]
          if a219_web:
              frontdoor = Path(__file__).resolve().parent
              client = build_opener(ProxyHandler({}))
@@ -82,8 +124,14 @@
 +            with client.open(f"http://127.0.0.1:{web_port}/gym", timeout=15) as response:
                  if response.status != 200:
                      raise RuntimeError("Exact private Gym web workspace failed preflight")
++            if observed == A235_HEAD:
++                with client.open(f"http://127.0.0.1:{web_port}{A235_WEB_ASSET}", timeout=15) as response:
++                    if response.status != 200 or file_digest(response, "sha256").hexdigest() != A235_WEB_ASSET_SHA256:
++                        raise RuntimeError("The private Gym frontend does not match the reviewed A235 build")
              print("A219 private web and existing peer handoff ready; waiting for the old Gym listener", flush=True)
-@@ -456,13 +483,20 @@
+             for _ in range(90):
+                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+@@ -456,13 +504,20 @@
              if len(authoring_peer) != 4 or any(not item.strip() or item.startswith("--") for item in authoring_peer):
                  raise SystemExit("Authoring peer needs both approved Keychain service/account pairs")
              del args[i : i + 5]
