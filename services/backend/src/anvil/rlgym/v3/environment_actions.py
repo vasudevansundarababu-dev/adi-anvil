@@ -11,6 +11,7 @@ from jsonschema import Draft202012Validator
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.runs import content
+from anvil.rlgym.v3.route_actions import gap_terminal
 
 _DIGEST = re.compile(r"[a-f0-9]{64}")
 _POINTER = re.compile(r"(?:/(?:[^~/]|~[01])*)+")
@@ -459,6 +460,11 @@ class BoundOpenEnv:
         self._ordinary_rehearsal = ordinary_rehearsal
         self._capture_arguments = capture_arguments or ordinary_rehearsal
         self._mapped = deepcopy(mapped)
+        self._gap_routes = {
+            name: details["target"]
+            for name, details in domain.items()
+            if gap_terminal(name, details.get("target"), domain, mapped)
+        }
         self._review_status = {
             name: _qualified_status_policy(name, mapped, domain, review_policies, synthetic)
             for name, encoding in mapped.items()
@@ -705,7 +711,10 @@ class BoundOpenEnv:
                 self._owned_review = None
         elif self._review_status and response.get("ok") and isinstance(output, dict):
             route = (output.get("record") or {}).get("route")
-            if logical_action == f"route:{route}" and output.get("status") == "completed":
+            if output.get("status") == "completed" and (
+                logical_action == f"route:{route}"
+                or self._gap_routes.get(logical_action, "") == route
+            ):
                 self._governed_routes.add(route)
         facts = {}
         if response.get("ok") and read_scope is not None:

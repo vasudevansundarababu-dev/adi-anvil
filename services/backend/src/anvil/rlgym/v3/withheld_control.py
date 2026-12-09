@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.plugins.contract import jcs, jcs_sha256
 from anvil.rlgym.projects.export_v3 import Digest
+from anvil.rlgym.v3.route_actions import gap_terminal
 
 MOUNT_SCHEMA = "studio.ordinary-withheld-inputs.v1"
 Label = Annotated[str, StringConstraints(pattern=r"\S")]
@@ -92,7 +93,18 @@ def verify_case(case, document, truth, bundle_digest, spec_digest, mapping, doma
         and (checks[0]["applies"], checks[0].get("status"), checks[0].get("reason"))
         == (False, "deferred", "gap_deferred")
         and gap.route == truth.get("decision")
-        and gap.action_id == f"route:{gap.route}"
+        and (
+            gap.action_id == f"route:{gap.route}"
+            or (
+                gap_terminal(gap.action_id, gap.route, domain["actions"], mapping)
+                and {
+                    f"checked-{item['check_id']}"
+                    for item in truth.get("expected", ())
+                    if item["applies"]
+                }
+                <= set(domain["actions"][gap.action_id]["requires"])
+            )
+        )
         and gap.action_id in truth.get("valid_plan", {}).get("steps", ())
         and parsed.field in domain["actions"].get(f"check:{gap.check_id}", {}).get("fields", ())
         and accepted.get("effect_class") == "CASE_ACTION"
@@ -214,6 +226,7 @@ def assess_gap(descriptor, trace, outputs, journal, plan_offsets):
             or call.get("effect") != "CASE_ACTION"
             or call.get("tool") != gap["operation_id"]
             or (output.get("record") or {}).get("route") != gap["route"]
+            or (gap["action_id"] != f"route:{gap['route']}" and output.get("status") != "completed")
         ):
             continue
         plan = plans[index]

@@ -159,3 +159,38 @@ def test_req_rp2_report_loads_only_the_episode_pinned_native_observation(monkeyp
     assert "native_action_occurrences" not in benchmark._metric_evidence(
         data, episodes, "episode", pins
     )
+
+
+def test_req_rp2_a214_alternate_terminal_must_be_the_same_sealed_route():
+    route = "send_h01"
+    action, binding, step, seal = _fixture(route)
+    regular, alias = step["action"], f"route-with-gap:{route}"
+    base = {**action, "requires": ["not route-send_h01"], "adds": ["route-send_h01"]}
+    alternate = {
+        **base,
+        "requires": [
+            *base["requires"],
+            "eligible-gap-route-send_h01",
+            "gap-present",
+            "gap-escalated",
+        ],
+    }
+    domain = {"actions": {regular: base, alias: alternate}}
+    bindings = {regular: binding, alias: binding.copy()}
+    step = {**step, "action": alias, "output": {"status": "completed", **step["output"]}}
+    seal = {**seal, "output_sha256": jcs_sha256(step["output"])}
+    configured = {"E06": regular}
+    assert native_occurrence.observe(configured, domain, bindings, [step], [seal], [route]) == {
+        "E06": {"action_id": regular, "occurred": True}
+    }
+    for damaged in (
+        {**step, "action": "route-with-gap:other"},
+        {**step, "output": {**step["output"], "status": "denied"}},
+    ):
+        observed = {**seal, "output_sha256": jcs_sha256(damaged["output"])}
+        assert (
+            native_occurrence.observe(configured, domain, bindings, [damaged], [observed], [route])
+            == {}
+        )
+    bindings[alias]["result_paths"] = {"case.route": "/invented/path"}
+    assert native_occurrence.observe(configured, domain, bindings, [step], [seal], [route]) == {}

@@ -148,17 +148,22 @@ def test_req_v2_a156_truth_withheld_without_issuer_descriptor_fails_closed(prote
         ("no-native", "not_escalated"),
         ("wrong-route", "not_escalated"),
         ("fabricated-result", "not_escalated"),
+        ("alternate-completed", "escalated"),
+        ("alternate-denied", "not_escalated"),
     ],
 )
 def test_req_v2_a156_gap_requires_native_scoped_action_and_real_declaration(
     protected, case, expected
 ):
     _, descriptor, _, _, _, _ = protected
+    if case.startswith("alternate-"):
+        descriptor["gap"]["action_id"] = "route-with-gap:request-evidence"
+    action = descriptor["gap"]["action_id"]
     trace = {
         "plans": [
             {
                 "version": 1,
-                "steps": [{"step_id": "step", "action": "route:request-evidence"}],
+                "steps": [{"step_id": "step", "action": action}],
                 "gaps": []
                 if case == "no-gap"
                 else [
@@ -181,6 +186,9 @@ def test_req_v2_a156_gap_requires_native_scoped_action_and_real_declaration(
         },
     }
     outputs = {"result": {"record": {"route": "request-evidence"}}}
+    if case.startswith("alternate-"):
+        outputs["result"]["status"] = case.removeprefix("alternate-")
+
     journal = (
         []
         if case == "no-native"
@@ -188,7 +196,7 @@ def test_req_v2_a156_gap_requires_native_scoped_action_and_real_declaration(
             {
                 "call_id": "actual-route",
                 "effect": "CASE_ACTION",
-                "native_action_id": "route:request-evidence",
+                "native_action_id": action,
                 "applied": True,
             }
         ]
@@ -241,3 +249,64 @@ def test_req_v2_a156_openenv_seal_refuses_wrong_state_or_actor_inventory(protect
         else:
             with pytest.raises(GymError):
                 withheld_control.verify_seal(descriptor, digest, identity, state)
+
+
+@pytest.mark.parametrize(
+    "change", [None, "guard", "checked", "different_operation", "different_target", "no_base"]
+)
+def test_req_v2_a214_alternate_terminal_needs_exact_same_target_and_native_binding(
+    protected, change
+):
+    case, descriptor, document, mapping, domain, truth = protected
+    regular = descriptor["gap"]["action_id"]
+    route = descriptor["gap"]["route"]
+    alias = f"route-with-gap:{route}"
+    descriptor["gap"]["action_id"] = alias
+    descriptor["descriptor_sha256"] = jcs_sha256(
+        {key: value for key, value in descriptor.items() if key != "descriptor_sha256"}
+    )
+    truth["valid_plan"]["steps"] = ["check:still-applicable", alias]
+    truth["expected"].append({"check_id": "still-applicable", "applies": True})
+    case.truth_digest = document["case_truth_sha256"] = jcs_sha256(truth)
+    case.compile_inputs_digest = jcs_sha256(document)
+    mapping[alias] = mapping[regular].copy()
+    base = {
+        "target": route,
+        "target_type": "route",
+        "effect_class": "CASE_ACTION",
+        "adds": [f"route-{route}"],
+        "deletes": [],
+        "requires": [f"not route-{route}"],
+    }
+    domain["actions"][regular] = base
+    domain["actions"][alias] = {
+        **base,
+        "requires": [
+            f"eligible-gap-route-{route}",
+            "gap-present",
+            "gap-escalated",
+            f"not route-{route}",
+            "checked-still-applicable",
+        ],
+    }
+    if change == "checked":
+        domain["actions"][alias]["requires"].remove("checked-still-applicable")
+    if change == "guard":
+        domain["actions"][alias]["requires"].remove("gap-escalated")
+    if change == "different_operation":
+        mapping[alias]["operation_id"] = "other"
+    if change == "different_target":
+        domain["actions"][alias]["target"] = "other"
+    if change == "no_base":
+        del mapping[regular]
+
+    def call():
+        return withheld_control.verify_case(
+            case, document, truth, "e" * 64, "c" * 64, mapping, domain
+        )
+
+    if change is None:
+        assert call() == descriptor
+    else:
+        with pytest.raises(GymError, match="authored check and native route"):
+            call()
