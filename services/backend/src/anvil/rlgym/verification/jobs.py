@@ -78,18 +78,28 @@ def _view(row):
     }
 
 
+def _require_legacy_suite(c, ws, sv_id):
+    scope = c.execute(
+        """SELECT p.config->'authoring_export'->'owner_task_binding' IS NOT NULL AS owner_bound
+           FROM suites.suite_versions s
+           JOIN projects.projects p USING (workspace_id, project_id)
+           WHERE s.workspace_id=%s AND s.id=%s""",
+        (ws, sv_id),
+    ).fetchone()
+    require(scope, "NOT_FOUND", "Suite version not found")
+    require(
+        not scope["owner_bound"],
+        "CONTENT_BLOCKED",
+        "The verified owner suite requires the governed reference path",
+    )
+
+
 def enqueue(c, ws, sv_id, kind, params, requested_by):
     """Queue a check for a suite version. The same check already queued or running is returned, not queued twice."""
     require(
         kind in RUNNERS, "VALIDATION_FAILED", f"Unknown verification check {kind}", field="kind"
     )
-    require(
-        c.execute(
-            "SELECT 1 FROM suites.suite_versions WHERE workspace_id=%s AND id=%s", (ws, sv_id)
-        ).fetchone(),
-        "NOT_FOUND",
-        "Suite version not found",
-    )
+    _require_legacy_suite(c, ws, sv_id)
     open_job = c.execute(
         """SELECT * FROM verification.jobs WHERE workspace_id=%s AND suite_version_id=%s AND kind=%s
            AND state IN ('queued','running') ORDER BY created_at DESC LIMIT 1""",
@@ -160,6 +170,7 @@ def execute(job):
     result, error = None, None
     try:
         with system_scope(ws) as c:
+            _require_legacy_suite(c, ws, job["suite_version_id"])
             result = RUNNERS[job["kind"]](
                 c, ws, str(job["suite_version_id"]), job["requested_by"], job["params"] or {}
             )

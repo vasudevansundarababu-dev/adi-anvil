@@ -322,3 +322,42 @@ def test_owner_suite_reload_rechecks_both_issuers_and_stored_import(monkeypatch)
     saved["manifest_sha256"] = "9" * 64
     with pytest.raises(GymError, match="stored owner import"):
         owner_task_binding.suite_artifacts(saved, activation)
+
+
+@pytest.mark.parametrize("kind", ["reference", "lookup", "bulletin_blind", "probe_invents"])
+def test_owner_suite_legacy_verification_queue_does_not_write(kind):
+    from types import SimpleNamespace
+
+    from anvil.rlgym.verification import jobs
+
+    def query(sql, _):
+        assert "JOIN projects.projects" in sql
+        return SimpleNamespace(fetchone=lambda: {"owner_bound": True})
+
+    with pytest.raises(GymError, match="verified owner suite"):
+        jobs.enqueue(
+            SimpleNamespace(execute=query), "workspace", uuid4(), kind, {}, "fixture-admin"
+        )
+
+
+def test_preexisting_owner_verification_job_never_dispatches(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from anvil.rlgym.verification import jobs
+
+    c = SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchone=lambda: {"owner_bound": True}))
+    monkeypatch.setattr(jobs, "system_scope", lambda _: nullcontext(c))
+    monkeypatch.setitem(jobs.RUNNERS, "reference", lambda *_: pytest.fail("owner job dispatched"))
+    completions = []
+    monkeypatch.setattr(jobs, "finish", lambda *_, **kwargs: completions.append(kwargs))
+    job = {
+        "workspace_id": "workspace",
+        "suite_version_id": uuid4(),
+        "kind": "reference",
+        "requested_by": "fixture-admin",
+    }
+    assert jobs.execute(job) is False
+    assert completions == [
+        {"result": None, "error": "The verified owner suite requires the governed reference path"}
+    ]
