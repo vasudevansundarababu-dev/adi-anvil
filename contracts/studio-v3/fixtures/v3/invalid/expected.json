@@ -1,0 +1,22 @@
+{
+  "template-forbidden-tool.json": {
+    "schema": "template.v3",
+    "pointer": "",
+    "keyword": "additionalProperties"
+  },
+  "check-unknown-result.json": {
+    "schema": "check.v1",
+    "pointer": "/result_type",
+    "keyword": "enum"
+  },
+  "check-missing-id.json": {
+    "schema": "check.v1",
+    "pointer": "",
+    "keyword": "required"
+  },
+  "trace-unknown-effect.json": {
+    "schema": "trace.v1",
+    "pointer": "/calls/0/effect",
+    "keyword": "enum"
+  }
+}
