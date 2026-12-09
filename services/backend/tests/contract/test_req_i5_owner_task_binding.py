@@ -265,12 +265,12 @@ def test_owner_pull_refuses_legacy_project_before_db_or_issuer_access():
         export_v3.pull(SimpleNamespace(c=None, ws=uuid4()), old, command)
 
 
-def test_owner_scope_is_held_before_loading_historical_run_inputs():
+def test_paid_owner_scope_is_held_before_loading_historical_run_inputs():
     from anvil.rlgym.v3.governed_run import release_inputs
 
     source = {"owner_task_binding": {"binding_sha256": "1" * 64}}
-    with pytest.raises(GymError, match="own saved-suite protocol path"):
-        release_inputs(None, None, None, None, None, source, provider_free=True)
+    with pytest.raises(GymError, match="limited to its provider-free reference"):
+        release_inputs(None, None, None, None, None, source)
 
 
 def test_owner_suite_reload_rechecks_both_issuers_and_stored_import(monkeypatch):
@@ -379,3 +379,170 @@ def test_native_owner_export_checks_authenticated_workspace():
     assert export_v3.parse_owner_package(raw, "owner-workspace").template.version == 3
     with pytest.raises(GymError, match="different Gym workspace"):
         export_v3.parse_owner_package(raw, "another-workspace")
+
+
+def test_exact_owner_reference_scope_refuses_paid_unpinned_and_provider_enabled(monkeypatch):
+    from types import SimpleNamespace
+
+    from anvil.rlgym.v3 import governed_run
+
+    workspace = str(uuid4())
+    suite_id = str(uuid4())
+    project_id = "prj_owner"
+    owner_digest = "1" * 64
+    project = {"project_id": project_id}
+    suite = {"id": suite_id, "suite_sha256": "2" * 64}
+    source = {
+        "release_sha256": "3" * 64,
+        "manifest_sha256": "4" * 64,
+        "owner_task_binding": {
+            "binding_sha256": owner_digest,
+            "metric_protocol_sha256": "5" * 64,
+        },
+    }
+    selection = {
+        "owner_task_binding_sha256": owner_digest,
+        "manifest_sha256": "4" * 64,
+        "protocol_sha256": "5" * 64,
+        "source_protocol_sha256": "5" * 64,
+        "release_sha256": "3" * 64,
+        "attempts": 4,
+        "memory_snapshot": "none",
+        "cases": [{"case_id": f"case-{i}"} for i in range(16)],
+    }
+    body = {
+        "attempts": 4,
+        "dry_run": True,
+        "project_id": project_id,
+        "memory_snapshot": "none",
+        "suite_version_id": suite_id,
+        "suite_sha256": suite["suite_sha256"],
+        "release_sha256": source["release_sha256"],
+    }
+    ctx = SimpleNamespace(ws=workspace, actor=SimpleNamespace(kind="person", profile="admin"))
+    pin = jcs_sha256(
+        {
+            "authority": "A-259",
+            "workspace_id": workspace,
+            "project_id": project_id,
+            "suite_version_id": suite_id,
+            "suite_sha256": suite["suite_sha256"],
+            "release_sha256": source["release_sha256"],
+            "case_manifest_sha256": source["manifest_sha256"],
+            "metric_protocol_sha256": source["owner_task_binding"]["metric_protocol_sha256"],
+            "owner_task_binding_sha256": owner_digest,
+        }
+    )
+    monkeypatch.setenv("ANVIL_RLGYM_OWNER_REFERENCE_SCOPE_SHA256", pin)
+    monkeypatch.setenv("ANVIL_LIVE_PROVIDERS_ENABLED", "false")
+    monkeypatch.setenv("ANVIL_HARBOR_LIVE_PROVIDERS_ENABLED", "false")
+    governed_run.require_owner_reference(
+        ctx, project, body, suite, selection, source, provider_free=True
+    )
+    with pytest.raises(GymError):
+        governed_run.require_owner_reference(
+            ctx, project, body, suite, selection, source, provider_free=False
+        )
+    with pytest.raises(GymError):
+        governed_run.require_owner_reference(
+            ctx, project, body, dict(suite, id=str(uuid4())), selection, source, provider_free=True
+        )
+    with pytest.raises(GymError):
+        governed_run.require_owner_reference(
+            ctx,
+            project,
+            body,
+            suite,
+            dict(selection, manifest_sha256="9" * 64),
+            source,
+            provider_free=True,
+        )
+    for path in ("ANVIL_LIVE_PROVIDERS_ENABLED", "ANVIL_HARBOR_LIVE_PROVIDERS_ENABLED"):
+        with monkeypatch.context() as env:
+            env.setenv(path, "true")
+            with pytest.raises(GymError):
+                governed_run.require_owner_reference(
+                    ctx, project, body, suite, selection, source, provider_free=True
+                )
+    monkeypatch.delenv("ANVIL_RLGYM_OWNER_REFERENCE_SCOPE_SHA256")
+    with pytest.raises(GymError):
+        governed_run.require_owner_reference(
+            ctx, project, body, suite, selection, source, provider_free=True
+        )
+
+
+def test_owner_rehearsal_loads_derived_scope_through_workspace_suite_route(monkeypatch):
+    from types import SimpleNamespace
+
+    from anvil.rlgym.suites import service as suites
+    from anvil.rlgym.v3 import case_manifest, governed_run, suite_plan
+
+    project = {"project_id": "prj_owner"}
+    suite = {"state": "saved", "project_id": project["project_id"]}
+    binding = {
+        "binding_sha256": "1" * 64,
+        "metric_protocol_sha256": "2" * 64,
+    }
+    source = {"owner_task_binding": binding, "dataset": {"alias": "owner-data"}}
+    manifest = object()
+    manifest_digest = "3" * 64
+    protocol = {"cases": []}
+    scope = {"owner_task_binding_sha256": binding["binding_sha256"]}
+    actor = SimpleNamespace(kind="person", profile="admin")
+    c = SimpleNamespace(
+        execute=lambda *_: SimpleNamespace(
+            fetchone=lambda: {
+                "governed_scope": scope,
+                "enterprise_metrics": protocol,
+            }
+        )
+    )
+    ctx = SimpleNamespace(ws="workspace", actor=actor, c=c)
+    body = {"suite_version_id": "suite"}
+    selected = {
+        "owner_binding_sha256": binding["binding_sha256"],
+        "owner_manifest": (manifest, manifest_digest),
+        "protocol": protocol,
+        "protocol_sha256": binding["metric_protocol_sha256"],
+    }
+    monkeypatch.setattr(suites, "_sv", lambda *_: suite)
+    monkeypatch.setattr(suites, "_verified_protocol_activation", lambda *_: selected)
+    monkeypatch.setattr(
+        case_manifest, "load", lambda *_, **__: pytest.fail("historical scope loaded")
+    )
+    monkeypatch.setattr(governed_run, "require_owner_reference", lambda *_, **__: None)
+
+    def verify(v, cases, digest, selection, scoped, parent, request):
+        assert (v, cases, digest, selection, scoped, parent, request) == (
+            suite,
+            manifest,
+            manifest_digest,
+            scope,
+            protocol,
+            protocol,
+            body,
+        )
+        raise GymError("CONTENT_BLOCKED", "test reached existing frozen-scope verification")
+
+    monkeypatch.setattr(suite_plan, "verify_frozen_scope", verify)
+    with pytest.raises(GymError, match="test reached existing frozen-scope verification"):
+        governed_run.release_inputs(
+            ctx,
+            project,
+            body,
+            {"envelope": {}, "bundle_sha256": "4" * 64},
+            {},
+            source,
+            provider_free=True,
+        )
+    selected["owner_binding_sha256"] = "9" * 64
+    with pytest.raises(GymError, match="Studio owner reference differs"):
+        governed_run.release_inputs(
+            ctx,
+            project,
+            body,
+            {"envelope": {}, "bundle_sha256": "4" * 64},
+            {},
+            source,
+            provider_free=True,
+        )

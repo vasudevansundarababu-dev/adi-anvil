@@ -1,5 +1,6 @@
 """Normal v3 run dispatch. A governed project never enters the legacy launcher."""
 
+import os
 import re
 from decimal import Decimal, InvalidOperation
 
@@ -500,6 +501,50 @@ def start(ctx, body, check, *, launch_key=None):
     }
 
 
+def require_owner_reference(ctx, project, body, suite, scope, provenance, *, provider_free):
+    """Authorize the reviewed immutable owner suite for the native scripted reference only."""
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    owner = provenance["owner_task_binding"]
+    pin = {
+        "authority": "A-259",
+        "workspace_id": str(ctx.ws),
+        "project_id": project["project_id"],
+        "suite_version_id": str(suite["id"]),
+        "suite_sha256": suite["suite_sha256"],
+        "release_sha256": provenance["release_sha256"],
+        "case_manifest_sha256": provenance["manifest_sha256"],
+        "metric_protocol_sha256": owner["metric_protocol_sha256"],
+        "owner_task_binding_sha256": owner["binding_sha256"],
+    }
+    require(
+        provider_free
+        and getattr(ctx.actor, "kind", None) == "person"
+        and getattr(ctx.actor, "profile", None) == "admin"
+        and body.get("dry_run") is True
+        and os.environ.get("ANVIL_LIVE_PROVIDERS_ENABLED") == "false"
+        and os.environ.get("ANVIL_HARBOR_LIVE_PROVIDERS_ENABLED") == "false"
+        and os.environ.get("ANVIL_RLGYM_OWNER_REFERENCE_SCOPE_SHA256") == jcs_sha256(pin)
+        and body.get("project_id") == pin["project_id"]
+        and body.get("suite_version_id") == pin["suite_version_id"]
+        and body.get("suite_sha256") == pin["suite_sha256"]
+        and body.get("release_sha256") == pin["release_sha256"]
+        and scope is not None
+        and scope.get("owner_task_binding_sha256") == pin["owner_task_binding_sha256"]
+        and scope.get("manifest_sha256") == pin["case_manifest_sha256"]
+        and scope.get("source_protocol_sha256")
+        == scope.get("protocol_sha256")
+        == pin["metric_protocol_sha256"]
+        and scope.get("release_sha256") == pin["release_sha256"]
+        and body.get("attempts") == scope.get("attempts") == 4
+        and type(body["attempts"]) is int
+        and body.get("memory_snapshot") == scope.get("memory_snapshot") == "none"
+        and len(scope.get("cases", ())) == 16,
+        "CONTENT_BLOCKED",
+        "The owner suite needs its exact reviewed provider-free reference scope",
+    )
+
+
 def release_inputs(ctx, project, body, activation, tables, provenance, *, provider_free=False):
     """Resolve the normal run exclusively from the signed release and the saved Gym suite."""
     from anvil.rlgym.catalog.evaluators import execution_capabilities
@@ -508,10 +553,11 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
     from anvil.rlgym.suites.service import _sv, _verified_protocol_activation
     from anvil.rlgym.v3 import case_manifest, run_pins, suite_plan
 
+    owner = provenance.get("owner_task_binding")
     require(
-        not provenance.get("owner_task_binding"),
+        not owner or provider_free,
         "CONTENT_BLOCKED",
-        "The verified owner binding needs its own saved-suite protocol path",
+        "The verified owner suite is limited to its provider-free reference",
     )
     dataset = provenance.get("dataset")
     require(
@@ -526,12 +572,13 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         "HASH_MISMATCH",
         "The requested release differs from the project binding",
     )
-    manifest, manifest_sha = case_manifest.load(
-        pinned or requested,
-        bundle_digest=activation["bundle_sha256"],
-        dataset=dataset,
-        expected_manifest_sha256=provenance.get("manifest_sha256"),
-    )
+    if not owner:
+        manifest, manifest_sha = case_manifest.load(
+            pinned or requested,
+            bundle_digest=activation["bundle_sha256"],
+            dataset=dataset,
+            expected_manifest_sha256=provenance.get("manifest_sha256"),
+        )
     suite = _sv(ctx.c, ctx.ws, body.get("suite_version_id"))
     require(
         suite["state"] == "saved" and suite["project_id"] == project["project_id"],
@@ -549,8 +596,21 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
             scope, "ADMISSION_REFUSED", "An ordinary dry run needs an exact frozen variant suite"
         )
     envelope = activation["envelope"]
+    if owner:
+        require_owner_reference(
+            ctx, project, body, suite, scope, provenance, provider_free=provider_free
+        )
     if scope:
         source = _verified_protocol_activation(ctx.c, ctx.ws, suite, activation["bundle_sha256"])
+        if owner:
+            require(
+                source.get("owner_binding_sha256") == owner["binding_sha256"]
+                and source.get("owner_manifest")
+                and source["protocol_sha256"] == owner["metric_protocol_sha256"],
+                "HASH_MISMATCH",
+                "The verified Studio owner reference differs from the saved suite",
+            )
+            manifest, manifest_sha = source["owner_manifest"]
         selected = suite_plan.verify_frozen_scope(
             suite, manifest, manifest_sha, scope, protocol, source["protocol"], body
         )
