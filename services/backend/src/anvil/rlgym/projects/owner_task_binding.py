@@ -251,7 +251,7 @@ def verify(raw, command, document, activation, manifest, authoring_verification)
     return source, tasks
 
 
-def resolve(command, document, activation):
+def _read_verified_binding(command, document, activation):
     from anvil.rlgym.v3 import case_manifest
     from anvil.rlgym.v3.compiled_bundle import review_tables
 
@@ -279,4 +279,59 @@ def resolve(command, document, activation):
     verification = integrations.authoring_human_task_verification(
         command.authoring_project_id, command.export_sha256, requested.task_id, verification_sha
     )
-    return verify(raw, command, document, activation, parent, verification)
+    source, tasks = verify(raw, command, document, activation, parent, verification)
+    return source, tasks, raw
+
+
+def resolve(command, document, activation):
+    source, tasks, _ = _read_verified_binding(command, document, activation)
+    return source, tasks
+
+
+def suite_artifacts(provenance, activation):
+    """Re-read the imported scope. Protected manifests stay outside the public project record."""
+    from anvil.rlgym.projects.export_v3 import PullRequest
+    from anvil.rlgym.v3 import case_manifest
+
+    scope = provenance["owner_task_binding"]
+    try:
+        command = PullRequest.model_validate(
+            {
+                "authoring_project_id": provenance["project_id"],
+                "export_sha256": provenance["export_sha256"],
+                "owner_task": {
+                    **{
+                        key: scope[key]
+                        for key in (
+                            "binding_sha256",
+                            "review_input_sha256",
+                            "submission_id",
+                            "task_id",
+                            "submission_version",
+                        )
+                    },
+                    "release_sha256": provenance["release_sha256"],
+                },
+            }
+        )
+    except (KeyError, ValidationError):
+        raise GymError("HASH_MISMATCH", "The stored owner import is incomplete") from None
+    export = integrations.authoring_project_export(
+        command.authoring_project_id, command.export_sha256
+    )
+    verified, _, raw = _read_verified_binding(command, export, activation)
+    require(
+        verified == provenance,
+        "HASH_MISMATCH",
+        "The stored owner import differs from the verified scope",
+    )
+    signed_manifest = raw["case_manifest"]
+    manifest = case_manifest.verify(
+        signed_manifest["body"],
+        signed_manifest["sha256"],
+        release_digest=provenance["release_sha256"],
+        bundle_digest=activation["bundle_sha256"],
+        dataset=provenance["dataset"],
+        expected_manifest_sha256=provenance["manifest_sha256"],
+    )
+    return manifest, signed_manifest["sha256"], raw["metric_protocol"]["body"]

@@ -51,12 +51,24 @@ def resolve(c, ws, sv, body, activation):
         "ADMISSION_REFUSED",
         "The suite needs an ordinary project export bound to this release",
     )
-    manifest, manifest_digest = case_manifest.load(
-        release,
-        bundle_digest=bundle,
-        dataset=dataset,
-        expected_manifest_sha256=source.get("manifest_sha256"),
-    )
+    owner_binding = source.get("owner_task_binding")
+    if owner_binding:
+        require(
+            activation.get("owner_binding_sha256") == owner_binding["binding_sha256"]
+            and activation.get("owner_manifest")
+            and body["attempts"] == 4
+            and memory is None,
+            "CONTENT_BLOCKED",
+            "The owner suite requires its verified Studio binding, four attempts and no memory",
+        )
+        manifest, manifest_digest = activation["owner_manifest"]
+    else:
+        manifest, manifest_digest = case_manifest.load(
+            release,
+            bundle_digest=bundle,
+            dataset=dataset,
+            expected_manifest_sha256=source.get("manifest_sha256"),
+        )
     approval_rows = (tables.get("coverage_approvals") or {}).get("rows") or ()
     approved = {
         row["coverage_row_id"]: row["type_section_key"]
@@ -117,9 +129,16 @@ def resolve(c, ws, sv, body, activation):
         declarations,
     )
     ordered = [row["case_id"] for row in selected["cases"]]
+    if owner_binding:
+        require(
+            len(ordered) == 16 and ordered == [case.case_id for case in manifest.cases],
+            "CONTENT_BLOCKED",
+            "The owner suite must preserve all 16 reviewed cases in order",
+        )
     protocol = scoped_protocol(source_protocol, ordered)
     return {
         **selected,
+        **({"owner_task_binding_sha256": owner_binding["binding_sha256"]} if owner_binding else {}),
         "release_sha256": release,
         "manifest_sha256": manifest_digest,
         "bundle_sha256": bundle,

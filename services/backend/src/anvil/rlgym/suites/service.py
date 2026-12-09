@@ -1267,10 +1267,17 @@ def _content(c, sv_id):
 def save(c, ws, actor, sv_id):
     sv = _draft(c, ws, sv_id)
     current = c.execute(
-        "SELECT governed_scope,enterprise_metrics FROM suites.data_plans WHERE workspace_id=%s AND suite_version_id=%s",
-        (ws, sv_id),
+        """SELECT governed_scope,enterprise_metrics,p.config->'authoring_export'->'owner_task_binding' owner_binding
+           FROM suites.data_plans d JOIN projects.projects p ON p.workspace_id=d.workspace_id AND p.project_id=%s
+           WHERE d.workspace_id=%s AND d.suite_version_id=%s""",
+        (sv["project_id"], ws, sv_id),
     ).fetchone()
     current_scope = (current or {}).get("governed_scope")
+    require(
+        not (current or {}).get("owner_binding") or current_scope,
+        "CONTENT_BLOCKED",
+        "An owner suite must freeze the exact verified binding before save",
+    )
     if current_scope:
         from anvil.rlgym.v3 import suite_plan
 
@@ -1624,7 +1631,7 @@ def _verified_protocol_activation(c, ws, sv, bundle_pin=None, *, allow_unbound=F
 
     activation = c.execute(
         """SELECT b.bundle_sha256,b.protocol_sha256,b.envelope,b.protocol,b.receipt,b.artifacts,
-                  p.config->'authoring_export'->'owner_task_binding' owner_task_binding
+                  p.config->'authoring_export' AS authoring_export
            FROM projects.projects p JOIN catalog.compiled_bundles b
              ON b.workspace_id=p.workspace_id AND b.template_id=p.template_id AND b.version=p.template_version
             AND b.bundle_sha256=p.config->>'bundle_sha256'
@@ -1632,11 +1639,6 @@ def _verified_protocol_activation(c, ws, sv, bundle_pin=None, *, allow_unbound=F
         (ws, sv["project_id"]),
     ).fetchone()
     require(activation, "NOT_FOUND", "This project has no verified Studio compilation")
-    require(
-        not activation.get("owner_task_binding"),
-        "CONTENT_BLOCKED",
-        "The verified owner binding needs its own saved-suite protocol path",
-    )
     envelope, protocol = activation["envelope"], activation["protocol"]
     bundle_pin = bundle_pin or activation["bundle_sha256"]
     require(
@@ -1656,6 +1658,18 @@ def _verified_protocol_activation(c, ws, sv, bundle_pin=None, *, allow_unbound=F
         "VALIDATION_FAILED",
         "The Studio protocol pins a different environment version",
     )
+    provenance = activation.get("authoring_export") or {}
+    if owner := provenance.get("owner_task_binding"):
+        from anvil.rlgym.projects.owner_task_binding import suite_artifacts
+
+        manifest, manifest_sha256, protocol = suite_artifacts(provenance, activation)
+        return {
+            **activation,
+            "protocol": protocol,
+            "protocol_sha256": owner["metric_protocol_sha256"],
+            "owner_manifest": (manifest, manifest_sha256),
+            "owner_binding_sha256": owner["binding_sha256"],
+        }
     return activation
 
 
@@ -1672,10 +1686,16 @@ def load_studio_metric_protocol(c, ws, sv_id, bundle_pin):
         (ws, sv_id),
     ).fetchone()
     scope = (plan or {}).get("governed_scope")
+    require(
+        not activation.get("owner_binding_sha256") or scope,
+        "CONTENT_BLOCKED",
+        "An owner suite must freeze the exact verified binding before pinning its protocol",
+    )
     if scope:
         require(
             scope["bundle_sha256"] == activation["bundle_sha256"]
-            and scope["source_protocol_sha256"] == activation["protocol_sha256"],
+            and scope["source_protocol_sha256"] == activation["protocol_sha256"]
+            and scope.get("owner_task_binding_sha256") == activation.get("owner_binding_sha256"),
             "HASH_MISMATCH",
             "The selected suite pins a different source protocol",
         )
@@ -1723,6 +1743,11 @@ def compiled_reference(c, ws, actor, sv_id):
     protocol = plan.get("enterprise_metrics")
     if not activation or not protocol:
         return {"cases": [], "unavailable": "The suite has no verified compiled protocol."}
+    if (project["config"].get("authoring_export") or {}).get("owner_task_binding"):
+        return {
+            "cases": [],
+            "unavailable": "Owner suite case truth remains restricted to the grader.",
+        }
     envelope = activation["envelope"]
     require(
         jcs_sha256(protocol) == envelope["metric_protocol_ref"]["sha256"],

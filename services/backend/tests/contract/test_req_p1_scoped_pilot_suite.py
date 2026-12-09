@@ -182,3 +182,134 @@ def test_req_p1_run_rejects_swapped_suite_digest_attempts_and_protocol(monkeypat
             )
     with pytest.raises(GymError, match="scoped protocol"):
         suite_plan.verify_frozen_scope(sup, manifest, "c" * 64, scope, {"cases": []}, source, body)
+
+
+def test_owner_scope_pins_exact_task_roster_attempts_and_memory(monkeypatch):
+    from anvil.rlgym import integrations
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.projects import service as projects
+    from anvil.rlgym.v3 import case_manifest, compiled_bundle, suite_plan
+
+    variants = {"original": 10, "renamed": 2, "withheld": 1, "injection": 1, "held_out": 2}
+    rows = [
+        _case(
+            f"{variant}-{index}",
+            variant,
+            variant="renamed" if variant == "renamed" else "original",
+            split="held_out" if variant == "held_out" else "eval",
+        )
+        for variant, count in variants.items()
+        for index in range(count)
+    ]
+    dataset = {"alias": "ordinary", "version": 1, "sha256": "c" * 64}
+    bundle = "b" * 64
+    release = "d" * 64
+    owner = "a" * 64
+    protocol = {
+        "schema_id": "rlgym.enterprise-metrics.v1",
+        "scope": "pilot",
+        "environment_version": "ordinary@1",
+        "authoring_coverage_sha256": "e" * 64,
+        "studio_evidence_sha256": bundle,
+        "cases": [{"task_id": "owner", "revision": 1, "case_id": row.case_id} for row in rows],
+    }
+    coverage = [
+        {
+            "row_id": value,
+            "type": "case",
+            "breaks": [],
+            "held_out": value == "held_out",
+            "injection": value == "injection",
+            "withheld_tools": ["read"] if value == "withheld" else [],
+        }
+        for value in variants
+    ]
+    tables = {
+        "coverage": coverage,
+        "coverage_approvals": {
+            "rows": [
+                {
+                    "coverage_row_id": value,
+                    "type_section_key": "case",
+                    "approval_status": "approved",
+                }
+                for value in variants
+            ]
+        },
+        "held_out_set": {"sha256": "f" * 64},
+        "variant_cohorts": {
+            variant: [
+                {"case_id": row.case_id, "seed_id": row.seed_id}
+                for row in rows
+                if (
+                    row.coverage_row_id == variant
+                    if variant in {"withheld", "injection"}
+                    else row.variant == variant
+                )
+            ]
+            for variant in ("original", "renamed", "withheld", "injection")
+        },
+    }
+    project = {
+        "test_only": False,
+        "config": {
+            "authoring_export": {
+                "dataset": dataset,
+                "release_sha256": release,
+                "template": {"bundle_sha256": bundle},
+                "owner_task_binding": {"binding_sha256": owner},
+            }
+        },
+    }
+    activation = {
+        "bundle_sha256": bundle,
+        "protocol": protocol,
+        "protocol_sha256": jcs_sha256(protocol),
+        "receipt": {},
+        "owner_binding_sha256": owner,
+        "owner_manifest": (SimpleNamespace(cases=rows), "0" * 64),
+    }
+    c = SimpleNamespace(
+        execute=lambda *_: SimpleNamespace(
+            fetchall=lambda: [
+                {
+                    "task_id": "owner",
+                    "revision": 1,
+                    "actor": {"assignment": "Observed task"},
+                    "case_selector": {"coverage_rows": list(variants), "dataset": dataset},
+                }
+            ]
+        )
+    )
+    monkeypatch.setattr(projects, "get_project_row", lambda *_: project)
+    monkeypatch.setattr(compiled_bundle, "review_tables", lambda *_: tables)
+    monkeypatch.setattr(
+        integrations, "studio_held_out_set", lambda *_: {"held_out-0", "held_out-1"}
+    )
+    monkeypatch.setattr(
+        case_manifest, "load", lambda *_, **__: pytest.fail("must not load the old manifest")
+    )
+    request = {
+        "release_sha256": release,
+        "variant_mix": variants,
+        "attempts": 4,
+        "memory_snapshot": "none",
+    }
+    suite = {"id": "suite", "project_id": "project"}
+
+    result, emitted = suite_plan.resolve(c, "workspace", suite, request, activation)
+    assert result["owner_task_binding_sha256"] == owner
+    assert result["manifest_sha256"] == activation["owner_manifest"][1]
+    assert result["source_protocol_sha256"] == jcs_sha256(protocol)
+    assert emitted == protocol
+    assert [row["case_id"] for row in result["cases"]] == [row.case_id for row in rows]
+    with pytest.raises(GymError, match="four attempts"):
+        suite_plan.resolve(c, "workspace", suite, dict(request, attempts=3), activation)
+    with pytest.raises(GymError, match="all 16 reviewed cases"):
+        suite_plan.resolve(
+            c, "workspace", suite, dict(request, variant_mix=dict(variants, original=9)), activation
+        )
+    with pytest.raises(GymError, match="verified Studio binding"):
+        suite_plan.resolve(
+            c, "workspace", suite, request, dict(activation, owner_binding_sha256="9" * 64)
+        )

@@ -268,3 +268,57 @@ def test_owner_scope_is_held_before_loading_historical_run_inputs():
     source = {"owner_task_binding": {"binding_sha256": "1" * 64}}
     with pytest.raises(GymError, match="own saved-suite protocol path"):
         release_inputs(None, None, None, None, None, source, provider_free=True)
+
+
+def test_owner_suite_reload_rechecks_both_issuers_and_stored_import(monkeypatch):
+    from types import SimpleNamespace
+
+    from anvil.rlgym import integrations
+    from anvil.rlgym.v3 import case_manifest, compiled_bundle
+
+    proof, command, export, protocol, manifest, verification = example()
+    saved, _ = checked(proof, command, export, protocol, manifest, verification)
+    activation = {
+        "bundle_sha256": proof["source"]["bundle_sha256"],
+        "protocol_sha256": jcs_sha256(protocol),
+        "envelope": {"metric_protocol_ref": {"sha256": jcs_sha256(protocol)}},
+        "protocol": protocol,
+    }
+    calls = []
+
+    def peer(kind, value):
+        def read(*args, **kwargs):
+            calls.append((kind, args, kwargs))
+            return value
+
+        return read
+
+    monkeypatch.setattr(integrations, "authoring_project_export", peer("export", export))
+    monkeypatch.setattr(
+        integrations, "studio_owner_task_binding", peer("studio", (proof, jcs_sha256(proof)))
+    )
+    monkeypatch.setattr(
+        integrations, "studio_case_manifest", peer("parent", (manifest, jcs_sha256(manifest)))
+    )
+    monkeypatch.setattr(
+        integrations, "authoring_human_task_verification", peer("human", verification)
+    )
+    monkeypatch.setattr(compiled_bundle, "review_tables", lambda _: {})
+    selected = SimpleNamespace(cases=manifest["cases"])
+    monkeypatch.setattr(case_manifest, "verify", peer("manifest", selected))
+    derived, digest, metrics = owner_task_binding.suite_artifacts(saved, activation)
+    assert derived is selected
+    assert digest == proof["case_manifest"]["sha256"]
+    assert metrics == proof["metric_protocol"]["body"]
+    assert metrics["cases"][0]["task_id"] != protocol["cases"][0]["task_id"]
+    assert list(kind for kind, _, _ in calls) == [
+        "export",
+        "studio",
+        "parent",
+        "manifest",
+        "human",
+        "manifest",
+    ]
+    saved["manifest_sha256"] = "9" * 64
+    with pytest.raises(GymError, match="stored owner import"):
+        owner_task_binding.suite_artifacts(saved, activation)
