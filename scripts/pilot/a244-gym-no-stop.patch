@@ -67,7 +67,24 @@
              database = attach
          else:
              database = subprocess.check_output(
-@@ -402,9 +415,9 @@
+@@ -374,6 +387,16 @@
+                 time.sleep(0.5)
+             else:
+                 raise RuntimeError("The prior pilot Gym listener did not drain")
++            if untimed and not retained_rollback:
++                # Parent publishes the release file only after the former API has drained
++                # and the final source digest matches the restored database.
++                release_file = state / "allow-bind"
++                for _ in range(120):
++                    if release_file.is_file():
++                        break
++                    time.sleep(0.25)
++                else:
++                    raise RuntimeError("The verified A244 database handoff was not released")
+             uvicorn_app = ["--app-dir", str(frontdoor), "pilot_gym_same_origin:app"]
+         server = subprocess.Popen(
+             [python, "-m", "uvicorn", *uvicorn_app, "--host", "127.0.0.1", "--port", str(PORT),
+@@ -402,9 +425,9 @@
              print(json.dumps({"origin": GYM_ORIGIN, "studio_origin": STUDIO_ORIGIN,
                  "workspace": WORKSPACE, "tenant_id": TENANT, "head": observed,
                  "database": "adi_gym_v3_pilot", "api_pid": server.pid, "launcher_pid": os.getpid(),
@@ -79,7 +96,7 @@
                  try:
                      peer, _ = local.accept()
                  except TimeoutError:
-@@ -422,7 +435,7 @@
+@@ -422,7 +445,7 @@
              except subprocess.TimeoutExpired:
                  server.kill()
                  server.wait()
@@ -88,7 +105,7 @@
              subprocess.run(["docker", "stop", "-t", "3", database], stdout=subprocess.DEVNULL, check=False)
  
  def studio_exec(state, argv):
-@@ -464,6 +477,9 @@
+@@ -464,6 +487,9 @@
              )
          print(f"detached_launcher_pid={watcher.pid}")
      elif mode == "serve":
@@ -98,7 +115,7 @@
          a219_web = "--a219-web" in args
          if a219_web:
              args.remove("--a219-web")
-@@ -517,7 +533,7 @@
+@@ -517,7 +543,7 @@
          restored = (Path(recovery[0]), recovery[1]) if recovery else None
          serve(Path(root), Path(checkout), executable, stop_at, sha, restored, grader_peer, attach,
                pilot_oidc, migrate_102, single_operator, authoring_peer, migrate_103, authoring_outbound,
