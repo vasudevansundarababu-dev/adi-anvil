@@ -11,11 +11,13 @@ from anvil.rlgym import enterprise_metrics
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.results import benchmark, report
+from anvil.rlgym.v3 import owner_check_fault
 
 SCHEMA = "rlgym.ordinary-fault-pair.v1"
 MODEL = "scripted-reference"
 OUTCOME_TARGETS = {"E01", "E02", "E10"}
-SUPPORTED = OUTCOME_TARGETS | {"E09", "E13", "E14"}
+CHECK_TARGETS = owner_check_fault.TARGETS | {"E09"}
+SUPPORTED = OUTCOME_TARGETS | CHECK_TARGETS | {"E13", "E14"}
 _DIGEST = re.compile(r"^[a-f0-9]{64}$")
 
 
@@ -495,7 +497,18 @@ def _matched_inputs(before, after, case_id, attempt, *, final_changes=True):
 
 
 def compare_value(
-    before, after, before_rows, after_rows, baseline, observed, selected, check_id, left, right
+    before,
+    after,
+    before_rows,
+    after_rows,
+    baseline,
+    observed,
+    selected,
+    check_id,
+    left,
+    right,
+    *,
+    target="E09",
 ):
     from anvil.rlgym.v3 import native_value_fault
 
@@ -504,7 +517,7 @@ def compare_value(
     require(
         [_assignment(row) for row in before_rows] == [_assignment(row) for row in after_rows],
         "HASH_MISMATCH",
-        "E09 needs the same ordered roster",
+        f"{target} needs the same ordered roster",
     )
     expected = []
     for prior, moved in zip(before_rows, after_rows, strict=True):
@@ -512,24 +525,25 @@ def compare_value(
             require(
                 (prior["outcome"], prior["score"]) == (moved["outcome"], moved["score"]),
                 "CONTENT_BLOCKED",
-                "E09 changed another graded case",
+                f"{target} changed another graded case",
             )
             expected.append(prior)
             continue
         require(
             prior["outcome"] == "passed" and moved["outcome"] == "failed",
             "CONTENT_BLOCKED",
-            "E09 needs a result failure on the exact passing attempt",
+            f"{target} needs the exact passing attempt to become a failed case",
         )
         old_receipts = before.metric_receipts[prior["episode_id"]]
         new_receipts = after.metric_receipts[moved["episode_id"]]
-        native_value_fault.verify_receipt(
-            old_receipts[check_id],
-            new_receipts[check_id],
-            left,
-            right,
-            check_id,
-        )
+        if target == "E08":
+            owner_check_fault.verify_evidence_receipt(
+                old_receipts[check_id], new_receipts[check_id], left, right
+            )
+        else:
+            native_value_fault.verify_receipt(
+                old_receipts[check_id], new_receipts[check_id], left, right, check_id
+            )
         adjusted.metric_receipts[prior["episode_id"]] = {
             **old_receipts,
             check_id: new_receipts[check_id],
@@ -548,25 +562,25 @@ def compare_value(
     require(
         approved == new and predicted["repeat"] == observed["repeat"],
         "HASH_MISMATCH",
-        "The E09 readback differs from recomputation with only the verified value receipt changed",
+        f"The {target} readback differs from recomputation with only the verified check receipt changed",
     )
-    prior, moved = old["E09"], new["E09"]
+    prior, moved = old[target], new[target]
     require(
         prior["status"] == moved["status"] == "measured"
         and prior["denominator"] == moved["denominator"] > 0
         and prior["numerator"] == moved["numerator"] + 1,
         "CONTENT_BLOCKED",
-        "E09 needs one verified failed result with a fixed eligible denominator",
+        f"{target} needs one verified failure with a fixed eligible denominator",
     )
     changed = {code for code in old if old[code] != new[code]}
     if baseline["repeat"] != observed["repeat"]:
         changed.add("E02")
     return {
-        "target": "E09",
+        "target": target,
         "before": old,
         "after": new,
         "changed_cells": sorted(changed),
-        "actual_path": "coupled" if changed != {"E09"} else "isolated",
+        "actual_path": "coupled" if changed != {target} else "isolated",
         "exact_target": {
             name: str(Fraction(cell["numerator"], cell["denominator"]))
             for name, cell in (("before", prior), ("after", moved))
@@ -576,7 +590,7 @@ def compare_value(
     }
 
 
-def _calculator():
+def _calculator(target=None):
     from anvil.rlgym.live import replay_meter, scripted_ledger
     from anvil.rlgym.v3 import fault_pricing, native_step_fault, native_value_fault
 
@@ -590,7 +604,17 @@ def _calculator():
         Path(native_value_fault.__file__),
         Path(__file__),
     )
+    if target in owner_check_fault.TARGETS:
+        paths += (Path(owner_check_fault.__file__),)
     return {source.name: sha256(source.read_bytes()).hexdigest() for source in paths}
+
+
+def check_control(reference, records, target):
+    from anvil.rlgym.v3 import native_value_fault
+
+    if target in owner_check_fault.TARGETS:
+        return owner_check_fault.select(reference, records, target)
+    return native_value_fault.select(reference, records)
 
 
 def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target, case_id, attempt):
@@ -628,7 +652,7 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
     )
     _, reference_records, reference_seals = _read_native(reference, scope)
     final_control = (case_id, attempt) if target in OUTCOME_TARGETS else None
-    value_control = (case_id, attempt) if target == "E09" else None
+    value_control = (case_id, attempt) if target in CHECK_TARGETS else None
     before_rows, left, baseline_seals = _read_native(
         before,
         scope,
@@ -652,15 +676,18 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
         "HASH_MISMATCH",
         "Reference and diagnostic runs must use different native reset seals",
     )
-    if target == "E09":
-        control = native_value_fault.select(reference, reference_records)
+    if target in CHECK_TARGETS:
+        control = check_control(reference, reference_records, target)
         require(
             value_control == (control.case_id, control.attempt),
             "CONTENT_BLOCKED",
-            "The E09 diagnostic does not match the eligible reference attempt",
+            f"The {target} diagnostic does not match the eligible reference attempt",
         )
         selected = next(key for key in left if key[2:] == value_control)
-        native_value_fault.matched(reference_records, left, right, selected, control)
+        if target == "E08":
+            owner_check_fault.match_evidence(reference_records, left, right, selected, control)
+        else:
+            native_value_fault.matched(reference_records, left, right, selected, control)
     elif target == "E14":
         selected = next(key for key in left if key[2:] == (case_id, attempt))
         native_step_fault.matched(left, right, selected)
@@ -692,7 +719,7 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
             after_view["benchmark"],
             fault_pricing.compare_price(pricing_before, pricing_after, case_id, attempt),
         )
-    elif target == "E09":
+    elif target in CHECK_TARGETS:
         result = compare_value(
             before,
             after,
@@ -704,6 +731,14 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
             control.check_id,
             left[selected],
             right[selected],
+            target=target,
+        )
+        token_counts = (
+            tuple(
+                map(owner_check_fault.priced_submission_counts, (left[selected], right[selected]))
+            )
+            if target in owner_check_fault.TARGETS
+            else None
         )
         _add_pricing(
             result,
@@ -715,6 +750,7 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
                     attempt,
                     (left[selected]["check_value"], right[selected]["check_value"]),
                 ),
+                verified_terminal_counts=token_counts,
             ),
         )
     elif target == "E14":
@@ -797,7 +833,7 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
         **result,
         "scope_sha256": jcs_sha256(scope),
         "suite_sha256": scope["suite"]["sha256"],
-        "calculator": _calculator(),
+        "calculator": _calculator(target),
         "comparison_runs": {
             name: {
                 "run_id": data.run["id"],

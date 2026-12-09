@@ -11,7 +11,6 @@ from anvil.rlgym.v3 import (
     fault_receipts,
     final_submission,
     mechanical_replay,
-    native_value_fault,
     ordinary_rehearsal,
 )
 
@@ -161,8 +160,8 @@ def issue(ctx, reference_run_id, target):
                 "The reference lacks measured scripted prices and verified successes",
             )
             control = value = None
-            if target == "E09":
-                value = native_value_fault.select(reference, records)
+            if target in fault_pair.CHECK_TARGETS:
+                value = fault_pair.check_control(reference, records, target)
                 case_id, attempt = value.case_id, value.attempt
             elif target in fault_pair.OUTCOME_TARGETS:
                 control = _outcome_control(target, reference, readonly, records)
