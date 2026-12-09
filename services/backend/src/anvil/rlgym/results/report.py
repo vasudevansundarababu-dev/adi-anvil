@@ -1763,6 +1763,12 @@ def tab(c, ws, run_id, name):
         }
     d, view = build(c, ws, run_id)
     display_header = {**view["header"], "scoring": scoring_note(d.manifest)}
+    from anvil.rlgym.v3 import owner_paid
+
+    if owner_paid.report_disclosure(d):
+        display_header["scoring"] = " ".join(
+            filter(None, (display_header["scoring"], owner_paid.disclosure_note()))
+        )
     if not available(d.run, d.pass_row):
         return {
             "header": display_header,

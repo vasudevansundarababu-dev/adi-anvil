@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from anvil import config
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.projects.service import project_compilation
+from anvil.rlgym.v3 import owner_paid
 from anvil.rlgym.v3.compiled_bundle import review_tables
 
 
@@ -240,6 +241,18 @@ def admission(ctx, project, body):
         attempts=inputs["attempts"],
     )
     check["items"].extend(items)
+    if inputs.get("owner_paid") and all(item["ok"] for item in check["items"]):
+        try:
+            owner_paid.require_approvals(totals)
+        except GymError as error:
+            check["items"].append(
+                {
+                    "key": "owner_paid_reference",
+                    "ok": False,
+                    "label": "Owner paid plan",
+                    "detail": error.message,
+                }
+            )
     return {**check, **totals, "passed": all(item["ok"] for item in check["items"])}
 
 
@@ -280,6 +293,16 @@ def _worker_document(frozen):
             ),
         }
     )
+
+
+def _dry_run_pins(frozen):
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    return {
+        "release_sha256": frozen["manifest"].release_sha256,
+        "bundle_sha256": frozen["manifest"].bundle_sha256,
+        "protocol_sha256": jcs_sha256(frozen["protocol"]),
+    }
 
 
 def start(ctx, body, check, *, launch_key=None):
@@ -331,16 +354,16 @@ def start(ctx, body, check, *, launch_key=None):
     suite = frozen["suite"]
     worker_document = _worker_document(frozen)
     if live:
-        identity["dry_run_id"] = require_dry_run(
-            ctx,
-            body.get("dry_run_id"),
-            suite,
-            {
-                "release_sha256": bundle.release_sha256,
-                "bundle_sha256": bundle.bundle_sha256,
-                "protocol_sha256": jcs_sha256(frozen["protocol"]),
-            },
-        )
+        pins = _dry_run_pins(frozen)
+        if frozen.get("owner_paid"):
+            owner_paid.require_request(ctx, body)
+            owner_paid.require_correlation(launch_key)
+            owner_paid.require_approvals(check)
+            identity["dry_run_id"] = owner_paid.require_reference(ctx, suite, pins)
+            identity["dry_run_manifest_sha256"] = owner_paid.REFERENCE_SHA256
+            identity["paired_control_disclosure"] = owner_paid.disclosure()
+        else:
+            identity["dry_run_id"] = require_dry_run(ctx, body.get("dry_run_id"), suite, pins)
         require(
             frozen.get("case_preflight_sha256")
             == ordinary_worker_inputs.qualification_digest(
@@ -554,11 +577,9 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
     from anvil.rlgym.v3 import case_manifest, run_pins, suite_plan
 
     owner = provenance.get("owner_task_binding")
-    require(
-        not owner or provider_free,
-        "CONTENT_BLOCKED",
-        "The verified owner suite is limited to its provider-free reference",
-    )
+    paid_owner = bool(owner and not provider_free)
+    if paid_owner:
+        owner_paid.require_request(ctx, body)
     dataset = provenance.get("dataset")
     require(
         dataset,
@@ -596,9 +617,15 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
             scope, "ADMISSION_REFUSED", "An ordinary dry run needs an exact frozen variant suite"
         )
     envelope = activation["envelope"]
-    if owner:
+    if owner and provider_free:
         require_owner_reference(
             ctx, project, body, suite, scope, provenance, provider_free=provider_free
+        )
+    if paid_owner:
+        require(
+            scope and owner["binding_sha256"] == owner_paid.OWNER_BINDING_SHA256,
+            "HASH_MISMATCH",
+            "The paid plan requires the exact saved owner suite binding",
         )
     if scope:
         source = _verified_protocol_activation(ctx.c, ctx.ws, suite, activation["bundle_sha256"])
@@ -698,6 +725,8 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
             "ADMISSION_REFUSED",
             "The governed run does not have qualified model versions",
         )
+        if paid_owner:
+            owner_paid.require_models(models)
     attempts = legacy_settings._int(body, "attempts", 1, 1, 10)
     registry = execution_capabilities()
     majors = {row["kind"]: row["major_version"] for row in registry["evaluator_kinds"]}
@@ -824,6 +853,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         },
         "report_tasks": [{"task_id": row["task_id"], "revision": row["revision"]} for row in tasks],
         "approval_provenance": provenance.get("approval_provenance", []),
+        **({"owner_paid": True} if paid_owner else {}),
     }
     if not provider_free and all(model.get("live") for model in models):
         require(
@@ -833,6 +863,8 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
             "ADMISSION_REFUSED",
             "The paid run needs the exact ordered suite case and task roster",
         )
+        if paid_owner:
+            owner_paid.require_reference(ctx, suite, _dry_run_pins(frozen))
         frozen["case_preflight_sha256"] = ordinary_worker_inputs.preflight_suite(
             _worker_document(frozen), scope, activation, registry["registry_sha256"]
         )
