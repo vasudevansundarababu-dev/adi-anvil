@@ -847,6 +847,7 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
                 else {}
             ),
         )
+    turn_log = {}
     try:
         with system_scope(ws) as c:
             observed = governed_worker.perform(
@@ -857,12 +858,27 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
                 actor or {},
                 session,
                 limits.for_run(manifest["template"])["tool_calls"],
+                turn_log=turn_log,
                 **(
                     {"live_provider": caller, "resolved_grading": resolved_grading}
                     if caller is not None
                     else {}
                 ),
             )
+    except Exception as exc:
+        if turn_log:
+            exc.partial = {
+                "governed": True,
+                "agent_log": turn_log,
+                "live": live,
+                "tokens": {
+                    "in": caller.tokens_in if caller else 0,
+                    "out": caller.tokens_out if caller else 0,
+                },
+                "cost_usd": float(caller.cost) if caller else 0,
+                "wall_ms": int((time.monotonic() - started) * 1000),
+            }
+        raise
     finally:
         session.close()
     return {
@@ -1503,9 +1519,10 @@ def keep_trajectory(ws, episode, exc, outcome, message):
         rel = f"{ws}/{episode['run_id']}/{episode['id']}-t{episode['tries']}.errored.json"
         path = scoring.EVIDENCE_ROOT / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "xb") as handle:  # never overwrite
+        # The actor conversation is workspace-private. Keep a write-once file,
+        # readable only by the service account which wrote it.
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400), "wb") as handle:
             handle.write(raw)
-        os.chmod(path, 0o444)
     except (OSError, TypeError, ValueError):
         return None
     return f"local-evidence://{rel}", hashlib.sha256(raw).hexdigest()

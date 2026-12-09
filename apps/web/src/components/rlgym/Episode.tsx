@@ -32,6 +32,95 @@ export function stateLabel(state: string): string {
   return state === 'scored' ? 'finished' : state.replace(/_/g, ' ');
 }
 
+type FailedTurnLog =
+  | { attempt: number; state: 'unavailable' }
+  | {
+      attempt: number;
+      state: 'available';
+      sha256: string;
+      error: { code: string | null; message: string };
+      messages: { role: string; content: string }[];
+      turns: {
+        turn: number;
+        raw: string | null;
+        parsed?: string;
+        finish_reason?: string | null;
+        tokens_in?: number | null;
+        tokens_out?: number | null;
+        observation_shown?: string;
+        nudge?: string;
+      }[];
+      failed_call: { turn: number; code: string } | null;
+      unreadable_final: { error: string } | null;
+    };
+
+function FailedTurnLogs({ logs }: { logs: FailedTurnLog[] }) {
+  return (
+    <section className="card" aria-label="Failed turn log">
+      <h4>Failed turn log</h4>
+      {logs.length === 0 && <p>No turn log was retained for this episode.</p>}
+      {logs.map((log) => (
+        <details key={log.attempt}>
+          <summary>
+            Try {log.attempt}
+            {log.state === 'available' ? ` · ${log.turns.length} replies` : ' · unavailable'}
+          </summary>
+          {log.state === 'available' && (
+            <>
+              <p>{log.error.message}</p>
+              {log.unreadable_final && <p>Final output: {log.unreadable_final.error}</p>}
+              <p>
+                Unscored attempt · SHA-256 <Hash value={log.sha256} />
+              </p>
+              <details>
+                <summary>Opening messages</summary>
+                {log.messages.map((message, i) => (
+                  <div key={i}>
+                    <strong>{message.role}</strong>
+                    <pre className="whitespace-pre-wrap break-words">{message.content}</pre>
+                  </div>
+                ))}
+              </details>
+              {log.turns.map((turn) => (
+                <details key={turn.turn}>
+                  <summary>
+                    Turn {turn.turn}
+                    {turn.parsed ? ` · ${turn.parsed.replaceAll('_', ' ')}` : ''}
+                  </summary>
+                  <p>
+                    {turn.finish_reason ? `Stop reason: ${turn.finish_reason} · ` : ''}
+                    {turn.tokens_in ?? '—'} input / {turn.tokens_out ?? '—'} output tokens
+                  </p>
+                  <pre className="whitespace-pre-wrap break-words">{turn.raw || 'Empty reply'}</pre>
+                  {turn.observation_shown && (
+                    <>
+                      <strong>Observation shown</strong>
+                      <pre className="whitespace-pre-wrap break-words">
+                        {turn.observation_shown}
+                      </pre>
+                    </>
+                  )}
+                  {turn.nudge && (
+                    <>
+                      <strong>Format prompt</strong>
+                      <pre className="whitespace-pre-wrap break-words">{turn.nudge}</pre>
+                    </>
+                  )}
+                </details>
+              ))}
+              {log.failed_call && (
+                <p>
+                  Turn {log.failed_call.turn} did not return a reply · {log.failed_call.code}
+                </p>
+              )}
+            </>
+          )}
+        </details>
+      ))}
+    </section>
+  );
+}
+
 type EpisodeRecords = {
   episodes: {
     records: {
@@ -133,6 +222,19 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
   const receiptSha = params.get('reporting_receipt');
   const base = wsBase(ws);
   const data = useData<any>(`${base}/episodes/${episodeId}`);
+  const canReadFailedTurns =
+    me.profile === 'admin' &&
+    data.data?.episode?.id === episodeId &&
+    data.data.episode.run_id === runId &&
+    (['errored', 'timed_out'].includes(data.data.episode.state) ||
+      data.data.attempts?.some((attempt: { outcome: string }) =>
+        ['errored', 'timed_out'].includes(attempt.outcome),
+      ));
+  const failedTurns = useData<{ governed: boolean; episode_id: string; logs: FailedTurnLog[] }>(
+    canReadFailedTurns
+      ? `${base}/episodes/${encodeURIComponent(episodeId)}/failed-turn-logs`
+      : null,
+  );
   const records = useData<EpisodeRecords>(
     `${base}/runs/${encodeURIComponent(runId)}/episode-records?episode_id=${encodeURIComponent(episodeId)}`,
   );
@@ -202,6 +304,11 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
               </section>
             )}
             {governed && <GovernedEpisode evidence={governed} />}
+            {canReadFailedTurns &&
+              failedTurns.data?.governed &&
+              failedTurns.data.episode_id === episodeId && (
+                <FailedTurnLogs logs={failedTurns.data.logs} />
+              )}
             {v.efficiency && <EpisodeEfficiency data={v.efficiency} />}
             <small>
               {e.project_name} · {e.run_name} ({e.run_id}) · Episodes · {v.model} v
