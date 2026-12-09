@@ -184,7 +184,7 @@ def _verify_authoring(binding, verification, package):
         )
 
 
-def verify(raw, command, document, activation, manifest, authoring_verification):
+def verify(raw, command, document, activation, manifest, authoring_verification, workspace):
     """Consume canonical authoring and Studio issuer documents without touching stored rows."""
     try:
         binding = Binding.model_validate(raw)
@@ -211,7 +211,10 @@ def verify(raw, command, document, activation, manifest, authoring_verification)
         "The owner binding does not match the reviewed submission and project",
     )
     package = validate(
-        document, command.authoring_project_id, coverage_rows_sha256=task.coverage_rows_sha256
+        document,
+        command.authoring_project_id,
+        coverage_rows_sha256=task.coverage_rows_sha256,
+        owner_workspace=workspace,
     )
     require(
         len(package.tasks) == 1 and package.template.bundle_sha256 == binding.source.bundle_sha256,
@@ -236,6 +239,7 @@ def verify(raw, command, document, activation, manifest, authoring_verification)
     _verify_artifacts(binding, activation, manifest, set(approved.coverage_rows))
     source, tasks = _package_source(package, command.export_sha256)
     source.update(
+        workspace=workspace,
         release_sha256=requested.release_sha256,
         manifest_sha256=binding.case_manifest.sha256,
         owner_task_binding={
@@ -251,7 +255,7 @@ def verify(raw, command, document, activation, manifest, authoring_verification)
     return source, tasks
 
 
-def _read_verified_binding(command, document, activation):
+def _read_verified_binding(command, document, activation, workspace):
     from anvil.rlgym.v3 import case_manifest
     from anvil.rlgym.v3.compiled_bundle import review_tables
 
@@ -279,12 +283,12 @@ def _read_verified_binding(command, document, activation):
     verification = integrations.authoring_human_task_verification(
         command.authoring_project_id, command.export_sha256, requested.task_id, verification_sha
     )
-    source, tasks = verify(raw, command, document, activation, parent, verification)
+    source, tasks = verify(raw, command, document, activation, parent, verification, workspace)
     return source, tasks, raw
 
 
-def resolve(command, document, activation):
-    source, tasks, _ = _read_verified_binding(command, document, activation)
+def resolve(command, document, activation, workspace):
+    source, tasks, _ = _read_verified_binding(command, document, activation, workspace)
     return source, tasks
 
 
@@ -319,7 +323,9 @@ def suite_artifacts(provenance, activation):
     export = integrations.authoring_project_export(
         command.authoring_project_id, command.export_sha256
     )
-    verified, _, raw = _read_verified_binding(command, export, activation)
+    workspace = provenance.get("workspace")
+    require(workspace, "HASH_MISMATCH", "The stored owner import lacks its workspace")
+    verified, _, raw = _read_verified_binding(command, export, activation, workspace)
     require(
         verified == provenance,
         "HASH_MISMATCH",

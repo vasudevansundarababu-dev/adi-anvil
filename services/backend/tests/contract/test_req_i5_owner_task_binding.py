@@ -62,7 +62,8 @@ def example():
     export = {
         "schema_version": "adi.forge.project-export.v3",
         "project_id": str(project),
-        "template": {"key": "ordinary", "version": 3, "bundle_sha256": bundle},
+        "workspace": "owner-workspace",
+        "template": {"key": "ordinary", "version": "3", "bundle_sha256": bundle},
         "values": {"revision": 1, "sha256": "1" * 64},
         "policy_library": {"revision": 1, "sha256": "2" * 64},
         "sme_signoffs": [
@@ -174,7 +175,9 @@ def checked(proof, command, export, protocol, manifest, verification):
         "envelope": {"metric_protocol_ref": {"sha256": jcs_sha256(protocol)}},
         "protocol": protocol,
     }
-    return owner_task_binding.verify(proof, command, export, activation, manifest, verification)
+    return owner_task_binding.verify(
+        proof, command, export, activation, manifest, verification, "owner-workspace"
+    )
 
 
 def test_exact_owner_proof_accepts_real_human_export_hash_shapes_and_preserves_baseline():
@@ -361,3 +364,18 @@ def test_preexisting_owner_verification_job_never_dispatches(monkeypatch):
     assert completions == [
         {"result": None, "error": "The verified owner suite requires the governed reference path"}
     ]
+
+
+@pytest.mark.parametrize("version", ["03", "3.0", True, 0, " 3"])
+def test_native_owner_export_refuses_noncanonical_versions(version):
+    _, _, raw, *_ = example()
+    raw["template"]["version"] = version
+    with pytest.raises(GymError):
+        export_v3.parse_owner_package(raw, "owner-workspace")
+
+
+def test_native_owner_export_checks_authenticated_workspace():
+    _, _, raw, *_ = example()
+    assert export_v3.parse_owner_package(raw, "owner-workspace").template.version == 3
+    with pytest.raises(GymError, match="different Gym workspace"):
+        export_v3.parse_owner_package(raw, "another-workspace")

@@ -81,13 +81,58 @@ class PullRequest(Document):
     owner_task: OwnerTaskRequest | None = None
 
 
-def validate(document, project, *, coverage_rows_sha256=None):
+def _parse_package(document):
     try:
-        package = Package.model_validate(document)
+        return Package.model_validate(document)
     except ValidationError:
         raise GymError(
             "VALIDATION_FAILED", "Authoring v3 export did not match its proposal"
         ) from None
+
+
+def parse_owner_package(document, workspace):
+    """Normalize only the canonical native human envelope after checking its target workspace."""
+    require(
+        isinstance(document, dict)
+        and document.get("workspace") == workspace
+        and isinstance(workspace, str)
+        and bool(workspace.strip()),
+        "HASH_MISMATCH",
+        "The human export is for a different Gym workspace",
+    )
+    template = document.get("template")
+    version = template.get("version") if isinstance(template, dict) else None
+    if (
+        isinstance(version, str)
+        and len(version) <= 12
+        and version.isascii()
+        and version.isdecimal()
+    ):
+        require(
+            version == str(int(version)),
+            "VALIDATION_FAILED",
+            "The owner template version is not canonical",
+        )
+        version = int(version)
+    require(
+        type(version) is int and version > 0,
+        "VALIDATION_FAILED",
+        "The owner template version is invalid",
+    )
+    return _parse_package(
+        {
+            **{key: value for key, value in document.items() if key != "workspace"},
+            "template": {**template, "version": version},
+        }
+    )
+
+
+def validate(document, project, *, coverage_rows_sha256=None, owner_workspace=None):
+    package = (
+        parse_owner_package(document, owner_workspace)
+        if owner_workspace
+        else _parse_package(document)
+    )
     require(
         package.project_id == project, "HASH_MISMATCH", "Authoring export refers to another project"
     )
@@ -307,12 +352,7 @@ def pull(ctx, project_id, command):
             "HASH_MISMATCH",
             "The owner binding requires an approved human export",
         )
-        try:
-            template = Package.model_validate(document).template.model_dump()
-        except ValidationError:
-            raise GymError(
-                "VALIDATION_FAILED", "Authoring owner export did not match its proposal"
-            ) from None
+        template = parse_owner_package(document, ctx.workspace["slug"]).template.model_dump()
         source, tasks = {"template": template}, []
     else:
         source, tasks = _source_and_tasks(ctx, document, command.authoring_project_id, digest)
@@ -350,7 +390,9 @@ def pull(ctx, project_id, command):
         )
         task_reservation.verify_import(activation, source, review_tables(activation), tasks)
     if command.owner_task:
-        source, tasks = owner_task_binding.resolve(command, document, activation)
+        source, tasks = owner_task_binding.resolve(
+            command, document, activation, ctx.workspace["slug"]
+        )
     cfg = {"bundle_sha256": bundle, "authoring_export": source}
     old = c.execute(
         "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR UPDATE",
