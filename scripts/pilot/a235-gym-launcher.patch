@@ -1,0 +1,127 @@
+--- a/gym-native-pilot-registry.py
++++ b/gym-native-pilot-registry.py
+@@ -43,7 +43,10 @@
+     "1b635be145364bd5e877ae85d5ff71063d4d764d",
+     "70beb31b5d9eddfc6b16c0aaa08a3b8d7ba2aae2",
+     "6dffdec1701975846d01e5b01e6e0fa4473af5d1",
++    "5269380ce9a2cc22d9383696ba9aa82fcad3c539",
+ }
++A223_HEAD = "6dffdec1701975846d01e5b01e6e0fa4473af5d1"
++A235_HEAD = "5269380ce9a2cc22d9383696ba9aa82fcad3c539"
+
+
+ def setup_database(python, repo, env):
+@@ -187,9 +190,26 @@
+     migrate_pilot(python, repo, env, "102")
+
+
++def same_origin_runtime(repo, observed, previous_root=None):
++    """Keep the existing data root when changing only the exact pilot build."""
++    if observed != A235_HEAD:
++        if previous_root is not None:
++            raise SystemExit("An existing runtime root argument is only allowed for A235")
++        return repo, 18182
++    if previous_root is None or not previous_root.is_absolute():
++        raise SystemExit("Use the exact existing absolute A223 runtime root")
++    root = previous_root.resolve(strict=True)
++    if root == repo.resolve() or (root / ".env").exists():
++        raise SystemExit("Keep the A223 runtime root separate from the A235 checkout")
++    if subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip() != A223_HEAD:
++        raise SystemExit("The A235 runtime root must be the exact previous A223 checkout")
++    subprocess.run(["git", "-C", root, "diff", "--quiet", "HEAD", "--"], check=True)
++    return root, 18183
++
++
+ def serve(state, repo, python, deadline, expected, recovery=None, ordinary_suite_peer=False, attach=None,
+           pilot_oidc=False, migrate_102=False, single_operator=False, authoring_peer=None,
+-          migrate_103=False, authoring_outbound=None, migrate_104=False, a219_web=False):
++          migrate_103=False, authoring_outbound=None, migrate_104=False, a219_web=False, a235_root=None):
+     # Refuse an existing state directory or a mismatched worktree before starting any mutations.
+     observed = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+     if observed != expected or (repo / ".env").exists() or not re.fullmatch(r"[a-f0-9]{40}", expected):
+@@ -211,16 +231,22 @@
+         raise SystemExit("Exact draft is missing the reviewed migration 102")
+     if a219_web and not (
+         pilot_oidc and ordinary_suite_peer and attach and not recovery
+-        and observed == "6dffdec1701975846d01e5b01e6e0fa4473af5d1"
++        and observed in {A223_HEAD, A235_HEAD}
+     ):
+         raise SystemExit("The A219 workspace requires the exact attached pilot and reciprocal peer")
++    if observed == A235_HEAD and not (
++        a219_web and migrate_104 and single_operator and authoring_peer and a235_root
++    ):
++        raise SystemExit("A235 requires the attached A223 profile and its existing runtime root")
++    runtime_root, web_port = same_origin_runtime(repo, observed, a235_root)
+     state.mkdir(mode=0o700)
+     signal.signal(signal.SIGTERM, terminate)
+     peer, studio_env = peer_environments(ordinary_suite_peer, preserve=a219_web)
+     isolated = {
+         **peer,
+         "ANVIL_SESSION_KEY": secrets.token_urlsafe(45),
+-        "ANVIL_ROOT": str(repo),
++        "ANVIL_ROOT": str(runtime_root),
++        "ADI_NATIVE_PILOT_GYM_WEB_PORT": str(web_port),
+         "ANVIL_ENV": "local",
+         "ANVIL_FIXTURE_MODE": "false",
+         "ANVIL_LIVE_PROVIDERS_ENABLED": "false",
+@@ -270,7 +296,8 @@
+     if expected in {
+         "1b635be145364bd5e877ae85d5ff71063d4d764d",
+         "70beb31b5d9eddfc6b16c0aaa08a3b8d7ba2aae2",
+-        "6dffdec1701975846d01e5b01e6e0fa4473af5d1",
++        A223_HEAD,
++        A235_HEAD,
+     }:
+         service_env["ANVIL_RLGYM_A208_CAPTURE_PATH"] = "/private/tmp/adi-a208-e07.X62zkk"
+     if pilot_oidc:
+@@ -315,7 +342,7 @@
+         if a219_web:
+             frontdoor = Path(__file__).resolve().parent
+             client = build_opener(ProxyHandler({}))
+-            with client.open("http://127.0.0.1:18182/gym", timeout=15) as response:
++            with client.open(f"http://127.0.0.1:{web_port}/gym", timeout=15) as response:
+                 if response.status != 200:
+                     raise RuntimeError("Exact private Gym web workspace failed preflight")
+             print("A219 private web and existing peer handoff ready; waiting for the old Gym listener", flush=True)
+@@ -456,13 +483,20 @@
+             if len(authoring_peer) != 4 or any(not item.strip() or item.startswith("--") for item in authoring_peer):
+                 raise SystemExit("Authoring peer needs both approved Keychain service/account pairs")
+             del args[i : i + 5]
++        a235_root = None
++        if "--a235-runtime-root" in args:
++            i = args.index("--a235-runtime-root")
++            if i + 1 == len(args) or args[i + 1].startswith("--"):
++                raise SystemExit("A235 requires the existing A223 runtime root path")
++            a235_root = Path(args[i + 1])
++            del args[i : i + 2]
+         if len(args) not in {4, 6}:
+             raise SystemExit("Serve requires checkout, Python, stop-at, SHA, and optional private dump path plus SHA")
+         checkout, executable, stop_at, sha, *recovery = args
+         restored = (Path(recovery[0]), recovery[1]) if recovery else None
+         serve(Path(root), Path(checkout), executable, stop_at, sha, restored, grader_peer, attach,
+               pilot_oidc, migrate_102, single_operator, authoring_peer, migrate_103, authoring_outbound,
+-              migrate_104, a219_web)
++              migrate_104, a219_web, a235_root)
+     elif mode == "studio-exec":
+         studio_exec(Path(root), args)
+     else:
+--- a/pilot_gym_same_origin.py
++++ b/pilot_gym_same_origin.py
+@@ -1,12 +1,16 @@
+ """Put the isolated Gym web workspace behind the existing pilot origin."""
+
++import os
+ from urllib.parse import urlsplit
+
+ import httpx
+ from anvil.api import app as api
+ from starlette.responses import Response, StreamingResponse
+
+-UPSTREAM = httpx.URL("http://127.0.0.1:18182")
++web_port = os.environ.get("ADI_NATIVE_PILOT_GYM_WEB_PORT", "18182")
++if web_port not in {"18182", "18183"}:
++    raise RuntimeError("Invalid isolated Gym web port")
++UPSTREAM = httpx.URL(f"http://127.0.0.1:{web_port}")
+ FRONTEND_ROOTS = ("/gym", "/_next", "/brand", "/examples", "/help")
+ REQUEST_HEADERS = frozenset(
+     {
