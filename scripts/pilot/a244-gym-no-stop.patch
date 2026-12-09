@@ -1,0 +1,126 @@
+--- a/gym-native-pilot-registry.py
++++ b/gym-native-pilot-registry.py
+@@ -104,15 +104,24 @@
+         raise RuntimeError("Restored schema, workspace, or tenant differs from this registry handoff")
+     print(f"restored_migration_head={info[1]}", flush=True)
+ 
+-def validate_attached_database(container, accepted_heads=("101",)):
++def validate_attached_database(container, accepted_heads=("101",), *, persistent=False):
+     if not re.fullmatch(r"[a-f0-9]{64}", container):
+         raise SystemExit("Require the full exact disposable Docker container identity")
+     label = subprocess.check_output(
+         ["docker", "inspect", "--format", "{{.Name}}|{{.Config.Image}}|{{.State.Running}}", container],
+         text=True,
+     ).strip()
+-    if label != f"/adi-gym-a156-native-pilot-pg|{IMAGE}|true":
++    name = "adi-gym-a244-native-pilot-pg" if persistent else "adi-gym-a156-native-pilot-pg"
++    if label != f"/{name}|{IMAGE}|true":
+         raise SystemExit("Refusing to attach a different database container")
++    if persistent:
++        storage = subprocess.check_output([
++            "docker", "inspect", "--format",
++            '{{.HostConfig.AutoRemove}}|{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}|{{.Name}}|{{.RW}}{{end}}{{end}}',
++            container,
++        ], text=True).strip()
++        if storage != "false|volume|adi-gym-a244-native-pilot-data|true":
++            raise SystemExit("A244 requires the retained named volume and no Docker auto-remove")
+     row = subprocess.check_output([
+         "docker", "exec", container, "psql", "-X", "-U", "postgres", "-d", "adi_gym_v3_pilot",
+         "-v", "ON_ERROR_STOP=1", "-Atc", "BEGIN READ ONLY; SELECT version_num FROM anvil.alembic_version; "
+@@ -222,14 +231,18 @@
+ 
+ def serve(state, repo, python, deadline, expected, recovery=None, ordinary_suite_peer=False, attach=None,
+           pilot_oidc=False, migrate_102=False, single_operator=False, authoring_peer=None,
+-          migrate_103=False, authoring_outbound=None, migrate_104=False, a219_web=False, a235_root=None):
++          migrate_103=False, authoring_outbound=None, migrate_104=False, a219_web=False, a235_root=None,
++          retained_rollback=False):
+     # Refuse an existing state directory or a mismatched worktree before starting any mutations.
+     observed = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+     if observed != expected or (repo / ".env").exists() or not re.fullmatch(r"[a-f0-9]{40}", expected):
+         raise SystemExit("Expected an exact draft head in an isolated worktree with no environment file")
+     subprocess.run(["git", "-C", repo, "diff", "--quiet", "HEAD", "--"], check=True)
+-    deadline_s = datetime.fromisoformat(deadline).astimezone(timezone.utc).timestamp()
+-    if deadline_s <= time.time():
++    untimed = deadline == "none"
++    if (untimed and (observed != A235_HEAD or not attach or recovery)) or (retained_rollback and not untimed):
++        raise SystemExit("No-stop serving requires the exact attached A244 Gym #74 profile")
++    deadline_s = None if untimed else datetime.fromisoformat(deadline).astimezone(timezone.utc).timestamp()
++    if deadline_s is not None and deadline_s <= time.time():
+         raise SystemExit("The owner-approved stop time has already passed")
+     if migrate_103 and (migrate_102 or observed not in PILOT_103_HEADS):
+         raise SystemExit("Migration 103 requires the exact independently verified runtime and no 102 flag")
+@@ -249,7 +262,7 @@
+         raise SystemExit("The A219 workspace requires the exact attached pilot and reciprocal peer")
+     if observed == A235_HEAD and not (
+         a219_web and migrate_104 and single_operator and authoring_peer and a235_root
+-        and datetime.fromisoformat(deadline) == A235_STOP_AT
++        and (untimed or datetime.fromisoformat(deadline) == A235_STOP_AT)
+     ):
+         raise SystemExit("A235 requires the attached A223 profile and its existing runtime root")
+     runtime_root, web_port = same_origin_runtime(repo, observed, a235_root)
+@@ -336,7 +349,7 @@
+     )
+     try:
+         if attach:
+-            validate_attached_database(attach, accepted_heads)
++            validate_attached_database(attach, accepted_heads, persistent=untimed and not retained_rollback)
+             database = attach
+         else:
+             database = subprocess.check_output(
+@@ -374,6 +387,16 @@
+                 time.sleep(0.5)
+             else:
+                 raise RuntimeError("The prior pilot Gym listener did not drain")
++            if untimed and not retained_rollback:
++                # Parent publishes the release file only after the former API has drained
++                # and the final source digest matches the restored database.
++                release_file = state / "allow-bind"
++                for _ in range(120):
++                    if release_file.is_file():
++                        break
++                    time.sleep(0.25)
++                else:
++                    raise RuntimeError("The verified A244 database handoff was not released")
+             uvicorn_app = ["--app-dir", str(frontdoor), "pilot_gym_same_origin:app"]
+         server = subprocess.Popen(
+             [python, "-m", "uvicorn", *uvicorn_app, "--host", "127.0.0.1", "--port", str(PORT),
+@@ -402,9 +425,9 @@
+             print(json.dumps({"origin": GYM_ORIGIN, "studio_origin": STUDIO_ORIGIN,
+                 "workspace": WORKSPACE, "tenant_id": TENANT, "head": observed,
+                 "database": "adi_gym_v3_pilot", "api_pid": server.pid, "launcher_pid": os.getpid(),
+-                "stop_at": deadline, "provider_mode": "disabled", "studio_peer_socket": str(rendezvous),
++                "stop_at": None if untimed else deadline, "provider_mode": "disabled", "studio_peer_socket": str(rendezvous),
+                 "grader_peer": "separate" if ordinary_suite_peer else "disabled"}), flush=True)
+-            while time.time() < deadline_s and server.poll() is None:
++            while server.poll() is None and (deadline_s is None or time.time() < deadline_s):
+                 try:
+                     peer, _ = local.accept()
+                 except TimeoutError:
+@@ -422,7 +445,7 @@
+             except subprocess.TimeoutExpired:
+                 server.kill()
+                 server.wait()
+-        if database and (not attach or (healthy and time.time() >= deadline_s)):
++        if deadline_s is not None and database and (not attach or (healthy and time.time() >= deadline_s)):
+             subprocess.run(["docker", "stop", "-t", "3", database], stdout=subprocess.DEVNULL, check=False)
+ 
+ def studio_exec(state, argv):
+@@ -464,6 +487,9 @@
+             )
+         print(f"detached_launcher_pid={watcher.pid}")
+     elif mode == "serve":
++        retained_rollback = "--retained-rollback-db" in args
++        if retained_rollback:
++            args.remove("--retained-rollback-db")
+         a219_web = "--a219-web" in args
+         if a219_web:
+             args.remove("--a219-web")
+@@ -517,7 +543,7 @@
+         restored = (Path(recovery[0]), recovery[1]) if recovery else None
+         serve(Path(root), Path(checkout), executable, stop_at, sha, restored, grader_peer, attach,
+               pilot_oidc, migrate_102, single_operator, authoring_peer, migrate_103, authoring_outbound,
+-              migrate_104, a219_web, a235_root)
++              migrate_104, a219_web, a235_root, retained_rollback)
+     elif mode == "studio-exec":
+         studio_exec(Path(root), args)
+     else:
