@@ -147,6 +147,8 @@ def is_reference(data):
 
 
 def is_live_scope(workspace, manifest):
+    from anvil.rlgym.v3 import owner_selection
+
     suite = manifest["suite"]
     scope = manifest.get("suite_scope") or {}
     return (
@@ -154,9 +156,18 @@ def is_live_scope(workspace, manifest):
         and suite["id"] == SUITE_ID
         and suite["sha256"] == SUITE_SHA256
         and scope.get("owner_task_binding_sha256") == OWNER_BINDING_SHA256
-        and manifest.get("plan_sha256") == PLAN_SHA256
         and manifest.get("dry_run_manifest_sha256") == REFERENCE_SHA256
-        and manifest.get("idempotency_key") in (LAUNCH_KEY, SECOND_LAUNCH_KEY)
+        and (
+            (
+                manifest.get("plan_sha256") == PLAN_SHA256
+                and manifest.get("idempotency_key") in (LAUNCH_KEY, SECOND_LAUNCH_KEY)
+            )
+            or (
+                manifest.get("owner_selection") is True
+                and scope.get("parent_protocol_sha256") == MANIFEST_PINS["protocol_sha256"]
+                and owner_selection.is_browser_key(manifest.get("idempotency_key"))
+            )
+        )
     )
 
 
