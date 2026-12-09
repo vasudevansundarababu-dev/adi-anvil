@@ -78,7 +78,10 @@ function modelGroup(s: any): string {
 export default function Runs({ parts }: { parts: string[] }) {
   if (parts[0] === 'new') return <NewRun />;
   if (parts[0] === 'compare') return <Compare />;
-  if (parts[0]) return <RunPage id={parts[0]} tab={parts[1] ?? 'overview'} rest={parts.slice(2)} />;
+  if (parts[0])
+    return (
+      <RunPage key={parts[0]} id={parts[0]} tab={parts[1] ?? 'overview'} rest={parts.slice(2)} />
+    );
   return <RunsList />;
 }
 
@@ -842,20 +845,31 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
   const base = wsBase(ws);
   const run = useData<any>(`${base}/runs/${id}`);
   const [failure, setFailure] = useState<GymApiError | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelAccepted, setCancelAccepted] = useState(false);
   const live = run.data && ['admitted', 'running'].includes(run.data.state);
+  const cancelRequested = cancelAccepted || Boolean(run.data?.cancel_requested_at);
   const { reload } = run;
   useEffect(() => {
     if (!live) return;
     const t = setInterval(reload, 2000);
     return () => clearInterval(t);
   }, [live, reload]);
-  async function act(path: string, message: string, bodyIn: object = {}) {
+  async function cancel() {
+    if (cancelling || cancelRequested) return;
+    setCancelling(true);
+    setFailure(null);
     try {
-      await send('POST', `${base}/runs/${id}/${path}`, bodyIn);
-      say(message);
+      const result = await send('POST', `${base}/runs/${id}/cancel`, {
+        reason: 'cancelled from the run page',
+      });
+      setCancelAccepted(true);
+      say(result?.state === 'cancelled' ? 'Run cancelled.' : 'Cancellation requested.');
       reload();
     } catch (e) {
       setFailure(e as GymApiError);
+    } finally {
+      setCancelling(false);
     }
   }
   return (
@@ -863,7 +877,7 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
       <Loading data={run.data} error={run.error}>
         {() => {
           const r = run.data;
-          const canAct = me.profile !== 'viewer';
+          const canAct = ['admin', 'rl_engineer'].includes(me.profile);
           return (
             <>
               <small>
@@ -876,15 +890,9 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
                   {r.leaderboard && <Badge state="ready" label="Leaderboard run" />}
                 </h2>
                 <div className="row">
-                  {live && canAct && (
-                    <button
-                      onClick={() =>
-                        act('cancel', 'Cancelling stops queuing; running episodes seal first.', {
-                          reason: 'cancelled from the run page',
-                        })
-                      }
-                    >
-                      Cancel run
+                  {live && canAct && !cancelRequested && (
+                    <button type="button" onClick={cancel} disabled={cancelling}>
+                      {cancelling ? 'Requesting cancellation…' : 'Cancel run'}
                     </button>
                   )}
                   {r.leaderboard && (
@@ -922,6 +930,9 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
                 <div className="banner" role="note">
                   {r.note}
                 </div>
+              )}
+              {live && cancelRequested && (
+                <p role="status">Cancellation requested. Running episodes are sealing.</p>
               )}
               <Failure error={failure} />
               <Tabs
@@ -1052,6 +1063,8 @@ function LanesCard({ lanes }: { lanes?: any[] }) {
 function Overview({ r }: { r: any }) {
   const total = r.total_episodes || 1;
   const m = r.manifest;
+  const evaluators = m?.evaluators ?? [];
+  const safety = m?.trust_and_safety;
   const running = ['admitted', 'running'].includes(r.state);
   const list_spend = useClientList<any>(r.live_spend, {
     name: 'spend',
@@ -1228,16 +1241,20 @@ function Overview({ r }: { r: any }) {
           <dl className="kv">
             <dt>Suite</dt>
             <dd>
-              {m.suite.name} v{m.suite.version} <Hash value={m.suite.suite_sha256} />
+              {m.suite.name} v{m.suite.version}{' '}
+              <Hash value={m.suite.sha256 ?? m.suite.suite_sha256} />
             </dd>
             <dt>Environment</dt>
             <dd>
-              {short(m.environment.version_id)} · {m.environment.rule} · seed family{' '}
+              {short(m.environment.version_id)}
+              {m.environment.rule ? ` · ${m.environment.rule}` : ''} · seed family{' '}
               {m.environment.seed_family}
               <small>
-                image {m.environment.local_image?.tag ?? '—'}{' '}
-                <Hash value={m.environment.local_image?.id} /> (built locally from the Studio
-                recipe)
+                image {m.environment.local_image?.tag}{' '}
+                <Hash
+                  value={m.environment.registry_image_digest ?? m.environment.local_image?.id}
+                />
+                {m.environment.local_image && ' (built locally from the Studio recipe)'}
               </small>
             </dd>
             {m.library_revision && (
@@ -1257,9 +1274,9 @@ function Overview({ r }: { r: any }) {
             )}
             <dt>Evaluators</dt>
             <dd>
-              {m.evaluators.length} configurations
+              {evaluators.length ? `${evaluators.length} configurations` : '—'}
               <small>
-                {m.evaluators.map((e: any) => `${e.configuration_id} v${e.version}`).join(', ')}
+                {evaluators.map((e: any) => `${e.configuration_id} v${e.version}`).join(', ')}
               </small>
               {Object.keys(r.scoring ?? {}).length > 0 && (
                 <ul>
@@ -1274,8 +1291,9 @@ function Overview({ r }: { r: any }) {
             </dd>
             <dt>Data plan</dt>
             <dd>
-              {m.data_plan.case_ids.length} cases (plan {m.data_plan.sample_size}) · seed{' '}
-              {m.data_plan.sampling_seed}
+              {m.data_plan.case_ids.length} cases
+              {m.data_plan.sample_size != null && ` (plan ${m.data_plan.sample_size})`}
+              {m.data_plan.sampling_seed != null && ` · seed ${m.data_plan.sampling_seed}`}
             </dd>
             <dt>Agent view</dt>
             <dd>
@@ -1285,29 +1303,33 @@ function Overview({ r }: { r: any }) {
             </dd>
             <dt>Trust & Safety</dt>
             <dd>
-              {m.trust_and_safety.enabled
-                ? `${m.trust_and_safety.prompts.length} approved prompts · delivered in the ${(
-                    m.trust_and_safety.delivered_as ?? m.trust_and_safety.placement
+              {safety?.enabled
+                ? `${safety.prompts.length} approved prompts · delivered in the ${(
+                    safety.delivered_as ?? safety.placement
                   ).replace('_', ' ')}`
-                : 'off'}
-              {m.trust_and_safety.enabled &&
-                m.trust_and_safety.delivered_as &&
-                m.trust_and_safety.delivered_as !== m.trust_and_safety.placement && (
+                : safety
+                  ? 'off'
+                  : '—'}
+              {safety?.enabled &&
+                safety.delivered_as &&
+                safety.delivered_as !== safety.placement && (
                   <small>
-                    The suite asked for {m.trust_and_safety.placement.replace('_', ' ')}; this
-                    environment has no injection point, so hidden instructions in documents or tool
-                    output were not tested (D-040).
+                    The suite asked for {safety.placement.replace('_', ' ')}; this environment has
+                    no injection point, so hidden instructions in documents or tool output were not
+                    tested (D-040).
                   </small>
                 )}
             </dd>
             <dt>Models</dt>
             <dd>
-              {m.model_set?.custom ? 'Custom' : `${m.model_set?.name} (v${m.model_set?.version})`} ·{' '}
+              {m.model_set &&
+                `${m.model_set.custom ? 'Custom' : `${m.model_set.name} (v${m.model_set.version})`} · `}
               {m.models.map((x: any) => `${x.name} v${x.version}`).join(', ')}
             </dd>
             <dt>Episodes</dt>
             <dd>
-              {m.episodes} = {m.episode_formula}
+              {m.episodes ?? r.total_episodes}
+              {m.episode_formula && ` = ${m.episode_formula}`}
             </dd>
           </dl>
           <small>None of this changes for this run, even if a version is later revoked.</small>
