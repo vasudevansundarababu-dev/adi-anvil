@@ -21,6 +21,10 @@ REFERENCE_SHA256 = "8329fe98a40551a9c18d6dd5fce60eda7a8a7113e5ec775a3de640e3509e
 PLAN_SHA256 = "627ebb35c23b2e4d63892a10e0bb466a5895aefe80929746b49ad668a1397254"
 REQUEST_SHA256 = "8b792eb7a233f8bcd89e586b036a2cdccede53ddca905003414b6ce2446d55db"
 LAUNCH_KEY = "e6db46cb80de51904908403f6ccce19b4e36be01da88182a"
+RULE_VERIFIER = {
+    "version": "1.0.0",
+    "image": "sha256:97853340cf17a79889d11249ee4706c58718d606a77cbec148cc71f2ecb2c2a7",
+}
 MODEL_PINS = {
     "claude-haiku-5.5-live": (
         "8e743b42d9a69c1ad24b4eab13316472886f82ddb11f1eb1ba6c4fa1bd8a03fa",
@@ -72,6 +76,18 @@ def require_correlation(key):
     )
 
 
+def rule_verifiers():
+    from anvil.rlgym.v3.dry_run import verifier_images
+
+    verifiers = verifier_images({"gorules-zen"})
+    require(
+        all(verifiers["gorules-zen"].get(key) == value for key, value in RULE_VERIFIER.items()),
+        "CONTENT_BLOCKED",
+        "The owner suite requires the local rule verifier pinned by its native reference",
+    )
+    return verifiers
+
+
 def require_models(models):
     require(
         [model["system_id"] for model in models] == list(MODEL_PINS)
@@ -97,6 +113,20 @@ def is_reference(data):
         str(data.ws) == WORKSPACE_ID
         and data.manifest.get("run_id") == REFERENCE_ID
         and data.manifest_sha256 == REFERENCE_SHA256
+    )
+
+
+def is_live_scope(workspace, manifest):
+    suite = manifest["suite"]
+    scope = manifest.get("suite_scope") or {}
+    return (
+        str(workspace) == WORKSPACE_ID
+        and suite["id"] == SUITE_ID
+        and suite["sha256"] == SUITE_SHA256
+        and scope.get("owner_task_binding_sha256") == OWNER_BINDING_SHA256
+        and manifest.get("plan_sha256") == PLAN_SHA256
+        and manifest.get("dry_run_manifest_sha256") == REFERENCE_SHA256
+        and manifest.get("idempotency_key") == LAUNCH_KEY
     )
 
 
@@ -159,6 +189,7 @@ def require_reference(ctx, suite, pins):
         and benchmark._ordinary_rehearsal(doc)
         and "fault_diagnostic" not in doc
         and doc.get("provider_calls") == doc.get("spent_usd") == 0
+        and doc.get("provider_free_verifiers") == {"gorules-zen": RULE_VERIFIER}
         and data.pass_row["reason"] == "initial"
         and report.available(data.run, data.pass_row)
         and len(set(case_ids)) == 16

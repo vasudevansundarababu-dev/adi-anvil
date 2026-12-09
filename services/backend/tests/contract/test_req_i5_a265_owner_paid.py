@@ -115,6 +115,7 @@ def test_native_reference_rechecks_every_attempt_and_rejects_corrupt_evidence(mo
         "release_scope": "ordinary_qualified",
         "provider_mode": "not_invoked",
         "provider_calls": 0,
+        "provider_free_verifiers": {"gorules-zen": owner_paid.RULE_VERIFIER},
         "spent_usd": 0,
         "execution_mode": "controlled_mock",
         "attempts": 4,

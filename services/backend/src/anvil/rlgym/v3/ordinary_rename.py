@@ -1,5 +1,6 @@
 """Same-case Studio rename projection, visible at the actor interface only."""
 
+import json
 import re
 from dataclasses import dataclass
 from functools import cached_property
@@ -9,7 +10,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
 from anvil.rlgym.common import GymError, require
-from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.plugins.contract import jcs, jcs_sha256
 from anvil.rlgym.projects.export_v3 import Digest
 
 Label = Annotated[str, StringConstraints(min_length=1)]
@@ -374,6 +375,15 @@ class Projection:
             )
             return reverse.get(value, value)
         return value
+
+    def canonical_review_rationale(self, rationale):
+        try:
+            value = json.loads(rationale)
+        except ValueError:
+            return rationale
+        if isinstance(value, dict):
+            return jcs(self._canonical_reference(value, self._inverse_refs))
+        return rationale
 
     def canonical_action(self, action):
         raw_tool = action.get("tool")

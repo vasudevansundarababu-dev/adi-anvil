@@ -866,6 +866,10 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         if paid_owner:
             owner_paid.require_reference(ctx, suite, _dry_run_pins(frozen))
         frozen["case_preflight_sha256"] = ordinary_worker_inputs.preflight_suite(
-            _worker_document(frozen), scope, activation, registry["registry_sha256"]
+            _worker_document(frozen),
+            scope,
+            activation,
+            registry["registry_sha256"],
+            **({"owner_review": True} if paid_owner else {}),
         )
     return frozen

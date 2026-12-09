@@ -1,6 +1,6 @@
 """Resolve only admitted, private ordinary grading inputs before live dispatch."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 
 from pydantic import ValidationError
@@ -14,9 +14,11 @@ from anvil.rlgym.scoring import kinds
 from anvil.rlgym.v3 import (
     case_manifest,
     compiled_bundle,
+    live_review,
     narrative_rubric,
     ordinary_grader,
     ordinary_query_replays,
+    owner_paid,
 )
 from anvil.rlgym.v3.governed_run import fixture_approved, proposed_model
 
@@ -59,8 +61,10 @@ class Material:
     problem: dict
     reset: list
     snapshots: dict
+    review: live_review.QualifiedReview | None = None
+    verifiers: dict = field(default_factory=dict)
 
-    def grade(self, trace, outputs, recorder):
+    def grade(self, trace, outputs, recorder, *, review_observation=None):
         return ordinary_grader.grade(
             compiled=self.compiled,
             protected=self.protected,
@@ -71,8 +75,9 @@ class Material:
             execution=recorder.execution(
                 trace, self.compiled["envelope"]["pddl_domain"], self.problem
             ),
-            manifests={},
+            manifests=self.verifiers,
             load_snapshot=self.snapshots.get,
+            review_observation=review_observation,
         )
 
 
@@ -117,7 +122,18 @@ def _private_case(data, case_id, bundle):
     return case, document, truth, problem
 
 
-def _evaluator_sources(compiled, tables, artifact, case, truth, protected, *, read_snapshot=None):
+def _evaluator_sources(
+    compiled,
+    tables,
+    artifact,
+    case,
+    truth,
+    protected,
+    *,
+    read_snapshot=None,
+    owner_review=False,
+    reset=None,
+):
     envelope = compiled["envelope"]
     domain = artifact["domains"].get(case.application_type)
     require(
@@ -132,23 +148,59 @@ def _evaluator_sources(compiled, tables, artifact, case, truth, protected, *, re
         if row["applies"] and row.get("status") not in {"deferred", "not_applicable"}
     }
     cfg = {row["check_id"]: row for row in envelope["evaluator_configs"]}
+    inputs = protected["compile_inputs"]
+    review = (
+        live_review.qualify(
+            case=case,
+            truth=truth,
+            inputs=inputs,
+            domain=domain,
+            mapping=artifact["environment_action_bindings"]["by_type"][case.application_type],
+            packages=artifact["environment_action_bindings"]
+            .get("review_packages_by_type", {})
+            .get(case.application_type, {}),
+            tables=tables,
+            reset=reset,
+            load=lambda digest: integrations.studio_release_case_artifact("case-truth", digest),
+        )
+        if owner_review
+        else None
+    )
     require(
         applicable
         and all(
-            cfg[check["id"]]["kind"] in {"field_match", "query_result_equivalence"}
-            and check["result_type"] != "human_review"
+            (
+                cfg[check["id"]]["kind"] in {"field_match", "query_result_equivalence"}
+                and check["result_type"] != "human_review"
+            )
+            or (
+                review is not None
+                and review.check == f"check:{check['id']}"
+                and cfg[check["id"]]["kind"] == "state"
+                and check["result_type"] == "human_review"
+                and check["reads_required"] == []
+            )
+            or (
+                owner_review
+                and cfg[check["id"]]["kind"] == "rule_engine"
+                and check["result_type"] in {"rule_result", "decision"}
+            )
             for check in checks
             if check["id"] in applicable
         )
         and not any(
-            action["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}
+            action["effect_class"] == "SET_REVIEW_STATUS"
+            or (not owner_review and action["effect_class"] == "HUMAN_REVIEW")
             for action in domain["actions"].values()
         )
-        and not any(
-            "review_package" in action
-            for action in artifact["environment_action_bindings"]["by_type"][
-                case.application_type
-            ].values()
+        and (
+            owner_review
+            or not any(
+                "review_package" in action
+                for action in artifact["environment_action_bindings"]["by_type"][
+                    case.application_type
+                ].values()
+            )
         ),
         "CONTENT_BLOCKED",
         "This ordinary case needs an unsupported live evaluator or independently observed review",
@@ -162,7 +214,6 @@ def _evaluator_sources(compiled, tables, artifact, case, truth, protected, *, re
         "CONTENT_BLOCKED",
         "An ordinary case requires an unsupported path evaluator",
     )
-    inputs = protected["compile_inputs"]
     rubrics = inputs.get("narrative_rubrics") or {}
     for check in checks:
         cid = check["id"]
@@ -204,7 +255,7 @@ def _evaluator_sources(compiled, tables, artifact, case, truth, protected, *, re
         "An ordinary query check lacks verified protected replay evidence",
         checks=invalid,
     )
-    return snapshots
+    return snapshots, review
 
 
 def qualification_digest(inputs, scope, bundle_sha256, registry_sha256):
@@ -219,7 +270,7 @@ def qualification_digest(inputs, scope, bundle_sha256, registry_sha256):
     )
 
 
-def preflight_suite(inputs, scope, compiled, registry_sha256):
+def preflight_suite(inputs, scope, compiled, registry_sha256, *, owner_review=False):
     """Validate all selected private grants before the live run can be admitted."""
     order = [row["case_id"] for row in (scope or {}).get("cases", ())]
     bundle = compiled["bundle_sha256"]
@@ -246,6 +297,8 @@ def preflight_suite(inputs, scope, compiled, registry_sha256):
         "The complete ordered suite needs verified ordinary compiled grading authority",
     )
     execution_capabilities(registry_sha256)
+    if owner_review:
+        owner_paid.rule_verifiers()
 
     @lru_cache(maxsize=None)
     def read_snapshot(digest):
@@ -253,7 +306,7 @@ def preflight_suite(inputs, scope, compiled, registry_sha256):
 
     for case_id in order:
         case, protected, truth, _ = _private_case(inputs, case_id, bundle)
-        _verified_reset(inputs, case, mapping)
+        reset = _verified_reset(inputs, case, mapping)
         _evaluator_sources(
             compiled,
             tables,
@@ -262,6 +315,8 @@ def preflight_suite(inputs, scope, compiled, registry_sha256):
             truth,
             protected,
             read_snapshot=read_snapshot,
+            owner_review=owner_review,
+            reset=reset,
         )
     return qualification_digest(inputs, scope, bundle, registry_sha256)
 
@@ -367,7 +422,28 @@ def resolve(c, ws, episode, manifest, environment, inputs, binding):
     case_id = episode["case_id"]
     case, protected, truth, problem = _private_case(inputs, case_id, compiled["bundle_sha256"])
     reset = _verified_reset(inputs, case, mapping)
-    snapshots = _evaluator_sources(compiled, tables, inputs["artifact"], case, truth, protected)
+    owner_review = owner_paid.is_live_scope(ws, manifest)
+    verifiers = owner_paid.rule_verifiers() if owner_review else {}
+    snapshots, review = _evaluator_sources(
+        compiled,
+        tables,
+        inputs["artifact"],
+        case,
+        truth,
+        protected,
+        owner_review=owner_review,
+        reset=reset,
+    )
     return Material(
-        binding, case, compiled, inputs["artifact"], protected, truth, problem, reset, snapshots
+        binding,
+        case,
+        compiled,
+        inputs["artifact"],
+        protected,
+        truth,
+        problem,
+        reset,
+        snapshots,
+        review,
+        verifiers,
     )

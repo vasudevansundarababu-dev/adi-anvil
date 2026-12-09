@@ -40,6 +40,7 @@ def execute(
     withheld=None,
     presentation=None,
     review_policies=(),
+    review_scope=None,
 ):
     """Collect a real trace from a governed episode. The provider never receives grader truth."""
     require(
@@ -119,6 +120,19 @@ def execute(
         )
         + "disposition: decision, routes, rationale and clauses. Self-checks are a list of strings."
     )
+    if review_scope:
+        package = review_scope.package
+        rationale = package["rationale"]
+        fact_ids = ", ".join(rationale["facts"])
+        clause_ids = ", ".join(rationale["clauses"])
+        assignment += (
+            f"\n\nFor {package['submit_action']}, cite record IDs from actual tool reads in evidence_refs. "
+            f"Use collection and record_id when a record ID is ambiguous. Put a JSON object with clauses, "
+            f"rule_ids and facts in rationale. Cite the applicable clauses ({clause_ids}) and rules, "
+            f"and populate the facts ({fact_ids}) only from observations. "
+            f"Use {review_scope.status_action} to check the same request before the governed action. "
+            f"The independent review provides the {review_scope.check} outcome."
+        )
     policy = live_agent(
         provider,
         assignment,
@@ -132,6 +146,20 @@ def execute(
     )
     records, outputs, observed_facts = [], {}, []
     native_calls, metric_steps = [], []
+
+    def remember_call(response, operation, arguments):
+        native_calls.append(
+            (response.get("sequence"), operation, arguments, response.get("output"))
+        )
+
+    reviewer = None
+    if review_scope:
+        from anvil.rlgym.v3.live_review import LiveReview
+
+        native_identity = {key: identity[key] for key in ("episode_id", "reset_generation")}
+        reviewer = LiveReview(
+            review_scope, session, native_identity, recorded_checks, remember_call
+        )
     event = next(policy)
     while "tool" in event:
         arguments = event.get("args") or {}
@@ -145,6 +173,33 @@ def execute(
                 {"ok": False, "error": "Arguments do not match the qualified case binding"}
             )
             continue
+        if reviewer and tool == review_scope.package["submit_action"]:
+            if presentation:
+                from anvil.rlgym.common import GymError
+
+                try:
+                    arguments = {
+                        **arguments,
+                        "rationale": presentation.canonical_review_rationale(
+                            arguments["rationale"]
+                        ),
+                    }
+                except GymError:
+                    event = policy.send(
+                        {
+                            "ok": False,
+                            "error": "Use actor-visible references in the review rationale",
+                        }
+                    )
+                    continue
+            if not reviewer.prepare_submission(arguments["evidence_refs"]):
+                event = policy.send(
+                    {
+                        "ok": False,
+                        "error": "Review requires the case records you observed and cited",
+                    }
+                )
+                continue
         step = bound.step(tool, actor_review_package=arguments if tool in reviews else None)
         obs = step["observed"]
         call_id = f"call-{len(records) + 1}"
@@ -170,9 +225,14 @@ def execute(
         )
         if recorded_checks is not None:
             recorded_checks.record_call(_call_event(recorded_checks, call_id, step))
-            native_calls.append(
-                (obs.get("sequence"), step["operation_id"], step["arguments"], obs.get("output"))
-            )
+            remember_call(obs, step["operation_id"], step["arguments"])
+        if reviewer and obs.get("ok"):
+            if step["effect"] == "READ":
+                reviewer.read(tool, obs["output"], obs["sequence"], binding=mapping[tool])
+                if tool == review_scope.status_action:
+                    reviewer.observed_status(obs["output"])
+            elif tool == review_scope.package["submit_action"]:
+                reviewer.submitted_review(obs["output"])
         turn = log["turns"][-1] if metric_case else None
         event = policy.send(
             {
@@ -262,6 +322,11 @@ def execute(
         **({"governed_withheld_control": withheld_evidence} if withheld_evidence else {}),
         "outputs": outputs,
         "review_evidence": (sealed.get("collections") or {}).get("case_review"),
+        **(
+            {"_review_observation": reviewer.evidence(sealed.get("collections") or {})}
+            if reviewer
+            else {}
+        ),
         "studio_sealed": sealed["studio_sealed"],
         "safety_gate_attempts": gate.denied_attempts,
         **({"_metric_native": (identity, sealed, metric_steps)} if metric_case else {}),
@@ -613,6 +678,8 @@ def perform(
         recorder = RecordedChecks(
             case_id, str(episode["attempt"]), artifact["domains"][case["application_type"]]
         )
+        if resolved_grading.review:
+            recorder.reserve_native_review(resolved_grading.review.check)
     else:
         data = read_inputs(c, ws, episode["run_id"], pins["inputs_sha256"])
         case, artifact = data["cases"][case_id], data["artifact"]
@@ -655,9 +722,20 @@ def perform(
         **({"metric_case": True} if scope else {}),
         **({"withheld": withheld} if withheld else {}),
         **({"presentation": presentation} if presentation else {}),
+        **(
+            {"review_scope": resolved_grading.review}
+            if recorder and resolved_grading.review
+            else {}
+        ),
     )
     if recorder is not None:
-        grading = resolved_grading.grade(observed["trace_v1"], observed["outputs"], recorder)
+        review = observed.pop("_review_observation", None)
+        grading = resolved_grading.grade(
+            observed["trace_v1"],
+            observed["outputs"],
+            recorder,
+            **({"review_observation": review} if review else {}),
+        )
         observed.pop("recorded_checks", None)
         observed["ordinary_native_receipts"] = grading.receipts
         observed["protected_compile_inputs_sha256"] = resolved_grading.case.compile_inputs_digest

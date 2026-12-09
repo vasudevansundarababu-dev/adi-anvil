@@ -92,7 +92,11 @@ class RecordedChecks:
         self._plans = []
         self._results = {}
         self._reviews = {}
+        self._native_review_checks = set()
         self._metric_denials = []
+
+    def reserve_native_review(self, action_id):
+        self._native_review_checks.add(self.domain["actions"][action_id]["target"])
 
     def accepted_plan(self, plan):
         self._plans.append((deepcopy(plan), len(self._events)))
@@ -111,6 +115,12 @@ class RecordedChecks:
                 "notices": ["The submission does not match the check result format."],
             }
         cid = result["check_id"]
+        if cid in self._native_review_checks:
+            return {
+                "ok": False,
+                "blocked": True,
+                "notices": ["Only the independent reviewer can supply this outcome."],
+            }
         action_id = f"check:{cid}"
         active = self._plans[-1][0]
         action = self.domain["actions"].get(action_id)
