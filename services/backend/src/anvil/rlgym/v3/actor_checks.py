@@ -6,6 +6,7 @@ from decimal import Decimal
 from functools import lru_cache
 
 from anvil.config import ROOT
+from anvil.rlgym.v3 import application_operands
 
 
 @lru_cache(maxsize=1)
@@ -224,6 +225,12 @@ def qualified_checks(
             if not scoped or scoped["field"] != fields[0]:
                 continue
             spec = {**spec, "scoped_receipt_sha256": scoped["pin"].receipt_sha256}
+        elif spec["method"] == application_operands.METHOD:
+            receipts = application_operands.verified_scope(spec, scoped_queries)
+            if receipts is None:
+                continue
+            spec = {**spec, "scoped_operand_receipts": receipts}
+
         authorities = set(spec["sources"])
         obligation = obligations.get(check_id) or {}
         citations = obligation.get("sources", ())
@@ -274,6 +281,14 @@ def submission(check_id, spec, observed, clauses, *, observed_scoped_queries=Non
         ) != []:
             return None
         value = False
+    elif spec["method"] == application_operands.METHOD:
+        performed = observed_scoped_queries or {}
+        if any(
+            performed.get(action) != digest
+            for action, digest in spec["scoped_operand_receipts"].items()
+        ):
+            return None
+        value = application_operands.derive(spec["settings"], observed)
     else:
         derive = {
             "linked_records": scope,
