@@ -988,12 +988,74 @@ def _task_count(c, ws, pid):
     ).fetchone()["n"]
 
 
+def compiled_project_state(c, ws, project):
+    """Resolve a compiled project from its own frozen scope and current qualification."""
+    if project["state"] == "archived":
+        return "archived", project["state_reason"]
+    activation = project_compilation(c, ws, project)
+    if not activation:
+        return "blocked", "No exact compiled activation is installed for this project."
+    receipt = activation["receipt"]
+    if receipt["state"] == "revoked":
+        return "revoked", "Template version revoked: no new runs"
+    if receipt["state"] != "active":
+        return "blocked", f"The exact compiled activation is {receipt['state']}."
+    if receipt.get("template_sha256") != project["spec_sha256"]:
+        return "blocked", "The compiled template fingerprint differs from the project."
+    source = project["config"].get("authoring_export") or {}
+    bundle = activation["bundle_sha256"]
+    if (
+        project["test_only"]
+        or source.get("template", {}).get("bundle_sha256") != bundle
+        or not source.get("release_sha256")
+        or not source.get("manifest_sha256")
+    ):
+        return "blocked", "Awaiting a verified ordinary project binding and saved suite."
+    saved = c.execute(
+        """SELECT 1 FROM suites.suite_versions AS v
+           JOIN suites.data_plans AS d ON d.suite_version_id=v.id AND d.workspace_id=v.workspace_id
+           JOIN catalog.environment_versions AS e ON e.id=v.planned_on_env_version
+           WHERE v.workspace_id=%s AND v.project_id=%s AND v.state='saved' AND v.suite_sha256 IS NOT NULL
+             AND d.governed_scope->>'bundle_sha256'=%s
+             AND d.governed_scope->>'source_protocol_sha256'=%s
+             AND d.governed_scope->>'release_sha256'=%s
+             AND d.governed_scope->>'manifest_sha256'=%s
+             AND d.governed_scope->>'environment_version'=e.id
+             AND d.enterprise_metrics->>'environment_version'=e.id AND e.state='qualified'
+             AND (SELECT r.result FROM catalog.qualification_receipts AS r
+                  WHERE r.subject_kind='environment_version' AND r.subject_id=e.id
+                  ORDER BY r.issued_at DESC LIMIT 1)='qualified'
+           LIMIT 1""",
+        (
+            ws,
+            project["project_id"],
+            bundle,
+            activation["envelope"]["metric_protocol_ref"]["sha256"],
+            source["release_sha256"],
+            source["manifest_sha256"],
+        ),
+    ).fetchone()
+    if not saved:
+        return (
+            "blocked",
+            "No saved suite has the exact project binding and a qualified environment.",
+        )
+    return ("running" if project["state"] == "running" else "ready"), None
+
+
 def refresh_state(c, ws, pid):
     project = c.execute(
         "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s", (ws, pid)
     ).fetchone()
     if project["state"] == "archived":
         return "archived"
+    if (project.get("config") or {}).get("bundle_sha256"):
+        state, reason = compiled_project_state(c, ws, project)
+        c.execute(
+            "UPDATE projects.projects SET state=%s, state_reason=%s WHERE workspace_id=%s AND project_id=%s",
+            (state, reason, ws, pid),
+        )
+        return state
     activation = c.execute(
         "SELECT state FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version=%s",
         (ws, project["template_id"], project["template_version"]),
@@ -2052,6 +2114,8 @@ def project_summary(c, ws, project):
                AND bundle_sha256=%s""",
             (ws, project["template_id"], project["template_version"], binding["bundle_sha256"]),
         ).fetchone()
+        state, reason = compiled_project_state(c, ws, project)
+        project = {**project, "state": state, "state_reason": reason}
     return {
         **project,
         "template_name": (compiled or {}).get("template_key")
@@ -2085,9 +2149,12 @@ def list_projects(c, ws, q=None, state=None):
         sql += " AND (name ILIKE %s OR project_id ILIKE %s)"
         params += [f"%{q}%", f"%{q}%"]
     if state:
-        sql += " AND state=%s"
+        sql += " AND (state=%s OR config ? 'bundle_sha256')"
         params.append(state)
-    return [project_summary(c, ws, p) for p in c.execute(sql + " ORDER BY name", params).fetchall()]
+    summaries = [
+        project_summary(c, ws, p) for p in c.execute(sql + " ORDER BY name", params).fetchall()
+    ]
+    return [project for project in summaries if not state or project["state"] == state]
 
 
 def tasks(c, ws, pid, q=None, state=None):

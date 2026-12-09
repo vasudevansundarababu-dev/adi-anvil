@@ -222,6 +222,7 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
     <Loading data={project.data} error={project.error}>
       {() => {
         const p = project.data;
+        const inactive = p.state === 'revoked' || p.state === 'blocked';
         return (
           <div className="work wide">
             <main>
@@ -235,17 +236,17 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                     {p.test_only && <Badge state="draft" label="TEST" />}
                     <small>Project · from Authoring</small>
                   </div>
-                  <Link
-                    className="button primary"
-                    href={p.state === 'ready' ? `/gym/runs/new?project=${p.project_id}` : '#'}
-                    aria-disabled={p.state !== 'ready'}
-                    title={p.state === 'ready' ? 'Run benchmark' : `Project is ${p.state}`}
-                    style={p.state === 'ready' ? {} : { pointerEvents: 'none', opacity: 0.55 }}
-                  >
-                    Run benchmark
-                  </Link>
+                  {p.state === 'ready' && (
+                    <Link className="button primary" href={`/gym/runs/new?project=${p.project_id}`}>
+                      Run benchmark
+                    </Link>
+                  )}
                 </div>
-                {p.state_reason ? <small>{p.state_reason}</small> : null}
+                {inactive ? (
+                  <p role="status">{p.state_reason || 'This project is inactive.'}</p>
+                ) : p.state_reason ? (
+                  <small>{p.state_reason}</small>
+                ) : null}
                 <div className="facts">
                   <span>
                     <small>Mode</small>
@@ -297,7 +298,7 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                 ]}
               />
               <PageHelp page={`project-${tab}`} />
-              {tab === 'tasks' && <TasksTab project={id} />}
+              {tab === 'tasks' && !inactive && <TasksTab project={id} />}
               {tab === 'selection-rules' && (
                 <SelectionRules project={id} reloadProject={project.reload} />
               )}
