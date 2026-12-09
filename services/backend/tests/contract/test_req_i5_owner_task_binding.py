@@ -478,7 +478,7 @@ def test_owner_rehearsal_loads_derived_scope_through_workspace_suite_route(monke
     from anvil.rlgym.v3 import case_manifest, governed_run, suite_plan
 
     project = {"project_id": "prj_owner"}
-    suite = {"state": "saved", "project_id": project["project_id"]}
+    suite = {"id": "suite", "state": "saved", "project_id": project["project_id"]}
     binding = {
         "binding_sha256": "1" * 64,
         "metric_protocol_sha256": "2" * 64,
