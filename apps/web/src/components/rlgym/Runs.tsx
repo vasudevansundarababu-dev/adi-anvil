@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { GymApiError, send, short, startAction, when, wsBase } from './api';
 import Episode from './Episode';
+import OwnerRun, { isOwnerRunSuite } from './OwnerRun';
 import Report from './Report';
 import Sme from './Sme';
 import {
@@ -293,6 +294,7 @@ function NewRun() {
   // The first saved version is the default until the person picks one (derived, so a pick is never overwritten).
   const suite = suitePick || saved[0]?.id || '';
   const projectName = (projects.data?.items ?? []).find((p: any) => p.project_id === project)?.name;
+  const ownerSuite = isOwnerRunSuite(project, suite);
   // No default line-up: the person chooses a saved model set or Custom (run 3's pilot twice started on the first set).
   useEffect(() => {
     if (!name && projectName && sets.data) {
@@ -324,14 +326,14 @@ function NewRun() {
   };
   const key = JSON.stringify(body);
   useEffect(() => {
-    if (!project) return;
+    if (!project || ownerSuite) return;
     const t = setTimeout(() => {
       send('POST', `${base}/runs/admission-check`, JSON.parse(key), undefined, { quiet: true })
         .then((c) => (setCheck(c), setFailure(null)))
         .catch((e) => setFailure(e));
     }, 300);
     return () => clearTimeout(t);
-  }, [key, base, project]);
+  }, [key, base, project, ownerSuite]);
   const toggle = (system_id: string, version: number, on: boolean) => {
     const now = members.filter((m: any) => m.system_id !== system_id);
     setCustom(on ? [...now, { system_id, system_version: version }] : now);
@@ -359,6 +361,49 @@ function NewRun() {
     name: 'permodel',
     text: (r) => `${r.name ?? ''} ${r.system_id ?? ''}`,
   });
+  const scopePicker = (
+    <>
+      <label>
+        Project
+        <select
+          value={project}
+          onChange={(e) => {
+            setProject(e.target.value);
+            setSuite('');
+          }}
+        >
+          <option value="">Choose…</option>
+          {(projects.data?.items ?? []).map((p: any) => (
+            <option key={p.project_id} value={p.project_id}>
+              {p.name} ({p.project_id})
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Suite
+        <select value={suite} onChange={(e) => setSuite(e.target.value)}>
+          {saved.length === 0 && <option value="">No saved suite version</option>}
+          {saved.map((s: any) => (
+            <option key={s.id} value={s.id}>
+              {s.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    </>
+  );
+  if (ownerSuite) {
+    return (
+      <OwnerRun
+        key={suite}
+        project={project}
+        suite={suite}
+        projectName={projectName}
+        scopePicker={scopePicker}
+      />
+    );
+  }
   return (
     <div className="work">
       <aside>
@@ -407,34 +452,7 @@ function NewRun() {
             Run name
             <input value={name} onChange={(e) => setName(e.target.value)} />
           </label>
-          <label>
-            Project
-            <select
-              value={project}
-              onChange={(e) => {
-                setProject(e.target.value);
-                setSuite('');
-              }}
-            >
-              <option value="">Choose…</option>
-              {(projects.data?.items ?? []).map((p: any) => (
-                <option key={p.project_id} value={p.project_id}>
-                  {p.name} ({p.project_id})
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Suite
-            <select value={suite} onChange={(e) => setSuite(e.target.value)}>
-              {saved.length === 0 && <option value="">No saved suite version</option>}
-              {saved.map((s: any) => (
-                <option key={s.id} value={s.id}>
-                  {s.label}
-                </option>
-              ))}
-            </select>
-          </label>
+          {scopePicker}
           <label>
             Model set
             <select
