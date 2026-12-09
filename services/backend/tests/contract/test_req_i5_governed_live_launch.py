@@ -5,11 +5,128 @@ from unittest.mock import Mock
 
 import pytest
 
-from anvil.rlgym.common import GymError
+from anvil.rlgym.common import Actor, GymError
 from anvil.rlgym.live import agent, approvals, gateway
 from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.results import episodes
 from anvil.rlgym.runs import worker
 from anvil.rlgym.v3 import governed_run, governed_worker
+
+
+@pytest.mark.parametrize("failure", ["plan-and-final", "episode-cap", "tool-error"])
+def test_governed_failed_turn_log_round_trips_only_to_admin(failure, tmp_path, monkeypatch):
+    episode = {
+        "id": "run-x-e0001",
+        "run_id": "run-x",
+        "system_id": "alpha",
+        "system_version": 1,
+        "kind": "case",
+        "task_id": "task-x",
+        "task_revision": 1,
+        "case_id": "case-x",
+        "attempt": 1,
+        "tries": 1,
+    }
+    manifest = {
+        "models": [{"system_id": "alpha", "version": 1, "live": {"approval_id": "mock"}}],
+        "template": {},
+        "governed_v3": {"fixture": True},
+    }
+    c, session = Mock(), Mock()
+    calls = []
+    gate = SimpleNamespace(
+        plans=[],
+        events=[],
+        check_tool=lambda: None,
+        is_policy_deny=lambda _: False,
+        intercept=lambda *_: None,
+        effect=lambda _: "READ",
+    )
+
+    def call(messages):
+        calls.append(list(messages))
+        if len(calls) == 2 and failure == "episode-cap":
+            raise agent.EpisodeCapReached("episode limit")
+        return SimpleNamespace(
+            text='{"tool":"read_case","args":{}}'
+            if failure == "tool-error"
+            else "incomplete reply",
+            tokens_in=31,
+            tokens_out=5,
+            finish_reason="stop",
+            reasoning="not actor-visible",
+        )
+
+    call.tokens_in, call.tokens_out, call.cost = 31, 5, Decimal("0.004")
+    monkeypatch.setattr(agent, "LiveCaller", Mock(return_value=call))
+    monkeypatch.setattr(worker, "GATEWAY_FACTORY", Mock())
+    monkeypatch.setattr(worker, "_lane_caps", lambda *_: [])
+    monkeypatch.setattr(worker, "system_scope", lambda _: nullcontext(c))
+    monkeypatch.setattr(governed_worker, "provider_available", lambda _: True)
+    monkeypatch.setattr(governed_worker, "resolve_live_grading", Mock())
+
+    def perform(*_, live_provider, turn_log, **kwargs):
+        policy = agent.live_agent(
+            live_provider,
+            "Review the fixture.",
+            ["read_case"],
+            log=turn_log,
+            plan_gate=gate,
+            max_tool_calls=2,
+        )
+        final = next(policy)
+        if failure == "tool-error":
+            assert final["tool"] == "read_case"
+            raise RuntimeError("Offline tool error")
+        assert final["final"] is None
+        raise GymError(
+            "CONTENT_BLOCKED", "The governed agent did not submit a valid plan and final output"
+        )
+
+    monkeypatch.setattr(governed_worker, "perform", perform)
+    with pytest.raises((RuntimeError, GymError)) as error:
+        worker._execute_governed(
+            "workspace",
+            episode,
+            {"id": "run-x", "execution_mode": "live", "episode_timeout_s": 20},
+            manifest,
+            None,
+            {},
+            lambda: session,
+        )
+    assert error.value.partial["live"] is True
+    assert error.value.partial["tokens"] == {"in": 31, "out": 5}
+    session.close.assert_called_once()
+    monkeypatch.setattr(worker.scoring, "EVIDENCE_ROOT", tmp_path)
+    ref, digest = worker.keep_trajectory(
+        "workspace", episode, error.value, "errored", str(error.value)
+    )
+    assert worker.keep_trajectory("workspace", episode, error.value, "errored", "other") is None
+
+    monkeypatch.setattr(episodes, "_episode", lambda *_: {**episode, "manifest": manifest})
+    outbox_ref = {"bundle_ref": ref, "sealed_sha256": digest, "attempt": "1"}
+    c.execute.return_value.fetchall.return_value = [outbox_ref]
+    admin = Actor("owner", "person", "Owner", "admin")
+    with pytest.raises(GymError, match="Only workspace admins"):
+        episodes.failed_turn_logs(
+            c, "workspace", Actor("other", "person", "Other", "viewer"), episode["id"]
+        )
+    output = episodes.failed_turn_logs(c, "workspace", admin, episode["id"])
+    assert output["governed"] is True
+    [log] = output["logs"]
+    assert log["state"] == "available" and log["sha256"] == digest
+    assert log["messages"][1]["content"] == "Review the fixture."
+    assert len(log["turns"]) == (2 if failure == "plan-and-final" else 1)
+    assert all("reasoning" not in row for row in log["turns"])
+    if failure == "plan-and-final":
+        assert log["unreadable_final"]["turns"] == [1, 2]
+        assert log["turns"][0]["nudge"]
+    elif failure == "episode-cap":
+        assert log["failed_call"] == {"turn": 2, "code": "LIVE_EPISODE_CAP"}
+    outbox_ref["sealed_sha256"] = "a" * 64
+    assert episodes.failed_turn_logs(c, "workspace", admin, episode["id"])["logs"] == [
+        {"attempt": 1, "state": "unavailable"}
+    ]
 
 
 @pytest.fixture
