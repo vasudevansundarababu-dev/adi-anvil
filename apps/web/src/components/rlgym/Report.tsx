@@ -1,14 +1,11 @@
 'use client';
 
 import Link from 'next/link';
-import { EdgeCaseForm, edgeBody, edgeReady, emptyEdge, type EdgeParts } from './EdgeCase';
 import { useRouter } from 'next/navigation';
 import { isValidElement, useEffect, useId, useRef, useState } from 'react';
 import { GymApiError, get, send, wsBase } from './api';
-import { PolicyMapSummary } from './PolicyMap';
 import { Badge, Failure, Hash, Loading, useClientList, useData, useGym } from './ui';
 import { HowScored, ScoredBy } from './Scoring';
-import { ReadinessView } from './RubricViews';
 import { broadOf, matchedOf, matchedPerDecisiveOf } from './breadth';
 import { BenchmarkScorecard, CaseAnalysis } from './BenchmarkReport';
 import { EfficiencyReport } from './Efficiency';
@@ -38,7 +35,8 @@ export default function Report({ id, rest }: { id: string; rest: string[] }) {
   if (rest[0] === 'cases') return <CaseAnalysis key={id} id={id} />;
   if (rest[0] === 'drill')
     return <Drill id={id} kind={rest[1]} keyName={decodeURIComponent(rest[2] ?? '')} />;
-  return <ReportView id={id} view={rest[0] ?? 'overview'} />;
+  const view = VIEWS.some(([key]) => key === rest[0]) ? rest[0] : 'overview';
+  return <ReportView id={id} view={view} />;
 }
 
 function Frame({
@@ -130,18 +128,15 @@ function Frame({
       </div>
       {view && (
         <nav className="tabs" aria-label="Report views">
-          {/* E-020 §6.6: a run of tasks graded by their own rubric also has its readiness gate. */}
-          {[...VIEWS, ...(header.readiness_gate ? [['readiness', 'Readiness gate']] : [])].map(
-            ([key, label]) => (
-              <Link
-                key={key}
-                href={`/gym/runs/${id}/report/${key}`}
-                aria-current={key === view ? 'page' : undefined}
-              >
-                {label}
-              </Link>
-            ),
-          )}
+          {VIEWS.map(([key, label]) => (
+            <Link
+              key={key}
+              href={`/gym/runs/${id}/report/${key}`}
+              aria-current={key === view ? 'page' : undefined}
+            >
+              {label}
+            </Link>
+          ))}
         </nav>
       )}
       {children}
@@ -182,9 +177,6 @@ function ReportView({ id, view }: { id: string; view: string }) {
             )}
             {view === 'ts' && (
               <TsView id={id} v={data.data.view} models={data.data.header.models} />
-            )}
-            {view === 'readiness' && (
-              <ReadinessView id={id} v={data.data.view} models={data.data.header.models} />
             )}
             <small>
               View <Hash value={data.data.view_sha256} />
@@ -264,6 +256,12 @@ export function Radar({
   models: Model[];
   size?: number;
 }) {
+  if (
+    axes.length &&
+    axes.every((axis) => models.every((model) => axis.per_model?.[model.system_id] == null))
+  ) {
+    return <p className="muted">No capability scores are available.</p>;
+  }
   const n = axes.length;
   if (n < 3) return null;
   const c = size / 2;
@@ -437,7 +435,6 @@ function OverviewView({ id, v, models }: { id: string; v: any; models: Model[] }
         </div>
         <p>{v.review_sample.state}</p>
       </section>
-      <PolicyMapSummary summary={v.policy_maps} />
       <div className="row">
         <Link href={drill(id, 'policy')}>Policy findings & document evidence</Link>
         <Link href={drill(id, 'risk')}>Risk & escalation summary</Link>
@@ -1028,7 +1025,7 @@ function Drill({ id, kind, keyName }: { id: string; kind: string; keyName: strin
                 ]}
                 rows={d.criteria.map((c: any) => [
                   c.criterion_id,
-                  c.weight,
+                  c.weight ?? '—',
                   ...models.map((m) => pct(c.per_model[m.system_id])),
                   `${c.coverage} episodes`,
                   <span key="d">
@@ -1106,7 +1103,11 @@ function Drill({ id, kind, keyName }: { id: string; kind: string; keyName: strin
                     <Link key="a" href={drill(id, 'capability', a.capability)}>
                       {a.capability}
                     </Link>,
-                    a.criteria.map((c: any) => `${c.criterion_id} (${c.weight})`).join(', '),
+                    a.criteria
+                      .map((c: any) =>
+                        c.weight == null ? c.criterion_id : `${c.criterion_id} (${c.weight})`,
+                      )
+                      .join(', '),
                     `${a.coverage} criterion awards`,
                   ])}
                 />
@@ -1281,13 +1282,11 @@ function Review({ id, d }: { id: string; d: any }) {
       setFailure(e as GymApiError);
     }
   }
-  const [edge, setEdge] = useState<EdgeParts>(emptyEdge);
-  async function inbox(kind: string) {
+  async function sendCriterionFinding() {
     try {
       const out = await send('POST', `${base}/episodes/${d.episode_id}/inbox-items`, {
-        kind,
+        kind: 'evaluator_defect',
         criterion_id: criterion,
-        ...(kind === 'new_case_kind' ? { edge_case: edgeBody(edge) } : {}),
       });
       setItem(out.id);
       say(`Studio inbox item ${out.id} queued.`);
@@ -1388,7 +1387,7 @@ function Review({ id, d }: { id: string; d: any }) {
                   </option>
                 ))}
               </select>
-              <button onClick={() => inbox('evaluator_defect')}>
+              <button onClick={sendCriterionFinding}>
                 Send to Studio inbox (criterion defect)
               </button>
             </>
@@ -1397,18 +1396,6 @@ function Review({ id, d }: { id: string; d: any }) {
             <button onClick={() => router.push('/gym/admin/evaluators')}>
               Grader defect: new version… (fix)
             </button>
-          )}
-          {form.task_finding === 'task_defect' && isSaved && !item && (
-            <>
-              <EdgeCaseForm
-                value={edge}
-                onChange={setEdge}
-                tagsHint="defaults to this task's tag"
-              />
-              <button disabled={!edgeReady(edge, false)} onClick={() => inbox('new_case_kind')}>
-                Send to Studio inbox (new case kind)
-              </button>
-            </>
           )}
           {item && <small>Studio inbox {item} · received</small>}
         </div>

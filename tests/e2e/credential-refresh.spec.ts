@@ -176,7 +176,17 @@ test('credential versions refresh after save, pagination, rotation and window fo
   );
   await editor.getByRole('button', { name: 'Save model profile', exact: true }).click();
   const model = (await (await modelResponse).json()).data;
+  const firstModelPage = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      response.request().method() === 'GET' &&
+      url.pathname.endsWith('/workspace/models') &&
+      url.searchParams.get('current_only') === 'true' &&
+      !url.searchParams.has('after')
+    );
+  });
   await page.reload();
+  expect((await firstModelPage).ok()).toBe(true);
   const persisted = (
     await (
       await page.request.get(
@@ -193,13 +203,15 @@ test('credential versions refresh after save, pagination, rotation and window fo
   const list = page.getByRole('region', { name: 'Model profile list', exact: true });
   await expect(list).toHaveAttribute('aria-busy', 'false');
   while (!(await row.count())) {
+    const more = page.getByRole('button', { name: 'Load more profiles', exact: true });
+    await expect(more, 'More profiles remain until the saved profile appears').toBeVisible();
     const loaded = page.waitForResponse(
       (response) =>
         response.url().includes('/workspace/models?') &&
         new URL(response.url()).searchParams.has('after'),
     );
-    await page.getByRole('button', { name: 'Load more profiles', exact: true }).click();
-    await loaded;
+    await more.click();
+    expect((await loaded).ok()).toBe(true);
     await expect(list).toHaveAttribute('aria-busy', 'false');
   }
   await row.getByRole('button', { name: 'Edit as new version', exact: true }).click();

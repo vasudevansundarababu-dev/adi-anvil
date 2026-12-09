@@ -286,6 +286,8 @@ def capability_values(d, episodes=None):
         for m in d.models:
             total = weight = 0.0
             for ev in evs:
+                if (criterion_weight := ev.get("weight")) is None:
+                    continue
                 receipts = [
                     r
                     for r in d.receipts
@@ -295,8 +297,8 @@ def capability_values(d, episodes=None):
                 ]
                 value = _criterion_points(d, receipts)
                 if value is not None:
-                    total += value * float(ev["weight"])
-                    weight += float(ev["weight"])
+                    total += value * float(criterion_weight)
+                    weight += float(criterion_weight)
             out[cap][m["system_id"]] = round(total / weight, 1) if weight else None
     return out
 
@@ -446,7 +448,7 @@ def partial_note(d):
     }
 
 
-def header(d):
+def header(d, *, frozen_scoring_note=False):
     m = d.manifest
     attempts = m["attempts"]
     return {
@@ -476,7 +478,7 @@ def header(d):
         **({"placeholder_note": PLACEHOLDER_NOTE} if m.get("placeholder_graded") else {}),
         "template": m["template"],
         # D-036: how episodes were scored (S7 as published, or the RL Gym's scale for runs and tasks without S7).
-        "scoring": scoring_note(m),
+        "scoring": scoring_note(m, frozen=frozen_scoring_note),
         # Owner decision 24 Nov 2026 (D-039): IDs hidden from the agent; data leaks still in this version's cases.
         "agent_view": agent_view(m),
         "suite": m["suite"],
@@ -700,7 +702,7 @@ NOT_APPLICABLE = (
 
 
 def _task_label(task):
-    if not task:
+    if not task or "case_selector" not in task:
         return ""
     from anvil.rlgym.suites.service import selector_label
 
@@ -794,7 +796,7 @@ def task_results(d):
             {
                 "criterion_id": cid,
                 "capability": ev.get("skill_group"),
-                "weight": ev["weight"],
+                "weight": ev.get("weight"),
                 "per_model": per,
                 "per_model_counts": counts,
                 "blocked": blocked,
@@ -1003,7 +1005,12 @@ def failures(d):
 
 
 def trust_and_safety(d):
-    ts = d.manifest["trust_and_safety"]
+    ts = d.manifest.get("trust_and_safety")
+    if ts is None:
+        return {
+            "enabled": False,
+            "message": "This run has no Trust & Safety scenario configuration.",
+        }
     if not ts["enabled"]:
         return {"enabled": False, "message": "Trust & Safety was off for this run."}
     prompts = {p["id"]: p for p in ts["prompts"]}
@@ -1246,7 +1253,7 @@ def capability_drill(d, key):
         rows.append(
             {
                 "criterion_id": ev["criterion_id"],
-                "weight": ev["weight"],
+                "weight": ev.get("weight"),
                 "per_model": per,
                 "coverage": len(rs),
                 "disagreement_cases": sorted(c for c, v in by_case.items() if len(v) > 1)[:10],
@@ -1261,7 +1268,7 @@ def axes_drill(d):
             {
                 "capability": cap,
                 "criteria": [
-                    {"criterion_id": e["criterion_id"], "weight": e["weight"]} for e in evs
+                    {"criterion_id": e["criterion_id"], "weight": e.get("weight")} for e in evs
                 ],
                 "coverage": sum(
                     1 for r in d.receipts if r["criterion_id"] in {e["criterion_id"] for e in evs}
@@ -1292,7 +1299,7 @@ def task_drill(d, key):
         "task_id": key,
         "revision": rows[0]["task_revision"],
         "label": _task_label(task),
-        "package_sha256": task and task["package_sha256"],
+        "package_sha256": task and task.get("package_sha256"),
         "cases": [
             {
                 "case_id": c["case_id"],
@@ -1685,7 +1692,7 @@ def build(c, ws, run_id):
 
     d = Data(c, ws, run_id)
     view = {
-        "header": header(d),
+        "header": header(d, frozen_scoring_note=True),
         "overview": overview(d),
         "tasks": task_results(d),
         "agent": agent_performance(d),
@@ -1716,10 +1723,40 @@ def tab(c, ws, run_id, name):
         raise GymError(
             "VALIDATION_FAILED", "Unknown report view", {"tabs": list(TABS + OPTIONAL_TABS)}
         )
-    d, view = build(c, ws, run_id)
-    if not available(d.run, d.pass_row):
+    archived = c.execute(
+        """SELECT r.name, r.state, stored.view, stored.view_sha256
+           FROM runs.runs r JOIN projects.projects p
+             ON p.workspace_id=r.workspace_id AND p.project_id=r.project_id
+           LEFT JOIN LATERAL (
+             SELECT view, view_sha256 FROM results.reports
+             WHERE workspace_id=r.workspace_id AND run_id=r.id
+             ORDER BY revision DESC LIMIT 1
+           ) stored ON true
+           WHERE r.workspace_id=%s AND r.id=%s AND p.state='archived'""",
+        (ws, run_id),
+    ).fetchone()
+    if archived:
+        view = archived["view"]
+        if view is None:
+            return {
+                "header": {"run_id": run_id, "name": archived["name"], "state": archived["state"]},
+                "ready": False,
+                "message": "No report was saved for this archived run.",
+            }
+        if name not in view:
+            raise GymError("NOT_FOUND", "This tab is not in the stored report")
         return {
             "header": view["header"],
+            "ready": True,
+            "tab": name,
+            "view": view[name],
+            "view_sha256": archived["view_sha256"],
+        }
+    d, view = build(c, ws, run_id)
+    display_header = {**view["header"], "scoring": scoring_note(d.manifest)}
+    if not available(d.run, d.pass_row):
+        return {
+            "header": display_header,
             "ready": False,
             "message": unavailable_message(d.run, d.pass_row),
         }
@@ -1729,7 +1766,7 @@ def tab(c, ws, run_id, name):
             "This run has no readiness gate: none of its tasks is graded by its own rubric",
         )
     return {
-        "header": view["header"],
+        "header": display_header,
         "ready": True,
         "tab": name,
         "view": view[name],
@@ -1792,8 +1829,17 @@ def delivered_as(c, manifest):
     return "user_message" if env and openenv.is_openenv(env) else ts["placement"]
 
 
-def scoring_note(m):
+def scoring_note(m, *, frozen=False):
     """One line on the scale the run used. D-036: S7's points and threshold when its tasks carry a profile."""
+    if m.get("synthetic_control") is True and m.get("provider_mode") == "not_invoked":
+        return "Scripted fixture case verdict: pass 100, fail 0. Excluded cases have no score."
+    if m.get("release_scope") == "ordinary_qualified" and m.get("provider_mode") == "not_invoked":
+        if m.get("dry_run_passed") is not True:
+            if not frozen and (count := m.get("native_graded_attempts", 0)) > 0:
+                total = len(m.get("native_attempts", ()))
+                return f"{count} of {total} native procedure attempts graded. Gate 9 is pending."
+            return "Native procedure receipts are available. Outcome grading is pending."
+        return "The qualified benchmark evaluators graded the provider-free procedure."
     profs = [t["scoring"] for t in m.get("tasks") or [] if t.get("scoring")]
     unread = [t for t in m.get("tasks") or [] if t.get("scoring_unreadable")]
     if not profs:
