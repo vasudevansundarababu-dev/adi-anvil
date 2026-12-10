@@ -37,6 +37,11 @@ try {
   const page = await context.newPage();
   await page.route('**/*', (route) => route.abort());
   await page.setContent(readFileSync(input, 'utf8'), { waitUntil: 'load', timeout: 30000 });
+  const verification = page.locator('.pdf-verification-notice');
+  const verificationText = (await verification.count()) ? await verification.textContent() : '';
+  const footerNotice = verificationText
+    ? `<div style="position:absolute;bottom:100%;left:12mm;padding-bottom:2px">${escape(verificationText)}</div>`
+    : '';
   await page.pdf({
     path: output,
     format: 'A4',
@@ -46,7 +51,7 @@ try {
     // Running header (shared/BRANDING.md): ADI Labs Forge · RL Gym Evaluation
     headerTemplate:
       '<div style="font-size:7px;width:100%;padding:0 12mm;color:#5d6475;font-family:Helvetica,Arial,sans-serif;letter-spacing:0.08em">ADI Labs Forge · RL Gym Evaluation</div>',
-    footerTemplate: `<div style="font-size:7px;width:100%;padding:0 12mm;color:#536779;display:flex;justify-content:space-between;font-family:Helvetica,Arial,sans-serif"><span>${escape(footer)}</span><span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>`,
+    footerTemplate: `<div style="position:relative;font-size:7px;width:100%;padding:0 12mm;color:#536779;display:flex;justify-content:space-between;font-family:Helvetica,Arial,sans-serif">${footerNotice}<span>${escape(footer)}</span><span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>`,
   });
   console.log(JSON.stringify({ ok: true }));
 } finally {

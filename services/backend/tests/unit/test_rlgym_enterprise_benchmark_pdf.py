@@ -209,3 +209,18 @@ def test_uc1_report_pdf_explains_perfect_scores_that_did_not_pass():
     assert "case-x" in html and "100 /100" in html
     matched = html.split("Case pass evidence", 1)[1]
     assert "Did not pass" in matched and "Plan not completed" in matched
+
+
+def test_report_pdf_verification_notice_only_when_enabled_below_first_title():
+    appendix = {"revision": 1, "view_sha256": "b" * 64}
+    text = "This report is under verification."
+    for scope in ("summary", "all"):
+        view = _fixture()
+        view["scope"] = scope
+        assert text not in benchmark_pdf.render(view, appendix)
+        html = benchmark_pdf.render(view, {**appendix, "under_verification": True})
+        assert (f'<h2>Executive summary</h2><p class="pdf-verification-notice">{text}</p>') in html
+        assert html.count(text) == 1
+        disabled = benchmark_pdf.render(view, {**appendix, "under_verification": False})
+        assert text not in disabled
+        assert "<h2>Executive summary</h2><p>trial" in disabled

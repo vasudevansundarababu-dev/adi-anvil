@@ -2358,7 +2358,7 @@ def get_run(ctx, run_id):
 
     native_safety = report.native_safety_for_run(ctx.c, ctx.ws, run_id, m)
     if latest and report.is_uc1_pass_report(manifest):
-        episodes_by_model = report.uc1_model_episodes(ctx.c, run_id, latest, manifest)
+        episodes_by_model = report.uc1_model_episodes(ctx.c, ctx.ws, run_id, latest, manifest)
         by_system = {}
         for system in stats["systems"]:
             details = episodes_by_model.get((system["system_id"], system["system_version"]), [])
