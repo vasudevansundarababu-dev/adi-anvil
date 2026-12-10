@@ -508,6 +508,7 @@ def _persist_attempts(ctx, inputs, run_id, digest, attempts, public_attempts, re
                 ("governed_invalid_checks", grade.invalid_checks),
                 ("governed_pending_checks", grade.pending_checks),
                 ("governed_narrative_checks", grade.narrative_checks),
+                ("governed_check_exclusions", grade.excluded_checks),
             ):
                 if bodies:
                     bundle[key] = {"checks": list(bodies), "verdict_sha256": verdict_sha}

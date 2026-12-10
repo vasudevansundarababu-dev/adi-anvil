@@ -301,6 +301,7 @@ type GovernedRow = {
 type GovernedReport = {
   rows: GovernedRow[];
   verdict_counts: Record<string, number>;
+  check_exclusions?: { excluded_checks: number };
   variant_cohorts?: Record<string, number> | Unavailable;
   case_origin_counts?: Record<string, number>;
   plan_matrix: { valid: boolean; followed: boolean; episodes: number }[];
@@ -332,6 +333,12 @@ function GovernedResults({ run, view }: { run: string; view: GovernedReport }) {
         </p>
       )}
       <h4>Result and path</h4>
+      {view.check_exclusions && (
+        <p>
+          H02 recipient acceptance checks excluded {view.check_exclusions.excluded_checks}{' '}
+          (recipient authority not issued)
+        </p>
+      )}
       <p>
         {Object.entries(view.verdict_counts)
           .map(([verdict, count]) => `${verdict} ${count}`)
@@ -511,7 +518,13 @@ type Gate9Readback = {
   scoring_note: string;
   attempts: { planned: number; passed: number };
   metrics: { required: number; verified: string[]; missing: { id: string; status: string }[] };
-  faults: { required: number; verified_targets: string[]; missing_targets: string[] };
+  faults: {
+    required: number;
+    verified_targets: string[];
+    missing_targets: string[];
+    declared_unavailable?: { id: string; status: 'DECLARED_UNAVAILABLE'; reason: string }[];
+    optional_pending_targets?: string[];
+  };
   blockers: string[];
 };
 
@@ -536,6 +549,19 @@ function Gate9Evidence({ evidence }: { evidence: Gate9Readback }) {
             ` · Missing ${evidence.faults.missing_targets.join(', ')}`}
         </li>
       </ul>
+      {evidence.faults.declared_unavailable?.map(({ id, status, reason }) => (
+        <p key={id}>
+          <strong>
+            {id} paired control · {status}
+          </strong>
+          . {reason}
+        </p>
+      ))}
+      {!!evidence.faults.optional_pending_targets?.length && (
+        <p>
+          Optional paired controls pending · {evidence.faults.optional_pending_targets.join(', ')}
+        </p>
+      )}
       {evidence.blockers.includes('native_scoring_pass_unavailable') && (
         <p>A completed native scoring pass is required.</p>
       )}
