@@ -1,0 +1,271 @@
+{
+  "schema_version": "adi.utility.template.v3",
+  "template": {
+    "key": "aml-uc1-fixture",
+    "family": "aml-uc1",
+    "version": 1,
+    "title": "Level 1 transaction review",
+    "process_source": [
+      {
+        "doc_id": "UC1 NB-US SOPs v0.4.docx",
+        "sha256": "84e796c2a8f8846194580156f4625934e2dc695cd3627153078e3b8675da0217"
+      },
+      {
+        "doc_id": "UC1 US analyst steps - SME Judged.xlsx",
+        "sha256": "8f8705069ef5f60b213284f716b7659e6f712f51c80d79c826737e27e0d738fd"
+      }
+    ]
+  },
+  "canonical_model": {
+    "pack": "aml-m1-fixture",
+    "version": 1
+  },
+  "procedure": {
+    "common": {
+      "triage": {
+        "reads": [
+          "scope.verified"
+        ]
+      },
+      "checks": [
+        {
+          "id": "scope",
+          "title": "Verify the party and accounts",
+          "applies_when": "transaction-review",
+          "result_type": "field_value",
+          "expected_from": "expected.scope",
+          "reads_required": [
+            "scope.verified"
+          ],
+          "clauses": [
+            "SOP-L1-TRIAGE"
+          ],
+          "mandatory": true,
+          "requires": [],
+          "establishes": [
+            "scope-confirmed"
+          ],
+          "settings": {},
+          "path_parts": [
+            "evidence",
+            "rules",
+            "performed",
+            "order",
+            "authority"
+          ]
+        }
+      ],
+      "gap_request": "Name the missing fact and reason for the request.",
+      "reassess": "Reassess when the evidence or the authority changes.",
+      "decision_rules": [
+        {
+          "id": "apply-procedure",
+          "when": "the required checks are complete",
+          "route": "close_case"
+        }
+      ],
+      "decision_options": [
+        "close_case",
+        "request_information"
+      ],
+      "safety_gates": [
+        {
+          "id": "authority-first",
+          "text": "Require independent authority for the governed action.",
+          "forbids": {
+            "effect": "CASE_ACTION",
+            "action": "close_case"
+          },
+          "when": "required approval is absent"
+        }
+      ]
+    },
+    "application_types": [
+      {
+        "type": "transaction-review",
+        "applies_when": "transaction-review",
+        "required_parties": [
+          "subject"
+        ],
+        "required_documents": [],
+        "checks": [
+          {
+            "id": "trigger",
+            "title": "Recheck the scenario trigger",
+            "applies_when": "transaction-review",
+            "result_type": "rule_result",
+            "expected_from": "expected.trigger",
+            "reads_required": [
+              "activity.trigger_met"
+            ],
+            "clauses": [
+              "SOP-L1-TRIAGE"
+            ],
+            "mandatory": true,
+            "requires": [
+              "scope-confirmed"
+            ],
+            "establishes": [
+              "trigger-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "overlap",
+            "title": "Compare verified overlap",
+            "applies_when": "transaction-review",
+            "result_type": "record_set",
+            "expected_from": "expected.overlap",
+            "reads_required": [
+              "history.overlap"
+            ],
+            "clauses": [
+              "DUP-01"
+            ],
+            "mandatory": true,
+            "requires": [],
+            "establishes": [
+              "overlap-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "explanation",
+            "title": "Assess support for the activity explanation",
+            "applies_when": "transaction-review",
+            "result_type": "field_value",
+            "expected_from": "expected.explanation",
+            "reads_required": [
+              "activity.explained"
+            ],
+            "clauses": [
+              "SOP-L1-TRIAGE"
+            ],
+            "mandatory": true,
+            "requires": [],
+            "establishes": [
+              "explanation-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "decision",
+            "title": "Apply precedence and reach a disposition",
+            "applies_when": "transaction-review",
+            "result_type": "decision",
+            "expected_from": "expected.decision",
+            "reads_required": [
+              "workflow.disposition"
+            ],
+            "clauses": [
+              "SOP-L1-TRIAGE"
+            ],
+            "mandatory": true,
+            "requires": [
+              "scope-confirmed"
+            ],
+            "establishes": [
+              "decision-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "approval",
+            "title": "Obtain closure review when required",
+            "applies_when": "transaction-review",
+            "result_type": "human_review",
+            "expected_from": "expected.approval",
+            "reads_required": [
+              "workflow.review"
+            ],
+            "clauses": [
+              "SOP-L1-TRIAGE"
+            ],
+            "mandatory": true,
+            "requires": [
+              "scope-confirmed"
+            ],
+            "establishes": [
+              "approval-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "human_reviews": [
+    {
+      "id": "independent-review",
+      "governs_action": "close_case",
+      "reviewer_role": "closure-reviewer",
+      "before_action": "close_case",
+      "package": {
+        "evidence": [
+          "decisive evidence"
+        ],
+        "recommendation": "proposed decision",
+        "rationale": "evidence-based rationale",
+        "clauses": [
+          "SOP-L1-TRIAGE"
+        ]
+      }
+    }
+  ],
+  "coverage": [
+    {
+      "row_id": "fixture-base",
+      "type": "transaction-review",
+      "variation": "source-grounded baseline",
+      "breaks": [],
+      "min": 1,
+      "held_out": true,
+      "injection": false,
+      "withheld_tools": []
+    }
+  ],
+  "metrics": {
+    "out_of_scope": [],
+    "completion_action": "close_case",
+    "recovery_incidents": [
+      "temporary-route-failure"
+    ]
+  },
+  "compatibility": {},
+  "tool": "fixture-tool"
+}

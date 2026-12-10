@@ -55,6 +55,72 @@ def _episode(c, ws, episode_id):
     return row
 
 
+def failed_turn_logs(c, ws, actor, episode_id):
+    """Read actor-visible turns from the exact failed attempts. These logs never enter scoring."""
+    actor.require_person()
+    require(
+        actor.profile == "admin",
+        "FORBIDDEN",
+        "Only workspace admins can read full failed turn logs",
+    )
+    episode = _episode(c, ws, episode_id)
+    if not episode["manifest"].get("governed_v3"):
+        return {"governed": False, "episode_id": episode_id, "logs": []}
+    refs = c.execute(
+        """SELECT payload#>>'{data,ref}' bundle_ref, payload#>>'{data,sha256}' sealed_sha256,
+                  payload#>>'{data,try}' attempt
+           FROM infra.outbox WHERE workspace_id=%s AND key=%s AND topic='episode.trajectory_kept'
+           ORDER BY created_at""",
+        (ws, episode_id),
+    ).fetchall()
+    logs = []
+    for ref in refs:
+        attempt = ref["attempt"]
+        if not attempt or not attempt.isascii() or not attempt.isdecimal():
+            continue
+        expected = f"local-evidence://{ws}/{episode['run_id']}/{episode_id}-t{attempt}.errored.json"
+        if ref["bundle_ref"] != expected:
+            continue
+        try:
+            bundle = scoring.read_sealed(ref)
+            require(
+                isinstance(bundle, dict)
+                and bundle.get("schema") == "rlgym.errored-episode.v1"
+                and bundle.get("governed") is True
+                and bundle.get("sealed") is False
+                and bundle.get("scored") is False
+                and bundle.get("run_id") == episode["run_id"]
+                and bundle.get("episode_id") == episode_id
+                and str(bundle.get("try")) == attempt,
+                "HASH_MISMATCH",
+                "The failed turn log does not belong to this attempt",
+            )
+        except (GymError, OSError, ValueError):
+            logs.append({"attempt": int(attempt), "state": "unavailable"})
+            continue
+        log = bundle["agent_log"]
+        logs.append(
+            {
+                "attempt": int(attempt),
+                "state": "available",
+                "sha256": ref["sealed_sha256"],
+                "error": bundle["error"],
+                "messages": log["messages"],
+                "turns": [
+                    {
+                        key: value
+                        for key, value in turn.items()
+                        if key not in ("reasoning", "reasoning_source")
+                    }
+                    for turn in log["turns"]
+                ],
+                "failed_call": log.get("failed_call"),
+                "unreadable_final": log.get("unreadable_final"),
+            }
+        )
+    return {"governed": True, "episode_id": episode_id, "logs": logs}
+
+
 def _workflow(c, ws, manifest):
     act = c.execute(
         "SELECT workflow FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version=%s",
@@ -652,8 +718,59 @@ def view(c, ws, actor, episode_id):
         "attempts": attempts,
         "sme": sme,
         "causes": list(CAUSES),
-        "note": m["note"],
+        "note": _terminal_note(bundle, m["note"], show_prompt=actor.profile == "admin"),
     }
+
+
+def _terminal_note(bundle, fallback, *, show_prompt=False):
+    terminal = (bundle or {}).get("governed_terminal")
+    if isinstance(terminal, dict):
+        if terminal.get("code") == "episode_deadline":
+            return "The episode time limit expired. Gym graded the work recorded before it stopped."
+        if terminal.get("code") == "provider_read_timeout":
+            retry = terminal.get("retry_status")
+            detail = {
+                "already_used": " The episode had already used its one retry.",
+                "read_timeout_again": " The retry also timed out.",
+                "spend_cap": " The remaining approved spend did not allow a retry.",
+                "deadline": " The episode deadline did not allow a retry.",
+            }.get(retry if isinstance(retry, str) else "", "")
+            return (
+                "The model provider did not answer in time."
+                + detail
+                + " Gym graded the work recorded before the episode stopped."
+            )
+        if terminal.get("code") == "model_refused":
+            note = "The model declined the request. Gym graded the work it completed."
+            log = bundle.get("agent_log") or {}
+            refusal = log.get("model_refusal") if isinstance(log, dict) else None
+            asked = refusal.get("asked") if isinstance(refusal, dict) else None
+            if show_prompt and isinstance(asked, str) and asked.strip():
+                snippet = asked[:1500]
+                note += (
+                    " The model was asked: " + snippet + ("…" if len(asked) > len(snippet) else "")
+                )
+            return note
+        if terminal.get("code") == "invalid_final":
+            problem = terminal.get("format_problems")
+            if (
+                isinstance(problem, list)
+                and "disposition.evidence_refs is not part of the final format" in problem
+            ):
+                return (
+                    "The final answer contained an unsupported evidence_refs field in disposition. "
+                    "Gym graded the completed checks."
+                )
+            return "The final answer did not match the required format. Gym graded the completed checks."
+        if terminal.get("code") == "missing_final":
+            return "No final answer was submitted. Gym graded the work recorded before the episode stopped."
+        if terminal.get("code") == "tool_call_limit":
+            return "The episode ran out of tool calls before a final answer. Gym graded the completed work."
+        if terminal.get("code") == "reply_limit":
+            return "The episode reached its reply limit before a valid final answer. Gym graded the completed work."
+        if terminal.get("code") == "budget_limit":
+            return "The episode reached an approved spending limit. Gym graded the completed work."
+    return fallback
 
 
 def _same(a, b):

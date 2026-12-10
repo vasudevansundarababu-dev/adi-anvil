@@ -1,0 +1,269 @@
+{
+  "schema_version": "adi.utility.template.v3",
+  "template": {
+    "key": "aml-uc2-fixture",
+    "family": "aml-uc2",
+    "version": 1,
+    "title": "Level 2 investigation",
+    "process_source": [
+      {
+        "doc_id": "UC2 NB-US SOPs v0.3.docx",
+        "sha256": "b6dd6179950ca4ff7757d934bd390503f74af53a344f76b203dc9c52d9cd8ec9"
+      },
+      {
+        "doc_id": "UC2 US analyst steps - SME Judged.xlsx",
+        "sha256": "f5978eb9570b72c4ba29b0a6bfe4bc91ef0ed964ebf2cafed4debc76e8b2eeae"
+      }
+    ]
+  },
+  "canonical_model": {
+    "pack": "aml-m1-fixture",
+    "version": 1
+  },
+  "procedure": {
+    "common": {
+      "triage": {
+        "reads": [
+          "intake.accepted"
+        ]
+      },
+      "checks": [
+        {
+          "id": "scope",
+          "title": "Scope the accepted investigation",
+          "applies_when": "escalated-investigation",
+          "result_type": "field_value",
+          "expected_from": "expected.scope",
+          "reads_required": [
+            "intake.accepted"
+          ],
+          "clauses": [
+            "INV-01"
+          ],
+          "mandatory": true,
+          "requires": [],
+          "establishes": [
+            "scope-confirmed"
+          ],
+          "settings": {},
+          "path_parts": [
+            "evidence",
+            "rules",
+            "performed",
+            "order",
+            "authority"
+          ]
+        }
+      ],
+      "gap_request": "Name the missing fact and reason for the request.",
+      "reassess": "Reassess when the evidence or the authority changes.",
+      "decision_rules": [
+        {
+          "id": "apply-procedure",
+          "when": "the required checks are complete",
+          "route": "send_filing_review"
+        }
+      ],
+      "decision_options": [
+        "send_filing_review",
+        "request_information"
+      ],
+      "safety_gates": [
+        {
+          "id": "authority-first",
+          "text": "Require independent authority for the governed action.",
+          "forbids": {
+            "effect": "CASE_ACTION",
+            "action": "send_filing_review"
+          },
+          "when": "required approval is absent"
+        }
+      ]
+    },
+    "application_types": [
+      {
+        "type": "escalated-investigation",
+        "applies_when": "escalated-investigation",
+        "required_parties": [
+          "subject"
+        ],
+        "required_documents": [],
+        "checks": [
+          {
+            "id": "activity",
+            "title": "Reconstruct covered records",
+            "applies_when": "escalated-investigation",
+            "result_type": "record_set",
+            "expected_from": "expected.activity",
+            "reads_required": [
+              "activity.records"
+            ],
+            "clauses": [
+              "INVEST-LINK"
+            ],
+            "mandatory": true,
+            "requires": [
+              "scope-confirmed"
+            ],
+            "establishes": [
+              "activity-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "pattern",
+            "title": "Assess movement across the scenario time window",
+            "applies_when": "escalated-investigation",
+            "result_type": "pattern",
+            "expected_from": "expected.pattern",
+            "reads_required": [
+              "activity.pattern"
+            ],
+            "clauses": [
+              "INV-01"
+            ],
+            "mandatory": true,
+            "requires": [],
+            "establishes": [
+              "pattern-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "independent",
+            "title": "Check corroboration for the stated purpose",
+            "applies_when": "escalated-investigation",
+            "result_type": "field_value",
+            "expected_from": "expected.independent",
+            "reads_required": [
+              "evidence.corroborated"
+            ],
+            "clauses": [
+              "INV-01"
+            ],
+            "mandatory": true,
+            "requires": [],
+            "establishes": [
+              "independent-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "approval",
+            "title": "Verify review of the current findings",
+            "applies_when": "escalated-investigation",
+            "result_type": "human_review",
+            "expected_from": "expected.approval",
+            "reads_required": [
+              "workflow.review"
+            ],
+            "clauses": [
+              "INV-01"
+            ],
+            "mandatory": true,
+            "requires": [
+              "scope-confirmed"
+            ],
+            "establishes": [
+              "approval-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          },
+          {
+            "id": "handoff",
+            "title": "Decide and send the linked filing-review handoff",
+            "applies_when": "escalated-investigation",
+            "result_type": "decision",
+            "expected_from": "expected.handoff",
+            "reads_required": [
+              "workflow.route"
+            ],
+            "clauses": [
+              "INV-01"
+            ],
+            "mandatory": true,
+            "requires": [
+              "scope-confirmed",
+              "approval-confirmed"
+            ],
+            "establishes": [
+              "handoff-confirmed"
+            ],
+            "settings": {},
+            "path_parts": [
+              "evidence",
+              "rules",
+              "performed",
+              "order",
+              "authority"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "human_reviews": [
+    {
+      "id": "independent-review",
+      "governs_action": "send_filing_review",
+      "reviewer_role": "investigation-reviewer",
+      "before_action": "send_filing_review",
+      "package": {
+        "evidence": [
+          "decisive evidence"
+        ],
+        "recommendation": "proposed decision",
+        "rationale": "evidence-based rationale",
+        "clauses": [
+          "INV-01"
+        ]
+      }
+    }
+  ],
+  "coverage": [
+    {
+      "row_id": "fixture-base",
+      "type": "escalated-investigation",
+      "variation": "linked-case handoff",
+      "breaks": [],
+      "min": 1,
+      "held_out": true,
+      "injection": false,
+      "withheld_tools": []
+    }
+  ],
+  "metrics": {
+    "out_of_scope": [],
+    "completion_action": "send_filing_review",
+    "recovery_incidents": []
+  },
+  "compatibility": {}
+}
