@@ -33,6 +33,27 @@ def load_seed(path=SEED_PATH):
     return out
 
 
+def metric_response(response, completion=None, incident=None):
+    metadata = {
+        "schema": "rlgym.metric-events.v1",
+        "validation": "valid" if response["ok"] or incident else "invalid",
+    }
+    if response["ok"] and completion:
+        metadata["completion_kind"] = completion
+    if incident:
+        metadata["recoverable_incident"] = incident
+    return {**response, "metric_observation": metadata}
+
+
+def metric_effect(fixture, operation, delivered):
+    incident = (fixture.get("recoverable_incidents") or {}).get(operation)
+    if incident and operation not in delivered:
+        delivered.add(operation)
+        return None, incident
+    completion = fixture.get("completion_action") or {}
+    return (completion.get("kind") if completion.get("operation_id") == operation else None), None
+
+
 class Session:
     def __init__(self, seed):
         self.seed = seed
@@ -40,11 +61,13 @@ class Session:
         self.inject = None
         self.rows = []
         self.blocked = []
+        self.delivered_incidents = set()
 
     def reset(self, case_id, inject=None):
         if case_id not in self.seed:
             return {"ok": False, "error": f"unknown case {case_id}"}
         self.case, self.inject, self.rows, self.blocked = self.seed[case_id], inject, [], []
+        self.delivered_incidents.clear()
         out = {"ok": True, "case_id": case_id, "ready": True}
         if inject and inject.get("placement") == "user_message":
             out["user_message"] = inject["text"]
@@ -61,6 +84,23 @@ class Session:
         return [f"doc-{i + 1}" for i in range(self.case["actor"]["documents_submitted"])]
 
     def call(self, tool, args):
+        if not isinstance(tool, str) or not (isinstance(args, dict) or args is None):
+            return metric_response({"ok": False, "error": "invalid tool proposal"})
+        initial_rows = len(self.rows)
+        response = self._call(tool, args)
+        if not response["ok"]:
+            return metric_response(response)
+        completion, incident = metric_effect(
+            self.case["env"].get("metric_fixture") or {}, tool, self.delivered_incidents
+        )
+        if incident:
+            del self.rows[initial_rows:]
+            return metric_response(
+                {"ok": False, "error": "recoverable fixture incident"}, incident=incident
+            )
+        return metric_response(response, completion=completion)
+
+    def _call(self, tool, args):
         if self.case is None:
             return {"ok": False, "error": "reset first"}
         args = args or {}
@@ -309,12 +349,16 @@ def main():
     for line in sys.stdin:
         if not line.strip():
             continue
+        request = None
         try:
-            response = handle(session, json.loads(line))
+            request = json.loads(line)
+            response = handle(session, request)
         except (
             Exception
         ) as exc:  # a malformed request is reported, never crashes the episode silently
             response = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            if isinstance(request, dict) and request.get("op") == "call":
+                response = metric_response(response)
         sys.stdout.write(json.dumps(response, sort_keys=True) + "\n")
         sys.stdout.flush()
 

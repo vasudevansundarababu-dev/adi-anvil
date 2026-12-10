@@ -1,17 +1,18 @@
 """RL Gym v2 HTTP API (ARCHITECTURE 9): `/api/v1/workspaces/{ws}/…` for the UI and integrations, plus the registry
-webhook and qualification routes. People use their OIDC session (CSRF on writes); Studio and ADI Forge use client
-keys; every POST/PUT carries an Idempotency-Key."""
+webhook and qualification routes. People use an OIDC session or a personal Admin bearer token. Session writes require
+CSRF. Studio and ADI Forge use client keys. Every POST/PUT carries an Idempotency-Key."""
 
 import json
+from typing import Annotated
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from anvil import auth
 from anvil.rlgym import integrations
-from anvil.rlgym.admin import todo, users
+from anvil.rlgym.admin import personal_tokens, todo, users
 from anvil.rlgym.catalog import evaluators, inbox, registry, selection, templates, verifier
 from anvil.rlgym.common import (
     GymError,
@@ -20,9 +21,15 @@ from anvil.rlgym.common import (
     require,
     scope,
     service_client,
+    system_scope,
     verify_signature,
 )
 from anvil.rlgym.projects import service as projects
+from anvil.rlgym.v3.archive import (
+    require_writable_project,
+    require_writable_runs,
+    require_writable_suite,
+)
 
 W = "/api/v1/workspaces/{ws}"
 STUDIO = ("studio",)
@@ -45,6 +52,25 @@ def routes():
     # --- identity and home -------------------------------------------------------------------------------------
     @r.get("/api/v1/rlgym/me")
     def me(request: Request):
+        if token := personal_tokens.presented(request):
+            with system_scope() as c:
+                member = personal_tokens.authenticate(c, token)
+            require(member, "UNAUTHENTICATED", "Invalid or expired personal token")
+            return ok(
+                {
+                    "id": member["id"],
+                    "name": member["name"],
+                    "workspaces": [
+                        {
+                            "id": member["workspace_id"],
+                            "slug": member["workspace_slug"],
+                            "name": member["workspace_name"],
+                            "profile": member["profile"],
+                        }
+                    ],
+                },
+                request,
+            )
         try:
             user = auth.identity(request)
         except Exception:
@@ -82,6 +108,31 @@ def routes():
             # Test-only projects (Authoring's marker) are kept off the cross-project board, listed apart as TEST.
             test_projects = [p for p in board if p["test_only"]]
             board = [p for p in board if not p["test_only"]]
+            counts = ctx.c.execute(
+                """SELECT
+                   (SELECT count(*) FROM runs.runs WHERE workspace_id=%s AND state IN ('admitted','running')) active_runs,
+                   (SELECT count(*) FROM runs.runs r JOIN projects.projects p USING (workspace_id,project_id)
+                    LEFT JOIN LATERAL (
+                        SELECT finished_at FROM scoring.scoring_passes s
+                        WHERE s.workspace_id=r.workspace_id AND s.run_id=r.id AND s.reason<>'draft'
+                        ORDER BY s.pass DESC LIMIT 1
+                    ) latest ON true
+                    WHERE r.workspace_id=%s AND r.state IN ('completed','failed','cancelled')
+                      AND ((p.state<>'archived' AND latest.finished_at IS NOT NULL) OR
+                           (p.state='archived' AND EXISTS (SELECT 1 FROM results.reports s
+                             WHERE s.workspace_id=r.workspace_id AND s.run_id=r.id)))) reports_ready,
+                   (SELECT count(*) FROM projects.task_imports WHERE workspace_id=%s AND state='blocked') blocked_imports""",
+                (ctx.ws, ctx.ws, ctx.ws),
+            ).fetchone()
+            dry_runs = ctx.c.execute(
+                """SELECT r.id,r.name,r.state,m.manifest_sha256,r.finished_at,p.name project_name
+                   FROM runs.runs r JOIN runs.run_manifests m ON m.workspace_id=r.workspace_id AND m.run_id=r.id
+                   JOIN projects.projects p ON p.workspace_id=r.workspace_id AND p.project_id=r.project_id
+                   WHERE r.workspace_id=%s AND m.manifest->>'synthetic_control'='true'
+                     AND m.manifest->>'provider_mode'='not_invoked' AND m.manifest ? 'bundle_sha256'
+                   ORDER BY r.finished_at DESC NULLS LAST, r.id DESC LIMIT 5""",
+                (ctx.ws,),
+            ).fetchall()
             return ok(
                 {
                     "workspace": ctx.workspace,
@@ -89,6 +140,8 @@ def routes():
                     "todo_count": todo.list_open(ctx.c, ctx.ws, ctx.actor)["count"],
                     "projects": board,
                     "test_projects": test_projects,
+                    "counts": counts,
+                    "dry_runs": dry_runs,
                 },
                 request,
             )
@@ -215,6 +268,7 @@ def routes():
     @r.post(W + "/rule-overrides", status_code=201)
     def override_request(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws) as ctx:
+            require_writable_project(ctx.c, ctx.ws, body.get("project_id"))
             return ok(
                 idempotent(
                     ctx,
@@ -369,6 +423,8 @@ def routes():
     def inbox_create(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws) as ctx:
             ctx.actor.require_person()
+            require_writable_project(ctx.c, ctx.ws, body.get("project_id"))
+            require_writable_suite(ctx.c, ctx.ws, body.get("suite_version_id"))
             if (
                 body.get("kind") == "environment_defect"
                 and body.get("environment_version")
@@ -433,6 +489,8 @@ def routes():
         from anvil.rlgym import actions
 
         with scope(request, ws) as ctx:
+            if body.get("kind") == "rescore":
+                require_writable_runs(ctx.c, ctx.ws, body.get("subject"))
             return ok(
                 idempotent(
                     ctx,
@@ -543,6 +601,15 @@ def routes():
                 ),
                 request,
             )
+
+    @r.get(W + "/catalog/execution-capabilities")
+    def execution_capabilities(
+        ws: str,
+        request: Request,
+        sha256: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None,
+    ):
+        with scope(request, ws, services=STUDIO):
+            return ok(evaluators.execution_capabilities(sha256), request)
 
     @r.get(W + "/catalog/evaluators")
     def evaluator_list(
@@ -773,8 +840,37 @@ def routes():
     @r.post(W + "/templates/activations", status_code=201)
     def template_activate(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws, services=STUDIO, people=False) as ctx:
+            compiled = "bundle_sha256" in body or "metric_protocol_ref" in body
+            if compiled:
+                ctx.c.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (f"compiled-activation:{ctx.ws}:{request.headers.get('idempotency-key')}",),
+                )
 
             def run():
+                # Both activation formats share the public (workspace, template, version) identity.
+                template_key = (
+                    f"template-version:{ctx.ws}:{body.get('template_id')}:{body.get('version')}"
+                )
+                ctx.c.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (template_key,)
+                )
+                if compiled:
+                    from anvil.rlgym.v3 import compiled_bundle
+
+                    prior = ctx.c.execute(
+                        "SELECT 1 FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version::text=%s",
+                        (ctx.ws, str(body.get("template_id")), str(body.get("version"))),
+                    ).fetchone()
+                    require(
+                        not prior, "CONFLICT", "Template version already has a legacy activation"
+                    )
+                    return compiled_bundle.activate(ctx.c, ctx.ws, ctx.actor, body)
+                prior = ctx.c.execute(
+                    "SELECT 1 FROM catalog.compiled_bundles WHERE workspace_id=%s AND template_id=%s AND version::text=%s",
+                    (ctx.ws, str(body.get("template_id")), str(body.get("version"))),
+                ).fetchone()
+                require(not prior, "CONFLICT", "Template version already has a compiled activation")
                 row, created = templates.activate(ctx.c, ctx.ws, ctx.actor, body)
                 return {
                     "template_id": row["template_id"],
@@ -797,7 +893,12 @@ def routes():
         page: int | None = None,
     ):
         with scope(request, ws, services=STUDIO) as ctx:
-            out = paginate(templates.list_templates(ctx.c, ctx.ws, q, state), page)  # B
+            out = paginate(
+                templates.list_templates(
+                    ctx.c, ctx.ws, q, state, include_compiled=ctx.actor.kind == "person"
+                ),
+                page,
+            )
             if "page" in out:
                 out["page"]["q"] = q or None
             return ok(out, request)
@@ -805,6 +906,20 @@ def routes():
     @r.get(W + "/templates/{tid}/versions/{version}")
     def template_get(ws: str, tid: str, version: int, request: Request):
         with scope(request, ws, services=STUDIO) as ctx:
+            compiled = ctx.c.execute(
+                """SELECT receipt, bundle_sha256, envelope, artifacts FROM catalog.compiled_bundles
+                   WHERE workspace_id=%s AND template_id=%s AND version=%s""",
+                (ctx.ws, tid, version),
+            ).fetchone()
+            if compiled:
+                from anvil.rlgym.v3 import compiled_bundle
+
+                return ok(
+                    compiled["receipt"]
+                    if ctx.actor.kind == "service"
+                    else compiled_bundle.review_view(compiled),
+                    request,
+                )
             return ok(templates.get_template(ctx.c, ctx.ws, tid, version), request)
 
     @r.get(W + "/templates/{tid}/versions/{version}/workflow")

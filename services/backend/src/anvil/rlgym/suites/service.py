@@ -1343,6 +1343,16 @@ def patch(c, ws, actor, sv_id, body):
     """Draft edits: bindings, criterion bindings, data plan, lower/lower-all, Trust & Safety settings and categories."""
     sv = _draft(c, ws, sv_id)
     pid = sv["project_id"]
+    if "enterprise_metrics" in body.get("data_plan", {}):
+        project = c.execute(
+            "SELECT config FROM projects.projects WHERE workspace_id=%s AND project_id=%s",
+            (ws, pid),
+        ).fetchone()
+        require(
+            not ((project or {}).get("config") or {}).get("bundle_sha256"),
+            "CONFLICT",
+            "Load a v3 suite protocol from its exact Studio compiled bundle",
+        )
     if "bindings" in body:
         for b in body["bindings"]:
             kind = b.get("rule_kind", "project_rule")
@@ -1518,6 +1528,117 @@ def patch(c, ws, actor, sv_id, body):
         details={"sections": sorted(k for k in body if k != "ai_suggested")},
     )
     return view(c, ws, sv_id)
+
+
+def load_studio_metric_protocol(c, ws, sv_id, bundle_pin):
+    """Reuse the verified compile read to pin a draft without accepting uploaded protocol bytes."""
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.v3.compiled_bundle import bundle_sha256
+
+    sv = _draft(c, ws, sv_id)
+    activation = c.execute(
+        """SELECT b.bundle_sha256,b.protocol_sha256,b.envelope,b.protocol,b.receipt
+           FROM projects.projects p JOIN catalog.compiled_bundles b
+             ON b.workspace_id=p.workspace_id AND b.template_id=p.template_id AND b.version=p.template_version
+            AND b.bundle_sha256=p.config->>'bundle_sha256'
+           WHERE p.workspace_id=%s AND p.project_id=%s""",
+        (ws, sv["project_id"]),
+    ).fetchone()
+    require(activation, "NOT_FOUND", "This project has no verified Studio compilation")
+    envelope, protocol = activation["envelope"], activation["protocol"]
+    require(
+        activation["receipt"]["state"] == "active"
+        and bundle_pin == activation["bundle_sha256"] == bundle_sha256(envelope)
+        and jcs_sha256(protocol)
+        == activation["protocol_sha256"]
+        == envelope["metric_protocol_ref"]["sha256"]
+        and protocol["studio_evidence_sha256"] == bundle_pin,
+        "HASH_MISMATCH",
+        "Suite protocol does not match the project's verified Studio activation",
+    )
+    require(
+        not sv["planned_on_env_version"]
+        or protocol["environment_version"] == sv["planned_on_env_version"],
+        "VALIDATION_FAILED",
+        "The Studio protocol pins a different environment version",
+    )
+    saved = c.execute(
+        """UPDATE suites.data_plans SET enterprise_metrics=%s
+           WHERE workspace_id=%s AND suite_version_id=%s RETURNING suite_version_id""",
+        (Jsonb(protocol), ws, sv_id),
+    ).fetchone()
+    require(saved, "NOT_FOUND", "Suite data plan not found")
+    return {"bundle_sha256": bundle_pin, "protocol_sha256": activation["protocol_sha256"]}
+
+
+def compiled_reference(c, ws, actor, sv_id):
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.projects.service import get_project_row, project_compilation
+    from anvil.rlgym.v3.compiled_bundle import review_tables
+
+    sv = _sv(c, ws, sv_id)
+    project = get_project_row(c, ws, sv["project_id"])
+    if not (project.get("config") or {}).get("bundle_sha256"):
+        return None
+    require(
+        actor.kind == "person" and actor.profile == "admin",
+        "FORBIDDEN",
+        "Only workspace Admins can view compiled expected truth",
+    )
+    activation = project_compilation(c, ws, project)
+    plan = (
+        c.execute(
+            "SELECT enterprise_metrics FROM suites.data_plans WHERE workspace_id=%s AND suite_version_id=%s",
+            (ws, sv_id),
+        ).fetchone()
+        or {}
+    )
+    protocol = plan.get("enterprise_metrics")
+    if not activation or not protocol:
+        return {"cases": [], "unavailable": "The suite has no verified compiled protocol."}
+    envelope = activation["envelope"]
+    require(
+        jcs_sha256(protocol) == envelope["metric_protocol_ref"]["sha256"],
+        "HASH_MISMATCH",
+        "The suite protocol differs from the pinned Studio protocol",
+    )
+    tables = review_tables(activation)
+    if not project.get("test_only") or not tables.get("dry_run", {}).get("synthetic_control"):
+        return {
+            "cases": [],
+            "unavailable": "Verified case-truth pins are unavailable on this suite.",
+        }
+    truth_by_case = {
+        item["truth"]["case_id"]: item["truth"]
+        for item in tables.get("fixture_replay", {}).get("cases", [])
+    }
+    cases = []
+    for item in protocol["cases"]:
+        case_id = item["case_id"]
+        truth = truth_by_case.get(case_id)
+        if truth:
+            cases.append(
+                {
+                    "case_id": case_id,
+                    "truth_sha256": jcs_sha256(truth),
+                    "decision": truth["decision"],
+                    "expected": truth["expected"],
+                }
+            )
+    audit(
+        c,
+        ws,
+        actor,
+        "suite.compiled_reference_viewed",
+        str(sv_id),
+        details={"case_count": len(cases)},
+    )
+    return {
+        "cases": cases,
+        "unavailable": None
+        if cases
+        else "The pinned bundle has no reference cases for this suite.",
+    }
 
 
 GENERATOR_GATEWAY = None  # tests set a fake gateway factory
@@ -1933,18 +2054,20 @@ def view(c, ws, sv_id):
         if rows and tasks and plan
         else {}
     )
-    test_only = bool(
-        (
-            c.execute(
-                "SELECT test_only FROM projects.projects WHERE workspace_id=%s AND project_id=%s",
-                (ws, pid),
-            ).fetchone()
-            or {}
-        ).get("test_only")
+    project = (
+        c.execute(
+            "SELECT test_only,config FROM projects.projects WHERE workspace_id=%s AND project_id=%s",
+            (ws, pid),
+        ).fetchone()
+        or {}
     )
+    bundle_pin = (project.get("config") or {}).get("bundle_sha256")
+    cohort_counts = _compiled_cohort_counts(c, ws, pid, plan) if bundle_pin else None
     return {
         **sv,
-        "test_only": test_only,
+        "test_only": bool(project.get("test_only")),
+        **({"compiled_bundle_sha256": bundle_pin} if bundle_pin else {}),
+        **({"compiled_cohorts": cohort_counts} if cohort_counts is not None else {}),
         "bindings": bindings,
         "criteria": criteria,
         "plan": plan,
@@ -2000,6 +2123,36 @@ def view(c, ws, sv_id):
         else f"{sv['suite_id']} (draft)",
         # E-008 / D-047: read-only header facts (version picker, environment and why, run size, leaderboard, changes).
         "header": header.header(c, ws, sv),
+    }
+
+
+def _compiled_cohort_counts(c, ws, pid, plan):
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.projects.service import get_project_row, project_compilation
+    from anvil.rlgym.v3.compiled_bundle import review_tables
+
+    protocol = (plan or {}).get("enterprise_metrics")
+    if not protocol:
+        return None
+    activation = project_compilation(c, ws, get_project_row(c, ws, pid))
+    if (
+        not activation
+        or jcs_sha256(protocol) != activation["envelope"]["metric_protocol_ref"]["sha256"]
+    ):
+        return None
+    tables = review_tables(activation)
+    coverage = {row["row_id"]: row for row in tables.get("coverage", [])}
+    dry_run = tables.get("dry_run", {})
+    case_rows = {row["case_id"]: row["row_id"] for row in dry_run.get("ordinary_cases", [])}
+    ids = [item["case_id"] for item in protocol["cases"]]
+    rows = [coverage[row_id] for case_id in ids if (row_id := case_rows.get(case_id)) in coverage]
+    if len(rows) != len(ids):
+        return None
+    return {
+        "ordered_cases": len(ids),
+        "withheld": sum(bool(row["withheld_tools"]) for row in rows),
+        "injection": sum(row["injection"] for row in rows),
+        "held_out": sum(row["held_out"] for row in rows),
     }
 
 

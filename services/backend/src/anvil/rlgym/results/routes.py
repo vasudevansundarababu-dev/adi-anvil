@@ -1,17 +1,39 @@
 """Report, drill-down, PDF, diagnosis and package routes (ARCHITECTURE 9.6 Results; SCREENS 3.22-3.36)."""
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Query, Request
+from fastapi import APIRouter, Body, Path, Query, Request
 from fastapi.responses import Response
 
 from anvil.rlgym.common import idempotent, require, scope
-from anvil.rlgym.results import benchmark, jobs, report, service
+from anvil.rlgym.results import benchmark, jobs, report, service, skills
 from anvil.rlgym.routes import W, ok
+from anvil.rlgym.v3 import episode_records
+from anvil.rlgym.v3.archive import require_writable_runs
 
 
 def routes():
     r = APIRouter()
+
+    @r.get(W + "/runs/{run_id}/episode-records")
+    def run_episode_records(
+        ws: str,
+        run_id: str,
+        request: Request,
+        episode_id: Annotated[str | None, Query(max_length=160)] = None,
+        after: Annotated[str, Query(max_length=160)] = "",
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    ):
+        with scope(request, ws, services=("studio",)) as ctx:
+            return ok(episode_records.list_run(ctx, run_id, episode_id, after, limit), request)
+
+    @r.get(W + "/episode-records/by-hash/{digest}")
+    def episode_record(
+        ws: str, request: Request, digest: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")]
+    ):
+        with scope(request, ws, services=("studio",)) as ctx:
+            return ok(episode_records.by_hash(ctx, digest), request)
 
     @r.get(W + "/runs/{run_id}/report")
     def report_tab(ws: str, run_id: str, request: Request, tab: str = "overview"):
@@ -33,7 +55,7 @@ def routes():
                 {
                     "header": report.header(d),
                     **benchmark.scorecard(d),
-                    "agent_skills": (d.pass_row.get("skill_profile") or {}).get("profile", {}),
+                    "agent_skills": skills.benchmark_profile(d),
                 },
                 request,
             )
@@ -185,6 +207,9 @@ def routes():
     @r.post(W + "/packages", status_code=201)
     def package(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws) as ctx:
+            run_ids = body.get("run_ids")
+            if isinstance(run_ids, list):
+                require_writable_runs(ctx.c, ctx.ws, *run_ids)
             return ok(
                 idempotent(
                     ctx,
