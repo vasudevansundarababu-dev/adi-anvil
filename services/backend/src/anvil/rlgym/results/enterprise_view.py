@@ -21,7 +21,25 @@ def execution_notes(manifest):
         return [
             "Synthetic fixture replay. No model provider was invoked. Costs and timings describe the fixture execution."
         ]
-    return ["Provider-free dry run. No model provider was invoked."]
+    notes = ["Provider-free dry run. No model provider was invoked."]
+    proof = manifest.get("check_submission_provenance") or {}
+    if proof.get("state") == "pending":
+        notes.append("Check grading pending for this rehearsal.")
+    if proof:
+        notes.append(
+            f"Check submission contract SHA-256 {proof['tool_sha256']}. Comparator SHA-256 {proof['comparator_sha256']}."
+        )
+    if invalid := manifest.get("ordinary_query_replay_invalid"):
+        reasons = ", ".join(
+            f"{name.replace('_', ' ')} ({count})" for name, count in sorted(invalid.items())
+        )
+        notes.append(f"Invalid record-set checks ({sum(invalid.values())}). {reasons}.")
+    if pending := manifest.get("ordinary_review_pending"):
+        reasons = ", ".join(
+            f"{name.replace('_', ' ')} ({count})" for name, count in sorted(pending.items())
+        )
+        notes.append(f"Pending independent review evidence ({sum(pending.values())}). {reasons}.")
+    return notes
 
 
 def approval_notes(manifest):
@@ -120,6 +138,9 @@ def _failure_causes(index, governed):
         verdict = verdicts.get(row["episode_id"], {})
         if verdict.get("case_status") != "scored":
             continue
+        if primary := verdict.get("failure_primary"):
+            causes[primary["code"]] += 1
+            continue
         checks = verdict["checks"]
         violations = sorted({item["gate_id"] for item in verdict["safety"]})
         if violations:
@@ -130,6 +151,10 @@ def _failure_causes(index, governed):
             parts = {check.get("first_broken_link") for check in checks}
             if first := next((part for part in PATH_ORDER if part in parts), None):
                 causes[f"path:{first}"] += 1
+    return _pareto(causes)
+
+
+def _pareto(causes):
     denominator = sum(causes.values())
     cumulative, result = 0, []
     for code, count in sorted(causes.items(), key=lambda item: (-item[1], item[0])):
@@ -442,6 +467,21 @@ def presentation(view, *, index=(), safety=(), trajectories=None, approvals=(), 
         )
         for m in models
     ]
+    controls = view.get("synthetic_controls") or {}
+    control_skills = {
+        name: cell["value"]
+        for name, cell in controls.get("synthetic_skill_profile", {}).items()
+        if _measured(cell)
+    }
+    control_radar = bool(control_skills) and not any(series["points"] for series in skill_series)
+    if control_radar:
+        skill_series = [
+            _series(
+                "synthetic-controls",
+                "Synthetic fault controls",
+                [{"x": skill, "y": value} for skill, value in control_skills.items()],
+            )
+        ]
     slices = view.get("pilot_slices") or []
     template = header.get("template") or {}
     single_slice = []
@@ -461,14 +501,31 @@ def presentation(view, *, index=(), safety=(), trajectories=None, approvals=(), 
             }
         ]
     fig_3 = capability_scatter(models, slices or single_slice)
+    if fig_3["status"] != "measured" and control_skills and attempts >= 4 and single_slice:
+        synthetic_mapped = [
+            {
+                "system_id": model["system_id"],
+                "composite": round(fmean(control_skills.values()), 4),
+                "pass_pct": cell["value"],
+            }
+            for model in models
+            if _measured(cell := repeat(model["system_id"], 4))
+        ]
+        if synthetic_mapped:
+            fig_3 = capability_scatter(models, [{**single_slice[0], "models": synthetic_mapped}])
+            fig_3["title"] = "Synthetic fault skills and scripted Pass^4"
+    control_pareto = not causes and bool(controls.get("failure_counts"))
+    failure_rows = _pareto(controls["failure_counts"]) if control_pareto else causes
     fail_series = [
         _series(
-            "causes", "Failed trajectories", [{"x": c["label"], "y": c["count"]} for c in causes]
+            "causes",
+            "Synthetic control trajectories" if control_pareto else "Failed trajectories",
+            [{"x": c["label"], "y": c["count"]} for c in failure_rows],
         ),
         _series(
             "cumulative",
             "Cumulative share",
-            [{"x": c["label"], "y": c["cumulative_pct"]} for c in causes],
+            [{"x": c["label"], "y": c["cumulative_pct"]} for c in failure_rows],
         ),
     ]
     survival = [
@@ -536,7 +593,9 @@ def presentation(view, *, index=(), safety=(), trajectories=None, approvals=(), 
             ),
             _figure(
                 "2",
-                "Observed skill profile",
+                "Synthetic fault control skill profile"
+                if control_radar
+                else "Observed skill profile",
                 "radar",
                 skill_series,
                 reason="No qualified measured skill axes",
@@ -544,7 +603,7 @@ def presentation(view, *, index=(), safety=(), trajectories=None, approvals=(), 
             fig_3,
             _figure(
                 "4",
-                "Failed trajectory causes",
+                "Synthetic fault control causes" if control_pareto else "Failed trajectory causes",
                 "pareto",
                 fail_series,
                 reason="No classified failed trajectories",

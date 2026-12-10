@@ -192,6 +192,19 @@ def render(view, appendix):
             f"<p>Authoring coverage <span class='mono'>{e(protocol['authoring_coverage_sha256'])}</span><br>"
             f"Studio evidence <span class='mono'>{e(protocol['studio_evidence_sha256'])}</span></p>"
         )
+    if mapping := h.get("failure_code_mapping"):
+        protocol_note += (
+            f"<p>Failure-code mapping v{e(mapping['version'])} "
+            f"<span class='mono'>{e(mapping['sha256'])}</span></p>"
+        )
+    if replay := h.get("record_set_replay"):
+        protocol_note += (
+            f"<p>Record-set checks with invalid replay evidence {e(replay['invalid_checks'])}</p>"
+        )
+    if review := h.get("review_evidence"):
+        protocol_note += (
+            f"<p>Review checks awaiting native evidence {e(review['pending_checks'])}</p>"
+        )
     provenance = (
         f"<p>Manifest <span class='mono'>{e(h['manifest_sha256'])}</span></p>"
         f"<p>Report {e(appendix['revision'])} · view <span class='mono'>{e(appendix['view_sha256'])}</span></p>"
@@ -336,6 +349,22 @@ def render(view, appendix):
                 if isinstance(checks, list)
                 else f"<p>{e(label(checks))}</p>"
             )
+            narratives = "".join(
+                f"<p>{e(narrative['check_id'])} · {e(narrative['narrative_quality'])}</p>"
+                + table(
+                    ["Required element", "Clause", "Value", "Appears in narrative"],
+                    [
+                        [
+                            e(item["element_id"]),
+                            e(item["clause_id"]),
+                            e(item["value"]),
+                            e(item["presence"]),
+                        ]
+                        for item in narrative["elements"]
+                    ],
+                )
+                for narrative in row.get("narrative_checks", ())
+            )
             human = row["human_review"]
             human_note = label(human)
             if isinstance(human_note, dict):
@@ -347,7 +376,8 @@ def render(view, appendix):
                     f"<p>Case status {e(label(row['case_status']))} · Plan {e(plan_note)} · Calibration {e(label(row['calibration']))}</p>"
                     f"<p>Safety {e(', '.join(gate['gate_id'] for gate in safety) or 'No violations observed' if isinstance(safety, list) else label(safety))}</p>"
                     f"<p>Human review {e(human_note)} · SME judgment {e(sme.get('decision') or label(sme))}</p>"
-                    + check_grid,
+                    + check_grid
+                    + narratives,
                 )
             )
     details = view.get("details", [])

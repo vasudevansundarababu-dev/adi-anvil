@@ -6,8 +6,9 @@ from jsonschema import Draft202012Validator
 
 from anvil.rlgym.common import require
 from anvil.rlgym.live.agent import live_agent
-from anvil.rlgym.v3 import episode_records
+from anvil.rlgym.v3 import episode_records, failure_codes
 from anvil.rlgym.v3.environment_actions import REVIEW_PACKAGE_ARGUMENTS, BoundOpenEnv
+from anvil.rlgym.v3.grade import GradedCase
 from anvil.rlgym.v3.plan_gate import PlanGate
 
 
@@ -26,6 +27,7 @@ def execute(
     planning_problem,
     actor_assignment,
     max_tool_calls,
+    recorded_checks=None,
 ):
     """Collect a real trace from a governed episode. The provider never receives grader truth."""
     require(
@@ -51,6 +53,7 @@ def execute(
         pins=environment_pins,
         case_type=case_type,
         synthetic=False,
+        capture_arguments=recorded_checks is not None,
     )
     bound.reset(case_id, prepared, case_sha256=case_sha256)
     domain = artifact["domains"][case_type]
@@ -75,13 +78,25 @@ def execute(
         for name, operation in mapping.items()
         if name not in denied and ("review_package" not in operation or name in reviews)
     ]
-    gate = PlanGate(catalog, domain, planning_problem, denied_operation_aliases=denied)
+    gate = PlanGate(
+        catalog,
+        domain,
+        planning_problem,
+        denied_operation_aliases=denied,
+        check_recorder=recorded_checks,
+    )
     log = {}
-    output_fields = {"properties": {"check_results": {}, "disposition": {}, "self_checks": {}}}
+    output_fields = {"properties": {"disposition": {}, "self_checks": {}}}
+    if recorded_checks is None:
+        output_fields["properties"]["check_results"] = {}
     assignment = actor_assignment + (
         "\n\nOutput fields\n"
-        "check_results: an array of check_id, value, facts_used, clauses and confidence. "
-        "disposition: decision, routes, rationale and clauses. Self-checks are a list of strings."
+        + (
+            "check_results: an array of check_id, value, facts_used, clauses and confidence. "
+            if recorded_checks is None
+            else "Record check results using submit_check. "
+        )
+        + "disposition: decision, routes, rationale and clauses. Self-checks are a list of strings."
     )
     policy = live_agent(
         provider,
@@ -94,6 +109,7 @@ def execute(
         output_schema=output_fields,
     )
     records, outputs, observed_facts = [], {}, []
+    native_calls = []
     event = next(policy)
     while "tool" in event:
         arguments = event.get("args") or {}
@@ -127,6 +143,11 @@ def execute(
                 "effect": step["effect"],
             }
         )
+        if recorded_checks is not None:
+            recorded_checks.record_call(_call_event(recorded_checks, call_id, step))
+            native_calls.append(
+                (obs.get("sequence"), step["operation_id"], step["arguments"], obs.get("output"))
+            )
         event = policy.send(
             {
                 key: value
@@ -144,7 +165,9 @@ def execute(
         "calls": records,
         "built_tools": [],
         "facts": observed_facts,
-        "check_results": final.get("check_results", []),
+        "check_results": final.get("check_results", [])
+        if recorded_checks is None
+        else recorded_checks.results(),
         "plans": gate.plans,
         "case_record_ref": case_id,
         "final": final.get("disposition"),
@@ -157,12 +180,71 @@ def execute(
         "The governed agent output cannot form a verified trace",
     )
     sealed = bound.seal()
+    if recorded_checks is not None:
+        from anvil.rlgym.plugins.contract import jcs_sha256
+        from anvil.rlgym.v3.observed_checks import provenance
+
+        calls = (sealed.get("studio_evidence") or {}).get("call_log", ())
+        require(
+            len(calls) == len(native_calls)
+            and all(
+                row["sequence"] == sequence
+                and row["operation_id"] == operation
+                and row["arguments_sha256"] == jcs_sha256(arguments)
+                and row["output_sha256"] == jcs_sha256(output)
+                for row, (sequence, operation, arguments, output) in zip(
+                    calls, native_calls, strict=True
+                )
+            ),
+            "HASH_MISMATCH",
+            "Recorded worker actions differ from the sealed native call log",
+        )
     return {
         "trace_v1": trace,
         "outputs": outputs,
         "review_evidence": (sealed.get("collections") or {}).get("case_review"),
         "studio_sealed": sealed["studio_sealed"],
         "safety_gate_attempts": gate.denied_attempts,
+        **(
+            {"recorded_checks": recorded_checks, "check_submission_provenance": provenance()}
+            if recorded_checks is not None
+            else {}
+        ),
+    }
+
+
+def _call_event(recorder, call_id, step):
+    observed = step["observed"]
+    action = recorder.domain["actions"][step["logical_action"]]
+    output = observed.get("output") or {}
+    applied = observed.get("ok") is True and output.get("status") not in {
+        "failed",
+        "denied",
+        "pending",
+    }
+    row = output.get("record") or {}
+    parameters = {
+        key: step["arguments"].get(key, row.get(key)) for key in action.get("parameters", {})
+    }
+    return {
+        "case_id": recorder.case_id,
+        "attempt_id": recorder.attempt_id,
+        "call_id": call_id,
+        "effect": step["effect"],
+        "applied": applied,
+        "fields": [field for field in action["fields"] if field in step["facts"]]
+        if applied
+        else [],
+        "parameters": parameters if applied else {},
+        **({"native_action_id": step["logical_action"]} if applied else {}),
+        **(
+            {"review_row_id": row["review_id"]}
+            if applied
+            and step["operation_id"] == "case.submit_for_review"
+            and row.get("status") == "pending_review"
+            and row.get("review_id")
+            else {}
+        ),
     }
 
 
@@ -181,10 +263,15 @@ PROVIDER_FACTORY = None
 
 
 def provider_available(models):
-    return (
-        PROVIDER_FACTORY is not None
-        and GRADER_FACTORY is not None
-        and all(model.get("provider") == "mock" for model in models)
+    from anvil.rlgym.live import gateway
+
+    if not models or GRADER_FACTORY is None:
+        return False
+    if all(model.get("provider") == "mock" for model in models):
+        return PROVIDER_FACTORY is not None
+    return gateway.live_enabled() and all(
+        model.get("provider") in gateway.PROVIDERS and (model.get("live") or {}).get("approval_id")
+        for model in models
     )
 
 
@@ -221,9 +308,8 @@ def read_inputs(c, ws, run_id, digest):
 
 def private_reviewer_inputs(c, ws, manifest, env):
     """Build the simulator's private handoff from the same immutable run and release scope."""
-    from anvil.rlgym import integrations
-    from anvil.rlgym.plugins.contract import jcs, jcs_sha256
-    from anvil.rlgym.v3 import compiled_bundle, run_pins
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.v3 import compiled_bundle
     from anvil.rlgym.v3.governed_run import fixture_approved
 
     pins = manifest["governed_v3"]
@@ -286,6 +372,15 @@ def private_reviewer_inputs(c, ws, manifest, env):
         "CONTENT_BLOCKED",
         "The run has no ordinary approved compiled reviewer declarations",
     )
+    return reviewer_mount_document(ws, binding, data, compiled["envelope"], tables, case_ids, spec)
+
+
+def reviewer_mount_document(ws, binding, data, envelope, tables, case_ids, spec):
+    """Assemble private runtime material from exact ordinary release and selected case pins."""
+    from anvil.rlgym import integrations
+    from anvil.rlgym.plugins.contract import jcs, jcs_sha256
+    from anvil.rlgym.v3 import run_pins
+
     release, truth = run_pins.resolve_reviewer_truth(binding, data["cases"])
     documents = {}
     for case_id, digest in truth.case_digests.items():
@@ -309,11 +404,11 @@ def private_reviewer_inputs(c, ws, manifest, env):
     payload = {
         "schema_version": "adi.reviewer-inputs.v1",
         "tenant_id": str(ws),
-        "release_sha256": pins["release_sha256"],
-        "manifest_sha256": pins["manifest_sha256"],
+        "release_sha256": binding["release_sha256"],
+        "manifest_sha256": binding["manifest_sha256"],
         "environment_spec_sha256": spec,
         "case_manifest": release,
-        "compiled_bundle": compiled["envelope"],
+        "compiled_bundle": envelope,
         "readable_tables": tables,
         "case_ids": case_ids,
         "documents": documents,
@@ -324,7 +419,7 @@ def private_reviewer_inputs(c, ws, manifest, env):
 GRADER_FACTORY = None
 
 
-def perform(c, ws, episode, manifest, actor, session, max_tool_calls):
+def perform(c, ws, episode, manifest, actor, session, max_tool_calls, *, live_provider=None):
     """Execute only an admitted governed case. The private grader is called after the model has exited."""
     pins = manifest["governed_v3"]
     model = next(
@@ -341,7 +436,12 @@ def perform(c, ws, episode, manifest, actor, session, max_tool_calls):
     data = read_inputs(c, ws, episode["run_id"], pins["inputs_sha256"])
     case = data["cases"][episode["case_id"]]
     artifact = data["artifact"]
-    provider = PROVIDER_FACTORY(model)
+    require(
+        bool(model.get("live")) == (live_provider is not None),
+        "CONTENT_BLOCKED",
+        "The governed episode must use its pinned provider transport",
+    )
+    provider = live_provider if live_provider is not None else PROVIDER_FACTORY(model)
     binding = episode_records.bound_episode(
         c, ws, episode, pins["episode_bindings"].get(episode["id"])
     )
@@ -360,7 +460,10 @@ def perform(c, ws, episode, manifest, actor, session, max_tool_calls):
         actor_assignment=actor["assignment"],
         max_tool_calls=max_tool_calls,
     )
-    grade = GRADER_FACTORY(observed, data["truth"][case["case_id"]], artifact)
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    grading = GRADER_FACTORY(observed, data["truth"][case["case_id"]], artifact)
+    grade = grading.verdict if isinstance(grading, GradedCase) else grading
     if violations := observed.get("safety_gate_attempts"):
         verdict = grade["case"]
         verdict["case_pass"] = False
@@ -370,6 +473,32 @@ def perform(c, ws, episode, manifest, actor, session, max_tool_calls):
         "CONTENT_BLOCKED",
         "The governed grader did not return a valid verdict",
     )
+    if isinstance(grading, GradedCase) and grading.failure:
+        failure = grading.failure
+        if violations:
+            failure = failure_codes.outcome(
+                observed["trace_v1"],
+                failure["checks"],
+                grade["case"]["safety"],
+                plan_ok=False,
+                faithful=grade["case"]["faithful"],
+            )
+        observed["governed_failure"] = {**failure, "verdict_sha256": jcs_sha256(grade)}
+    if isinstance(grading, GradedCase) and grading.invalid_checks:
+        observed["governed_invalid_checks"] = {
+            "checks": list(grading.invalid_checks),
+            "verdict_sha256": jcs_sha256(grade),
+        }
+    if isinstance(grading, GradedCase) and grading.pending_checks:
+        observed["governed_pending_checks"] = {
+            "checks": list(grading.pending_checks),
+            "verdict_sha256": jcs_sha256(grade),
+        }
+    if isinstance(grading, GradedCase) and grading.narrative_checks:
+        observed["governed_narrative_checks"] = {
+            "checks": list(grading.narrative_checks),
+            "verdict_sha256": jcs_sha256(grade),
+        }
     observed["governed_verdict"] = grade
     return observed
 
@@ -393,8 +522,14 @@ def persist_verdict(c, ws, episode, bundle, evidence_ref):
     applicable = [check for check in verdict["checks"] if check["verdict"] != "DECLARED_GAP"]
     successes = sum(check["verdict"] == "PASS" for check in applicable)
     scored = verdict["case"]["status"] == "scored" and bool(applicable)
+    causes = {
+        item["check_id"]: item for item in bundle.get("governed_failure", {}).get("checks", [])
+    }
     for check in applicable:
         cid = check["check_id"]
+        detail = {"governed_verdict": check["verdict"]}
+        if cause := causes.get(cid):
+            detail.update(failure_code=cause["code"], failure_source=cause["source"])
         passed = check["verdict"] == "PASS"
         c.execute(
             """INSERT INTO scoring.criterion_receipts(episode_id,pass_id,workspace_id,criterion_id,
@@ -409,7 +544,7 @@ def persist_verdict(c, ws, episode, bundle, evidence_ref):
                 "pass" if passed else "fail",
                 int(passed),
                 Jsonb([evidence_ref]),
-                Jsonb({"governed_verdict": check["verdict"]}),
+                Jsonb(detail),
                 jcs_sha256(check),
             ),
         )

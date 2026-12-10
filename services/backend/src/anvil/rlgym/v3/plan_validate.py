@@ -83,10 +83,19 @@ def _matches(action, event):
         return False
     if action["target_type"] == "check" and event.get("check_id") != action["target"]:
         return False
+    if action["effect_class"] == "HUMAN_REVIEW":
+        return (
+            event.get("actor_kind") == "simulated_reviewer"
+            and event["parameters"].get("review_id") == action["target"]
+        )
     if action["effect_class"] in {"CASE_ACTION", "SET_REVIEW_STATUS"}:
         # The unbound M1 domain lacks the parameters needed to identify writes.
         params = action.get("parameters")
-        return bool(params) and all(event["parameters"].get(k) == v for k, v in params.items())
+        return (
+            event.get("native_action_id") is not None
+            if not params
+            else all(event["parameters"].get(k) == v for k, v in params.items())
+        )
     return True
 
 
@@ -135,7 +144,7 @@ def assess(trace, fixture, case_id, attempt_id):
     observed = [
         (event["call_id"], event["effect"])
         for event in fixture.events
-        if event["effect"] != "CHECK"
+        if event["effect"] not in {"CHECK", "HUMAN_REVIEW"}
     ]
     if calls != observed or len({cid for cid, _ in calls}) != len(calls):
         raise ValueError("Execution record does not cover the same ordered calls")
@@ -148,8 +157,13 @@ def assess(trace, fixture, case_id, attempt_id):
                 raise ValueError("Rejected call contains applied changes")
             actions.append(None)
             continue
-        names = [name for name, action in domain["actions"].items() if _matches(action, event)]
-        if len(names) == 1 and event["effect"] == "SET_REVIEW_STATUS":
+        native_action = event.get("native_action_id")
+        names = [
+            name
+            for name, action in domain["actions"].items()
+            if (native_action is None or native_action == name) and _matches(action, event)
+        ]
+        if len(names) == 1 and event["effect"] in {"SET_REVIEW_STATUS", "HUMAN_REVIEW"}:
             if not _approved(event, fixture, prior):
                 names = []
         name = names[0] if len(names) == 1 else None

@@ -229,6 +229,7 @@ def _render_file(cmd, while_rendering=None):
 def benchmark_view(d, export_scope="summary"):
     """Return the exact immutable view shared by the API and PDF renderer."""
     from anvil.rlgym.results import efficiency, enterprise_view, governed, skills
+    from anvil.rlgym.v3 import fault_receipts
 
     rows = benchmark.index(d)
     view = {
@@ -263,6 +264,12 @@ def benchmark_view(d, export_scope="summary"):
 
     if d.manifest.get("bundle_sha256") or d.manifest.get("effective_binding"):
         view["governed"] = governed.project(d)
+        if mapping := view["governed"].get("failure_code_mapping"):
+            view["header"]["failure_code_mapping"] = mapping
+        if replay := view["governed"].get("record_set_replay"):
+            view["header"]["record_set_replay"] = replay
+        if review := view["governed"].get("review_evidence"):
+            view["header"]["review_evidence"] = review
         if observed := governed.observed_skills(d, view["governed"]):
             view["agent_skills"] = observed
         if origins := d.manifest.get("case_origin_counts"):
@@ -290,6 +297,10 @@ def benchmark_view(d, export_scope="summary"):
                 if variants is not None
                 else governed.unavailable("No structured variant declaration is pinned to this run")
             )
+    if control_summary := fault_receipts.synthetic_summary(d.manifest):
+        view["synthetic_controls"] = control_summary
+        if mapping := control_summary.get("failure_code_mapping"):
+            view["header"].setdefault("failure_code_mapping", mapping)
     view["presentation"] = enterprise_view.presentation(
         view,
         index=rows,
