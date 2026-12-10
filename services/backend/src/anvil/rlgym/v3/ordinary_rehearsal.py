@@ -431,7 +431,7 @@ def store_receipt(ctx, check, attempts):
 
 
 def _store_receipt(ctx, check, attempts, references):
-    from anvil.rlgym.live import scripted_ledger
+    from anvil.rlgym.live import replay_meter, scripted_ledger
     from anvil.rlgym.runs import service as runs
     from anvil.rlgym.scoring import service as scoring
     from anvil.rlgym.v3 import fault_receipts, observed_checks
@@ -550,6 +550,9 @@ def _store_receipt(ctx, check, attempts, references):
         "provider_mode": "not_invoked",
         "provider_calls": 0,
         "spent_usd": 0,
+        "scripted_ledger_plan": replay_meter.studio_plan_provenance(
+            check.get("_readable_tables") or {}
+        ),
         "dry_run_passed": False,
         "dry_run_status": rehearsal_status,
         "native_graded_attempts": graded_count,

@@ -1,6 +1,7 @@
 """Offline estimation of the scripted reference conversation using the Studio replay clock."""
 
 import hashlib
+import re
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -14,6 +15,62 @@ TOKENIZER_NAME = "LiteLLM 1.105.7 bundled Anthropic-compatible BPE"
 TOKENIZER_SHA256 = "c241737df24b4e7f7c9af4fdcee29a0ca903dcb288a8b753bc346a3092911767"
 TOKENIZER_RUNTIME = "0.23.3"
 FRAMING = "adi.scripted-reference-transcript.v1"
+
+
+def studio_plan():
+    """Describe the exact approved meter implementation that Studio may pin."""
+    return {
+        "schema_version": "studio.scripted-ledger-plan.v1",
+        "mode": "scripted_ledger",
+        "clock": "sealed_replay_clock",
+        "framing": FRAMING,
+        "tokenizer": {
+            "name": TOKENIZER_NAME,
+            "sha256": TOKENIZER_SHA256,
+            "runtime_version": TOKENIZER_RUNTIME,
+            "approximate": True,
+        },
+        "price_cards": {
+            version: card.sha256 for version, card in scripted_ledger.PILOT_PRICE_CARDS.items()
+        },
+    }
+
+
+def _sha(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+
+def studio_plan_provenance(tables):
+    ordinary = tables.get("ordinary_compile") or {}
+    if not isinstance(ordinary, dict):
+        return {"status": "unavailable"}
+    descriptor = ordinary.get("scripted_ledger") or {}
+    pins = tables.get("source_pins") or {}
+    coverage = ordinary.get("metric_coverage") or {}
+    if not all(isinstance(field, dict) for field in (descriptor, pins, coverage)):
+        return {"status": "unavailable"}
+    source = pins.get("dry_run")
+    plan_sha = descriptor.get("plan_sha256")
+    if (
+        coverage.get("E13") == "measured"
+        and descriptor.keys() == {"plan", "plan_sha256", "manifest_sha256"}
+        and _sha(source)
+        and source == descriptor["manifest_sha256"]
+        and plan_sha == jcs_sha256(studio_plan()) == jcs_sha256(descriptor["plan"])
+    ):
+        return {"status": "verified", "plan_sha256": plan_sha, "manifest_sha256": source}
+    return {"status": "unavailable"}
+
+
+def verified_report_meter(provenance):
+    if (
+        isinstance(provenance, dict)
+        and provenance.get("status") == "verified"
+        and _sha(provenance.get("manifest_sha256"))
+        and provenance.get("plan_sha256") == jcs_sha256(studio_plan())
+    ):
+        return TOKENIZER_NAME, TOKENIZER_SHA256, True
+    return None
 
 
 @lru_cache(maxsize=1)

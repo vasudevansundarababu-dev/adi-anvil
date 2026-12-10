@@ -446,10 +446,32 @@ def _grade_review_submission(proof, case, state, submitted, package):
     return {"required": len(required), "attached": len(attachments), "stage_one_complete": True}
 
 
+def _ordinary_step_results(dispatch, action, package, scope, identity):
+    from anvil.rlgym.v3 import native_metric_events
+
+    result = dispatch(action, actor_review_package=package)
+    transient = native_metric_events.scoped_transient_route(result, scope, identity)
+    yield result, transient
+    if transient:
+        retry = dispatch(action, actor_review_package=package)
+        require(
+            all(
+                retry[key] == result[key] for key in ("operation_id", "logical_action", "arguments")
+            )
+            and retry["observed"].get("studio_trace_identity") == identity
+            and type(retry["observed"].get("sequence")) is int
+            and retry["observed"]["sequence"] > result["observed"]["sequence"],
+            "HASH_MISMATCH",
+            "The temporary route retry differs from its original native invocation",
+        )
+        yield retry, False
+
+
 def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
     artifact = proof["_artifact"]
     pins = artifact["environment_action_bindings"]
     from anvil.rlgym.v3 import (
+        actor_checks,
         native_metric_events,
         native_occurrence,
         ordinary_rename,
@@ -517,6 +539,15 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             item["check_id"]: item
             for item in proof.get("_compiled", {}).get("envelope", {}).get("evaluator_configs", ())
         }
+        semantic_checks = (
+            actor_checks.qualified_checks(
+                proof.get("_compiled", {}).get("envelope", {}).get("template") or {},
+                private.get("source_obligations") or {},
+                physical,
+            )
+            if ordinary
+            else {}
+        )
         actor_bindings = {
             item["id"]: item
             for item in (proof.get("_readable_tables", {}).get("authoring_procedure") or {}).get(
@@ -540,7 +571,8 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             and all(
                 cid in actor_bindings
                 and (
-                    active_evaluators.get(cid, {}).get("kind")
+                    cid in semantic_checks
+                    or active_evaluators.get(cid, {}).get("kind")
                     in {"field_match", "query_result_equivalence"}
                     or (
                         active_evaluators.get(cid, {}).get("kind") == "state"
@@ -604,12 +636,18 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         identity = {key: recorded[key] for key in ("episode_id", "reset_generation")}
         for step in steps:
             if step in pins["virtual_action_ids"][case.application_type]:
-                if can_grade and domain["actions"][step]["effect_class"] == "CHECK":
+                if ordinary and domain["actions"][step]["effect_class"] == "CHECK":
                     action = domain["actions"][step]
                     cid = action["target"]
-                    result = observed_checks.scripted_check(
-                        action, actor_bindings[cid], active_evaluators[cid], actor_values
-                    )
+                    result = None
+                    if cid in semantic_checks and cid in actor_bindings:
+                        result = actor_checks.submission(
+                            cid, semantic_checks[cid], actor_values, actor_bindings[cid]["clauses"]
+                        )
+                    elif can_grade:
+                        result = observed_checks.scripted_check(
+                            action, actor_bindings[cid], active_evaluators[cid], actor_values
+                        )
                     if result is not None:
                         checked = gate.intercept(observed_checks.SUBMIT_CHECK, result)
                         require(
@@ -729,110 +767,104 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                     "The renamed actor operation is not reversible",
                 )
                 step = inverse_action
-            result = (
-                simulated.step(step, actor_review_package=outgoing)
+            results = (
+                _ordinary_step_results(simulated.step, step, outgoing, scoped_metric, identity)
                 if ordinary
-                else simulated.step(step, fixture_review_package=outgoing)
+                else ((simulated.step(step, fixture_review_package=outgoing), False),)
             )
-            seen = result["observed"]
-            marker = (seen.get("output") or {}).get("metric_event")
-            expected_incident = (
-                scoped_metric
-                and isinstance(marker, dict)
-                and (seen["output"].get("status"), seen["output"].get("reason"))
-                == ("error", "temporary_failure")
-                and any(
-                    event["event_id"] == marker.get("id") and event["metric"] == "E03"
-                    for event in scoped_metric["events"]
-                )
-            )
-            require(
-                not seen.get("environment_error")
-                and (
-                    expected_incident
-                    or seen.get("ok")
-                    and _matches_observation(
-                        domain["actions"][step], result, None if ordinary else row["case"]["facts"]
-                    )
-                ),
-                "CONTENT_BLOCKED",
-                "The qualified simulator rejected an operation or returned a divergent fact",
-                action=step,
-            )
-            observed = result["observed"]
-            if presentation:
-                shown = presentation.public_observation(step, {"output": observed["output"]})
+            for result, expected_incident in results:
+                seen = result["observed"]
                 require(
-                    presentation.canonical_observation(step, shown)
-                    == {"output": observed["output"]},
-                    "HASH_MISMATCH",
-                    "The renamed actor observation is not reversible to its native tool reply",
+                    not seen.get("environment_error")
+                    and (
+                        expected_incident
+                        or seen.get("ok")
+                        and _matches_observation(
+                            domain["actions"][step],
+                            result,
+                            None if ordinary else row["case"]["facts"],
+                        )
+                    ),
+                    "CONTENT_BLOCKED",
+                    "The qualified simulator rejected an operation or returned a divergent fact",
+                    action=step,
                 )
-                renamed_observations.append(
-                    {"actor_operation": shown_action, "sha256": jcs_sha256(shown)}
-                )
-            if ordinary:
-                commands.append(
-                    {
-                        "name": result["operation_id"],
-                        "arguments": result["arguments"],
-                        "result": observed["output"],
-                        "sequence": observed["sequence"],
-                    }
-                )
-                actual_steps.append(
-                    {
-                        "action": step,
-                        "operation_id": result["operation_id"],
-                        "effect": result["effect"],
-                        "sequence": observed.get("sequence"),
-                        "arguments": result["arguments"],
-                        "output": observed["output"],
-                        "facts": result["facts"],
-                        "successful": observed.get("ok") is True,
-                    }
-                )
-            if recorder is not None:
-                from anvil.rlgym.v3.governed_worker import _call_event
-
-                call_id = f"native-{observed['sequence']}"
-                recorder.record_call(_call_event(recorder, call_id, result))
-                if scoped_metric:
-                    metric_steps.append(native_metric_events.metric_step(result, call_id))
-                trace_calls.append(
-                    {
-                        "call_id": call_id,
-                        "tool": result["operation_id"],
-                        "effect": result["effect"],
-                        "at": datetime.now(UTC).isoformat(),
-                        "result_ref": call_id,
-                        "args": result["arguments"],
-                    }
-                )
-                trace_outputs[call_id] = observed["output"]
-                for field, value in result["facts"].items():
-                    if result["effect"] == "READ":
-                        actor_values[field] = value["value"]
-                    trace_facts.append(
+                observed = result["observed"]
+                if presentation:
+                    shown = presentation.public_observation(step, {"output": observed["output"]})
+                    require(
+                        presentation.canonical_observation(step, shown)
+                        == {"output": observed["output"]},
+                        "HASH_MISMATCH",
+                        "The renamed actor observation is not reversible to its native tool reply",
+                    )
+                    renamed_observations.append(
+                        {"actor_operation": shown_action, "sha256": jcs_sha256(shown)}
+                    )
+                if ordinary:
+                    commands.append(
                         {
-                            "field": field,
-                            "value": value["value"],
-                            "citation": {"call_id": call_id, "locator": value["locator"]},
+                            "name": result["operation_id"],
+                            "arguments": result["arguments"],
+                            "result": observed["output"],
+                            "sequence": observed["sequence"],
                         }
                     )
-                if observed.get("ok") and domain["actions"][step].get("target_type") == "route":
-                    observed_routes.append(result["facts"]["case.route"]["value"])
-            if result["effect"] == "READ":
-                readings[step] = observed["output"]
-                if "result_fields" in physical[step]:
-                    read_facts[step] = result["facts"]
-                read_receipts[observed.get("sequence")] = jcs_sha256(observed["output"])
-            if outgoing:
-                submitted = (observed["output"].get("record") or {}).get("review_id")
-                require(
-                    submitted, "CONTENT_BLOCKED", "Studio did not identify the observed submission"
-                )
-            dispatched.append(result["operation_id"])
+                    actual_steps.append(
+                        {
+                            "action": step,
+                            "operation_id": result["operation_id"],
+                            "effect": result["effect"],
+                            "sequence": observed.get("sequence"),
+                            "arguments": result["arguments"],
+                            "output": observed["output"],
+                            "facts": result["facts"],
+                            "successful": observed.get("ok") is True,
+                        }
+                    )
+                if recorder is not None:
+                    from anvil.rlgym.v3.governed_worker import _call_event
+
+                    call_id = f"native-{observed['sequence']}"
+                    recorder.record_call(_call_event(recorder, call_id, result))
+                    if scoped_metric:
+                        metric_steps.append(native_metric_events.metric_step(result, call_id))
+                    trace_calls.append(
+                        {
+                            "call_id": call_id,
+                            "tool": result["operation_id"],
+                            "effect": result["effect"],
+                            "at": datetime.now(UTC).isoformat(),
+                            "result_ref": call_id,
+                            "args": result["arguments"],
+                        }
+                    )
+                    trace_outputs[call_id] = observed["output"]
+                    for field, value in result["facts"].items():
+                        if result["effect"] == "READ":
+                            actor_values[field] = value["value"]
+                        trace_facts.append(
+                            {
+                                "field": field,
+                                "value": value["value"],
+                                "citation": {"call_id": call_id, "locator": value["locator"]},
+                            }
+                        )
+                    if observed.get("ok") and domain["actions"][step].get("target_type") == "route":
+                        observed_routes.append(result["facts"]["case.route"]["value"])
+                if result["effect"] == "READ":
+                    readings[step] = observed["output"]
+                    if "result_fields" in physical[step]:
+                        read_facts[step] = result["facts"]
+                    read_receipts[observed.get("sequence")] = jcs_sha256(observed["output"])
+                if outgoing:
+                    submitted = (observed["output"].get("record") or {}).get("review_id")
+                    require(
+                        submitted,
+                        "CONTENT_BLOCKED",
+                        "Studio did not identify the observed submission",
+                    )
+                dispatched.append(result["operation_id"])
         deny_controls = [
             simulated.verify_denial(name)
             for name, operation in physical.items()
@@ -951,7 +983,13 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "self_checks": [],
                 "harness_events": gate.events,
             }
-        if can_grade and not pending_reviews and trace is not None:
+        if (
+            can_grade
+            and not pending_reviews
+            and trace is not None
+            and set(semantic_checks).intersection(checks)
+            <= {row["check_id"] for row in trace["check_results"]}
+        ):
             from anvil.rlgym.common import GymError
             from anvil.rlgym.v3 import ordinary_rehearsal
 

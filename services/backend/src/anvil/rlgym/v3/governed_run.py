@@ -3,6 +3,7 @@
 import re
 from decimal import Decimal, InvalidOperation
 
+from anvil import config
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.projects.service import project_compilation
 from anvil.rlgym.v3.compiled_bundle import review_tables
@@ -91,7 +92,7 @@ def live_launch_check(ctx, body, models, *, case_count, attempts):
     """Fit the exact episode allocation inside reviewed per-episode, approval and run caps."""
     from anvil.rlgym.live import approvals
 
-    per_model, items = [], []
+    per_model, items, single_operator_ids = [], [], []
 
     def item(key, ok, label, detail=None):
         items.append({"key": key, "ok": ok, "label": label, "detail": detail})
@@ -135,12 +136,33 @@ def live_launch_check(ctx, body, models, *, case_count, attempts):
                 estimate_usd=float(estimated),
             )
             require(
-                pin["id"] == model["live"]["approval_id"]
-                and str(pin["approved_by"]) == str(ctx.actor.id),
+                pin["id"] == model["live"]["approval_id"],
                 "ADMISSION_REFUSED",
-                "The launching Admin must own the exact active Live Approval",
+                "The reviewed model must name the exact active Live Approval",
             )
-            item("live_approval", True, f"{model['name']} Live Approval")
+            same_person = str(pin["approved_by"]) == str(ctx.actor.id)
+            single_operator = (
+                config.single_operator_live(ctx.ws)
+                and pin.get("approval_mode") == "single_operator"
+                and same_person
+                and ctx.actor.kind == "person"
+            )
+            independent = (
+                not same_person and pin.get("approval_mode", "dual_control") == "dual_control"
+            )
+            require(
+                single_operator or independent,
+                "ADMISSION_REFUSED",
+                "The Live Approval must match the authorized operator policy",
+            )
+            if single_operator:
+                single_operator_ids.append(pin["id"])
+            item(
+                "live_approval",
+                True,
+                f"{model['name']} Live Approval",
+                approvals.SINGLE_OPERATOR_LABEL if single_operator else None,
+            )
         except GymError as error:
             item("live_approval", False, f"{model['name']} Live Approval", error.message)
     try:
@@ -158,6 +180,17 @@ def live_launch_check(ctx, body, models, *, case_count, attempts):
         "per_model": per_model,
         "projected_usd": float(projected),
         "episodes": sum(row["episodes"] for row in per_model),
+        **(
+            {
+                "live_approval_provenance": {
+                    "label": approvals.SINGLE_OPERATOR_LABEL,
+                    "operator_id": str(ctx.actor.id),
+                    "approval_ids": sorted(set(single_operator_ids)),
+                }
+            }
+            if single_operator_ids
+            else {}
+        ),
     }
 
 
@@ -279,6 +312,7 @@ def start(ctx, body, check, *, launch_key=None):
     live = all(model.get("live") for model in models)
     identity = launch_identity(body, launch_key) if live else {}
     execution_mode = "live" if live else "controlled_mock"
+    approval_note = check.get("live_approval_provenance") if live else None
     bundle = frozen["manifest"]
     suite = frozen["suite"]
     worker_document = _worker_document(frozen)
@@ -361,6 +395,7 @@ def start(ctx, body, check, *, launch_key=None):
         else "Governed v3 run using a controlled mock provider",
         "synthetic": not live,
         **identity,
+        **({"live_approval_provenance": approval_note} if approval_note else {}),
         "project": {"id": suite["project_id"], "name": frozen["project_name"]},
         "template": frozen["template"],
         "suite": {
@@ -434,7 +469,11 @@ def start(ctx, body, check, *, launch_key=None):
         ctx.actor,
         "run.governed_admitted",
         run_id,
-        details={"manifest_sha256": manifest_sha, "episode_bindings": len(pins)},
+        details={
+            "manifest_sha256": manifest_sha,
+            "episode_bindings": len(pins),
+            **({"live_approval_provenance": approval_note} if approval_note else {}),
+        },
     )
     return {
         "run": {

@@ -48,8 +48,13 @@ def forge_url():
     return _base("RLGYM_FORGE_URL", "http://127.0.0.1:8212")
 
 
-def _headers(extra=None):
-    return {"Authorization": f"Bearer {os.environ.get('RLGYM_ANVIL_KEY', '')}", **(extra or {})}
+def _headers(extra=None, *, authoring=False):
+    authoring_key = os.environ.get("RLGYM_AUTHORING_ANVIL_KEY") if authoring else None
+    shared_key = os.environ.get("RLGYM_ANVIL_KEY", "")
+    headers = {"Authorization": f"Bearer {shared_key}", **(extra or {})}
+    if authoring_key:
+        headers["Authorization"] = f"Bearer {authoring_key}"
+    return headers
 
 
 def registry_get(path, params=None, audience=None, timeout=10, base=None, headers=None):
@@ -121,7 +126,8 @@ def forge_package(task):
     try:
         with httpx.Client(timeout=10, trust_env=False) as client:
             r = client.get(
-                f"{forge_url()}/api/v1/packages/{task['package_sha256']}", headers=_headers()
+                f"{forge_url()}/api/v1/packages/{task['package_sha256']}",
+                headers=_headers(authoring=True),
             )
     except httpx.HTTPError:
         raise GymError("FORGE_UNAVAILABLE", "ADI Forge is not answering; try again") from None
@@ -135,8 +141,7 @@ def forge_package(task):
 # contracts-e022 §0.3: every owner app serves an envelope by its hash. The RL Gym reads Studio's and Authoring's with its
 # own key; the caller verifies what comes back (nothing is trusted from the transport).
 CONTENT_OWNERS = {
-    # Both owners' content reads take the RL Gym's key alone, as Studio's registry does (Studio, 30 Nov: "don't add any
-    # header"; its content routes take the registry's Bearer key from its stage 6 build).
+    # The configured peer receives only its bearer. Older local pairings still share one credential.
     "studio": (studio_url, "REGISTRY_UNAVAILABLE", "Studio"),
     "authoring": (forge_url, "FORGE_UNAVAILABLE", "ADI Forge"),
 }
@@ -151,7 +156,7 @@ def _content_read(owner, path, what, timeout, *, exact_sha256=None, signoff_sha2
     root, unavailable, name = CONTENT_OWNERS[owner]
     try:
         with httpx.Client(timeout=timeout, trust_env=False) as client:
-            r = client.get(f"{root()}{path}", headers=_headers())
+            r = client.get(f"{root()}{path}", headers=_headers(authoring=owner == "authoring"))
     except httpx.HTTPError as exc:
         raise GymError(
             unavailable, f"{name} is not answering; try again", {"cause": type(exc).__name__}
@@ -462,7 +467,13 @@ def deliver(row):
             "Idempotency-Key": str(row["id"]),
             "X-ADI-Timestamp": ts,
             "X-ADI-Signature": sign(os.environ.get("RLGYM_REGISTRY_WEBHOOK_SECRET", ""), ts, raw),
-        }
+        },
+        authoring=(
+            row["topic"] == "forge.export_receipt"
+            and dest == "forge"
+            and not body.get("_base")
+            and path == DESTINATIONS["forge.export_receipt"][1]
+        ),
     )
     with httpx.Client(timeout=10, trust_env=False) as client:
         r = client.post(base + path, content=raw, headers=headers)

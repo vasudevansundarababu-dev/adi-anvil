@@ -5,6 +5,7 @@ from math import sqrt
 from statistics import fmean
 from uuid import UUID
 
+from anvil.rlgym.live.approvals import SINGLE_OPERATOR_LABEL
 from anvil.rlgym.plugins.contract import jcs_sha256
 
 PASS_SLA = 70
@@ -71,12 +72,24 @@ def approval_notes(manifest):
                 records.append(row)
         except (KeyError, TypeError, ValueError):
             continue
-    if not records:
-        return ["Approval provenance pending issuer verification."]
     notes = [
         f"{row['scope']}: {DELEGATION_LABEL}"
         for row in sorted(records, key=lambda item: item["scope"])
     ]
+    live_scope = manifest.get("live_approval_provenance")
+    if (
+        manifest.get("execution_mode") == "live"
+        and isinstance(live_scope, dict)
+        and live_scope.get("label") == SINGLE_OPERATOR_LABEL
+        and isinstance(live_scope.get("operator_id"), str)
+        and isinstance(live_scope.get("approval_ids"), list)
+        and live_scope["approval_ids"]
+        and all(
+            isinstance(approval, str) and approval.startswith("la-")
+            for approval in live_scope["approval_ids"]
+        )
+    ):
+        notes.append(SINGLE_OPERATOR_LABEL)
     if any(
         row["scope"]
         in {
@@ -87,7 +100,7 @@ def approval_notes(manifest):
         for row in records
     ):
         notes.append("SME sign-off delegated; independent SME review pending")
-    return notes
+    return notes or ["Approval provenance pending issuer verification."]
 
 
 def _missing(reason, status="unavailable"):

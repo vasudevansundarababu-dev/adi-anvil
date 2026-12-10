@@ -100,3 +100,40 @@ def test_req_g4_replay_metric_times_use_the_clock_and_qualified_actor_events():
     assert result["first_action_status"] == "missing_validation"
     assert result["first_valid_ms"] is None
     assert replay_meter.timing_evidence(commands, [first, wait, complete], {}) == {}
+
+
+def test_req_g4_scripted_estimate_requires_exact_studio_plan_and_dry_run_pin():
+    from copy import deepcopy
+
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    plan = replay_meter.studio_plan()
+    plan_sha = "fe3cf02137781789a294cf231693b1b33c6d9220647b905090fb1cd69972193d"
+    assert jcs_sha256(plan) == plan_sha
+    source = "a" * 64
+    descriptor = {"plan": plan, "plan_sha256": plan_sha, "manifest_sha256": source}
+    tables = {
+        "source_pins": {"dry_run": source},
+        "ordinary_compile": {
+            "metric_coverage": {"E13": "measured"},
+            "scripted_ledger": descriptor,
+        },
+    }
+    projection = {"status": "verified", "plan_sha256": plan_sha, "manifest_sha256": source}
+    assert replay_meter.studio_plan_provenance(tables) == projection
+    assert replay_meter.verified_report_meter(projection) == (
+        replay_meter.TOKENIZER_NAME,
+        replay_meter.TOKENIZER_SHA256,
+        True,
+    )
+    bad_tables = deepcopy(tables)
+    bad_tables["ordinary_compile"]["scripted_ledger"]["plan"]["tokenizer"]["approximate"] = 1
+    bad_tables["ordinary_compile"]["scripted_ledger"]["plan_sha256"] = jcs_sha256(
+        bad_tables["ordinary_compile"]["scripted_ledger"]["plan"]
+    )
+    assert replay_meter.studio_plan_provenance(bad_tables) == {"status": "unavailable"}
+    assert replay_meter.studio_plan_provenance({}) == {"status": "unavailable"}
+    assert replay_meter.studio_plan_provenance(
+        {**tables, "source_pins": {"dry_run": "b" * 64}}
+    ) == {"status": "unavailable"}
+    assert replay_meter.verified_report_meter({**projection, "plan_sha256": "b" * 64}) is None
