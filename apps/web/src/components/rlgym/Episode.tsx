@@ -505,7 +505,7 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                       <dd>{crit.nodes.join(', ') || '—'}</dd>
                       <dt>Evidence</dt>
                       <dd>
-                        {(crit.detail ?? []).join('; ')}
+                        {crit.reason ?? (Array.isArray(crit.detail) ? crit.detail.join('; ') : '—')}
                         <small>{(crit.evidence_refs ?? []).join(', ')}</small>
                       </dd>
                     </dl>

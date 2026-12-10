@@ -20,6 +20,7 @@ from anvil.rlgym.v3 import (
     live_review,
     native_metric_events,
     ordinary_rename,
+    typed_checks,
     withheld_control,
 )
 from anvil.rlgym.v3.environment_actions import REVIEW_PACKAGE_ARGUMENTS, BoundOpenEnv
@@ -196,6 +197,9 @@ def execute(
             "If you include self_checks, use a list of strings."
         )
         recorded_checks.require_observed_evidence()
+        assignment += recorded_checks.typed_guidance(
+            actor_plan.public_actions(domain, offered, proposal.problem["initial_facts"])
+        )
     policy = live_agent(
         provider,
         assignment,
@@ -321,7 +325,9 @@ def execute(
             recorded_checks.record_call(_call_event(recorded_checks, call_id, step))
             remember_call(obs, step["operation_id"], step["arguments"])
             if governed_timeouts and step["effect"] == "READ" and obs.get("ok"):
-                recorded_checks.record_observed_facts(step["facts"])
+                recorded_checks.record_observed_facts(
+                    step["facts"], binding=mapping[tool], output=obs.get("output")
+                )
         if reviewer and obs.get("ok"):
             if step["effect"] == "READ":
                 reviewer.read(tool, obs["output"], obs["sequence"], binding=mapping[tool])
@@ -488,6 +494,11 @@ def execute(
         **(
             {"recorded_checks": recorded_checks, "check_submission_provenance": provenance()}
             if recorded_checks is not None
+            else {}
+        ),
+        **(
+            {"check_normalizations": normalizations, "agent_log": log}
+            if governed_timeouts and (normalizations := recorded_checks.normalizations())
             else {}
         ),
     }
@@ -839,6 +850,12 @@ def perform(
         recorder = RecordedChecks(
             case_id, str(episode["attempt"]), artifact["domains"][case["application_type"]]
         )
+        if resolved_grading.actor_procedure and isinstance(
+            getattr(session, "actor_deadline", None), (int, float)
+        ):
+            recorder.use_typed_checks(
+                typed_checks.for_template(resolved_grading.compiled["envelope"]["template"])
+            )
         if resolved_grading.review:
             recorder.reserve_native_review(resolved_grading.review.check)
     else:

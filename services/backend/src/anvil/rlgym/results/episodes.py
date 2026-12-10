@@ -447,6 +447,11 @@ def view(c, ws, actor, episode_id):
         "SELECT * FROM scoring.criterion_receipts WHERE episode_id=%s AND pass_id=%s ORDER BY criterion_id",
         (episode_id, latest["id"]),
     ).fetchall()
+    reasons = {}
+    if bundle and bundle.get("governed_verdict") and latest["reason"] == "initial":
+        from anvil.rlgym.results.report import governed_check_reasons
+
+        reasons = governed_check_reasons(bundle, {r["criterion_id"]: r for r in receipts})
     evs = {ev["criterion_id"]: ev for ev in latest["evaluator_versions"]}
     wrapper_missing = (
         (bundle or {}).get(final_reader.FLAG) if isinstance(bundle, dict) else None
@@ -484,6 +489,7 @@ def view(c, ws, actor, episode_id):
                 "evaluator": f"{r['configuration_id']} v{r['configuration_version']}",
                 "evidence_refs": r["evidence_refs"],
                 "detail": r["detail"],
+                **({"reason": reasons[r["criterion_id"]]} if r["criterion_id"] in reasons else {}),
                 "block_lines": r.get("block_lines") or [],
                 "nodes": sorted(nodes),
                 "steps": [t["step"] for t in timeline if t["node"] in nodes],

@@ -88,7 +88,10 @@ function Frame({
       )}
       {header.partial && (
         <div className="banner" role="status">
-          <Badge state="failed" label={`Run ${header.partial.state}`} />{' '}
+          <Badge
+            state={header.partial.state === 'running' ? 'queued' : 'failed'}
+            label={`Run ${header.partial.state}`}
+          />{' '}
           <strong>{header.partial.text}</strong>
           {header.partial.unscored.length > 0 && (
             <ul>
@@ -1394,12 +1397,12 @@ function Review({ id, d }: { id: string; d: any }) {
       </section>
       <h4>Source evidence and expected work</h4>
       <ModelTable
-        head={['Criterion', 'Verdict', 'Evaluator', 'Detail']}
+        head={['Criterion', 'Verdict', 'Evaluator', 'Reason']}
         rows={d.receipts.map((r: any) => [
           r.criterion_id,
           r.verdict,
           r.evaluator,
-          (r.detail ?? []).join('; '),
+          r.reason ?? (Array.isArray(r.detail) ? r.detail.join('; ') : '—'),
         ])}
       />
       <div className="row">

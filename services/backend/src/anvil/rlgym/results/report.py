@@ -38,6 +38,7 @@ FOOTER = (
     "Automated scores are kept. SME decisions add a reviewed score beside them (work package 2.9). "
     "Controlled mock agents: synthetic results, not model performance."
 )
+LIVE_FOOTER = "Automated scores are kept. SME decisions add a reviewed score beside them."
 
 
 def _pct(n, d):
@@ -410,6 +411,16 @@ def available(run, pass_row):
     return run["state"] in ENDED and bool(pass_row and pass_row.get("finished_at"))
 
 
+def live_preview(d):
+    """The run page may show recorded live scores before a report can be exported."""
+    return (
+        d.run["state"] == "running"
+        and d.manifest.get("governed_v3")
+        and d.manifest.get("execution_mode") == "live"
+        and bool(d.scored())
+    )
+
+
 def unavailable_message(run, pass_row):
     if run["state"] not in ENDED:
         return "The report is ready when the run completes. Live progress is on Overview."
@@ -430,8 +441,16 @@ def partial_note(d):
     """None for a completed run; otherwise the run state, which pass is shown and every episode it did not score."""
     if d.run["state"] == "completed":
         return None
+    running = d.run["state"] == "running"
     unscored = [
-        {"episode_id": e["id"], "case_id": e["case_id"], "state": e["state"], "cause": _cause(e)}
+        {
+            "episode_id": e["id"],
+            "case_id": e["case_id"],
+            "state": e["state"],
+            "cause": (
+                e.get("last_error") or f"not scored yet ({e['state']})" if running else _cause(e)
+            ),
+        }
         for e in d.episodes
         if e.get("score") is None
     ]
@@ -441,6 +460,18 @@ def partial_note(d):
     total, number = len(d.episodes), d.pass_row["pass"]
     scored = total - len(unscored)
     kind = "a re-score" if d.pass_row["reason"] == "rescore" else d.pass_row["reason"]
+    if running:
+        text = (
+            f"This run is still running. {scored} of {total} episodes have a recorded score. "
+            "Unscored episodes are excluded from score and pass rate."
+        )
+    else:
+        text = (
+            f"This run {'was cancelled' if d.run['state'] == 'cancelled' else d.run['state']}. Showing scoring pass "
+            f"{number} ({kind}): {scored} of {total} episodes scored; the {len(unscored)} unscored "
+            f"episode{'s are' if len(unscored) != 1 else ' is'} in no score or pass rate. "
+            "The PDF reports partial coverage. Packages require a completed run."
+        )
     return {
         "state": d.run["state"],
         "pass": {"number": number, "reason": d.pass_row["reason"]},
@@ -448,12 +479,7 @@ def partial_note(d):
         "scored": scored,
         "unscored": unscored,
         "causes": causes,
-        "text": (
-            f"This run {'was cancelled' if d.run['state'] == 'cancelled' else d.run['state']}. Showing scoring pass "
-            f"{number} ({kind}): {scored} of {total} episodes scored; the {len(unscored)} unscored "
-            f"episode{'s are' if len(unscored) != 1 else ' is'} in no score or pass rate. "
-            "The PDF reports partial coverage. Packages require a completed run."
-        ),
+        "text": text,
     }
 
 
@@ -508,7 +534,9 @@ def header(d, *, frozen_scoring_note=False):
         ),
         "models": d.models,
         "note": m["note"],
-        "footer": FOOTER,
+        "footer": LIVE_FOOTER
+        if m.get("governed_v3") and m.get("execution_mode") == "live"
+        else FOOTER,
         # E-020 §6.6: a run of tasks graded by their own rubric has a readiness gate (its own report view).
         **(
             {"readiness_gate": True}
@@ -958,10 +986,17 @@ def failures(d):
             for line in r.get("block_lines") or []:
                 if line["verdict"] != "fail":
                     continue
+                code = line.get("on_fail")
+                detail = r.get("detail")
+                if isinstance(detail, dict) and detail.get("failure_source") == (
+                    f"path:{line['block_id'].rpartition(':')[2]}"
+                ):
+                    code = code or detail.get("failure_code")
+                code = code or "UNCODED"
                 row = codes.setdefault(
-                    line["on_fail"] or "UNCODED",
+                    code,
                     {
-                        "code": line["on_fail"] or "UNCODED",
+                        "code": code,
                         "per_model": {},
                         "blocks": {},
                         "example": None,
@@ -973,8 +1008,8 @@ def failures(d):
                     "episode_id": e["id"],
                     "case_id": e["case_id"],
                     "block_id": line["block_id"],
-                    "expected": line["expected"],
-                    "actual": line["actual"],
+                    "expected": line.get("expected"),
+                    "actual": line.get("actual"),
                 }
     return {
         "per_model": per_model,
@@ -1427,6 +1462,57 @@ def risk_drill(d):
     }
 
 
+_RESULT_SHAPES = {
+    bool: "a boolean",
+    str: "a string",
+    list: "an array",
+    dict: "an object",
+    int: "a number",
+    float: "a number",
+}
+
+
+def governed_check_reasons(bundle, receipts):
+    """Describe the matched original receipts without returning private result values."""
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    reasons = {}
+    native = (bundle or {}).get("ordinary_native_receipts", {})
+    for check in (bundle or {}).get("governed_verdict", {}).get("checks", []):
+        cid = check["check_id"]
+        receipt = receipts.get(cid, {})
+        if receipt.get("configuration_id") != "governed-v3" or receipt.get(
+            "receipt_sha256"
+        ) != jcs_sha256(native.get(cid, check)):
+            continue
+        if check["verdict"] == "PASS":
+            reasons[cid] = "The result and applicable procedure checks passed."
+            continue
+        result = check.get("result") or {}
+        actual = result.get("actual")
+        path = check.get("path") or {}
+        detail = receipt.get("detail") or {}
+        sent, expected = map(
+            lambda value: _RESULT_SHAPES.get(type(value)), (actual, result.get("expected"))
+        )
+        if path.get("authority") == "fail" and actual == "incomplete":
+            reason = "Independent review was incomplete."
+        elif (
+            isinstance(detail, dict)
+            and detail.get("failure_source") == "result"
+            and (sent and expected and sent != expected)
+        ):
+            reason = f"Expected {expected}; received {sent}."
+        elif failed := [part.replace("_", " ") for part, value in path.items() if value == "fail"]:
+            reason = f"Procedure checks failed: {', '.join(failed)}."
+        elif check["verdict"] == "SKIPPED":
+            reason = "The episode ended before the check was completed."
+        else:
+            reason = "The submitted result did not satisfy the evaluator."
+        reasons[cid] = reason
+    return reasons
+
+
 def review_drill(d, episode_id, actor):
     from anvil.rlgym.projects import task_keys
 
@@ -1437,6 +1523,7 @@ def review_drill(d, episode_id, actor):
     audit(d.c, d.ws, actor, "report.expected_viewed", episode_id, details={"view": "review"})
     bundle = d.bundle(e) if e["bundle_ref"] else None
     receipts = d.by_episode.get(e["id"], {})
+    reasons = governed_check_reasons(bundle, receipts) if d.pass_row["reason"] == "initial" else {}
     diag = d.diagnoses.get(e["id"])
     return {
         "episode_id": e["id"],
@@ -1456,6 +1543,7 @@ def review_drill(d, episode_id, actor):
                 "verdict": r["verdict"],
                 "evaluator": f"{r['configuration_id']} v{r['configuration_version']}",
                 "detail": r["detail"],
+                **({"reason": reasons[cid]} if cid in reasons else {}),
             }
             for cid, r in sorted(receipts.items())
         ],
@@ -1769,7 +1857,7 @@ def tab(c, ws, run_id, name):
         display_header["scoring"] = " ".join(
             filter(None, (display_header["scoring"], owner_paid.disclosure_note()))
         )
-    if not available(d.run, d.pass_row):
+    if not available(d.run, d.pass_row) and not live_preview(d):
         return {
             "header": display_header,
             "ready": False,
@@ -1858,6 +1946,8 @@ def scoring_note(m, *, frozen=False):
     profs = [t["scoring"] for t in m.get("tasks") or [] if t.get("scoring")]
     unread = [t for t in m.get("tasks") or [] if t.get("scoring_unreadable")]
     if not profs:
+        if m.get("governed_v3") and m["template"].get("pass_mark") is None:
+            return "Checks are graded against the approved procedure for each case."
         return (
             f"RL Gym scale: pass 1, fail 0 per criterion; pass mark {m['template']['pass_mark']:g}%"
             + (f" (S7 couldn't be read as points for {len(unread)} task(s))" if unread else "")

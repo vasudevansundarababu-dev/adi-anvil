@@ -11,7 +11,7 @@ from jsonschema import Draft202012Validator
 from anvil.config import ROOT
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.v3 import query_result_equivalence
+from anvil.rlgym.v3 import query_result_equivalence, typed_checks
 from anvil.rlgym.v3.plan_validate import FixtureExecution
 from anvil.rlgym.v3.review_state import _time
 
@@ -101,13 +101,28 @@ class RecordedChecks:
         self._metric_denials = []
         self._grounded = False
         self._observed_fields = set()
+        self._typed_checks = {}
+        self._record_fields = {}
+        self._normalizations = []
 
     def require_observed_evidence(self):
         self._grounded = True
 
-    def record_observed_facts(self, facts):
+    def use_typed_checks(self, checks):
+        self._typed_checks = checks
+
+    def typed_guidance(self, actions):
+        return typed_checks.instructions(self._typed_checks, actions)
+
+    def normalizations(self):
+        return deepcopy(self._normalizations)
+
+    def record_observed_facts(self, facts, *, binding=None, output=None):
         """Record field IDs only from the worker's successful bound read projections."""
         self._observed_fields.update(facts)
+        if self._typed_checks and binding:
+            for key, fields in typed_checks.record_references(facts, binding, output).items():
+                self._record_fields.setdefault(key, set()).update(fields)
 
     def reserve_native_review(self, action_id):
         self._native_review_checks.add(self.domain["actions"][action_id]["target"])
@@ -122,7 +137,11 @@ class RecordedChecks:
                 "blocked": True,
                 "notices": ["Submit a valid plan before recording a check."],
             }
-        if not validator().is_valid(result):
+        if (
+            not isinstance(result, dict)
+            or not isinstance(result.get("check_id"), str)
+            or (not self._typed_checks and not validator().is_valid(result))
+        ):
             return {
                 "ok": False,
                 "blocked": True,
@@ -148,6 +167,17 @@ class RecordedChecks:
                 "blocked": True,
                 "notices": ["The active plan does not declare this check."],
             }
+        raw = result
+        if spec := self._typed_checks.get(cid):
+            result, problem = self._typed_result(spec, action, result)
+            if problem:
+                return {"ok": False, "blocked": True, "notices": [problem]}
+        if not validator().is_valid(result):
+            return {
+                "ok": False,
+                "blocked": True,
+                "notices": ["The submission does not match the check result format."],
+            }
         if self._grounded and (refusal := self._grounding_refusal(action, result)):
             return {"ok": False, "blocked": True, "notices": [refusal]}
         self._events.append(
@@ -164,7 +194,38 @@ class RecordedChecks:
             }
         )
         self._results[cid] = deepcopy(result)
+        if result != raw:
+            self._normalizations.append(
+                {
+                    "check_id": cid,
+                    "raw_sha256": jcs_sha256(raw),
+                    "canonical_sha256": jcs_sha256(result),
+                }
+            )
         return {"ok": True, "output": {"check_id": cid, "recorded": True}}
+
+    def _typed_result(self, spec, action, result):
+        canonical = typed_checks.value(spec, result.get("value"))
+        if canonical is typed_checks.MISSING:
+            return None, "Invalid or ambiguous value. " + spec["instruction"]
+        if not isinstance(result.get("facts_used"), list):
+            return None, "facts_used must be a list of exact field IDs from successful reads."
+        refs = [
+            typed_checks.citation(ref, self._observed_fields, self._record_fields)
+            for ref in result["facts_used"]
+        ]
+        required = set(action["fields"])
+        missing = required - set(refs)
+        if missing:
+            return None, "facts_used is missing required citations: " + ", ".join(
+                sorted(missing)
+            ) + "."
+        if None in refs or not refs:
+            return (
+                None,
+                "An evidence citation is missing, ambiguous or was not observed. Use its exact field ID.",
+            )
+        return {**result, "value": canonical, "facts_used": list(dict.fromkeys(refs))}, None
 
     def _grounding_refusal(self, action, result):
         required = set(action["fields"])
