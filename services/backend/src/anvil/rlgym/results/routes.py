@@ -59,12 +59,12 @@ def routes():
 
         with scope(request, ws) as ctx:
             d = report.Data(ctx.c, ctx.ws, run_id)
-            view = service.benchmark_view(d, render_scope)
-            summary = (
-                service.benchmark_view(d, "summary")
-                if render_scope != "summary" and benchmark._ordinary_rehearsal(d.manifest)
-                else view
-            )
+            view = service.benchmark_view(d, render_scope, report_presentation=True)
+            summary = view
+            if benchmark._ordinary_rehearsal(d.manifest) and (
+                render_scope != "summary" or view["presentation_revision"] == "enterprise-benchmark.v3"
+            ):
+                summary = service.benchmark_view(d, "summary")
             progress = gate9.project(d, summary)
             coverage = owner_paid.report_disclosure(d)
             if progress is not None:

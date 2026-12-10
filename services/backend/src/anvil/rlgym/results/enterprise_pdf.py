@@ -459,7 +459,7 @@ def _slices(data, names, k):
     )
 
 
-def panels(presentation, base):
+def panels(presentation, base, range_table=""):
     """Return panels in the presentation order, before the existing evidence appendices."""
     data = presentation
     names = {m["system_id"]: m["name"] for m in data["models"]}
@@ -471,6 +471,8 @@ def panels(presentation, base):
         section = FIGURE_SECTIONS.get(figure_id)
         title = f"Figure {figure_id}." + (f" {figure['title']}" if figure else "")
         body = _figure(figure) if figure else _status({})
+        if figure_id == "1":
+            body += range_table
         if section:
             yield section, f"<h3>{e(title)}</h3>" + body
         else:

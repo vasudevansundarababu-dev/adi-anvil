@@ -89,6 +89,9 @@ def process(ws):
             )
     except Exception as exc:
         message = exc.message if isinstance(exc, GymError) else "The report could not be generated."
+        if isinstance(exc, GymError) and exc.message == "PDF rendering failed":
+            if diagnostic := exc.details.get("stderr"):
+                message += f". {diagnostic}"
         with system_scope(ws) as c:
             failed = c.execute(
                 """UPDATE results.report_jobs SET state='failed', error=%s, finished_at=now()

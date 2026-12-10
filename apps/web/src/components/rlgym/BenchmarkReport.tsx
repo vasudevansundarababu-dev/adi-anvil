@@ -576,6 +576,7 @@ export function BenchmarkScorecard({ id }: { id: string }) {
     view?: {
       governed?: GovernedReport;
       presentation?: EnterprisePresentation;
+      benchmark?: { repeat?: Record<string, { likely_range?: [number, number] | null }> };
       header?: {
         failure_code_mapping?: { version: number; sha256: string };
         record_set_replay?: { invalid_checks: number; reasons: Record<string, number> };
@@ -590,6 +591,8 @@ export function BenchmarkScorecard({ id }: { id: string }) {
       <Loading data={data.data} error={data.error}>
         {() => {
           const { header, metrics, outcomes, protocol, view, gate9 } = data.data!;
+          const repeat = view?.benchmark?.repeat;
+          const consistency = metrics.find((metric) => metric.id === 'E02');
           if (view?.presentation?.schema_version === 'adi.enterprise-presentation.v1') {
             return (
               <>
@@ -611,6 +614,25 @@ export function BenchmarkScorecard({ id }: { id: string }) {
                     Review checks awaiting native evidence{' '}
                     {view.header.review_evidence.pending_checks}
                   </p>
+                )}
+                {repeat && Object.keys(repeat).length > 0 && (
+                  <section className="card" aria-label="Likely score range">
+                    <h4>Repeat results and likely score range</h4>
+                    <p>95% bootstrap interval across case mean scores.</p>
+                    {header.models.map((model) => {
+                      const range = repeat[model.system_id]?.likely_range;
+                      const measured = consistency?.models[model.system_id];
+                      return (
+                        <p key={model.system_id}>
+                          {model.name} · Likely score range {range ? `${range[0]}–${range[1]} /100` : 'Insufficient sample'}{' '}
+                          · <span>Repeat consistency</span>{' '}
+                          {measured?.value != null
+                            ? `${measured.value}% (${measured.numerator}/${measured.denominator} cases)`
+                            : 'Unmeasured'}
+                        </p>
+                      );
+                    })}
+                  </section>
                 )}
                 <EnterpriseBenchmark data={view.presentation} />
                 <PilotComparison currentRun={id} workspace={ws} />

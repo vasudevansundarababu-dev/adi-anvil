@@ -1508,7 +1508,7 @@ function PdfPreview({ id }: { id: string }) {
           )}
         </div>
       </div>
-      <p>The standard report contains 11 pages. The case appendix is optional.</p>
+      <p>The case appendix is optional.</p>
       <label>
         <input
           type="checkbox"
@@ -1546,7 +1546,7 @@ function PdfPreview({ id }: { id: string }) {
                 ? 'Failed cases'
                 : 'All cases'}{' '}
             · {job.state}
-            {job.error && ' · ' + job.error}
+            {job.error && <p className="error" role="alert">{job.error}</p>}
             {job.revision && (
               <button onClick={() => setRevision(job.revision)}>
                 Preview revision {job.revision}

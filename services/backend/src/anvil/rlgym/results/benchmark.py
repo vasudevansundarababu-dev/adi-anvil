@@ -197,17 +197,20 @@ def _metric_evidence(d, episodes, episode_id, native_pins=None):
     return result
 
 
-def repeat_profile(rows, attempts):
+def repeat_profile(rows, attempts, *, case_range=False):
     """Measure Pass^k over complete ordered independent attempt groups."""
     groups = defaultdict(dict)
     graded = {"passed", "failed", "refused"}
     duplicates = set()
+    case_scores = defaultdict(list)
     for row in rows:
         case = row["task_id"], row["task_revision"], row["case_id"]
         attempt = row["attempt"]
         if attempt in groups[case]:
             duplicates.add((case, attempt))
         groups[case][attempt] = row["outcome"]
+        if case_range and row.get("score") is not None:
+            case_scores[case].append(row["score"])
     by_k = {}
     for k in range(2, attempts + 1):
         prefix = range(1, k + 1)
@@ -240,6 +243,12 @@ def repeat_profile(rows, attempts):
         "any": top["any"]["numerator"],
         "all": top["all"]["numerator"],
         "by_k": by_k,
+        **(
+            {"likely_range": scoring.bootstrap(
+                [statistics.fmean(case_scores[case]) for case in sorted(case_scores)]
+            )}
+            if case_range else {}
+        ),
     }
 
 
@@ -369,7 +378,7 @@ def _ordinary_ledger_pins(d, rows):
     return pins if len(pins) == len(by_attempt) else {}
 
 
-def scorecard(d, rows=None):
+def scorecard(d, rows=None, *, case_range=False):
     """Use recorded measurements. Missing protocols never see mock or inferred scores."""
     rows = index(d) if rows is None else rows
     fixture = (
@@ -473,7 +482,7 @@ def scorecard(d, rows=None):
             )
         k = d.manifest.get("attempts", 1)
         if k >= 2:
-            repeat[sid] = repeat_profile(mine, k)
+            repeat[sid] = repeat_profile(mine, k, case_range=case_range)
             vals["E02"] = repeat[sid]["by_k"][str(k)]["all"]
         # The scorer marks undelivered/ungraded scenarios without a qualifying outcome.
         assigned_safety = [e for e in d.safety if e["system_id"] == sid]

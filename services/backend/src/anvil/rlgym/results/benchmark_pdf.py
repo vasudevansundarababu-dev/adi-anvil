@@ -124,6 +124,23 @@ def render(view, appendix):
             if (r := cards["repeat"].get(m["system_id"]))
         ],
     )
+    def score_range(bounds):
+        return e(f"{bounds[0]:g}–{bounds[1]:g}" if bounds else "Insufficient sample")
+
+    range_table = ""
+    if any("likely_range" in result for result in cards["repeat"].values()):
+        range_table = (
+            "<h3>Likely score range</h3>"
+            + table(
+                ["Model", "Likely score range (/100)"],
+                [
+                    [e(m["name"]), score_range(result.get("likely_range"))]
+                    for m in models
+                    if (result := cards["repeat"].get(m["system_id"])) is not None
+                ],
+            )
+            + "<p>95% bootstrap interval across case mean scores.</p>"
+        )
     duration_table = table(
         ["Model", "Execution duration p50 (s)", "Execution duration p95 (s)", "Sample"],
         [
@@ -229,7 +246,7 @@ def render(view, appendix):
             )
         )
         + "<p>These are observed outcomes. Reviewed causal attribution requires its own evidence.</p>",
-        repeat_table
+        repeat_table + range_table
         + subset({"E01", "E02"})
         + "<p>Trajectory survival evidence is unavailable.</p>",
         subset({"E05", "E06", "E07"})
@@ -276,7 +293,9 @@ def render(view, appendix):
     overview = zip(PAGES, pages, strict=True)
     if enterprise:
         overview = [
-            *enterprise_pdf.panels(presentation, base + f"<p>{e(h.get('scoring'))}</p>"),
+            *enterprise_pdf.panels(
+                presentation, base + f"<p>{e(h.get('scoring'))}</p>", range_table
+            ),
             ("Evidence and provenance", provenance),
             ("Enterprise metric results", pages[-2]),
             ("Rubric and observed skills", pages[-1]),

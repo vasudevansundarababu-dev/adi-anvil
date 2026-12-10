@@ -58,11 +58,13 @@ def test_req_rp1_repeat_bars_use_complete_independent_prefixes_and_four_attempts
             "case_id": case,
             "attempt": attempt,
             "outcome": outcome,
+            "score": {"passed": 100, "failed": 0, "refused": 0}.get(outcome),
         }
         for case, states in outcomes.items()
         for attempt, outcome in enumerate(states, 1)
     ]
-    report = benchmark.repeat_profile(rows, 4)
+    assert "likely_range" not in benchmark.repeat_profile(rows, 4)
+    report = benchmark.repeat_profile(rows, 4, case_range=True)
     assert report["k"] == 4
     assert report["complete"] == 2
     assert report["any"] == 2
@@ -70,6 +72,7 @@ def test_req_rp1_repeat_bars_use_complete_independent_prefixes_and_four_attempts
     assert report["by_k"]["2"]["all"]["value"] == 100
     assert report["by_k"]["4"]["all"]["value"] == 50
     assert "8" not in report["by_k"]
+    assert report["likely_range"] == [50.0, 100.0]
 
 
 def test_req_rp1_enterprise_report_uses_p95_and_verified_cohort_evidence():
