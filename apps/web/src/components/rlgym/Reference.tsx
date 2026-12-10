@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { GymApiError, send, when, wsBase } from './api';
-import { Badge, Failure, useData, useGym, ClientRows } from './ui';
+import { Badge, Failure, Hash, useData, useGym, ClientRows } from './ui';
 
 // Verification checks run as background jobs: a click queues one and returns at once; the page follows its state on
 // the suite version's job list (every 3 s while it is queued or running) and reloads the result when it is done.
@@ -89,6 +89,8 @@ export function ReferencePanel({ path }: { path: string }) {
     }
   }
   const d = data.data;
+  if (data.error) return <Failure error={data.error} />;
+  if (d?.compiled) return <CompiledReference data={d.compiled} />;
   const results = Object.fromEntries(
     (d?.latest_run?.tasks ?? []).map((t: any) => [`${t.task_id}:${t.revision}`, t]),
   );
@@ -229,6 +231,43 @@ export function ReferencePanel({ path }: { path: string }) {
       <LookupBaseline path={path} />
       <BulletinBlind path={path} />
       <ProbeInvents path={path} />
+    </section>
+  );
+}
+
+function CompiledReference({
+  data,
+}: {
+  data: {
+    unavailable: string | null;
+    cases: {
+      case_id: string;
+      truth_sha256: string;
+      decision: string;
+      expected: { check_id: string; applies: boolean; value: unknown }[];
+    }[];
+  };
+}) {
+  return (
+    <section className="card">
+      <h3>Reference truth</h3>
+      {data.unavailable && <p>{data.unavailable}</p>}
+      {data.cases.map((item) => (
+        <details key={item.case_id}>
+          <summary>
+            {item.case_id} · <Hash value={item.truth_sha256} />
+          </summary>
+          <p>Expected decision · {item.decision}</p>
+          <dl className="kv">
+            {item.expected.map((check) => (
+              <div key={check.check_id}>
+                <dt>{check.check_id}</dt>
+                <dd>{check.applies ? JSON.stringify(check.value) : 'Not applicable'}</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
+      ))}
     </section>
   );
 }

@@ -438,6 +438,11 @@ def prepare_runs(ws):
             driver = openenv.KIND if openenv.is_openenv(env) else "bridge"
             laned = lanes_on()
             try:
+                if run["manifest"].get("governed_v3") and driver != openenv.KIND:
+                    raise GymError(
+                        "CONTENT_BLOCKED",
+                        "Governed run no longer resolves the qualified Studio runtime",
+                    )
                 if driver == openenv.KIND:
                     why = startable(env, run["manifest"])
                     if why:
@@ -573,7 +578,7 @@ def start_lanes(ws):
     instance. A lane whose instance can't start errors its own episodes only; the other lanes go on."""
     while True:
         with system_scope(ws) as c:
-            lanes.lock_starts(c, ws)
+            lanes.lock_lifecycle(c, ws)
             if lanes.active_count(c, ws) >= lanes.settings(c, ws)["max_lanes"]:
                 return
             lane = lanes.next_waiting(c, ws, _live_ok())
@@ -598,7 +603,7 @@ def start_lanes(ws):
                 )
                 c.rollback()
                 set_scope(c, ws)
-                lanes.lock_starts(c, ws)
+                lanes.lock_lifecycle(c, ws)
                 c.execute(
                     """UPDATE runs.episodes SET state='errored', last_error=%s
                        WHERE run_id=%s AND system_id=%s AND system_version=%s AND state='queued'""",
@@ -651,6 +656,7 @@ def finish_lanes(ws):
     """A lane with nothing left (or whose run ended or was cancelled, with nothing running) stops its instance and
     frees its slot."""
     with system_scope(ws) as c:
+        lanes.lock_lifecycle(c, ws)
         for lane in lanes.finished(c, ws):
             if lane["instance_id"]:
                 inst = c.execute(
@@ -746,6 +752,41 @@ def _context(ws, episode):
             (episode["task_import_id"],),
         ).fetchone()
     return run, manifest, instance, actor["content"] if actor else None
+
+
+def _execute_governed(ws, episode, run, manifest, instance, actor, session_factory):
+    from anvil.rlgym.v3 import governed_worker
+
+    deadline = time.monotonic() + run["episode_timeout_s"]
+    if session_factory:
+        session = session_factory()
+    else:
+        if not openenv.is_openenv((instance or {}).get("env")):
+            raise GymError("CONTENT_BLOCKED", "Governed episode has no Studio OpenEnv instance")
+        session = openenv.OpenEnvSession(
+            instance["container"], openenv.recipe(instance["env"], True), deadline
+        )
+    try:
+        with system_scope(ws) as c:
+            observed = governed_worker.perform(
+                c,
+                ws,
+                episode,
+                manifest,
+                actor or {},
+                session,
+                limits.for_run(manifest["template"])["tool_calls"],
+            )
+    finally:
+        session.close()
+    return {
+        **observed,
+        "synthetic": True,
+        "tokens": {"in": 0, "out": 0},
+        "cost_usd": 0,
+        "timings": {},
+        "case_review_evidence": observed.get("review_evidence") or [],
+    }
 
 
 def execute(episode, run, manifest, instance, actor, session_factory=None, episode_content=None):
@@ -1045,7 +1086,7 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 ):
                     metric_incidents.add(incident)
             entry = {"step": step, "tool": tool, "args": args, "observation": obs}
-            if metric_protocol and on_openenv:
+            if metric_protocol:
                 if trace_identity is not None:
                     entry["studio_trace_identity"] = trace_identity
                 if isinstance(metadata, dict) and metadata.get("schema") == TELEMETRY:
@@ -1486,19 +1527,24 @@ def run_episode(ws, episode, session_factory=None, score=True):
             not instance or not images.instance_alive(instance["container"])
         ):
             raise RuntimeError("environment instance is not running")
-        # E-022: the episode's pinned content (its task's and its case's), loaded and re-verified (CONTENT_BLOCKED if
-        # missing).
-        with system_scope(ws) as c:
-            episode_content = content.load_episode(c, ws, manifest["manifest"], episode)
-        bundle = execute(
-            episode,
-            run,
-            manifest,
-            instance,
-            actor,
-            session_factory,
-            episode_content=episode_content,
-        )
+        if manifest["manifest"].get("governed_v3"):
+            bundle = _execute_governed(
+                ws, episode, run, manifest["manifest"], instance, actor, session_factory
+            )
+        else:
+            # E-022: the episode's pinned content (its task's and its case's), loaded and re-verified (CONTENT_BLOCKED if
+            # missing).
+            with system_scope(ws) as c:
+                episode_content = content.load_episode(c, ws, manifest["manifest"], episode)
+            bundle = execute(
+                episode,
+                run,
+                manifest,
+                instance,
+                actor,
+                session_factory,
+                episode_content=episode_content,
+            )
     except (DatabaseLost, psycopg.OperationalError) as exc:
         # D-173: before the generic handler (DatabaseLost is a RuntimeError), whose own writes would need the database.
         return database_lost(ws, episode, run, exc)
@@ -1609,6 +1655,16 @@ def run_episode(ws, episode, session_factory=None, score=True):
                 bundle["synthetic"],
             ),
         )
+        if "governed_verdict" in bundle:
+            from anvil.rlgym.v3 import governed_worker
+
+            governed_worker.persist_verdict(c, ws, episode, bundle, ref)
+            _finish_attempt(c, episode, "sealed")
+            c.execute(
+                "UPDATE runs.episodes SET state='scored', lease_until=NULL WHERE id=%s",
+                (episode["id"],),
+            )
+            return "scored"
         _finish_attempt(c, episode, "sealed")
         c.execute(
             "UPDATE runs.episodes SET state='scoring', lease_until=NULL WHERE id=%s",
@@ -1676,7 +1732,9 @@ def score_pending(ws, limit=25):
         with system_scope(ws) as c:
             row = c.execute(
                 """SELECT e.id FROM runs.episodes e JOIN runs.sealed_evidence s ON s.episode_id=e.id
-                   WHERE e.workspace_id=%s AND e.state='scoring' ORDER BY s.sealed_at, e.id
+                   JOIN runs.run_manifests m ON m.run_id=e.run_id
+                   WHERE e.workspace_id=%s AND e.state='scoring' AND NOT (m.manifest ? 'governed_v3')
+                   ORDER BY s.sealed_at, e.id
                    LIMIT 1 FOR UPDATE OF e SKIP LOCKED""",
                 (ws,),
             ).fetchone()
@@ -1690,6 +1748,9 @@ def score_pending(ws, limit=25):
 def finish_runs(ws):
     finished = []
     with system_scope(ws) as c:
+        # Lane finalization locks the lane before its instance. Run finalization visits instances before lanes.
+        # Take their common lock before either set of rows to avoid opposite lock ordering across coordinators.
+        lanes.lock_lifecycle(c, ws)
         for run in c.execute(
             """SELECT r.* FROM runs.runs r WHERE r.workspace_id=%s AND r.state='running'
                AND NOT EXISTS (SELECT 1 FROM runs.episodes e WHERE e.run_id=r.id AND e.state IN ('queued','running','scoring'))

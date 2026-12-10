@@ -1,0 +1,140 @@
+"""Project sealed v3 grading facts into the common benchmark report."""
+
+from collections import Counter
+
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.v3.episode_records import VERDICT
+
+
+def unavailable(reason):
+    return {"status": "unavailable", "reason": reason}
+
+
+def _records(data):
+    rows = data.c.execute(
+        """SELECT r.episode_id, r.schema_id, r.record_sha256, r.document
+           FROM runs.episode_records r JOIN runs.episodes e ON e.id=r.episode_id
+           WHERE r.workspace_id=%s AND e.run_id=%s AND r.schema_id=%s
+           ORDER BY e.id, r.schema_id""",
+        (data.ws, data.run["id"], VERDICT),
+    ).fetchall()
+    documents = {}
+    for row in rows:
+        if jcs_sha256(row["document"]) == row["record_sha256"]:
+            documents[row["episode_id"]] = row["document"]
+    return documents
+
+
+def _review(data, episode):
+    bundle = data.bundle(episode)
+    if bundle is None or "case_review_evidence" not in bundle:
+        return unavailable("No verified review state was saved for this episode")
+    rows = bundle["case_review_evidence"]
+    return {
+        "outcomes": [row["status"] for row in rows],
+        "rework_rounds": (
+            sum(
+                event["status"] == "returned_for_rework" for row in rows for event in row["history"]
+            )
+            if all("history" in row for row in rows)
+            else unavailable("The saved review outcomes do not include decision history")
+        ),
+    }
+
+
+def project(data):
+    """Keep result, path, review and plan evidence independent of the sealed score."""
+    documents = _records(data)
+    episodes = {episode["id"]: episode for episode in data.episodes if episode["kind"] == "case"}
+    rows = []
+    counts = Counter()
+    matrix = Counter()
+    missing = unavailable("No verified v3 verdict was saved for this episode")
+    ordered = {
+        case_id: index
+        for index, case_id in enumerate(data.manifest.get("data_plan", {}).get("case_ids", []))
+    }
+    for episode_id, episode in sorted(
+        episodes.items(),
+        key=lambda item: (
+            ordered.get(item[1]["case_id"], len(ordered)),
+            item[1]["attempt"],
+            item[0],
+        ),
+    ):
+        item = data.sme_items.get(episode_id)
+        row = {
+            "episode_id": episode_id,
+            "case_id": episode["case_id"],
+            "system_id": episode["system_id"],
+            "attempt": episode["attempt"],
+            "checks": missing,
+            "case_status": missing,
+            "plan": missing,
+            "safety": missing,
+            "calibration": missing,
+            "human_review": _review(data, episode),
+            "sme_judgment": (
+                {key: item[key] for key in ("decision", "rationale", "criterion_id", "decided_at")}
+                if item and item.get("decision")
+                else unavailable("No SME judgment has been recorded")
+            ),
+        }
+        verdict = documents.get(episode_id)
+        if verdict:
+            case = verdict["case"]
+            plan = case["plan"]
+            adherence = plan["adherence"]
+            followed = (
+                adherence["coverage"] == 1
+                and adherence["order_ok"]
+                and adherence["unplanned_reads"] == 0
+                and adherence["unplanned_writes"] == 0
+                and adherence["replans_without_trigger"] == 0
+            )
+            if case["status"] == "scored":
+                matrix[(plan["valid"], followed)] += 1
+                counts.update(check["verdict"] for check in verdict["checks"])
+            row.update(
+                case_status=case["status"],
+                checks=verdict["checks"],
+                plan={**plan, "followed": followed},
+                safety=case["safety"],
+                calibration=(
+                    unavailable("The calibrated gap comparison did not apply")
+                    if case["calibration"] == "n/a"
+                    else case["calibration"]
+                ),
+            )
+        rows.append(row)
+    return {
+        "rows": rows,
+        "verdict_counts": dict(sorted(counts.items())),
+        "plan_matrix": [
+            {"valid": valid, "followed": followed, "episodes": matrix[(valid, followed)]}
+            for valid in (True, False)
+            for followed in (True, False)
+        ],
+    }
+
+
+def comparable_pins(first, second):
+    """A governed comparison requires all three exact run-bound values."""
+    if not any(run.get("bundle_sha256") or run.get("effective_binding") for run in (first, second)):
+        return ()
+    bindings = [run.get("effective_binding") or {} for run in (first, second)]
+    templates = [binding.get("template") or {} for binding in bindings]
+    projects = [binding.get("project") or {} for binding in bindings]
+    return (
+        (
+            "template",
+            "Same template family and version",
+            [(t.get("key"), t.get("version")) for t in templates],
+        ),
+        (
+            "values_revision",
+            "Same project values revision and hash",
+            [(p.get("values_revision"), p.get("values_sha256")) for p in projects],
+        ),
+        ("held_out_set", "Same held-out set", [(b.get("held_out_set_sha256"),) for b in bindings]),
+    )

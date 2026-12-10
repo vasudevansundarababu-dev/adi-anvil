@@ -1567,6 +1567,8 @@ def test_review_request_cannot_inject_checkpoint_or_graph_commands(client_factor
 
 
 def test_manifest_dryrun_atomic_commit_dedup_and_quarantine(client_factory):
+    from anvil import domain
+
     client, _ = client_factory("data-engineer")
     fixtures = client.post(
         BASE + "/fixtures/import",
@@ -1688,7 +1690,23 @@ def test_manifest_dryrun_atomic_commit_dedup_and_quarantine(client_factory):
     )
     researcher = client_factory("researcher")[0]
     template = researcher.get(BASE + "/tasks?limit=100").json()["data"][0]["content"]
-    draft = researcher.post(
+    # Give the researcher a synthetic reference they own so binding authorization
+    # does not mask the source-origin validation this test exercises.
+    with transaction(PROJECT, USERS["researcher"]) as c:
+        reference = store(
+            c,
+            PROJECT,
+            b'{"test_only":true}',
+            "hidden_reference",
+            origin="original_synthetic_fixture",
+        )
+        template = {**template, "reference_artifact_ids": [reference]}
+        owned = domain.create(c, PROJECT, USERS["researcher"], "task", template)
+        c.execute(
+            "INSERT INTO anvil.artifact_links VALUES(%s,%s,%s,'reference')",
+            (PROJECT, owned["current_revision_id"], reference),
+        )
+    drafted = researcher.post(
         BASE + "/tasks",
         json={
             **template,
@@ -1696,7 +1714,9 @@ def test_manifest_dryrun_atomic_commit_dedup_and_quarantine(client_factory):
             "source_revision_id": new_revision,
         },
         headers={"Idempotency-Key": uid()},
-    ).json()["data"]
+    )
+    assert drafted.status_code == 201, drafted.text
+    draft = drafted.json()["data"]
     rejected_origin = researcher.post(
         BASE + "/tasks/" + draft["id"] + "/submit",
         json={},
@@ -1721,8 +1741,6 @@ def test_manifest_dryrun_atomic_commit_dedup_and_quarantine(client_factory):
         client.get(BASE + "/cases/" + ids[0]).json()["data"]["current_revision_id"] == new_revision
     )
     from fastapi import HTTPException
-
-    from anvil import domain
 
     with transaction(PROJECT, USERS["data-engineer"]) as c:
         assert domain.rights_ok(c, old_revision) and not domain.rights_ok(c, new_revision)
