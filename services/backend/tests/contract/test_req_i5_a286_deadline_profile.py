@@ -34,12 +34,13 @@ def native():
     return runtime, elapsed, calls
 
 
-def test_profile_uses_exact_run_timeout_frozen_image_and_launcher_bytes():
+def test_profile_uses_exact_run_timeout_frozen_image_and_launcher_bytes(monkeypatch):
+    monkeypatch.setenv("ANVIL_FIXTURE_MODE", "false")
     profile = deadline.build(
         deadline.WORKSPACE_ID,
         deadline.SUITE_ID,
         {
-            "id": deadline.ENVIRONMENT_VERSION,
+            "id": "ordinary-a206-aml-uc1-review-timing@1",
             "image_digest": deadline.IMAGE_DIGEST,
             "spec_sha256": deadline.SPEC_SHA256,
         },
@@ -53,6 +54,9 @@ def test_profile_uses_exact_run_timeout_frozen_image_and_launcher_bytes():
         deadline.launch_options({**profile, "launcher_sha256": "0" * 64}, deadline.IMAGE_DIGEST)
     with pytest.raises(GymError):
         deadline.verify_echo(profile, {**profile, "wall_seconds": 120})
+    monkeypatch.setenv("ANVIL_FIXTURE_MODE", "true")
+    with pytest.raises(GymError):
+        deadline.launch_options(profile, deadline.IMAGE_DIGEST)
 
 
 def test_runtime_longer_wall_keeps_native_tool_and_transition_limits(native):

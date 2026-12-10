@@ -602,7 +602,8 @@ class OpenEnvSession:
                 ),
             }
         if op == "call":
-            if self.actor_deadline is not None and time.monotonic() >= self.actor_deadline:
+            actor_deadline = getattr(self, "actor_deadline", None)
+            if actor_deadline is not None and time.monotonic() >= actor_deadline:
                 from anvil.rlgym.live.agent import EpisodeDeadline
 
                 raise EpisodeDeadline("Episode deadline reached before simulator dispatch.")
@@ -655,7 +656,7 @@ class OpenEnvSession:
             if 400 <= (status or 0) < 500:
                 err = out.get("body") or {}
                 if (
-                    self.actor_deadline is not None
+                    actor_deadline is not None
                     and status == 409
                     and err.get("code") == "CONFLICT"
                     and (err.get("details") or {}).get("limit") == "wall_seconds"

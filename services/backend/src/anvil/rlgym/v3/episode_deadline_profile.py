@@ -11,7 +11,7 @@ from pathlib import Path
 
 WORKSPACE_ID = "3981732d-51f5-5fd2-a151-ec2b6687a27d"
 SUITE_ID = "0e14507e-1206-415c-b3d8-68466d18eaf3"
-ENVIRONMENT_VERSION = "ordinary-a206-aml-uc1-review-timing@1"
+ENVIRONMENT_VERSION_SHA256 = "35c278c1013bea5089952db3264a4b372364bfdfb38dd0eef327f36afdecd716"
 IMAGE_DIGEST = "sha256:d83fea34188d65f380c7621c587165ba7844a57b9ceae4104953208e7341030a"
 SPEC_SHA256 = "b8344eb10b37651de93ed9c8d0146999677b3b0faedb2526b320e98f1d8587ab"
 FIELD = "episode_deadline_profile"
@@ -52,7 +52,7 @@ def build(workspace_id, suite_id, env, seconds):
     require(
         str(workspace_id) == WORKSPACE_ID
         and str(suite_id) == SUITE_ID
-        and env["id"] == ENVIRONMENT_VERSION
+        and hashlib.sha256(env["id"].encode("utf-8")).hexdigest() == ENVIRONMENT_VERSION_SHA256
         and env["image_digest"] == IMAGE_DIGEST
         and env["spec_sha256"] == SPEC_SHA256
         and _duration(seconds),

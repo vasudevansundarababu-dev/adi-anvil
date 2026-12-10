@@ -914,8 +914,8 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
         raise
     finally:
         session.close()
-    if caller and caller.read_timeout_events:
-        turn_log["provider_read_timeout_retries"] = caller.read_timeout_events
+    if read_timeout_events := getattr(caller, "read_timeout_events", None):
+        turn_log["provider_read_timeout_retries"] = read_timeout_events
     return {
         **observed,
         **({"agent_log": turn_log} if "governed_terminal" in observed else {}),

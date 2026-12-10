@@ -207,7 +207,12 @@ def test_owner_start_checks_correlation_then_proof_before_first_write(monkeypatc
     from unittest.mock import Mock
 
     from anvil.rlgym.runs import service as runs
-    from anvil.rlgym.v3 import governed_run, governed_worker, ordinary_worker_inputs
+    from anvil.rlgym.v3 import (
+        episode_deadline_profile,
+        governed_run,
+        governed_worker,
+        ordinary_worker_inputs,
+    )
 
     class WriteBoundary(Exception):
         pass
@@ -220,6 +225,11 @@ def test_owner_start_checks_correlation_then_proof_before_first_write(monkeypatc
         "models": [{"live": True}],
         "manifest": SimpleNamespace(release_sha256="release", bundle_sha256="bundle"),
         "suite": {"id": owner_paid.SUITE_ID},
+        "environment": {
+            "id": "ordinary-a206-aml-uc1-review-timing@1",
+            "image_digest": episode_deadline_profile.IMAGE_DIGEST,
+            "spec_sha256": episode_deadline_profile.SPEC_SHA256,
+        },
         "suite_scope": {},
         "protocol": {},
         "binding": SimpleNamespace(evaluator_registry_sha256="registry"),
