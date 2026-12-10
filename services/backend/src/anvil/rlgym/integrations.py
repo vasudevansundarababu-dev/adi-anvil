@@ -142,7 +142,7 @@ CONTENT_OWNERS = {
 
 
 def _content_read(owner, path, what, timeout):
-    """One read of an owner's content API (`path` under /api/v1/content/): the envelope, as JSON. NOT_FOUND when the
+    """One read of an owner's API: the document, as JSON. NOT_FOUND when the
     owner has none; HASH_MISMATCH when it holds a body that no longer matches its hash; the owner's unavailability code
     when it doesn't answer (the caller then refuses, never guesses)."""
     if owner not in CONTENT_OWNERS:
@@ -150,7 +150,7 @@ def _content_read(owner, path, what, timeout):
     root, unavailable, name = CONTENT_OWNERS[owner]
     try:
         with httpx.Client(timeout=timeout, trust_env=False) as client:
-            r = client.get(f"{root()}/api/v1/content/{path}", headers=_headers())
+            r = client.get(f"{root()}{path}", headers=_headers())
     except httpx.HTTPError as exc:
         raise GymError(
             unavailable, f"{name} is not answering; try again", {"cause": type(exc).__name__}
@@ -170,16 +170,21 @@ def _content_read(owner, path, what, timeout):
         ) from None
 
 
-def content_by_hash(owner, sha256, timeout=15):
-    """GET {owner}/api/v1/content/by-hash/{sha256}: the envelope, as JSON. One body may be published under several ids
-    or versions; by hash the owner serves one of them (Studio: the first stored), so the caller checks its identity."""
+def _require_digest(sha256):
     if not (
         isinstance(sha256, str)
         and len(sha256) == 64
         and all(ch in "0123456789abcdef" for ch in sha256)
     ):
         raise GymError("VALIDATION_FAILED", "a content sha256 is 64 lower-case hex characters")
-    return _content_read(owner, f"by-hash/{sha256}", f"content with sha256 {sha256[:12]}", timeout)
+
+
+def content_by_hash(owner, sha256, timeout=15):
+    """Read the exact content hash; the caller checks the identity in the returned envelope."""
+    _require_digest(sha256)
+    return _content_read(
+        owner, f"/api/v1/content/by-hash/{sha256}", f"content with sha256 {sha256[:12]}", timeout
+    )
 
 
 _CONTENT_TYPE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -195,10 +200,18 @@ def content_by_identity(owner, content_type, content_id, version, timeout=15):
         raise GymError("VALIDATION_FAILED", "a content id is 1–200 characters and a version 1–40")
     return _content_read(
         owner,
-        f"{content_type}/{quote(cid, safe='')}/versions/{quote(ver, safe='')}",
+        f"/api/v1/content/{content_type}/{quote(cid, safe='')}/versions/{quote(ver, safe='')}",
         f"{content_type} {cid} v{ver}",
         timeout,
     )
+
+
+def studio_compile_get(resource, sha256, timeout=15):
+    """Read an approved Studio compile resource by digest through the local service integration."""
+    if resource not in ("compiled-bundles", "metric-protocols", "compiled-bundle-artifacts"):
+        raise GymError("VALIDATION_FAILED", "unknown Studio compile resource")
+    _require_digest(sha256)
+    return _content_read("studio", f"/api/v1/{resource}/{sha256}", resource, timeout)
 
 
 DESTINATIONS = {

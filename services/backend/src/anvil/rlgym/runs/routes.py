@@ -6,6 +6,11 @@ from fastapi import APIRouter, Body, Request
 from anvil.rlgym.common import GymError, idempotent, scope
 from anvil.rlgym.routes import W, ok
 from anvil.rlgym.runs import service
+from anvil.rlgym.v3.archive import (
+    require_writable_project,
+    require_writable_runs,
+    require_writable_suite,
+)
 
 READERS = ("studio",)
 
@@ -24,6 +29,8 @@ def routes():
     def start(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws) as ctx:
             ctx.actor.require_person()
+            require_writable_project(ctx.c, ctx.ws, body.get("project_id"))
+            require_writable_suite(ctx.c, ctx.ws, body.get("suite_version_id"))
             result = idempotent(ctx, request, body, lambda: service.start(ctx, body))
         # The refused run is committed above with its reasons; the caller still gets ADMISSION_REFUSED.
         if result["refused"]:
@@ -177,6 +184,7 @@ def routes():
     @r.post(W + "/comparisons", status_code=201)
     def save_comparison(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws) as ctx:
+            require_writable_runs(ctx.c, ctx.ws, body.get("baseline"), body.get("compared"))
             return ok(
                 idempotent(ctx, request, body, lambda: service.save_comparison(ctx, body)),
                 request,

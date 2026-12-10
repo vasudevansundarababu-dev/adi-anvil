@@ -1045,7 +1045,7 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 ):
                     metric_incidents.add(incident)
             entry = {"step": step, "tool": tool, "args": args, "observation": obs}
-            if metric_protocol and on_openenv:
+            if metric_protocol:
                 if trace_identity is not None:
                     entry["studio_trace_identity"] = trace_identity
                 if isinstance(metadata, dict) and metadata.get("schema") == TELEMETRY:

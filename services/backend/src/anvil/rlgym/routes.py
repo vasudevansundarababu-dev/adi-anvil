@@ -23,6 +23,11 @@ from anvil.rlgym.common import (
     verify_signature,
 )
 from anvil.rlgym.projects import service as projects
+from anvil.rlgym.v3.archive import (
+    require_writable_project,
+    require_writable_runs,
+    require_writable_suite,
+)
 
 W = "/api/v1/workspaces/{ws}"
 STUDIO = ("studio",)
@@ -215,6 +220,7 @@ def routes():
     @r.post(W + "/rule-overrides", status_code=201)
     def override_request(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws) as ctx:
+            require_writable_project(ctx.c, ctx.ws, body.get("project_id"))
             return ok(
                 idempotent(
                     ctx,
@@ -369,6 +375,8 @@ def routes():
     def inbox_create(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws) as ctx:
             ctx.actor.require_person()
+            require_writable_project(ctx.c, ctx.ws, body.get("project_id"))
+            require_writable_suite(ctx.c, ctx.ws, body.get("suite_version_id"))
             if (
                 body.get("kind") == "environment_defect"
                 and body.get("environment_version")
@@ -433,6 +441,8 @@ def routes():
         from anvil.rlgym import actions
 
         with scope(request, ws) as ctx:
+            if body.get("kind") in ("rescore", "draft_rescore"):
+                require_writable_runs(ctx.c, ctx.ws, body.get("subject"))
             return ok(
                 idempotent(
                     ctx,
@@ -773,8 +783,37 @@ def routes():
     @r.post(W + "/templates/activations", status_code=201)
     def template_activate(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws, services=STUDIO, people=False) as ctx:
+            compiled = "bundle_sha256" in body or "metric_protocol_ref" in body
+            if compiled:
+                ctx.c.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (f"compiled-activation:{ctx.ws}:{request.headers.get('idempotency-key')}",),
+                )
 
             def run():
+                # Both activation formats share the public (workspace, template, version) identity.
+                template_key = (
+                    f"template-version:{ctx.ws}:{body.get('template_id')}:{body.get('version')}"
+                )
+                ctx.c.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (template_key,)
+                )
+                if compiled:
+                    from anvil.rlgym.v3 import compiled_bundle
+
+                    prior = ctx.c.execute(
+                        "SELECT 1 FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version::text=%s",
+                        (ctx.ws, str(body.get("template_id")), str(body.get("version"))),
+                    ).fetchone()
+                    require(
+                        not prior, "CONFLICT", "Template version already has a legacy activation"
+                    )
+                    return compiled_bundle.activate(ctx.c, ctx.ws, ctx.actor, body)
+                prior = ctx.c.execute(
+                    "SELECT 1 FROM catalog.compiled_bundles WHERE workspace_id=%s AND template_id=%s AND version::text=%s",
+                    (ctx.ws, str(body.get("template_id")), str(body.get("version"))),
+                ).fetchone()
+                require(not prior, "CONFLICT", "Template version already has a compiled activation")
                 row, created = templates.activate(ctx.c, ctx.ws, ctx.actor, body)
                 return {
                     "template_id": row["template_id"],
@@ -805,6 +844,12 @@ def routes():
     @r.get(W + "/templates/{tid}/versions/{version}")
     def template_get(ws: str, tid: str, version: int, request: Request):
         with scope(request, ws, services=STUDIO) as ctx:
+            compiled = ctx.c.execute(
+                "SELECT receipt FROM catalog.compiled_bundles WHERE workspace_id=%s AND template_id=%s AND version=%s",
+                (ctx.ws, tid, version),
+            ).fetchone()
+            if compiled:
+                return ok(compiled["receipt"], request)
             return ok(templates.get_template(ctx.c, ctx.ws, tid, version), request)
 
     @r.get(W + "/templates/{tid}/versions/{version}/workflow")

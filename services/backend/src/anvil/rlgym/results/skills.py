@@ -6,12 +6,43 @@ cases: those the suite version's G4 lookup run decided wrongly. With fewer than 
 model the profile says "not measured", never a number. Declared rubrics use approved tags and store the profile per pass.
 """
 
+import json
 import statistics
 from collections import Counter
+from functools import lru_cache
 
+from anvil.config import ROOT
 from anvil.rlgym.scoring.s7 import MODEL_SKILLS as SKILLS
 
 PROFILE_VERSION = "declared-skills.v1"
+
+
+@lru_cache(maxsize=1)
+def v3_vocabulary():
+    schema = json.loads((ROOT / "contracts/studio-v3/schemas/verdict.v1.schema.json").read_bytes())
+    return tuple(schema["properties"]["checks"]["items"]["properties"]["skills"]["items"]["enum"])
+
+
+def benchmark_profile(data):
+    profile = (data.pass_row.get("skill_profile") or {}).get("profile", {})
+    if (
+        data.manifest.get("synthetic_control") is True
+        and data.manifest.get("bundle_sha256")
+        and data.manifest.get("provider_mode") == "not_invoked"
+        and not profile
+    ):
+        return {
+            skill: {
+                "status": "unmeasured",
+                "value": None,
+                "denominator": None,
+                "reason": "No approved trace-derived skill score for this M2 fixture.",
+            }
+            for skill in v3_vocabulary()
+        }
+    return profile
+
+
 LABELS = dict(
     zip(
         SKILLS,
