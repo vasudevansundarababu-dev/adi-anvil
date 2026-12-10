@@ -539,11 +539,14 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         effects = {name: {"effect": item["effect_class"]} for name, item in physical.items()}
         from anvil.rlgym.v3 import observed_checks
 
-        handoff_source = (
-            native_handoff.source_binding(private.get("source_obligations") or {}, physical)
-            if ordinary and native_handoff.ACCEPT in steps
-            else None
-        )
+        handoff_source, linked_handoff = None, False
+        if ordinary and native_handoff.ACCEPT in steps:
+            linked_handoff = native_handoff.parent_linked(
+                physical.get(native_handoff.ACCEPT, {}), prepared[0]["environment_spec"]["body"]
+            )
+            handoff_source = native_handoff.source_binding(
+                private.get("source_obligations") or {}, physical, parent_linked=linked_handoff
+            )
         rename = private.get("rename_projection")
         presentation = (
             ordinary_rename.for_case(rename, case.model_dump(), prepared, artifact)
@@ -656,7 +659,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         actor_values, observed_routes = {}, []
         readings, read_facts, submitted, package = {}, {}, None, None
         read_receipts, attach_receipts = {}, {}
-        observed_review_queries = {}
+        observed_scoped_queries = {}
         review_query_sequences = {}
         pending_reviews = []
         packages = pins.get("review_packages_by_type", {}).get(case.application_type, {})
@@ -698,7 +701,11 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                         )
                     elif cid in semantic_checks and cid in actor_bindings:
                         result = actor_checks.submission(
-                            cid, semantic_checks[cid], actor_values, actor_bindings[cid]["clauses"]
+                            cid,
+                            semantic_checks[cid],
+                            actor_values,
+                            actor_bindings[cid]["clauses"],
+                            observed_scoped_queries=observed_scoped_queries,
                         )
                     elif cid in disposition_checks:
                         result = actor_checks.disposition_submission(
@@ -779,7 +786,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             if step in submissions:
                 required_queries = review_dependencies.get(step, {})
                 ordinary_review.require_native_review_observations(
-                    required_queries, observed_review_queries
+                    required_queries, observed_scoped_queries
                 )
                 setup = submissions[step]
                 operation_id = setup["attachment_operation_id"]
@@ -930,7 +937,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                         actor_values.update(
                             scoped_record_query.normalize(scoped, observed["output"])
                         )
-                        observed_review_queries[step] = scoped["pin"].receipt_sha256
+                        observed_scoped_queries[step] = scoped["pin"].receipt_sha256
                         review_query_sequences[step] = observed["sequence"]
                     if observed.get("ok") and domain["actions"][step].get("target_type") == "route":
                         observed_routes.append(result["facts"]["case.route"]["value"])
@@ -1106,11 +1113,14 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 sealed_calls,
                 state,
                 read_operation=read_operation,
+                parent_linked=linked_handoff,
+                actor=prepared[0]["case"]["body"] if linked_handoff else None,
+                case_sha256=case.reset_digest if linked_handoff else None,
             )
             require(
                 observed_handoff,
                 "CONTENT_BLOCKED",
-                "Native acceptance lacks its sealed case assignment and write",
+                "Native acceptance lacks its sealed case assignment, write or required parent",
             )
             handoff = {**observed_handoff, "source_obligation_sha256": source_sha256}
         needs_review = any(

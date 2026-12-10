@@ -6,6 +6,7 @@ from decimal import Decimal
 from functools import lru_cache
 
 from anvil.config import ROOT
+from anvil.rlgym.v3 import application_operands
 
 
 @lru_cache(maxsize=1)
@@ -164,16 +165,32 @@ def register_explanation(registration, postings, rows):
     return explanation(registration, postings, rows[0].get("sections"))
 
 
+def _template_check(template, check_id):
+    spec = packs().get(template.get("key"), {}).get(check_id)
+    if spec and spec.get("template_sha256", template.get("sha256")) == template.get("sha256"):
+        return spec
+    return None
+
+
 def requires_private_authority(template, check_id):
-    return check_id in _private_source_pins().get(template.get("key"), {})
+    spec = _template_check(template, check_id) or {}
+    return bool(
+        spec.get("source_citations")
+        or check_id in _private_source_pins().get(template.get("key"), {})
+    )
 
 
 def has_source_authority(template, check, inputs):
     """Check private provenance without projecting it into actor input or the grade."""
+    spec = _template_check(template, check) or {}
     pin = _private_source_pins().get(template.get("key"), {}).get(check)
+    citations = (inputs.get("source_obligations") or {}).get(check, {}).get("sources", ())
+    if (required := spec.get("source_citations")) and (
+        len(citations) != len(required) or any(item not in citations for item in required)
+    ):
+        return False
     if not pin:
         return True
-    citations = (inputs.get("source_obligations") or {}).get(check, {}).get("sources", ())
     private = inputs.get("private_source_authorities") or {}
     authorities = packs()[template["key"]][check]["sources"]
     return (
@@ -192,8 +209,28 @@ def qualified_checks(
     qualified = {}
     scoped_queries = scoped_queries or {}
     private_authorities = private_authorities or {}
-    for check_id, spec in packs().get(template.get("key"), {}).items():
+    for check_id in packs().get(template.get("key"), {}):
+        spec = _template_check(template, check_id)
+        if spec is None:
+            continue
         fields = spec["fields"]
+        if spec["method"] == "verified_record_absence":
+            if (
+                len(fields) != 1
+                or not spec.get("source_citations")
+                or not spec.get("template_sha256")
+            ):
+                continue
+            scoped = scoped_queries.get(f"read:{fields[0]}")
+            if not scoped or scoped["field"] != fields[0]:
+                continue
+            spec = {**spec, "scoped_receipt_sha256": scoped["pin"].receipt_sha256}
+        elif spec["method"] == application_operands.METHOD:
+            receipts = application_operands.verified_scope(spec, scoped_queries)
+            if receipts is None:
+                continue
+            spec = {**spec, "scoped_operand_receipts": receipts}
+
         authorities = set(spec["sources"])
         obligation = obligations.get(check_id) or {}
         citations = obligation.get("sources", ())
@@ -233,18 +270,35 @@ def qualified_checks(
     return qualified
 
 
-def submission(check_id, spec, observed, clauses):
+def submission(check_id, spec, observed, clauses, *, observed_scoped_queries=None):
     """Build a neutral A129 submission from values that the native actor already read."""
     fields = spec["fields"]
-    derive = {
-        "linked_records": scope,
-        "bounded_aggregate": trigger,
-        "independent_record_match": register_explanation,
-    }[spec["method"]]
-    value = derive(
-        *(observed.get(field) for field in fields),
-        **({"settings": spec["settings"]} if spec["settings"] else {}),
-    )
+    if spec["method"] == "verified_record_absence":
+        (field,) = fields
+        digest = spec["scoped_receipt_sha256"]
+        if (observed_scoped_queries or {}).get(f"read:{field}") != digest or observed.get(
+            field
+        ) != []:
+            return None
+        value = False
+    elif spec["method"] == application_operands.METHOD:
+        performed = observed_scoped_queries or {}
+        if any(
+            performed.get(action) != digest
+            for action, digest in spec["scoped_operand_receipts"].items()
+        ):
+            return None
+        value = application_operands.derive(spec["settings"], observed)
+    else:
+        derive = {
+            "linked_records": scope,
+            "bounded_aggregate": trigger,
+            "independent_record_match": register_explanation,
+        }[spec["method"]]
+        value = derive(
+            *(observed.get(field) for field in fields),
+            **({"settings": spec["settings"]} if spec["settings"] else {}),
+        )
     if value is None:
         return None
     return {

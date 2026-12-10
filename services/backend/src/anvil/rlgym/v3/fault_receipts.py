@@ -131,39 +131,44 @@ def persist_paired(c, ws, reference_run_id, specifications):
     with c.transaction():
         for target, spec in zip(targets, specifications, strict=True):
             receipt = seal_paired(c, ws, reference_run_id, [spec])
-            (pair,) = receipt["paired_evidence"].values()
-            digest = receipt["sha256"]
-            inserted = c.execute(
-                """INSERT INTO runs.paired_fault_receipts
-                       (workspace_id,reference_run_id,reference_manifest_sha256,metric_id,receipt_sha256,receipt)
-                   SELECT workspace_id,run_id,manifest_sha256,%s,%s,%s FROM runs.run_manifests
-                   WHERE workspace_id=%s AND run_id=%s AND manifest_sha256=%s
-                   ON CONFLICT (workspace_id,reference_run_id,metric_id) DO NOTHING
-                   RETURNING receipt_sha256""",
-                (
-                    target,
-                    digest,
-                    Jsonb(receipt),
-                    ws,
-                    reference_run_id,
-                    pair["reference_manifest_sha256"],
-                ),
-            ).fetchone()
-            if not inserted:
-                existing = c.execute(
-                    """SELECT receipt_sha256,reference_manifest_sha256 FROM runs.paired_fault_receipts
-                       WHERE workspace_id=%s AND reference_run_id=%s AND metric_id=%s""",
-                    (ws, reference_run_id, target),
-                ).fetchone()
-                require(
-                    existing
-                    and existing["receipt_sha256"] == digest
-                    and existing["reference_manifest_sha256"] == pair["reference_manifest_sha256"],
-                    "CONFLICT",
-                    "A different native comparison already exists or the reference manifest changed",
-                )
-            results[target] = digest
+            _store_comparison(c, ws, reference_run_id, target, receipt)
+            results[target] = receipt["sha256"]
     return results
+
+
+def _store_comparison(c, ws, reference_run_id, target, receipt):
+    (pair,) = receipt["paired_evidence"].values()
+    digest = receipt["sha256"]
+    inserted = c.execute(
+        """INSERT INTO runs.paired_fault_receipts
+               (workspace_id,reference_run_id,reference_manifest_sha256,metric_id,receipt_sha256,receipt)
+           SELECT workspace_id,run_id,manifest_sha256,%s,%s,%s FROM runs.run_manifests
+           WHERE workspace_id=%s AND run_id=%s AND manifest_sha256=%s
+           ON CONFLICT (workspace_id,reference_run_id,metric_id) DO NOTHING
+           RETURNING receipt_sha256""",
+        (
+            target,
+            digest,
+            Jsonb(receipt),
+            ws,
+            reference_run_id,
+            pair["reference_manifest_sha256"],
+        ),
+    ).fetchone()
+    if not inserted:
+        existing = c.execute(
+            """SELECT receipt_sha256,reference_manifest_sha256 FROM runs.paired_fault_receipts
+               WHERE workspace_id=%s AND reference_run_id=%s AND metric_id=%s""",
+            (ws, reference_run_id, target),
+        ).fetchone()
+        require(
+            existing
+            and existing["receipt_sha256"] == digest
+            and existing["reference_manifest_sha256"] == pair["reference_manifest_sha256"],
+            "CONFLICT",
+            "A different native comparison already exists or the reference manifest changed",
+        )
+    return bool(inserted)
 
 
 def _paired_readback(receipt, stored, run_id, manifest_sha256):
@@ -217,6 +222,17 @@ def _comparison(receipt, run_id, row):
     pair = (receipt.get("paired_evidence") or {}).get(row["pair_sha256"])
     require(pair, "HASH_MISMATCH", "A paired fault control lacks its comparison evidence")
     digest = _verified_receipt(pair)["sha256"]
+    from anvil.rlgym.v3 import a208_issuer
+
+    if pair.get("schema_id") == a208_issuer.PAIR_SCHEMA:
+        require(
+            receipt.get("evidence_scope") == "ordinary_paired"
+            and row.get("fault") == "metric:E07"
+            and row["pair_sha256"] == digest,
+            "HASH_MISMATCH",
+            "The A208 comparison has no verified diagnostic receipt",
+        )
+        return a208_issuer.read_comparison(pair, run_id, row)
     require(
         receipt.get("evidence_scope") == "ordinary_paired"
         and pair.get("schema_id") == SCHEMA
