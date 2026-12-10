@@ -25,3 +25,14 @@ artifacts/morning-demo/
 .DS_Store
 
 # Commit original synthetic fixtures, source, specifications and lockfiles.
+
+# Credentials and operator evidence are kept outside review branches.
+*.key
+*.pem
+*.p12
+*.pfx
+*.token
+.tokens/
+credentials.json
+M6-EVIDENCE/
+evidence-store/
