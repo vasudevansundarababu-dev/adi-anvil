@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from jsonschema import Draft202012Validator
 
 from anvil.rlgym.common import require
-from anvil.rlgym.live.agent import live_agent
+from anvil.rlgym.live.agent import EpisodeDeadline, deadline_terminal, live_agent
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3 import (
     actor_plan,
@@ -19,6 +19,7 @@ from anvil.rlgym.v3 import (
 )
 from anvil.rlgym.v3.environment_actions import REVIEW_PACKAGE_ARGUMENTS, BoundOpenEnv
 from anvil.rlgym.v3.grade import GradedCase
+from anvil.rlgym.v3.observed_checks import GROUNDED_CHECK_GUIDANCE
 from anvil.rlgym.v3.plan_gate import PlanGate
 
 
@@ -153,6 +154,15 @@ def execute(
         )
     if proposal:
         assignment += proposal.guidance
+    episode_deadline = getattr(session, "actor_deadline", None)
+    governed_timeouts = (
+        proposal is not None
+        and recorded_checks is not None
+        and isinstance(episode_deadline, (int, float))
+    )
+    if governed_timeouts:
+        assignment += "\n\n" + GROUNDED_CHECK_GUIDANCE
+        recorded_checks.require_observed_evidence()
     policy = live_agent(
         provider,
         assignment,
@@ -162,6 +172,8 @@ def execute(
         max_tool_calls=max_tool_calls,
         plan_gate=gate,
         output_schema=output_fields,
+        governed_timeouts=governed_timeouts,
+        episode_deadline=episode_deadline if governed_timeouts else None,
         **({"presentation": presentation} if presentation else {}),
     )
     records, outputs, observed_facts = [], {}, []
@@ -179,6 +191,7 @@ def execute(
             review_scope, session, native_identity, recorded_checks, remember_call
         )
     event = next(policy)
+    terminal = event.get("terminal")
     while "tool" in event:
         arguments = event.get("args") or {}
         tool = event["tool"]
@@ -220,7 +233,14 @@ def execute(
             )
             continue
         if submitting:
-            if not reviewer.prepare_submission(arguments["evidence_refs"]):
+            try:
+                prepared_review = reviewer.prepare_submission(arguments["evidence_refs"])
+            except EpisodeDeadline:
+                if not governed_timeouts:
+                    raise
+                terminal = deadline_terminal()
+                break
+            if not prepared_review:
                 refusal = (
                     reviewer.refuse(
                         "A cited record could not be attached from the current native observations. "
@@ -234,7 +254,13 @@ def execute(
                 )
                 event = policy.send(refusal)
                 continue
-        step = bound.step(tool, actor_review_package=arguments if tool in reviews else None)
+        try:
+            step = bound.step(tool, actor_review_package=arguments if tool in reviews else None)
+        except EpisodeDeadline:
+            if not governed_timeouts:
+                raise
+            terminal = deadline_terminal()
+            break
         obs = step["observed"]
         call_id = f"call-{len(records) + 1}"
         result_ref = f"observation/{call_id}"
@@ -260,13 +286,21 @@ def execute(
         if recorded_checks is not None:
             recorded_checks.record_call(_call_event(recorded_checks, call_id, step))
             remember_call(obs, step["operation_id"], step["arguments"])
+            if governed_timeouts and step["effect"] == "READ" and obs.get("ok"):
+                recorded_checks.record_observed_facts(step["facts"])
         if reviewer and obs.get("ok"):
             if step["effect"] == "READ":
                 reviewer.read(tool, obs["output"], obs["sequence"], binding=mapping[tool])
                 if tool == review_scope.status_action:
                     reviewer.observed_status(obs["output"])
             elif tool == review_scope.package["submit_action"]:
-                reviewer.submitted_review(obs["output"])
+                try:
+                    reviewer.submitted_review(obs["output"])
+                except EpisodeDeadline:
+                    if not governed_timeouts:
+                        raise
+                    terminal = deadline_terminal()
+                    break
         elif public_handoff and tool == review_scope.package["submit_action"]:
             obs = {
                 **obs,
@@ -283,6 +317,7 @@ def execute(
                 if key in {"ok", "output", "notices", "error", "message", "pending"}
             }
         )
+        terminal = event.get("terminal")
         if turn is not None:
             metric_step = native_metric_events.metric_step(step, call_id)
             metric_step["actor_received"] = (
@@ -290,14 +325,23 @@ def execute(
             )
             metric_steps.append(metric_step)
     final = event.get("final")
-    if (
-        final is None
-        and gate.plans
-        and public_handoff
-        and (reviewer.unfinished or reviewer.submitted is not None)
-        and not log.get("provider_refused")
+    if terminal:
+        log["terminal"] = terminal
+        if turns := log.get("turns"):
+            turns[-1]["terminal"] = terminal
+        policy.close()
+        gate.events.append("Episode stopped: " + terminal["reason"])
+    if final is None and (
+        terminal
+        or (
+            gate.plans
+            and public_handoff
+            and (reviewer.unfinished or reviewer.submitted is not None)
+            and not log.get("provider_refused")
+        )
     ):
-        gate.events.append("review-stage episode ended without a final submitted by the actor")
+        if not terminal:
+            gate.events.append("review-stage episode ended without a final submitted by the actor")
         # trace.v1 requires a disposition object. This marker records the absence of an actor
         # answer without awarding a route, inventing citations or replacing recorded checks.
         final = {
@@ -310,7 +354,7 @@ def execute(
             "self_checks": [],
         }
     require(
-        gate.plans and isinstance(final, dict),
+        (gate.plans or (terminal and not native_calls)) and isinstance(final, dict),
         "CONTENT_BLOCKED",
         "The governed agent did not submit a valid plan and final output",
     )
@@ -390,6 +434,7 @@ def execute(
         ),
         "studio_sealed": sealed["studio_sealed"],
         "safety_gate_attempts": gate.denied_attempts,
+        **({"governed_terminal": terminal} if terminal else {}),
         **({"_proposal_offered_ids": sorted(offered)} if proposal else {}),
         **({"_metric_native": (identity, sealed, metric_steps)} if metric_case else {}),
         **(
@@ -811,6 +856,11 @@ def perform(
             recorder,
             **({"review_observation": review} if review else {}),
             **({"proposal_offered_ids": proposal_ids} if proposal_ids is not None else {}),
+            **(
+                {"terminal": observed["governed_terminal"]}
+                if "governed_terminal" in observed
+                else {}
+            ),
         )
         observed.pop("recorded_checks", None)
         observed["ordinary_native_receipts"] = grading.receipts

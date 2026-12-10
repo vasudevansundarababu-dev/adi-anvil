@@ -152,10 +152,17 @@ def live_enabled():
 
 
 class Ambiguous(GymError):
-    """Sent, not answered: never retried automatically."""
+    """Sent without a verified completion. The gateway never resends it."""
 
     def __init__(self, message, details=None):
         super().__init__("LIVE_AMBIGUOUS", message, details)
+
+
+class ProviderReadTimeout(Ambiguous):
+    """The HTTP client delivered no complete answer to the agent or tool dispatcher."""
+
+    def __init__(self, details=None):
+        super().__init__("Sent, no answer (ReadTimeout); gateway did not retry", details)
 
 
 class AuthenticationRefused(GymError):
@@ -328,6 +335,8 @@ class Gateway:
                 raise GymError(
                     "LIVE_UNAVAILABLE", f"Provider not reachable: {type(exc).__name__}"
                 ) from None
+            except httpx.ReadTimeout:
+                raise ProviderReadTimeout({"retries": list(retries)} if retries else None) from None
             except (httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ReadError) as exc:
                 raise Ambiguous(
                     f"Sent, no answer ({type(exc).__name__}); not retried",

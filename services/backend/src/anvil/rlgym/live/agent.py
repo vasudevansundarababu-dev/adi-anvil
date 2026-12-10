@@ -4,8 +4,8 @@
 The model sees only what a candidate sees: the task's instructions (built from the actor payload, D-007), the application it reviews (Studio's images), the
 declared operations and the observations. It answers with one JSON action per turn. Each model call goes through
 `LiveCaller`, which checks the caps before the call (its maximum cost), records the call with its tokens and cost,
-and stops the episode at a cap or on an ambiguous dispatch (never retried; D-058: a connect timeout, where nothing
-was sent, is retried once).
+and stops on an ambiguous dispatch. D-058 permits one connect retry before a request is sent. An explicitly
+enabled governed episode may also request one new completion after an unanswered read timeout and fresh holds.
 """
 
 import hashlib
@@ -17,7 +17,7 @@ import psycopg
 
 from anvil.rlgym.common import GymError, system_scope
 from anvil.rlgym.live import approvals, final_reader, pacing
-from anvil.rlgym.live.gateway import Ambiguous, parse_json
+from anvil.rlgym.live.gateway import Ambiguous, ProviderReadTimeout, parse_json
 from anvil.rlgym.v3.plan_gate import MALFORMED_PLAN, SUBMIT_PLAN, validator
 
 _HEAD = (
@@ -127,6 +127,30 @@ class EpisodeCapReached(GymError):
         super().__init__("LIVE_EPISODE_CAP", message)
 
 
+class EpisodeDeadline(TimeoutError):
+    """The owner's episode time budget has elapsed."""
+
+
+class EpisodeStopped(Exception):
+    """The governed actor cannot safely continue after a provider read timeout."""
+
+    def __init__(self, message, retry_status=None):
+        super().__init__(message)
+        self.retry_status = retry_status
+
+
+def timeout_terminal(code, reason):
+    return {"code": code, "reason": reason}
+
+
+def deadline_terminal():
+    return timeout_terminal(
+        "episode_deadline",
+        "The episode time limit is up. Stop calling tools or recording checks. "
+        "Gym will grade the evidence recorded before time ran out.",
+    )
+
+
 class LiveCaller:
     """One episode's model calls against one approval: caps checked first, every call recorded."""
 
@@ -144,12 +168,16 @@ class LiveCaller:
         before_dispatch=None,
         deadline=None,
         episode_try=None,
+        allow_read_timeout_retry=False,
     ):
         self.gateway, self.ws, self.run_id, self.episode_id = gateway, ws, run_id, episode_id
         # E-017: the lane (model) and every live lane's per-run cap, for the fair share of the run budget.
         self.system_id, self.lane_caps = system_id, lane_caps
         self.before_dispatch, self.deadline = before_dispatch, deadline
         self.episode_try = episode_try
+        self.allow_read_timeout_retry = allow_read_timeout_retry
+        self._read_timeout_retried = False
+        self.read_timeout_events = []
         self.model, self.live, self.use = model, model["live"], use
         self.params = self.live.get("params") or {}
         self.max_out = int(self.params.get("max_output_tokens") or 1024)
@@ -195,6 +223,43 @@ class LiveCaller:
             )
 
     def __call__(self, messages):
+        try:
+            return self._call_once(messages)
+        except ProviderReadTimeout:
+            if not self.allow_read_timeout_retry:
+                raise
+            if self._read_timeout_retried:
+                raise EpisodeStopped(
+                    "The provider did not answer in time and the episode already used its one retry.",
+                    "already_used",
+                ) from None
+        # The ambiguous request was conservatively charged by _call_once. No answer reached
+        # live_agent, so it could not have dispatched a tool. Recheck all limits for a fresh hold.
+        self._read_timeout_retried = True
+        retry = {"reason": "ReadTimeout", "outcome": "not_dispatched"}
+        self.read_timeout_events.append(retry)
+        try:
+            result = self._call_once(messages)
+        except ProviderReadTimeout:
+            retry["outcome"] = "read_timeout"
+            raise EpisodeStopped(
+                "The provider did not answer in time on either request. No action was applied from those requests.",
+                "read_timeout_again",
+            ) from None
+        except (CapReached, EpisodeCapReached):
+            raise EpisodeStopped(
+                "The provider did not answer in time. The remaining approved spend did not allow a retry.",
+                "spend_cap",
+            ) from None
+        except EpisodeDeadline:
+            raise EpisodeStopped(
+                "The provider did not answer before the episode deadline. No retry was sent.",
+                "deadline",
+            ) from None
+        retry["outcome"] = "answered"
+        return result
+
+    def _call_once(self, messages):
         timeout_s = int(self.params.get("timeout_s") or 60)
 
         def remaining():
@@ -205,12 +270,12 @@ class LiveCaller:
                 return timeout_s
             seconds = min(timeout_s, int(remaining()))
             if seconds <= 0:
-                raise TimeoutError("episode deadline reached before provider dispatch")
+                raise EpisodeDeadline("episode deadline reached before provider dispatch")
             return seconds
 
         def pace_sleep(seconds):
             if self.deadline is not None and seconds >= remaining():
-                raise TimeoutError("episode deadline reached while waiting for provider pacing")
+                raise EpisodeDeadline("episode deadline reached while waiting for provider pacing")
             time.sleep(seconds)
 
         est_in = sum(len(m["content"]) for m in messages) // 3 + 50  # conservative token estimate
@@ -474,6 +539,8 @@ def live_agent(
     subject=None,
     plan_gate=None,
     presentation=None,
+    governed_timeouts=False,
+    episode_deadline=None,
 ):
     """The model's turns as a policy generator. `operations`: [{"operation_id", "input_schema"?}] or names.
     D-169: `max_tool_calls` is the run's one tool-call limit (runs/limits.py; no default here). The agent is told it,
@@ -557,7 +624,23 @@ def live_agent(
     for _ in range(turn_guard(max_tool_calls)):
         started = time.monotonic()
         try:
+            if episode_deadline is not None and time.monotonic() >= episode_deadline:
+                raise EpisodeDeadline("The episode ended before the next model call.")
             out = call(messages)
+        except (EpisodeDeadline, EpisodeStopped) as exc:
+            if not governed_timeouts:
+                raise
+            terminal = (
+                deadline_terminal()
+                if isinstance(exc, EpisodeDeadline)
+                else timeout_terminal("provider_read_timeout", str(exc))
+            )
+            if isinstance(exc, EpisodeStopped) and exc.retry_status:
+                terminal["retry_status"] = exc.retry_status
+            if log is not None:
+                log["terminal"] = terminal
+            yield {"final": None, "terminal": terminal}
+            return
         except Exception as exc:
             if log is not None and plan_gate is not None:
                 log["failed_call"] = {
@@ -603,6 +686,15 @@ def live_agent(
                 turn["retries"] = list(out.retries)
                 log["connect_retries"] = log.get("connect_retries", 0) + len(out.retries)
             log["turns"].append(turn)
+        if episode_deadline is not None and time.monotonic() >= episode_deadline:
+            terminal = deadline_terminal()
+            if turn is not None:
+                turn["parsed"] = "after_episode_deadline"
+                turn["observation_shown"] = terminal["reason"]
+            if log is not None:
+                log["terminal"] = terminal
+            yield {"final": None, "terminal": terminal}
+            return
         action = None if refused else parse_json(out.text)
         if presentation and isinstance(action, dict):
             try:

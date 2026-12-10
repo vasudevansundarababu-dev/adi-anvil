@@ -17,6 +17,11 @@ from anvil.rlgym.v3.review_state import _time
 
 SUBMIT_CHECK = "submit_check"
 DESCRIPTION = "Record a check result and its supporting references for the active plan."
+GROUNDED_CHECK_GUIDANCE = (
+    "For submit_check, facts_used must list the exact field IDs established by successful reads "
+    "(for example, case.subject_party_id), including all fields the check needs. Use the actual "
+    "typed result in value. Leave unsupported checks unsubmitted if a read fails or data is missing."
+)
 
 
 @lru_cache(maxsize=1)
@@ -94,6 +99,15 @@ class RecordedChecks:
         self._reviews = {}
         self._native_review_checks = set()
         self._metric_denials = []
+        self._grounded = False
+        self._observed_fields = set()
+
+    def require_observed_evidence(self):
+        self._grounded = True
+
+    def record_observed_facts(self, facts):
+        """Record field IDs only from the worker's successful bound read projections."""
+        self._observed_fields.update(facts)
 
     def reserve_native_review(self, action_id):
         self._native_review_checks.add(self.domain["actions"][action_id]["target"])
@@ -134,6 +148,8 @@ class RecordedChecks:
                 "blocked": True,
                 "notices": ["The active plan does not declare this check."],
             }
+        if self._grounded and (refusal := self._grounding_refusal(action, result)):
+            return {"ok": False, "blocked": True, "notices": [refusal]}
         self._events.append(
             {
                 "case_id": self.case_id,
@@ -149,6 +165,18 @@ class RecordedChecks:
         )
         self._results[cid] = deepcopy(result)
         return {"ok": True, "output": {"check_id": cid, "recorded": True}}
+
+    def _grounding_refusal(self, action, result):
+        required = set(action["fields"])
+        if not required <= self._observed_fields:
+            return "Required evidence is missing from successful reads. Leave this check unsubmitted until available."
+        cited = set(result["facts_used"])
+        if not cited or not cited <= self._observed_fields or not required <= cited:
+            return (
+                "Use exact field IDs from successful reads in facts_used and include all fields needed "
+                "for the check. A failed read or a prose note is not evidence."
+            )
+        return None
 
     def record_metric_denial(self, gate_id):
         self._metric_denials.append({"gate_id": gate_id, "offset": len(self._events)})

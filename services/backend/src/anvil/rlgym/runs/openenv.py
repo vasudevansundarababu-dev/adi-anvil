@@ -35,6 +35,7 @@ KIND = "studio-openenv"
 MODE = "openenv_http"
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 READY_WAIT_S = 90
+GOVERNED_SEAL_GRACE_S = 20
 PATH = re.compile(r"^/[A-Za-z0-9._/-]*$")
 
 # Runs inside the container with its own Python (standard library only). One JSON request per line in, one JSON
@@ -201,13 +202,20 @@ def resolve(c, vid, env, content_at_reset=False):
 
 
 def start_container(
-    label, image_id, *, fixture_review=None, ordinary_review=None, metric_events=None, withheld=None
+    label,
+    image_id,
+    *,
+    fixture_review=None,
+    ordinary_review=None,
+    metric_events=None,
+    withheld=None,
+    deadline_profile=None,
 ):
-    """A no-network instance running the image's own server (its default entrypoint)."""
+    """A no-network instance running the qualified image's native server."""
     name = f"rlgym-{label}-{uuid.uuid4().hex[:6]}"
     private = []
     require(
-        not (fixture_review and (ordinary_review or metric_events or withheld)),
+        not (fixture_review and (ordinary_review or metric_events or withheld or deadline_profile)),
         "CONTENT_BLOCKED",
         "Ordinary runtime inputs and fixture reviewer inputs cannot share an instance",
     )
@@ -287,6 +295,12 @@ def start_container(
                 f"SIMULATOR_WITHHELD_INPUTS_SHA256={digest}",
             ]
         )
+    command = []
+    if deadline_profile:
+        from anvil.rlgym.v3 import episode_deadline_profile
+
+        options, command = episode_deadline_profile.launch_options(deadline_profile, image_id)
+        private.extend(options)
     proc = images._run(
         [
             "run",
@@ -314,6 +328,7 @@ def start_container(
             f"SIMULATOR_INSTANCE_ID={uuid.uuid4()}",
             *private,
             image_id,
+            *command,
         ],
         timeout=60,
     )
@@ -382,6 +397,7 @@ def start_instance(
     ordinary_review=None,
     metric_events=None,
     withheld=None,
+    deadline_profile=None,
 ):
     """Start the run's instance and admit it. Raises GymError HASH_MISMATCH (refused, differences listed) or
     RuntimeError (infrastructure); the container is removed on any failure."""
@@ -398,11 +414,20 @@ def start_instance(
     if withheld:
         require(content_at_reset, "CONTENT_BLOCKED", "Native withholding needs content reset")
         options["withheld"] = withheld
+    if deadline_profile:
+        require(content_at_reset, "CONTENT_BLOCKED", "Episode deadline profile needs content reset")
+        options["deadline_profile"] = deadline_profile
     container = start_container(run_id, image_id, **options)
     bridge = None
     try:
         bridge = Bridge(container, rec["port"], time.monotonic() + READY_WAIT_S)
         readiness = wait_ready(bridge, rec["ready_path"])
+        if deadline_profile:
+            from anvil.rlgym.v3 import episode_deadline_profile
+
+            episode_deadline_profile.verify_echo(
+                deadline_profile, readiness.get(episode_deadline_profile.FIELD)
+            )
         mismatches = admit(env, rec, readiness, content_at_reset)
         if mismatches:
             raise GymError(
@@ -461,10 +486,15 @@ class OpenEnvSession:
         library_revision=None,
         *,
         metric_events_bound=False,
+        deadline_profile=None,
+        governed_deadline=False,
     ):
         self.rec = rec
         self.metric_events_bound = metric_events_bound
-        self.bridge = bridge or Bridge(container, rec["port"], deadline)
+        self.deadline_profile = deadline_profile
+        self.actor_deadline = deadline if governed_deadline else None
+        transport_deadline = deadline + GOVERNED_SEAL_GRACE_S if governed_deadline else deadline
+        self.bridge = bridge or Bridge(container, rec["port"], transport_deadline)
         self.generation = None
         self.episode = None
         # E-012: the pinned library revision ({revision_id, sha256, …}) every reset asks for; None: an empty reset.
@@ -531,6 +561,12 @@ class OpenEnvSession:
             self.content = body.get("content")
             out, served = self._reset()
             obs = out.get("observation") or {}
+            if self.deadline_profile:
+                from anvil.rlgym.v3 import episode_deadline_profile
+
+                episode_deadline_profile.verify_echo(
+                    self.deadline_profile, obs.get(episode_deadline_profile.FIELD)
+                )
             if not obs.get("ready"):
                 return {"ok": False, "error": "environment not ready after reset"}
             self.generation, self.episode = obs.get("reset_generation"), obs.get("episode_id")
@@ -566,6 +602,10 @@ class OpenEnvSession:
                 ),
             }
         if op == "call":
+            if self.actor_deadline is not None and time.monotonic() >= self.actor_deadline:
+                from anvil.rlgym.live.agent import EpisodeDeadline
+
+                raise EpisodeDeadline("Episode deadline reached before simulator dispatch.")
             out = self.bridge.call(
                 "POST",
                 "/step",
@@ -614,6 +654,15 @@ class OpenEnvSession:
                 }
             if 400 <= (status or 0) < 500:
                 err = out.get("body") or {}
+                if (
+                    self.actor_deadline is not None
+                    and status == 409
+                    and err.get("code") == "CONFLICT"
+                    and (err.get("details") or {}).get("limit") == "wall_seconds"
+                ):
+                    from anvil.rlgym.live.agent import EpisodeDeadline
+
+                    raise EpisodeDeadline("Studio reached the native episode deadline.")
                 return {
                     "ok": False,
                     "error": err.get("code") or f"http_{status}",

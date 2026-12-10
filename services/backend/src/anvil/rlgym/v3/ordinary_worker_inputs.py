@@ -66,7 +66,14 @@ class Material:
     actor_procedure: dict | None = None
 
     def grade(
-        self, trace, outputs, recorder, *, review_observation=None, proposal_offered_ids=None
+        self,
+        trace,
+        outputs,
+        recorder,
+        *,
+        review_observation=None,
+        proposal_offered_ids=None,
+        terminal=None,
     ):
         require(
             bool(self.actor_procedure) == (proposal_offered_ids is not None),
@@ -88,6 +95,7 @@ class Material:
             review_observation=review_observation,
             handoff_scope=self.review,
             proposal_offered_ids=proposal_offered_ids,
+            **({"terminal": terminal} if terminal else {}),
         )
 
 

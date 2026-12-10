@@ -417,6 +417,13 @@ def start(ctx, body, check, *, launch_key=None):
             "ADMISSION_REFUSED",
             "Every selected case needs verified ordinary grading before live admission",
         )
+    deadline_profile = None
+    if live and frozen.get("owner_paid"):
+        from anvil.rlgym.v3 import episode_deadline_profile
+
+        deadline_profile = episode_deadline_profile.build(
+            ctx.ws, suite["id"], frozen["environment"], timeout * 60
+        )
     run_id = runs._next_id(ctx.c)
     model_set = {
         "members": [{"system_id": item["system_id"], "version": item["version"]} for item in models]
@@ -492,6 +499,7 @@ def start(ctx, body, check, *, launch_key=None):
             "seed_family": env["seed_family"],
             "seed_sha256": env["seed_sha256"],
         },
+        **({"episode_deadline_profile": deadline_profile} if deadline_profile else {}),
         "data_plan": {"case_ids": [case.case_id for case in bundle.cases]},
         **(
             {"suite_scope": frozen["suite_scope"], "enterprise_metrics": frozen["protocol"]}

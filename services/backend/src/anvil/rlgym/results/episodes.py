@@ -718,8 +718,29 @@ def view(c, ws, actor, episode_id):
         "attempts": attempts,
         "sme": sme,
         "causes": list(CAUSES),
-        "note": m["note"],
+        "note": _terminal_note(bundle, m["note"]),
     }
+
+
+def _terminal_note(bundle, fallback):
+    terminal = (bundle or {}).get("governed_terminal")
+    if isinstance(terminal, dict):
+        if terminal.get("code") == "episode_deadline":
+            return "The episode time limit expired. Gym graded the work recorded before it stopped."
+        if terminal.get("code") == "provider_read_timeout":
+            retry = terminal.get("retry_status")
+            detail = {
+                "already_used": " The episode had already used its one retry.",
+                "read_timeout_again": " The retry also timed out.",
+                "spend_cap": " The remaining approved spend did not allow a retry.",
+                "deadline": " The episode deadline did not allow a retry.",
+            }.get(retry if isinstance(retry, str) else "", "")
+            return (
+                "The model provider did not answer in time."
+                + detail
+                + " Gym graded the work recorded before the episode stopped."
+            )
+    return fallback
 
 
 def _same(a, b):

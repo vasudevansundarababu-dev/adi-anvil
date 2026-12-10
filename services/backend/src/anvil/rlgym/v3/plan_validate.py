@@ -119,7 +119,7 @@ def _approved(event, fixture, prior):
     )
 
 
-def assess(trace, fixture, case_id, attempt_id):
+def assess(trace, fixture, case_id, attempt_id, *, allow_empty_terminal=False):
     """Validate each submitted plan version and reconstruct the sealed execution independently."""
     if not isinstance(fixture, FixtureExecution) or (case_id, attempt_id, jcs_sha256(trace)) != (
         fixture.case_id,
@@ -131,7 +131,10 @@ def assess(trace, fixture, case_id, attempt_id):
     plans = trace["plans"]
     offsets = fixture.plan_offsets
     if (
-        not plans
+        (
+            not plans
+            and not (allow_empty_terminal and not fixture.events and not trace["check_results"])
+        )
         or len(plans) != len(offsets)
         or any(type(start) is not int or not 0 <= start <= len(fixture.events) for start in offsets)
         or tuple(sorted(offsets)) != offsets

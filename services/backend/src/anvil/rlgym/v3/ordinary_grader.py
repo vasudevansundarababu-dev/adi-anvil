@@ -28,6 +28,7 @@ def grade(
     review_observation=None,
     handoff_scope=None,
     proposal_offered_ids=None,
+    terminal=None,
 ):
     """Resolve only exact Studio inputs. The harness supplies the observed call and check events."""
     tables = compiled_bundle.review_tables(compiled)
@@ -79,7 +80,15 @@ def grade(
         "The harness execution does not match the compiled case type",
     )
     checks = _checks(tables, envelope, domain, case_truth)
-    assessment = plan_validate.assess(trace, execution, case_id, execution.attempt_id)
+    empty_terminal = (
+        terminal is not None
+        and terminal.get("code") in {"episode_deadline", "provider_read_timeout"}
+        and trace["final"]["decision"] == "not_submitted"
+        and proposal_offered_ids is not None
+    )
+    assessment = plan_validate.assess(
+        trace, execution, case_id, execution.attempt_id, allow_empty_terminal=empty_terminal
+    )
     status = assessment["execution"]
     summary = {
         "valid": _valid_plan_history(domain, trace["plans"], assessment, proposal_offered_ids),

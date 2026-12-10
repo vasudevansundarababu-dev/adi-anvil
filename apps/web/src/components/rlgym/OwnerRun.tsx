@@ -122,6 +122,7 @@ function Selection({
   const [limits, setLimits] = useState<Record<string, Limits>>({});
   const [attempts, setAttempts] = useState('1');
   const [budget, setBudget] = useState('');
+  const [timeoutMinutes, setTimeoutMinutes] = useState('10');
   const [starting, setStarting] = useState(false);
   const [quote, setQuote] = useState<{ key: string; value: Forecast } | null>(null);
   const [quoteError, setQuoteError] = useState<{ key: string; error: GymApiError } | null>(null);
@@ -137,6 +138,9 @@ function Selection({
     Number.isInteger(Number(attempts)) &&
     Number(attempts) >= 1 &&
     Number(attempts) <= 10 &&
+    Number.isInteger(Number(timeoutMinutes)) &&
+    Number(timeoutMinutes) >= 1 &&
+    Number(timeoutMinutes) <= 120 &&
     Number(budget) > 0 &&
     selected.every((model) => {
       const limit = limits[modelKey(model)];
@@ -166,7 +170,7 @@ function Selection({
     },
     attempts: Number(attempts),
     budget_usd: Number(budget),
-    episode_timeout_min: 10,
+    episode_timeout_min: Number(timeoutMinutes),
     infra_retries: 0,
   };
   const key = eligible ? JSON.stringify(body) : null;
@@ -298,6 +302,16 @@ function Selection({
                 step="0.01"
                 value={budget}
                 onChange={(e) => setBudget(e.target.value)}
+              />
+            </label>
+            <label>
+              Timeout per episode (min)
+              <input
+                type="number"
+                min={1}
+                max={120}
+                value={timeoutMinutes}
+                onChange={(e) => setTimeoutMinutes(e.target.value)}
               />
             </label>
           </div>

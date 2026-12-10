@@ -125,6 +125,8 @@ test('owner selects a subset and limits, reviews the current quote, and starts t
   await page.goto(`${baseURL}/gym/runs/new`);
   await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption(project);
   await expect(page.getByText('16 of 16 cases selected')).toBeVisible();
+  const timeout = page.getByLabel('Timeout per episode (min)', { exact: true });
+  await expect(timeout).toHaveValue('10');
   const start = page.getByRole('button', { name: 'Start run' });
   await expect(start).toBeDisabled();
   await page.getByRole('button', { name: 'Clear all cases' }).click();
@@ -133,6 +135,9 @@ test('owner selects a subset and limits, reviews the current quote, and starts t
   await page.getByLabel('Reviewed model v2', { exact: true }).check();
   await page.getByLabel('Episode cap (USD)', { exact: true }).fill('0.08');
   await page.getByLabel('Maximum output tokens per call', { exact: true }).fill('320');
+  await timeout.fill('121');
+  await expect(start).toBeDisabled();
+  await timeout.fill('12');
   await page.getByLabel('Attempts per case and model', { exact: true }).fill('2');
   await page.getByLabel('Budget cap (USD)', { exact: true }).fill('4');
   await expect(page.getByText('4 episodes · projected $0.32')).toBeVisible();
@@ -169,6 +174,7 @@ test('owner selects a subset and limits, reviews the current quote, and starts t
     suite_version_id: suite,
     case_ids: ['case-02', 'case-09'],
     attempts: 2,
+    episode_timeout_min: 12,
     budget_usd: 3.99,
     model_set: {
       members: [

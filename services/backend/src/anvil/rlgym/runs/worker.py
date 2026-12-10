@@ -19,7 +19,7 @@ from tempfile import TemporaryDirectory
 import psycopg
 from psycopg.types.json import Jsonb
 
-from anvil.rlgym.common import GymError, emit, set_scope, system_scope
+from anvil.rlgym.common import GymError, emit, require, set_scope, system_scope
 from anvil.rlgym.enterprise_metrics import (
     LEDGER_TOOLS,
     TELEMETRY,
@@ -555,6 +555,20 @@ def lanes_on():
 
 
 def _start_openenv(c, ws, manifest, label, env, image, at_reset):
+    options = {}
+    if deadline_profile := manifest.get("episode_deadline_profile"):
+        from anvil.rlgym.v3 import episode_deadline_profile
+
+        require(
+            manifest.get("governed_v3") and manifest.get("execution_mode") == "live",
+            "CONTENT_BLOCKED",
+            "The episode deadline profile requires a governed live run",
+        )
+        expected = episode_deadline_profile.build(
+            ws, manifest["suite"]["id"], env, deadline_profile["wall_seconds"]
+        )
+        episode_deadline_profile.verify_echo(expected, deadline_profile)
+        options["deadline_profile"] = deadline_profile
     if manifest.get("governed_v3"):
         from anvil.rlgym.v3 import governed_worker, native_metric_events, withheld_control
 
@@ -563,7 +577,6 @@ def _start_openenv(c, ws, manifest, label, env, image, at_reset):
         withheld = governed_worker.private_withheld_inputs(c, ws, manifest, env)
         if review or metrics or withheld:
             with TemporaryDirectory(prefix="adi-ordinary-runtime-") as private:
-                options = {}
                 if review:
                     path = Path(private, "review.json")
                     path.write_bytes(review[0])
@@ -578,7 +591,7 @@ def _start_openenv(c, ws, manifest, label, env, image, at_reset):
                 return openenv.start_instance(
                     label, env, image["local_image_id"], at_reset, **options
                 )[0]
-    return openenv.start_instance(label, env, image["local_image_id"], at_reset)[0]
+    return openenv.start_instance(label, env, image["local_image_id"], at_reset, **options)[0]
 
 
 def _start_lane_instance(c, ws, lane):
@@ -807,6 +820,8 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
         )
     caller = None
     resolved_grading = None
+    governed_deadline = False
+    deadline_profile = manifest.get("episode_deadline_profile")
     if live:
         if not governed_worker.provider_available([model]):
             raise GymError(
@@ -816,6 +831,16 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
             resolved_grading = governed_worker.resolve_live_grading(
                 c, ws, episode, manifest, (instance or {}).get("env")
             )
+        if deadline_profile is not None:
+            require(
+                isinstance(deadline_profile, dict)
+                and type(deadline_profile.get("wall_seconds")) is int
+                and run["episode_timeout_s"] == deadline_profile["wall_seconds"]
+                and resolved_grading.actor_procedure,
+                "CONTENT_BLOCKED",
+                "The governed episode must use the owner-selected pinned deadline",
+            )
+            governed_deadline = True
 
         def before_dispatch(reservation):
             with system_scope(ws) as c:
@@ -832,6 +857,7 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
             before_dispatch=before_dispatch,
             deadline=deadline,
             episode_try=episode["tries"],
+            allow_read_timeout_retry=governed_deadline,
         )
     if session_factory:
         session = session_factory()
@@ -842,6 +868,11 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
             instance["container"],
             openenv.recipe(instance["env"], True),
             deadline,
+            **(
+                {"governed_deadline": True, "deadline_profile": deadline_profile}
+                if governed_deadline
+                else {}
+            ),
             **(
                 {"metric_events_bound": True}
                 if resolved_grading
@@ -883,8 +914,11 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
         raise
     finally:
         session.close()
+    if caller and caller.read_timeout_events:
+        turn_log["provider_read_timeout_retries"] = caller.read_timeout_events
     return {
         **observed,
+        **({"agent_log": turn_log} if "governed_terminal" in observed else {}),
         "synthetic": not live,
         "tokens": {"in": caller.tokens_in, "out": caller.tokens_out}
         if caller
