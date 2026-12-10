@@ -150,62 +150,105 @@ class PlanGate:
             if self.plans or operation in self._intake:
                 return None
             return self._notice(operation, PLAN_REQUIRED)
-        error = next(validator().iter_errors(arguments), None)
-        if error is not None:
-            if self._public_feedback:
-                path = ".".join(str(part) for part in error.path) or "plan"
-                if error.validator == "required":
-                    missing = ", ".join(
-                        name for name in error.validator_value if name not in error.instance
-                    )
-                    return self._notice(
-                        operation, f"Add these required fields at {path}: {missing}."
-                    )
-                return self._notice(
-                    operation,
-                    f"The plan schema failed at {path} ({error.validator}). Use the submit_plan schema.",
-                )
-            return self._notice(operation, "Plan does not match adi.plan.v1.")
-        if arguments["version"] != len(self.plans) + 1:
-            if self._public_feedback:
-                return self._notice(
-                    operation,
-                    f"Submit version {len(self.plans) + 1}. A rejected plan does not advance the version.",
-                )
-            return self._notice(operation, "Plan versions must be contiguous and start at one.")
-        if self.plans and (
-            arguments["plan_id"] != self.plans[0]["plan_id"]
-            or not arguments.get("trigger", "").strip()
-        ):
-            return self._notice(operation, "A replan requires the same plan ID and a trigger.")
-        steps = [step["action"] for step in arguments["steps"]]
-        assessment = pddl_lite.validate(self._domain, self._problem, steps)
-        if not assessment["valid"] or not assessment["goal_reached"]:
-            if self._public_feedback:
-                from anvil.rlgym.v3.actor_plan import prerequisite
-
-                failure = assessment["first_invalid"]
-                if failure and failure["action"] not in self._domain["actions"]:
-                    return self._notice(
-                        operation,
-                        f"Step {failure['index'] + 1} must use one exact available planning action ID, not prose.",
-                    )
-                if failure:
-                    before = "; ".join(
-                        prerequisite(atom, self._domain["actions"]) for atom in failure["unmet"]
-                    )
-                    return self._notice(
-                        operation,
-                        f"Step {failure['index'] + 1} ({failure['action']}) is out of order or unavailable. "
-                        f"Resolve these prerequisites first: {before}.",
-                    )
-                return self._notice(
-                    operation,
-                    "Include an authored routing action after its prerequisites. Choose based on the evidence.",
-                )
-            return self._notice(operation, "The plan does not satisfy the compiled procedure.")
+        if self._public_feedback:
+            problems = self._public_problems(arguments)
+            if problems:
+                return self._notice(operation, " ".join(problems))
+        else:
+            if not validator().is_valid(arguments):
+                return self._notice(operation, "Plan does not match adi.plan.v1.")
+            if arguments["version"] != len(self.plans) + 1:
+                return self._notice(operation, "Plan versions must be contiguous and start at one.")
+            if self._invalid_replan(arguments):
+                return self._notice(operation, "A replan requires the same plan ID and a trigger.")
+            steps = [step["action"] for step in arguments["steps"]]
+            assessment = pddl_lite.validate(self._domain, self._problem, steps)
+            if not assessment["valid"] or not assessment["goal_reached"]:
+                return self._notice(operation, "The plan does not satisfy the compiled procedure.")
         self.plans.append(deepcopy(arguments))
         if self._check_recorder is not None:
             self._check_recorder.accepted_plan(arguments)
         self.events.append(f"{operation}: accepted version {arguments['version']}")
         return {"ok": True, "plan_version": arguments["version"]}
+
+    def _invalid_replan(self, arguments):
+        return bool(self.plans) and (
+            arguments.get("plan_id") != self.plans[0]["plan_id"]
+            or not isinstance(arguments.get("trigger"), str)
+            or not arguments["trigger"].strip()
+        )
+
+    def _public_problems(self, arguments):
+        problems = []
+        for error in validator().iter_errors(arguments):
+            path = ".".join(str(part) for part in error.path) or "plan"
+            if error.validator == "required":
+                missing = ", ".join(
+                    name for name in error.validator_value if name not in error.instance
+                )
+                problems.append(f"Add these required fields at {path}: {missing}.")
+            else:
+                problems.append(
+                    f"The plan schema failed at {path} ({error.validator}). Use the submit_plan schema."
+                )
+        if not isinstance(arguments, dict):
+            return problems
+        version = arguments.get("version")
+        if type(version) is int and version != len(self.plans) + 1:
+            problems.append(
+                f"Submit version {len(self.plans) + 1}. A rejected plan does not advance the version."
+            )
+        if self._invalid_replan(arguments):
+            problems.append("A replan requires the same plan ID and a trigger.")
+        steps = arguments.get("steps")
+        if isinstance(steps, list) and all(
+            isinstance(step, dict) and isinstance(step.get("action"), str) for step in steps
+        ):
+            problems.extend(self._public_step_problems([step["action"] for step in steps]))
+        return problems
+
+    def _public_step_problems(self, steps):
+        from anvil.rlgym.v3.actor_plan import prerequisite
+
+        actions = self._domain["actions"]
+        state = frozenset(self._problem["initial_facts"])
+        problems = []
+        proposed = set(steps)
+
+        def prerequisites(atom, seen):
+            if atom in seen:
+                return []
+            producers = [name for name, candidate in actions.items() if atom in candidate["adds"]]
+            if len(producers) != 1 or producers[0] in proposed:
+                return [prerequisite(atom, actions)]
+            upstream = [
+                hint
+                for missing in pddl_lite._unmet(actions[producers[0]]["requires"], state)
+                for hint in prerequisites(missing, seen | {atom})
+            ]
+            return [*upstream, prerequisite(atom, actions)]
+
+        for index, name in enumerate(steps, 1):
+            action = actions.get(name)
+            if action is None:
+                problems.append(
+                    f"Step {index} must use one exact available planning action ID, not prose."
+                )
+                continue
+            unmet = pddl_lite._unmet(action["requires"], state)
+            if unmet:
+                required = "; ".join(
+                    dict.fromkeys(hint for atom in unmet for hint in prerequisites(atom, set()))
+                )
+                problems.append(
+                    f"Step {index} ({name}): put these steps earlier in your plan "
+                    f"(add any that are missing): {required}."
+                )
+            # Account for known proposals when diagnosing later steps so an ordering fault
+            # does not make every dependent step look missing. No faulty plan is accepted.
+            state = pddl_lite._apply(action, state)
+        if not pddl_lite._reached(state, self._problem["goal_routes"]):
+            problems.append(
+                "Include an authored routing action after its prerequisites. Choose based on the evidence."
+            )
+        return problems

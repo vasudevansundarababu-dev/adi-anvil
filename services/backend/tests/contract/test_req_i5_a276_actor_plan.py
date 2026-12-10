@@ -99,6 +99,39 @@ def test_plan_rejection_describes_only_public_shape_and_prerequisites():
     assert not prepared.plans
 
 
+def test_a282_reports_all_schema_version_order_and_missing_step_faults_together():
+    _, prepared = gate()
+    malformed = plan(["check:scope", "read:source", "review:closure"])
+    malformed["version"] = 2
+    malformed["steps"][1]["action"] = "Read the source in prose"
+    del malformed["confidence"]
+    del malformed["steps"][0]["means"]
+    result = prepared.intercept(SUBMIT_PLAN, malformed)
+    assert not result["ok"]
+    (notice,) = result["notices"]
+    assert "required fields at plan: confidence" in notice
+    assert "required fields at steps.0: means" in notice
+    assert "Submit version 1" in notice
+    assert "Step 1 (check:scope): put these steps earlier in your plan" in notice
+    assert "read:source" in notice
+    assert "Step 2 must use one exact" in notice
+    assert "Step 3 (review:closure)" in notice and "submit-for-review" in notice
+    assert "Include an authored routing action" in notice
+    assert not prepared.plans
+    assert prepared.intercept(SUBMIT_PLAN, plan(["read:source", "check:scope", "route:escalate"]))[
+        "ok"
+    ]
+
+
+def test_a282_reports_transitive_missing_prerequisites_without_cascading_order_faults():
+    _, prepared = gate()
+    refusal = prepared.intercept(SUBMIT_PLAN, plan(["review:closure", "route:close"]))
+    (notice,) = refusal["notices"]
+    assert "read:source; check:scope; submit-for-review" in notice
+    assert "Step 2" not in notice
+    assert not prepared.plans
+
+
 def test_any_workable_provisional_route_passes_but_protected_outcome_is_unchanged():
     contract, prepared = gate()
     steps = ["read:source", "check:scope", "route:escalate"]
