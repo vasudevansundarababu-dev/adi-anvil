@@ -37,6 +37,14 @@ def build(data, view, progress):
             if "timing_declarations" in progress
             else {}
         ),
+        **(
+            {
+                "paired_control_policy": progress["faults"]["policy"],
+                "required_pair_sha256s": progress["faults"]["required_pair_sha256s"],
+            }
+            if "policy" in progress["faults"]
+            else {}
+        ),
         "dry_run_passed": True,
     }
 
