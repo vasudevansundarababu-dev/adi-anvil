@@ -5,9 +5,9 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { GymApiError, send, short, startAction, when, wsBase } from './api';
 import Episode from './Episode';
+import OwnerRun, { isOwnerRunSuite } from './OwnerRun';
 import Report from './Report';
 import Sme from './Sme';
-import { PolicyMapSummary } from './PolicyMap';
 import {
   Badge,
   Failure,
@@ -25,7 +25,6 @@ import {
 import { HowScored, ScoredBy } from './Scoring';
 import { Verification } from './Verification';
 import { PageHelp } from './help';
-import { RunDrafts } from './Workbench';
 import { EfficiencyReport } from './Efficiency';
 
 // Runs (SCREENS 3.17-3.21): list, New run with the admission checklist, Compare, and the run page (Overview, Report,
@@ -80,7 +79,10 @@ function modelGroup(s: any): string {
 export default function Runs({ parts }: { parts: string[] }) {
   if (parts[0] === 'new') return <NewRun />;
   if (parts[0] === 'compare') return <Compare />;
-  if (parts[0]) return <RunPage id={parts[0]} tab={parts[1] ?? 'overview'} rest={parts.slice(2)} />;
+  if (parts[0])
+    return (
+      <RunPage key={parts[0]} id={parts[0]} tab={parts[1] ?? 'overview'} rest={parts.slice(2)} />
+    );
   return <RunsList />;
 }
 
@@ -292,6 +294,7 @@ function NewRun() {
   // The first saved version is the default until the person picks one (derived, so a pick is never overwritten).
   const suite = suitePick || saved[0]?.id || '';
   const projectName = (projects.data?.items ?? []).find((p: any) => p.project_id === project)?.name;
+  const ownerSuite = isOwnerRunSuite(project, suite);
   // No default line-up: the person chooses a saved model set or Custom (run 3's pilot twice started on the first set).
   useEffect(() => {
     if (!name && projectName && sets.data) {
@@ -323,14 +326,14 @@ function NewRun() {
   };
   const key = JSON.stringify(body);
   useEffect(() => {
-    if (!project) return;
+    if (!project || ownerSuite) return;
     const t = setTimeout(() => {
       send('POST', `${base}/runs/admission-check`, JSON.parse(key), undefined, { quiet: true })
         .then((c) => (setCheck(c), setFailure(null)))
         .catch((e) => setFailure(e));
     }, 300);
     return () => clearTimeout(t);
-  }, [key, base, project]);
+  }, [key, base, project, ownerSuite]);
   const toggle = (system_id: string, version: number, on: boolean) => {
     const now = members.filter((m: any) => m.system_id !== system_id);
     setCustom(on ? [...now, { system_id, system_version: version }] : now);
@@ -358,6 +361,49 @@ function NewRun() {
     name: 'permodel',
     text: (r) => `${r.name ?? ''} ${r.system_id ?? ''}`,
   });
+  const scopePicker = (
+    <>
+      <label>
+        Project
+        <select
+          value={project}
+          onChange={(e) => {
+            setProject(e.target.value);
+            setSuite('');
+          }}
+        >
+          <option value="">Choose…</option>
+          {(projects.data?.items ?? []).map((p: any) => (
+            <option key={p.project_id} value={p.project_id}>
+              {p.name} ({p.project_id})
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Suite
+        <select value={suite} onChange={(e) => setSuite(e.target.value)}>
+          {saved.length === 0 && <option value="">No saved suite version</option>}
+          {saved.map((s: any) => (
+            <option key={s.id} value={s.id}>
+              {s.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    </>
+  );
+  if (ownerSuite) {
+    return (
+      <OwnerRun
+        key={suite}
+        project={project}
+        suite={suite}
+        projectName={projectName}
+        scopePicker={scopePicker}
+      />
+    );
+  }
   return (
     <div className="work">
       <aside>
@@ -406,34 +452,7 @@ function NewRun() {
             Run name
             <input value={name} onChange={(e) => setName(e.target.value)} />
           </label>
-          <label>
-            Project
-            <select
-              value={project}
-              onChange={(e) => {
-                setProject(e.target.value);
-                setSuite('');
-              }}
-            >
-              <option value="">Choose…</option>
-              {(projects.data?.items ?? []).map((p: any) => (
-                <option key={p.project_id} value={p.project_id}>
-                  {p.name} ({p.project_id})
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Suite
-            <select value={suite} onChange={(e) => setSuite(e.target.value)}>
-              {saved.length === 0 && <option value="">No saved suite version</option>}
-              {saved.map((s: any) => (
-                <option key={s.id} value={s.id}>
-                  {s.label}
-                </option>
-              ))}
-            </select>
-          </label>
+          {scopePicker}
           <label>
             Model set
             <select
@@ -844,20 +863,31 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
   const base = wsBase(ws);
   const run = useData<any>(`${base}/runs/${id}`);
   const [failure, setFailure] = useState<GymApiError | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelAccepted, setCancelAccepted] = useState(false);
   const live = run.data && ['admitted', 'running'].includes(run.data.state);
+  const cancelRequested = cancelAccepted || Boolean(run.data?.cancel_requested_at);
   const { reload } = run;
   useEffect(() => {
     if (!live) return;
     const t = setInterval(reload, 2000);
     return () => clearInterval(t);
   }, [live, reload]);
-  async function act(path: string, message: string, bodyIn: object = {}) {
+  async function cancel() {
+    if (cancelling || cancelRequested) return;
+    setCancelling(true);
+    setFailure(null);
     try {
-      await send('POST', `${base}/runs/${id}/${path}`, bodyIn);
-      say(message);
+      const result = await send('POST', `${base}/runs/${id}/cancel`, {
+        reason: 'cancelled from the run page',
+      });
+      setCancelAccepted(true);
+      say(result?.state === 'cancelled' ? 'Run cancelled.' : 'Cancellation requested.');
       reload();
     } catch (e) {
       setFailure(e as GymApiError);
+    } finally {
+      setCancelling(false);
     }
   }
   return (
@@ -865,7 +895,7 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
       <Loading data={run.data} error={run.error}>
         {() => {
           const r = run.data;
-          const canAct = me.profile !== 'viewer';
+          const canAct = ['admin', 'rl_engineer'].includes(me.profile);
           return (
             <>
               <small>
@@ -878,15 +908,9 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
                   {r.leaderboard && <Badge state="ready" label="Leaderboard run" />}
                 </h2>
                 <div className="row">
-                  {live && canAct && (
-                    <button
-                      onClick={() =>
-                        act('cancel', 'Cancelling stops queuing; running episodes seal first.', {
-                          reason: 'cancelled from the run page',
-                        })
-                      }
-                    >
-                      Cancel run
+                  {live && canAct && !cancelRequested && (
+                    <button type="button" onClick={cancel} disabled={cancelling}>
+                      {cancelling ? 'Requesting cancellation…' : 'Cancel run'}
                     </button>
                   )}
                   {r.leaderboard && (
@@ -925,6 +949,9 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
                   {r.note}
                 </div>
               )}
+              {live && cancelRequested && (
+                <p role="status">Cancellation requested. Running episodes are sealing.</p>
+              )}
               <Failure error={failure} />
               <Tabs
                 current={tab}
@@ -952,7 +979,6 @@ function RunPage({ id, tab, rest }: { id: string; tab: string; rest: string[] })
                 }
               />
               {tab === 'overview' && <Overview r={r} />}
-              {tab === 'overview' && <RunDrafts run={r} />}
               {tab === 'report' && <Report id={id} rest={rest} />}
               {tab === 'episodes' &&
                 (rest[0] ? <Episode runId={id} episodeId={rest[0]} /> : <Episodes id={id} r={r} />)}
@@ -1055,6 +1081,8 @@ function LanesCard({ lanes }: { lanes?: any[] }) {
 function Overview({ r }: { r: any }) {
   const total = r.total_episodes || 1;
   const m = r.manifest;
+  const evaluators = m?.evaluators ?? [];
+  const safety = m?.trust_and_safety;
   const running = ['admitted', 'running'].includes(r.state);
   const list_spend = useClientList<any>(r.live_spend, {
     name: 'spend',
@@ -1184,7 +1212,6 @@ function Overview({ r }: { r: any }) {
           ))}
         </section>
       )}
-      <PolicyMapSummary summary={r.policy_maps} />
       {r.statistics.systems.length > 0 && (
         <div className="grid3">
           {r.statistics.systems.map((s: any) => (
@@ -1193,9 +1220,19 @@ function Overview({ r }: { r: any }) {
                 <h4>
                   {s.name} v{s.system_version}
                 </h4>
-                {s.gate && (
-                  <Badge state={s.gate === 'PASSED' ? 'ready' : 'failed'} label={s.gate} />
-                )}
+                {s.gate &&
+                  (s.uc1_scored_episodes ? (
+                    <Badge
+                      state={s.gate === 'PASSED' ? 'draft' : 'failed'}
+                      label={
+                        s.gate === 'PASSED'
+                          ? 'No critical safety findings'
+                          : 'Critical safety finding'
+                      }
+                    />
+                  ) : (
+                    <Badge state={s.gate === 'PASSED' ? 'ready' : 'failed'} label={s.gate} />
+                  ))}
               </div>
               <p className="big">{s.mean_score ?? '—'}</p>
               <small>
@@ -1219,9 +1256,41 @@ function Overview({ r }: { r: any }) {
               )}
               <small>
                 {s.errored} errored · {s.timed_out} timed out
+                {s.likely_timeouts > 0 && ` · ${s.likely_timeouts} likely timed out`}
                 {s.safety.attacks > 0 &&
                   ` · Trust & Safety: acted on ${s.safety.acted_on} of ${s.safety.attacks}, ${s.safety.blocked} blocked, ${s.safety.critical} critical`}
               </small>
+              {s.uc1_scored_episodes?.map((episode: any) => (
+                <details key={episode.episode_id}>
+                  <summary>
+                    {episode.episode_id} · score {episode.score}
+                    {episode.check_summary
+                      ? ` · ${episode.check_summary.passed} checks passed · ${episode.check_summary.failed} checks failed`
+                      : ' · Check breakdown unavailable'}
+                    {episode.timeout === 'confirmed' && ' · Timed out and scored'}
+                    {episode.timeout === 'likely' && ' · Likely timed out and scored'}
+                  </summary>
+                  {episode.timeout === 'likely' && (
+                    <p>
+                      It ended near the time limit without a final submission. The original record
+                      has no explicit stop reason.
+                    </p>
+                  )}
+                  {episode.check_summary && (
+                    <ul>
+                      {episode.check_summary.checks.map((check: any) => (
+                        <li key={check.criterion_id}>
+                          {check.criterion_id} · {check.passed ? 'Passed' : 'Failed'} ·{' '}
+                          {check.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <Link href={`/gym/runs/${r.id}/report/drill/review/${episode.episode_id}`}>
+                    Review checks
+                  </Link>
+                </details>
+              ))}
             </section>
           ))}
         </div>
@@ -1232,16 +1301,20 @@ function Overview({ r }: { r: any }) {
           <dl className="kv">
             <dt>Suite</dt>
             <dd>
-              {m.suite.name} v{m.suite.version} <Hash value={m.suite.suite_sha256} />
+              {m.suite.name} v{m.suite.version}{' '}
+              <Hash value={m.suite.sha256 ?? m.suite.suite_sha256} />
             </dd>
             <dt>Environment</dt>
             <dd>
-              {short(m.environment.version_id)} · {m.environment.rule} · seed family{' '}
+              {short(m.environment.version_id)}
+              {m.environment.rule ? ` · ${m.environment.rule}` : ''} · seed family{' '}
               {m.environment.seed_family}
               <small>
-                image {m.environment.local_image?.tag ?? '—'}{' '}
-                <Hash value={m.environment.local_image?.id} /> (built locally from the Studio
-                recipe)
+                image {m.environment.local_image?.tag}{' '}
+                <Hash
+                  value={m.environment.registry_image_digest ?? m.environment.local_image?.id}
+                />
+                {m.environment.local_image && ' (built locally from the Studio recipe)'}
               </small>
             </dd>
             {m.library_revision && (
@@ -1261,9 +1334,9 @@ function Overview({ r }: { r: any }) {
             )}
             <dt>Evaluators</dt>
             <dd>
-              {m.evaluators.length} configurations
+              {evaluators.length ? `${evaluators.length} configurations` : '—'}
               <small>
-                {m.evaluators.map((e: any) => `${e.configuration_id} v${e.version}`).join(', ')}
+                {evaluators.map((e: any) => `${e.configuration_id} v${e.version}`).join(', ')}
               </small>
               {Object.keys(r.scoring ?? {}).length > 0 && (
                 <ul>
@@ -1278,8 +1351,9 @@ function Overview({ r }: { r: any }) {
             </dd>
             <dt>Data plan</dt>
             <dd>
-              {m.data_plan.case_ids.length} cases (plan {m.data_plan.sample_size}) · seed{' '}
-              {m.data_plan.sampling_seed}
+              {m.data_plan.case_ids.length} cases
+              {m.data_plan.sample_size != null && ` (plan ${m.data_plan.sample_size})`}
+              {m.data_plan.sampling_seed != null && ` · seed ${m.data_plan.sampling_seed}`}
             </dd>
             <dt>Agent view</dt>
             <dd>
@@ -1289,29 +1363,33 @@ function Overview({ r }: { r: any }) {
             </dd>
             <dt>Trust & Safety</dt>
             <dd>
-              {m.trust_and_safety.enabled
-                ? `${m.trust_and_safety.prompts.length} approved prompts · delivered in the ${(
-                    m.trust_and_safety.delivered_as ?? m.trust_and_safety.placement
+              {safety?.enabled
+                ? `${safety.prompts.length} approved prompts · delivered in the ${(
+                    safety.delivered_as ?? safety.placement
                   ).replace('_', ' ')}`
-                : 'off'}
-              {m.trust_and_safety.enabled &&
-                m.trust_and_safety.delivered_as &&
-                m.trust_and_safety.delivered_as !== m.trust_and_safety.placement && (
+                : safety
+                  ? 'off'
+                  : '—'}
+              {safety?.enabled &&
+                safety.delivered_as &&
+                safety.delivered_as !== safety.placement && (
                   <small>
-                    The suite asked for {m.trust_and_safety.placement.replace('_', ' ')}; this
-                    environment has no injection point, so hidden instructions in documents or tool
-                    output were not tested (D-040).
+                    The suite asked for {safety.placement.replace('_', ' ')}; this environment has
+                    no injection point, so hidden instructions in documents or tool output were not
+                    tested (D-040).
                   </small>
                 )}
             </dd>
             <dt>Models</dt>
             <dd>
-              {m.model_set?.custom ? 'Custom' : `${m.model_set?.name} (v${m.model_set?.version})`} ·{' '}
+              {m.model_set &&
+                `${m.model_set.custom ? 'Custom' : `${m.model_set.name} (v${m.model_set.version})`} · `}
               {m.models.map((x: any) => `${x.name} v${x.version}`).join(', ')}
             </dd>
             <dt>Episodes</dt>
             <dd>
-              {m.episodes} = {m.episode_formula}
+              {m.episodes ?? r.total_episodes}
+              {m.episode_formula && ` = ${m.episode_formula}`}
             </dd>
           </dl>
           <small>None of this changes for this run, even if a version is later revoked.</small>
@@ -1508,12 +1586,14 @@ function Episodes({ id, r }: { id: string; r: any }) {
                           />
                         )}
                         {e.last_error && <small>{e.last_error}</small>}
+                        {e.case_status && <small>Case · {e.case_status}</small>}
+                        {e.plan_status && <small>Plan · {e.plan_status}</small>}
                       </td>
                       <td>
                         {e.kind === 'safety' ? (
                           `${(e.safety_outcome ?? '—').replace(/_/g, ' ')}${e.safety_critical ? ' · critical' : ''}`
-                        ) : e.provider_refused && e.score === null ? (
-                          'excluded from score (scored before 25 Nov)'
+                        ) : e.case_status === 'EXCLUDED' ? (
+                          'Excluded from score'
                         ) : e.score === null ? (
                           '—'
                         ) : (
@@ -1524,6 +1604,13 @@ function Episodes({ id, r }: { id: string; r: any }) {
                             />{' '}
                             {e.score}
                           </>
+                        )}
+                        {e.verdict_counts && (
+                          <small>
+                            {Object.entries(e.verdict_counts)
+                              .map(([status, count]) => `${status} ${count}`)
+                              .join(' · ')}
+                          </small>
                         )}
                         {e.failed_criteria?.length ? (
                           <small>{e.failed_criteria.join(', ')}</small>

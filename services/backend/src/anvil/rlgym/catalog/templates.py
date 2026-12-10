@@ -710,7 +710,7 @@ def activate(c, ws, actor, doc):
     return row, True
 
 
-def list_templates(c, ws, q=None, state=None):
+def list_templates(c, ws, q=None, state=None, *, include_compiled=False):
     sql = """SELECT a.*, (SELECT count(*) FROM catalog.template_criteria t WHERE t.workspace_id=a.workspace_id
                AND t.template_id=a.template_id AND t.version=a.version) AS criteria_count
              FROM catalog.template_activations a WHERE a.workspace_id=%s"""
@@ -741,7 +741,33 @@ def list_templates(c, ws, q=None, state=None):
             "SELECT project_id, name, state FROM projects.projects WHERE workspace_id=%s AND template_id=%s AND template_version=%s",
             (ws, row["template_id"], row["version"]),
         ).fetchall()
-    return rows
+    if not include_compiled:
+        return rows
+    compiled_sql = """SELECT template_id,version,bundle_sha256,receipt,
+                             envelope->'template'->>'key' AS template_key,
+                             jsonb_array_length(envelope->'evaluator_configs') AS criteria_count
+                      FROM catalog.compiled_bundles WHERE workspace_id=%s"""
+    compiled_params = [ws]
+    if q:
+        compiled_sql += " AND (template_id ILIKE %s OR envelope->'template'->>'key' ILIKE %s)"
+        compiled_params.extend([f"%{q}%", f"%{q}%"])
+    if state:
+        compiled_sql += " AND receipt->>'state'=%s"
+        compiled_params.append(state)
+    compiled_rows = c.execute(compiled_sql, compiled_params).fetchall()
+    identities = {(row["template_id"], row["version"]) for row in compiled_rows}
+    rows = [row for row in rows if (row["template_id"], row["version"]) not in identities]
+    rows.extend(
+        {
+            **{key: value for key, value in row.items() if key != "receipt"},
+            "compiled": True,
+            "name": row["template_key"],
+            "state": row["receipt"]["state"],
+            "template_sha256": row["receipt"]["template_sha256"],
+        }
+        for row in compiled_rows
+    )
+    return sorted(rows, key=lambda row: (row["name"].casefold(), -row["version"]))
 
 
 def get_template(c, ws, template_id, version):

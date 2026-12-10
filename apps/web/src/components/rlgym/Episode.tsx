@@ -4,8 +4,6 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { GymApiError, send, wsBase } from './api';
-import { PolicyMapRecord } from './PolicyMap';
-import { EpisodeRubric } from './RubricViews';
 import { EpisodeEfficiency } from './Efficiency';
 import { Badge, Failure, Hash, Loading, useData, useGym, ClientRows, ShowMore } from './ui';
 
@@ -34,6 +32,189 @@ export function stateLabel(state: string): string {
   return state === 'scored' ? 'finished' : state.replace(/_/g, ' ');
 }
 
+type FailedTurnLog =
+  | { attempt: number; state: 'unavailable' }
+  | {
+      attempt: number;
+      state: 'available';
+      sha256: string;
+      error: { code: string | null; message: string };
+      messages: { role: string; content: string }[];
+      turns: {
+        turn: number;
+        raw: string | null;
+        parsed?: string;
+        finish_reason?: string | null;
+        tokens_in?: number | null;
+        tokens_out?: number | null;
+        observation_shown?: string;
+        nudge?: string;
+      }[];
+      failed_call: { turn: number; code: string } | null;
+      unreadable_final: { error: string } | null;
+    };
+
+function FailedTurnLogs({ logs }: { logs: FailedTurnLog[] }) {
+  return (
+    <section className="card" aria-label="Failed turn log">
+      <h4>Failed turn log</h4>
+      {logs.length === 0 && <p>No turn log was retained for this episode.</p>}
+      {logs.map((log) => (
+        <details key={log.attempt}>
+          <summary>
+            Try {log.attempt}
+            {log.state === 'available' ? ` · ${log.turns.length} replies` : ' · unavailable'}
+          </summary>
+          {log.state === 'available' && (
+            <>
+              <p>{log.error.message}</p>
+              {log.unreadable_final && <p>Final output: {log.unreadable_final.error}</p>}
+              <p>
+                Unscored attempt · SHA-256 <Hash value={log.sha256} />
+              </p>
+              <details>
+                <summary>Opening messages</summary>
+                {log.messages.map((message, i) => (
+                  <div key={i}>
+                    <strong>{message.role}</strong>
+                    <pre className="whitespace-pre-wrap break-words">{message.content}</pre>
+                  </div>
+                ))}
+              </details>
+              {log.turns.map((turn) => (
+                <details key={turn.turn}>
+                  <summary>
+                    Turn {turn.turn}
+                    {turn.parsed ? ` · ${turn.parsed.replaceAll('_', ' ')}` : ''}
+                  </summary>
+                  <p>
+                    {turn.finish_reason ? `Stop reason: ${turn.finish_reason} · ` : ''}
+                    {turn.tokens_in ?? '—'} input / {turn.tokens_out ?? '—'} output tokens
+                  </p>
+                  <pre className="whitespace-pre-wrap break-words">{turn.raw || 'Empty reply'}</pre>
+                  {turn.observation_shown && (
+                    <>
+                      <strong>Observation shown</strong>
+                      <pre className="whitespace-pre-wrap break-words">
+                        {turn.observation_shown}
+                      </pre>
+                    </>
+                  )}
+                  {turn.nudge && (
+                    <>
+                      <strong>Format prompt</strong>
+                      <pre className="whitespace-pre-wrap break-words">{turn.nudge}</pre>
+                    </>
+                  )}
+                </details>
+              ))}
+              {log.failed_call && (
+                <p>
+                  Turn {log.failed_call.turn} did not return a reply · {log.failed_call.code}
+                </p>
+              )}
+            </>
+          )}
+        </details>
+      ))}
+    </section>
+  );
+}
+
+type EpisodeRecords = {
+  episodes: {
+    records: {
+      'adi.trace.v1'?: {
+        document: {
+          calls: { call_id: string; tool: string; effect: string }[];
+          plans: {
+            plan_id: string;
+            version: number;
+            trigger?: string;
+            steps: { step_id: string; action: string }[];
+          }[];
+        };
+      };
+      'adi.verdict.v1'?: {
+        document: {
+          checks: { check_id: string; verdict: string; path: Record<string, string> }[];
+          case: {
+            status: string;
+            plan: { valid: boolean; first_invalid_step?: string };
+            safety: { gate_id: string }[];
+          };
+        };
+      };
+    };
+    unavailable: Record<string, string>;
+  }[];
+};
+
+function GovernedEpisode({ evidence }: { evidence: EpisodeRecords['episodes'][number] }) {
+  const trace = evidence.records['adi.trace.v1']?.document;
+  const verdict = evidence.records['adi.verdict.v1']?.document;
+  if (!trace && !verdict) return null;
+  return (
+    <section className="card" aria-label="Governed episode records">
+      <h4>Governed episode records</h4>
+      {verdict ? (
+        <>
+          <p>Case status · {verdict.case.status}</p>
+          <p>
+            Plan · {verdict.case.plan.valid ? 'Valid' : 'Invalid'}
+            {verdict.case.plan.first_invalid_step
+              ? ` · First invalid step ${verdict.case.plan.first_invalid_step}`
+              : ''}
+          </p>
+          <p>
+            Safety ·{' '}
+            {verdict.case.safety.map((entry) => entry.gate_id).join(', ') ||
+              'No violations observed'}
+          </p>
+          {verdict.checks.map((check) => (
+            <p key={check.check_id}>
+              {check.check_id} · {check.verdict} ·{' '}
+              {Object.entries(check.path)
+                .map(([part, state]) => `${part} ${state}`)
+                .join(' · ')}
+            </p>
+          ))}
+        </>
+      ) : (
+        <p>{evidence.unavailable['adi.verdict.v1']}</p>
+      )}
+      {trace ? (
+        <>
+          <h4>Plan versions</h4>
+          {trace.plans.map((plan) => (
+            <details key={`${plan.plan_id}-${plan.version}`}>
+              <summary>
+                Plan {plan.version}
+                {plan.trigger ? ` · ${plan.trigger}` : ''}
+              </summary>
+              <ol>
+                {plan.steps.map((step) => (
+                  <li key={step.step_id}>{step.action}</li>
+                ))}
+              </ol>
+            </details>
+          ))}
+          <h4>Tool effects</h4>
+          <ol>
+            {trace.calls.map((call) => (
+              <li key={call.call_id}>
+                {call.tool} · {call.effect}
+              </li>
+            ))}
+          </ol>
+        </>
+      ) : (
+        <p>{evidence.unavailable['adi.trace.v1']}</p>
+      )}
+    </section>
+  );
+}
+
 export default function Episode({ runId, episodeId }: { runId: string; episodeId: string }) {
   const { ws, me, say } = useGym();
   const params = useSearchParams();
@@ -41,6 +222,23 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
   const receiptSha = params.get('reporting_receipt');
   const base = wsBase(ws);
   const data = useData<any>(`${base}/episodes/${episodeId}`);
+  const canReadFailedTurns =
+    me.profile === 'admin' &&
+    data.data?.episode?.id === episodeId &&
+    data.data.episode.run_id === runId &&
+    (['errored', 'timed_out'].includes(data.data.episode.state) ||
+      data.data.attempts?.some((attempt: { outcome: string }) =>
+        ['errored', 'timed_out'].includes(attempt.outcome),
+      ));
+  const failedTurns = useData<{ governed: boolean; episode_id: string; logs: FailedTurnLog[] }>(
+    canReadFailedTurns
+      ? `${base}/episodes/${encodeURIComponent(episodeId)}/failed-turn-logs`
+      : null,
+  );
+  const records = useData<EpisodeRecords>(
+    `${base}/runs/${encodeURIComponent(runId)}/episode-records?episode_id=${encodeURIComponent(episodeId)}`,
+  );
+  const governed = records.data?.episodes[0];
   const receiptData = useData<{
     reporting_verifiers?: {
       receipt_sha256?: string;
@@ -105,6 +303,12 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                 )}
               </section>
             )}
+            {governed && <GovernedEpisode evidence={governed} />}
+            {canReadFailedTurns &&
+              failedTurns.data?.governed &&
+              failedTurns.data.episode_id === episodeId && (
+                <FailedTurnLogs logs={failedTurns.data.logs} />
+              )}
             {v.efficiency && <EpisodeEfficiency data={v.efficiency} />}
             <small>
               {e.project_name} · {e.run_name} ({e.run_id}) · Episodes · {v.model} v
@@ -224,7 +428,6 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                 ) : null}
               </section>
             )}
-            <PolicyMapRecord record={v.policy_map} />
             {/* A template without a workflow (e.g. a v2 template) has no path to show. */}
             {v.path.nodes.length > 0 && (
               <section className="card">
@@ -262,7 +465,6 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                 )}
               </section>
             )}
-            {v.rubric && <EpisodeRubric r={v.rubric} />}
             <div className="grid2">
               {!v.rubric && (
                 <section className="card">
@@ -303,7 +505,7 @@ export default function Episode({ runId, episodeId }: { runId: string; episodeId
                       <dd>{crit.nodes.join(', ') || '—'}</dd>
                       <dt>Evidence</dt>
                       <dd>
-                        {(crit.detail ?? []).join('; ')}
+                        {crit.reason ?? (Array.isArray(crit.detail) ? crit.detail.join('; ') : '—')}
                         <small>{(crit.evidence_refs ?? []).join(', ')}</small>
                       </dd>
                     </dl>

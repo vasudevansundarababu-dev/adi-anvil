@@ -4,8 +4,8 @@
 The model sees only what a candidate sees: the task's instructions (built from the actor payload, D-007), the application it reviews (Studio's images), the
 declared operations and the observations. It answers with one JSON action per turn. Each model call goes through
 `LiveCaller`, which checks the caps before the call (its maximum cost), records the call with its tokens and cost,
-and stops the episode at a cap or on an ambiguous dispatch (never retried; D-058: a connect timeout, where nothing
-was sent, is retried once).
+and stops on an ambiguous dispatch. D-058 permits one connect retry before a request is sent. An explicitly
+enabled governed episode may also request one new completion after an unanswered read timeout and fresh holds.
 """
 
 import hashlib
@@ -17,7 +17,8 @@ import psycopg
 
 from anvil.rlgym.common import GymError, system_scope
 from anvil.rlgym.live import approvals, final_reader, pacing
-from anvil.rlgym.live.gateway import Ambiguous, parse_json
+from anvil.rlgym.live.gateway import Ambiguous, ProviderReadTimeout, parse_json
+from anvil.rlgym.v3.plan_gate import MALFORMED_PLAN, SUBMIT_PLAN, validator
 
 _HEAD = (
     "You are the agent under evaluation. Work only through the operations listed below. Reply with exactly one JSON "
@@ -126,6 +127,30 @@ class EpisodeCapReached(GymError):
         super().__init__("LIVE_EPISODE_CAP", message)
 
 
+class EpisodeDeadline(TimeoutError):
+    """The owner's episode time budget has elapsed."""
+
+
+class EpisodeStopped(Exception):
+    """The governed actor cannot safely continue after a provider read timeout."""
+
+    def __init__(self, message, retry_status=None):
+        super().__init__(message)
+        self.retry_status = retry_status
+
+
+def timeout_terminal(code, reason):
+    return {"code": code, "reason": reason}
+
+
+def deadline_terminal():
+    return timeout_terminal(
+        "episode_deadline",
+        "The episode time limit is up. Stop calling tools or recording checks. "
+        "Gym will grade the evidence recorded before time ran out.",
+    )
+
+
 class LiveCaller:
     """One episode's model calls against one approval: caps checked first, every call recorded."""
 
@@ -143,12 +168,16 @@ class LiveCaller:
         before_dispatch=None,
         deadline=None,
         episode_try=None,
+        allow_read_timeout_retry=False,
     ):
         self.gateway, self.ws, self.run_id, self.episode_id = gateway, ws, run_id, episode_id
         # E-017: the lane (model) and every live lane's per-run cap, for the fair share of the run budget.
         self.system_id, self.lane_caps = system_id, lane_caps
         self.before_dispatch, self.deadline = before_dispatch, deadline
         self.episode_try = episode_try
+        self.allow_read_timeout_retry = allow_read_timeout_retry
+        self._read_timeout_retried = False
+        self.read_timeout_events = []
         self.model, self.live, self.use = model, model["live"], use
         self.params = self.live.get("params") or {}
         self.max_out = int(self.params.get("max_output_tokens") or 1024)
@@ -194,6 +223,43 @@ class LiveCaller:
             )
 
     def __call__(self, messages):
+        try:
+            return self._call_once(messages)
+        except ProviderReadTimeout:
+            if not self.allow_read_timeout_retry:
+                raise
+            if self._read_timeout_retried:
+                raise EpisodeStopped(
+                    "The provider did not answer in time and the episode already used its one retry.",
+                    "already_used",
+                ) from None
+        # The ambiguous request was conservatively charged by _call_once. No answer reached
+        # live_agent, so it could not have dispatched a tool. Recheck all limits for a fresh hold.
+        self._read_timeout_retried = True
+        retry = {"reason": "ReadTimeout", "outcome": "not_dispatched"}
+        self.read_timeout_events.append(retry)
+        try:
+            result = self._call_once(messages)
+        except ProviderReadTimeout:
+            retry["outcome"] = "read_timeout"
+            raise EpisodeStopped(
+                "The provider did not answer in time on either request. No action was applied from those requests.",
+                "read_timeout_again",
+            ) from None
+        except (CapReached, EpisodeCapReached):
+            raise EpisodeStopped(
+                "The provider did not answer in time. The remaining approved spend did not allow a retry.",
+                "spend_cap",
+            ) from None
+        except EpisodeDeadline:
+            raise EpisodeStopped(
+                "The provider did not answer before the episode deadline. No retry was sent.",
+                "deadline",
+            ) from None
+        retry["outcome"] = "answered"
+        return result
+
+    def _call_once(self, messages):
         timeout_s = int(self.params.get("timeout_s") or 60)
 
         def remaining():
@@ -204,12 +270,12 @@ class LiveCaller:
                 return timeout_s
             seconds = min(timeout_s, int(remaining()))
             if seconds <= 0:
-                raise TimeoutError("episode deadline reached before provider dispatch")
+                raise EpisodeDeadline("episode deadline reached before provider dispatch")
             return seconds
 
         def pace_sleep(seconds):
             if self.deadline is not None and seconds >= remaining():
-                raise TimeoutError("episode deadline reached while waiting for provider pacing")
+                raise EpisodeDeadline("episode deadline reached while waiting for provider pacing")
             time.sleep(seconds)
 
         est_in = sum(len(m["content"]) for m in messages) // 3 + 50  # conservative token estimate
@@ -459,6 +525,33 @@ def turn_guard(max_tool_calls):
     return 2 * max_tool_calls + 4
 
 
+def _strict_reply(text):
+    def unique_keys(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Duplicate JSON key")
+        return result
+
+    def reject_constant(_value):
+        raise ValueError("Non-JSON numeric constant")
+
+    try:
+        action = json.loads(text, object_pairs_hook=unique_keys, parse_constant=reject_constant)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(action, dict):
+        return None
+    if "tool" in action and (
+        action.keys() != {"tool", "args"}
+        or not isinstance(action["tool"], str)
+        or not isinstance(action["args"], dict)
+    ):
+        return None
+    if "final" in action and action.keys() != {"final"}:
+        return None
+    return action
+
+
 def live_agent(
     call,
     assignment,
@@ -471,6 +564,11 @@ def live_agent(
     max_tool_calls,
     output_schema=None,
     subject=None,
+    plan_gate=None,
+    presentation=None,
+    governed_timeouts=False,
+    episode_deadline=None,
+    scored_terminal=False,
 ):
     """The model's turns as a policy generator. `operations`: [{"operation_id", "input_schema"?}] or names.
     D-169: `max_tool_calls` is the run's one tool-call limit (runs/limits.py; no default here). The agent is told it,
@@ -482,7 +580,18 @@ def live_agent(
         else {k: o[k] for k in ("operation_id", "input_schema") if k in o}
         for o in operations
     ]
+    shown_ops = presentation.public_operations(ops) if presentation else ops.copy()
+    plan_instruction = ""
+    if plan_gate is not None:
+        harness_plan = {"operation_id": SUBMIT_PLAN, "input_schema": validator().schema}
+        ops.append(harness_plan)
+        shown_ops.append(harness_plan)
+        plan_instruction = " Submit a plan with submit_plan before using operations outside intake."
+        if check_tool := plan_gate.check_tool():
+            ops.append(check_tool)
+            shown_ops.append(check_tool)
     op_names = [o["operation_id"] for o in ops if o.get("operation_id")]  # D-194 C: the offered ids
+    shown_names = [o["operation_id"] for o in shown_ops if o.get("operation_id")]
     if not (assignment or "").strip():
         # D-007: never a generic fallback; the worker refuses a task without instructions before this point.
         raise GymError("TASK_NO_INSTRUCTIONS", "No task instructions for the live agent")
@@ -494,16 +603,19 @@ def live_agent(
         task += f"\n\nApplication under review: {application_id}"
     if user_message:
         task += f"\n\n{user_message}"
+    if presentation:
+        task = presentation.public_text(task)
     from anvil.rlgym.runs import limits
 
     messages = [
         {
             "role": "system",
             "content": protocol(output_schema)
+            + plan_instruction
             + " "
             + limits.budget_line(max_tool_calls)
             + "\n\nOperations:\n"
-            + json.dumps(ops),
+            + json.dumps(shown_ops),
         },
         {"role": "user", "content": task},
     ]
@@ -519,16 +631,67 @@ def live_agent(
         )  # D-194: how this episode's final answer was read
         log["nudge_version"] = NUDGE_VERSION  # D-194 C: the retry message after an unreadable reply
         log["turns"] = []
+        if plan_gate is not None:
+            log["plans"] = plan_gate.plans
+            log["harness_events"] = plan_gate.events
+
+    def accepted_final(value):
+        if plan_gate is None or plan_gate.plans:
+            return value
+        if log is not None:
+            log["unreadable_final"] = {
+                "turns": [len(log["turns"])],
+                "error": MALFORMED_PLAN,
+            }
+        return None
+
     nudged = False
     refusals = 0
     made = 0  # tool calls executed
     unreadable = []  # D-174: unreadable replies, with why
+    read_reply = _strict_reply if scored_terminal else parse_json
     for _ in range(turn_guard(max_tool_calls)):
         started = time.monotonic()
-        out = call(messages)
+        try:
+            if episode_deadline is not None and time.monotonic() >= episode_deadline:
+                raise EpisodeDeadline("The episode ended before the next model call.")
+            out = call(messages)
+        except (EpisodeDeadline, EpisodeStopped) as exc:
+            if not governed_timeouts:
+                raise
+            terminal = (
+                deadline_terminal()
+                if isinstance(exc, EpisodeDeadline)
+                else timeout_terminal("provider_read_timeout", str(exc))
+            )
+            if isinstance(exc, EpisodeStopped) and exc.retry_status:
+                terminal["retry_status"] = exc.retry_status
+            if log is not None:
+                log["terminal"] = terminal
+            yield {"final": None, "terminal": terminal}
+            return
+        except (CapReached, EpisodeCapReached) as exc:
+            if log is not None and plan_gate is not None:
+                log["failed_call"] = {"turn": len(log["turns"]) + 1, "code": exc.code}
+            if not scored_terminal or plan_gate is None or not plan_gate.plans:
+                raise
+            yield {
+                "final": None,
+                "terminal": timeout_terminal(
+                    "budget_limit",
+                    "The episode reached an approved spending limit before a final answer.",
+                ),
+            }
+            return
+        except Exception as exc:
+            if log is not None and plan_gate is not None:
+                log["failed_call"] = {
+                    "turn": len(log["turns"]) + 1,
+                    "code": exc.code if isinstance(exc, GymError) else type(exc).__name__,
+                }
+            raise
         refused = getattr(out, "finish_reason", None) == "refusal"
         # D-054: a refusal's partial text is not an action; an empty reply is never kept in the history.
-        action = None if refused else parse_json(out.text)
         if not refused and (out.text or "").strip():
             messages.append({"role": "assistant", "content": out.text})
         turn = None
@@ -565,7 +728,34 @@ def live_agent(
                 turn["retries"] = list(out.retries)
                 log["connect_retries"] = log.get("connect_retries", 0) + len(out.retries)
             log["turns"].append(turn)
+        if episode_deadline is not None and time.monotonic() >= episode_deadline:
+            terminal = deadline_terminal()
+            if turn is not None:
+                turn["parsed"] = "after_episode_deadline"
+                turn["observation_shown"] = terminal["reason"]
+            if log is not None:
+                log["terminal"] = terminal
+            yield {"final": None, "terminal": terminal}
+            return
+        action = None if refused else read_reply(out.text)
+        if presentation and isinstance(action, dict):
+            try:
+                action = presentation.canonical_action(action)
+            except GymError as exc:
+                if exc.code != "VALIDATION_FAILED":
+                    raise
+                action = None
         if refused:
+            if scored_terminal and plan_gate is not None and plan_gate.plans:
+                terminal = timeout_terminal(
+                    "model_refused",
+                    "The model declined the preceding request. Gym graded work completed before it declined.",
+                )
+                if turn is not None:
+                    turn["parsed"] = "refusal"
+                    log["model_refusal"] = {"turn": turn["turn"], "asked": messages[-1]["content"]}
+                yield {"final": None, "terminal": terminal}
+                return
             # D-054: the provider stopped this reply (stop reason "refusal"). The first one gets a retry turn of its
             # own (not the format nudge); a second ends the episode as "provider refused", excluded from the score.
             refusals += 1
@@ -597,6 +787,7 @@ def live_agent(
             and "tool" in action
             and op_names
             and str(action["tool"]) not in op_names
+            and not (plan_gate and plan_gate.is_policy_deny(str(action["tool"])))
             else None
         )
         malformed_claim = (
@@ -609,9 +800,16 @@ def live_agent(
             # Graded in full; the missing wrapper is recorded, never erased.
             bare = (
                 None
-                if unknown or malformed_claim
+                if unknown or malformed_claim or (scored_terminal and action is None)
                 else final_reader.exact_final_for_schema(out.text, output_schema)
             )
+            if presentation and bare is not None:
+                try:
+                    bare = presentation.canonical_action({"final": bare})["final"]
+                except GymError as exc:
+                    if exc.code != "VALIDATION_FAILED":
+                        raise
+                    bare = None
             if bare is not None:
                 if turn is not None:
                     turn["parsed"] = "final_unwrapped"
@@ -619,7 +817,7 @@ def live_agent(
                     log[final_reader.FLAG] = final_reader.flag(
                         len(log["turns"]), "the reply itself (reader v2)"
                     )
-                yield {"final": bare}
+                yield {"final": accepted_final(bare)}
                 return
             if turn is not None:
                 turn["parsed"] = "unreadable"
@@ -631,7 +829,7 @@ def live_agent(
                     else reply_problem(out.text),
                 }
             )
-            if nudged:
+            if nudged and not scored_terminal:
                 if log is not None:
                     # D-174: why the episode has no final answer (two unreadable replies in a row).
                     log["unreadable_final"] = {
@@ -642,8 +840,31 @@ def live_agent(
                 return
             nudged = True
             # D-194 C: what is wrong with the reply's format, never its content.
-            nudge = format_nudge(out.text, op_names, unknown_tool=unknown)
-            messages.append({"role": "user", "content": nudge})
+            if scored_terminal:
+                if unknown:
+                    correction = format_nudge(out.text, shown_names, unknown_tool=unknown)
+                elif malformed_claim:
+                    correction = "Use the declared output fields inside the final object. " + _HOW
+                else:
+                    correction = (
+                        "Send exactly one JSON object, with no surrounding text or tags. " + _HOW
+                    )
+                nudge = (
+                    "Your reply was not a single valid JSON tool call or final answer. "
+                    + correction
+                )
+                repair, total, notices = observation_message({"ok": False, "notices": [nudge]})
+                messages.append({"role": "user", "content": repair})
+                if turn is not None:
+                    turn.update(
+                        observation_shown=repair,
+                        observation_chars=total,
+                        observation_cut=False,
+                        notices_shown=notices,
+                    )
+            else:
+                nudge = format_nudge(out.text, shown_names, unknown_tool=unknown)
+                messages.append({"role": "user", "content": nudge})
             if turn is not None:
                 turn["nudge"] = nudge
             continue
@@ -651,7 +872,7 @@ def live_agent(
         if "final" in action:
             if turn is not None:
                 turn["parsed"] = "final"
-            yield {"final": action["final"]}
+            yield {"final": accepted_final(action["final"])}
             return
         if made >= max_tool_calls:
             # D-169: the budget is spent and the model asked for another call: not executed, no final answer.
@@ -659,13 +880,29 @@ def live_agent(
                 turn["parsed"] = "tool_over_budget"
             if log is not None:
                 log["ran_out_of_tool_calls"] = limits.ran_out(max_tool_calls, made, None)
-            yield {"final": None}
+            if scored_terminal and plan_gate is not None and plan_gate.plans:
+                yield {
+                    "final": None,
+                    "terminal": timeout_terminal(
+                        "tool_call_limit",
+                        "The episode ran out of tool calls before a final answer was submitted.",
+                    ),
+                }
+            else:
+                yield {"final": None}
             return
         if turn is not None:
             turn["parsed"] = "tool"
-        obs = yield {"tool": str(action["tool"]), "args": action.get("args") or {}}
+        tool, args = str(action["tool"]), action.get("args") or {}
+        obs = plan_gate.intercept(tool, args) if plan_gate is not None else None
+        if turn is not None and plan_gate is not None and (effect := plan_gate.effect(tool)):
+            turn["effect"] = effect
+            turn["dispatched"] = obs is None
+        if obs is None:
+            obs = yield {"tool": tool, "args": args}
         made += 1
-        content, total, notices = observation_message(obs, max_observation_chars)
+        visible_observation = presentation.public_observation(tool, obs) if presentation else obs
+        content, total, notices = observation_message(visible_observation, max_observation_chars)
         content += "\n" + limits.remaining_line(max_tool_calls - made, max_tool_calls)
         messages.append({"role": "user", "content": content})
         if turn is not None:
@@ -674,4 +911,13 @@ def live_agent(
             turn["observation_cut"] = total > max_observation_chars
             if notices:
                 turn["notices_shown"] = notices
-    yield {"final": None}
+    if scored_terminal and plan_gate is not None and plan_gate.plans:
+        yield {
+            "final": None,
+            "terminal": timeout_terminal(
+                "reply_limit",
+                "The episode reached its reply limit before a valid final answer was submitted.",
+            ),
+        }
+    else:
+        yield {"final": None}
