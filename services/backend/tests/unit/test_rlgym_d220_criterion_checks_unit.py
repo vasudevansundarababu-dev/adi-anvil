@@ -353,6 +353,11 @@ def test_a_criterion_check_the_rl_gym_cant_run_is_refused_at_activation():
         "criterion C1: its check's kind 'judge' is not one the RL Gym grades in process "
         "(field_match, trace, state, evidence, rules_cited)"
     ]
+    for kind in ("query_result_equivalence", "plan_validate"):
+        assert problems([{"id": "C1", "check": {**C1, "kind": kind}}]) == [
+            f"criterion C1: its check's kind {kind!r} is not one the RL Gym grades in process "
+            "(field_match, trace, state, evidence, rules_cited)"
+        ]
     assert problems(
         [{"id": "C1", "check": {**C1, "kind": "evidence", "params": {"from_key": "evidence_ids"}}}]
     ) == ["criterion C1: its check's kind 'evidence' is not one of the template's grader kinds"]

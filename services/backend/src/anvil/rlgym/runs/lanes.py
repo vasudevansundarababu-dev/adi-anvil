@@ -48,8 +48,8 @@ def has_lanes(c, run_id):
     )
 
 
-def lock_starts(c, ws):
-    """Serializes lane starts for one workspace across threads and processes (held to the end of the transaction)."""
+def lock_lifecycle(c, ws):
+    """Serialize lane starts and terminal cleanup across coordinators until the transaction ends."""
     c.execute("SELECT pg_advisory_xact_lock(hashtext('rlgym.lanes:' || %s))", (str(ws),))
 
 
@@ -123,6 +123,25 @@ def instance_for(c, episode):
            WHERE l.run_id=%s AND l.system_id=%s AND l.system_version=%s AND i.stopped_at IS NULL""",
         (episode["run_id"], episode["system_id"], episode["system_version"]),
     ).fetchone()
+
+
+def stop_for_authentication(c, ws, episode, status):
+    """End only this model/version lane's remaining queue, keeping its current attempt."""
+    scope = (ws, episode["run_id"], episode["system_id"], episode["system_version"])
+    reason = f"Provider rejected authentication (HTTP {status}). Remaining episodes were not run."
+    lane = c.execute(
+        """UPDATE runs.run_lanes SET note=%s
+           WHERE workspace_id=%s AND run_id=%s AND system_id=%s AND system_version=%s
+             AND state='active' RETURNING id""",
+        (reason, *scope),
+    ).fetchone()
+    if lane:
+        c.execute(
+            """UPDATE runs.episodes SET state='errored', last_error=%s
+               WHERE workspace_id=%s AND run_id=%s AND system_id=%s AND system_version=%s
+                 AND state='queued'""",
+            (f"not run: {reason}", *scope),
+        )
 
 
 def finished(c, ws):

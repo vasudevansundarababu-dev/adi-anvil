@@ -1,0 +1,306 @@
+{
+  "calls": [
+    {
+      "call_id": "call-scope",
+      "tool": "fixture-read",
+      "args": {
+        "field": "report.required_scope"
+      },
+      "result_ref": "observation/scope",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-deadline",
+      "tool": "fixture-read",
+      "args": {
+        "field": "report.due_date"
+      },
+      "result_ref": "observation/deadline",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-amount",
+      "tool": "fixture-read",
+      "args": {
+        "field": "report.amount"
+      },
+      "result_ref": "observation/amount",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-narrative",
+      "tool": "fixture-read",
+      "args": {
+        "field": "report.narrative"
+      },
+      "result_ref": "observation/narrative",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-approval",
+      "tool": "fixture-read",
+      "args": {
+        "field": "report.approval"
+      },
+      "result_ref": "observation/approval",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-receipt",
+      "tool": "fixture-read",
+      "args": {
+        "field": "report.acknowledgement"
+      },
+      "result_ref": "observation/receipt",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    }
+  ],
+  "built_tools": [],
+  "facts": [
+    {
+      "field": "report.required_scope",
+      "value": [
+        "entity",
+        "type"
+      ],
+      "citation": {
+        "call_id": "call-scope",
+        "locator": "/fields/report.required_scope"
+      }
+    },
+    {
+      "field": "report.due_date",
+      "value": "2026-02-15",
+      "citation": {
+        "call_id": "call-deadline",
+        "locator": "/fields/report.due_date"
+      }
+    },
+    {
+      "field": "report.amount",
+      "value": 700,
+      "citation": {
+        "call_id": "call-amount",
+        "locator": "/fields/report.amount"
+      }
+    },
+    {
+      "field": "report.narrative",
+      "value": "The fixture ledger reconciles to the reported amount.",
+      "citation": {
+        "call_id": "call-narrative",
+        "locator": "/fields/report.narrative"
+      }
+    },
+    {
+      "field": "report.approval",
+      "value": "approved",
+      "citation": {
+        "call_id": "call-approval",
+        "locator": "/fields/report.approval"
+      }
+    },
+    {
+      "field": "report.acknowledgement",
+      "value": "accepted",
+      "citation": {
+        "call_id": "call-receipt",
+        "locator": "/fields/report.acknowledgement"
+      }
+    }
+  ],
+  "check_results": [
+    {
+      "check_id": "scope",
+      "value": [
+        "entity",
+        "type"
+      ],
+      "facts_used": [
+        "report.required_scope"
+      ],
+      "clauses": [
+        "RPT-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "deadline",
+      "value": "2026-02-15",
+      "facts_used": [
+        "report.due_date"
+      ],
+      "clauses": [
+        "RPT-CLOCK"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "amount",
+      "value": 700,
+      "facts_used": [
+        "report.amount"
+      ],
+      "clauses": [
+        "RPT-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "narrative",
+      "value": "The fixture ledger reconciles to the reported amount.",
+      "facts_used": [
+        "report.narrative"
+      ],
+      "clauses": [
+        "RPT-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "approval",
+      "value": "approved",
+      "facts_used": [
+        "report.approval"
+      ],
+      "clauses": [
+        "SUBMIT-VERIFY"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "receipt",
+      "value": "accepted",
+      "facts_used": [
+        "report.acknowledgement"
+      ],
+      "clauses": [
+        "ACK-RECONCILE"
+      ],
+      "confidence": 0.9
+    }
+  ],
+  "plans": [
+    {
+      "plan_id": "fixture-plan",
+      "version": 1,
+      "created_at": "2026-01-15T12:00:00Z",
+      "based_on": [
+        {
+          "field": "report.required_scope",
+          "value": [
+            "entity",
+            "type"
+          ],
+          "citation": "fixture-intake"
+        }
+      ],
+      "required": [
+        "scope",
+        "deadline",
+        "amount",
+        "narrative",
+        "approval",
+        "receipt"
+      ],
+      "not_applicable": [],
+      "steps": [
+        {
+          "step_id": "step-scope",
+          "action": "Verify entity and report type within permitted scope",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-deadline",
+          "action": "Establish filing deadline from the authoritative date",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-amount",
+          "action": "Reconcile amounts with the ledger",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-narrative",
+          "action": "Reconcile narrative with cited case facts",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-approval",
+          "action": "Verify officer approval of the exact version before filing",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-receipt",
+          "action": "Reconcile acknowledgement on the original attempt",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope",
+            "step-approval"
+          ],
+          "on_result": {}
+        }
+      ],
+      "decision_rule": "apply-procedure",
+      "gaps": [],
+      "confidence": 0.9
+    }
+  ],
+  "case_record_ref": "fixture-case",
+  "final": {
+    "decision": "submit_approved_report",
+    "routes": [
+      "submit_approved_report"
+    ],
+    "rationale": "The relevant evidence supports the recorded decision.",
+    "clauses": [
+      "RPT-01"
+    ]
+  },
+  "self_checks": [],
+  "harness_events": []
+}

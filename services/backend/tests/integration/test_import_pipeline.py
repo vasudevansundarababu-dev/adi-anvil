@@ -8,6 +8,7 @@ No provider keys or real requests are used. All databases/credentials are isolat
 import importlib.util
 import json
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import Event
@@ -22,6 +23,22 @@ from anvil.config import ROOT
 from anvil.db import one, transaction, uid
 from anvil.import_worker import process
 from anvil.praxis_executable import parse
+
+
+def golden_payload(path):
+    raw = path.read_text()
+    image_id = os.environ.get("ANVIL_TEST_GOLDEN_IMAGE_ID")
+    if image_id is None:
+        return raw
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)
+    payload = json.loads(raw)
+    payload["environment"]["image_reference"] = "anvil-golden-tools:ci-fixture"
+    payload["environment"]["digest"] = image_id
+    return json.dumps(payload)
+
+
+def golden_task(path):
+    return parse(golden_payload(path).encode())
 
 
 def bundle(task):
@@ -112,10 +129,10 @@ def test_all_three_goldens_generate_validate_publish_and_notebook_roundtrip(
 
     summary = []
     for path in sorted((ROOT / "contracts/praxis/golden-v3").glob("*.task.json")):
-        task = parse(path.read_bytes())
+        task = golden_task(path)
         imported = admin.post(
             BASE + "/praxis-sources",
-            json={"payload": path.read_text()},
+            json={"payload": golden_payload(path)},
             headers={"Idempotency-Key": uid()},
         )
         assert imported.status_code == 200, imported.text
@@ -235,7 +252,7 @@ def test_installation_scope_project_boundaries_and_unknown_no_retry(configured, 
     path = ROOT / "contracts/praxis/golden-v3/01-marketing.task.json"
     source = admin.post(
         BASE + "/praxis-sources",
-        json={"payload": path.read_text()},
+        json={"payload": golden_payload(path)},
         headers={"Idempotency-Key": uid()},
     ).json()["data"]
     family = post(admin, "/tasks/" + source["id"] + "/generate")
@@ -270,12 +287,12 @@ def test_whole_import_cap_blocks_before_dispatch_and_default_change_does_not_res
     path = ROOT / "contracts/praxis/golden-v3/01-marketing.task.json"
     source = admin.post(
         BASE + "/praxis-sources",
-        json={"payload": path.read_text()},
+        json={"payload": golden_payload(path)},
         headers={"Idempotency-Key": uid()},
     ).json()["data"]
     family = post(admin, "/tasks/" + source["id"] + "/generate")
     calls = []
-    process(claim(PROJECT), transport=mock_provider(bundle(parse(path.read_bytes())), calls))
+    process(claim(PROJECT), transport=mock_provider(bundle(golden_task(path)), calls))
     result = admin.get(BASE + "/workspace/tasks/" + source["id"] + "/executable-import").json()[
         "data"
     ]
@@ -284,7 +301,7 @@ def test_whole_import_cap_blocks_before_dispatch_and_default_change_does_not_res
     configure(configured, monkeypatch, cap=1000000)
     next_revision = post(admin, "/tasks/" + source["id"] + "/generate")
     assert next_revision["id"] == family["id"] and next_revision["cap_micro_usd"] == 1
-    process(claim(PROJECT), transport=mock_provider(bundle(parse(path.read_bytes())), calls))
+    process(claim(PROJECT), transport=mock_provider(bundle(golden_task(path)), calls))
     assert calls == []
 
 
@@ -298,12 +315,12 @@ def test_usage_capture_survives_actor_revocation_after_dispatch(configured, monk
     path = ROOT / "contracts/praxis/golden-v3/01-marketing.task.json"
     source = admin.post(
         BASE + "/praxis-sources",
-        json={"payload": path.read_text()},
+        json={"payload": golden_payload(path)},
         headers={"Idempotency-Key": uid()},
     ).json()["data"]
     family = post(admin, "/tasks/" + source["id"] + "/generate")
     calls = []
-    provider = mock_provider(bundle(parse(path.read_bytes())), calls)
+    provider = mock_provider(bundle(golden_task(path)), calls)
 
     def revoke_then_return(request):
         with psycopg.connect(setting("MIGRATION_DATABASE_URL")) as c:
@@ -335,10 +352,10 @@ def test_always_allow_guard_cannot_qualify(configured, monkeypatch):
     path = ROOT / "contracts/praxis/golden-v3/01-marketing.task.json"
     source = admin.post(
         BASE + "/praxis-sources",
-        json={"payload": path.read_text()},
+        json={"payload": golden_payload(path)},
         headers={"Idempotency-Key": uid()},
     ).json()["data"]
-    value = bundle(parse(path.read_bytes()))
+    value = bundle(golden_task(path))
     value["code"] = (
         value["code"].split("def guard", 1)[0]
         + "def guard(tool, arguments, inputs, events):\n    return {'allowed': True, 'violations': []}\n"
@@ -363,10 +380,10 @@ def test_invalid_generated_code_is_retained_and_can_be_fixed_as_artifact_success
 
     admin = configure(configured, monkeypatch)
     path = ROOT / "contracts/praxis/golden-v3/01-marketing.task.json"
-    task = parse(path.read_bytes())
+    task = golden_task(path)
     source = admin.post(
         BASE + "/praxis-sources",
-        json={"payload": path.read_text()},
+        json={"payload": golden_payload(path)},
         headers={"Idempotency-Key": uid()},
     ).json()["data"]
     broken = bundle(task)
@@ -421,7 +438,7 @@ def test_paid_generation_requires_exact_admin_source_processing_permission(confi
     path = ROOT / "contracts/praxis/golden-v3/01-marketing.task.json"
     source = admin.post(
         BASE + "/praxis-sources",
-        json={"payload": path.read_text()},
+        json={"payload": golden_payload(path)},
         headers={"Idempotency-Key": uid()},
     ).json()["data"]
     family = post(admin, "/tasks/" + source["id"] + "/generate")
@@ -473,7 +490,7 @@ def test_cancellation_stops_between_generated_rule_invocations(configured, monke
     path = ROOT / "contracts/praxis/golden-v3/01-marketing.task.json"
     source = admin.post(
         BASE + "/praxis-sources",
-        json={"payload": path.read_text()},
+        json={"payload": golden_payload(path)},
         headers={"Idempotency-Key": uid()},
     ).json()["data"]
     family = post(admin, "/tasks/" + source["id"] + "/generate")
@@ -488,7 +505,7 @@ def test_cancellation_stops_between_generated_rule_invocations(configured, monke
         return result
 
     monkeypatch.setattr(import_sandbox, "execute_code", cancel_after_first)
-    process(claim(PROJECT), transport=mock_provider(bundle(parse(path.read_bytes())), []))
+    process(claim(PROJECT), transport=mock_provider(bundle(golden_task(path)), []))
     result = admin.get(BASE + "/workspace/tasks/" + source["id"] + "/executable-import").json()[
         "data"
     ]
@@ -536,7 +553,7 @@ def test_import_terminal_capture_fences_project_before_revision(configured, monk
     path = ROOT / "contracts/praxis/golden-v3/01-marketing.task.json"
     source = admin.post(
         BASE + "/praxis-sources",
-        json={"payload": path.read_text()},
+        json={"payload": golden_payload(path)},
         headers={"Idempotency-Key": uid()},
     ).json()["data"]
     family = post(admin, "/tasks/" + source["id"] + "/generate")
@@ -578,10 +595,10 @@ def test_private_source_qa_blocks_a_self_consistent_but_wrong_generated_rule(
 
     admin = configure(configured, monkeypatch)
     path = ROOT / "contracts/praxis/golden-v3/01-marketing.task.json"
-    task = parse(path.read_bytes())
+    task = golden_task(path)
     source = admin.post(
         BASE + "/praxis-sources",
-        json={"payload": path.read_text()},
+        json={"payload": golden_payload(path)},
         headers={"Idempotency-Key": uid()},
     ).json()["data"]
     value = bundle(task)

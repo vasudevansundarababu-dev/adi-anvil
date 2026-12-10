@@ -10,8 +10,35 @@ import statistics
 from collections import Counter
 
 from anvil.rlgym.scoring.s7 import MODEL_SKILLS as SKILLS
+from anvil.rlgym.v3 import trace_skills
 
 PROFILE_VERSION = "declared-skills.v1"
+
+
+def v3_vocabulary():
+    return trace_skills.vocabulary()
+
+
+def benchmark_profile(data):
+    profile = (data.pass_row.get("skill_profile") or {}).get("profile", {})
+    if (
+        data.manifest.get("synthetic_control") is True
+        and data.manifest.get("bundle_sha256")
+        and data.manifest.get("provider_mode") == "not_invoked"
+        and not profile
+    ):
+        return {
+            skill: {
+                "status": "unmeasured",
+                "value": None,
+                "denominator": None,
+                "reason": "No approved trace-derived skill score for this M2 fixture.",
+            }
+            for skill in v3_vocabulary()
+        }
+    return profile
+
+
 LABELS = dict(
     zip(
         SKILLS,
