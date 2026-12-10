@@ -840,9 +840,19 @@ def live_agent(
                 return
             nudged = True
             # D-194 C: what is wrong with the reply's format, never its content.
-            nudge = format_nudge(out.text, shown_names, unknown_tool=unknown)
             if scored_terminal:
-                nudge = "Your reply was not a single valid JSON tool call or final answer. " + nudge
+                if unknown:
+                    correction = format_nudge(out.text, shown_names, unknown_tool=unknown)
+                elif malformed_claim:
+                    correction = "Use the declared output fields inside the final object. " + _HOW
+                else:
+                    correction = (
+                        "Send exactly one JSON object, with no surrounding text or tags. " + _HOW
+                    )
+                nudge = (
+                    "Your reply was not a single valid JSON tool call or final answer. "
+                    + correction
+                )
                 repair, total, notices = observation_message({"ok": False, "notices": [nudge]})
                 messages.append({"role": "user", "content": repair})
                 if turn is not None:
@@ -853,6 +863,7 @@ def live_agent(
                         notices_shown=notices,
                     )
             else:
+                nudge = format_nudge(out.text, shown_names, unknown_tool=unknown)
                 messages.append({"role": "user", "content": nudge})
             if turn is not None:
                 turn["nudge"] = nudge

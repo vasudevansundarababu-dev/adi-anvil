@@ -24,7 +24,7 @@ def accepted_gate():
 def test_scored_governed_reply_repairs_two_malformed_answers_without_dispatching_them():
     outputs = iter(
         [
-            completion("Prose, not a reply."),
+            completion('Planning notes. {"tool":"read.case","args":{}}'),
             completion('{"tool":"read.case","args":{}} {"extra":"bad second object"}'),
             completion('{"tool":"read.case","args":{}}'),
         ]
@@ -50,6 +50,7 @@ def test_scored_governed_reply_repairs_two_malformed_answers_without_dispatching
     assert len(conversations) == 3
     assert all("single valid JSON" in frame[-1]["content"] for frame in conversations[1:])
     assert all("single valid JSON" in row["observation_shown"] for row in log["turns"][:2])
+    assert 'no "final" or "tool" key' not in log["turns"][0]["observation_shown"]
     gate.intercept.assert_called_once_with("read.case", {})
 
 
