@@ -19,6 +19,14 @@ READERS = ("studio",)
 def routes():
     r = APIRouter()
 
+    @r.get(W + "/runs/owner-selection")
+    def owner_selection_options(ws: str, request: Request, project_id: str, suite_version_id: str):
+        from anvil.rlgym.v3.owner_selection import options
+
+        with scope(request, ws) as ctx:
+            ctx.actor.require_person()
+            return ok(options(ctx, project_id, suite_version_id), request)
+
     @r.post(W + "/runs/admission-check")
     def admission_check(ws: str, request: Request, body: dict = Body(default_factory=dict)):
         # A read: it changes nothing (no probe, no build), so it needs no Idempotency-Key.

@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 from anvil import config
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.projects.service import project_compilation
-from anvil.rlgym.v3 import owner_paid
+from anvil.rlgym.v3 import owner_paid, owner_selection
 from anvil.rlgym.v3.compiled_bundle import review_tables
 
 
@@ -108,6 +108,7 @@ def live_launch_check(ctx, body, models, *, case_count, attempts, include_holds=
     from anvil.rlgym.live import approvals
 
     per_model, items, single_operator_ids = [], [], []
+    allocations = {}
 
     def item(key, ok, label, detail=None):
         items.append({"key": key, "ok": ok, "label": label, "detail": detail})
@@ -161,6 +162,12 @@ def live_launch_check(ctx, body, models, *, case_count, attempts, include_holds=
                     "ADMISSION_REFUSED",
                     "Outstanding reservations leave insufficient approval headroom for the reviewed lane",
                 )
+                total, count, _ = allocations.get(pin["id"], (Decimal(0), 0, pin))
+                allocations[pin["id"]] = (total + estimated, count + 1, pin)
+                per_model[-1].update(
+                    approval_id=pin["id"],
+                    per_run_cap_usd=float(pin["per_run_cap_usd"]),
+                )
             same_person = str(pin["approved_by"]) == str(ctx.actor.id)
             single_operator = (
                 config.single_operator_live(ctx.ws)
@@ -186,6 +193,13 @@ def live_launch_check(ctx, body, models, *, case_count, attempts, include_holds=
             )
         except GymError as error:
             item("live_approval", False, f"{model['name']} Live Approval", error.message)
+    for total, count, pin in allocations.values():
+        if count > 1:
+            item(
+                "approval_allocation",
+                approvals.room(ctx.c, ctx.ws, pin, None, total),
+                f"Total allocation for Live Approval {pin['id']}",
+            )
     try:
         budget = Decimal(str(body.get("budget_usd")))
         enough = (
@@ -250,7 +264,11 @@ def admission(ctx, project, body):
     check["items"].extend(items)
     if inputs.get("owner_paid") and all(item["ok"] for item in check["items"]):
         try:
-            owner_paid.require_approvals(totals)
+            if selected := inputs.get("selection"):
+                owner_selection.require_model_approvals(totals, inputs["models"])
+                totals["plan_sha256"] = owner_selection.plan_sha256(ctx, inputs, selected)
+            else:
+                owner_paid.require_approvals(totals)
         except GymError as error:
             check["items"].append(
                 {
@@ -308,7 +326,11 @@ def _dry_run_pins(frozen):
     return {
         "release_sha256": frozen["manifest"].release_sha256,
         "bundle_sha256": frozen["manifest"].bundle_sha256,
-        "protocol_sha256": jcs_sha256(frozen["protocol"]),
+        "protocol_sha256": (
+            frozen["suite_scope"]["parent_protocol_sha256"]
+            if frozen.get("selection")
+            else jcs_sha256(frozen["protocol"])
+        ),
     }
 
 
@@ -354,7 +376,11 @@ def start(ctx, body, check, *, launch_key=None):
         "The governed provider worker is not ready for the selected models",
     )
     live = all(model.get("live") for model in models)
-    identity = launch_identity(body, launch_key) if live else {}
+    selected = frozen.get("selection")
+    if selected:
+        identity = owner_selection.start_identity(ctx, frozen, selected, launch_key)
+    else:
+        identity = launch_identity(body, launch_key) if live else {}
     execution_mode = "live" if live else "controlled_mock"
     approval_note = check.get("live_approval_provenance") if live else None
     bundle = frozen["manifest"]
@@ -363,9 +389,13 @@ def start(ctx, body, check, *, launch_key=None):
     if live:
         pins = _dry_run_pins(frozen)
         if frozen.get("owner_paid"):
-            owner_paid.require_request(ctx, body)
-            owner_paid.require_correlation(launch_key, ctx)
-            owner_paid.require_approvals(check)
+            if selected:
+                owner_selection.require_access(ctx, suite["project_id"], suite["id"])
+                owner_selection.require_model_approvals(check, models)
+            else:
+                owner_paid.require_request(ctx, body)
+                owner_paid.require_correlation(launch_key, ctx)
+                owner_paid.require_approvals(check)
             identity["dry_run_id"] = owner_paid.require_reference(ctx, suite, pins)
             identity["dry_run_manifest_sha256"] = owner_paid.REFERENCE_SHA256
             identity["paired_control_disclosure"] = owner_paid.disclosure()
@@ -525,6 +555,7 @@ def start(ctx, body, check, *, launch_key=None):
             "manifest_sha256": manifest_sha,
             "state": "admitted",
             "execution_mode": execution_mode,
+            **({"total_episodes": len(specs)} if selected else {}),
         },
         "refused": False,
         "check": runs.public_check(check),
@@ -585,7 +616,13 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
 
     owner = provenance.get("owner_task_binding")
     paid_owner = bool(owner and not provider_free)
-    if paid_owner:
+    selection = None
+    if (body or {}).get("owner_selection") is True:
+        require(
+            paid_owner, "ADMISSION_REFUSED", "Editable selections require the saved owner suite"
+        )
+        selection = owner_selection.request(ctx, body)
+    elif paid_owner:
         owner_paid.require_request(ctx, body)
     dataset = provenance.get("dataset")
     require(
@@ -645,9 +682,22 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
                 "The verified Studio owner reference differs from the saved suite",
             )
             manifest, manifest_sha = source["owner_manifest"]
-        selected = suite_plan.verify_frozen_scope(
-            suite, manifest, manifest_sha, scope, protocol, source["protocol"], body
+        saved_request = (
+            {
+                "suite_sha256": owner_paid.SUITE_SHA256,
+                "attempts": scope["attempts"],
+                "memory_snapshot": "none",
+            }
+            if selection
+            else body
         )
+        selected = suite_plan.verify_frozen_scope(
+            suite, manifest, manifest_sha, scope, protocol, source["protocol"], saved_request
+        )
+        if selection:
+            scope, protocol, selected = owner_selection.projection(
+                selection, scope, protocol, selected
+            )
         manifest = manifest.model_copy(update={"cases": selected})
     else:
         require(
@@ -724,6 +774,8 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
                 "provider": "not_invoked",
             }
         ]
+    elif selection:
+        models = owner_selection.models(ctx, selection)
     else:
         _, members = legacy_settings._members(ctx, body)
         models = [legacy_settings._model_line(ctx, name, version) for name, version in members]
@@ -734,7 +786,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         )
         if paid_owner:
             owner_paid.require_models(models)
-    attempts = legacy_settings._int(body, "attempts", 1, 1, 10)
+    attempts = selection.attempts if selection else legacy_settings._int(body, "attempts", 1, 1, 10)
     registry = execution_capabilities()
     majors = {row["kind"]: row["major_version"] for row in registry["evaluator_kinds"]}
     evaluators = envelope["evaluator_configs"]
@@ -785,13 +837,11 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         {row.case_id: qualified.truth.by_hash(row.truth_digest) for row in manifest.cases},
         artifact,
     )
-    if scope and scope.get("variant_mix") == {
-        "original": 10,
-        "renamed": 2,
-        "withheld": 1,
-        "injection": 1,
-        "held_out": 2,
-    }:
+    if scope and (
+        selection
+        or scope.get("variant_mix")
+        == {"original": 10, "renamed": 2, "withheld": 1, "injection": 1, "held_out": 2}
+    ):
         require(
             set((withheld_mount or {}).get("cases", {}))
             == {row["case_id"] for row in scope["cases"] if row["variant"] == "withheld"},
@@ -861,6 +911,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         "report_tasks": [{"task_id": row["task_id"], "revision": row["revision"]} for row in tasks],
         "approval_provenance": provenance.get("approval_provenance", []),
         **({"owner_paid": True} if paid_owner else {}),
+        **({"selection": selection} if selection else {}),
     }
     if not provider_free and all(model.get("live") for model in models):
         require(

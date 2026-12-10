@@ -495,7 +495,7 @@ def reserve(
     """E-017: reserve a paid call's ceiling before sending it, in its own short transaction, under a row lock on the
     approval (then the run), so concurrent lanes, scorers, the generator and probes can never cross a cap together.
     Checks: the approval's total cap and per-run cap; with a run and `run_budget` (the agent's own calls and wakes),
-    the run budget; with a lane (system_id and lane_caps), the lane's fair share of the budget. Judge calls in scoring
+    the run budget; with a lane (system_id and lane_caps), its pinned allocation or legacy fair share. Judge calls in scoring
     check their own approval's caps only (run_budget=False), as before. Returns the reservation id, or None when a cap has no room (the
     caller doesn't send). The reservation counts until settled (settle, in the transaction that records the call's
     real cost) or until it expires (a call that crashed)."""
@@ -530,7 +530,11 @@ def reserve(
                 if amount > budget - _run_spent(c, ws, run_id) - held(c, ws, run_id=run_id):
                     return None
                 if system_id is not None and lane_caps:
-                    share = lane_share(budget, lane_caps, a["per_run_cap_usd"])
+                    share = (
+                        Decimal(lane_caps.get(system_id, "0"))
+                        if isinstance(lane_caps, dict)
+                        else lane_share(budget, lane_caps, a["per_run_cap_usd"])
+                    )
                     used = _run_spent(c, ws, run_id, system_id) + held(
                         c, ws, run_id=run_id, system_id=system_id
                     )

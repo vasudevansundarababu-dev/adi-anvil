@@ -252,6 +252,10 @@ def admission_check(ctx, body):
         from anvil.rlgym.v3 import governed_run
 
         return governed_run.admission(ctx, project, body)
+    if body.get("owner_selection") is True:
+        from anvil.rlgym.v3 import governed_run
+
+        return governed_run._check(False, "Editable selections require the saved owner suite")
     sv = None
     if body.get("suite_version_id"):
         try:
