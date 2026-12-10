@@ -511,7 +511,13 @@ type Gate9Readback = {
   scoring_note: string;
   attempts: { planned: number; passed: number };
   metrics: { required: number; verified: string[]; missing: { id: string; status: string }[] };
-  faults: { required: number; verified_targets: string[]; missing_targets: string[] };
+  faults: {
+    required: number;
+    verified_targets: string[];
+    missing_targets: string[];
+    declared_unavailable?: { id: string; status: 'DECLARED_UNAVAILABLE'; reason: string }[];
+    optional_pending_targets?: string[];
+  };
   blockers: string[];
 };
 
@@ -536,6 +542,19 @@ function Gate9Evidence({ evidence }: { evidence: Gate9Readback }) {
             ` · Missing ${evidence.faults.missing_targets.join(', ')}`}
         </li>
       </ul>
+      {evidence.faults.declared_unavailable?.map(({ id, status, reason }) => (
+        <p key={id}>
+          <strong>
+            {id} paired control · {status}
+          </strong>
+          . {reason}
+        </p>
+      ))}
+      {!!evidence.faults.optional_pending_targets?.length && (
+        <p>
+          Optional paired controls pending · {evidence.faults.optional_pending_targets.join(', ')}
+        </p>
+      )}
       {evidence.blockers.includes('native_scoring_pass_unavailable') && (
         <p>A completed native scoring pass is required.</p>
       )}
