@@ -556,17 +556,17 @@ def live_agent(
     unreadable = []  # D-174: unreadable replies, with why
     for _ in range(turn_guard(max_tool_calls)):
         started = time.monotonic()
-        out = call(messages)
+        try:
+            out = call(messages)
+        except Exception as exc:
+            if log is not None and plan_gate is not None:
+                log["failed_call"] = {
+                    "turn": len(log["turns"]) + 1,
+                    "code": exc.code if isinstance(exc, GymError) else type(exc).__name__,
+                }
+            raise
         refused = getattr(out, "finish_reason", None) == "refusal"
         # D-054: a refusal's partial text is not an action; an empty reply is never kept in the history.
-        action = None if refused else parse_json(out.text)
-        if presentation and isinstance(action, dict):
-            try:
-                action = presentation.canonical_action(action)
-            except GymError as exc:
-                if exc.code != "VALIDATION_FAILED":
-                    raise
-                action = None
         if not refused and (out.text or "").strip():
             messages.append({"role": "assistant", "content": out.text})
         turn = None
@@ -603,6 +603,14 @@ def live_agent(
                 turn["retries"] = list(out.retries)
                 log["connect_retries"] = log.get("connect_retries", 0) + len(out.retries)
             log["turns"].append(turn)
+        action = None if refused else parse_json(out.text)
+        if presentation and isinstance(action, dict):
+            try:
+                action = presentation.canonical_action(action)
+            except GymError as exc:
+                if exc.code != "VALIDATION_FAILED":
+                    raise
+                action = None
         if refused:
             # D-054: the provider stopped this reply (stop reason "refusal"). The first one gets a retry turn of its
             # own (not the format nudge); a second ends the episode as "provider refused", excluded from the score.

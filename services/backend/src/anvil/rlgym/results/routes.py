@@ -367,6 +367,13 @@ def sme_routes():
         with scope(request, ws, services=("studio",)) as ctx:
             return ok(episodes.view(ctx.c, ctx.ws, ctx.actor, episode_id), request)
 
+    @r.get(W + "/episodes/{episode_id}/failed-turn-logs")
+    def failed_turn_logs(ws: str, episode_id: str, request: Request):
+        with scope(request, ws) as ctx:
+            response = ok(episodes.failed_turn_logs(ctx.c, ctx.ws, ctx.actor, episode_id), request)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
     @r.get(W + "/episodes/{episode_id}/compare")
     def compare(ws: str, episode_id: str, request: Request, other: str):
         with scope(request, ws) as ctx:

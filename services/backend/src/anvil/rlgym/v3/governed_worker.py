@@ -41,6 +41,7 @@ def execute(
     presentation=None,
     review_policies=(),
     review_scope=None,
+    turn_log=None,
 ):
     """Collect a real trace from a governed episode. The provider never receives grader truth."""
     require(
@@ -107,7 +108,7 @@ def execute(
         denied_operation_aliases=denied,
         check_recorder=recorded_checks,
     )
-    log = {}
+    log = {} if turn_log is None else turn_log
     output_fields = {"properties": {"disposition": {}, "self_checks": {}}}
     if recorded_checks is None:
         output_fields["properties"]["check_results"] = {}
@@ -641,6 +642,7 @@ def perform(
     *,
     live_provider=None,
     resolved_grading=None,
+    turn_log=None,
 ):
     """Execute only an admitted governed case. The private grader is called after the model has exited."""
     pins = manifest["governed_v3"]
@@ -719,6 +721,7 @@ def perform(
         actor_assignment=actor["assignment"],
         max_tool_calls=max_tool_calls,
         recorded_checks=recorder,
+        turn_log=turn_log,
         review_policies=(
             compiled_bundle.review_tables(resolved_grading.compiled).get("human_reviews", ())
             if recorder
