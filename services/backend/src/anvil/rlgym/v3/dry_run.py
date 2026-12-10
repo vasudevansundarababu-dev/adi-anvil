@@ -376,6 +376,11 @@ def admission(ctx, body):
     from anvil.rlgym.common import GymError
     from anvil.rlgym.v3.fixture_reader import check_database
 
+    if "suite_version_id" in body or "suite_sha256" in body:
+        from anvil.rlgym.v3 import ordinary_rehearsal
+
+        return ordinary_rehearsal.admission(ctx, body)
+
     def refused(detail):
         return {
             "passed": False,
@@ -465,7 +470,13 @@ def admission(ctx, body):
 
 def start_api(ctx, body):
     from anvil.rlgym.runs import service as runs
-    from anvil.rlgym.v3 import fixture_reader, fixture_report, fixture_suite, mechanical_replay
+    from anvil.rlgym.v3 import (
+        fault_receipts,
+        fixture_reader,
+        fixture_report,
+        fixture_suite,
+        mechanical_replay,
+    )
 
     runs._can_run(ctx.actor)
     check = admission(ctx, body)
@@ -475,6 +486,10 @@ def start_api(ctx, body):
         "Scripted replay admission refused",
         items=check["items"],
     )
+    if "_ordinary" in check:
+        from anvil.rlgym.v3 import ordinary_rehearsal
+
+        return ordinary_rehearsal.start(ctx, check)
     bound = check["_fixture"]
     release = check.get("_release")
     qualification = check.get("qualification", {}).copy()
@@ -507,6 +522,7 @@ def start_api(ctx, body):
         ledger_id=ledger,
         safety_results=safety,
         fixture_qualification=qualification,
+        fault_controls=fault_receipts.seal(faults, source="synthetic_control"),
     )
     return {
         "run_id": run_id,

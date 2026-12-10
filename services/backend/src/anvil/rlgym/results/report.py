@@ -1825,6 +1825,10 @@ def scoring_note(m):
     """One line on the scale the run used. D-036: S7's points and threshold when its tasks carry a profile."""
     if m.get("synthetic_control") is True and m.get("provider_mode") == "not_invoked":
         return "Scripted fixture case verdict: pass 100, fail 0. Excluded cases have no score."
+    if m.get("release_scope") == "ordinary_qualified" and m.get("provider_mode") == "not_invoked":
+        if m.get("dry_run_passed") is not True:
+            return "Native procedure receipts are available. Outcome grading is pending."
+        return "The qualified benchmark evaluators graded the provider-free procedure."
     profs = [t["scoring"] for t in m.get("tasks") or [] if t.get("scoring")]
     unread = [t for t in m.get("tasks") or [] if t.get("scoring_unreadable")]
     if not profs:

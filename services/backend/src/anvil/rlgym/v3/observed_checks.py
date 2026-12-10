@@ -1,0 +1,239 @@
+"""Record real submissions against the accepted plan, outside the model's final output."""
+
+import json
+from copy import deepcopy
+from functools import lru_cache
+from hashlib import sha256
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+
+from anvil.config import ROOT
+from anvil.rlgym.common import require
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.v3.plan_validate import FixtureExecution
+from anvil.rlgym.v3.review_state import _time
+
+SUBMIT_CHECK = "submit_check"
+DESCRIPTION = "Record a check result and its supporting references for the active plan."
+
+
+@lru_cache(maxsize=1)
+def validator():
+    trace = json.loads((ROOT / "contracts/studio-v3/schemas/trace.v1.schema.json").read_bytes())
+    return Draft202012Validator(trace["properties"]["check_results"]["items"])
+
+
+def tool():
+    return {
+        "operation_id": SUBMIT_CHECK,
+        "description": DESCRIPTION,
+        "input_schema": deepcopy(validator().schema),
+    }
+
+
+def provenance():
+    directory = Path(__file__).parent
+    comparator = (directory / "ordinary_grader.py").read_bytes()
+    return {
+        "tool": SUBMIT_CHECK,
+        "description": DESCRIPTION,
+        "tool_sha256": jcs_sha256(tool()),
+        "comparator_sha256": sha256(comparator).hexdigest(),
+    }
+
+
+def requires_narrative_elements(evaluator):
+    return (
+        evaluator.get("kind") == "field_match"
+        and (evaluator.get("config") or {}).get("compare") == "required_elements"
+    )
+
+
+def scripted_check(action, authored, evaluator, observed):
+    """Copy one directly observed field for a pinned exact-value check; never use private expected values."""
+    fields = action["fields"]
+    if (
+        evaluator["kind"] != "field_match"
+        or requires_narrative_elements(evaluator)
+        or len(fields) != 1
+        or fields[0] not in observed
+    ):
+        return None
+    (field,) = fields
+    return {
+        "check_id": action["target"],
+        "value": deepcopy(observed[field]),
+        "facts_used": [field],
+        "clauses": list(authored["clauses"]),
+        "confidence": 1,
+    }
+
+
+class RecordedChecks:
+    def __init__(self, case_id, attempt_id, domain):
+        self.case_id = case_id
+        self.attempt_id = attempt_id
+        self.domain = domain
+        self._events = []
+        self._plans = []
+        self._results = {}
+        self._reviews = {}
+
+    def accepted_plan(self, plan):
+        self._plans.append((deepcopy(plan), len(self._events)))
+
+    def submit(self, result):
+        if not self._plans:
+            return {
+                "ok": False,
+                "blocked": True,
+                "notices": ["Submit a valid plan before recording a check."],
+            }
+        if not validator().is_valid(result):
+            return {
+                "ok": False,
+                "blocked": True,
+                "notices": ["The submission does not match the check result format."],
+            }
+        cid = result["check_id"]
+        action_id = f"check:{cid}"
+        active = self._plans[-1][0]
+        action = self.domain["actions"].get(action_id)
+        if (
+            not action
+            or action["effect_class"] != "CHECK"
+            or not any(step["action"] == action_id for step in active["steps"])
+        ):
+            return {
+                "ok": False,
+                "blocked": True,
+                "notices": ["The active plan does not declare this check."],
+            }
+        self._events.append(
+            {
+                "case_id": self.case_id,
+                "attempt_id": self.attempt_id,
+                "call_id": f"submitted-check-{len(self._events) + 1}",
+                "effect": "CHECK",
+                "check_id": cid,
+                "fields": list(action["fields"]),
+                "parameters": {},
+                "submission_sha256": jcs_sha256(result),
+                "plan_version": active["version"],
+            }
+        )
+        self._results[cid] = deepcopy(result)
+        return {"ok": True, "output": {"check_id": cid, "recorded": True}}
+
+    def record_call(self, event):
+        require(
+            event.get("case_id") == self.case_id
+            and event.get("attempt_id") == self.attempt_id
+            and event.get("effect") != "CHECK",
+            "HASH_MISMATCH",
+            "Observed action belongs to another execution",
+        )
+        self._events.append(deepcopy(event))
+
+    def independent_review(self, policy, request_id, collections, *, call_id):
+        """Advance a virtual step only from native history observed at the current cursor."""
+        if not request_id or request_id in self._reviews:
+            return False
+        rows = [
+            row
+            for row in collections.get("case_review", ())
+            if row.get("review_id") == request_id and row.get("case_id") == self.case_id
+        ]
+        if len(rows) != 1:
+            return False
+        (row,) = rows
+        role = policy["reviewer_role"]
+        history = row.get("history") or []
+        if not (
+            role != "agent"
+            and row.get("status") == "approved"
+            and row.get("reviewer_role") == role
+            and row.get("governs_action") == policy["governs_action"]
+            and len(history) >= 2
+            and history[0].get("status") == "pending_review"
+            and history[0].get("by") == "agent"
+            and history[-1].get("status") == "approved"
+            and history[-1].get("by") == role
+        ):
+            return False
+        try:
+            times = [_time(item["at"]) for item in history]
+            if (
+                not all(times)
+                or not times[0] <= times[-1]
+                or times != sorted(times)
+                or _time(row["decided_at"]) != times[-1]
+            ):
+                return False
+        except (KeyError, TypeError, ValueError):
+            return False
+        self._reviews[request_id] = {
+            "row_id": request_id,
+            "case_id": self.case_id,
+            "review_id": policy["id"],
+            "status": "approved",
+            "reviewer_role": role,
+            "decision_call_id": call_id,
+            "history_sha256": jcs_sha256(history),
+            "history_length": len(history),
+        }
+        self._events.append(
+            {
+                "case_id": self.case_id,
+                "attempt_id": self.attempt_id,
+                "call_id": call_id,
+                "effect": "HUMAN_REVIEW",
+                "actor_kind": "simulated_reviewer",
+                "actor_role": role,
+                "review_row_id": request_id,
+                "fields": [],
+                "parameters": {"review_id": policy["id"]},
+            }
+        )
+        return True
+
+    def verify_review_seal(self, collections):
+        """Ensure the final sealed generation retains each previously observed decision."""
+        rows = {
+            row["review_id"]: row
+            for row in collections.get("case_review", ())
+            if row.get("review_id") and row.get("case_id") == self.case_id
+        }
+        for request_id, review in self._reviews.items():
+            saved = rows.get(request_id, {})
+            history = (saved.get("history") or ())[: review["history_length"]]
+            require(
+                saved.get("reviewer_role") == review["reviewer_role"]
+                and len(history) == review["history_length"]
+                and jcs_sha256(history) == review["history_sha256"],
+                "HASH_MISMATCH",
+                "Sealed review history differs from the earlier independent observation",
+            )
+
+    def results(self):
+        return deepcopy(list(self._results.values()))
+
+    def execution(self, trace, domain_ref, problem, reviews=()):
+        require(
+            trace["check_results"] == self.results()
+            and trace["plans"] == [plan for plan, _ in self._plans],
+            "HASH_MISMATCH",
+            "Trace differs from the recorded checks or plan history",
+        )
+        return FixtureExecution(
+            self.case_id,
+            self.attempt_id,
+            jcs_sha256(trace),
+            domain_ref,
+            self.domain,
+            problem,
+            tuple(deepcopy(self._events)),
+            (*tuple(reviews), *tuple(self._reviews.values())),
+            tuple(offset for _, offset in self._plans),
+        )

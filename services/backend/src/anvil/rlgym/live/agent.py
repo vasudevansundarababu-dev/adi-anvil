@@ -488,6 +488,8 @@ def live_agent(
     if plan_gate is not None:
         ops.append({"operation_id": SUBMIT_PLAN, "input_schema": validator().schema})
         plan_instruction = " Submit a plan with submit_plan before using operations outside intake."
+        if check_tool := plan_gate.check_tool():
+            ops.append(check_tool)
     op_names = [o["operation_id"] for o in ops if o.get("operation_id")]  # D-194 C: the offered ids
     if not (assignment or "").strip():
         # D-007: never a generic fallback; the worker refuses a task without instructions before this point.

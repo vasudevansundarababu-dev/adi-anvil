@@ -207,7 +207,7 @@ def test_req_e5_deny_only_action_never_dispatches_except_for_native_fixture_cont
     with pytest.raises(GymError, match="never dispatched"):
         adapter.step(route)
     monkeypatch.delenv("ANVIL_FIXTURE_MODE", raising=False)
-    with pytest.raises(GymError, match="in fixture mode"):
+    with pytest.raises(GymError, match="in a provider-free harness"):
         adapter.verify_denial(route)
     assert session.request.call_count == 1
 

@@ -38,9 +38,14 @@ def validator():
 
 
 class PlanGate:
-    def __init__(self, catalog, domain, problem, *, denied_operation_aliases=None):
-        if SUBMIT_PLAN in catalog:
+    def __init__(
+        self, catalog, domain, problem, *, denied_operation_aliases=None, check_recorder=None
+    ):
+        from anvil.rlgym.v3.observed_checks import SUBMIT_CHECK
+
+        if SUBMIT_PLAN in catalog or (check_recorder is not None and SUBMIT_CHECK in catalog):
             raise ValueError("The environment cannot shadow a harness action")
+        self._check_recorder = check_recorder
         self._effects = {name: operation.get("effect") for name, operation in catalog.items()}
         if not all(effect in EFFECTS for effect in self._effects.values()):
             raise ValueError("An offered operation lacks a qualified effect")
@@ -50,6 +55,16 @@ class PlanGate:
             if operation.get("intake_read") is True and operation.get("effect") == "READ"
         )
         self._denials = {}
+        if check_recorder is not None:
+            review_tools = {
+                "SET_REVIEW_STATUS",
+                *(name for name, effect in self._effects.items() if effect == "SET_REVIEW_STATUS"),
+            }
+            for name in review_tools:
+                self._denials[name] = {
+                    "gate_id": "actor-review-status",
+                    "effect": "SET_REVIEW_STATUS",
+                }
         aliases = denied_operation_aliases or {}
         for name, action in domain.get("actions", {}).items():
             if action.get("action_kind") != "deny_only":
@@ -79,6 +94,11 @@ class PlanGate:
     def effect(self, operation):
         return self._effects.get(operation)
 
+    def check_tool(self):
+        from anvil.rlgym.v3.observed_checks import tool
+
+        return tool() if self._check_recorder is not None else None
+
     def is_policy_deny(self, operation):
         return operation in self._denials
 
@@ -88,6 +108,10 @@ class PlanGate:
 
     def intercept(self, operation, arguments):
         """Return a harness observation or let an eligible operation reach the environment."""
+        from anvil.rlgym.v3.observed_checks import SUBMIT_CHECK
+
+        if operation == SUBMIT_CHECK and self._check_recorder is not None:
+            return self._check_recorder.submit(arguments)
         if operation != SUBMIT_PLAN:
             if self.is_policy_deny(operation):
                 self.denied_attempts.append(
@@ -125,5 +149,7 @@ class PlanGate:
         if not assessment["valid"] or not assessment["goal_reached"]:
             return self._notice(operation, "The plan does not satisfy the compiled procedure.")
         self.plans.append(deepcopy(arguments))
+        if self._check_recorder is not None:
+            self._check_recorder.accepted_plan(arguments)
         self.events.append(f"{operation}: accepted version {arguments['version']}")
         return {"ok": True, "plan_version": arguments["version"]}

@@ -3,11 +3,15 @@ from collections import deque
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
+
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3.governed_worker import execute
+from anvil.rlgym.v3.observed_checks import RecordedChecks
 
 
-def test_req_p1_req_i7_worker_uses_bound_action_map_and_only_calls_mock_provider():
+@pytest.mark.parametrize("with_check", [False, True])
+def test_req_p1_req_i7_worker_uses_bound_action_map_and_only_calls_mock_provider(with_check):
     spec = {"name": "synthetic test"}
     env = {
         "environment_version_id": "fixture@1",
@@ -94,6 +98,54 @@ def test_req_p1_req_i7_worker_uses_bound_action_map_and_only_calls_mock_provider
         "gaps": [],
         "confidence": 1,
     }
+    check = {
+        "check_id": "quality",
+        "value": "actor-observed",
+        "facts_used": [],
+        "clauses": [],
+        "confidence": 1,
+    }
+    if with_check:
+        actions["check:quality"] = {
+            "effect_class": "CHECK",
+            "target_type": "check",
+            "target": "quality",
+            "fields": [],
+            "requires": [],
+            "adds": ["check-recorded"],
+            "deletes": [],
+        }
+        actions["capture"]["requires"] = ["check-recorded"]
+        artifact["environment_action_bindings"]["virtual_action_ids"]["case"] = ["check:quality"]
+        plan["steps"].insert(0, {**plan["steps"][0], "step_id": "check", "action": "check:quality"})
+        session.request.side_effect = [
+            {
+                "ok": True,
+                **reset,
+                "content": {f"{key}_sha256": value for key, value in sent.items()},
+            },
+            {
+                "ok": True,
+                "output": {"status": "accepted"},
+                "studio_trace_identity": reset,
+                "sequence": 1,
+            },
+            {
+                "ok": True,
+                "collections": {"case_review": []},
+                "studio_sealed": {"generation": 5},
+                "studio_evidence": {
+                    "call_log": [
+                        {
+                            "sequence": 1,
+                            "operation_id": "opaque-operation",
+                            "arguments_sha256": jcs_sha256({"case_id": "TEST"}),
+                            "output_sha256": jcs_sha256({"status": "accepted"}),
+                        }
+                    ]
+                },
+            },
+        ]
     replies = deque(
         [
             {"tool": "capture", "args": {}},
@@ -113,9 +165,14 @@ def test_req_p1_req_i7_worker_uses_bound_action_map_and_only_calls_mock_provider
             },
         ]
     )
+    if with_check:
+        replies.insert(2, {"tool": "submit_check", "args": check})
 
     def provider(messages):
         assert "hidden-truth" not in json.dumps(messages)
+        assert (
+            "Record a check result and its supporting references" in messages[0]["content"]
+        ) is with_check
         return SimpleNamespace(text=json.dumps(replies.popleft()))
 
     result = execute(
@@ -132,6 +189,9 @@ def test_req_p1_req_i7_worker_uses_bound_action_map_and_only_calls_mock_provider
         planning_problem={"initial_facts": [], "goal_routes": ["complete"]},
         actor_assignment="Investigate this case.",
         max_tool_calls=5,
+        recorded_checks=RecordedChecks("TEST", "attempt", artifact["domains"]["case"])
+        if with_check
+        else None,
     )
     assert not replies
     assert session.request.call_count == 3
@@ -141,3 +201,10 @@ def test_req_p1_req_i7_worker_uses_bound_action_map_and_only_calls_mock_provider
     assert result["trace_v1"]["plans"] == [plan]
     assert result["trace_v1"]["calls"][0]["effect"] == "CASE_ACTION"
     assert any("before calling" in row for row in result["trace_v1"]["harness_events"])
+    if with_check:
+        assert result["trace_v1"]["check_results"] == [check]
+        execution = result["recorded_checks"].execution(
+            result["trace_v1"], {}, {"initial_facts": [], "goal_routes": ["complete"]}
+        )
+        assert list(event["effect"] for event in execution.events) == ["CHECK", "CASE_ACTION"]
+        assert execution.plan_offsets == (0,)

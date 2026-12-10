@@ -775,9 +775,45 @@ def _context(ws, episode):
 
 
 def _execute_governed(ws, episode, run, manifest, instance, actor, session_factory):
+    from anvil.rlgym.live.agent import LiveCaller
     from anvil.rlgym.v3 import governed_worker
 
-    deadline = time.monotonic() + run["episode_timeout_s"]
+    started = time.monotonic()
+    deadline = started + run["episode_timeout_s"]
+    model = next(
+        item
+        for item in manifest["models"]
+        if item["system_id"] == episode["system_id"]
+        and item["version"] == episode["system_version"]
+    )
+    live = bool(model.get("live"))
+    if live != (run["execution_mode"] == "live"):
+        raise GymError(
+            "CONTENT_BLOCKED", "The governed episode provider differs from the sealed run mode"
+        )
+    caller = None
+    if live:
+        if not governed_worker.provider_available([model]):
+            raise GymError(
+                "CONTENT_BLOCKED", "The governed live transport or private grader is unavailable"
+            )
+
+        def before_dispatch(reservation):
+            with system_scope(ws) as c:
+                _begin_live_dispatch(c, episode, reservation)
+
+        caller = LiveCaller(
+            GATEWAY_FACTORY(),
+            ws,
+            run["id"],
+            episode["id"],
+            model,
+            system_id=episode["system_id"],
+            lane_caps=_lane_caps(ws, manifest),
+            before_dispatch=before_dispatch,
+            deadline=deadline,
+            episode_try=episode["tries"],
+        )
     if session_factory:
         session = session_factory()
     else:
@@ -796,15 +832,18 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
                 actor or {},
                 session,
                 limits.for_run(manifest["template"])["tool_calls"],
+                **({"live_provider": caller} if caller is not None else {}),
             )
     finally:
         session.close()
     return {
         **observed,
-        "synthetic": True,
-        "tokens": {"in": 0, "out": 0},
-        "cost_usd": 0,
-        "timings": {},
+        "synthetic": not live,
+        "tokens": {"in": caller.tokens_in, "out": caller.tokens_out}
+        if caller
+        else {"in": 0, "out": 0},
+        "cost_usd": float(caller.cost) if caller else 0,
+        "timings": {"wall_ms": int((time.monotonic() - started) * 1000)},
         "case_review_evidence": observed.get("review_evidence") or [],
     }
 

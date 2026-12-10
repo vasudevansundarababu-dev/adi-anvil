@@ -40,6 +40,8 @@ class SuiteRows:
             }
         elif "JOIN catalog.compiled_bundles" in sql:
             result = self.activation
+        elif "SELECT governed_scope FROM suites.data_plans" in sql:
+            result = {"governed_scope": None}
         elif "UPDATE suites.data_plans" in sql:
             self.updates.append(params[0].obj)
             result = {"suite_version_id": params[-1]}
