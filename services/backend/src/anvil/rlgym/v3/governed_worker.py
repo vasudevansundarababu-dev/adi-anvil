@@ -12,6 +12,7 @@ from anvil.rlgym.v3 import (
     compiled_bundle,
     episode_records,
     failure_codes,
+    live_review,
     native_metric_events,
     ordinary_rename,
     withheld_control,
@@ -95,10 +96,16 @@ def execute(
         for name, operation in mapping.items()
         if case_id in operation.get("review_package", {}).get("case_ids", ())
     }
+    public_handoff = bool(actor_procedure and review_scope)
+    review_schema = (
+        live_review.review_operation_schema(review_scope)
+        if public_handoff
+        else REVIEW_PACKAGE_ARGUMENTS
+    )
     operations = [
         {
             "operation_id": name,
-            "input_schema": REVIEW_PACKAGE_ARGUMENTS if name in reviews else empty_args,
+            "input_schema": review_schema if name in reviews else empty_args,
         }
         for name, operation in mapping.items()
         if name not in denied and ("review_package" not in operation or name in reviews)
@@ -129,7 +136,9 @@ def execute(
         )
         + "disposition: decision, routes, rationale and clauses. Self-checks are a list of strings."
     )
-    if review_scope:
+    if public_handoff:
+        assignment += "\n\n" + live_review.review_instructions(review_scope)
+    elif review_scope:
         package = review_scope.package
         rationale = package["rationale"]
         fact_ids = ", ".join(rationale["facts"])
@@ -165,10 +174,8 @@ def execute(
 
     reviewer = None
     if review_scope:
-        from anvil.rlgym.v3.live_review import LiveReview
-
         native_identity = {key: identity[key] for key in ("episode_id", "reset_generation")}
-        reviewer = LiveReview(
+        reviewer = live_review.LiveReview(
             review_scope, session, native_identity, recorded_checks, remember_call
         )
     event = next(policy)
@@ -178,38 +185,54 @@ def execute(
         if tool not in mapping:
             event = policy.send({"ok": False, "error": "Operation is not available"})
             continue
+        if public_handoff and tool == review_scope.status_action:
+            if refusal := reviewer.status_refusal():
+                event = policy.send(refusal)
+                continue
+        submitting = reviewer is not None and tool == review_scope.package["submit_action"]
+        if (
+            submitting
+            and presentation
+            and isinstance(arguments, dict)
+            and isinstance(arguments.get("rationale"), str)
+        ):
+            from anvil.rlgym.common import GymError
+
+            try:
+                arguments = {
+                    **arguments,
+                    "rationale": presentation.canonical_review_rationale(arguments["rationale"]),
+                }
+            except GymError:
+                notice = "Use actor-visible references in the review rationale"
+                event = policy.send(
+                    reviewer.refuse(notice) if public_handoff else {"ok": False, "error": notice}
+                )
+                continue
+        if public_handoff and submitting:
+            if refusal := reviewer.submission_refusal(arguments):
+                event = policy.send(refusal)
+                continue
         schema = REVIEW_PACKAGE_ARGUMENTS if tool in reviews else empty_args
         if not Draft202012Validator(schema).is_valid(arguments):
             event = policy.send(
                 {"ok": False, "error": "Arguments do not match the qualified case binding"}
             )
             continue
-        if reviewer and tool == review_scope.package["submit_action"]:
-            if presentation:
-                from anvil.rlgym.common import GymError
-
-                try:
-                    arguments = {
-                        **arguments,
-                        "rationale": presentation.canonical_review_rationale(
-                            arguments["rationale"]
-                        ),
-                    }
-                except GymError:
-                    event = policy.send(
-                        {
-                            "ok": False,
-                            "error": "Use actor-visible references in the review rationale",
-                        }
-                    )
-                    continue
+        if submitting:
             if not reviewer.prepare_submission(arguments["evidence_refs"]):
-                event = policy.send(
-                    {
+                refusal = (
+                    reviewer.refuse(
+                        "A cited record could not be attached from the current native observations. "
+                        "Read the supporting record again and cite its exact collection and row ID."
+                    )
+                    if public_handoff
+                    else {
                         "ok": False,
                         "error": "Review requires the case records you observed and cited",
                     }
                 )
+                event = policy.send(refusal)
                 continue
         step = bound.step(tool, actor_review_package=arguments if tool in reviews else None)
         obs = step["observed"]
@@ -244,6 +267,14 @@ def execute(
                     reviewer.observed_status(obs["output"])
             elif tool == review_scope.package["submit_action"]:
                 reviewer.submitted_review(obs["output"])
+        elif public_handoff and tool == review_scope.package["submit_action"]:
+            obs = {
+                **obs,
+                **reviewer.refuse(
+                    "The reviewer request was not accepted. Check the proposed decision, cited "
+                    "SOP, observed rationale and supporting record references before resubmitting."
+                ),
+            }
         turn = log["turns"][-1] if metric_case else None
         event = policy.send(
             {
@@ -259,6 +290,25 @@ def execute(
             )
             metric_steps.append(metric_step)
     final = event.get("final")
+    if (
+        final is None
+        and gate.plans
+        and public_handoff
+        and (reviewer.unfinished or reviewer.submitted is not None)
+        and not log.get("provider_refused")
+    ):
+        gate.events.append("review-stage episode ended without a final submitted by the actor")
+        # trace.v1 requires a disposition object. This marker records the absence of an actor
+        # answer without awarding a route, inventing citations or replacing recorded checks.
+        final = {
+            "disposition": {
+                "decision": "not_submitted",
+                "routes": [],
+                "rationale": "The actor ended without submitting a final answer.",
+                "clauses": [],
+            },
+            "self_checks": [],
+        }
     require(
         gate.plans and isinstance(final, dict),
         "CONTENT_BLOCKED",

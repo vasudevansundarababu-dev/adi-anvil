@@ -1,11 +1,79 @@
 """Exercise the signed native reviewer with only the live actor's observed evidence."""
 
+import json
 from dataclasses import dataclass
+
+from jsonschema import Draft202012Validator
 
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3 import ordinary_review, scoped_record_query
-from anvil.rlgym.v3.environment_actions import _MISSING, _result_value
+from anvil.rlgym.v3.environment_actions import _MISSING, REVIEW_PACKAGE_ARGUMENTS, _result_value
+
+_REFERENCES_VALIDATOR = Draft202012Validator(
+    REVIEW_PACKAGE_ARGUMENTS["properties"]["evidence_refs"]
+)
+_CITATION_EXAMPLE = '[{"collection":"document","record_id":"EXAMPLE-RECORD"}]'
+_CITATION_FORMAT = (
+    "Put each observed record in evidence_refs as an object with collection and record_id. "
+    f"For example, {_CITATION_EXAMPLE} uses a placeholder ID. Copy the exact row ID from "
+    "your actual tool output. A bare exact ID works only if unique across observed collections. "
+    "Do not use collection/id strings, field names, call IDs or prose."
+)
+_RATIONALE_FORMAT = (
+    "Set rationale to a JSON string containing an object with clauses and rule_ids arrays of "
+    "strings and a nonempty facts object with values from your actual observations."
+)
+
+
+def review_instructions(scope):
+    package = scope.package
+    sources = "; ".join(
+        f"{source['collection']} from {action} (copy {source['record_id_field']})"
+        for action, source in package["reads"].items()
+    )
+    clauses = ", ".join(package["rationale"]["clauses"])
+    facts = ", ".join(package["rationale"]["facts"])
+    return (
+        f"Use {package['submit_action']} to hand off to the {scope.policy['reviewer_role']}. "
+        "Supply recommendation as the decision you propose, rationale based on observed facts, "
+        f"and evidence_refs for the decisive evidence and SOP supporting records. {_CITATION_FORMAT} "
+        f"Record sources for citations: {sources}. {_RATIONALE_FORMAT} "
+        f"Cite the applicable clauses ({clauses}) and rules, using observed facts ({facts}). "
+        f"After a submission is accepted, use {scope.status_action} to check that same request "
+        "before the governed action. The reviewer makes the independent decision."
+    )
+
+
+def review_operation_schema(scope):
+    return {**REVIEW_PACKAGE_ARGUMENTS, "description": review_instructions(scope)}
+
+
+def _refusal(*notices):
+    return {"ok": False, "blocked": True, "notices": list(notices)}
+
+
+def _rationale_notices(arguments, required_clauses):
+    try:
+        rationale = json.loads(arguments.get("rationale", ""))
+    except (TypeError, ValueError):
+        return [_RATIONALE_FORMAT]
+    if (
+        not isinstance(rationale, dict)
+        or any(
+            not isinstance(rationale.get(key), list)
+            or any(not isinstance(item, str) for item in rationale[key])
+            for key in ("clauses", "rule_ids")
+        )
+        or not isinstance(rationale.get("facts"), dict)
+        or not rationale["facts"]
+    ):
+        return [_RATIONALE_FORMAT]
+    if not set(required_clauses).issubset(rationale["clauses"]):
+        return [
+            f"Cite the required SOP clauses in rationale.clauses: {', '.join(required_clauses)}."
+        ]
+    return []
 
 
 @dataclass(frozen=True)
@@ -112,6 +180,11 @@ class LiveReview:
         self.submitted = None
         self.approved = False
         self.attachments = {}
+        self._refused = False
+
+    @property
+    def unfinished(self):
+        return self.submitted is None and (self._refused or bool(self.recorder.results()))
 
     def read(self, action, output, sequence, binding=None):
         if action in self.scope.queries:
@@ -158,23 +231,100 @@ class LiveReview:
         self.record_native(response, operation, args)
         return response
 
+    def _select_references(self, references):
+        selected = {}
+        errors = set()
+        for ref in references:
+            if isinstance(ref, str):
+                matches = [key for key in self.observed if key[1] == ref]
+                if len(matches) > 1:
+                    errors.add(
+                        "An evidence ID is ambiguous. Use the collection and record_id object."
+                    )
+                    continue
+                key = matches[0] if len(matches) == 1 else None
+            else:
+                key = (ref["collection"], ref["record_id"])
+            digest, sequence = self.observed.get(key, ("", None))
+            if not digest:
+                errors.add(_CITATION_FORMAT)
+            elif key in selected:
+                errors.add("List each observed record only once in evidence_refs.")
+            else:
+                selected[key] = (digest, sequence)
+        return selected, sorted(errors)
+
+    def submission_refusal(self, arguments):
+        """Explain public format and evidence gaps before making a native attachment."""
+        if self.submitted:
+            return _refusal(
+                f"A request is already accepted. Read its status with {self.scope.status_action}."
+            )
+        if not isinstance(arguments, dict):
+            return self.refuse(
+                "Send recommendation, rationale and evidence_refs in one argument object."
+            )
+        notices = _rationale_notices(arguments, self.scope.package["rationale"]["clauses"])
+        if (
+            not isinstance(arguments.get("recommendation"), str)
+            or not arguments["recommendation"].strip()
+        ):
+            notices.append("Provide your proposed decision as a nonempty recommendation string.")
+        if _REFERENCES_VALIDATOR.is_valid(arguments.get("evidence_refs")):
+            selected, errors = self._select_references(arguments["evidence_refs"])
+            notices.extend(errors)
+            missing = {
+                ref[0]
+                for ref, digest in self.scope.required_attachments.items()
+                if selected.get(ref, ("", None))[0] != digest
+            }
+            public_collections = {
+                source["collection"] for source in self.scope.package["reads"].values()
+            }
+            public_missing = missing & public_collections
+            if public_missing:
+                notices.append(
+                    "Missing decisive record kinds in evidence_refs: "
+                    f"{', '.join(sorted(public_missing))}."
+                )
+            if missing - public_missing:
+                notices.append("The hand-off is missing decisive supporting records.")
+        else:
+            notices.append(_CITATION_FORMAT)
+        if set(arguments) - set(REVIEW_PACKAGE_ARGUMENTS["properties"]):
+            notices.append("Send only recommendation, rationale and evidence_refs.")
+        pending_reads = sorted(
+            action
+            for action, receipt in self.scope.required_queries.items()
+            if self.queries.get(action) != receipt
+        )
+        if pending_reads:
+            notices.append(
+                f"First complete these required evidence reads: {', '.join(pending_reads)}."
+            )
+        return self.refuse(*notices) if notices else None
+
+    def status_refusal(self):
+        if self.submitted is None:
+            return self.refuse(
+                f"No review request has been accepted. Submit a complete package with "
+                f"{self.scope.package['submit_action']} before reading its status."
+            )
+        return None
+
+    def refuse(self, *notices):
+        self._refused = True
+        return _refusal(*notices)
+
     def prepare_submission(self, references):
         if self.submitted or not all(
             self.queries.get(action) == receipt
             for action, receipt in self.scope.required_queries.items()
         ):
             return False
-        selected = {}
-        for ref in references:
-            if isinstance(ref, str):
-                matches = [key for key in self.observed if key[1] == ref]
-                key = matches[0] if len(matches) == 1 else None
-            else:
-                key = (ref["collection"], ref["record_id"])
-            digest, sequence = self.observed.get(key, ("", None))
-            if not digest or key in selected:
-                return False
-            selected[key] = (digest, sequence)
+        selected, errors = self._select_references(references)
+        if errors:
+            return False
         for (collection, record_id), (digest, sequence) in selected.items():
             args = {
                 "case_id": self.recorder.case_id,
