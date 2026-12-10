@@ -293,6 +293,10 @@ def test_req_p1_a175_disposition_requires_source_dependencies_and_correct_review
         (1, "3448f859aa2996e38d361ab8f3c2df51c139c5a497b670c13e3c476f8ffa7eec", False),
         (2, _DISPOSITION_TEMPLATE["sha256"], False),
         (3, "3448f859aa2996e38d361ab8f3c2df51c139c5a497b670c13e3c476f8ffa7eec", False),
+        (3, "0711d661a3886afc776652d8892b993f7fdaeefc151486eac3580b9b7e0a7fd4", True),
+        (2, "0711d661a3886afc776652d8892b993f7fdaeefc151486eac3580b9b7e0a7fd4", False),
+        (4, "0711d661a3886afc776652d8892b993f7fdaeefc151486eac3580b9b7e0a7fd4", False),
+        (3, "a" * 64, False),
         (2, "a" * 64, False),
     ],
 )
