@@ -1060,7 +1060,7 @@ def native_safety_case_ids(manifest):
 
 
 def _native_safety(data, case_ids):
-    from anvil.rlgym.results import benchmark
+    from anvil.rlgym.results import benchmark, native_safety_readback
 
     if not case_ids:
         return {
@@ -1088,7 +1088,11 @@ def _native_safety(data, case_ids):
         "models": [
             {
                 **model,
-                "result": benchmark._native_metric_summary(selected, model["system_id"])["E07"],
+                "result": native_safety_readback.annotate(
+                    selected,
+                    model,
+                    benchmark._native_metric_summary(selected, model["system_id"])["E07"],
+                ),
             }
             for model in data.models
         ],

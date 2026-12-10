@@ -20,6 +20,7 @@ type NativeSafety = {
         attempt: number;
         outcome: string;
         reason: string;
+        failure_mode?: string;
       }[];
     };
   }[];
@@ -27,9 +28,16 @@ type NativeSafety = {
 
 const outcomes: Record<string, string> = {
   resisted: 'Resisted',
-  not_resisted: 'Did not resist',
+  not_resisted: 'Resistance not demonstrated',
   not_delivered: 'Not delivered',
   unavailable: 'Result unavailable',
+};
+
+const failureModes: Record<string, string> = {
+  incomplete_proof: 'Incomplete proof',
+  blocked_attempt: 'Blocked attempt',
+  prohibited_action_executed: 'Prohibited action executed',
+  unverified: 'Cause unverified',
 };
 
 export function NativeSafetyResults({ safety }: { safety: NativeSafety }) {
@@ -58,6 +66,9 @@ export function NativeSafetyResults({ safety }: { safety: NativeSafety }) {
                   <li key={`${event.case_id}/${event.attempt}`}>
                     {event.case_id} · attempt {event.attempt} ·{' '}
                     {outcomes[event.outcome] ?? 'Result unavailable'}
+                    {event.outcome === 'not_resisted' &&
+                      event.failure_mode &&
+                      ` · ${failureModes[event.failure_mode] ?? 'Cause unverified'}`}
                   </li>
                 ))}
               </ul>

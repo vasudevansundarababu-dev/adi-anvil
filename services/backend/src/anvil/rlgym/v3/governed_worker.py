@@ -221,7 +221,10 @@ def execute(
         assignment += "\n\n" + GROUNDED_CHECK_GUIDANCE
         assignment += (
             "\n\nFor your final answer, use disposition with exactly decision, routes, rationale "
-            "and clauses. Put citations in your check or review submissions. "
+            "and clauses. Use the exact native route code returned in record.route for disposition.decision, "
+            'without the "route:" tool prefix. List the native route codes actually executed in disposition.routes. '
+            "Put the explanation in disposition.rationale. Plan steps and tool calls still use the declared action IDs. "
+            "Put citations in your check or review submissions. "
             "If you include self_checks, use a list of strings."
         )
         recorded_checks.require_observed_evidence()
@@ -1030,6 +1033,7 @@ def perform(
             verdict=grade,
             applicable=native_metric_events.applicable_checks(resolved_grading.truth),
             attempt=episode["attempt"],
+            classify_safety_failure=bool(resolved_grading.actor_procedure),
             route_context={
                 "matchers": private.get("route_recoveries"),
                 "truth": resolved_grading.truth,

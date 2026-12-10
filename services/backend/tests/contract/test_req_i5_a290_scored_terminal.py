@@ -127,3 +127,56 @@ def test_reply_limit_after_an_accepted_plan_returns_a_scored_terminal(monkeypatc
     terminal = next(policy)["terminal"]
     assert terminal["code"] == "reply_limit"
     assert provider.call_count == 2
+
+
+def test_owner_final_guidance_explains_native_route_codes_without_case_answer(monkeypatch):
+    from anvil.rlgym.v3.observed_checks import RecordedChecks
+
+    bound = Mock()
+    bound.reset.return_value = {}
+    bound.seal.return_value = {"studio_sealed": {"generation": 1}}
+    monkeypatch.setattr(governed_worker, "BoundOpenEnv", Mock(return_value=bound))
+    monkeypatch.setattr(governed_worker.episode_records, "binding_valid", lambda _: True)
+    problem = {"initial_facts": [], "goal_routes": ["case-specific-answer"]}
+    monkeypatch.setattr(
+        governed_worker.actor_plan,
+        "contract",
+        lambda *_: SimpleNamespace(problem=problem, guidance="Use the available tools."),
+    )
+    domain = {"actions": {}}
+    prompted = []
+
+    def reply(_call, assignment, _operations, **_kwargs):
+        prompted.append(assignment)
+        yield {"terminal": agent.deadline_terminal()}
+
+    monkeypatch.setattr(governed_worker, "live_agent", reply)
+    governed_worker.execute(
+        SimpleNamespace(actor_deadline=1000.0),
+        Mock(),
+        binding={"environment": {"version": "env", "seed_snapshot_sha256": "sha"}},
+        artifact={
+            "domains": {"case": domain},
+            "environment_action_bindings": {"by_type": {"case": {}}},
+        },
+        artifact_sha256="test",
+        environment_pins={"environment_version_id": "env", "dataset_sha256": "sha"},
+        case_id="test-case",
+        case_type="case",
+        prepared=({}, {}),
+        case_sha256="test",
+        planning_problem=problem,
+        actor_assignment="Investigate this case.",
+        max_tool_calls=5,
+        recorded_checks=RecordedChecks("test-case", "attempt", domain),
+        actor_procedure={"signed": True},
+    )
+    (assignment,) = prompted
+    assert (
+        "Use the exact native route code returned in record.route for disposition.decision"
+        in assignment
+    )
+    assert "List the native route codes actually executed in disposition.routes" in assignment
+    assert 'without the "route:" tool prefix' in assignment
+    assert "Put the explanation in disposition.rationale" in assignment
+    assert "case-specific-answer" not in assignment
