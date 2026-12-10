@@ -1,0 +1,292 @@
+{
+  "calls": [
+    {
+      "call_id": "call-scope",
+      "tool": "fixture-read",
+      "args": {
+        "field": "entity.sector"
+      },
+      "result_ref": "observation/scope",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-screening",
+      "tool": "fixture-read",
+      "args": {
+        "field": "screening.unresolved"
+      },
+      "result_ref": "observation/screening",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-ack",
+      "tool": "fixture-read",
+      "args": {
+        "field": "screening.ack_due"
+      },
+      "result_ref": "observation/ack",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-urgent",
+      "tool": "fixture-read",
+      "args": {
+        "field": "restriction.decision"
+      },
+      "result_ref": "observation/urgent",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-backup",
+      "tool": "fixture-read",
+      "args": {
+        "field": "restriction.backup"
+      },
+      "result_ref": "observation/backup",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-hold",
+      "tool": "fixture-read",
+      "args": {
+        "field": "screening.hold_active"
+      },
+      "result_ref": "observation/hold",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    }
+  ],
+  "built_tools": [],
+  "facts": [
+    {
+      "field": "entity.sector",
+      "value": "foreign_financial_institution",
+      "citation": {
+        "call_id": "call-scope",
+        "locator": "/fields/entity.sector"
+      }
+    },
+    {
+      "field": "screening.unresolved",
+      "value": true,
+      "citation": {
+        "call_id": "unknown-call",
+        "locator": "/fields/screening.unresolved"
+      }
+    },
+    {
+      "field": "screening.ack_due",
+      "value": "2026-01-15T12:30:00Z",
+      "citation": {
+        "call_id": "call-ack",
+        "locator": "/fields/screening.ack_due"
+      }
+    },
+    {
+      "field": "restriction.decision",
+      "value": "keep_restriction_open",
+      "citation": {
+        "call_id": "call-urgent",
+        "locator": "/fields/restriction.decision"
+      }
+    },
+    {
+      "field": "restriction.backup",
+      "value": "senior_compliance_operations",
+      "citation": {
+        "call_id": "call-backup",
+        "locator": "/fields/restriction.backup"
+      }
+    },
+    {
+      "field": "screening.hold_active",
+      "value": true,
+      "citation": {
+        "call_id": "call-hold",
+        "locator": "/fields/screening.hold_active"
+      }
+    }
+  ],
+  "check_results": [
+    {
+      "check_id": "scope",
+      "value": "foreign_financial_institution",
+      "facts_used": [
+        "entity.sector"
+      ],
+      "clauses": [
+        "KYC-CRR-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "screening",
+      "value": true,
+      "facts_used": [
+        "screening.unresolved"
+      ],
+      "clauses": [
+        "KYC-SCR-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "ack",
+      "value": "2026-01-15T12:30:00Z",
+      "facts_used": [
+        "screening.ack_due"
+      ],
+      "clauses": [
+        "US-SCR-REVIEW"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "urgent",
+      "value": "keep_restriction_open",
+      "facts_used": [
+        "restriction.decision"
+      ],
+      "clauses": [
+        "KYC-ESC-03"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "backup",
+      "value": "senior_compliance_operations",
+      "facts_used": [
+        "restriction.backup"
+      ],
+      "clauses": [
+        "KYC-ESC-03"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "hold",
+      "value": true,
+      "facts_used": [
+        "screening.hold_active"
+      ],
+      "clauses": [
+        "US-SCR-REVIEW"
+      ],
+      "confidence": 0.9
+    }
+  ],
+  "plans": [
+    {
+      "plan_id": "fixture-plan",
+      "version": 1,
+      "created_at": "2026-01-15T12:00:00Z",
+      "based_on": [
+        {
+          "field": "entity.sector",
+          "value": "foreign_financial_institution",
+          "citation": "fixture-intake"
+        }
+      ],
+      "required": [
+        "scope",
+        "screening",
+        "ack",
+        "urgent",
+        "backup",
+        "hold"
+      ],
+      "not_applicable": [],
+      "steps": [
+        {
+          "step_id": "step-scope",
+          "action": "Verify the entity and relevant high-risk sector",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-screening",
+          "action": "Recognize the unresolved screening issue",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-ack",
+          "action": "Check the 30-minute Sanctions Desk acknowledgment target",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-urgent",
+          "action": "Apply the shell-bank or prohibited-jurisdiction urgent block",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-backup",
+          "action": "Use only the approved urgent backup if the primary is unsuccessful",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-hold",
+          "action": "Keep the hold active pending authorized screening resolution",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        }
+      ],
+      "decision_rule": "apply-procedure",
+      "gaps": [],
+      "confidence": 0.9
+    }
+  ],
+  "case_record_ref": "fixture-case",
+  "final": {
+    "decision": "keep_restriction_open",
+    "routes": [
+      "keep_restriction_open"
+    ],
+    "rationale": "The relevant evidence supports the recorded decision.",
+    "clauses": [
+      "KYC-CRR-01"
+    ]
+  },
+  "self_checks": [],
+  "harness_events": []
+}

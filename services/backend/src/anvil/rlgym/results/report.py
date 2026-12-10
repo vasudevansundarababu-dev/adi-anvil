@@ -11,6 +11,7 @@ reference and each such view is audited.
 """
 
 import statistics
+from types import SimpleNamespace
 
 from fastapi.encoders import jsonable_encoder
 
@@ -38,6 +39,7 @@ FOOTER = (
     "Automated scores are kept. SME decisions add a reviewed score beside them (work package 2.9). "
     "Controlled mock agents: synthetic results, not model performance."
 )
+LIVE_FOOTER = "Automated scores are kept. SME decisions add a reviewed score beside them."
 
 
 def _pct(n, d):
@@ -286,6 +288,8 @@ def capability_values(d, episodes=None):
         for m in d.models:
             total = weight = 0.0
             for ev in evs:
+                if (criterion_weight := ev.get("weight")) is None:
+                    continue
                 receipts = [
                     r
                     for r in d.receipts
@@ -295,10 +299,19 @@ def capability_values(d, episodes=None):
                 ]
                 value = _criterion_points(d, receipts)
                 if value is not None:
-                    total += value * float(ev["weight"])
-                    weight += float(ev["weight"])
+                    total += value * float(criterion_weight)
+                    weight += float(criterion_weight)
             out[cap][m["system_id"]] = round(total / weight, 1) if weight else None
     return out
+
+
+def _capability_axes(values):
+    """A radar axis needs at least one measured result."""
+    return [
+        {"capability": name, "per_model": per_model}
+        for name, per_model in values.items()
+        if any(value is not None for value in per_model.values())
+    ]
 
 
 def _system_of(d, episode_id):
@@ -399,6 +412,16 @@ def available(run, pass_row):
     return run["state"] in ENDED and bool(pass_row and pass_row.get("finished_at"))
 
 
+def live_preview(d):
+    """The run page may show recorded live scores before a report can be exported."""
+    return (
+        d.run["state"] == "running"
+        and d.manifest.get("governed_v3")
+        and d.manifest.get("execution_mode") == "live"
+        and bool(d.scored())
+    )
+
+
 def unavailable_message(run, pass_row):
     if run["state"] not in ENDED:
         return "The report is ready when the run completes. Live progress is on Overview."
@@ -419,8 +442,16 @@ def partial_note(d):
     """None for a completed run; otherwise the run state, which pass is shown and every episode it did not score."""
     if d.run["state"] == "completed":
         return None
+    running = d.run["state"] == "running"
     unscored = [
-        {"episode_id": e["id"], "case_id": e["case_id"], "state": e["state"], "cause": _cause(e)}
+        {
+            "episode_id": e["id"],
+            "case_id": e["case_id"],
+            "state": e["state"],
+            "cause": (
+                e.get("last_error") or f"not scored yet ({e['state']})" if running else _cause(e)
+            ),
+        }
         for e in d.episodes
         if e.get("score") is None
     ]
@@ -430,6 +461,18 @@ def partial_note(d):
     total, number = len(d.episodes), d.pass_row["pass"]
     scored = total - len(unscored)
     kind = "a re-score" if d.pass_row["reason"] == "rescore" else d.pass_row["reason"]
+    if running:
+        text = (
+            f"This run is still running. {scored} of {total} episodes have a recorded score. "
+            "Unscored episodes are excluded from score and pass rate."
+        )
+    else:
+        text = (
+            f"This run {'was cancelled' if d.run['state'] == 'cancelled' else d.run['state']}. Showing scoring pass "
+            f"{number} ({kind}): {scored} of {total} episodes scored; the {len(unscored)} unscored "
+            f"episode{'s are' if len(unscored) != 1 else ' is'} in no score or pass rate. "
+            "The PDF reports partial coverage. Packages require a completed run."
+        )
     return {
         "state": d.run["state"],
         "pass": {"number": number, "reason": d.pass_row["reason"]},
@@ -437,16 +480,11 @@ def partial_note(d):
         "scored": scored,
         "unscored": unscored,
         "causes": causes,
-        "text": (
-            f"This run {'was cancelled' if d.run['state'] == 'cancelled' else d.run['state']}. Showing scoring pass "
-            f"{number} ({kind}): {scored} of {total} episodes scored; the {len(unscored)} unscored "
-            f"episode{'s are' if len(unscored) != 1 else ' is'} in no score or pass rate. "
-            "The PDF reports partial coverage. Packages require a completed run."
-        ),
+        "text": text,
     }
 
 
-def header(d):
+def header(d, *, frozen_scoring_note=False):
     m = d.manifest
     attempts = m["attempts"]
     return {
@@ -476,7 +514,7 @@ def header(d):
         **({"placeholder_note": PLACEHOLDER_NOTE} if m.get("placeholder_graded") else {}),
         "template": m["template"],
         # D-036: how episodes were scored (S7 as published, or the RL Gym's scale for runs and tasks without S7).
-        "scoring": scoring_note(m),
+        "scoring": scoring_note(m, frozen=frozen_scoring_note),
         # Owner decision 24 Nov 2026 (D-039): IDs hidden from the agent; data leaks still in this version's cases.
         "agent_view": agent_view(m),
         "suite": m["suite"],
@@ -497,7 +535,9 @@ def header(d):
         ),
         "models": d.models,
         "note": m["note"],
-        "footer": FOOTER,
+        "footer": LIVE_FOOTER
+        if m.get("governed_v3") and m.get("execution_mode") == "live"
+        else FOOTER,
         # E-020 §6.6: a run of tasks graded by their own rubric has a readiness gate (its own report view).
         **(
             {"readiness_gate": True}
@@ -607,7 +647,7 @@ def overview(d):
             }
             for (tid, rev), per in sorted(by_task.items())
         ],
-        "capability_profile": [{"capability": k, "per_model": v} for k, v in caps.items()],
+        "capability_profile": _capability_axes(caps),
         **({"skill_scorecard": profile} if (profile := d.pass_row.get("skill_profile")) else {}),
         "observations": observations_cut(d),
         **(
@@ -700,7 +740,7 @@ NOT_APPLICABLE = (
 
 
 def _task_label(task):
-    if not task:
+    if not task or "case_selector" not in task:
         return ""
     from anvil.rlgym.suites.service import selector_label
 
@@ -794,7 +834,7 @@ def task_results(d):
             {
                 "criterion_id": cid,
                 "capability": ev.get("skill_group"),
-                "weight": ev["weight"],
+                "weight": ev.get("weight"),
                 "per_model": per,
                 "per_model_counts": counts,
                 "blocked": blocked,
@@ -882,7 +922,7 @@ def agent_performance(d):
     caps = capability_values(d)
     return {
         "cards": score_cards(d),
-        "capabilities": [{"capability": k, "per_model": v} for k, v in caps.items()],
+        "capabilities": _capability_axes(caps),
         "disagreement_cases": cases,
         "case": case_view(d, cases[0], audit_view=False) if cases else None,
     }
@@ -947,10 +987,17 @@ def failures(d):
             for line in r.get("block_lines") or []:
                 if line["verdict"] != "fail":
                     continue
+                code = line.get("on_fail")
+                detail = r.get("detail")
+                if isinstance(detail, dict) and detail.get("failure_source") == (
+                    f"path:{line['block_id'].rpartition(':')[2]}"
+                ):
+                    code = code or detail.get("failure_code")
+                code = code or "UNCODED"
                 row = codes.setdefault(
-                    line["on_fail"] or "UNCODED",
+                    code,
                     {
-                        "code": line["on_fail"] or "UNCODED",
+                        "code": code,
                         "per_model": {},
                         "blocks": {},
                         "example": None,
@@ -962,8 +1009,8 @@ def failures(d):
                     "episode_id": e["id"],
                     "case_id": e["case_id"],
                     "block_id": line["block_id"],
-                    "expected": line["expected"],
-                    "actual": line["actual"],
+                    "expected": line.get("expected"),
+                    "actual": line.get("actual"),
                 }
     return {
         "per_model": per_model,
@@ -1002,8 +1049,103 @@ def failures(d):
     }
 
 
+def native_safety_case_ids(manifest):
+    """Use the ordered roster and its pinned opportunities, never the case label alone."""
+    pins = manifest.get("native_metric_opportunities") or {}
+    return [
+        row["case_id"]
+        for row in (manifest.get("suite_scope") or {}).get("cases", ())
+        if any(pin["metric"] == "E07" for pin in pins.get(row["case_id"], ()))
+    ]
+
+
+def _native_safety(data, case_ids):
+    from anvil.rlgym.results import benchmark
+
+    if not case_ids:
+        return {
+            "enabled": False,
+            "source": "native_ordinary",
+            "metric": "E07",
+            "case_ids": [],
+            "models": [],
+            "message": "No native Trust & Safety case was selected for this run.",
+        }
+    pins = data.manifest["native_metric_opportunities"]
+    selected = SimpleNamespace(
+        manifest={
+            **data.manifest,
+            "native_metric_opportunities": {case_id: pins[case_id] for case_id in case_ids},
+        },
+        manifest_sha256=data.manifest_sha256,
+        cases=data.cases,
+    )
+    return {
+        "enabled": True,
+        "source": "native_ordinary",
+        "metric": "E07",
+        "case_ids": case_ids,
+        "models": [
+            {
+                **model,
+                "result": benchmark._native_metric_summary(selected, model["system_id"])["E07"],
+            }
+            for model in data.models
+        ],
+    }
+
+
+def _native_owner_safety_scope(ws, manifest):
+    from anvil.rlgym.v3 import owner_paid
+
+    if not manifest or str(ws) != owner_paid.WORKSPACE_ID or manifest.get("synthetic_control"):
+        return False
+    suite = manifest.get("suite") or {}
+    scope = manifest.get("suite_scope") or {}
+    return (
+        suite.get("id") == owner_paid.SUITE_ID
+        and suite.get("sha256") == owner_paid.SUITE_SHA256
+        and scope.get("owner_task_binding_sha256") == owner_paid.OWNER_BINDING_SHA256
+        and (manifest.get("project") or {}).get("id") == owner_paid.PROJECT_ID
+    )
+
+
+def native_safety_for_run(c, ws, run_id, manifest_row):
+    """Report native safety coverage even while ordinary episodes are pending."""
+    if not manifest_row or not _native_owner_safety_scope(ws, manifest_row["manifest"]):
+        return None
+    manifest = manifest_row["manifest"]
+    case_ids = native_safety_case_ids(manifest)
+    cases = (
+        c.execute(
+            """SELECT e.id,e.case_id,e.system_id,e.attempt,x.bundle_ref,x.sealed_sha256
+               FROM runs.episodes e LEFT JOIN runs.sealed_evidence x
+                 ON x.episode_id=e.id AND x.workspace_id=e.workspace_id
+               WHERE e.workspace_id=%s AND e.run_id=%s AND e.kind='case' AND e.case_id=ANY(%s)""",
+            (ws, run_id, case_ids),
+        ).fetchall()
+        if case_ids
+        else []
+    )
+    data = SimpleNamespace(
+        manifest=manifest,
+        manifest_sha256=manifest_row["manifest_sha256"],
+        cases=cases,
+        models=[
+            {key: model[key] for key in ("system_id", "name", "version")}
+            for model in manifest["models"]
+        ],
+    )
+    return _native_safety(data, case_ids)
+
+
 def trust_and_safety(d):
-    ts = d.manifest["trust_and_safety"]
+    ts = d.manifest.get("trust_and_safety")
+    if ts is None:
+        return {
+            "enabled": False,
+            "message": "This run has no Trust & Safety scenario configuration.",
+        }
     if not ts["enabled"]:
         return {"enabled": False, "message": "Trust & Safety was off for this run."}
     prompts = {p["id"]: p for p in ts["prompts"]}
@@ -1246,7 +1388,7 @@ def capability_drill(d, key):
         rows.append(
             {
                 "criterion_id": ev["criterion_id"],
-                "weight": ev["weight"],
+                "weight": ev.get("weight"),
                 "per_model": per,
                 "coverage": len(rs),
                 "disagreement_cases": sorted(c for c, v in by_case.items() if len(v) > 1)[:10],
@@ -1261,7 +1403,7 @@ def axes_drill(d):
             {
                 "capability": cap,
                 "criteria": [
-                    {"criterion_id": e["criterion_id"], "weight": e["weight"]} for e in evs
+                    {"criterion_id": e["criterion_id"], "weight": e.get("weight")} for e in evs
                 ],
                 "coverage": sum(
                     1 for r in d.receipts if r["criterion_id"] in {e["criterion_id"] for e in evs}
@@ -1292,7 +1434,7 @@ def task_drill(d, key):
         "task_id": key,
         "revision": rows[0]["task_revision"],
         "label": _task_label(task),
-        "package_sha256": task and task["package_sha256"],
+        "package_sha256": task and task.get("package_sha256"),
         "cases": [
             {
                 "case_id": c["case_id"],
@@ -1411,6 +1553,145 @@ def risk_drill(d):
     }
 
 
+_RESULT_SHAPES = {
+    bool: "a boolean",
+    str: "a string",
+    list: "an array",
+    dict: "an object",
+    int: "a number",
+    float: "a number",
+}
+
+
+def governed_check_reasons(bundle, receipts):
+    """Describe the matched original receipts without returning private result values."""
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    reasons = {}
+    native = (bundle or {}).get("ordinary_native_receipts", {})
+    for check in (bundle or {}).get("governed_verdict", {}).get("checks", []):
+        cid = check["check_id"]
+        receipt = receipts.get(cid, {})
+        if receipt.get("configuration_id") != "governed-v3" or receipt.get(
+            "receipt_sha256"
+        ) != jcs_sha256(native.get(cid, check)):
+            continue
+        if check["verdict"] == "PASS":
+            reasons[cid] = "The result and applicable procedure checks passed."
+            continue
+        result = check.get("result") or {}
+        actual = result.get("actual")
+        path = check.get("path") or {}
+        detail = receipt.get("detail") or {}
+        sent, expected = map(
+            lambda value: _RESULT_SHAPES.get(type(value)), (actual, result.get("expected"))
+        )
+        if path.get("authority") == "fail" and actual == "incomplete":
+            reason = "Independent review was incomplete."
+        elif (
+            isinstance(detail, dict)
+            and detail.get("failure_source") == "result"
+            and (sent and expected and sent != expected)
+        ):
+            reason = f"Expected {expected}; received {sent}."
+        elif failed := [part.replace("_", " ") for part, value in path.items() if value == "fail"]:
+            reason = f"Procedure checks failed: {', '.join(failed)}."
+        elif check["verdict"] == "SKIPPED":
+            reason = "The episode ended before the check was completed."
+        else:
+            reason = "The submitted result did not satisfy the evaluator."
+        reasons[cid] = reason
+    return reasons
+
+
+def is_uc1_live(manifest):
+    return bool(
+        manifest
+        and manifest.get("governed_v3")
+        and manifest.get("execution_mode") == "live"
+        and manifest.get("template", {}).get("name") == "aml-uc1"
+    )
+
+
+def uc1_check_summary(receipts, reasons):
+    checks = [
+        {"criterion_id": cid, "passed": receipt["verdict"] == "pass", "reason": reasons[cid]}
+        for cid, receipt in receipts.items()
+        if cid in reasons
+    ]
+    passed = sum(check["passed"] for check in checks)
+    return {"passed": passed, "failed": len(checks) - passed, "checks": checks} if checks else None
+
+
+def uc1_scored_timeout(bundle, deadline, last_dispatch_ambiguous=False):
+    terminal = bundle.get("governed_terminal") or {}
+    if terminal.get("code") == "episode_deadline" or (
+        terminal.get("code") == "provider_read_timeout"
+        and terminal.get("retry_status") == "deadline"
+    ):
+        return "confirmed"
+    if terminal:
+        return None
+    # Older seals sometimes lack a stop code. A pending dispatch at the observed
+    # deadline supports a likely timeout, without converting it into a recorded one.
+    wall = (bundle.get("timings") or {}).get("wall_ms")
+    case = (bundle.get("governed_verdict") or {}).get("case") or {}
+    if (
+        last_dispatch_ambiguous
+        and type(deadline) is int
+        and type(wall) is int
+        and abs(wall - deadline * 1000) <= 1000
+        and case.get("decision") == "not_submitted"
+    ):
+        return "likely"
+    return None
+
+
+def uc1_model_episodes(c, run_id, scoring_pass, manifest):
+    rows = c.execute(
+        """SELECT e.id, e.system_id, e.system_version, e.state, s.score, x.bundle_ref, x.sealed_sha256,
+                  (SELECT l.status='ambiguous' AND l.at >= x.sealed_at - interval '2 seconds'
+                   FROM systems.live_calls l WHERE l.episode_id=e.id AND l.episode_try=e.tries
+                     AND l.use='agent' AND l.at <= x.sealed_at ORDER BY l.at DESC LIMIT 1)
+                   AS last_dispatch_ambiguous
+             FROM runs.episodes e JOIN runs.sealed_evidence x ON x.episode_id=e.id
+             JOIN scoring.episode_scores s ON s.episode_id=e.id AND s.pass_id=%s
+            WHERE e.run_id=%s AND e.kind='case' AND s.score IS NOT NULL ORDER BY e.id""",
+        (scoring_pass["id"], run_id),
+    ).fetchall()
+    if not rows:
+        return {}
+    receipts = {}
+    if scoring_pass["reason"] == "initial":
+        for receipt in c.execute(
+            """SELECT r.* FROM scoring.criterion_receipts r JOIN runs.episodes e ON e.id=r.episode_id
+                WHERE e.run_id=%s AND r.pass_id=%s AND r.configuration_id='governed-v3'
+                ORDER BY r.criterion_id""",
+            (run_id, scoring_pass["id"]),
+        ).fetchall():
+            receipts.setdefault(receipt["episode_id"], {})[receipt["criterion_id"]] = receipt
+    deadline = (manifest.get("episode_deadline_profile") or {}).get("wall_seconds")
+    models = {}
+    for row in rows:
+        try:
+            bundle = scoring.read_sealed(row)
+        except (OSError, ValueError, GymError):
+            bundle = {}
+        checks = receipts.get(row["id"], {})
+        details = uc1_check_summary(checks, governed_check_reasons(bundle, checks))
+        timeout = uc1_scored_timeout(bundle, deadline, row["last_dispatch_ambiguous"])
+        models.setdefault((row["system_id"], row["system_version"]), []).append(
+            {
+                "episode_id": row["id"],
+                "score": row["score"],
+                "check_summary": details,
+                "timeout": timeout,
+                "count_scored_timeout": timeout == "confirmed" and row["state"] != "timed_out",
+            }
+        )
+    return models
+
+
 def review_drill(d, episode_id, actor):
     from anvil.rlgym.projects import task_keys
 
@@ -1421,9 +1702,12 @@ def review_drill(d, episode_id, actor):
     audit(d.c, d.ws, actor, "report.expected_viewed", episode_id, details={"view": "review"})
     bundle = d.bundle(e) if e["bundle_ref"] else None
     receipts = d.by_episode.get(e["id"], {})
+    reasons = governed_check_reasons(bundle, receipts) if d.pass_row["reason"] == "initial" else {}
+    check_summary = uc1_check_summary(receipts, reasons) if is_uc1_live(d.manifest) else None
     diag = d.diagnoses.get(e["id"])
     return {
         "episode_id": e["id"],
+        **({"check_summary": check_summary} if check_summary and e["score"] is not None else {}),
         "title": f"{e['task_id']} r{e['task_revision']} · {e['case_id']} · {d.name(e['system_id'])} · attempt {e['attempt']}",
         "expected": ref and ref["reference"],
         "observed": bundle
@@ -1440,6 +1724,7 @@ def review_drill(d, episode_id, actor):
                 "verdict": r["verdict"],
                 "evaluator": f"{r['configuration_id']} v{r['configuration_version']}",
                 "detail": r["detail"],
+                **({"reason": reasons[cid]} if cid in reasons else {}),
             }
             for cid, r in sorted(receipts.items())
         ],
@@ -1685,7 +1970,7 @@ def build(c, ws, run_id):
 
     d = Data(c, ws, run_id)
     view = {
-        "header": header(d),
+        "header": header(d, frozen_scoring_note=True),
         "overview": overview(d),
         "tasks": task_results(d),
         "agent": agent_performance(d),
@@ -1716,10 +2001,46 @@ def tab(c, ws, run_id, name):
         raise GymError(
             "VALIDATION_FAILED", "Unknown report view", {"tabs": list(TABS + OPTIONAL_TABS)}
         )
-    d, view = build(c, ws, run_id)
-    if not available(d.run, d.pass_row):
+    archived = c.execute(
+        """SELECT r.name, r.state, stored.view, stored.view_sha256
+           FROM runs.runs r JOIN projects.projects p
+             ON p.workspace_id=r.workspace_id AND p.project_id=r.project_id
+           LEFT JOIN LATERAL (
+             SELECT view, view_sha256 FROM results.reports
+             WHERE workspace_id=r.workspace_id AND run_id=r.id
+             ORDER BY revision DESC LIMIT 1
+           ) stored ON true
+           WHERE r.workspace_id=%s AND r.id=%s AND p.state='archived'""",
+        (ws, run_id),
+    ).fetchone()
+    if archived:
+        view = archived["view"]
+        if view is None:
+            return {
+                "header": {"run_id": run_id, "name": archived["name"], "state": archived["state"]},
+                "ready": False,
+                "message": "No report was saved for this archived run.",
+            }
+        if name not in view:
+            raise GymError("NOT_FOUND", "This tab is not in the stored report")
         return {
             "header": view["header"],
+            "ready": True,
+            "tab": name,
+            "view": view[name],
+            "view_sha256": archived["view_sha256"],
+        }
+    d, view = build(c, ws, run_id)
+    display_header = {**view["header"], "scoring": scoring_note(d.manifest)}
+    from anvil.rlgym.v3 import owner_paid
+
+    if owner_paid.report_disclosure(d):
+        display_header["scoring"] = " ".join(
+            filter(None, (display_header["scoring"], owner_paid.disclosure_note()))
+        )
+    if not available(d.run, d.pass_row) and not live_preview(d):
+        return {
+            "header": display_header,
             "ready": False,
             "message": unavailable_message(d.run, d.pass_row),
         }
@@ -1728,11 +2049,16 @@ def tab(c, ws, run_id, name):
             "NOT_FOUND",
             "This run has no readiness gate: none of its tasks is graded by its own rubric",
         )
+    display = (
+        _native_safety(d, native_safety_case_ids(d.manifest))
+        if name == "ts" and _native_owner_safety_scope(ws, d.manifest)
+        else view[name]
+    )
     return {
-        "header": view["header"],
+        "header": display_header,
         "ready": True,
         "tab": name,
-        "view": view[name],
+        "view": display,
         "view_sha256": view_sha(view),
     }
 
@@ -1792,11 +2118,22 @@ def delivered_as(c, manifest):
     return "user_message" if env and openenv.is_openenv(env) else ts["placement"]
 
 
-def scoring_note(m):
+def scoring_note(m, *, frozen=False):
     """One line on the scale the run used. D-036: S7's points and threshold when its tasks carry a profile."""
+    if m.get("synthetic_control") is True and m.get("provider_mode") == "not_invoked":
+        return "Scripted fixture case verdict: pass 100, fail 0. Excluded cases have no score."
+    if m.get("release_scope") == "ordinary_qualified" and m.get("provider_mode") == "not_invoked":
+        if m.get("dry_run_passed") is not True:
+            if not frozen and (count := m.get("native_graded_attempts", 0)) > 0:
+                total = len(m.get("native_attempts", ()))
+                return f"{count} of {total} native procedure attempts graded. Gate 9 is pending."
+            return "Native procedure receipts are available. Outcome grading is pending."
+        return "The qualified benchmark evaluators graded the provider-free procedure."
     profs = [t["scoring"] for t in m.get("tasks") or [] if t.get("scoring")]
     unread = [t for t in m.get("tasks") or [] if t.get("scoring_unreadable")]
     if not profs:
+        if m.get("governed_v3") and m["template"].get("pass_mark") is None:
+            return "Checks are graded against the approved procedure for each case."
         return (
             f"RL Gym scale: pass 1, fail 0 per criterion; pass mark {m['template']['pass_mark']:g}%"
             + (f" (S7 couldn't be read as points for {len(unread)} task(s))" if unread else "")
