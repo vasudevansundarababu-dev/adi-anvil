@@ -148,16 +148,31 @@ def receipt(c, ws, project_id, digest):
     return row
 
 
+def _task_payload(task):
+    document = task.model_dump(mode="json")
+    return {
+        "task_id": str(task.task_id),
+        "revision": task.revision,
+        "package_sha256": jcs_sha256(document),
+        "case_selector": {
+            "coverage_rows": task.coverage_rows,
+            "dataset": task.dataset.model_dump(),
+        },
+        "actor": {"assignment": task.authored["scenario"], "title": task.authored["title"]},
+        "private": document,
+    }
+
+
 def _store_task(ctx, project_id, digest, task):
     c, ws = ctx.c, ctx.ws
     latest = c.execute(
         """SELECT id,revision,package_sha256 FROM projects.task_imports
                 WHERE workspace_id=%s AND project_id=%s AND task_id=%s ORDER BY revision DESC LIMIT 1""",
-        (ws, project_id, str(task.task_id)),
+        (ws, project_id, task["task_id"]),
     ).fetchone()
-    task_doc = task.model_dump(mode="json")
-    task_digest = jcs_sha256(task_doc)
-    if latest and latest["revision"] == task.revision:
+    task_digest = task.get("package_sha256") or jcs_sha256(task)
+    revision = task["revision"]
+    if latest and latest["revision"] == revision:
         require(
             latest["package_sha256"] == task_digest,
             "CONFLICT",
@@ -165,17 +180,13 @@ def _store_task(ctx, project_id, digest, task):
         )
         return "unchanged"
     require(
-        not latest or latest["revision"] < task.revision,
+        not latest or latest["revision"] < revision,
         "CONFLICT",
         "A task export cannot roll back its revision",
     )
-    private = {key: value for key, value in task_doc.items() if key != "authored"}
     # Preserve the authored task content separately from grader-owned provenance. Case IDs are supplied by qualified Studio coverage.
-    payloads = {
-        "actor": {"assignment": task.authored["scenario"], "title": task.authored["title"]},
-        "private": {**private, "authored": task.authored},
-    }
-    for part, value in payloads.items():
+    for part in ("actor", "private"):
+        value = task[part]
         c.execute(
             """INSERT INTO projects.task_payloads(workspace_id,package_sha256,part,content,content_sha256)
                    VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
@@ -190,12 +201,12 @@ def _store_task(ctx, project_id, digest, task):
             ws,
             project_id,
             digest,
-            str(task.task_id),
-            task.revision,
-            task.authored["title"],
+            task["task_id"],
+            revision,
+            task["actor"]["title"],
             f"authoring-export:{digest}",
             task_digest,
-            Jsonb({"coverage_rows": task.coverage_rows, "dataset": task.dataset.model_dump()}),
+            Jsonb(task["case_selector"]),
             f"rlgym-pkg://{task_digest}/actor",
             f"rlgym-pkg://{task_digest}/private",
             "Awaiting Studio conformance and qualified case sequence",
@@ -205,37 +216,21 @@ def _store_task(ctx, project_id, digest, task):
     if latest:
         c.execute(
             "UPDATE projects.task_imports SET state='superseded',state_reason=%s WHERE id=%s",
-            (f"Superseded by r{task.revision}", latest["id"]),
+            (f"Superseded by r{revision}", latest["id"]),
         )
     return "superseding" if latest else "imported"
 
 
-def pull(ctx, project_id, command):
-    c, ws = ctx.c, ctx.ws
-    digest = command.export_sha256
-    c.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"v3-export:{ws}:{project_id}",)
-    )
-    prior = receipt(c, ws, project_id, digest)
-    if prior:
-        return prior
-    package = validate(
-        integrations.authoring_project_export(command.authoring_project_id, digest),
-        command.authoring_project_id,
-    )
-    bundle = package.template.bundle_sha256
-    candidates = c.execute(
-        """SELECT template_id,template_version_id,version,envelope,receipt FROM catalog.compiled_bundles
-           WHERE workspace_id=%s AND bundle_sha256=%s AND version=%s
-             AND envelope->'template'->>'key'=%s AND receipt->>'state'='active'""",
-        (ws, bundle, package.template.version, package.template.key),
-    ).fetchall()
-    require(
-        len(candidates) == 1,
-        "CONFLICT",
-        "Import requires one exact active Studio bundle in this workspace",
-    )
-    activation = candidates[0]
+def _source_and_tasks(ctx, document, target, digest):
+    from anvil.rlgym.projects import delegated_export
+
+    if (
+        isinstance(document, dict)
+        and document.get("schema_version") == delegated_export.EXPORT_KIND
+    ):
+        source, task = delegated_export.resolve(ctx, document, target)
+        return {**source, "export_sha256": digest}, [task]
+    package = validate(document, target)
     source = {
         "project_id": str(package.project_id),
         "export_sha256": digest,
@@ -247,6 +242,40 @@ def pull(ctx, project_id, command):
     }
     if all(task.dataset == package.tasks[0].dataset for task in package.tasks):
         source["dataset"] = package.tasks[0].dataset.model_dump()
+    return source, [_task_payload(task) for task in package.tasks]
+
+
+def pull(ctx, project_id, command):
+    c, ws = ctx.c, ctx.ws
+    digest = command.export_sha256
+    c.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"v3-export:{ws}:{project_id}",)
+    )
+    prior = receipt(c, ws, project_id, digest)
+    if prior:
+        return prior
+    document = integrations.authoring_project_export(command.authoring_project_id, digest)
+    source, tasks = _source_and_tasks(ctx, document, command.authoring_project_id, digest)
+    if source.get("delegated_review_reference_sha256"):
+        require(
+            project_id == f"prj_{command.authoring_project_id.hex}",
+            "HASH_MISMATCH",
+            "The delegated export can bind only its exact ordinary Gym project",
+        )
+    template = source["template"]
+    bundle = template["bundle_sha256"]
+    candidates = c.execute(
+        """SELECT template_id,template_version_id,version,envelope,receipt FROM catalog.compiled_bundles
+           WHERE workspace_id=%s AND bundle_sha256=%s AND version=%s
+             AND envelope->'template'->>'key'=%s AND receipt->>'state'='active'""",
+        (ws, bundle, template["version"], template["key"]),
+    ).fetchall()
+    require(
+        len(candidates) == 1,
+        "CONFLICT",
+        "Import requires one exact active Studio bundle in this workspace",
+    )
+    activation = candidates[0]
     cfg = {"bundle_sha256": bundle, "authoring_export": source}
     old = c.execute(
         "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR UPDATE",
@@ -255,10 +284,16 @@ def pull(ctx, project_id, command):
     if old:
         previous = old["config"].get("authoring_export") or {}
         require(
-            (not previous or previous["project_id"] == source["project_id"])
-            and (not previous or previous["template"]["key"] == package.template.key)
+            not (source.get("delegated_review_reference_sha256") and old["test_only"])
+            and (not previous or previous["project_id"] == source["project_id"])
+            and (not previous or previous["template"]["key"] == template["key"])
+            and (
+                not previous
+                or previous.get("delegated_review_reference_sha256")
+                == source.get("delegated_review_reference_sha256")
+            )
             and old["template_id"] == activation["template_id"]
-            and old["template_version"] <= package.template.version
+            and old["template_version"] <= template["version"]
             and all(
                 not previous
                 or previous[name] == source[name]
@@ -278,7 +313,7 @@ def pull(ctx, project_id, command):
         (
             ws,
             project_id,
-            package.template.key,
+            template["key"],
             activation["template_id"],
             activation["version"],
             activation["envelope"]["template"]["sha256"],
@@ -309,7 +344,7 @@ def pull(ctx, project_id, command):
                 "Verified Authoring v3 export rebind",
             ),
         )
-    changes = [_store_task(ctx, project_id, digest, task) for task in package.tasks]
+    changes = [_store_task(ctx, project_id, digest, task) for task in tasks]
     counts = {key: changes.count(key) for key in ("imported", "superseding", "unchanged")}
     disposition = (
         "superseding"

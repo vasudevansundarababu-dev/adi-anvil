@@ -100,6 +100,19 @@ def routes():
     def report_plans(ws: str, run_id: str, request: Request):
         return governed_report(ws, run_id, "plans", request)
 
+    @r.get(W + "/runs/{run_id}/report/faults")
+    def report_faults(
+        ws: str,
+        run_id: str,
+        request: Request,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    ):
+        from anvil.rlgym.v3 import fault_receipts
+
+        with scope(request, ws) as ctx:
+            return ok(fault_receipts.page(ctx.c, ctx.ws, run_id, offset, limit), request)
+
     @r.get(W + "/runs/{run_id}/report/calibration")
     def report_calibration(ws: str, run_id: str, request: Request):
         return governed_report(ws, run_id, "calibration", request)

@@ -50,7 +50,12 @@ def routes():
                 return ok(result, request, 201)
             require_writable_project(ctx.c, ctx.ws, body.get("project_id"))
             require_writable_suite(ctx.c, ctx.ws, body.get("suite_version_id"))
-            result = idempotent(ctx, request, body, lambda: service.start(ctx, body))
+            result = idempotent(
+                ctx,
+                request,
+                body,
+                lambda: service.start(ctx, body, launch_key=request.headers.get("idempotency-key")),
+            )
         # The refused run is committed above with its reasons; the caller still gets ADMISSION_REFUSED.
         if result["refused"]:
             raise GymError(
