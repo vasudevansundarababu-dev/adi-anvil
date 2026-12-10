@@ -62,7 +62,9 @@ def routes():
             view = service.benchmark_view(d, render_scope, report_presentation=True)
             summary = view
             if benchmark._ordinary_rehearsal(d.manifest) and (
-                render_scope != "summary" or view["presentation_revision"] in {"enterprise-benchmark.v3", service.UC1_REPORT_REVISION}
+                render_scope != "summary"
+                or view["presentation_revision"] == "enterprise-benchmark.v3"
+                or "pass_explanations" in view
             ):
                 summary = service.benchmark_view(d, "summary")
             progress = gate9.project(d, summary)
@@ -244,7 +246,7 @@ def routes():
                 (ctx.ws, run_id),
             ).fetchone()
             options = (
-                {"presentation_revision": service.UC1_REPORT_REVISION}
+                {"presentation_revision": service.uc1_report_revision()}
                 if manifest and report.is_uc1_pass_report(manifest["manifest"])
                 else {}
             )

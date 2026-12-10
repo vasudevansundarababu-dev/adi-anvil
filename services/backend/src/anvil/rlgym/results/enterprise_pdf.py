@@ -372,6 +372,31 @@ def _figure(data):
     return _svg(data["title"], parts) + f'<div class="enterprise-legend">{legend}{stats}</div>'
 
 
+def _completion_context(evidence, aggregate):
+    if aggregate:
+        if (counts := evidence.get("completion")) is None:
+            return ""
+        terms = (
+            f"Case solved {counts['case_solved']}/{counts['scored']} · "
+            f"Own plan carried through {counts['plan_carried']}/{counts['scored']}",
+            f"Both {counts['both']} · Solved only {counts['solved_only']} · "
+            f"Plan only {counts['plan_only']} · Neither {counts['neither']}"
+            + (
+                f" · Evidence unavailable {counts['incomplete_evidence']}"
+                if counts["incomplete_evidence"] else ""
+            ),
+        )
+    elif "case_solved" in evidence:
+        labels = {True: "Yes", False: "No", None: "Evidence unavailable"}
+        terms = (
+            f"Case solved {labels[evidence['case_solved']]} · "
+            f"Own plan carried through {labels[evidence['plan_carried']]}",
+        )
+    else:
+        return ""
+    return "".join(f"<br><small>{e(term)}</small>" for term in terms)
+
+
 def pass_context(evidence, *, aggregate=False):
     if not evidence:
         return ""
@@ -388,7 +413,7 @@ def pass_context(evidence, *, aggregate=False):
         reasons = [f"{e(reason['reason'])} ({e(reason['count'])})" for reason in reasons]
     else:
         reasons = [e(reason) for reason in reasons]
-    return f"<br><small>{count}</small>" + (
+    return f"<br><small>{count}</small>" + _completion_context(evidence, aggregate) + (
         f"<br><small>{' · '.join(reasons)}</small>" if reasons else ""
     )
 

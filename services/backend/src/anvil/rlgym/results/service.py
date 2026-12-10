@@ -29,7 +29,8 @@ from anvil.rlgym.results import benchmark, benchmark_pdf, report
 PDF_RENDERER = Path(__file__).resolve().parents[6] / "scripts/render-report-pdf.mjs"
 REPORT_ROOT = ROOT / ".local/rlgym/reports"
 PACKAGE_ROOT = ROOT / ".local/rlgym/packages"
-UC1_REPORT_REVISION = "enterprise-benchmark.v4"
+UC1_REPORT_REVISION = "enterprise-benchmark.v5"
+PDF_VERIFICATION_SETTING = ROOT / ".local/rlgym/pdf-under-verification"
 RENDERER = "headless Chromium via @playwright/test 1.58.2 (scripts/render-report-pdf.mjs)"
 WRITERS = ("admin", "rl_engineer")
 FINDINGS = {
@@ -243,6 +244,15 @@ def _renderer_diagnostic(stderr):
     return " ".join(lines)[:1200]
 
 
+def uc1_report_revision():
+    # Include the PDF-only setting in the export identity so a new request cannot reuse a stale PDF.
+    try:
+        disabled = PDF_VERIFICATION_SETTING.read_text(encoding="utf-8").strip() == "0"
+    except FileNotFoundError:
+        disabled = False
+    return UC1_REPORT_REVISION + ".without-verification" if disabled else UC1_REPORT_REVISION
+
+
 def benchmark_view(d, export_scope="summary", *, report_presentation=False):
     """Return the exact immutable view shared by the API and PDF renderer."""
     from anvil.rlgym.results import efficiency, enterprise_view, governed, skills
@@ -255,7 +265,7 @@ def benchmark_view(d, export_scope="summary", *, report_presentation=False):
     view = {
         "schema": "enterprise-report.v1",
         "presentation_revision": (
-            UC1_REPORT_REVISION if pass_report
+            uc1_report_revision() if pass_report
             else "enterprise-benchmark.v3" if owner_report else "enterprise-benchmark.v2"
         ),
         "agent_skills": skills.benchmark_profile(d),
@@ -508,6 +518,7 @@ def render_pdf(
         {
             "revision": f"rep-{run_id}-r{rev['revision']}",
             "view_sha256": rev["view_sha256"],
+            "under_verification": view["presentation_revision"] == UC1_REPORT_REVISION,
         },
     )
     node = shutil.which("node")

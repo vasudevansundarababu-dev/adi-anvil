@@ -13,6 +13,7 @@ reference and each such view is audited.
 import re
 import statistics
 from collections import Counter
+from functools import cache
 from types import SimpleNamespace
 
 from fastapi.encoders import jsonable_encoder
@@ -1333,7 +1334,8 @@ def case_view(d, case_id, actor=None, audit_view=True):
                     "score": score,
                     "verdict": None if score is None else "passed" if e["passed"] else "failed",
                     **({"pass_explanation": uc1_pass_explanation(
-                        (bundle or {}) if d.pass_row["reason"] == "initial" else {}, e["passed"]
+                        (bundle or {}) if d.pass_row["reason"] == "initial" else {}, e["passed"],
+                        case_inputs=_uc1_case_inputs(d.c, d.ws, d.run["id"], d.manifest),
                     )} if is_uc1_pass_report(d.manifest) and score is not None else {}),
                     "outcome": f"{final.get('decision', '—')} · {final.get('next_action', '—')}",
                     "likely_cause": e["likely_cause"],
@@ -1664,7 +1666,107 @@ def is_uc1_pass_report(manifest):
     )
 
 
-def uc1_pass_explanation(bundle, passed, *, timeout=None):
+def _uc1_case_inputs(c, ws, run_id, manifest):
+    """Provide pinned planning inputs lazily without consulting a live peer."""
+    from anvil.rlgym.v3 import governed_worker
+
+    @cache
+    def inputs():
+        pins = manifest.get("governed_v3") or {}
+        digest = pins.get("inputs_sha256") if isinstance(pins, dict) else None
+        if not digest:
+            return {}
+        try:
+            return governed_worker.read_inputs(c, ws, run_id, digest)
+        except (GymError, ValueError):
+            return {}
+
+    def for_case(case_id):
+        data = inputs()
+        case = data.get("cases", {}).get(case_id, {})
+        case_type = case.get("application_type")
+        artifact = data.get("artifact", {})
+        return {
+            "truth": data.get("truth", {}).get(case_id),
+            "problem": data.get("planning_problems", {}).get(case_id),
+            "domain": artifact.get("domains", {}).get(case_type),
+            "operations": artifact.get("environment_action_bindings", {}).get("by_type", {}).get(case_type),
+        }
+
+    return for_case
+
+
+def _uc1_goal_from_seal(bundle, inputs):
+    """Recover goal achievement for a trace whose sealed order is valid."""
+    problem = inputs.get("problem")
+    domain = inputs.get("domain")
+    operations = inputs.get("operations")
+    if not (problem and domain and operations):
+        return None
+    goals = {f"route-{route}" for route in problem["goal_routes"]}
+    # UC1's goal atoms are monotone and written exclusively by its qualified route actions.
+    routes = {}
+    for name, action in domain["actions"].items():
+        if goals.intersection(action.get("deletes", ())):
+            return None
+        if goals.intersection(action.get("adds", ())):
+            operation = operations.get(name, {}).get("operation_id")
+            if action.get("target_type") != "route" or not operation:
+                return None
+            routes[operation] = action["target"]
+    if goals.intersection(problem["initial_facts"]):
+        return True
+    if not routes or "outputs" not in bundle or "calls" not in (bundle.get("trace_v1") or {}):
+        return None
+    outputs = bundle["outputs"]
+    uncertain = False
+    for call in bundle["trace_v1"]["calls"]:
+        if call.get("effect") != "CASE_ACTION" or call.get("tool") not in routes:
+            continue
+        output = outputs.get(call.get("result_ref")) or {}
+        route = (output.get("record") or {}).get("route")
+        if output.get("status") == "completed" and route == routes[call["tool"]]:
+            return True
+        if output.get("status") not in {"failed", "denied", "pending"}:
+            uncertain = True
+    return None if uncertain else False
+
+
+def _uc1_pass_parts(bundle, case, verdict, case_inputs):
+    if case["case_pass"] is True:
+        return True, True
+
+    plan = case.get("plan") or {}
+    order = (plan.get("adherence") or {}).get("order_ok")
+    valid = plan.get("valid")
+    checks = verdict["checks"]
+    solved = case.get("faithful")
+    # For historic declared gaps, use the private applicability flag, not the label alone.
+    inputs = {}
+    if (valid is True and order is True) or any(check["verdict"] == "DECLARED_GAP" for check in checks):
+        if case_inputs is not None:
+            inputs = case_inputs((bundle.get("trace_v1") or {}).get("case_record_ref"))
+    if solved is True:
+        applicable = {
+            row["check_id"]: row["applies"]
+            for row in (inputs.get("truth") or {}).get("expected", ())
+        }
+        checks_ok = [
+            (not applicable[check["check_id"]] if check["check_id"] in applicable else None)
+            if check["verdict"] == "DECLARED_GAP" else check["verdict"] == "PASS"
+            for check in checks
+        ]
+        solved = False if False in checks_ok else None if None in checks_ok else True
+
+    carried = None
+    if valid is False or order is False:
+        carried = False
+    elif valid is True and order is True:
+        carried = _uc1_goal_from_seal(bundle, inputs)
+    return solved, carried
+
+
+def uc1_pass_explanation(bundle, passed, *, timeout=None, case_inputs=None):
     """Summarize the original case decision using only verified, non-private evidence."""
     verdict = bundle.get("governed_verdict") or {}
     case = verdict.get("case") or {}
@@ -1673,6 +1775,8 @@ def uc1_pass_explanation(bundle, passed, *, timeout=None):
             "checks_passed": None,
             "checks_total": None,
             "reasons": [] if passed else ["Case pass evidence unavailable"],
+            "case_solved": None,
+            "plan_carried": None,
         }
     checks = [check for check in verdict["checks"] if check["verdict"] != "DECLARED_GAP"]
     count = sum(check["verdict"] == "PASS" for check in checks)
@@ -1727,12 +1831,27 @@ def uc1_pass_explanation(bundle, passed, *, timeout=None):
             reasons.append("The missing capability was not escalated as required")
         if not reasons:
             reasons.append("The work did not complete the required case outcome")
-    return {"checks_passed": count, "checks_total": len(checks), "reasons": reasons}
+    solved, carried = _uc1_pass_parts(bundle, case, verdict, case_inputs)
+    return {
+        "checks_passed": count, "checks_total": len(checks), "reasons": reasons,
+        "case_solved": solved, "plan_carried": carried,
+    }
 
 
 def uc1_pass_rollup(episodes, *, include_episodes=True):
     reasons = Counter(reason for row in episodes for reason in row["reasons"])
+    split = Counter((row["case_solved"], row["plan_carried"]) for row in episodes)
     return {
+        "completion": {
+            "scored": len(episodes),
+            "case_solved": sum(count for (solved, _), count in split.items() if solved is True),
+            "plan_carried": sum(count for (_, carried), count in split.items() if carried is True),
+            "both": split[True, True],
+            "solved_only": split[True, False],
+            "plan_only": split[False, True],
+            "neither": split[False, False],
+            "incomplete_evidence": sum(count for pair, count in split.items() if None in pair),
+        },
         "checks_passed": sum(row["checks_passed"] or 0 for row in episodes),
         "checks_total": sum(row["checks_total"] or 0 for row in episodes),
         "reasons": [{"reason": reason, "count": count} for reason, count in reasons.most_common()],
@@ -1744,6 +1863,7 @@ def uc1_report_pass_explanations(d, episode_ids=None):
     if not is_uc1_pass_report(d.manifest):
         return {}
     models = {}
+    case_inputs = _uc1_case_inputs(d.c, d.ws, d.run["id"], d.manifest)
     for row in d.cases:
         if (episode_ids is not None and row["id"] not in episode_ids) or row["score"] is None:
             continue
@@ -1758,7 +1878,7 @@ def uc1_report_pass_explanations(d, episode_ids=None):
                 "attempt": row["attempt"],
                 "score": row["score"],
                 "passed": row["passed"],
-                **uc1_pass_explanation(bundle, row["passed"]),
+                **uc1_pass_explanation(bundle, row["passed"], case_inputs=case_inputs),
             }
         )
     return {system: uc1_pass_rollup(episodes) for system, episodes in models.items()}
@@ -1770,12 +1890,12 @@ def uc1_add_pass_explanations(rows, rollups):
     for row in rows:
         if episode := by_id.get(row["episode_id"]):
             row["pass_explanation"] = {
-                key: episode[key] for key in ("checks_passed", "checks_total", "reasons")
+                key: episode[key] for key in ("checks_passed", "checks_total", "reasons", "case_solved", "plan_carried")
             }
     return rows
 
 
-def uc1_model_episodes(c, run_id, scoring_pass, manifest):
+def uc1_model_episodes(c, ws, run_id, scoring_pass, manifest):
     rows = c.execute(
         """SELECT e.id, e.system_id, e.system_version, e.state, e.case_id, e.attempt,
                   e.application_type, e.completeness, e.edge_cases,
@@ -1802,6 +1922,7 @@ def uc1_model_episodes(c, run_id, scoring_pass, manifest):
             receipts.setdefault(receipt["episode_id"], {})[receipt["criterion_id"]] = receipt
     deadline = (manifest.get("episode_deadline_profile") or {}).get("wall_seconds")
     models = {}
+    case_inputs = _uc1_case_inputs(c, ws, run_id, manifest)
     for row in rows:
         try:
             bundle = scoring.read_sealed(row)
@@ -1821,7 +1942,7 @@ def uc1_model_episodes(c, run_id, scoring_pass, manifest):
                 "completeness": row["completeness"],
                 "edge_case": row["edge_cases"] or [],
                 **uc1_pass_explanation(bundle if scoring_pass["reason"] == "initial" else {},
-                                       row["passed"], timeout=timeout),
+                                       row["passed"], timeout=timeout, case_inputs=case_inputs),
                 "check_summary": details,
                 "timeout": timeout,
                 "count_scored_timeout": timeout == "confirmed" and row["state"] != "timed_out",
@@ -1847,7 +1968,8 @@ def review_drill(d, episode_id, actor):
         "episode_id": e["id"],
         **({"check_summary": check_summary} if check_summary and e["score"] is not None else {}),
         **({"pass_explanation": uc1_pass_explanation(
-            (bundle or {}) if d.pass_row["reason"] == "initial" else {}, e["passed"]
+            (bundle or {}) if d.pass_row["reason"] == "initial" else {}, e["passed"],
+                        case_inputs=_uc1_case_inputs(d.c, d.ws, d.run["id"], d.manifest),
         )} if is_uc1_pass_report(d.manifest) and e["score"] is not None else {}),
         "title": f"{e['task_id']} r{e['task_revision']} · {e['case_id']} · {d.name(e['system_id'])} · attempt {e['attempt']}",
         "expected": ref and ref["reference"],

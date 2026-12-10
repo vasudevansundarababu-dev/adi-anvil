@@ -4,6 +4,21 @@ from collections import Counter, defaultdict
 
 from anvil.rlgym.results import enterprise_pdf, pdf
 
+_VERIFICATION_NOTICE = "This report is under verification."
+# Place the line in the existing gap below the first title.
+_VERIFICATION_CSS = """
+section.cover { position: relative; }
+.pdf-verification-notice {
+    position: absolute;
+    top: 23px;
+    left: 0;
+    margin: 0;
+    color: #536779;
+    font-size: 7px;
+    line-height: 7px;
+}
+"""
+
 PAGES = (
     "Executive summary",
     "Visual scorecard",
@@ -21,6 +36,7 @@ PAGES = (
 
 def render(view, appendix):
     e, table = pdf.e, pdf.table
+    under_verification = appendix.get("under_verification", False)
     h, cards = view["header"], view["benchmark"]
     # Bound the printed grid. The web scorecard retains the full model set.
     models = h["models"][:6]
@@ -92,7 +108,12 @@ def render(view, appendix):
     def panel(title, content, cover=False, anchor=None, *, flow=False):
         target = f' id="{e(anchor)}"' if anchor else ""
         style = "cover" if cover else "enterprise-flow" if flow else ""
-        return f'<section{target} class="{style}"><h2>{e(title)}</h2>{content}</section>'
+        notice = (
+            f'<p class="pdf-verification-notice">{e(_VERIFICATION_NOTICE)}</p>'
+            if cover and under_verification
+            else ""
+        )
+        return f'<section{target} class="{style}"><h2>{e(title)}</h2>{notice}{content}</section>'
 
     def counts(keys):
         return table(
@@ -320,7 +341,8 @@ def render(view, appendix):
     )
     parts = [
         f"<!doctype html><html lang='en'><head><meta charset='utf-8'><title>{e(h['run_id'])}</title>"
-        f"<style>{pdf.CSS}{enterprise_pdf.CSS if enterprise else ''}</style></head><body>"
+        f"<style>{pdf.CSS}{enterprise_pdf.CSS if enterprise else ''}"
+        f"{_VERIFICATION_CSS if under_verification else ''}</style></head><body>"
     ]
     overview = zip(PAGES, pages, strict=True)
     if enterprise:
