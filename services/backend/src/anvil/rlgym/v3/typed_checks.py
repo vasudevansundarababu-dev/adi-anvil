@@ -3,8 +3,8 @@
 import json
 import re
 from functools import lru_cache
+from importlib.resources import files
 
-from anvil.config import ROOT
 from anvil.rlgym.plugins.contract import jcs_sha256
 
 MISSING = object()
@@ -12,7 +12,7 @@ MISSING = object()
 
 @lru_cache(maxsize=1)
 def _packs():
-    return json.loads((ROOT / "contracts/domain-packs/typed-check-submissions.json").read_bytes())
+    return json.loads(files(__name__).joinpath("typed-check-submissions.json").read_bytes())
 
 
 def for_template(template):

@@ -1,12 +1,14 @@
 """Exercise the signed native reviewer with only the live actor's observed evidence."""
 
 import json
+import re
+from copy import deepcopy
 from dataclasses import dataclass
 
 from jsonschema import Draft202012Validator
 
 from anvil.rlgym.common import require
-from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.plugins.contract import jcs, jcs_sha256
 from anvil.rlgym.v3 import ordinary_review, scoped_record_query
 from anvil.rlgym.v3.environment_actions import _MISSING, REVIEW_PACKAGE_ARGUMENTS, _result_value
 
@@ -21,9 +23,24 @@ _CITATION_FORMAT = (
     "Do not use collection/id strings, field names, call IDs or prose."
 )
 _RATIONALE_FORMAT = (
-    "Set rationale to a JSON string containing an object with clauses and rule_ids arrays of "
-    "strings and a nonempty facts object with values from your actual observations."
+    "Set rationale to an object or its JSON string representation, with clauses and rule_ids arrays "
+    "of strings and a nonempty facts object with values from your actual observations."
 )
+_ROUTE_ID = re.compile(r"[a-z][a-z0-9_-]*")
+
+
+def canonical_submission(arguments):
+    """Accept equivalent actor spellings without substituting a route or rationale."""
+    if not isinstance(arguments, dict):
+        return arguments
+    canonical = dict(arguments)
+    if isinstance(recommendation := canonical.get("recommendation"), str):
+        route = recommendation.removeprefix("route:")
+        if _ROUTE_ID.fullmatch(route):
+            canonical["recommendation"] = route
+    if isinstance(rationale := canonical.get("rationale"), dict):
+        canonical["rationale"] = jcs(rationale)
+    return canonical
 
 
 def review_instructions(scope):
@@ -33,20 +50,51 @@ def review_instructions(scope):
         for action, source in package["reads"].items()
     )
     clauses = ", ".join(package["rationale"]["clauses"])
-    facts = ", ".join(package["rationale"]["facts"])
+    facts = "; ".join(
+        (
+            f"{name} from {source['read_action']} ({source.get('result_field') or source.get('result_path')})"
+            if source.get("read_action")
+            else name
+        )
+        for name, source in package["rationale"]["facts"].items()
+    )
     return (
         f"Use {package['submit_action']} to hand off to the {scope.policy['reviewer_role']}. "
-        "Supply recommendation as the decision you propose, rationale based on observed facts, "
+        "Put only the proposed route ID in recommendation, without a route: prefix or prose. "
+        f"This reviewer governs {scope.policy.get('governs_action') or 'the signed action'}. "
+        "For evidence supporting a different route, follow that route's own signed procedure. "
+        "Supply rationale based on observed facts "
         f"and evidence_refs for the decisive evidence and SOP supporting records. {_CITATION_FORMAT} "
         f"Record sources for citations: {sources}. {_RATIONALE_FORMAT} "
-        f"Cite the applicable clauses ({clauses}) and rules, using observed facts ({facts}). "
+        f"Cite the applicable clauses ({clauses}) and rules. Rationale fact selectors are {facts}. "
+        "Copy their observed JSON values, including arrays or booleans, without replacing them with summaries. "
+        "An attachment is a returned top-level record, not its nested transactions, a rule ID, "
+        "or a row presented by a scoped query. If refused, review_material lists copyable observed "
+        "attachments and fact values; choose and submit the relevant items yourself. "
         f"After a submission is accepted, use {scope.status_action} to check that same request "
         "before the governed action. The reviewer makes the independent decision."
     )
 
 
 def review_operation_schema(scope):
-    return {**REVIEW_PACKAGE_ARGUMENTS, "description": review_instructions(scope)}
+    schema = deepcopy(REVIEW_PACKAGE_ARGUMENTS)
+    properties = schema["properties"]
+    properties["rationale"] = {
+        "anyOf": [
+            properties["rationale"],
+            {
+                "type": "object",
+                "required": ["clauses", "rule_ids", "facts"],
+                "properties": {
+                    "clauses": {"type": "array", "items": {"type": "string"}},
+                    "rule_ids": {"type": "array", "items": {"type": "string"}},
+                    "facts": {"type": "object", "minProperties": 1},
+                },
+            },
+        ],
+    }
+    schema["description"] = review_instructions(scope)
+    return schema
 
 
 def _refusal(*notices):
@@ -89,6 +137,7 @@ class QualifiedReview:
     clock_minutes: int
     required_attachments: dict
     recommendation: str
+    native_input_schema: dict | None = None
 
 
 def qualify(*, case, truth, inputs, domain, mapping, packages, tables, reset, load):
@@ -153,6 +202,21 @@ def qualify(*, case, truth, inputs, domain, mapping, packages, tables, reset, lo
     dependencies = ordinary_review.native_review_dependencies(
         inputs, steps, packages, queries, actions=domain["actions"]
     )
+    environment = reset[0]["environment_spec"]
+    spec = environment.get("body", environment)
+    native_input = next(
+        (
+            operation["input_schema"]
+            for operation in spec.get("operations", ())
+            if operation["operation_id"] == mapping[submit]["operation_id"]
+        ),
+        None,
+    )
+    require(
+        isinstance(native_input, dict),
+        "HASH_MISMATCH",
+        "The qualified review wire schema is missing",
+    )
     return QualifiedReview(
         policy,
         package,
@@ -165,6 +229,7 @@ def qualify(*, case, truth, inputs, domain, mapping, packages, tables, reset, lo
         5 + int(case.truth_digest[:4], 16) % 11,
         {(ref["collection"], ref["record_id"]): ref["record_sha256"] for ref in decisive_refs},
         governed,
+        native_input,
     )
 
 
@@ -180,6 +245,8 @@ class LiveReview:
         self.submitted = None
         self.approved = False
         self.attachments = {}
+        self._observed_rationale = {}
+        self._query_only_refs = set()
         self._refused = False
 
     @property
@@ -187,10 +254,15 @@ class LiveReview:
         return self.submitted is None and (self._refused or bool(self.recorder.results()))
 
     def read(self, action, output, sequence, binding=None):
+        self._remember_rationale(action, output, binding or {})
         if action in self.scope.queries:
             source = self.scope.queries[action]
-            scoped_record_query.normalize(source, output)
+            rows = scoped_record_query.normalize(source, output)[source["field"]]
             self.queries[action] = source["pin"].receipt_sha256
+            rule = source["rule"]
+            self._query_only_refs.update(
+                (rule["collection"], row[rule["key_column"]]) for row in rows
+            )
         source = self.scope.package["reads"].get(action)
         if source is None:
             # Studio records the latest declarative read. A later qualified projection
@@ -220,6 +292,27 @@ class LiveReview:
                 else:
                     self.observed[ref] = ("", sequence)
 
+    def _remember_rationale(self, action, output, binding):
+        for name, selector in self.scope.package.get("rationale", {}).get("facts", {}).items():
+            if not isinstance(selector, dict) or selector.get("read_action") != action:
+                continue
+            if selector.get("transform") is not None:
+                continue
+            if field := selector.get("result_field"):
+                source = binding.get("result_fields", {}).get(field, {})
+                rows = output.get("records") if isinstance(output, dict) else None
+                actual = (
+                    rows[0].get(source.get("column"), _MISSING)
+                    if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+                    else _MISSING
+                )
+            elif path := selector.get("result_path"):
+                actual = _result_value(output, path)
+            else:
+                continue
+            if actual is not _MISSING:
+                self._observed_rationale[name] = deepcopy(actual)
+
     def _call(self, operation, args):
         response = self.session.request({"op": "call", "tool": operation, "args": args})
         require(
@@ -234,12 +327,12 @@ class LiveReview:
     def _select_references(self, references):
         selected = {}
         errors = set()
-        for ref in references:
+        for index, ref in enumerate(references, 1):
             if isinstance(ref, str):
                 matches = [key for key in self.observed if key[1] == ref]
                 if len(matches) > 1:
                     errors.add(
-                        "An evidence ID is ambiguous. Use the collection and record_id object."
+                        f"Evidence entry {index} is ambiguous. Use the collection and record_id object."
                     )
                     continue
                 key = matches[0] if len(matches) == 1 else None
@@ -247,12 +340,65 @@ class LiveReview:
                 key = (ref["collection"], ref["record_id"])
             digest, sequence = self.observed.get(key, ("", None))
             if not digest:
-                errors.add(_CITATION_FORMAT)
+                if key in self._query_only_refs:
+                    errors.add(
+                        f"Evidence entry {index} came from a scoped query, not an attachable record read."
+                    )
+                else:
+                    errors.add(
+                        f"Evidence entry {index} is not an attachable record from a successful read. "
+                        "Use a top-level record object instead of a nested transaction ID or a collection/id string."
+                    )
             elif key in selected:
                 errors.add("List each observed record only once in evidence_refs.")
             else:
                 selected[key] = (digest, sequence)
         return selected, sorted(errors)
+
+    def _public_package_notices(self, arguments):
+        schema = getattr(self.scope, "native_input_schema", None)
+        if not schema:
+            return []
+        notices = []
+        recommendation = arguments.get("recommendation")
+        if isinstance(recommendation, str) and recommendation:
+            maximum = schema["properties"]["recommendation"].get("maxLength")
+            if maximum is not None and len(recommendation) > maximum:
+                notices.append(f"recommendation exceeds the native {maximum}-character limit.")
+            if not _ROUTE_ID.fullmatch(recommendation):
+                notices.append(
+                    "Put only the bare proposed route ID in recommendation, without explanatory prose."
+                )
+        rationale = arguments.get("rationale")
+        if isinstance(rationale, str):
+            maximum = schema["properties"]["rationale"].get("maxLength")
+            if maximum is not None and len(rationale) > maximum:
+                notices.append(f"rationale exceeds the native {maximum}-character limit.")
+            try:
+                body = json.loads(rationale)
+            except ValueError:
+                return notices
+            facts = body.get("facts") if isinstance(body, dict) else None
+            allowed = self.scope.package["rationale"]["facts"]
+            if isinstance(facts, dict):
+                extra = sorted(set(facts) - set(allowed))
+                if extra:
+                    notices.append(
+                        f"rationale.facts entries {', '.join(extra)} are not declared selectors. "
+                        "Use only the listed rationale fact keys."
+                    )
+                invalid = sorted(
+                    key
+                    for key in facts.keys() & allowed.keys()
+                    if key not in self._observed_rationale
+                    or jcs_sha256(facts[key]) != jcs_sha256(self._observed_rationale[key])
+                )
+                if invalid:
+                    notices.append(
+                        f"rationale.facts entries {', '.join(invalid)} do not match a typed successful read. "
+                        "Copy the observed JSON values, not a prose summary."
+                    )
+        return notices
 
     def submission_refusal(self, arguments):
         """Explain public format and evidence gaps before making a native attachment."""
@@ -265,6 +411,7 @@ class LiveReview:
                 "Send recommendation, rationale and evidence_refs in one argument object."
             )
         notices = _rationale_notices(arguments, self.scope.package["rationale"]["clauses"])
+        notices.extend(self._public_package_notices(arguments))
         if (
             not isinstance(arguments.get("recommendation"), str)
             or not arguments["recommendation"].strip()
@@ -302,7 +449,21 @@ class LiveReview:
             notices.append(
                 f"First complete these required evidence reads: {', '.join(pending_reads)}."
             )
-        return self.refuse(*notices) if notices else None
+        if not notices:
+            return None
+        refusal = self.refuse(*notices)
+        if getattr(self.scope, "native_input_schema", None):
+            refusal["output"] = {
+                "review_material": {
+                    "evidence_refs": [
+                        {"collection": collection, "record_id": record_id}
+                        for (collection, record_id), (digest, _) in sorted(self.observed.items())
+                        if digest
+                    ],
+                    "rationale_facts": deepcopy(self._observed_rationale),
+                },
+            }
+        return refusal
 
     def status_refusal(self):
         if self.submitted is None:

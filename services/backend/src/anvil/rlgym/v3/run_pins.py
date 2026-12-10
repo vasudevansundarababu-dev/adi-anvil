@@ -4,6 +4,8 @@ import json
 import re
 from dataclasses import dataclass
 from functools import lru_cache
+from importlib.resources import files
+from pathlib import Path
 from types import MappingProxyType
 from uuid import UUID
 
@@ -221,6 +223,7 @@ def qualify_bindings(
     """Mint v3 documents from verified admission sources, then resolve private truth once."""
     import hashlib
 
+    from anvil.rlgym.v3 import environment_actions, plan_gate, plan_validate
     from anvil.rlgym.v3.governed_run import fixture_approved
 
     require(
@@ -257,11 +260,10 @@ def qualify_bindings(
         "Every ordered case must have an exact grader-only truth pin",
     )
     project = provenance["values"]
-    source = ROOT / "services/backend/src/anvil/rlgym/v3"
     version = hashlib.sha256(
         b"".join(
-            (source / name).read_bytes()
-            for name in ("plan_gate.py", "plan_validate.py", "environment_actions.py")
+            files(module).joinpath(Path(module.__file__).name).read_bytes()
+            for module in (plan_gate, plan_validate, environment_actions)
         )
     ).hexdigest()
     common = {

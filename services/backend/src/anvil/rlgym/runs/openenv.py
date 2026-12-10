@@ -668,6 +668,12 @@ class OpenEnvSession:
                     "ok": False,
                     "error": err.get("code") or f"http_{status}",
                     "message": err.get("message"),
+                    # Studio validates input before adding an operation to the native journal.
+                    **(
+                        {"native_input_rejected": True}
+                        if status == 422 and err.get("code") == "SCHEMA_INVALID"
+                        else {}
+                    ),
                     **(
                         {"metric_observation": err["metric_observation"]}
                         if "metric_observation" in err

@@ -1,3 +1,10 @@
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
 from anvil.rlgym.v3 import observed_checks, typed_checks
 
 TEMPLATE = {
@@ -14,6 +21,34 @@ DOMAIN = {
         },
     }
 }
+
+
+@pytest.mark.parametrize("old_contract", [False, True])
+def test_typed_check_contract_belongs_to_the_loaded_package(tmp_path, old_contract):
+    root = tmp_path / "older-runtime"
+    if old_contract:
+        wrong_pack = root / "contracts/domain-packs/typed-check-submissions.json"
+        wrong_pack.parent.mkdir(parents=True)
+        wrong_pack.write_text(
+            json.dumps({TEMPLATE["key"]: {**TEMPLATE, "version": "3", "checks": {}}})
+        )
+    script = (
+        "from anvil.rlgym.v3 import typed_checks; "
+        f"checks = typed_checks.for_template({TEMPLATE!r}); "
+        "assert checks['trigger']['type'] == 'boolean'"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env={
+            "ANVIL_ROOT": str(root),
+            "ANVIL_ENV": "local",
+            "WEB_ORIGIN": "http://127.0.0.1:3202",
+            "PYTHONPATH": os.pathsep.join(sys.path),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_form_and_citation_equivalence_never_supply_omitted_fields():

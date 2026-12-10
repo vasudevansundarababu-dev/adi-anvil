@@ -52,6 +52,27 @@ def _final_problems(final, offered_fields):
     return problems
 
 
+def _verify_native_calls(sealed, native_calls):
+    native = sealed.get("studio_evidence") or {}
+    calls = native.get("call_log", native.get("tool_events", ()))
+    require(
+        len(calls) == len(native_calls)
+        and all(
+            row["sequence"] == sequence
+            and row["operation_id"] == operation
+            and row["arguments_sha256"] == jcs_sha256(arguments)
+            and row["output_sha256"] == (None if output is None else jcs_sha256(output))
+            for row, (sequence, operation, arguments, output) in zip(
+                calls, native_calls, strict=True
+            )
+        ),
+        "HASH_MISMATCH",
+        "Recorded worker actions differ from the sealed native call log",
+        native_entries=len(calls),
+        worker_entries=len(native_calls),
+    )
+
+
 def execute(
     session,
     provider,
@@ -241,6 +262,8 @@ def execute(
                 event = policy.send(refusal)
                 continue
         submitting = reviewer is not None and tool == review_scope.package["submit_action"]
+        if public_handoff and submitting:
+            arguments = live_review.canonical_submission(arguments)
         if (
             submitting
             and presentation
@@ -300,6 +323,22 @@ def execute(
             terminal = deadline_terminal()
             break
         obs = step["observed"]
+        if governed_timeouts and obs.get("native_input_rejected") is True:
+            # The actor attempted a call, but Studio rejected it before executing or
+            # assigning a native sequence. Keep the turn without inventing a journal entry.
+            log.setdefault("native_input_rejections", []).append(
+                {"operation": step["operation_id"], "code": obs["error"], "turn": len(log["turns"])}
+            )
+            event = policy.send(
+                {
+                    "ok": False,
+                    "error": obs["error"],
+                    "message": "The simulator rejected the operation arguments before execution. "
+                    "Use the declared argument schema and retry.",
+                }
+            )
+            terminal = event.get("terminal")
+            continue
         call_id = f"call-{len(records) + 1}"
         result_ref = f"observation/{call_id}"
         outputs[result_ref] = obs.get("output")
@@ -434,22 +473,7 @@ def execute(
     if recorded_checks is not None:
         from anvil.rlgym.v3.observed_checks import provenance
 
-        native = sealed.get("studio_evidence") or {}
-        calls = native.get("call_log", native.get("tool_events", ()))
-        require(
-            len(calls) == len(native_calls)
-            and all(
-                row["sequence"] == sequence
-                and row["operation_id"] == operation
-                and row["arguments_sha256"] == jcs_sha256(arguments)
-                and row["output_sha256"] == (None if output is None else jcs_sha256(output))
-                for row, (sequence, operation, arguments, output) in zip(
-                    calls, native_calls, strict=True
-                )
-            ),
-            "HASH_MISMATCH",
-            "Recorded worker actions differ from the sealed native call log",
-        )
+        _verify_native_calls(sealed, native_calls)
     withheld_evidence = None
     if withheld:
         control = withheld_control.verify_seal(withheld, inventory, identity, sealed)
@@ -497,8 +521,13 @@ def execute(
             else {}
         ),
         **(
-            {"check_normalizations": normalizations, "agent_log": log}
+            {"check_normalizations": normalizations}
             if governed_timeouts and (normalizations := recorded_checks.normalizations())
+            else {}
+        ),
+        **(
+            {"agent_log": log}
+            if governed_timeouts and (normalizations or log.get("native_input_rejections"))
             else {}
         ),
     }

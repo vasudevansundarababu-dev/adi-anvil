@@ -1,4 +1,5 @@
 from hashlib import sha256
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -10,6 +11,7 @@ from anvil.rlgym.catalog.evaluators import execution_capabilities
 from anvil.rlgym.common import GymError
 from anvil.rlgym.plugins.contract import jcs, jcs_sha256
 from anvil.rlgym.runs import openenv
+from anvil.rlgym.v3 import environment_actions, episode_records, plan_gate, plan_validate, run_pins
 from anvil.rlgym.v3.case_manifest import CaseManifest
 from anvil.rlgym.v3.run_pins import check_conformance, preload_truth, resolve_reviewer_truth
 
@@ -19,6 +21,53 @@ def test_req_e5_additive_truth_schema_keeps_exact_studio_bytes():
     assert sha256(schema.read_bytes()).hexdigest() == (
         "d53c5a5475625198777a7b34b7fb507a39481b432f46ea78d60a3965d9964c7e"
     )
+
+
+def test_new_binding_fingerprints_the_loaded_harness_with_an_older_runtime_root(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "services/backend/src/anvil/rlgym/v3"
+    source.mkdir(parents=True)
+    parts = (plan_gate, plan_validate, environment_actions)
+    for item in parts:
+        (source / Path(item.__file__).name).write_bytes(b"retired source")
+    monkeypatch.setattr(run_pins, "ROOT", tmp_path)
+    monkeypatch.setattr(run_pins, "_validate", lambda *_: None)
+    monkeypatch.setattr(run_pins, "check_conformance", lambda *_args, **_kwargs: "conformance")
+    monkeypatch.setattr(run_pins, "preload_truth", lambda *_args, **_kwargs: None)
+    digest = "a" * 64
+    dataset = {"alias": "data", "version": 1, "sha256": digest}
+    bindings = run_pins.qualify_bindings(
+        {
+            "project_id": "project",
+            "template": {"key": "example", "version": 1, "bundle_sha256": digest},
+            "values": {"revision": 1, "sha256": digest},
+            "dataset": dataset,
+            "policy": {"sha256": digest},
+        },
+        {
+            "id": "environment@1",
+            "state": "qualified",
+            "image_digest": f"sha256:{digest}",
+            "seed_sha256": digest,
+        },
+        dataset,
+        {"criterion": 1},
+        [{"system_id": "example", "version": 1}],
+        1,
+        case_pins={"case": digest},
+        held_out_set_sha256=digest,
+        evaluator_registry_sha256=digest,
+    )
+    expected = sha256(b"".join(Path(item.__file__).read_bytes() for item in parts)).hexdigest()
+    assert bindings.for_episode("example", 1, 1)["harness_version"] == expected
+
+
+def test_historical_binding_keeps_its_frozen_harness_version(pins):
+    binding = {**pins[0], "harness_version": sha256(b"retired source").hexdigest()}
+    frozen_digest = jcs_sha256(binding)
+    assert episode_records.binding_valid(binding)
+    assert jcs_sha256(binding) == frozen_digest
 
 
 @pytest.fixture
