@@ -525,6 +525,33 @@ def turn_guard(max_tool_calls):
     return 2 * max_tool_calls + 4
 
 
+def _strict_reply(text):
+    def unique_keys(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Duplicate JSON key")
+        return result
+
+    def reject_constant(_value):
+        raise ValueError("Non-JSON numeric constant")
+
+    try:
+        action = json.loads(text, object_pairs_hook=unique_keys, parse_constant=reject_constant)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(action, dict):
+        return None
+    if "tool" in action and (
+        action.keys() != {"tool", "args"}
+        or not isinstance(action["tool"], str)
+        or not isinstance(action["args"], dict)
+    ):
+        return None
+    if "final" in action and action.keys() != {"final"}:
+        return None
+    return action
+
+
 def live_agent(
     call,
     assignment,
@@ -541,6 +568,7 @@ def live_agent(
     presentation=None,
     governed_timeouts=False,
     episode_deadline=None,
+    scored_terminal=False,
 ):
     """The model's turns as a policy generator. `operations`: [{"operation_id", "input_schema"?}] or names.
     D-169: `max_tool_calls` is the run's one tool-call limit (runs/limits.py; no default here). The agent is told it,
@@ -621,6 +649,7 @@ def live_agent(
     refusals = 0
     made = 0  # tool calls executed
     unreadable = []  # D-174: unreadable replies, with why
+    read_reply = _strict_reply if scored_terminal else parse_json
     for _ in range(turn_guard(max_tool_calls)):
         started = time.monotonic()
         try:
@@ -640,6 +669,19 @@ def live_agent(
             if log is not None:
                 log["terminal"] = terminal
             yield {"final": None, "terminal": terminal}
+            return
+        except (CapReached, EpisodeCapReached) as exc:
+            if log is not None and plan_gate is not None:
+                log["failed_call"] = {"turn": len(log["turns"]) + 1, "code": exc.code}
+            if not scored_terminal or plan_gate is None or not plan_gate.plans:
+                raise
+            yield {
+                "final": None,
+                "terminal": timeout_terminal(
+                    "budget_limit",
+                    "The episode reached an approved spending limit before a final answer.",
+                ),
+            }
             return
         except Exception as exc:
             if log is not None and plan_gate is not None:
@@ -695,7 +737,7 @@ def live_agent(
                 log["terminal"] = terminal
             yield {"final": None, "terminal": terminal}
             return
-        action = None if refused else parse_json(out.text)
+        action = None if refused else read_reply(out.text)
         if presentation and isinstance(action, dict):
             try:
                 action = presentation.canonical_action(action)
@@ -704,6 +746,16 @@ def live_agent(
                     raise
                 action = None
         if refused:
+            if scored_terminal and plan_gate is not None and plan_gate.plans:
+                terminal = timeout_terminal(
+                    "model_refused",
+                    "The model declined the preceding request. Gym graded work completed before it declined.",
+                )
+                if turn is not None:
+                    turn["parsed"] = "refusal"
+                    log["model_refusal"] = {"turn": turn["turn"], "asked": messages[-1]["content"]}
+                yield {"final": None, "terminal": terminal}
+                return
             # D-054: the provider stopped this reply (stop reason "refusal"). The first one gets a retry turn of its
             # own (not the format nudge); a second ends the episode as "provider refused", excluded from the score.
             refusals += 1
@@ -748,7 +800,7 @@ def live_agent(
             # Graded in full; the missing wrapper is recorded, never erased.
             bare = (
                 None
-                if unknown or malformed_claim
+                if unknown or malformed_claim or (scored_terminal and action is None)
                 else final_reader.exact_final_for_schema(out.text, output_schema)
             )
             if presentation and bare is not None:
@@ -777,7 +829,7 @@ def live_agent(
                     else reply_problem(out.text),
                 }
             )
-            if nudged:
+            if nudged and not scored_terminal:
                 if log is not None:
                     # D-174: why the episode has no final answer (two unreadable replies in a row).
                     log["unreadable_final"] = {
@@ -789,7 +841,19 @@ def live_agent(
             nudged = True
             # D-194 C: what is wrong with the reply's format, never its content.
             nudge = format_nudge(out.text, shown_names, unknown_tool=unknown)
-            messages.append({"role": "user", "content": nudge})
+            if scored_terminal:
+                nudge = "Your reply was not a single valid JSON tool call or final answer. " + nudge
+                repair, total, notices = observation_message({"ok": False, "notices": [nudge]})
+                messages.append({"role": "user", "content": repair})
+                if turn is not None:
+                    turn.update(
+                        observation_shown=repair,
+                        observation_chars=total,
+                        observation_cut=False,
+                        notices_shown=notices,
+                    )
+            else:
+                messages.append({"role": "user", "content": nudge})
             if turn is not None:
                 turn["nudge"] = nudge
             continue
@@ -805,7 +869,16 @@ def live_agent(
                 turn["parsed"] = "tool_over_budget"
             if log is not None:
                 log["ran_out_of_tool_calls"] = limits.ran_out(max_tool_calls, made, None)
-            yield {"final": None}
+            if scored_terminal and plan_gate is not None and plan_gate.plans:
+                yield {
+                    "final": None,
+                    "terminal": timeout_terminal(
+                        "tool_call_limit",
+                        "The episode ran out of tool calls before a final answer was submitted.",
+                    ),
+                }
+            else:
+                yield {"final": None}
             return
         if turn is not None:
             turn["parsed"] = "tool"
@@ -827,4 +900,13 @@ def live_agent(
             turn["observation_cut"] = total > max_observation_chars
             if notices:
                 turn["notices_shown"] = notices
-    yield {"final": None}
+    if scored_terminal and plan_gate is not None and plan_gate.plans:
+        yield {
+            "final": None,
+            "terminal": timeout_terminal(
+                "reply_limit",
+                "The episode reached its reply limit before a valid final answer was submitted.",
+            ),
+        }
+    else:
+        yield {"final": None}

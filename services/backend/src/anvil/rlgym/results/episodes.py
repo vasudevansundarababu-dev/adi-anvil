@@ -718,11 +718,11 @@ def view(c, ws, actor, episode_id):
         "attempts": attempts,
         "sme": sme,
         "causes": list(CAUSES),
-        "note": _terminal_note(bundle, m["note"]),
+        "note": _terminal_note(bundle, m["note"], show_prompt=actor.profile == "admin"),
     }
 
 
-def _terminal_note(bundle, fallback):
+def _terminal_note(bundle, fallback, *, show_prompt=False):
     terminal = (bundle or {}).get("governed_terminal")
     if isinstance(terminal, dict):
         if terminal.get("code") == "episode_deadline":
@@ -740,6 +740,36 @@ def _terminal_note(bundle, fallback):
                 + detail
                 + " Gym graded the work recorded before the episode stopped."
             )
+        if terminal.get("code") == "model_refused":
+            note = "The model declined the request. Gym graded the work it completed."
+            log = bundle.get("agent_log") or {}
+            refusal = log.get("model_refusal") if isinstance(log, dict) else None
+            asked = refusal.get("asked") if isinstance(refusal, dict) else None
+            if show_prompt and isinstance(asked, str) and asked.strip():
+                snippet = asked[:1500]
+                note += (
+                    " The model was asked: " + snippet + ("…" if len(asked) > len(snippet) else "")
+                )
+            return note
+        if terminal.get("code") == "invalid_final":
+            problem = terminal.get("format_problems")
+            if (
+                isinstance(problem, list)
+                and "disposition.evidence_refs is not part of the final format" in problem
+            ):
+                return (
+                    "The final answer contained an unsupported evidence_refs field in disposition. "
+                    "Gym graded the completed checks."
+                )
+            return "The final answer did not match the required format. Gym graded the completed checks."
+        if terminal.get("code") == "missing_final":
+            return "No final answer was submitted. Gym graded the work recorded before the episode stopped."
+        if terminal.get("code") == "tool_call_limit":
+            return "The episode ran out of tool calls before a final answer. Gym graded the completed work."
+        if terminal.get("code") == "reply_limit":
+            return "The episode reached its reply limit before a valid final answer. Gym graded the completed work."
+        if terminal.get("code") == "budget_limit":
+            return "The episode reached an approved spending limit. Gym graded the completed work."
     return fallback
 
 

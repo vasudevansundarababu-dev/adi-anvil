@@ -5,7 +5,12 @@ from datetime import UTC, datetime
 from jsonschema import Draft202012Validator
 
 from anvil.rlgym.common import require
-from anvil.rlgym.live.agent import EpisodeDeadline, deadline_terminal, live_agent
+from anvil.rlgym.live.agent import (
+    EpisodeDeadline,
+    deadline_terminal,
+    live_agent,
+    timeout_terminal,
+)
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3 import (
     actor_plan,
@@ -21,6 +26,29 @@ from anvil.rlgym.v3.environment_actions import REVIEW_PACKAGE_ARGUMENTS, BoundOp
 from anvil.rlgym.v3.grade import GradedCase
 from anvil.rlgym.v3.observed_checks import GROUNDED_CHECK_GUIDANCE
 from anvil.rlgym.v3.plan_gate import PlanGate
+
+
+def _final_problems(final, offered_fields):
+    if not isinstance(final, dict):
+        return ["the final answer must be an object"]
+    problems = []
+    if final.keys() - offered_fields:
+        problems.append("the final answer has unsupported fields")
+    schema = episode_records._validators()[episode_records.TRACE].schema["properties"]
+    disposition = final.get("disposition")
+    if not Draft202012Validator(schema["final"]).is_valid(disposition):
+        if isinstance(disposition, dict) and "evidence_refs" in disposition:
+            problems.append("disposition.evidence_refs is not part of the final format")
+            disposition = {
+                key: value for key, value in disposition.items() if key != "evidence_refs"
+            }
+        if not Draft202012Validator(schema["final"]).is_valid(disposition):
+            problems.append(
+                "disposition must contain decision and rationale strings plus routes and clauses lists of strings"
+            )
+    if not Draft202012Validator(schema["self_checks"]).is_valid(final.get("self_checks", [])):
+        problems.append("self_checks must be a list of nonempty strings")
+    return problems
 
 
 def execute(
@@ -162,6 +190,11 @@ def execute(
     )
     if governed_timeouts:
         assignment += "\n\n" + GROUNDED_CHECK_GUIDANCE
+        assignment += (
+            "\n\nFor your final answer, use disposition with exactly decision, routes, rationale "
+            "and clauses. Put citations in your check or review submissions. "
+            "If you include self_checks, use a list of strings."
+        )
         recorded_checks.require_observed_evidence()
     policy = live_agent(
         provider,
@@ -174,6 +207,7 @@ def execute(
         output_schema=output_fields,
         governed_timeouts=governed_timeouts,
         episode_deadline=episode_deadline if governed_timeouts else None,
+        scored_terminal=governed_timeouts,
         **({"presentation": presentation} if presentation else {}),
     )
     records, outputs, observed_facts = [], {}, []
@@ -325,6 +359,18 @@ def execute(
             )
             metric_steps.append(metric_step)
     final = event.get("final")
+    if governed_timeouts and gate.plans and terminal is None:
+        if final is None:
+            terminal = timeout_terminal(
+                "missing_final", "No final answer was submitted. Gym graded the completed work."
+            )
+        elif problems := _final_problems(final, output_fields["properties"].keys()):
+            terminal = timeout_terminal(
+                "invalid_final",
+                "The final answer could not be graded: " + "; ".join(problems) + ".",
+            )
+            terminal["format_problems"] = problems
+            final = None
     if terminal:
         log["terminal"] = terminal
         if turns := log.get("turns"):
@@ -374,7 +420,9 @@ def execute(
     require(
         episode_records._validators()[episode_records.TRACE].is_valid(trace),
         "CONTENT_BLOCKED",
-        "The governed agent output cannot form a verified trace",
+        "The governed episode evidence did not pass trace integrity validation"
+        if governed_timeouts
+        else "The governed agent output cannot form a verified trace",
     )
     sealed = bound.seal()
     if recorded_checks is not None:
