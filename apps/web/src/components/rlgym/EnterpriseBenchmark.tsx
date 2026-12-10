@@ -100,9 +100,13 @@ function value(value: number | string | null | undefined, unit = '') {
 }
 
 function Missing({ status, reason }: { status?: string; reason?: string }) {
+  const labels: Record<string, string> = {
+    not_run: 'Not run',
+    available_in_provenance: 'Estimated in dry-run provenance',
+  };
   return (
     <span>
-      <strong>{status === 'not_run' ? 'Not run' : 'No qualifying evidence'}</strong>
+      <strong>{labels[status ?? ''] ?? 'No qualifying evidence'}</strong>
       {reason && <small className="block">{reason}</small>}
     </span>
   );

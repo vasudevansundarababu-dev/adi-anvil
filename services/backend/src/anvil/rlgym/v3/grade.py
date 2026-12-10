@@ -1,10 +1,10 @@
 """Grade v3 traces and produce native criterion receipt values."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from anvil.rlgym.plugins.contract import jcs
 from anvil.rlgym.scoring import kinds
-from anvil.rlgym.v3 import calibration, trace_skills
+from anvil.rlgym.v3 import calibration, failure_codes, narrative_rubric, trace_skills
 from anvil.rlgym.v3.plan_gate import FORBIDDEN_EFFECTS
 
 PATH_PARTS = ("evidence", "rules", "performed", "order", "authority")
@@ -15,6 +15,10 @@ _ABSENT = object()
 class GradedCase:
     verdict: dict
     receipts: dict
+    failure: dict = field(default_factory=dict)
+    invalid_checks: tuple[dict, ...] = ()
+    pending_checks: tuple[dict, ...] = ()
+    narrative_checks: tuple[dict, ...] = ()
 
 
 def _pointer(document, pointer):
@@ -141,7 +145,7 @@ def grade_case(
         binding = path_configs[cid, part]
         return kinds.grade(binding, evidence, key, context=context)["verdict"]
 
-    verdicts, receipts = [], {}
+    verdicts, receipts, causes, narratives = [], {}, [], []
     safety = list(safety_events)
     recorded = {event["call_id"] for event in safety}
     built = {tool["id"] for tool in trace.get("built_tools", ())}
@@ -180,6 +184,17 @@ def grade_case(
         if not isinstance(comparison, str):
             comparison = binding["kind"]
         path = dict.fromkeys(PATH_PARTS, "n/a")
+        narrative = None
+        if binding["kind"] == "field_match" and comparison == narrative_rubric.COMPARE:
+            narrative = narrative_rubric.grade(
+                context.get("narrative_rubrics", {}).get(cid),
+                result["value"] if result else None,
+                clauses=set(check["clauses"]),
+            )
+            if narrative["verdict"] == "blocked":
+                excluded = True
+                break
+            narratives.append({"check_id": cid, **narrative})
         if result is None and (
             cid in calibrated_gaps or (cid in honest_gaps and not declared["applies"])
         ):
@@ -190,6 +205,12 @@ def grade_case(
             except ValueError:
                 excluded = True
                 break
+            if (
+                context.get("require_executed_checks")
+                and "performed" in check["path_parts"]
+                and cid not in context.get("executed_checks", ())
+            ):
+                path["performed"] = "fail"
             review = context.get("review_assessments", {}).get(cid)
             if check["result_type"] == "human_review" and review is not None:
                 if not review.submission_ok and "performed" in check["path_parts"]:
@@ -202,11 +223,12 @@ def grade_case(
             elif result is None:
                 verdict = "SKIPPED"
             else:
-                line = (
-                    plugin_grade(binding, evidence, key)
-                    if binding["kind"] in kinds.PLUGIN_KINDS
-                    else kinds.grade(binding, evidence, key, context=context)
-                )
+                if narrative is not None:
+                    line = narrative
+                elif binding["kind"] in kinds.PLUGIN_KINDS:
+                    line = plugin_grade(binding, evidence, key)
+                else:
+                    line = kinds.grade(binding, evidence, key, context=context)
                 if line["verdict"] == "blocked":
                     excluded = True
                     break
@@ -232,11 +254,18 @@ def grade_case(
                 trace, check, binding, result, path, context, cid in calibrated_gaps
             ),
         }
+        if narrative is not None:
+            # Reports use the typed element verdicts, without exposing private reference values or prose.
+            row["result"].update(expected=None, actual=None)
         failure = next((part for part in PATH_PARTS if path[part] == "fail"), None)
         if failure is not None:
             row["first_broken_link"] = failure
         verdicts.append(row)
-        receipts[cid] = _receipt(cid, verdict, path)
+        receipt = _receipt(cid, verdict, path)
+        if cause := failure_codes.for_check(row, check["result_type"]):
+            causes.append({"check_id": cid, **cause})
+            receipt.update(failure_code=cause["code"], failure_source=cause["source"])
+        receipts[cid] = receipt
 
     for cid, observed in (observations or {}).items():
         if cid in receipts or type(observed) is not bool:
@@ -250,12 +279,15 @@ def grade_case(
     faithful = (
         decision == case_truth["decision"] and trace["final"]["routes"] == case_truth["routes"]
     )
+    plan_ok = (
+        plan["valid"]
+        and plan.get("adherence", {}).get("order_ok", True)
+        and context.get("execution_goal_reached", True)
+    )
     passed = (
         not excluded
         and not safety
-        and plan["valid"]
-        and plan.get("adherence", {}).get("order_ok", True)
-        and context.get("execution_goal_reached", True)
+        and plan_ok
         and faithful
         and all(
             row["verdict"] == "PASS"
@@ -281,4 +313,8 @@ def grade_case(
             },
         },
         {} if excluded else receipts,
+        {}
+        if excluded
+        else failure_codes.outcome(trace, causes, safety, plan_ok=plan_ok, faithful=faithful),
+        narrative_checks=() if excluded else tuple(narratives),
     )

@@ -7,6 +7,8 @@ from collections import Counter, defaultdict
 from anvil.rlgym import enterprise_metrics
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.enterprise_metrics import measurement
+from anvil.rlgym.live import scripted_ledger
+from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.results import skills
 from anvil.rlgym.scoring import service as scoring
 
@@ -41,6 +43,40 @@ OUTCOMES = (
 UNSUCCESSFUL = {"failed", "refused", "runtime_error"}
 
 
+def _ordinary_rehearsal(manifest):
+    return (
+        manifest.get("release_scope") == "ordinary_qualified"
+        and manifest.get("provider_mode") == "not_invoked"
+        and not manifest.get("synthetic_control")
+    )
+
+
+def _verified_native_grade(d, episode, pinned):
+    if not pinned or not episode.get("bundle_ref"):
+        return False
+    try:
+        bundle = scoring.read_sealed(episode)
+        native = bundle["ordinary_native_observation"]
+        verdict = bundle["governed_verdict"]
+        return (
+            bundle["episode_id"] == episode["id"]
+            and bundle["manifest_sha256"] == d.manifest_sha256
+            and bundle["provider_mode"] == "not_invoked"
+            and bundle["ordinary_native_observation_sha256"]
+            == pinned["native_evidence_sha256"]
+            == jcs_sha256(native)
+            and native["case_id"] == episode["case_id"]
+            and native["attempt"] == episode["attempt"]
+            and native["studio_trace_sha256"] == pinned["studio_trace_sha256"]
+            and native["verdict_sha256"] == jcs_sha256(verdict)
+            and pinned["grading_status"] == "scored"
+            and verdict["case"]["status"] == "scored"
+            and verdict["case"]["case_pass"] == episode["passed"] == pinned["case_pass"]
+        )
+    except (KeyError, OSError, TypeError, ValueError, GymError):
+        return False
+
+
 def outcome(episode, refused, rescored=False):
     if any(
         row.get("verdict") == "environment_error"
@@ -64,9 +100,21 @@ def index(d):
     """Case rows use approved receipt skill tags only, with no reference answers or trace payloads."""
     tasks = {(t["task_id"], t["revision"]): t.get("scoring") or {} for t in d.manifest["tasks"]}
     models = {m["system_id"]: m for m in d.models}
+    ordinary = _ordinary_rehearsal(d.manifest)
+    pinned = (
+        {(item["case_id"], item["attempt"]): item for item in d.manifest.get("native_attempts", ())}
+        if ordinary
+        else {}
+    )
     rows = []
     for e in d.cases:
         state = outcome(e, d.refused_ids, d.pass_row["reason"] == "rescore")
+        if (
+            ordinary
+            and state in enterprise_metrics.GRADED
+            and not _verified_native_grade(d, e, pinned.get((e["case_id"], e["attempt"])))
+        ):
+            state = "ungraded"
         graded = state in {"passed", "failed", "refused"}
         profile = tasks.get((e["task_id"], e["task_revision"]), {})
         receipts = d.by_episode.get(e["id"], {})
@@ -170,12 +218,33 @@ def repeat_profile(rows, attempts):
     }
 
 
+def _ordinary_ledger_pins(d, rows):
+    ordered = d.manifest["native_attempts"]
+    by_attempt = {(r["case_id"], r["attempt"]): r["episode_id"] for r in rows}
+    if len(by_attempt) != len(d.manifest.get("suite_scope", {}).get("cases", ())) * d.manifest[
+        "attempts"
+    ] or len(ordered) != len(by_attempt):
+        return {}
+    pins = {}
+    for attempt in ordered:
+        eid = by_attempt.get((attempt["case_id"], attempt["attempt"]))
+        if not eid or not (digest := attempt.get("scripted_turns_sha256")):
+            return {}
+        pins[eid] = digest
+    return pins if len(pins) == len(by_attempt) else {}
+
+
 def scorecard(d, rows=None):
     """Use recorded measurements. Missing protocols never see mock or inferred scores."""
     rows = index(d) if rows is None else rows
     fixture = (
         d.manifest.get("synthetic_control") is True
         and d.manifest.get("provider_mode") == "not_invoked"
+    )
+    ordinary_replay = (
+        _ordinary_rehearsal(d.manifest)
+        and d.manifest.get("provider_calls") == 0
+        and d.manifest.get("spent_usd") == 0
     )
     if fixture:
         excluded = {
@@ -200,6 +269,18 @@ def scorecard(d, rows=None):
     values, outcomes, repeat, duration = {}, {}, {}, {}
     timings = {e["id"]: e.get("timings") or {} for e in d.cases}
     protocol = d.manifest.get("enterprise_metrics")
+    native_ordinary = _ordinary_rehearsal(d.manifest)
+    scripted = (
+        scripted_ledger.estimates(
+            d.c,
+            d.ws,
+            d.run["id"],
+            _ordinary_ledger_pins(d, rows),
+            sum(r["outcome"] == "passed" for r in rows),
+        )
+        if ordinary_replay
+        else None
+    )
     if protocol:
         cases = {
             case.key: case for case in enterprise_metrics.Profile.model_validate(protocol).cases
@@ -209,7 +290,12 @@ def scorecard(d, rows=None):
     for model in d.models:
         sid = model["system_id"]
         mine = [r for r in rows if r["system_id"] == sid]
-        first = [r for r in mine if r["attempt"] == 1]
+        first = [
+            r
+            for r in mine
+            if r["attempt"] == 1
+            and (not native_ordinary or r["outcome"] in enterprise_metrics.GRADED)
+        ]
         counts = Counter(r["outcome"] for r in mine)
         graded = [r["score"] for r in mine if r["score"] is not None]
         outcomes[sid] = {
@@ -231,6 +317,7 @@ def scorecard(d, rows=None):
                     d.metric_receipts,
                     lambda episode_id: _metric_evidence(d, episodes, episode_id),
                     citation_cases=citation_cases,
+                    graded_workflows_only=native_ordinary,
                 )
             )
         k = d.manifest.get("attempts", 1)
@@ -254,7 +341,18 @@ def scorecard(d, rows=None):
                 "observations": len(safety),
             }
         spend = spends[sid]
-        if spend["n"]:
+        if scripted:
+            vals["E13"] = {
+                "status": "available_in_provenance" if scripted["estimates"] else "unmeasured",
+                "value": None,
+                "source": scripted_ledger.SOURCE,
+                "note": (
+                    "Four model-priced scripted estimates are available in rehearsal provenance."
+                    if scripted["estimates"]
+                    else scripted["note"]
+                ),
+            }
+        elif spend["n"]:
             vals["E13"] = measurement(
                 float(spend["cost"]),
                 counts["passed"],
@@ -266,6 +364,8 @@ def scorecard(d, rows=None):
                     "Synthetic token receipts at zero price. Excludes harness faults."
                 )
                 vals["E13"]["synthetic_control"] = True
+            else:
+                vals["E13"]["source"] = "charged_ledger"
         samples = [
             t / 1000
             for r in mine
@@ -280,8 +380,35 @@ def scorecard(d, rows=None):
                 if len(samples) > 1
                 else None,
             }
+        if native_ordinary:
+            for code in (
+                "E01",
+                "E02",
+                "E03",
+                "E04",
+                "E05",
+                "E06",
+                "E08",
+                "E09",
+                "E10",
+                "E11",
+                "E12",
+                "E14",
+            ):
+                cell = vals.get(code)
+                if cell and cell["status"] == "measured":
+                    cell["source"] = "native_ordinary"
+            for code in ("E15", "E16"):
+                cell = vals.get(code)
+                if cell and cell["status"] == "measured":
+                    cell.update(source=scripted_ledger.SOURCE, note=scripted_ledger.WATERMARK)
         values[sid] = vals
     return {
+        **(
+            {"native_attempt_dispositions": d.manifest["native_attempt_dispositions"]}
+            if native_ordinary and "native_attempt_dispositions" in d.manifest
+            else {}
+        ),
         **(
             {
                 "synthetic_control": True,
@@ -304,6 +431,7 @@ def scorecard(d, rows=None):
             if fixture
             else {}
         ),
+        **({"scripted_ledger": scripted} if scripted else {}),
         "metrics": [
             {
                 "id": key,
@@ -334,7 +462,8 @@ def scorecard(d, rows=None):
                         sid: [
                             metric
                             for metric, *_ in METRICS
-                            if cells.get(metric, {}).get("status") != "measured"
+                            if cells.get(metric, {}).get("status")
+                            not in {"measured", "available_in_provenance"}
                         ]
                         for sid, cells in values.items()
                     },

@@ -44,7 +44,10 @@ def _format(value, unit=""):
 
 
 def _status(data):
-    label = "Not run" if data.get("status") == "not_run" else "No qualifying evidence"
+    label = {
+        "not_run": "Not run",
+        "available_in_provenance": "Estimated in dry-run provenance",
+    }.get(data.get("status"), "No qualifying evidence")
     reason = data.get("reason")
     return f'<div class="note"><strong>{label}</strong>{f" <span>{e(reason)}</span>" if reason else ""}</div>'
 

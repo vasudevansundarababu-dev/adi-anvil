@@ -17,6 +17,7 @@ from decimal import Decimal
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import GymError, audit, new_id, require
+from anvil.rlgym.live import scripted_ledger
 from anvil.rlgym.live.gateway import PROVIDERS
 
 USES = ("agent", "judge", "generator", "probe", "key_test")
@@ -561,7 +562,25 @@ def record(
     reservation=None,
     episode_try=None,
     report_usage=None,
+    scripted_turn: scripted_ledger.ScriptedTurn | None = None,
 ):
+    if scripted_turn is not None:
+        require(
+            isinstance(scripted_turn, scripted_ledger.ScriptedTurn)
+            and a is None
+            and use == "agent"
+            and status == "ok"
+            and bool(run_id and episode_id)
+            and all(
+                item is None
+                for item in (completion, cost, note, reservation, episode_try, report_usage)
+            ),
+            "CONTENT_BLOCKED",
+            "Scripted usage cannot have a live approval, charge or reservation",
+        )
+        estimate = call_cost(scripted_turn.price.prices(), scripted_turn)
+        scripted_ledger.append(c, ws, run_id, episode_id, scripted_turn, estimate)
+        return
     # E-017: the line and the release of its reservation commit together (never a gap where neither counts).
     if not settle(c, ws, reservation):
         return

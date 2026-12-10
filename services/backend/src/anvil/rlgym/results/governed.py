@@ -4,7 +4,7 @@ from collections import Counter
 
 from anvil.rlgym.enterprise_metrics import Profile, _binary
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.v3 import trace_skills
+from anvil.rlgym.v3 import failure_codes, trace_skills
 from anvil.rlgym.v3.episode_records import TRACE, VERDICT
 
 
@@ -99,6 +99,9 @@ def project(data):
     rows = []
     counts = Counter()
     matrix = Counter()
+    failure_map = None
+    invalid_checks = Counter()
+    pending_checks = Counter()
     missing = unavailable("No verified v3 verdict was saved for this episode")
     ordered = {
         case_id: index
@@ -132,7 +135,32 @@ def project(data):
         }
         verdict = documents.get(episode_id)
         if verdict:
+            sealed = data.bundle(episode) or {}
+            causes = sealed.get("governed_failure") or {}
+            if causes.get("mapping") == failure_codes.reference() and causes.get(
+                "verdict_sha256"
+            ) == jcs_sha256(verdict):
+                failure_map = causes["mapping"]
+                row["failure_primary"] = causes["primary"]
+                row["failure_checks"] = causes["checks"]
             case = verdict["case"]
+            narrative = sealed.get("governed_narrative_checks") or {}
+            if case["status"] == "scored" and narrative.get("verdict_sha256") == jcs_sha256(
+                verdict
+            ):
+                row["narrative_checks"] = narrative["checks"]
+            invalid = sealed.get("governed_invalid_checks") or {}
+            if case["status"] in {"INVALID", "EXCLUDED"} and invalid.get(
+                "verdict_sha256"
+            ) == jcs_sha256(verdict):
+                row["invalid_checks"] = invalid["checks"]
+                invalid_checks.update(item["reason"] for item in invalid["checks"])
+            pending = sealed.get("governed_pending_checks") or {}
+            if case["status"] in {"INVALID", "EXCLUDED"} and pending.get(
+                "verdict_sha256"
+            ) == jcs_sha256(verdict):
+                row["pending_checks"] = pending["checks"]
+                pending_checks.update(item["reason"] for item in pending["checks"])
             plan = case["plan"]
             adherence = plan["adherence"]
             followed = (
@@ -160,6 +188,27 @@ def project(data):
     return {
         "rows": rows,
         "verdict_counts": dict(sorted(counts.items())),
+        **({"failure_code_mapping": failure_map} if failure_map else {}),
+        **(
+            {
+                "record_set_replay": {
+                    "invalid_checks": sum(invalid_checks.values()),
+                    "reasons": dict(invalid_checks),
+                }
+            }
+            if invalid_checks
+            else {}
+        ),
+        **(
+            {
+                "review_evidence": {
+                    "pending_checks": sum(pending_checks.values()),
+                    "reasons": dict(pending_checks),
+                }
+            }
+            if pending_checks
+            else {}
+        ),
         "plan_matrix": [
             {"valid": valid, "followed": followed, "episodes": matrix[(valid, followed)]}
             for valid in (True, False)

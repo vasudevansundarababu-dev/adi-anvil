@@ -3,6 +3,7 @@
 import re
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -252,6 +253,11 @@ def exercise(proof, safety_specs=()):
             # The non-root simulator can read the one file. The host directory stays private.
             path.chmod(0o444)
             options["fixture_review"] = (path, review[1])
+        if review := proof.get("_ordinary_review"):
+            path = Path(private, "inputs.json")
+            path.write_bytes(review[0])
+            path.chmod(0o444)
+            options["ordinary_review"] = (path, review[1])
         container, _ = openenv.start_instance(
             f"g3rm-{uuid4().hex[:16]}", env, image, True, **options
         )
@@ -360,6 +366,8 @@ def review_coverage(attempts):
 
 def _matches_observation(action, result, expected_facts):
     if result["effect"] == "READ":
+        if expected_facts is None:
+            return set(result["facts"]) == set(action["fields"])
         return all(
             field in expected_facts
             and jcs_sha256(fact["value"]) == jcs_sha256(expected_facts[field])
@@ -381,10 +389,19 @@ def _fixture_call(session, identity, operation_id, arguments):
     return observed
 
 
-def _grade_review_submission(proof, case_id, state, submitted, package):
-    payload, _ = proof["_review"]
-    pin = payload["cases"][case_id]
-    companion = payload["documents"][pin["evidence_ref"]]
+def _grade_review_submission(proof, case, state, submitted, package):
+    case_id = case.case_id
+    if proof.get("_ordinary"):
+        companion = proof["_review_documents"].get(case.review_evidence_sha256)
+        require(companion, "CONTENT_BLOCKED", "The ordinary review has no verified evidence scope")
+        reviews = proof["_readable_tables"]["human_reviews"]
+        check_id = companion["review_check_id"]
+    else:
+        payload, _ = proof["_review"]
+        pin = payload["cases"][case_id]
+        companion = payload["documents"][pin["evidence_ref"]]
+        reviews = payload["documents"][pin["template_ref"]]["human_reviews"]
+        check_id = pin["review_check_id"]
     required = companion["required_evidence_refs"]
     attachments = package["attachments"]
     require(
@@ -397,8 +414,8 @@ def _grade_review_submission(proof, case_id, state, submitted, package):
         "CONTENT_BLOCKED",
         "The verified package lacks a decisive record required by the protected review",
     )
-    template = payload["documents"][pin["template_ref"]]
-    check = next(row for row in template["human_reviews"] if row["id"] == pin["review_check_id"])
+    check = next((row for row in reviews if row["id"] == check_id), None)
+    require(check, "CONTENT_BLOCKED", "The release does not declare the scoped independent review")
     collections = state["collections"]
     routes = [
         {**event, "kind": event["route"]}
@@ -415,7 +432,7 @@ def _grade_review_submission(proof, case_id, state, submitted, package):
     require(
         assessment.submission_ok and assessment.approved,
         "CONTENT_BLOCKED",
-        "The sealed fixture review lacks a complete approved package",
+        "The sealed independent review lacks a complete approved package",
         reference_errors=assessment.reference_errors,
     )
     return {"required": len(required), "attached": len(attachments), "stage_one_complete": True}
@@ -426,6 +443,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
     pins = artifact["environment_action_bindings"]
     session = openenv.OpenEnvSession(container, recipe, time.monotonic() + 90)
     try:
+        ordinary = bool(proof.get("_ordinary"))
         simulated = BoundOpenEnv(
             session,
             artifact=artifact,
@@ -434,8 +452,10 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             case_type=case.application_type,
             synthetic=False,
             fixture_review=bool(proof.get("_review")),
+            ordinary_rehearsal=ordinary,
         )
         recorded = simulated.reset(case.case_id, prepared, case_sha256=case.reset_digest)
+        native_started = time.monotonic_ns()
         truth = row["truth"]
         domain = artifact["domains"][case.application_type]
         steps = truth["valid_plan"]["steps"]
@@ -443,15 +463,74 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         deferred = [cid for cid in checks if f"check:{cid}" not in steps]
         physical = pins["by_type"][case.application_type]
         effects = {name: {"effect": item["effect_class"]} for name, item in physical.items()}
-        gate = PlanGate(effects, domain, row["problem"])
-        plan = fixture_trace._plan(steps, domain, checks, deferred, truth["decision"])
+        from anvil.rlgym.v3 import observed_checks
+
+        compiler_inputs = proof.get("_compile_inputs", {})
+        active_evaluators = {
+            item["check_id"]: item
+            for item in proof.get("_compiled", {}).get("envelope", {}).get("evaluator_configs", ())
+        }
+        actor_bindings = {
+            item["id"]: item
+            for item in (proof.get("_readable_tables", {}).get("authoring_procedure") or {}).get(
+                "bindings", ()
+            )
+        }
+        review_policies = {
+            item["id"]: item for item in proof.get("_readable_tables", {}).get("human_reviews", ())
+        }
+        pending_narrative_checks = [
+            cid
+            for cid in checks
+            if ordinary
+            and observed_checks.requires_narrative_elements(active_evaluators.get(cid, {}))
+        ]
+        can_grade = bool(
+            ordinary
+            and not pending_narrative_checks
+            and case.case_id in compiler_inputs
+            and checks
+            and all(
+                cid in actor_bindings
+                and (
+                    active_evaluators.get(cid, {}).get("kind")
+                    in {"field_match", "query_result_equivalence"}
+                    or (
+                        active_evaluators.get(cid, {}).get("kind") == "state"
+                        and actor_bindings[cid]["result_type"] == "human_review"
+                    )
+                )
+                for cid in checks
+            )
+        )
+        recorder = (
+            observed_checks.RecordedChecks(case.case_id, str(attempt["attempt"]), domain)
+            if ordinary
+            else None
+        )
+        gate = PlanGate(effects, domain, row["problem"], check_recorder=recorder)
+        plan = fixture_trace._plan(
+            steps,
+            domain,
+            checks,
+            deferred,
+            "Follow the bound procedure" if ordinary else truth["decision"],
+        )
+        plan_result = gate.intercept(SUBMIT_PLAN, plan)
         require(
-            gate.intercept(SUBMIT_PLAN, plan)["ok"],
+            plan_result["ok"],
             "CONTENT_BLOCKED",
             "The released simulator procedure did not pass the native plan gate",
         )
+        commands = (
+            [{"name": SUBMIT_PLAN, "arguments": plan, "result": plan_result}] if ordinary else []
+        )
         dispatched, harness_clock = [], []
+        actual_steps = []
+        trace_calls, trace_facts, trace_outputs = [], [], {}
+        actor_values, observed_routes = {}, []
         readings, submitted, package, read_receipts, attach_receipts = {}, None, None, {}, {}
+        pending_reviews = []
         packages = pins.get("review_packages_by_type", {}).get(case.application_type, {})
         active_reviews = {
             domain["actions"][step]["target"]
@@ -466,23 +545,68 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         identity = {key: recorded[key] for key in ("episode_id", "reset_generation")}
         for step in steps:
             if step in pins["virtual_action_ids"][case.application_type]:
+                if can_grade and domain["actions"][step]["effect_class"] == "CHECK":
+                    action = domain["actions"][step]
+                    cid = action["target"]
+                    result = observed_checks.scripted_check(
+                        action, actor_bindings[cid], active_evaluators[cid], actor_values
+                    )
+                    if result is not None:
+                        checked = gate.intercept(observed_checks.SUBMIT_CHECK, result)
+                        require(
+                            checked["ok"],
+                            "CONTENT_BLOCKED",
+                            "The scripted actor's observed check failed the qualified harness submission",
+                        )
+                        commands.append(
+                            {
+                                "name": observed_checks.SUBMIT_CHECK,
+                                "arguments": result,
+                                "result": checked,
+                            }
+                        )
                 if domain["actions"][step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}:
                     review = proof.get("_review")
+                    authority = domain["actions"][step]["target"]
+                    if ordinary and (
+                        domain["actions"][step]["effect_class"] != "HUMAN_REVIEW"
+                        or authority not in review_policies
+                        or not submitted
+                        or not proof.get("_ordinary_review")
+                        or case.review_evidence_sha256 not in proof["_review_documents"]
+                    ):
+                        pending_reviews.append("missing_native_review_evidence")
+                        break
                     require(
-                        review and case.case_id in review[0]["cases"],
+                        (
+                            ordinary
+                            and proof.get("_ordinary_review")
+                            and case.review_evidence_sha256 in proof["_review_documents"]
+                        )
+                        or (review and case.case_id in review[0]["cases"]),
                         "CONTENT_BLOCKED",
-                        "The virtual review has no verified private fixture source",
+                        "The virtual review has no verified private release evidence",
                     )
                     delay = 5 + int(case.truth_digest[:4], 16) % 11
                     waited = _fixture_call(session, identity, "clock.wait", {"minutes": delay})
                     dispatched.append("clock.wait")
                     harness_clock.append(
                         {
-                            "origin": "fixture_clock",
+                            "origin": "rehearsal_clock" if ordinary else "fixture_clock",
                             "minutes": delay,
                             "sequence": waited.get("sequence"),
                         }
                     )
+                    if ordinary:
+                        snapshot = session.request({"op": "snapshot"})
+                        if not recorder.independent_review(
+                            review_policies[authority],
+                            submitted,
+                            snapshot.get("collections") or {},
+                            call_id=f"native-review-{waited['sequence']}",
+                        ):
+                            pending_reviews.append("missing_native_review_approval")
+                            break
                 continue
             require(
                 gate.intercept(step, {}) is None,
@@ -522,20 +646,83 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                     )
                     attach_receipts[attached.get("sequence")] = jcs_sha256(args)
                     dispatched.append(operation_id)
+                    if ordinary:
+                        commands.append(
+                            {
+                                "name": operation_id,
+                                "arguments": args,
+                                "result": attached["output"],
+                                "sequence": attached["sequence"],
+                            }
+                        )
                 outgoing = {
                     **{key: package[key] for key in ("rationale", "evidence_refs")},
                     "recommendation": recommendation,
                 }
-            result = simulated.step(step, fixture_review_package=outgoing)
+            result = (
+                simulated.step(step, actor_review_package=outgoing)
+                if ordinary
+                else simulated.step(step, fixture_review_package=outgoing)
+            )
             require(
                 result["observed"].get("ok")
                 and not result["observed"].get("environment_error")
-                and _matches_observation(domain["actions"][step], result, row["case"]["facts"]),
+                and _matches_observation(
+                    domain["actions"][step], result, None if ordinary else row["case"]["facts"]
+                ),
                 "CONTENT_BLOCKED",
                 "The qualified simulator rejected an operation or returned a divergent fact",
                 action=step,
             )
             observed = result["observed"]
+            if ordinary:
+                commands.append(
+                    {
+                        "name": result["operation_id"],
+                        "arguments": result["arguments"],
+                        "result": observed["output"],
+                        "sequence": observed["sequence"],
+                    }
+                )
+                actual_steps.append(
+                    {
+                        "action": step,
+                        "operation_id": result["operation_id"],
+                        "effect": result["effect"],
+                        "sequence": observed.get("sequence"),
+                        "arguments": result["arguments"],
+                        "output": observed["output"],
+                        "facts": result["facts"],
+                    }
+                )
+            if recorder is not None:
+                from anvil.rlgym.v3.governed_worker import _call_event
+
+                call_id = f"native-{observed['sequence']}"
+                recorder.record_call(_call_event(recorder, call_id, result))
+                trace_calls.append(
+                    {
+                        "call_id": call_id,
+                        "tool": result["operation_id"],
+                        "effect": result["effect"],
+                        "at": datetime.now(UTC).isoformat(),
+                        "result_ref": call_id,
+                        "args": result["arguments"],
+                    }
+                )
+                trace_outputs[call_id] = observed["output"]
+                for field, value in result["facts"].items():
+                    if result["effect"] == "READ":
+                        actor_values[field] = value["value"]
+                    trace_facts.append(
+                        {
+                            "field": field,
+                            "value": value["value"],
+                            "citation": {"call_id": call_id, "locator": value["locator"]},
+                        }
+                    )
+                if domain["actions"][step].get("target_type") == "route":
+                    observed_routes.append(result["facts"]["case.route"]["value"])
             if result["effect"] == "READ":
                 readings[step] = observed["output"]
                 read_receipts[observed.get("sequence")] = jcs_sha256(observed["output"])
@@ -552,6 +739,8 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
         ]
         dispatched.extend(receipt["operation_id"] for receipt in deny_controls)
         state = simulated.seal()
+        if recorder is not None:
+            recorder.verify_review_seal(state.get("collections") or {})
         sealed = state["studio_sealed"]
         evidence = state.get("studio_evidence") or {}
         sealed_calls = evidence.get("call_log", evidence.get("tool_events", []))
@@ -564,7 +753,13 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             "CONTENT_BLOCKED",
             "The exact Studio generation and tool calls did not produce a sealed trace",
         )
-        clock_events = [call for call in sealed_calls if call.get("operation_id") == "clock.wait"]
+        trusted_waits = {row["sequence"] for row in harness_clock}
+        clock_events = [
+            call
+            for call in sealed_calls
+            if call.get("operation_id") == "clock.wait"
+            and (not ordinary or call["sequence"] in trusted_waits)
+        ]
         require(
             len(clock_events) == len(harness_clock)
             and all(
@@ -575,6 +770,19 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             "CONTENT_BLOCKED",
             "The sealed Studio events do not match the fixture-clock advances",
         )
+        if ordinary:
+            by_sequence = {event["sequence"]: event for event in sealed_calls}
+            require(
+                all(
+                    (event := by_sequence.get(record["sequence"], {})).get("operation_id")
+                    == record["operation_id"]
+                    and event.get("arguments_sha256") == jcs_sha256(record["arguments"])
+                    and event.get("output_sha256") == jcs_sha256(record["output"])
+                    for record in actual_steps
+                ),
+                "HASH_MISMATCH",
+                "Ordinary rehearsal observations differ from the native sealed calls",
+            )
         reviews = [
             row
             for row in (state.get("collections") or {}).get("case_review", [])
@@ -584,7 +792,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             domain["actions"][step]["effect_class"] in {"HUMAN_REVIEW", "SET_REVIEW_STATUS"}
             for step in steps
         )
-        if needs_review:
+        if needs_review and not pending_reviews:
             require(
                 any(
                     review.get("status") == "approved"
@@ -600,7 +808,7 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "The Studio plan reached a review step with no sealed independent approval",
             )
         stage_one = None
-        if package:
+        if package and not pending_reviews:
             by_sequence = {event["sequence"]: event for event in sealed_calls}
             require(
                 all(
@@ -615,12 +823,102 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
                 "The sealed Studio reads and attachments do not match the review-package observations",
             )
             require(
-                proof.get("_review")
-                and proof["_review"][0]["cases"].get(case.case_id, {}).get("evidence_ref"),
+                ordinary
+                or (
+                    proof.get("_review")
+                    and proof["_review"][0]["cases"].get(case.case_id, {}).get("evidence_ref")
+                ),
                 "CONTENT_BLOCKED",
                 "The verified release has no protected review-evidence scope",
             )
-            stage_one = _grade_review_submission(proof, case.case_id, state, submitted, package)
+            stage_one = _grade_review_submission(proof, case, state, submitted, package)
+        grade, trace = None, None
+        if ordinary and len(observed_routes) == 1:
+            trace = {
+                "calls": trace_calls,
+                "facts": trace_facts,
+                "built_tools": [],
+                "plans": gate.plans,
+                "check_results": recorder.results(),
+                "case_record_ref": case.case_id,
+                "final": {
+                    "decision": observed_routes[0],
+                    "routes": observed_routes,
+                    "rationale": "Scripted procedure",
+                    "clauses": [],
+                },
+                "self_checks": [],
+                "harness_events": gate.events,
+            }
+        if can_grade and not pending_reviews and trace is not None:
+            from anvil.rlgym.common import GymError
+            from anvil.rlgym.v3 import ordinary_rehearsal
+
+            try:
+                review_observation = None
+                if needs_review and stage_one and submitted:
+                    review_observation = {
+                        "companion": proof["_review_documents"][case.review_evidence_sha256],
+                        "companion_sha256": case.review_evidence_sha256,
+                        "collections": state.get("collections") or {},
+                        "attachments_at_submission": {
+                            submitted: {
+                                identity: value["record_sha256"]
+                                for identity, value in package["attachments"].items()
+                            }
+                        },
+                    }
+                grade = ordinary_rehearsal.grade_recorded(
+                    proof,
+                    case.case_id,
+                    truth,
+                    trace,
+                    trace_outputs,
+                    recorder,
+                    row["problem"],
+                    review_observation=review_observation,
+                )
+                submitted = {item["check_id"] for item in trace["check_results"]}
+                if not grade.invalid_checks and any(
+                    active_evaluators[cid]["kind"] in {"query_result_equivalence", "state"}
+                    and cid not in submitted
+                    for cid in checks
+                ):
+                    if needs_review and any(
+                        cid not in submitted and active_evaluators[cid]["kind"] == "state"
+                        for cid in checks
+                    ):
+                        pending_reviews.append("missing_actor_review_check_value")
+                    grade = None
+            except GymError as error:
+                if error.code != "CONTENT_BLOCKED":
+                    raise
+        native_evidence = (
+            {
+                "schema": "rlgym.ordinary-native-observation.v1",
+                "case_id": case.case_id,
+                "attempt": attempt["attempt"],
+                "reset_digest": case.reset_digest,
+                "episode_id": recorded["episode_id"],
+                "reset_generation": recorded["reset_generation"],
+                "studio_trace_sha256": sealed["sealed_sha256"],
+                "elapsed_native_ms": (time.monotonic_ns() - native_started) // 1_000_000,
+                "actor_tool_steps": len(trace_calls) + len(attach_receipts),
+                "trace": trace,
+                "sealed_calls": sealed_calls,
+                "verdict_sha256": jcs_sha256(grade.verdict) if grade is not None else None,
+            }
+            if ordinary
+            else None
+        )
+        metered, replay_timing = (), {}
+        if ordinary:
+            from anvil.rlgym.live import replay_meter
+
+            replay_clock = evidence.get("verified_replay_clock")
+            metered = replay_meter.count_turns(case.case_id, commands, sealed_calls, replay_clock)
+            if metered:
+                replay_timing = replay_meter.timing_evidence(commands, sealed_calls, replay_clock)
         return {
             "case_id": case.case_id,
             "attempt": attempt["attempt"],
@@ -631,6 +929,39 @@ def _exercise_case(container, recipe, proof, case, attempt, row, prepared):
             "reset_generation": recorded["reset_generation"],
             "studio_trace_sha256": sealed["sealed_sha256"],
             "tool_count": len(dispatched),
+            **(
+                {
+                    "_native_evidence": native_evidence,
+                    "_native_evidence_sha256": jcs_sha256(native_evidence),
+                }
+                if ordinary
+                else {}
+            ),
+            **({"_scripted_turns": metered, "_scripted_timing": replay_timing} if metered else {}),
+            **({"_check_grade": grade} if grade is not None else {}),
+            **({"_pending_reviews": pending_reviews} if pending_reviews else {}),
+            **(
+                {"_pending_narrative_checks": pending_narrative_checks}
+                if pending_narrative_checks
+                else {}
+            ),
+            **(
+                {"_query_invalid": invalid}
+                if (invalid := proof.get("_query_invalid_by_case", {}).get(case.case_id))
+                else {}
+            ),
+            **(
+                {
+                    "_observations": {
+                        "plan": plan,
+                        "steps": actual_steps,
+                        "state": state.get("collections") or {},
+                        "sealed_calls": sealed_calls,
+                    }
+                }
+                if ordinary
+                else {}
+            ),
             **({"deny_only_controls": deny_controls} if deny_controls else {}),
             **({"required_evidence_refs": stage_one} if stage_one else {}),
             **(

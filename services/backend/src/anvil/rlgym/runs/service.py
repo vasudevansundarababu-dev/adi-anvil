@@ -1782,13 +1782,13 @@ def _queue_episodes(ctx, run_id, specs, *, ordered=False):
         )
 
 
-def start(ctx, body):
+def start(ctx, body, *, launch_key=None):
     _can_run(ctx.actor)
     check = admission_check(ctx, body)
     if "_governed" in check:
         from anvil.rlgym.v3 import governed_run
 
-        return governed_run.start(ctx, body, check)
+        return governed_run.start(ctx, body, check, launch_key=launch_key)
     r, s = check["_resolved"], check["_settings"]
     if check["passed"]:
         # Stale models are probed first (controlled mock only; a live probe never runs here).
@@ -2349,10 +2349,31 @@ def get_run(ctx, run_id):
     names = {mm["system_id"]: mm["name"] for mm in (m["manifest"]["models"] if m else [])}
     for s in stats["systems"]:
         s["name"] = names.get(s["system_id"], s["system_id"])
+    manifest = m["manifest"] if m else None
+    ordinary_rehearsal = (
+        manifest
+        and manifest.get("release_scope") == "ordinary_qualified"
+        and manifest.get("provider_mode") == "not_invoked"
+    )
     return {
         **run,
+        **(
+            {
+                "budget_usd": 0,
+                "dry_run_passed": manifest["dry_run_passed"],
+                "dry_run_status": manifest["dry_run_status"],
+                "provider_mode": "not_invoked",
+            }
+            if ordinary_rehearsal
+            else {}
+        ),
         "manifest_sha256": m and m["manifest_sha256"],
-        "manifest": m and m["manifest"],
+        "manifest": manifest,
+        **(
+            {key: manifest[key] for key in ("plan_sha256", "idempotency_key")}
+            if manifest and manifest.get("governed_v3") and manifest.get("plan_sha256")
+            else {}
+        ),
         "leaderboard": bool(m and m["manifest"].get("leaderboard") is True),
         # D-034: how each criterion was scored in this run (its latest scoring pass and frozen manifest).
         "scoring": _scoring(ctx, m, latest),
