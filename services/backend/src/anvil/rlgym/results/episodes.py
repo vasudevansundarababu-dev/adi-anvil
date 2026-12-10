@@ -55,6 +55,72 @@ def _episode(c, ws, episode_id):
     return row
 
 
+def failed_turn_logs(c, ws, actor, episode_id):
+    """Read actor-visible turns from the exact failed attempts. These logs never enter scoring."""
+    actor.require_person()
+    require(
+        actor.profile == "admin",
+        "FORBIDDEN",
+        "Only workspace admins can read full failed turn logs",
+    )
+    episode = _episode(c, ws, episode_id)
+    if not episode["manifest"].get("governed_v3"):
+        return {"governed": False, "episode_id": episode_id, "logs": []}
+    refs = c.execute(
+        """SELECT payload#>>'{data,ref}' bundle_ref, payload#>>'{data,sha256}' sealed_sha256,
+                  payload#>>'{data,try}' attempt
+           FROM infra.outbox WHERE workspace_id=%s AND key=%s AND topic='episode.trajectory_kept'
+           ORDER BY created_at""",
+        (ws, episode_id),
+    ).fetchall()
+    logs = []
+    for ref in refs:
+        attempt = ref["attempt"]
+        if not attempt or not attempt.isascii() or not attempt.isdecimal():
+            continue
+        expected = f"local-evidence://{ws}/{episode['run_id']}/{episode_id}-t{attempt}.errored.json"
+        if ref["bundle_ref"] != expected:
+            continue
+        try:
+            bundle = scoring.read_sealed(ref)
+            require(
+                isinstance(bundle, dict)
+                and bundle.get("schema") == "rlgym.errored-episode.v1"
+                and bundle.get("governed") is True
+                and bundle.get("sealed") is False
+                and bundle.get("scored") is False
+                and bundle.get("run_id") == episode["run_id"]
+                and bundle.get("episode_id") == episode_id
+                and str(bundle.get("try")) == attempt,
+                "HASH_MISMATCH",
+                "The failed turn log does not belong to this attempt",
+            )
+        except (GymError, OSError, ValueError):
+            logs.append({"attempt": int(attempt), "state": "unavailable"})
+            continue
+        log = bundle["agent_log"]
+        logs.append(
+            {
+                "attempt": int(attempt),
+                "state": "available",
+                "sha256": ref["sealed_sha256"],
+                "error": bundle["error"],
+                "messages": log["messages"],
+                "turns": [
+                    {
+                        key: value
+                        for key, value in turn.items()
+                        if key not in ("reasoning", "reasoning_source")
+                    }
+                    for turn in log["turns"]
+                ],
+                "failed_call": log.get("failed_call"),
+                "unreadable_final": log.get("unreadable_final"),
+            }
+        )
+    return {"governed": True, "episode_id": episode_id, "logs": logs}
+
+
 def _workflow(c, ws, manifest):
     act = c.execute(
         "SELECT workflow FROM catalog.template_activations WHERE workspace_id=%s AND template_id=%s AND version=%s",
