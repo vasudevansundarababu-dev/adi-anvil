@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { NativeSafetyResults } from './NativeSafety';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { GymApiError, send, short, startAction, when, wsBase } from './api';
@@ -1212,6 +1213,7 @@ function Overview({ r }: { r: any }) {
           ))}
         </section>
       )}
+      {r.native_safety && <NativeSafetyResults safety={r.native_safety} />}
       {r.statistics.systems.length > 0 && (
         <div className="grid3">
           {r.statistics.systems.map((s: any) => (

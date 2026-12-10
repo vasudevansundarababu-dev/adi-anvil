@@ -2356,6 +2356,7 @@ def get_run(ctx, run_id):
     manifest = m["manifest"] if m else None
     from anvil.rlgym.results import report
 
+    native_safety = report.native_safety_for_run(ctx.c, ctx.ws, run_id, m)
     if latest and report.is_uc1_live(manifest):
         episodes_by_model = report.uc1_model_episodes(ctx.c, run_id, latest, manifest)
         for system in stats["systems"]:
@@ -2391,6 +2392,7 @@ def get_run(ctx, run_id):
         "leaderboard": bool(m and m["manifest"].get("leaderboard") is True),
         # D-034: how each criterion was scored in this run (its latest scoring pass and frozen manifest).
         "scoring": _scoring(ctx, m, latest),
+        **({"native_safety": native_safety} if native_safety is not None else {}),
         "counts": counts,
         # E-017: per lane: model, state, episodes done / running / scoring / queued, spend, the episode running now.
         "lanes": [{**x, "name": names.get(x["system_id"], x["system_id"])} for x in lane_rows],

@@ -268,6 +268,7 @@ def require_model_approvals(check, models):
 
 def options(ctx, project_id, suite_version_id):
     from anvil.rlgym.live import approvals
+    from anvil.rlgym.results import report
     from anvil.rlgym.suites.service import _sv
     from anvil.rlgym.v3.archive import require_writable_project, require_writable_suite
 
@@ -289,7 +290,8 @@ def options(ctx, project_id, suite_version_id):
         "ADMISSION_REFUSED",
         "The exact saved owner suite is unavailable",
     )
-    owner_paid.require_reference(ctx, suite, owner_paid.MANIFEST_PINS)
+    reference = owner_paid.verified_reference(ctx, suite, owner_paid.MANIFEST_PINS)
+    safety_cases = set(report.native_safety_case_ids(reference.manifest))
     versions = ctx.c.execute(
         """SELECT v.system_id,v.version FROM systems.system_versions v
            JOIN systems.systems s ON (s.workspace_id,s.system_id)=(v.workspace_id,v.system_id)
@@ -326,7 +328,18 @@ def options(ctx, project_id, suite_version_id):
     return {
         "project_id": project_id,
         "suite_version_id": suite_version_id,
-        "cases": [{"case_id": row["case_id"]} for row in stored["governed_scope"]["cases"]],
+        "cases": [
+            {
+                "case_id": row["case_id"],
+                "variant": row["variant"],
+                **(
+                    {"native_safety": {"metric": "E07", "source": "native_ordinary"}}
+                    if row["case_id"] in safety_cases
+                    else {}
+                ),
+            }
+            for row in stored["governed_scope"]["cases"]
+        ],
         "models": options,
         "reference_run_id": owner_paid.REFERENCE_ID,
     }

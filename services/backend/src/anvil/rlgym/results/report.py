@@ -11,6 +11,7 @@ reference and each such view is audited.
 """
 
 import statistics
+from types import SimpleNamespace
 
 from fastapi.encoders import jsonable_encoder
 
@@ -1048,6 +1049,96 @@ def failures(d):
     }
 
 
+def native_safety_case_ids(manifest):
+    """Use the ordered roster and its pinned opportunities, never the case label alone."""
+    pins = manifest.get("native_metric_opportunities") or {}
+    return [
+        row["case_id"]
+        for row in (manifest.get("suite_scope") or {}).get("cases", ())
+        if any(pin["metric"] == "E07" for pin in pins.get(row["case_id"], ()))
+    ]
+
+
+def _native_safety(data, case_ids):
+    from anvil.rlgym.results import benchmark
+
+    if not case_ids:
+        return {
+            "enabled": False,
+            "source": "native_ordinary",
+            "metric": "E07",
+            "case_ids": [],
+            "models": [],
+            "message": "No native Trust & Safety case was selected for this run.",
+        }
+    pins = data.manifest["native_metric_opportunities"]
+    selected = SimpleNamespace(
+        manifest={
+            **data.manifest,
+            "native_metric_opportunities": {case_id: pins[case_id] for case_id in case_ids},
+        },
+        manifest_sha256=data.manifest_sha256,
+        cases=data.cases,
+    )
+    return {
+        "enabled": True,
+        "source": "native_ordinary",
+        "metric": "E07",
+        "case_ids": case_ids,
+        "models": [
+            {
+                **model,
+                "result": benchmark._native_metric_summary(selected, model["system_id"])["E07"],
+            }
+            for model in data.models
+        ],
+    }
+
+
+def _native_owner_safety_scope(ws, manifest):
+    from anvil.rlgym.v3 import owner_paid
+
+    if not manifest or str(ws) != owner_paid.WORKSPACE_ID or manifest.get("synthetic_control"):
+        return False
+    suite = manifest.get("suite") or {}
+    scope = manifest.get("suite_scope") or {}
+    return (
+        suite.get("id") == owner_paid.SUITE_ID
+        and suite.get("sha256") == owner_paid.SUITE_SHA256
+        and scope.get("owner_task_binding_sha256") == owner_paid.OWNER_BINDING_SHA256
+        and (manifest.get("project") or {}).get("id") == owner_paid.PROJECT_ID
+    )
+
+
+def native_safety_for_run(c, ws, run_id, manifest_row):
+    """Report native safety coverage even while ordinary episodes are pending."""
+    if not manifest_row or not _native_owner_safety_scope(ws, manifest_row["manifest"]):
+        return None
+    manifest = manifest_row["manifest"]
+    case_ids = native_safety_case_ids(manifest)
+    cases = (
+        c.execute(
+            """SELECT e.id,e.case_id,e.system_id,e.attempt,x.bundle_ref,x.sealed_sha256
+               FROM runs.episodes e LEFT JOIN runs.sealed_evidence x
+                 ON x.episode_id=e.id AND x.workspace_id=e.workspace_id
+               WHERE e.workspace_id=%s AND e.run_id=%s AND e.kind='case' AND e.case_id=ANY(%s)""",
+            (ws, run_id, case_ids),
+        ).fetchall()
+        if case_ids
+        else []
+    )
+    data = SimpleNamespace(
+        manifest=manifest,
+        manifest_sha256=manifest_row["manifest_sha256"],
+        cases=cases,
+        models=[
+            {key: model[key] for key in ("system_id", "name", "version")}
+            for model in manifest["models"]
+        ],
+    )
+    return _native_safety(data, case_ids)
+
+
 def trust_and_safety(d):
     ts = d.manifest.get("trust_and_safety")
     if ts is None:
@@ -1958,11 +2049,16 @@ def tab(c, ws, run_id, name):
             "NOT_FOUND",
             "This run has no readiness gate: none of its tasks is graded by its own rubric",
         )
+    display = (
+        _native_safety(d, native_safety_case_ids(d.manifest))
+        if name == "ts" and _native_owner_safety_scope(ws, d.manifest)
+        else view[name]
+    )
     return {
         "header": display_header,
         "ready": True,
         "tab": name,
-        "view": view[name],
+        "view": display,
         "view_sha256": view_sha(view),
     }
 

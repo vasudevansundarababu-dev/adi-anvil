@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { NativeSafetyResults } from './NativeSafety';
 import { useRouter } from 'next/navigation';
 import { isValidElement, useEffect, useId, useRef, useState } from 'react';
 import { GymApiError, get, send, wsBase } from './api';
@@ -880,6 +881,7 @@ function FailuresView({ id, v, models }: { id: string; v: any; models: Model[] }
 }
 
 function TsView({ id, v, models }: { id: string; v: any; models: Model[] }) {
+  if (v.source === 'native_ordinary') return <NativeSafetyResults safety={v} />;
   if (!v.enabled) return <p>{v.message}</p>;
   return (
     <>

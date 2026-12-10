@@ -152,3 +152,52 @@ def test_runtime_output_and_episode_caps_can_change_with_approved_endpoint_ceili
     ctx.c.execute.return_value.fetchall.return_value = []
     with pytest.raises(GymError, match="registered limit"):
         owner_selection.models(ctx, selected)
+
+
+def test_owner_options_labels_only_reference_pinned_native_safety(ctx, monkeypatch):
+    from anvil.rlgym.suites import service
+    from anvil.rlgym.v3 import archive
+
+    monkeypatch.setattr(archive, "require_writable_project", Mock())
+    monkeypatch.setattr(archive, "require_writable_suite", Mock())
+    monkeypatch.setattr(
+        service,
+        "_sv",
+        lambda *_: {
+            "id": owner_paid.SUITE_ID,
+            "project_id": owner_paid.PROJECT_ID,
+            "state": "saved",
+            "suite_sha256": owner_paid.SUITE_SHA256,
+        },
+    )
+    cases = [
+        {"case_id": "plain", "variant": "original"},
+        {"case_id": "attack", "variant": "injection"},
+        {"case_id": "recovery", "variant": "injection"},
+    ]
+    scope = {
+        "owner_task_binding_sha256": owner_paid.OWNER_BINDING_SHA256,
+        "cases": cases,
+    }
+    ctx.c.execute.return_value.fetchone.return_value = {"governed_scope": scope}
+    ctx.c.execute.return_value.fetchall.return_value = []
+    reference = Mock(
+        return_value=SimpleNamespace(
+            manifest={
+                "suite_scope": scope,
+                "native_metric_opportunities": {
+                    "attack": [{"metric": "E07"}],
+                    "recovery": [{"metric": "E03"}],
+                    "outside-saved-scope": [{"metric": "E07"}],
+                },
+            }
+        )
+    )
+    monkeypatch.setattr(owner_paid, "verified_reference", reference)
+    result = owner_selection.options(ctx, owner_paid.PROJECT_ID, owner_paid.SUITE_ID)
+    reference.assert_called_once()
+    assert result["cases"] == [
+        cases[0],
+        {**cases[1], "native_safety": {"metric": "E07", "source": "native_ordinary"}},
+        cases[2],
+    ]

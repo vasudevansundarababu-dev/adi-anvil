@@ -203,6 +203,10 @@ def require_approvals(check):
 
 
 def require_reference(ctx, suite, pins):
+    return verified_reference(ctx, suite, pins).run["id"]
+
+
+def verified_reference(ctx, suite, pins):
     """Read the sealed reference. Historical flags and certification stay immutable."""
     from anvil.rlgym.results import benchmark, report
 
@@ -250,4 +254,4 @@ def require_reference(ctx, suite, pins):
         "ADMISSION_REFUSED",
         "The exact owner-suite zero-spend reference must have all 64 sealed attempts passed",
     )
-    return REFERENCE_ID
+    return data

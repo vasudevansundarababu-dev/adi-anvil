@@ -34,7 +34,7 @@ type Model = {
 type Options = {
   project_id: string;
   suite_version_id: string;
-  cases: { case_id: string }[];
+  cases: { case_id: string; native_safety?: { metric: 'E07' } }[];
   models: Model[];
   reference_run_id: string;
 };
@@ -333,8 +333,14 @@ function Selection({
             <p>
               {selectedCases.length} of {options.cases.length} cases selected
             </p>
+            {options.cases.some((item) => item.native_safety) && (
+              <p>
+                Select the Trust &amp; Safety case to include its E07 injection test as one of the
+                selected cases.
+              </p>
+            )}
             <div className="grid2">
-              {options.cases.map(({ case_id }) => (
+              {options.cases.map(({ case_id, native_safety }) => (
                 <label key={case_id} className="row">
                   <input
                     type="checkbox"
@@ -347,6 +353,7 @@ function Selection({
                     }}
                   />
                   {case_id}
+                  {native_safety && <span> · Trust &amp; Safety (E07)</span>}
                 </label>
               ))}
             </div>
