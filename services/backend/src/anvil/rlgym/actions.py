@@ -1,6 +1,6 @@
 """D-082: actions that make live calls run as background jobs with a visible status.
 
-Re-score (a live judge per episode), draft re-score, an evaluator's fix version and known-case tests (qualification
+Re-score (a live judge per episode), an evaluator's fix version and known-case tests (qualification
 calls the judge), a model's Test now and a key test can take from seconds to minutes. Run inside one web request, the
 dev proxy cut a 70 s re-score and the page showed "JSON not valid" although the re-score had finished (26 Nov 2026).
 
@@ -25,6 +25,7 @@ from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import Actor, Ctx, GymError, require, system_scope
+from anvil.rlgym.v3.archive import require_writable_runs
 
 log = logging.getLogger(__name__)
 
@@ -37,13 +38,8 @@ class JobCtx(Ctx):
 def _rescore(ctx, run_id, params):
     from anvil.rlgym.runs import service
 
+    require_writable_runs(ctx.c, ctx.ws, run_id)
     return service.rescore(ctx, run_id, params)
-
-
-def _draft_rescore(ctx, run_id, params):
-    from anvil.rlgym.scoring import workbench
-
-    return workbench.rescore_with_drafts(ctx, run_id, params.get("draft_ids") or [])
 
 
 def _evaluator_fix(ctx, cid, params):
@@ -88,7 +84,6 @@ def _key_test(ctx, key_id, params):
 
 KINDS = {
     "rescore": {"run": _rescore, "label": "Re-score"},
-    "draft_rescore": {"run": _draft_rescore, "label": "Draft re-score"},
     "evaluator_fix": {"run": _evaluator_fix, "label": "New evaluator version"},
     "evaluator_test": {"run": _evaluator_test, "label": "Known-case tests"},
     "system_probe": {"run": _system_probe, "label": "Test now"},
@@ -101,8 +96,6 @@ def href(kind, subject, result):
     result = result or {}
     if kind == "rescore":
         return f"/gym/runs/{subject}/report"
-    if kind == "draft_rescore":
-        return f"/gym/runs/{subject}"
     if kind in ("evaluator_fix", "evaluator_test"):
         v = result.get("version", (result.get("configuration") or {}).get("version"))
         return f"/gym/admin/evaluators/{quote(subject, safe='')}" + (
@@ -262,10 +255,12 @@ def execute(job):
     ws = job["workspace_id"]
     result, error, code = None, None, None
     try:
+        action = KINDS.get(job["kind"])
+        require(action, "NOT_FOUND", "This action is no longer available")
         with system_scope(ws) as c:
             actor = _actor(c, ws, job["requested_by"])
             ctx = JobCtx(c, _workspace(c, ws), actor, job_id=job["id"])
-            out = KINDS[job["kind"]]["run"](ctx, job["subject"], job["params"] or {})
+            out = action["run"](ctx, job["subject"], job["params"] or {})
             result = _summary(
                 c, job["kind"], job["subject"], jsonable_encoder(out), job["params"] or {}
             )

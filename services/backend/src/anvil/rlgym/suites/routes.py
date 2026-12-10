@@ -5,6 +5,7 @@ from fastapi import APIRouter, Body, Request
 from anvil.rlgym.common import idempotent, require, scope
 from anvil.rlgym.routes import W, ok
 from anvil.rlgym.suites import service
+from anvil.rlgym.v3.archive import require_writable_project
 
 
 def routes():
@@ -13,6 +14,8 @@ def routes():
     def write(ws, request, body, fn, status=200):
         with scope(request, ws) as ctx:
             ctx.actor.require_person()
+            if "suite_id" in request.path_params:
+                require_writable_project(ctx.c, ctx.ws, body.get("project_id"))
             return ok(idempotent(ctx, request, body, lambda: fn(ctx)), request, status)
 
     @r.get(W + "/projects/{pid}/suites")

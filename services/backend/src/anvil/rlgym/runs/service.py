@@ -13,7 +13,9 @@ so, and its scores are synthetic, never model performance.
 import datetime as dt
 import logging
 import statistics
+from decimal import Decimal
 
+from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym import integrations
@@ -147,8 +149,8 @@ def _model_line(ctx, system_id, version):
 
 def _live_line(ctx, v):
     """A live model can run only with the live flag on, its key present through the allowlist (or ADC for Vertex),
-    and an active approval for exactly this provider and model, recorded by an Admin who is not the person starting
-    the run. Returns (live settings frozen into the manifest, problem)."""
+    and an active Admin approval for exactly this provider and model.
+    Returns (live settings frozen into the manifest, problem)."""
     from anvil.rlgym.live import approvals, gateway
 
     if not gateway.live_enabled():
@@ -164,8 +166,6 @@ def _live_line(ctx, v):
     a = approvals.find(ctx.c, ctx.ws, v["provider"], v["model_id"], "agent", v.get("hf_revision"))
     if not a:
         return None, f"no active live approval for {v['provider']} {v['model_id']} (agent)"
-    if str(a["approved_by"]) == str(ctx.actor.id):
-        return None, f"the approver of {a['id']} cannot also start this run"
     return {
         "approval_id": a["id"],
         "per_run_cap_usd": float(a["per_run_cap_usd"]),
@@ -921,7 +921,6 @@ def admission_check(ctx, body):
                 m["model_id"],
                 "agent",
                 hf_revision=m["live"].get("hf_revision"),
-                requested_by=ctx.actor.id,
                 estimate_usd=estimate,
             )
             item(
@@ -961,7 +960,6 @@ def admission_check(ctx, body):
                 j["provider"],
                 j["model_id"],
                 "judge",
-                requested_by=ctx.actor.id,
                 estimate_usd=worst,
             )
             item(
@@ -2678,6 +2676,8 @@ def save_comparison(ctx, body):
         "These runs are not comparable",
         checks=result["checks"],
     )
+    # The comparison preview sends Decimal ledger amounts as exact strings.
+    result = jsonable_encoder(result, custom_encoder={Decimal: str})
     cid = new_id("cmp-")
     ctx.c.execute(
         "INSERT INTO runs.comparisons(id,workspace_id,baseline_run_id,compared_run_id,result,result_sha256,saved_by) VALUES(%s,%s,%s,%s,%s,%s,%s)",
