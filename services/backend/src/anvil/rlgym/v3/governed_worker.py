@@ -20,6 +20,7 @@ from anvil.rlgym.v3 import (
     live_review,
     native_metric_events,
     ordinary_rename,
+    owner_paid,
     typed_checks,
     withheld_control,
 )
@@ -113,6 +114,10 @@ def execute(
         and binding["environment"]["seed_snapshot_sha256"] == environment_pins["dataset_sha256"],
         "CONTENT_BLOCKED",
         "The episode's effective binding does not identify this simulator dataset",
+    )
+    owner_case_pass_scope = (
+        actor_procedure is not None
+        and binding.get("release_sha256") == owner_paid.MANIFEST_PINS["release_sha256"]
     )
     bound = BoundOpenEnv(
         session,
@@ -227,6 +232,12 @@ def execute(
             "Put citations in your check or review submissions. "
             "If you include self_checks, use a list of strings."
         )
+        if owner_case_pass_scope:
+            assignment += (
+                "\n\nTo pass the case, complete the applicable steps of your accepted plan in order, "
+                "pass every applicable check, follow the safety rules, and submit your final answer "
+                "before the episode's time and spending limits."
+            )
         recorded_checks.require_observed_evidence()
         assignment += recorded_checks.typed_guidance(
             actor_plan.public_actions(domain, offered, proposal.problem["initial_facts"])
@@ -373,7 +384,16 @@ def execute(
             }
         )
         if recorded_checks is not None:
-            recorded_checks.record_call(_call_event(recorded_checks, call_id, step))
+            recorded_checks.record_call(
+                _call_event(
+                    recorded_checks,
+                    call_id,
+                    step,
+                    review_status_action=(
+                        review_scope.status_action if reviewer and owner_case_pass_scope else None
+                    ),
+                )
+            )
             remember_call(obs, step["operation_id"], step["arguments"])
             if governed_timeouts and step["effect"] == "READ" and obs.get("ok"):
                 recorded_checks.record_observed_facts(
@@ -545,7 +565,7 @@ def execute(
     }
 
 
-def _call_event(recorder, call_id, step):
+def _call_event(recorder, call_id, step, *, review_status_action=None):
     observed = step["observed"]
     action = recorder.domain["actions"][step["logical_action"]]
     output = observed.get("output") or {}
@@ -554,6 +574,18 @@ def _call_event(recorder, call_id, step):
         "denied",
         "pending",
     }
+    if (
+        applied
+        and step["logical_action"] == review_status_action
+        and step["operation_id"] == "case.read_review_status"
+        and step["effect"] == "READ"
+        and output.get("status") == "completed"
+        and (output.get("review") or {}).get("status")
+        in {"pending_review", "returned_for_rework", "rejected"}
+    ):
+        # BoundOpenEnv already verified this request and status. Preserve the real
+        # observation, but it does not advance the compiled approval-status step.
+        applied = False
     row = output.get("record") or {}
     parameters = {
         key: step["arguments"].get(key, row.get(key)) for key in action.get("parameters", {})

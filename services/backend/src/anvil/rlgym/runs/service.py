@@ -2357,14 +2357,24 @@ def get_run(ctx, run_id):
     from anvil.rlgym.results import report
 
     native_safety = report.native_safety_for_run(ctx.c, ctx.ws, run_id, m)
-    if latest and report.is_uc1_live(manifest):
+    if latest and report.is_uc1_pass_report(manifest):
         episodes_by_model = report.uc1_model_episodes(ctx.c, run_id, latest, manifest)
+        by_system = {}
         for system in stats["systems"]:
             details = episodes_by_model.get((system["system_id"], system["system_version"]), [])
+            by_system[system["system_id"]] = details
             system["uc1_scored_episodes"] = details
+            system["pass_explanation"] = report.uc1_pass_rollup(details, include_episodes=False)
             system["timed_out"] += sum(episode["count_scored_timeout"] for episode in details)
             system["likely_timeouts"] = sum(episode["timeout"] == "likely" for episode in details)
             system["timeout_rate"] = round(system["timed_out"] / system["episodes"], 4)
+        for stratum in stats["by_stratum"]:
+            dim, value = stratum["dimension"], stratum["value"]
+            details = [
+                row for row in by_system.get(stratum["system_id"], [])
+                if (value in row[dim] if dim == "edge_case" else value == row[dim])
+            ]
+            stratum["pass_explanation"] = report.uc1_pass_rollup(details, include_episodes=False)
     ordinary_rehearsal = (
         manifest
         and manifest.get("release_scope") == "ordinary_qualified"

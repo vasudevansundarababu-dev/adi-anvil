@@ -10,6 +10,7 @@ import { HowScored, ScoredBy } from './Scoring';
 import { broadOf, matchedOf, matchedPerDecisiveOf } from './breadth';
 import { BenchmarkScorecard, CaseAnalysis } from './BenchmarkReport';
 import { EfficiencyReport } from './Efficiency';
+import { PassEvidence } from './PassEvidence';
 
 // The run report (SCREENS 3.22-3.36): five views, drill-downs and the PDF preview. Every view comes from the same
 // report view the PDF prints, identified by view_sha256.
@@ -213,6 +214,7 @@ export function ScoreCards({ cards }: { cards: any[] }) {
             {c.likely_range ? `${c.likely_range[0]}–${c.likely_range[1]}` : '—'} · {c.scored} scored
             · passed {pct(c.pass_rate)}
           </small>
+          <PassEvidence model={c.pass_explanation} />
           {c.gate_notes.length > 0 && <small className="error">{c.gate_notes.join('; ')}</small>}
         </section>
       ))}
@@ -700,6 +702,7 @@ function CaseBody({ id, c, models }: { id: string; c: any; models: Model[] }) {
               Outcome {e.outcome} · score {num(e.score)} · likely cause {e.likely_cause ?? '—'}
               {e.failed_criteria.length ? ` · failed ${e.failed_criteria.join(', ')}` : ''}
             </small>
+            <PassEvidence episode={e.pass_explanation} />
             <div className="row">
               <Link href={`/gym/runs/${id}/episodes/${e.episode_id}?from=report`}>
                 Evidence {e.episode_id}
@@ -1398,6 +1401,7 @@ function Review({ id, d }: { id: string; d: any }) {
         <Failure error={failure} />
       </section>
       <h4>Source evidence and expected work</h4>
+      <PassEvidence episode={d.pass_explanation} />
       {d.check_summary && (
         <p>
           {d.check_summary.passed} checks passed · {d.check_summary.failed} checks failed

@@ -5,6 +5,13 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { wsBase } from './api';
 import {
+  isPassMeasure,
+  PassEvidence,
+  type CasePassExplanation,
+  type CasePassRow,
+  type ModelPassExplanations,
+} from './PassEvidence';
+import {
   EnterpriseBenchmark,
   EnterprisePilotComparison,
   type EnterprisePresentation,
@@ -102,6 +109,7 @@ type CaseRow = {
   model_version: number;
   outcome: string;
   score: number | null;
+  pass_explanation?: CasePassExplanation;
   gates: string[];
   skills: Record<string, { value: number; checks: number }>;
 };
@@ -310,7 +318,29 @@ function evidenceLabel(value: string | Unavailable) {
   return typeof value === 'string' ? value : `Unavailable · ${value.reason}`;
 }
 
-function GovernedResults({ run, view }: { run: string; view: GovernedReport }) {
+function CasePassResult({ row }: { row: CasePassRow }) {
+  return (
+    <p>
+      {row.passed ? 'Passed' : 'Did not pass'} · {Number(row.score.toFixed(2))} /100
+      <PassEvidence episode={row} />
+    </p>
+  );
+}
+
+function GovernedResults({
+  run,
+  view,
+  passExplanations,
+}: {
+  run: string;
+  view: GovernedReport;
+  passExplanations?: ModelPassExplanations;
+}) {
+  const passByEpisode = new Map(
+    Object.values(passExplanations ?? {}).flatMap(({ episodes }) =>
+      episodes.map((row): [string, CasePassRow] => [row.episode_id, row]),
+    ),
+  );
   return (
     <section aria-label="Governed grading">
       {view.variant_cohorts && (
@@ -369,6 +399,9 @@ function GovernedResults({ run, view }: { run: string; view: GovernedReport }) {
               <summary>
                 {row.case_id} · Attempt {row.attempt} · {evidenceLabel(row.case_status)}
               </summary>
+              {passByEpisode.has(row.episode_id) && (
+                <CasePassResult row={passByEpisode.get(row.episode_id)!} />
+              )}
               <p>
                 Plan ·{' '}
                 {'reason' in row.plan
@@ -575,6 +608,7 @@ export function BenchmarkScorecard({ id }: { id: string }) {
     gate9?: Gate9Readback;
     view?: {
       governed?: GovernedReport;
+      pass_explanations?: ModelPassExplanations;
       presentation?: EnterprisePresentation;
       benchmark?: { repeat?: Record<string, { likely_range?: [number, number] | null }> };
       header?: {
@@ -624,19 +658,32 @@ export function BenchmarkScorecard({ id }: { id: string }) {
                       const measured = consistency?.models[model.system_id];
                       return (
                         <p key={model.system_id}>
-                          {model.name} · Likely score range {range ? `${range[0]}–${range[1]} /100` : 'Insufficient sample'}{' '}
-                          · <span>Repeat consistency</span>{' '}
+                          {model.name} · Likely score range{' '}
+                          {range ? `${range[0]}–${range[1]} /100` : 'Insufficient sample'} ·{' '}
+                          <span>Repeat consistency</span>{' '}
                           {measured?.value != null
                             ? `${measured.value}% (${measured.numerator}/${measured.denominator} cases)`
                             : 'Unmeasured'}
+                          {measured?.value != null && (
+                            <PassEvidence model={view.pass_explanations?.[model.system_id]} />
+                          )}
                         </p>
                       );
                     })}
                   </section>
                 )}
-                <EnterpriseBenchmark data={view.presentation} />
+                <EnterpriseBenchmark
+                  data={view.presentation}
+                  passExplanations={view.pass_explanations}
+                />
                 <PilotComparison currentRun={id} workspace={ws} />
-                {view.governed && <GovernedResults run={id} view={view.governed} />}
+                {view.governed && (
+                  <GovernedResults
+                    run={id}
+                    view={view.governed}
+                    passExplanations={view.pass_explanations}
+                  />
+                )}
                 <Link href={'/gym/runs/' + id + '/report/cases'}>
                   Case analysis and trajectories
                 </Link>
@@ -660,6 +707,7 @@ export function BenchmarkScorecard({ id }: { id: string }) {
                       {' · '}
                       {counts.runtime_error ?? 0} runtime errors
                       {missing && <> · {16 - missing.length}/16 metrics measured</>}
+                      <PassEvidence model={view?.pass_explanations?.[model.system_id]} />
                     </p>
                   );
                 })}
@@ -723,6 +771,9 @@ export function BenchmarkScorecard({ id }: { id: string }) {
                                       {cell.coverage.configured_episodes} configured episodes
                                     </small>
                                   )}
+                                  {isPassMeasure(key) && cell.value != null && (
+                                    <PassEvidence model={view?.pass_explanations?.[m.system_id]} />
+                                  )}
                                   <MetricDetails metric={key} cell={cell} />
                                 </td>
                               );
@@ -735,7 +786,11 @@ export function BenchmarkScorecard({ id }: { id: string }) {
               ))}
               <SkillSpider models={header.models} skills={data.data!.agent_skills ?? {}} />
               {data.data!.view?.governed && (
-                <GovernedResults run={id} view={data.data!.view.governed} />
+                <GovernedResults
+                  run={id}
+                  view={data.data!.view.governed}
+                  passExplanations={view?.pass_explanations}
+                />
               )}
               <Link href={'/gym/runs/' + id + '/report/cases'}>Case analysis and trajectories</Link>
             </>
@@ -779,6 +834,7 @@ export function CaseAnalysis({ id }: { id: string }) {
   }>(base + '?' + query);
   const evidence = useData<{
     episode_id: string;
+    pass_explanation?: CasePassExplanation;
     error_code: string | null;
     criteria: Record<string, string>;
     gates: string[];
@@ -962,6 +1018,7 @@ export function CaseAnalysis({ id }: { id: string }) {
                         <td>
                           {(filters.skill ? r.skills[filters.skill]?.value : r.score) ??
                             'Unmeasured'}
+                          <PassEvidence episode={r.pass_explanation} />
                         </td>
                         <td>
                           <Link
@@ -1061,6 +1118,7 @@ export function CaseAnalysis({ id }: { id: string }) {
             {() => (
               <>
                 {evidence.data!.error_code && <p>{evidence.data!.error_code}</p>}
+                <PassEvidence episode={evidence.data!.pass_explanation} />
                 {evidence.data!.gates.length > 0 && (
                   <p>Failed critical checks: {evidence.data!.gates.join(', ')}</p>
                 )}

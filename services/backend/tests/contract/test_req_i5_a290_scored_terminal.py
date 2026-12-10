@@ -3,9 +3,11 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
+
 from anvil.rlgym.live import agent
 from anvil.rlgym.results.episodes import _terminal_note
-from anvil.rlgym.v3 import governed_worker
+from anvil.rlgym.v3 import governed_worker, owner_paid
 
 
 def completion(text="", finish_reason=None):
@@ -129,7 +131,10 @@ def test_reply_limit_after_an_accepted_plan_returns_a_scored_terminal(monkeypatc
     assert provider.call_count == 2
 
 
-def test_owner_final_guidance_explains_native_route_codes_without_case_answer(monkeypatch):
+@pytest.mark.parametrize("owner_scope", [True, False])
+def test_owner_final_guidance_explains_native_route_codes_without_case_answer(
+    monkeypatch, owner_scope
+):
     from anvil.rlgym.v3.observed_checks import RecordedChecks
 
     bound = Mock()
@@ -154,7 +159,12 @@ def test_owner_final_guidance_explains_native_route_codes_without_case_answer(mo
     governed_worker.execute(
         SimpleNamespace(actor_deadline=1000.0),
         Mock(),
-        binding={"environment": {"version": "env", "seed_snapshot_sha256": "sha"}},
+        binding={
+            "environment": {"version": "env", "seed_snapshot_sha256": "sha"},
+            "release_sha256": owner_paid.MANIFEST_PINS["release_sha256"]
+            if owner_scope
+            else "other",
+        },
         artifact={
             "domains": {"case": domain},
             "environment_action_bindings": {"by_type": {"case": {}}},
@@ -179,4 +189,5 @@ def test_owner_final_guidance_explains_native_route_codes_without_case_answer(mo
     assert "List the native route codes actually executed in disposition.routes" in assignment
     assert 'without the "route:" tool prefix' in assignment
     assert "Put the explanation in disposition.rationale" in assignment
+    assert ("To pass the case" in assignment) is owner_scope
     assert "case-specific-answer" not in assignment

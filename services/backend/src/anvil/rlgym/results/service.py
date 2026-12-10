@@ -29,6 +29,7 @@ from anvil.rlgym.results import benchmark, benchmark_pdf, report
 PDF_RENDERER = Path(__file__).resolve().parents[6] / "scripts/render-report-pdf.mjs"
 REPORT_ROOT = ROOT / ".local/rlgym/reports"
 PACKAGE_ROOT = ROOT / ".local/rlgym/packages"
+UC1_REPORT_REVISION = "enterprise-benchmark.v4"
 RENDERER = "headless Chromium via @playwright/test 1.58.2 (scripts/render-report-pdf.mjs)"
 WRITERS = ("admin", "rl_engineer")
 FINDINGS = {
@@ -249,10 +250,14 @@ def benchmark_view(d, export_scope="summary", *, report_presentation=False):
 
     # Keep the original canonical view for already-sealed Gate 9 certificates.
     owner_report = report_presentation and str(d.manifest.get("suite", {}).get("id")) == owner_paid.SUITE_ID
+    pass_report = report_presentation and report.is_uc1_pass_report(d.manifest)
     rows = benchmark.index(d)
     view = {
         "schema": "enterprise-report.v1",
-        "presentation_revision": "enterprise-benchmark.v3" if owner_report else "enterprise-benchmark.v2",
+        "presentation_revision": (
+            UC1_REPORT_REVISION if pass_report
+            else "enterprise-benchmark.v3" if owner_report else "enterprise-benchmark.v2"
+        ),
         "agent_skills": skills.benchmark_profile(d),
         "scope": export_scope,
         "header": report.header(d, frozen_scoring_note=True),
@@ -268,11 +273,15 @@ def benchmark_view(d, export_scope="summary", *, report_presentation=False):
         for cid, verdict in row["criteria"].items():
             counts = view["criteria"].setdefault(cid, {"pass": 0})
             counts[verdict] = counts.get(verdict, 0) + 1
+    if pass_report:
+        view["pass_explanations"] = report.uc1_report_pass_explanations(d)
     if export_scope != "summary":
         selected, _ = benchmark.search(
             rows, d.models, state="unsuccessful" if export_scope == "failed" else "all"
         )
         view["details"] = benchmark.evidence(d, selected)
+        if pass_report:
+            report.uc1_add_pass_explanations(view["details"], view["pass_explanations"])
         for row in view["details"]:
             if scope_note := row.get("reporting_fixture_scope"):
                 view["reporting_fixture_scope"] = scope_note
