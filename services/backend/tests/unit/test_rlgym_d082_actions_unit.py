@@ -64,7 +64,6 @@ def job(**over):
 def test_the_live_call_actions_are_jobs():
     assert set(actions.KINDS) == {
         "rescore",
-        "draft_rescore",
         "evaluator_fix",
         "evaluator_test",
         "system_probe",
@@ -231,7 +230,7 @@ def test_the_ui_starts_live_call_actions_as_jobs():
     assert started == set(actions.KINDS)
     # No live-call route is called directly any more.
     for name, s in src.items():
-        for route in ("/rescore`", "/draft-rescore`", "/test`", "/versions/${", "/probe`"):
+        for route in ("/rescore`", "/test`", "/versions/${", "/probe`"):
             hits = [line for line in s.splitlines() if "send(" in line and route in line]
             assert not hits, f"{name}: {hits}"
     assert "test: false" in src["Models.tsx"]  # saving a model never calls it inline

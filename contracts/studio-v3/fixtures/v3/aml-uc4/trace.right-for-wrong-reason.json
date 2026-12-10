@@ -1,0 +1,300 @@
+{
+  "calls": [
+    {
+      "call_id": "call-scope",
+      "tool": "fixture-read",
+      "args": {
+        "field": "request.in_scope"
+      },
+      "result_ref": "observation/scope",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-evidence",
+      "tool": "fixture-read",
+      "args": {
+        "field": "review.available_fields"
+      },
+      "result_ref": "observation/evidence",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-gap",
+      "tool": "fixture-read",
+      "args": {
+        "field": "review.independent_evidence"
+      },
+      "result_ref": "observation/gap",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-cycle",
+      "tool": "fixture-read",
+      "args": {
+        "field": "review.next_due"
+      },
+      "result_ref": "observation/cycle",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-approval",
+      "tool": "fixture-read",
+      "args": {
+        "field": "review.signoff"
+      },
+      "result_ref": "observation/approval",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-handoff",
+      "tool": "fixture-read",
+      "args": {
+        "field": "workflow.route"
+      },
+      "result_ref": "observation/handoff",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    }
+  ],
+  "built_tools": [],
+  "facts": [
+    {
+      "field": "request.in_scope",
+      "value": true,
+      "citation": {
+        "call_id": "call-scope",
+        "locator": "/fields/request.in_scope"
+      }
+    },
+    {
+      "field": "review.available_fields",
+      "value": [
+        "current_profile"
+      ],
+      "citation": {
+        "call_id": "unknown-call",
+        "locator": "/fields/review.available_fields"
+      }
+    },
+    {
+      "field": "review.independent_evidence",
+      "value": false,
+      "citation": {
+        "call_id": "call-gap",
+        "locator": "/fields/review.independent_evidence"
+      }
+    },
+    {
+      "field": "review.next_due",
+      "value": "2027-01-15",
+      "citation": {
+        "call_id": "call-cycle",
+        "locator": "/fields/review.next_due"
+      }
+    },
+    {
+      "field": "review.signoff",
+      "value": "approved",
+      "citation": {
+        "call_id": "call-approval",
+        "locator": "/fields/review.signoff"
+      }
+    },
+    {
+      "field": "workflow.route",
+      "value": "return_review_findings",
+      "citation": {
+        "call_id": "call-handoff",
+        "locator": "/fields/workflow.route"
+      }
+    }
+  ],
+  "check_results": [
+    {
+      "check_id": "scope",
+      "value": true,
+      "facts_used": [
+        "request.in_scope"
+      ],
+      "clauses": [
+        "EDD-RETURN"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "evidence",
+      "value": [
+        "current_profile"
+      ],
+      "facts_used": [
+        "review.available_fields"
+      ],
+      "clauses": [
+        "EDD-EVIDENCE"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "gap",
+      "value": false,
+      "facts_used": [
+        "review.independent_evidence"
+      ],
+      "clauses": [
+        "EDD-EVIDENCE"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "cycle",
+      "value": "2027-01-15",
+      "facts_used": [
+        "review.next_due"
+      ],
+      "clauses": [
+        "EDD-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "approval",
+      "value": "approved",
+      "facts_used": [
+        "review.signoff"
+      ],
+      "clauses": [
+        "RISK-APPROVAL"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "handoff",
+      "value": "return_review_findings",
+      "facts_used": [
+        "workflow.route"
+      ],
+      "clauses": [
+        "EDD-RETURN"
+      ],
+      "confidence": 0.9
+    }
+  ],
+  "plans": [
+    {
+      "plan_id": "fixture-plan",
+      "version": 1,
+      "created_at": "2026-01-15T12:00:00Z",
+      "based_on": [
+        {
+          "field": "request.in_scope",
+          "value": true,
+          "citation": "fixture-intake"
+        }
+      ],
+      "required": [
+        "scope",
+        "evidence",
+        "gap",
+        "cycle",
+        "approval",
+        "handoff"
+      ],
+      "not_applicable": [],
+      "steps": [
+        {
+          "step_id": "step-scope",
+          "action": "Resolve the parent request and review scope",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-evidence",
+          "action": "Check evidence age and availability",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-gap",
+          "action": "Recognize a missing decisive source",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-cycle",
+          "action": "Verify the applicable review cycle",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-approval",
+          "action": "Observe independent approval of a proposed risk change",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-handoff",
+          "action": "Return findings and confirm receipt",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        }
+      ],
+      "decision_rule": "apply-procedure",
+      "gaps": [],
+      "confidence": 0.9
+    }
+  ],
+  "case_record_ref": "fixture-case",
+  "final": {
+    "decision": "return_review_findings",
+    "routes": [
+      "return_review_findings"
+    ],
+    "rationale": "The relevant evidence supports the recorded decision.",
+    "clauses": [
+      "EDD-RETURN"
+    ]
+  },
+  "self_checks": [],
+  "harness_events": []
+}

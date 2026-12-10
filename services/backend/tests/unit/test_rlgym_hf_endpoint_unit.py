@@ -210,7 +210,7 @@ def test_the_live_caller_meters_wall_time_between_calls():
 
     from anvil.rlgym.live import agent
 
-    src = inspect.getsource(agent.LiveCaller.__call__)
+    src = inspect.getsource(agent.LiveCaller._call_once)
     assert "elapsed_s=" in src and "timeout_s=" in src
 
 

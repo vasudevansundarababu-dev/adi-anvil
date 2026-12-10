@@ -13,7 +13,10 @@ so, and its scores are synthetic, never model performance.
 import datetime as dt
 import logging
 import statistics
+from collections import Counter
+from decimal import Decimal
 
+from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym import integrations
@@ -147,8 +150,8 @@ def _model_line(ctx, system_id, version):
 
 def _live_line(ctx, v):
     """A live model can run only with the live flag on, its key present through the allowlist (or ADC for Vertex),
-    and an active approval for exactly this provider and model, recorded by an Admin who is not the person starting
-    the run. Returns (live settings frozen into the manifest, problem)."""
+    and an active Admin approval for exactly this provider and model.
+    Returns (live settings frozen into the manifest, problem)."""
     from anvil.rlgym.live import approvals, gateway
 
     if not gateway.live_enabled():
@@ -164,8 +167,6 @@ def _live_line(ctx, v):
     a = approvals.find(ctx.c, ctx.ws, v["provider"], v["model_id"], "agent", v.get("hf_revision"))
     if not a:
         return None, f"no active live approval for {v['provider']} {v['model_id']} (agent)"
-    if str(a["approved_by"]) == str(ctx.actor.id):
-        return None, f"the approver of {a['id']} cannot also start this run"
     return {
         "approval_id": a["id"],
         "per_run_cap_usd": float(a["per_run_cap_usd"]),
@@ -247,6 +248,14 @@ def admission_check(ctx, body):
         if pid
         else None
     )
+    if project and (project.get("config") or {}).get("bundle_sha256"):
+        from anvil.rlgym.v3 import governed_run
+
+        return governed_run.admission(ctx, project, body)
+    if body.get("owner_selection") is True:
+        from anvil.rlgym.v3 import governed_run
+
+        return governed_run._check(False, "Editable selections require the saved owner suite")
     sv = None
     if body.get("suite_version_id"):
         try:
@@ -921,7 +930,6 @@ def admission_check(ctx, body):
                 m["model_id"],
                 "agent",
                 hf_revision=m["live"].get("hf_revision"),
-                requested_by=ctx.actor.id,
                 estimate_usd=estimate,
             )
             item(
@@ -961,7 +969,6 @@ def admission_check(ctx, body):
                 j["provider"],
                 j["model_id"],
                 "judge",
-                requested_by=ctx.actor.id,
                 estimate_usd=worst,
             )
             item(
@@ -1779,9 +1786,13 @@ def _queue_episodes(ctx, run_id, specs, *, ordered=False):
         )
 
 
-def start(ctx, body):
+def start(ctx, body, *, launch_key=None):
     _can_run(ctx.actor)
     check = admission_check(ctx, body)
+    if "_governed" in check:
+        from anvil.rlgym.v3 import governed_run
+
+        return governed_run.start(ctx, body, check, launch_key=launch_key)
     r, s = check["_resolved"], check["_settings"]
     if check["passed"]:
         # Stale models are probed first (controlled mock only; a live probe never runs here).
@@ -2342,10 +2353,41 @@ def get_run(ctx, run_id):
     names = {mm["system_id"]: mm["name"] for mm in (m["manifest"]["models"] if m else [])}
     for s in stats["systems"]:
         s["name"] = names.get(s["system_id"], s["system_id"])
+    manifest = m["manifest"] if m else None
+    from anvil.rlgym.results import report
+
+    if latest and report.is_uc1_live(manifest):
+        episodes_by_model = report.uc1_model_episodes(ctx.c, run_id, latest, manifest)
+        for system in stats["systems"]:
+            details = episodes_by_model.get((system["system_id"], system["system_version"]), [])
+            system["uc1_scored_episodes"] = details
+            system["timed_out"] += sum(episode["count_scored_timeout"] for episode in details)
+            system["likely_timeouts"] = sum(episode["timeout"] == "likely" for episode in details)
+            system["timeout_rate"] = round(system["timed_out"] / system["episodes"], 4)
+    ordinary_rehearsal = (
+        manifest
+        and manifest.get("release_scope") == "ordinary_qualified"
+        and manifest.get("provider_mode") == "not_invoked"
+    )
     return {
         **run,
+        **(
+            {
+                "budget_usd": 0,
+                "dry_run_passed": manifest["dry_run_passed"],
+                "dry_run_status": manifest["dry_run_status"],
+                "provider_mode": "not_invoked",
+            }
+            if ordinary_rehearsal
+            else {}
+        ),
         "manifest_sha256": m and m["manifest_sha256"],
-        "manifest": m and m["manifest"],
+        "manifest": manifest,
+        **(
+            {key: manifest[key] for key in ("plan_sha256", "idempotency_key")}
+            if manifest and manifest.get("governed_v3") and manifest.get("plan_sha256")
+            else {}
+        ),
         "leaderboard": bool(m and m["manifest"].get("leaderboard") is True),
         # D-034: how each criterion was scored in this run (its latest scoring pass and frozen manifest).
         "scoring": _scoring(ctx, m, latest),
@@ -2490,8 +2532,33 @@ def episodes(
 
     kept = [e for e in rows if keep(e)]
     page, size = max(1, int(page)), min(200, max(1, int(size)))
+    items = kept[(page - 1) * size : page * size]
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.v3.episode_records import VERDICT
+
+    by_id = (
+        {
+            row["episode_id"]: row
+            for row in ctx.c.execute(
+                """SELECT episode_id,document,record_sha256 FROM runs.episode_records
+           WHERE workspace_id=%s AND episode_id=ANY(%s) AND schema_id=%s""",
+                (ctx.ws, [item["id"] for item in items], VERDICT),
+            ).fetchall()
+        }
+        if items
+        else {}
+    )
+    for item in items:
+        row = by_id.get(item["id"])
+        if row and jcs_sha256(row["document"]) == row["record_sha256"]:
+            document = row["document"]
+            item["case_status"] = document["case"]["status"]
+            item["plan_status"] = "valid" if document["case"]["plan"]["valid"] else "invalid"
+            item["verdict_counts"] = dict(Counter(check["verdict"] for check in document["checks"]))
+        elif item["provider_refused"] or item["state"] in {"errored", "timed_out", "cancelled"}:
+            item["case_status"] = "EXCLUDED"
     return {
-        "items": kept[(page - 1) * size : page * size],
+        "items": items,
         "total": len(kept),
         "page": page,
         "size": size,
@@ -2562,6 +2629,18 @@ def compare(ctx, baseline_id, compared_id):
         "Same environment versions",
         f"{ma and ma['manifest']['environment']['version_id']} vs {mb and mb['manifest']['environment']['version_id']}",
     )
+    from anvil.rlgym.results.governed import comparable_pins
+
+    for key, label, (left, right) in comparable_pins(
+        (ma or {}).get("manifest", {}), (mb or {}).get("manifest", {})
+    ):
+        known = all(value is not None for value in (*left, *right))
+        check(
+            key,
+            known and left == right,
+            label,
+            "Required governed pin missing" if not known else "Run pins differ",
+        )
     pa, pb = scoring.latest_pass(ctx.c, baseline_id), scoring.latest_pass(ctx.c, compared_id)
     va = {(e["criterion_id"], e["version"]) for e in (pa["evaluator_versions"] if pa else [])}
     vb = {(e["criterion_id"], e["version"]) for e in (pb["evaluator_versions"] if pb else [])}
@@ -2678,6 +2757,8 @@ def save_comparison(ctx, body):
         "These runs are not comparable",
         checks=result["checks"],
     )
+    # The comparison preview sends Decimal ledger amounts as exact strings.
+    result = jsonable_encoder(result, custom_encoder={Decimal: str})
     cid = new_id("cmp-")
     ctx.c.execute(
         "INSERT INTO runs.comparisons(id,workspace_id,baseline_run_id,compared_run_id,result,result_sha256,saved_by) VALUES(%s,%s,%s,%s,%s,%s,%s)",

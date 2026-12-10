@@ -180,3 +180,31 @@ def test_the_relabel_reuses_the_latest_pass_versions_and_only_appends():
     )
     assert "DELETE" not in src and "UPDATE scoring.episode_scores" not in src
     assert "UPDATE scoring.criterion_receipts" not in src
+
+
+def test_governed_read_timeout_uses_a_fresh_paid_hold_and_one_model_reply(monkeypatch):
+    g, requests = scripted(httpx.ReadTimeout, OK)
+    caller, rows = _caller(monkeypatch, g)
+    caller.allow_read_timeout_retry = True
+    holds = iter([42, 43])
+    monkeypatch.setattr(approvals, "reserve", lambda *a, **k: next(holds))
+    assert caller(MSGS).text
+    assert len(requests) == 2
+    assert requests[0].content == requests[1].content
+    assert [(state, row["reservation"]) for state, row in rows] == [("ambiguous", 42), ("ok", 43)]
+    assert rows[0][1]["cost"] == Decimal("0.01")
+    assert caller.read_timeout_events == [{"reason": "ReadTimeout", "outcome": "answered"}]
+
+
+def test_governed_read_timeout_is_scored_instead_when_fresh_budget_cannot_cover_retry(monkeypatch):
+    g, requests = scripted(httpx.ReadTimeout, OK)
+    caller, rows = _caller(monkeypatch, g)
+    caller.allow_read_timeout_retry = True
+    holds = iter([42, None])
+    monkeypatch.setattr(approvals, "reserve", lambda *a, **k: next(holds))
+    policy = agent.live_agent(caller, "Review.", [], max_tool_calls=10, governed_timeouts=True)
+    outcome = next(policy)
+    assert outcome["terminal"]["code"] == "provider_read_timeout"
+    assert "approved spend" in outcome["terminal"]["reason"]
+    assert len(requests) == 1
+    assert [state for state, _ in rows] == ["ambiguous"]
