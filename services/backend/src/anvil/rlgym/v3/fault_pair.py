@@ -12,7 +12,7 @@ from anvil.rlgym.results import benchmark, report
 
 SCHEMA = "rlgym.ordinary-fault-pair.v1"
 MODEL = "scripted-reference"
-OUTCOME_TARGETS = {"E01", "E02"}
+OUTCOME_TARGETS = {"E01", "E02", "E10"}
 SUPPORTED = OUTCOME_TARGETS | {"E13"}
 _DIGEST = re.compile(r"^[a-f0-9]{64}$")
 
@@ -29,10 +29,41 @@ def _assignment(row):
     return row["task_id"], row["task_revision"], row["case_id"], row["attempt"]
 
 
+def _workflow_depth(data, case_id, left, right):
+    profile = enterprise_metrics.Profile.model_validate(data.manifest["enterprise_metrics"])
+    case = next((item for item in profile.cases if item.case_id == case_id), None)
+    require(case and case.depth, "CONTENT_BLOCKED", "The E10 case has no frozen workflow depth")
+    depth = str(case.depth)
+    before, after = (side["E10"]["breakdown"] for side in (left, right))
+    first = left["E01"], right["E01"]
+    require(
+        depth in before
+        and depth in after
+        and before[depth]["status"] == after[depth]["status"] == "measured"
+        and before[depth]["denominator"] == after[depth]["denominator"] > 0
+        and before[depth]["numerator"] - after[depth]["numerator"] == 1
+        and {key: cell for key, cell in before.items() if key != depth}
+        == {key: cell for key, cell in after.items() if key != depth}
+        and first[0]["status"] == first[1]["status"] == "measured"
+        and first[0]["denominator"] == first[1]["denominator"] > 0
+        and first[0]["numerator"] - first[1]["numerator"] == 1,
+        "CONTENT_BLOCKED",
+        "The E10 outcome must change only its frozen depth band and the coupled first-attempt count",
+    )
+    return {
+        "depth": case.depth,
+        "numerator_before": before[depth]["numerator"],
+        "numerator_after": after[depth]["numerator"],
+        "denominator": before[depth]["denominator"],
+    }
+
+
 def compare_outcome(data, before_rows, after_rows, readback, target, case_id, attempt):
     """Recompute all observed metric changes with only the proved outcome changed."""
     require(
-        target in OUTCOME_TARGETS and (attempt == 1 if target == "E01" else attempt > 1),
+        target in OUTCOME_TARGETS
+        and type(attempt) is int
+        and (attempt > 1 if target == "E02" else attempt == 1),
         "CONTENT_BLOCKED",
         "This target and attempt do not have a qualified outcome comparison",
     )
@@ -87,6 +118,11 @@ def compare_outcome(data, before_rows, after_rows, readback, target, case_id, at
         "exact_target": {"before": exact[0], "after": exact[1]},
         "rounded_display_tied": old["value"] == new["value"],
         "repeat": {"before": before["repeat"], "after": readback["repeat"]},
+        **(
+            {"workflow_depth": _workflow_depth(data, case_id, left, right)}
+            if target == "E10"
+            else {}
+        ),
     }
 
 

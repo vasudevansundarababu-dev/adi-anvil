@@ -270,3 +270,43 @@ def test_req_rp1_a136_unsupported_pair_preflight_refuses_before_writing():
 
     with pytest.raises(GymError, match="Unsupported"):
         fault_receipts.persist_paired(None, "w", "run-reference", [{"target": "E04"}])
+
+
+def test_req_rp1_a136_e10_direct_checks_frozen_depth_and_e01_coupling():
+    from anvil.rlgym.v3 import fault_pair
+
+    data = _calculator()
+    data.manifest["enterprise_metrics"] = {
+        "schema_id": "rlgym.enterprise-metrics.v1",
+        "scope": "pilot",
+        "environment_version": "native",
+        "authoring_coverage_sha256": "a" * 64,
+        "studio_evidence_sha256": "a" * 64,
+        "cases": [
+            {"task_id": "task", "revision": 1, "case_id": "a", "depth": 3},
+            {"task_id": "task", "revision": 1, "case_id": "b", "depth": 5},
+        ],
+    }
+    for episode in data.cases:
+        episode["state"] = "scored"
+    data.metric_receipts = {}
+    before = _rows({"a": ["passed", "failed"], "b": ["passed", "passed"]})
+    after = [{**before[0], "outcome": "failed"}, *before[1:]]
+    observed = benchmark.scorecard(data, after)
+    pair = fault_pair.compare_outcome(data, before, after, observed, "E10", "a", 1)
+    assert pair["exact_target"] == {"before": "1", "after": "1/2"}
+    assert pair["changed_cells"] == ["E01", "E02", "E10"]
+    assert pair["actual_path"] == "coupled"
+    assert pair["workflow_depth"] == {
+        "depth": 3,
+        "numerator_before": 1,
+        "numerator_after": 0,
+        "denominator": 1,
+    }
+    assert pair["before"]["E10"]["breakdown"]["5"] == pair["after"]["E10"]["breakdown"]["5"]
+    with pytest.raises(GymError, match="target and attempt"):
+        fault_pair.compare_outcome(data, before, after, observed, "E10", "a", 2)
+    result_cell = fault_pair._metrics(observed)["E10"]
+    result_cell["breakdown"]["5"]["numerator"] = 0
+    with pytest.raises(GymError, match="canonical outcome calculator"):
+        fault_pair.compare_outcome(data, before, after, observed, "E10", "a", 1)
