@@ -10,7 +10,7 @@ log = logging.getLogger(__name__)
 SCOPES = {"summary", "failed", "all"}
 
 
-def enqueue(c, ws, run_id, requested_by, export_scope="summary"):
+def enqueue(c, ws, run_id, requested_by, export_scope="summary", *, presentation_revision=None):
     require(export_scope in SCOPES, "VALIDATION_FAILED", "Unknown appendix scope")
     row = c.execute(
         """SELECT p.id FROM scoring.scoring_passes p JOIN runs.runs r ON r.id=p.run_id
@@ -21,6 +21,16 @@ def enqueue(c, ws, run_id, requested_by, export_scope="summary"):
     if not row:
         return None
     params = (ws, run_id, row["id"], export_scope)
+    if presentation_revision is not None:
+        # Reuse the job slot while keeping its old PDF and report revision immutable.
+        c.execute(
+            """UPDATE results.report_jobs j SET state='queued', revision=NULL, error=NULL, finished_at=NULL
+               FROM results.reports r
+               WHERE j.workspace_id=%s AND j.run_id=%s AND j.pass_id=%s AND j.scope=%s
+               AND j.state='done' AND r.run_id=j.run_id AND r.revision=j.revision
+               AND r.view->>'presentation_revision' IS DISTINCT FROM %s""",
+            (*params, presentation_revision),
+        )
     c.execute(
         """INSERT INTO results.report_jobs(id,workspace_id,run_id,pass_id,scope,requested_by)
            VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
@@ -89,6 +99,9 @@ def process(ws):
             )
     except Exception as exc:
         message = exc.message if isinstance(exc, GymError) else "The report could not be generated."
+        if isinstance(exc, GymError) and exc.message == "PDF rendering failed":
+            if diagnostic := exc.details.get("stderr"):
+                message += f". {diagnostic}"
         with system_scope(ws) as c:
             failed = c.execute(
                 """UPDATE results.report_jobs SET state='failed', error=%s, finished_at=now()

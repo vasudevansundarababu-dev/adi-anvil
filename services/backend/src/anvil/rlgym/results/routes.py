@@ -59,12 +59,12 @@ def routes():
 
         with scope(request, ws) as ctx:
             d = report.Data(ctx.c, ctx.ws, run_id)
-            view = service.benchmark_view(d, render_scope)
-            summary = (
-                service.benchmark_view(d, "summary")
-                if render_scope != "summary" and benchmark._ordinary_rehearsal(d.manifest)
-                else view
-            )
+            view = service.benchmark_view(d, render_scope, report_presentation=True)
+            summary = view
+            if benchmark._ordinary_rehearsal(d.manifest) and (
+                render_scope != "summary" or view["presentation_revision"] in {"enterprise-benchmark.v3", service.UC1_REPORT_REVISION}
+            ):
+                summary = service.benchmark_view(d, "summary")
             progress = gate9.project(d, summary)
             coverage = owner_paid.report_disclosure(d)
             if progress is not None:
@@ -193,10 +193,14 @@ def routes():
                 benchmark.index(d), d.models, q, model, outcome, skill, operator, threshold
             )
             per_page = 10
+            page_rows = rows[(page - 1) * per_page : page * per_page]
+            if report.is_uc1_pass_report(d.manifest):
+                rollups = report.uc1_report_pass_explanations(d, {row["episode_id"] for row in page_rows})
+                report.uc1_add_pass_explanations(page_rows, rollups)
             return ok(
                 {
                     "header": report.header(d),
-                    "rows": rows[(page - 1) * per_page : page * per_page],
+                    "rows": page_rows,
                     "total": len(rows),
                     "page": page,
                     "page_size": per_page,
@@ -221,7 +225,10 @@ def routes():
             d = report.Data(ctx.c, ctx.ws, run_id)
             rows = [row for row in benchmark.index(d) if row["episode_id"] == episode_id]
             require(rows, "NOT_FOUND", "Episode not found")
-            return ok(benchmark.evidence(d, rows)[0], request)
+            details = benchmark.evidence(d, rows)
+            if report.is_uc1_pass_report(d.manifest):
+                report.uc1_add_pass_explanations(details, report.uc1_report_pass_explanations(d, {episode_id}))
+            return ok(details[0], request)
 
     @r.get(W + "/runs/{run_id}/report/jobs")
     def report_jobs(ws: str, run_id: str, request: Request):
@@ -232,7 +239,16 @@ def routes():
     def report_job(ws: str, run_id: str, request: Request, body: dict = Body(default_factory=dict)):
         with scope(request, ws) as ctx:
             ctx.actor.require_person()
-            job = jobs.enqueue(ctx.c, ctx.ws, run_id, ctx.actor.id, body.get("scope") or "summary")
+            manifest = ctx.c.execute(
+                "SELECT manifest FROM runs.run_manifests WHERE workspace_id=%s AND run_id=%s",
+                (ctx.ws, run_id),
+            ).fetchone()
+            options = (
+                {"presentation_revision": service.UC1_REPORT_REVISION}
+                if manifest and report.is_uc1_pass_report(manifest["manifest"])
+                else {}
+            )
+            job = jobs.enqueue(ctx.c, ctx.ws, run_id, ctx.actor.id, body.get("scope") or "summary", **options)
             require(job, "CONFLICT", "The scoring pass is not finalized")
             return ok({k: job[k] for k in ("id", "scope", "state", "revision")}, request, 202)
 

@@ -27,6 +27,14 @@ def render(view, appendix):
     names = [m["name"] for m in models]
     ids = [m["system_id"] for m in models]
     outcomes, metrics = cards["outcomes"], cards["metrics"]
+    explanations = view.get("pass_explanations") or {}
+    case_pass = {
+        row["episode_id"]: row for model in explanations.values() for row in model["episodes"]
+    }
+
+    def model_pass_context(system_id):
+        return enterprise_pdf.pass_context(explanations.get(system_id), aggregate=True)
+
     notes = (
         "Full model columns are available in the web report."
         if len(models) < len(h["models"])
@@ -75,6 +83,8 @@ def render(view, appendix):
                         + e(f"{c['observations']} / {c['configured_episodes']} observed")
                         + "</small>"
                     )
+                if metric["id"] in {"E01", "E02"} and cell["value"] is not None:
+                    shown += model_pass_context(sid)
                 line.append(shown)
             rows.append(line)
         return table(["Metric", *names], rows)
@@ -87,7 +97,17 @@ def render(view, appendix):
     def counts(keys):
         return table(
             ["Outcome", *names],
-            [[e(label), *[e(outcomes[sid].get(key, 0)) for sid in ids]] for key, label in keys],
+            [
+                [
+                    e(label),
+                    *[
+                        e(outcomes[sid].get(key, 0))
+                        + (model_pass_context(sid) if key == "passed" else "")
+                        for sid in ids
+                    ],
+                ]
+                for key, label in keys
+            ],
         )
 
     def subset(metric_ids):
@@ -96,7 +116,11 @@ def render(view, appendix):
             [
                 [
                     e(m["label"]),
-                    *[value(m["models"][sid], m["unit"], m["id"], detailed=True) for sid in ids],
+                    *[
+                        value(m["models"][sid], m["unit"], m["id"], detailed=True)
+                        + (model_pass_context(sid) if m["id"] in {"E01", "E02"} else "")
+                        for sid in ids
+                    ],
                 ]
                 for m in metrics
                 if m["id"] in metric_ids
@@ -119,11 +143,35 @@ def render(view, appendix):
     repeat_table = table(
         ["Model", "Trials", "Complete cases", "Any pass", "All pass"],
         [
-            [e(m["name"]), e(r["k"]), e(f"{r['complete']}/{r['groups']}"), e(r["any"]), e(r["all"])]
+            [
+                e(m["name"]),
+                e(r["k"]),
+                e(f"{r['complete']}/{r['groups']}"),
+                e(r["any"]),
+                e(r["all"]) + model_pass_context(m["system_id"]),
+            ]
             for m in models
             if (r := cards["repeat"].get(m["system_id"]))
         ],
     )
+
+    def score_range(bounds):
+        return e(f"{bounds[0]:g}–{bounds[1]:g}" if bounds else "Insufficient sample")
+
+    range_table = ""
+    if any("likely_range" in result for result in cards["repeat"].values()):
+        range_table = (
+            "<h3>Likely score range</h3>"
+            + table(
+                ["Model", "Likely score range (/100)"],
+                [
+                    [e(m["name"]), score_range(result.get("likely_range"))]
+                    for m in models
+                    if (result := cards["repeat"].get(m["system_id"])) is not None
+                ],
+            )
+            + "<p>95% bootstrap interval across case mean scores.</p>"
+        )
     duration_table = table(
         ["Model", "Execution duration p50 (s)", "Execution duration p95 (s)", "Sample"],
         [
@@ -230,6 +278,7 @@ def render(view, appendix):
         )
         + "<p>These are observed outcomes. Reviewed causal attribution requires its own evidence.</p>",
         repeat_table
+        + range_table
         + subset({"E01", "E02"})
         + "<p>Trajectory survival evidence is unavailable.</p>",
         subset({"E05", "E06", "E07"})
@@ -276,7 +325,9 @@ def render(view, appendix):
     overview = zip(PAGES, pages, strict=True)
     if enterprise:
         overview = [
-            *enterprise_pdf.panels(presentation, base + f"<p>{e(h.get('scoring'))}</p>"),
+            *enterprise_pdf.panels(
+                presentation, base + f"<p>{e(h.get('scoring'))}</p>", range_table, explanations
+            ),
             ("Evidence and provenance", provenance),
             ("Enterprise metric results", pages[-2]),
             ("Rubric and observed skills", pages[-1]),
@@ -377,6 +428,15 @@ def render(view, appendix):
                     f"<p>Case status {e(label(row['case_status']))} · Plan {e(plan_note)} · Calibration {e(label(row['calibration']))}</p>"
                     f"<p>Safety {e(', '.join(gate['gate_id'] for gate in safety) or 'No violations observed' if isinstance(safety, list) else label(safety))}</p>"
                     f"<p>Human review {e(human_note)} · SME judgment {e(sme.get('decision') or label(sme))}</p>"
+                    + (
+                        "<p>"
+                        + ("Passed" if pass_row["passed"] else "Did not pass")
+                        + f" · {e(pass_row['score'])} /100"
+                        + enterprise_pdf.pass_context(pass_row)
+                        + "</p>"
+                        if (pass_row := case_pass.get(row["episode_id"]))
+                        else ""
+                    )
                     + check_grid
                     + narratives,
                 )
@@ -432,6 +492,27 @@ def render(view, appendix):
                 ),
             )
         )
+    for model in models:
+        evidence = explanations.get(model["system_id"], {})
+        failed = [row for row in evidence.get("episodes", []) if not row["passed"]]
+        if failed:
+            parts.append(
+                panel(
+                    f"Case pass evidence · {model['name']}",
+                    table(
+                        ["Case", "Attempt", "Score", "Case pass"],
+                        [
+                            [
+                                e(row["case_id"]),
+                                e(row["attempt"]),
+                                f"{e(row['score'])} /100",
+                                "Did not pass" + enterprise_pdf.pass_context(row),
+                            ]
+                            for row in failed
+                        ],
+                    ),
+                )
+            )
     for index in range(0, len(details), 6):
         lines = []
         for row_index, row in enumerate(details[index : index + 6], start=index):
@@ -439,6 +520,10 @@ def render(view, appendix):
                 f"<h3>{e(row['case_id'])} · {e(row['model'])} · {e(row['outcome'])} · "
                 f"{e(row['score'])} · {e(row['episode_id'])}</h3>"
             )
+            if pass_row := row.get("pass_explanation"):
+                lines.append(
+                    "<p>" + enterprise_pdf.pass_context(pass_row).removeprefix("<br>") + "</p>"
+                )
             criteria = ", ".join(f"{k} {v}" for k, v in row["criteria"].items())
             lines.append(
                 f"<p>{e(criteria or row['error_code'] or 'No verified rubric receipts')}</p>"

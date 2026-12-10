@@ -17,6 +17,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
@@ -25,8 +26,10 @@ from anvil.rlgym.catalog import inbox
 from anvil.rlgym.common import GymError, audit, emit, new_id, require, sha
 from anvil.rlgym.results import benchmark, benchmark_pdf, report
 
+PDF_RENDERER = Path(__file__).resolve().parents[6] / "scripts/render-report-pdf.mjs"
 REPORT_ROOT = ROOT / ".local/rlgym/reports"
 PACKAGE_ROOT = ROOT / ".local/rlgym/packages"
+UC1_REPORT_REVISION = "enterprise-benchmark.v4"
 RENDERER = "headless Chromium via @playwright/test 1.58.2 (scripts/render-report-pdf.mjs)"
 WRITERS = ("admin", "rl_engineer")
 FINDINGS = {
@@ -195,13 +198,16 @@ def _revision(c, ws, d, view, actor):
 
 
 def _render_file(cmd, while_rendering=None):
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", "")}
+    if executable := os.environ.get("RLGYM_PDF_EXECUTABLE"):
+        env["RLGYM_PDF_EXECUTABLE"] = executable
     with subprocess.Popen(
         cmd,
-        cwd=str(ROOT),
+        cwd=PDF_RENDERER.parent.parent,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
-        env={"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", "")},
+        env=env,
     ) as child:
         deadline = time.monotonic() + 120
         try:
@@ -226,19 +232,36 @@ def _render_file(cmd, while_rendering=None):
                     os.killpg(child.pid, signal.SIGKILL)
 
 
-def benchmark_view(d, export_scope="summary"):
+def _renderer_diagnostic(stderr):
+    text = stderr.decode(errors="replace")
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    for directory in (str(PDF_RENDERER.parent.parent), str(Path.home())):
+        text = text.replace(directory + "/", "")
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    # Node often puts the actual error before a long stack trace.
+    lines = [line for line in lines if line and not line.startswith("at ")]
+    return " ".join(lines)[:1200]
+
+
+def benchmark_view(d, export_scope="summary", *, report_presentation=False):
     """Return the exact immutable view shared by the API and PDF renderer."""
     from anvil.rlgym.results import efficiency, enterprise_view, governed, skills
-    from anvil.rlgym.v3 import fault_receipts
+    from anvil.rlgym.v3 import fault_receipts, owner_paid
 
+    # Keep the original canonical view for already-sealed Gate 9 certificates.
+    owner_report = report_presentation and str(d.manifest.get("suite", {}).get("id")) == owner_paid.SUITE_ID
+    pass_report = report_presentation and report.is_uc1_pass_report(d.manifest)
     rows = benchmark.index(d)
     view = {
         "schema": "enterprise-report.v1",
-        "presentation_revision": "enterprise-benchmark.v2",
+        "presentation_revision": (
+            UC1_REPORT_REVISION if pass_report
+            else "enterprise-benchmark.v3" if owner_report else "enterprise-benchmark.v2"
+        ),
         "agent_skills": skills.benchmark_profile(d),
         "scope": export_scope,
         "header": report.header(d, frozen_scoring_note=True),
-        "benchmark": benchmark.scorecard(d, rows),
+        "benchmark": benchmark.scorecard(d, rows, case_range=owner_report),
         "skills": (d.pass_row.get("skill_profile") or {}).get("profile", {}),
         "criteria": {},
     }
@@ -250,11 +273,15 @@ def benchmark_view(d, export_scope="summary"):
         for cid, verdict in row["criteria"].items():
             counts = view["criteria"].setdefault(cid, {"pass": 0})
             counts[verdict] = counts.get(verdict, 0) + 1
+    if pass_report:
+        view["pass_explanations"] = report.uc1_report_pass_explanations(d)
     if export_scope != "summary":
         selected, _ = benchmark.search(
             rows, d.models, state="unsuccessful" if export_scope == "failed" else "all"
         )
         view["details"] = benchmark.evidence(d, selected)
+        if pass_report:
+            report.uc1_add_pass_explanations(view["details"], view["pass_explanations"])
         for row in view["details"]:
             if scope_note := row.get("reporting_fixture_scope"):
                 view["reporting_fixture_scope"] = scope_note
@@ -466,7 +493,7 @@ def render_pdf(
     c.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"rlgym-pdf:{ws}:{run_id}",)
     )
-    view = benchmark_view(d, export_scope)
+    view = benchmark_view(d, export_scope, report_presentation=True)
     rev, _ = _revision(c, ws, d, view, actor)
     existing = c.execute(
         "SELECT * FROM results.report_renders WHERE run_id=%s AND revision=%s",
@@ -491,14 +518,14 @@ def render_pdf(
             handle.write(html)
         footer = f"{run_id} · rep-{run_id}-r{rev['revision']} · manifest {d.manifest_sha256}"
         returncode, stderr = _render_file(
-            [node, str(ROOT / "scripts/render-report-pdf.mjs"), src, out, footer],
+            [node, str(PDF_RENDERER), src, out, footer],
             while_rendering,
         )
         if returncode != 0 or not os.path.exists(out):
             raise GymError(
                 "VALIDATION_FAILED",
                 "PDF rendering failed",
-                {"stderr": stderr.decode(errors="replace")[-500:]},
+                {"stderr": _renderer_diagnostic(stderr)},
             )
         data = open(out, "rb").read()
     pages = len(re.findall(rb"/Type\s*/Page[^s]", data))

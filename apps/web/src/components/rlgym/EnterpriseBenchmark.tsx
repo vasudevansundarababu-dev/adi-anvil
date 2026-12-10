@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from 'react';
+import { isPassMeasure, PassEvidence, type ModelPassExplanations } from './PassEvidence';
 
 type Model = { system_id: string; version: number; name: string };
 type Point = {
@@ -462,7 +463,15 @@ function Cartesian({
   );
 }
 
-function FigurePanel({ figure }: { figure: Figure }) {
+function FigurePanel({
+  figure,
+  passExplanations,
+  models = [],
+}: {
+  figure: Figure;
+  passExplanations?: ModelPassExplanations;
+  models?: Model[];
+}) {
   const numeric = ['scatter', 'survival', 'bubble'].includes(figure.kind);
   const series = figure.series
     .map((s) => ({
@@ -551,11 +560,29 @@ function FigurePanel({ figure }: { figure: Figure }) {
           </details>
         </>
       )}
+      {passExplanations && ['1', '3', '7'].includes(figure.id) && (
+        <ul aria-label="Case pass evidence by model">
+          {models
+            .filter((m) => passExplanations[m.system_id])
+            .map((m) => (
+              <li key={m.system_id}>
+                {m.name}
+                <PassEvidence model={passExplanations[m.system_id]} />
+              </li>
+            ))}
+        </ul>
+      )}
     </section>
   );
 }
 
-export function EnterpriseBenchmark({ data }: { data: EnterprisePresentation }) {
+export function EnterpriseBenchmark({
+  data,
+  passExplanations,
+}: {
+  data: EnterprisePresentation;
+  passExplanations?: ModelPassExplanations;
+}) {
   const { executive, models, pillars, use_case_slices: slices } = data;
   const names = new Map(models.map((m) => [m.system_id, m.name]));
   return (
@@ -572,6 +599,7 @@ export function EnterpriseBenchmark({ data }: { data: EnterprisePresentation }) 
               <li key={r.system_id}>
                 <strong>{names.get(r.system_id) ?? r.system_id}</strong> · Pass^{executive.k}{' '}
                 {value(r.pass_pct, '%')} · PVR {value(r.pvr_pct, '%')}
+                <PassEvidence model={passExplanations?.[r.system_id]} />
               </li>
             ))}
           </ul>
@@ -638,6 +666,9 @@ export function EnterpriseBenchmark({ data }: { data: EnterprisePresentation }) 
                                   </small>
                                 )}
                                 {cell.reason && <small className="block">{cell.reason}</small>}
+                                {isPassMeasure(row.id) && (
+                                  <PassEvidence model={passExplanations?.[m.system_id]} />
+                                )}
                               </>
                             )}
                           </td>
@@ -657,7 +688,7 @@ export function EnterpriseBenchmark({ data }: { data: EnterprisePresentation }) 
           <Fragment key={id}>
             {FIGURE_SECTIONS[id] && <h4>{FIGURE_SECTIONS[id]}</h4>}
             {figure ? (
-              <FigurePanel figure={figure} />
+              <FigurePanel figure={figure} models={models} passExplanations={passExplanations} />
             ) : (
               <section className="card">
                 <h4>Figure {id}.</h4>
@@ -667,7 +698,12 @@ export function EnterpriseBenchmark({ data }: { data: EnterprisePresentation }) 
           </Fragment>
         );
       })}
-      <UseCaseSlices slices={slices} models={models} attempts={executive.k} />
+      <UseCaseSlices
+        slices={slices}
+        models={models}
+        attempts={executive.k}
+        passExplanations={passExplanations}
+      />
     </div>
   );
 }
@@ -678,10 +714,12 @@ function UseCaseSlices({
   slices,
   models,
   attempts,
+  passExplanations,
 }: {
   slices: Slices;
   models: Model[];
   attempts: number;
+  passExplanations?: ModelPassExplanations;
 }) {
   const names = new Map(models.map((m) => [m.system_id, m.name]));
   return (
@@ -710,7 +748,12 @@ function UseCaseSlices({
                   <td>{row.cases}</td>
                   <td>{value(row.capability)}</td>
                   <td>{value(names.get(row.leader ?? '') ?? row.leader)}</td>
-                  <td>{value(row.pass_pct, '%')}</td>
+                  <td>
+                    {value(row.pass_pct, '%')}
+                    {row.use_case === 'AML UC1' && row.leader && (
+                      <PassEvidence model={passExplanations?.[row.leader]} />
+                    )}
+                  </td>
                   <td>{value(row.pvr_pct, '%')}</td>
                   <td>{value(row.average_cost_usd, 'USD')}</td>
                 </tr>

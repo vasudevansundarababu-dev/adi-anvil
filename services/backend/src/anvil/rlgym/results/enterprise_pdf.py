@@ -372,7 +372,31 @@ def _figure(data):
     return _svg(data["title"], parts) + f'<div class="enterprise-legend">{legend}{stats}</div>'
 
 
-def _scorecard(data):
+def pass_context(evidence, *, aggregate=False):
+    if not evidence:
+        return ""
+    total = evidence["checks_total"]
+    count = (
+        f"{e(evidence['checks_passed'])} of {e(total)} checks passed"
+        if total
+        else "Check counts unavailable"
+    )
+    if aggregate and total:
+        count += " across scored cases"
+    reasons = evidence["reasons"]
+    if aggregate:
+        reasons = [f"{e(reason['reason'])} ({e(reason['count'])})" for reason in reasons]
+    else:
+        reasons = [e(reason) for reason in reasons]
+    return f"<br><small>{count}</small>" + (
+        f"<br><small>{' · '.join(reasons)}</small>" if reasons else ""
+    )
+
+
+_PASS_MEASURES = {"E01", "E02"}
+
+
+def _scorecard(data, explanations):
     models = data["models"]
     headers = ["Measure", "Scale / target", *[f"{m['name']} v{m['version']}" for m in models]]
     head = "".join(f"<th scope='col'>{e(label)}</th>" for label in headers)
@@ -396,12 +420,14 @@ def _scorecard(data):
                     entry += f"<br><small>{_format(cell['numerator'])} / {_format(cell['denominator'])}</small>"
                 if reason := cell.get("reason"):
                     entry += f"<br><small>{e(reason)}</small>"
+                if row["id"] in _PASS_MEASURES or row["id"].startswith("pass_all_"):
+                    entry += pass_context(explanations.get(model["system_id"]), aggregate=True)
                 cols.append(entry)
             result.append("<tr>" + "".join(f"<td>{col}</td>" for col in cols) + "</tr>")
     return "".join(result) + "</tbody></table>"
 
 
-def _executive(data, names, base):
+def _executive(data, names, base, explanations):
     rows = data["leaders"]
     content = base
     if rows:
@@ -410,7 +436,8 @@ def _executive(data, names, base):
             [
                 [
                     e(names.get(r["system_id"], r["system_id"])),
-                    _format(r["pass_pct"], "%"),
+                    _format(r["pass_pct"], "%")
+                    + pass_context(explanations.get(r["system_id"]), aggregate=True),
                     _format(r.get("pvr_pct"), "%"),
                 ]
                 for r in rows
@@ -431,7 +458,7 @@ def _executive(data, names, base):
     return content + "".join(f'<p class="note">{e(note)}</p>' for note in notes)
 
 
-def _slices(data, names, k):
+def _slices(data, names, k, explanations):
     if data.get("status") != "measured":
         return _status(data)
     return table(
@@ -450,7 +477,13 @@ def _slices(data, names, k):
                 _format(row["cases"]),
                 e(row.get("capability")),
                 e(names.get(row.get("leader"), row.get("leader"))),
-                _format(row.get("pass_pct"), "%"),
+                _format(row.get("pass_pct"), "%")
+                + pass_context(
+                    explanations.get(row.get("leader"))
+                    if row.get("use_case") == "AML UC1"
+                    else None,
+                    aggregate=True,
+                ),
                 _format(row.get("pvr_pct"), "%"),
                 _format(row.get("average_cost_usd"), "USD"),
             ]
@@ -459,20 +492,38 @@ def _slices(data, names, k):
     )
 
 
-def panels(presentation, base):
+def panels(presentation, base, range_table="", explanations=None):
     """Return panels in the presentation order, before the existing evidence appendices."""
     data = presentation
+    explanations = explanations or {}
     names = {m["system_id"]: m["name"] for m in data["models"]}
     figures = {f["id"]: f for f in data["figures"]}
-    yield "Executive summary", _executive(data["executive"], names, base)
-    yield "01 Unified scorecard", _scorecard(data)
+    yield "Executive summary", _executive(data["executive"], names, base, explanations)
+    yield "01 Unified scorecard", _scorecard(data, explanations)
     for figure_id in FIGURES:
         figure = figures.get(figure_id)
         section = FIGURE_SECTIONS.get(figure_id)
         title = f"Figure {figure_id}." + (f" {figure['title']}" if figure else "")
         body = _figure(figure) if figure else _status({})
+        if figure_id == "1":
+            body += range_table
+        if figure_id in {"1", "3", "7"} and explanations:
+            body += table(
+                ["Model", "Case pass evidence"],
+                [
+                    [
+                        e(name),
+                        pass_context(explanations[system_id], aggregate=True).removeprefix("<br>"),
+                    ]
+                    for system_id, name in names.items()
+                    if system_id in explanations
+                ],
+            )
         if section:
             yield section, f"<h3>{e(title)}</h3>" + body
         else:
             yield title, body
-    yield "Use-case comparison", _slices(data["use_case_slices"], names, data["executive"]["k"])
+    yield (
+        "Use-case comparison",
+        _slices(data["use_case_slices"], names, data["executive"]["k"], explanations),
+    )

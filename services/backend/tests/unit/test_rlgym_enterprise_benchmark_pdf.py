@@ -174,3 +174,38 @@ def test_req_rp2_enterprise_pdf_does_not_render_missing_chart_or_case_values():
     assert "No qualifying evidence" in first_chart and "No complete repeats" in first_chart
     assert "<svg" not in first_chart
     assert "No pinned run set" in html
+
+
+def test_uc1_report_pdf_explains_perfect_scores_that_did_not_pass():
+    view = _fixture()
+    view["presentation"]["executive"]["leaders"][0]["pass_pct"] = 0
+    view["presentation"]["pillars"][0]["rows"][0]["id"] = "E01"
+    view["pass_explanations"] = {
+        "m": {
+            "checks_passed": 8,
+            "checks_total": 8,
+            "reasons": [{"reason": "Plan not completed", "count": 1}],
+            "episodes": [
+                {
+                    "episode_id": "episode-x",
+                    "case_id": "case-x",
+                    "attempt": 1,
+                    "score": 100,
+                    "passed": False,
+                    "checks_passed": 8,
+                    "checks_total": 8,
+                    "reasons": ["Plan not completed"],
+                }
+            ],
+        }
+    }
+    html = benchmark_pdf.render(view, {"revision": 1, "view_sha256": "b" * 64})
+    executive = html.split("Executive summary", 1)[1].split("Unified scorecard", 1)[0]
+    unified = html.split("Unified scorecard", 1)[1].split("Figure 1.", 1)[0]
+    repeat = html.split("Figure 1.", 1)[1].split("Figure 2.", 1)[0]
+    for panel in (executive, unified, repeat):
+        assert "8 of 8 checks passed" in panel
+        assert "Plan not completed" in panel
+    assert "case-x" in html and "100 /100" in html
+    matched = html.split("Case pass evidence", 1)[1]
+    assert "Did not pass" in matched and "Plan not completed" in matched

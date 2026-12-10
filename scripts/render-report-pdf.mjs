@@ -13,13 +13,22 @@ const escape = (s) =>
   s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 // Same browser as the repo's Playwright tests: the installed Chrome channel locally, the bundled Chromium otherwise.
 async function launch() {
+  const executablePath = process.env.RLGYM_PDF_EXECUTABLE;
+  if (executablePath) {
+    return chromium.launch({ headless: true, executablePath, args: ['--single-process', '--no-zygote'] });
+  }
   try {
     return await chromium.launch({
       headless: true,
       channel: process.env.RLGYM_PDF_CHANNEL ?? 'chrome',
     });
-  } catch {
-    return await chromium.launch({ headless: true });
+  } catch (chromeError) {
+    try {
+      return await chromium.launch({ headless: true });
+    } catch (chromiumError) {
+      console.error(chromeError.message);
+      throw chromiumError;
+    }
   }
 }
 const browser = await launch();

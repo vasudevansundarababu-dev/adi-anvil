@@ -27,6 +27,7 @@ import { HowScored, ScoredBy } from './Scoring';
 import { Verification } from './Verification';
 import { PageHelp } from './help';
 import { EfficiencyReport } from './Efficiency';
+import { PassEvidence } from './PassEvidence';
 
 // Runs (SCREENS 3.17-3.21): list, New run with the admission checklist, Compare, and the run page (Overview, Report,
 // Episodes, SME review). Only controlled mock agents run on this machine; every result says it is synthetic.
@@ -1244,6 +1245,7 @@ function Overview({ r }: { r: any }) {
                       s.pass_rate,
                     )} of cases · ${s.scored} scored`}
               </small>
+              <PassEvidence model={s.pass_explanation} />
               {s.provider_refused > 0 && (
                 <small className="no">
                   {s.provider_refused} provider-refused episode{s.provider_refused === 1 ? '' : 's'}
@@ -1266,11 +1268,12 @@ function Overview({ r }: { r: any }) {
                 <details key={episode.episode_id}>
                   <summary>
                     {episode.episode_id} · score {episode.score}
-                    {episode.check_summary
-                      ? ` · ${episode.check_summary.passed} checks passed · ${episode.check_summary.failed} checks failed`
-                      : ' · Check breakdown unavailable'}
+                    {episode.checks_total != null
+                      ? ` · ${episode.checks_passed} of ${episode.checks_total} checks passed · ${episode.passed ? 'Case passed' : 'Case did not pass'}`
+                      : ' · Check counts unavailable'}
                     {episode.timeout === 'confirmed' && ' · Timed out and scored'}
                     {episode.timeout === 'likely' && ' · Likely timed out and scored'}
+                    {episode.reasons.length > 0 && ` · ${episode.reasons.join(' · ')}`}
                   </summary>
                   {episode.timeout === 'likely' && (
                     <p>
@@ -1425,7 +1428,10 @@ function Overview({ r }: { r: any }) {
                         {s.small_sample && <small> small sample</small>}
                       </td>
                       <td>{s.mean_score}</td>
-                      <td>{pct(s.pass_rate)}</td>
+                      <td>
+                        {pct(s.pass_rate)}
+                        <PassEvidence model={s.pass_explanation} />
+                      </td>
                     </tr>
                   ))}
                 </tbody>
