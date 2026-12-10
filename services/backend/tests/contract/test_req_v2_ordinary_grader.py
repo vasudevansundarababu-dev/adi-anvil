@@ -783,3 +783,60 @@ def test_req_v2_a175_ordinary_grader_rejects_missing_private_trigger_authority(a
     admitted["protected_sha256"] = jcs_sha256(private)
     with pytest.raises(GymError, match="qualified process and private source authorities"):
         ordinary_grader.grade(**admitted)
+
+
+def test_req_rp1_a202_keeps_a_scored_case_and_seals_a_separate_protected_exclusion(admitted):
+    from test_req_rp1_a202_h02_exclusion import receipt
+
+    compiled, truth, trace = (admitted[key] for key in ("compiled", "case_truth", "trace"))
+    execution = admitted["execution"]
+    tables = compiled_bundle.review_tables(compiled)
+    tables = {**tables, "ordinary_compile": {"family": "aml-uc2"}}
+    tables_sha = jcs_sha256(tables)
+    compiled["artifacts"][tables_sha] = tables
+    compiled["envelope"]["readable_tables_ref"] = f"/api/v1/compiled-bundle-artifacts/{tables_sha}"
+    route = "send_filing_review"
+    route_action = f"route:{route}"
+    domain = execution.domain
+    domain["actions"][route_action] = {
+        **domain["actions"].pop("complete"),
+        "target": route,
+        "adds": [f"route-{route}"],
+    }
+    artifact = {"domains": {"row-type": domain}}
+    domain_sha = jcs_sha256(artifact)
+    domain_ref = {"sha256": domain_sha, "ref": f"/api/v1/compiled-bundle-artifacts/{domain_sha}"}
+    compiled["envelope"]["pddl_domain"] = domain_ref
+    compiled["artifacts"][domain_sha] = artifact
+    compiled["bundle_sha256"] = compiled["receipt"]["bundle_sha256"] = (
+        compiled_bundle.bundle_sha256(compiled["envelope"])
+    )
+    truth.update(
+        decision=route,
+        routes=[route],
+        valid_plan={"steps": ["read:status", "check:quality", route_action]},
+    )
+    trace["plans"][0]["steps"][-1]["action"] = route_action
+    trace["final"] = {"decision": route, "routes": [route]}
+    admitted["execution"] = replace(
+        execution,
+        trace_sha256=jcs_sha256(trace),
+        domain_ref=domain_ref,
+        problem={"initial_facts": [], "goal_routes": [route]},
+    )
+    private = admitted["protected"]
+    private["bundle_sha256"] = compiled["bundle_sha256"]
+    private["case_truth_sha256"] = jcs_sha256(truth)
+    admitted["protected_sha256"] = jcs_sha256(private)
+    baseline = ordinary_grader.grade(**admitted)
+    assert baseline.verdict["case"]["case_pass"]
+    exclusion = receipt()
+    exclusion["case_id"] = truth["case_id"]
+    exclusion["receipt_sha256"] = jcs_sha256(
+        {k: v for k, v in exclusion.items() if k != "receipt_sha256"}
+    )
+    private["compile_inputs"]["h02_acceptance_exclusion"] = exclusion
+    admitted["protected_sha256"] = jcs_sha256(private)
+    actual = ordinary_grader.grade(**admitted)
+    assert actual.excluded_checks == (exclusion,)
+    assert actual.verdict == baseline.verdict and actual.receipts == baseline.receipts

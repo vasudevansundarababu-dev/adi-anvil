@@ -694,6 +694,11 @@ def perform(
             "checks": list(grading.narrative_checks),
             "verdict_sha256": jcs_sha256(grade),
         }
+    if isinstance(grading, GradedCase) and grading.excluded_checks:
+        observed["governed_check_exclusions"] = {
+            "checks": list(grading.excluded_checks),
+            "verdict_sha256": jcs_sha256(grade),
+        }
     observed["governed_verdict"] = grade
     if presentation:
         observed["actor_rename_projection_sha256"] = rename["sha256"]
