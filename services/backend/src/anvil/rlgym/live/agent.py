@@ -569,11 +569,13 @@ def live_agent(
     governed_timeouts=False,
     episode_deadline=None,
     scored_terminal=False,
+    unavailable_operations=None,
 ):
     """The model's turns as a policy generator. `operations`: [{"operation_id", "input_schema"?}] or names.
     D-169: `max_tool_calls` is the run's one tool-call limit (runs/limits.py; no default here). The agent is told it,
     sees how many remain after each result, and is told at its last call to answer. A tool request after the last
     call is not executed: the episode ends without a final answer, recorded as ran out of tool calls."""
+    unavailable_operations = unavailable_operations or {}
     ops = [
         {"operation_id": o}
         if isinstance(o, str)
@@ -787,6 +789,7 @@ def live_agent(
             and "tool" in action
             and op_names
             and str(action["tool"]) not in op_names
+            and str(action["tool"]) not in unavailable_operations
             and not (plan_gate and plan_gate.is_policy_deny(str(action["tool"])))
             else None
         )
@@ -894,10 +897,15 @@ def live_agent(
         if turn is not None:
             turn["parsed"] = "tool"
         tool, args = str(action["tool"]), action.get("args") or {}
-        obs = plan_gate.intercept(tool, args) if plan_gate is not None else None
-        if turn is not None and plan_gate is not None and (effect := plan_gate.effect(tool)):
-            turn["effect"] = effect
-            turn["dispatched"] = obs is None
+        if notice := unavailable_operations.get(tool):
+            obs = {"ok": False, "blocked": True, "notices": [notice]}
+            if turn is not None:
+                turn["dispatched"] = False
+        else:
+            obs = plan_gate.intercept(tool, args) if plan_gate is not None else None
+            if turn is not None and plan_gate is not None and (effect := plan_gate.effect(tool)):
+                turn["effect"] = effect
+                turn["dispatched"] = obs is None
         if obs is None:
             obs = yield {"tool": tool, "args": args}
         made += 1

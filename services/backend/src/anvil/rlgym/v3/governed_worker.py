@@ -142,10 +142,17 @@ def execute(
         for name, operation in mapping.items()
         if operation.get("action_kind") == "deny_only"
     }
-    reviews = {
-        name
+    reviews = {review_scope.package["submit_action"]} if review_scope else set()
+    status = {review_scope.status_action} if review_scope else set()
+    unavailable_review = {
+        name: "Independent review is not available for this case. Continue with the offered actions."
         for name, operation in mapping.items()
-        if case_id in operation.get("review_package", {}).get("case_ids", ())
+        if name not in reviews | status
+        and name not in denied
+        and (
+            "review_package" in operation
+            or operation["operation_id"] in {"case.submit_for_review", "case.read_review_status"}
+        )
     }
     public_handoff = bool(actor_procedure and review_scope)
     review_schema = (
@@ -159,7 +166,7 @@ def execute(
             "input_schema": review_schema if name in reviews else empty_args,
         }
         for name, operation in mapping.items()
-        if name not in denied and ("review_package" not in operation or name in reviews)
+        if name not in denied and name not in unavailable_review
     ]
     proposal = None
     if actor_procedure:
@@ -233,6 +240,7 @@ def execute(
         governed_timeouts=governed_timeouts,
         episode_deadline=episode_deadline if governed_timeouts else None,
         scored_terminal=governed_timeouts,
+        unavailable_operations=unavailable_review,
         **({"presentation": presentation} if presentation else {}),
     )
     records, outputs, observed_facts = [], {}, []
@@ -257,9 +265,10 @@ def execute(
         if tool not in mapping:
             event = policy.send({"ok": False, "error": "Operation is not available"})
             continue
-        if public_handoff and tool == review_scope.status_action:
+        if reviewer is not None and tool == review_scope.status_action:
             if refusal := reviewer.status_refusal():
                 event = policy.send(refusal)
+                terminal = event.get("terminal")
                 continue
         submitting = reviewer is not None and tool == review_scope.package["submit_action"]
         if public_handoff and submitting:
