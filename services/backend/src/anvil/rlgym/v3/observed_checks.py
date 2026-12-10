@@ -11,6 +11,7 @@ from jsonschema import Draft202012Validator
 from anvil.config import ROOT
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.v3 import query_result_equivalence
 from anvil.rlgym.v3.plan_validate import FixtureExecution
 from anvil.rlgym.v3.review_state import _time
 
@@ -51,19 +52,31 @@ def requires_narrative_elements(evaluator):
 
 
 def scripted_check(action, authored, evaluator, observed):
-    """Copy one directly observed field for a pinned exact-value check; never use private expected values."""
+    """Submit a typed native fact or keyed record set without reading expected values."""
     fields = action["fields"]
     if (
-        evaluator["kind"] != "field_match"
+        evaluator["kind"] not in {"field_match", "query_result_equivalence"}
         or requires_narrative_elements(evaluator)
         or len(fields) != 1
         or fields[0] not in observed
     ):
         return None
     (field,) = fields
+    value = observed[field]
+    if evaluator["kind"] == "query_result_equivalence":
+        config = evaluator["config"]
+        if (
+            query_result_equivalence.problems(config)
+            or not isinstance(value, list)
+            or any(
+                not isinstance(row, dict) or not set(config["key_columns"]) <= row.keys()
+                for row in value
+            )
+        ):
+            return None
     return {
         "check_id": action["target"],
-        "value": deepcopy(observed[field]),
+        "value": deepcopy(value),
         "facts_used": [field],
         "clauses": list(authored["clauses"]),
         "confidence": 1,

@@ -6,6 +6,7 @@ from anvil.rlgym.common import GymError
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.v3.query_result_equivalence import verified_reference
 
+_NATIVE_ARRAY = "native_record_array"
 _RECEIPT_KEYS = {
     "environment_version_id",
     "dataset_snapshot_sha256",
@@ -16,6 +17,7 @@ _RECEIPT_KEYS = {
     "relation",
     "receipt_sha256",
 }
+_NATIVE_ARRAY_KEYS = (_RECEIPT_KEYS - {"query"}) | {"kind", "selector"}
 
 
 def prepare(inputs, environment, envelope, case_truth, load_snapshot):
@@ -36,7 +38,9 @@ def prepare(inputs, environment, envelope, case_truth, load_snapshot):
         if not isinstance(receipt, dict) or load_snapshot is None:
             invalid.append({"check_id": cid, "reason": "missing_replay_receipt"})
             continue
-        if set(receipt) != _RECEIPT_KEYS or receipt["receipt_sha256"] != jcs_sha256(
+        native_array = receipt.get("kind") == _NATIVE_ARRAY
+        valid_keys = _NATIVE_ARRAY_KEYS if native_array else _RECEIPT_KEYS
+        if set(receipt) != valid_keys or receipt["receipt_sha256"] != jcs_sha256(
             {name: value for name, value in receipt.items() if name != "receipt_sha256"}
         ):
             invalid.append({"check_id": cid, "reason": "receipt_digest_mismatch"})
@@ -61,7 +65,10 @@ def prepare(inputs, environment, envelope, case_truth, load_snapshot):
             invalid.append({"check_id": cid, "reason": "snapshot_digest_mismatch"})
             continue
         try:
-            replay = _relation(snapshot, receipt)
+            if native_array:
+                replay = _native_array_replay(snapshot, receipt, inputs, environment, case_truth)
+            else:
+                replay = _relation(snapshot, receipt)
             verified_reference(config, replay, expected[cid]["value"])
         except (KeyError, TypeError, ValueError, sqlite3.Error):
             invalid.append({"check_id": cid, "reason": "replay_reference_unverified"})
@@ -70,8 +77,49 @@ def prepare(inputs, environment, envelope, case_truth, load_snapshot):
     return replays, tuple(invalid)
 
 
-def _relation(snapshot, receipt):
-    relation = receipt["relation"]
+def _native_array_replay(snapshot, receipt, inputs, environment, truth):
+    selector = receipt["selector"]
+    if not isinstance(selector, dict) or set(selector) != {
+        "operation_id",
+        "primary_key",
+        "record_id",
+        "column",
+        "field",
+    }:
+        raise ValueError("Unexpected native record selector")
+    if any(not isinstance(value, str) or not value for value in selector.values()):
+        raise ValueError("Native record selector needs exact identifiers")
+    field, key, column = selector["field"], selector["primary_key"], selector["column"]
+    collection = receipt["relation"]["collection"]
+    case_id = truth["case_id"]
+    action = environment["by_type"][inputs["row_type"]][f"read:{field}"]
+    arguments = action.get("arguments") or (action.get("arguments_by_case") or {}).get(case_id)
+    if (
+        selector["record_id"] != case_id
+        or field != f"{collection}.{column}"
+        or receipt["relation"] != {"collection": collection, "columns": [key, column]}
+        or action["operation_id"] != selector["operation_id"]
+        or action["effect_class"] != "READ"
+        or arguments != {"id": case_id}
+        or (action.get("result_fields") or {}).get(field)
+        != {
+            "collection": collection,
+            "column": column,
+            "primary_key": key,
+            "value_type": "json",
+        }
+    ):
+        raise ValueError("Native record array differs from its exact qualified read")
+    projected = _project(snapshot, receipt["relation"])
+    return {
+        "kind": _NATIVE_ARRAY,
+        "selector": selector,
+        "snapshot": projected,
+        "snapshot_sha256": jcs_sha256(projected),
+    }
+
+
+def _project(snapshot, relation):
     if set(relation) != {"collection", "columns"}:
         raise ValueError("Unexpected replay relation")
     table, columns = relation["collection"], relation["columns"]
@@ -87,11 +135,15 @@ def _relation(snapshot, receipt):
         not isinstance(row, dict) or set(columns) - row.keys() for row in rows
     ):
         raise ValueError("Snapshot lacks a declared replay projection")
-    projected = {
+    return {
         "table": table,
         "columns": columns,
         "rows": [{field: row[field] for field in columns} for row in rows],
     }
+
+
+def _relation(snapshot, receipt):
+    projected = _project(snapshot, receipt["relation"])
     return {
         "snapshot": projected,
         "snapshot_sha256": jcs_sha256(projected),
