@@ -125,6 +125,25 @@ def instance_for(c, episode):
     ).fetchone()
 
 
+def stop_for_authentication(c, ws, episode, status):
+    """End only this model/version lane's remaining queue, keeping its current attempt."""
+    scope = (ws, episode["run_id"], episode["system_id"], episode["system_version"])
+    reason = f"Provider rejected authentication (HTTP {status}). Remaining episodes were not run."
+    lane = c.execute(
+        """UPDATE runs.run_lanes SET note=%s
+           WHERE workspace_id=%s AND run_id=%s AND system_id=%s AND system_version=%s
+             AND state='active' RETURNING id""",
+        (reason, *scope),
+    ).fetchone()
+    if lane:
+        c.execute(
+            """UPDATE runs.episodes SET state='errored', last_error=%s
+               WHERE workspace_id=%s AND run_id=%s AND system_id=%s AND system_version=%s
+                 AND state='queued'""",
+            (f"not run: {reason}", *scope),
+        )
+
+
 def finished(c, ws):
     """Active lanes with nothing left to run (or whose run is over or cancelled with nothing running)."""
     return c.execute(
