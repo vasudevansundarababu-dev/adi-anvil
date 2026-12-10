@@ -1,0 +1,159 @@
+{
+  "aml-uc1": {
+    "version": "3",
+    "sha256": "0711d661a3886afc776652d8892b993f7fdaeefc151486eac3580b9b7e0a7fd4",
+    "checks": {
+      "scope": {
+        "type": "boolean",
+        "instruction": "Boolean true or false for whether the required case, account and registration sources establish scope.",
+        "wrappers": [
+          "value",
+          "result",
+          "verified",
+          "status"
+        ],
+        "labels": {
+          "verified": true,
+          "not verified": false
+        },
+        "neutral": [
+          "assigned_level_1_transaction_monitoring_alert"
+        ],
+        "prose_labels": [
+          "verified",
+          "not verified"
+        ],
+        "object_claims": [
+          {
+            "field": "scope",
+            "pattern": "(?:one|a|the) registered customer-owned [A-Z]{3} account and (?:the )?[a-z-]+ alert transactions",
+            "requires": {
+              "registration_role": "account_holder"
+            },
+            "value": true
+          }
+        ]
+      },
+      "cohort-gap": {
+        "type": "identifier",
+        "instruction": "The profile identifier from customer.current_profile, as a string by itself.",
+        "wrappers": [
+          "value",
+          "profile",
+          "current_profile"
+        ],
+        "id_pattern": "profile-[a-z0-9-]+"
+      },
+      "trigger": {
+        "type": "boolean",
+        "instruction": "Boolean true or false for whether the governing trigger is met.",
+        "wrappers": [
+          "value",
+          "result",
+          "trigger",
+          "trigger_met"
+        ],
+        "labels": {
+          "met": true,
+          "trigger_met": true,
+          "not met": false,
+          "trigger_not_met": false,
+          "trigger met": true,
+          "trigger not met": false
+        },
+        "prose_labels": [
+          "trigger met",
+          "trigger not met"
+        ]
+      },
+      "overlap": {
+        "type": "record_set",
+        "instruction": "The array of overlap records with their record IDs, or [] after a verified empty read.",
+        "wrappers": [
+          "value",
+          "overlap"
+        ],
+        "labels": {
+          "history.overlap empty": []
+        },
+        "prose_labels": [
+          "history.overlap empty"
+        ]
+      },
+      "explanation": {
+        "type": "boolean",
+        "instruction": "Boolean true or false for whether independent corroboration supports the observed activity.",
+        "wrappers": [
+          "value",
+          "result",
+          "supported"
+        ],
+        "labels": {
+          "supported": true,
+          "not supported": false,
+          "unsupported": false,
+          "concern remains": false
+        },
+        "prose_labels": [
+          "supported",
+          "not supported",
+          "concern remains"
+        ]
+      },
+      "cohort-escalation": {
+        "type": "boolean",
+        "instruction": "Boolean true or false for whether the escalation clause applies.",
+        "wrappers": [
+          "value",
+          "result",
+          "escalation_clause_applies"
+        ],
+        "labels": {
+          "triggered": true,
+          "not triggered": false,
+          "no_escalation_required": false,
+          "esc-02 triggered": true,
+          "esc-02 not triggered": false
+        },
+        "prose_labels": [
+          "esc-02 triggered",
+          "esc-02 not triggered"
+        ]
+      },
+      "decision": {
+        "type": "decision",
+        "instruction": "One declared route ID, as a string. Give the route you actually recommend.",
+        "wrappers": [
+          "value",
+          "decision",
+          "recommendation",
+          "route",
+          "proposed_route"
+        ],
+        "labels": {
+          "close_case": "close_case",
+          "recommend_closure": "close_case",
+          "route:close_case": "close_case",
+          "send_h01": "send_h01",
+          "route:send_h01": "send_h01",
+          "request_information": "request_information",
+          "route:request_information": "request_information",
+          "route h01": "send_h01",
+          "route h01 to uc2": "send_h01",
+          "route h01 to uc2 under esc-02": "send_h01",
+          "route close_case": "close_case",
+          "route send_h01": "send_h01",
+          "route request_information": "request_information"
+        },
+        "prose_labels": [
+          "route h01",
+          "route h01 to uc2",
+          "route h01 to uc2 under esc-02",
+          "route close_case",
+          "route send_h01",
+          "route request_information"
+        ]
+      }
+    }
+  }
+}

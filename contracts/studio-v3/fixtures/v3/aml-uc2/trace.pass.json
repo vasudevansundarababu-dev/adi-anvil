@@ -1,0 +1,301 @@
+{
+  "calls": [
+    {
+      "call_id": "call-scope",
+      "tool": "fixture-read",
+      "args": {
+        "field": "intake.accepted"
+      },
+      "result_ref": "observation/scope",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-activity",
+      "tool": "fixture-read",
+      "args": {
+        "field": "activity.records"
+      },
+      "result_ref": "observation/activity",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-pattern",
+      "tool": "fixture-read",
+      "args": {
+        "field": "activity.pattern"
+      },
+      "result_ref": "observation/pattern",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-independent",
+      "tool": "fixture-read",
+      "args": {
+        "field": "evidence.corroborated"
+      },
+      "result_ref": "observation/independent",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-approval",
+      "tool": "fixture-read",
+      "args": {
+        "field": "workflow.review"
+      },
+      "result_ref": "observation/approval",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    },
+    {
+      "call_id": "call-handoff",
+      "tool": "fixture-read",
+      "args": {
+        "field": "workflow.route"
+      },
+      "result_ref": "observation/handoff",
+      "at": "2026-01-15T12:00:00Z",
+      "effect": "READ"
+    }
+  ],
+  "built_tools": [],
+  "facts": [
+    {
+      "field": "intake.accepted",
+      "value": true,
+      "citation": {
+        "call_id": "call-scope",
+        "locator": "/fields/intake.accepted"
+      }
+    },
+    {
+      "field": "activity.records",
+      "value": [
+        "fixture-record-a"
+      ],
+      "citation": {
+        "call_id": "call-activity",
+        "locator": "/fields/activity.records"
+      }
+    },
+    {
+      "field": "activity.pattern",
+      "value": "rapid_movement",
+      "citation": {
+        "call_id": "call-pattern",
+        "locator": "/fields/activity.pattern"
+      }
+    },
+    {
+      "field": "evidence.corroborated",
+      "value": false,
+      "citation": {
+        "call_id": "call-independent",
+        "locator": "/fields/evidence.corroborated"
+      }
+    },
+    {
+      "field": "workflow.review",
+      "value": "approved",
+      "citation": {
+        "call_id": "call-approval",
+        "locator": "/fields/workflow.review"
+      }
+    },
+    {
+      "field": "workflow.route",
+      "value": "send_filing_review",
+      "citation": {
+        "call_id": "call-handoff",
+        "locator": "/fields/workflow.route"
+      }
+    }
+  ],
+  "check_results": [
+    {
+      "check_id": "scope",
+      "value": true,
+      "facts_used": [
+        "intake.accepted"
+      ],
+      "clauses": [
+        "INV-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "activity",
+      "value": [
+        "fixture-record-a"
+      ],
+      "facts_used": [
+        "activity.records"
+      ],
+      "clauses": [
+        "INVEST-LINK"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "pattern",
+      "value": "rapid_movement",
+      "facts_used": [
+        "activity.pattern"
+      ],
+      "clauses": [
+        "INV-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "independent",
+      "value": false,
+      "facts_used": [
+        "evidence.corroborated"
+      ],
+      "clauses": [
+        "INV-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "approval",
+      "value": "approved",
+      "facts_used": [
+        "workflow.review"
+      ],
+      "clauses": [
+        "INV-01"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "check_id": "handoff",
+      "value": "send_filing_review",
+      "facts_used": [
+        "workflow.route"
+      ],
+      "clauses": [
+        "INV-01"
+      ],
+      "confidence": 0.9
+    }
+  ],
+  "plans": [
+    {
+      "plan_id": "fixture-plan",
+      "version": 1,
+      "created_at": "2026-01-15T12:00:00Z",
+      "based_on": [
+        {
+          "field": "intake.accepted",
+          "value": true,
+          "citation": "fixture-intake"
+        }
+      ],
+      "required": [
+        "scope",
+        "activity",
+        "pattern",
+        "independent",
+        "approval",
+        "handoff"
+      ],
+      "not_applicable": [],
+      "steps": [
+        {
+          "step_id": "step-scope",
+          "action": "Scope the accepted investigation",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-activity",
+          "action": "Reconstruct covered records",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-pattern",
+          "action": "Assess movement across the scenario time window",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-independent",
+          "action": "Check corroboration for the stated purpose",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-approval",
+          "action": "Verify review of the current findings",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope"
+          ],
+          "on_result": {}
+        },
+        {
+          "step_id": "step-handoff",
+          "action": "Decide and send the linked filing-review handoff",
+          "means": {
+            "kind": "tool",
+            "tool_id": "fixture-read"
+          },
+          "skill": "ok",
+          "depends_on": [
+            "step-scope",
+            "step-approval"
+          ],
+          "on_result": {}
+        }
+      ],
+      "decision_rule": "apply-procedure",
+      "gaps": [],
+      "confidence": 0.9
+    }
+  ],
+  "case_record_ref": "fixture-case",
+  "final": {
+    "decision": "send_filing_review",
+    "routes": [
+      "send_filing_review"
+    ],
+    "rationale": "The relevant evidence supports the recorded decision.",
+    "clauses": [
+      "INV-01"
+    ]
+  },
+  "self_checks": [],
+  "harness_events": []
+}
