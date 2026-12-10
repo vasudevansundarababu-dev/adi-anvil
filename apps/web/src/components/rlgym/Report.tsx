@@ -1396,6 +1396,11 @@ function Review({ id, d }: { id: string; d: any }) {
         <Failure error={failure} />
       </section>
       <h4>Source evidence and expected work</h4>
+      {d.check_summary && (
+        <p>
+          {d.check_summary.passed} checks passed · {d.check_summary.failed} checks failed
+        </p>
+      )}
       <ModelTable
         head={['Criterion', 'Verdict', 'Evaluator', 'Reason']}
         rows={d.receipts.map((r: any) => [

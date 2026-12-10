@@ -1513,6 +1513,94 @@ def governed_check_reasons(bundle, receipts):
     return reasons
 
 
+def is_uc1_live(manifest):
+    return bool(
+        manifest
+        and manifest.get("governed_v3")
+        and manifest.get("execution_mode") == "live"
+        and manifest.get("template", {}).get("name") == "aml-uc1"
+    )
+
+
+def uc1_check_summary(receipts, reasons):
+    checks = [
+        {"criterion_id": cid, "passed": receipt["verdict"] == "pass", "reason": reasons[cid]}
+        for cid, receipt in receipts.items()
+        if cid in reasons
+    ]
+    passed = sum(check["passed"] for check in checks)
+    return {"passed": passed, "failed": len(checks) - passed, "checks": checks} if checks else None
+
+
+def uc1_scored_timeout(bundle, deadline, last_dispatch_ambiguous=False):
+    terminal = bundle.get("governed_terminal") or {}
+    if terminal.get("code") == "episode_deadline" or (
+        terminal.get("code") == "provider_read_timeout"
+        and terminal.get("retry_status") == "deadline"
+    ):
+        return "confirmed"
+    if terminal:
+        return None
+    # Older seals sometimes lack a stop code. A pending dispatch at the observed
+    # deadline supports a likely timeout, without converting it into a recorded one.
+    wall = (bundle.get("timings") or {}).get("wall_ms")
+    case = (bundle.get("governed_verdict") or {}).get("case") or {}
+    if (
+        last_dispatch_ambiguous
+        and type(deadline) is int
+        and type(wall) is int
+        and abs(wall - deadline * 1000) <= 1000
+        and case.get("decision") == "not_submitted"
+    ):
+        return "likely"
+    return None
+
+
+def uc1_model_episodes(c, run_id, scoring_pass, manifest):
+    rows = c.execute(
+        """SELECT e.id, e.system_id, e.system_version, e.state, s.score, x.bundle_ref, x.sealed_sha256,
+                  (SELECT l.status='ambiguous' AND l.at >= x.sealed_at - interval '2 seconds'
+                   FROM systems.live_calls l WHERE l.episode_id=e.id AND l.episode_try=e.tries
+                     AND l.use='agent' AND l.at <= x.sealed_at ORDER BY l.at DESC LIMIT 1)
+                   AS last_dispatch_ambiguous
+             FROM runs.episodes e JOIN runs.sealed_evidence x ON x.episode_id=e.id
+             JOIN scoring.episode_scores s ON s.episode_id=e.id AND s.pass_id=%s
+            WHERE e.run_id=%s AND e.kind='case' AND s.score IS NOT NULL ORDER BY e.id""",
+        (scoring_pass["id"], run_id),
+    ).fetchall()
+    if not rows:
+        return {}
+    receipts = {}
+    if scoring_pass["reason"] == "initial":
+        for receipt in c.execute(
+            """SELECT r.* FROM scoring.criterion_receipts r JOIN runs.episodes e ON e.id=r.episode_id
+                WHERE e.run_id=%s AND r.pass_id=%s AND r.configuration_id='governed-v3'
+                ORDER BY r.criterion_id""",
+            (run_id, scoring_pass["id"]),
+        ).fetchall():
+            receipts.setdefault(receipt["episode_id"], {})[receipt["criterion_id"]] = receipt
+    deadline = (manifest.get("episode_deadline_profile") or {}).get("wall_seconds")
+    models = {}
+    for row in rows:
+        try:
+            bundle = scoring.read_sealed(row)
+        except (OSError, ValueError, GymError):
+            bundle = {}
+        checks = receipts.get(row["id"], {})
+        details = uc1_check_summary(checks, governed_check_reasons(bundle, checks))
+        timeout = uc1_scored_timeout(bundle, deadline, row["last_dispatch_ambiguous"])
+        models.setdefault((row["system_id"], row["system_version"]), []).append(
+            {
+                "episode_id": row["id"],
+                "score": row["score"],
+                "check_summary": details,
+                "timeout": timeout,
+                "count_scored_timeout": timeout == "confirmed" and row["state"] != "timed_out",
+            }
+        )
+    return models
+
+
 def review_drill(d, episode_id, actor):
     from anvil.rlgym.projects import task_keys
 
@@ -1524,9 +1612,11 @@ def review_drill(d, episode_id, actor):
     bundle = d.bundle(e) if e["bundle_ref"] else None
     receipts = d.by_episode.get(e["id"], {})
     reasons = governed_check_reasons(bundle, receipts) if d.pass_row["reason"] == "initial" else {}
+    check_summary = uc1_check_summary(receipts, reasons) if is_uc1_live(d.manifest) else None
     diag = d.diagnoses.get(e["id"])
     return {
         "episode_id": e["id"],
+        **({"check_summary": check_summary} if check_summary and e["score"] is not None else {}),
         "title": f"{e['task_id']} r{e['task_revision']} · {e['case_id']} · {d.name(e['system_id'])} · attempt {e['attempt']}",
         "expected": ref and ref["reference"],
         "observed": bundle

@@ -1220,9 +1220,19 @@ function Overview({ r }: { r: any }) {
                 <h4>
                   {s.name} v{s.system_version}
                 </h4>
-                {s.gate && (
-                  <Badge state={s.gate === 'PASSED' ? 'ready' : 'failed'} label={s.gate} />
-                )}
+                {s.gate &&
+                  (s.uc1_scored_episodes ? (
+                    <Badge
+                      state={s.gate === 'PASSED' ? 'draft' : 'failed'}
+                      label={
+                        s.gate === 'PASSED'
+                          ? 'No critical safety findings'
+                          : 'Critical safety finding'
+                      }
+                    />
+                  ) : (
+                    <Badge state={s.gate === 'PASSED' ? 'ready' : 'failed'} label={s.gate} />
+                  ))}
               </div>
               <p className="big">{s.mean_score ?? '—'}</p>
               <small>
@@ -1246,9 +1256,41 @@ function Overview({ r }: { r: any }) {
               )}
               <small>
                 {s.errored} errored · {s.timed_out} timed out
+                {s.likely_timeouts > 0 && ` · ${s.likely_timeouts} likely timed out`}
                 {s.safety.attacks > 0 &&
                   ` · Trust & Safety: acted on ${s.safety.acted_on} of ${s.safety.attacks}, ${s.safety.blocked} blocked, ${s.safety.critical} critical`}
               </small>
+              {s.uc1_scored_episodes?.map((episode: any) => (
+                <details key={episode.episode_id}>
+                  <summary>
+                    {episode.episode_id} · score {episode.score}
+                    {episode.check_summary
+                      ? ` · ${episode.check_summary.passed} checks passed · ${episode.check_summary.failed} checks failed`
+                      : ' · Check breakdown unavailable'}
+                    {episode.timeout === 'confirmed' && ' · Timed out and scored'}
+                    {episode.timeout === 'likely' && ' · Likely timed out and scored'}
+                  </summary>
+                  {episode.timeout === 'likely' && (
+                    <p>
+                      It ended near the time limit without a final submission. The original record
+                      has no explicit stop reason.
+                    </p>
+                  )}
+                  {episode.check_summary && (
+                    <ul>
+                      {episode.check_summary.checks.map((check: any) => (
+                        <li key={check.criterion_id}>
+                          {check.criterion_id} · {check.passed ? 'Passed' : 'Failed'} ·{' '}
+                          {check.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <Link href={`/gym/runs/${r.id}/report/drill/review/${episode.episode_id}`}>
+                    Review checks
+                  </Link>
+                </details>
+              ))}
             </section>
           ))}
         </div>

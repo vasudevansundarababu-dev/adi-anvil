@@ -2354,6 +2354,16 @@ def get_run(ctx, run_id):
     for s in stats["systems"]:
         s["name"] = names.get(s["system_id"], s["system_id"])
     manifest = m["manifest"] if m else None
+    from anvil.rlgym.results import report
+
+    if latest and report.is_uc1_live(manifest):
+        episodes_by_model = report.uc1_model_episodes(ctx.c, run_id, latest, manifest)
+        for system in stats["systems"]:
+            details = episodes_by_model.get((system["system_id"], system["system_version"]), [])
+            system["uc1_scored_episodes"] = details
+            system["timed_out"] += sum(episode["count_scored_timeout"] for episode in details)
+            system["likely_timeouts"] = sum(episode["timeout"] == "likely" for episode in details)
+            system["timeout_rate"] = round(system["timed_out"] / system["episodes"], 4)
     ordinary_rehearsal = (
         manifest
         and manifest.get("release_scope") == "ordinary_qualified"
