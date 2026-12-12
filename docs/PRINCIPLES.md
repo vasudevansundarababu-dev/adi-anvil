@@ -25,7 +25,7 @@ principle, stop and say which one. Do not propose or build around it.
 | 7 | **One Synthetic Bank,** one database on the canonical model. Data is only added, never changed | Is a new dataset being built where rows could be added to the bank? |
 | 8 | **The canonical model changes only through Studio,** as a deliberate step. Never as a side effect of asking for data | Can a data request alter the model? It must not |
 | 9 | **Loose coupling.** Template, environment and dataset fit each other; none owns another. Many to many | Is one fixed to another by a fingerprint? It must not be |
-| 10 | **The suite ties them:** project, task, environment and dataset. Everybody on a suite gets the same set. The RL Gym does not check dataset hashes in the template | Where is the data identity checked? Only against the suite |
+| 10 | **The suite ties them:** project, task, environment, dataset and scoring profile. Everybody on a suite gets the same set and is scored the same way. The RL Gym does not check dataset hashes in the template | Where is the data identity checked, and where is scoring chosen? Only at the suite |
 | 11 | **New data is asked for from the suite in the RL Gym,** by the RL Admin or RL Engineer, inside the agreed boundaries. Each case's right answer and the proof that it can be solved are made there | Is data being made or judged anywhere else? |
 
 ## C. People and automation

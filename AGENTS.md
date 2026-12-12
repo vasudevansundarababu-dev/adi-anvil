@@ -32,8 +32,8 @@ The ones most often at stake in code:
 - Studio does not plan and does not solve cases; the model makes its own plan for every case.
 - Bank content (SOPs, rules, policies, queues, time zone) belongs to the project, not the template.
 - Tools live in the environment; a new tool is a new environment version, never a template change.
-- The suite ties project, task, environment and dataset; the RL Gym does not check dataset hashes
-  in the template.
+- The suite ties project, task, environment, dataset and scoring profile; the RL Gym does not check
+  dataset hashes in the template, and nothing about scoring is chosen in the template.
 - Nothing is written for one template, project, task or person: no use-case names or constants.
 - Automation acts as the person, on the same screens; no service or automation account does a
   person's step.
