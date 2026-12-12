@@ -44,7 +44,7 @@ principle, stop and say which one. Do not propose or build around it.
 |---|---|---|
 | 17 | **A template says what to capture, never how it looks.** Dynamic screens use only the standard widgets and inclusions, in every product including the SME app | Is a screen laid out for one template? It must not be |
 | 18 | **The project setup screen is dynamic.** It captures what the template wants | Is any part of it fixed in the screen? |
-| 19 | **Scoring is separate from the procedure.** Outcome, process and skills are computed from the same step results, so they tally. Finishing the case counts | Can a result score perfectly without the case being solved? It must not |
+| 19 | **Scoring is separate from the procedure.** Outcome, process and skills are computed from the same step results, so they tally. Efficiency (cost, steps, time) is reported beside them and never changes a score. Finishing the case counts | Can a result score perfectly without the case being solved? Can cost or time change a score? Neither must be possible |
 
 ## E. How work is done
 
