@@ -54,6 +54,7 @@ principle, stop and say which one. Do not propose or build around it.
 | 21 | **Nothing is stopped, and nothing is built or changed, without the owner's word.** A question is not an approval | Was this exact step approved? |
 | 22 | **Model calls inside the application are always on. Live benchmark calls need the owner's approval.** No keys or paid runs are touched otherwise | Is this a paid run or a key? |
 | 23 | **Plain language, short answers, fewest steps for the owner** | |
+| 24 | **Code check-in: until GCP deployment is enabled, no browser checks run on GitHub.** Browser checks stay local. Other checks (lint, unit tests, build) may run | Will this push or pull request start a browser job on GitHub? It must not |
 
 ## When a principle seems to block good work
 
