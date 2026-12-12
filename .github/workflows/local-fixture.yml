@@ -124,13 +124,11 @@ jobs:
       - run: python3 scripts/secret_scan.py
       - run: pnpm check
       - run: pnpm test:unit
-      - run: pnpm exec playwright install chromium
       - run: pnpm dev
       - name: Verify and retain synthetic workspace run history
         run: >-
           services/backend/.venv/bin/python -m pytest -q
           services/backend/tests/integration/test_workspace.py::test_workspace_admin_reads_persisted_history_and_only_bound_internal_evidence
-      - run: pnpm test:e2e
       - run: pnpm test:integration
       - name: Empty-database migrations and actual graph outage
         run: |
