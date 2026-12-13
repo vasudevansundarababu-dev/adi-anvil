@@ -2,7 +2,7 @@
 
 | REQ id | Milestone-task | Files (path) | Tests (test id) | Status |
 | --- | --- | --- | --- | --- |
-| REQ-B04 | C4 step 2 | services/backend/src/anvil/auth.py; services/backend/migrations/105_c4_oidc.sql | test_req_b04_c4_login_consumes_state_and_binds_existing_realm_session; test_req_b04_c4_logout_applies_once_and_refuses_altered_or_unverified_body | partial |
+| REQ-B04 | C4 step 2 | services/backend/src/anvil/auth.py; services/backend/migrations/105_c4_oidc.sql; apps/web/src/components/rlgym/RLGym.tsx | test_req_b04_c4_login_consumes_state_and_binds_existing_realm_session; test_req_b04_c4_logout_applies_once_and_refuses_altered_or_unverified_body | partial |
 | REQ-B05 | C4 step 2 | services/backend/src/anvil/rlgym/admin/users.py; services/backend/src/anvil/rlgym/common.py | test_req_b05_c4_workspace_scope_excludes_viewer_and_does_not_use_service_for_people; test_req_b05_c4_invitation_admits_only_an_existing_owner_registered_person | partial |
 | REQ-A05 | C4 step 2 | services/backend/src/anvil/rlgym/common.py | test_req_a05_c4_audit_takes_person_snapshot_and_empty_skill_fields | partial |
 | REQ-A08 | C4 step 2 | services/backend/src/anvil/config.py | test_req_a08_c4_rejects_outside_database_issuer_and_pilot_flags | partial |

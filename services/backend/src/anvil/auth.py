@@ -7,7 +7,7 @@ from urllib.parse import parse_qsl, urlencode
 import httpx
 from authlib.jose import JsonWebToken
 from authlib.jose.errors import JoseError
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -16,6 +16,8 @@ from anvil.config import CLOUD, c4_oidc, setting
 from anvil.db import one, transaction
 
 router = APIRouter(prefix="/api/v1")
+LOGOUT_PATH = "/api/v1/auth/logout"
+LOGOUT_HINT_COOKIE = "anvil_logout_hint"
 LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
 
 
@@ -151,8 +153,9 @@ def callback(request: Request, state: str = "", code: str = ""):
             token.raise_for_status()
             jwks = client.get(setting("OIDC_ISSUER") + "/protocol/openid-connect/certs")
             jwks.raise_for_status()
+            id_token = token.json()["id_token"]
             claims = JsonWebToken(["RS256"]).decode(
-                token.json()["id_token"],
+                id_token,
                 jwks.json(),
                 claims_options={
                     "iss": {"essential": True, "value": setting("OIDC_ISSUER")},
@@ -212,16 +215,27 @@ def callback(request: Request, state: str = "", code: str = ""):
     response.set_cookie(
         "anvil_csrf", csrf, httponly=False, secure=CLOUD, samesite="lax", max_age=28800
     )
+    if c4_oidc():
+        response.set_cookie(
+            LOGOUT_HINT_COOKIE,
+            cipher().encrypt(f"{hashed(session)}:{id_token}".encode()).decode(),
+            path=LOGOUT_PATH,
+            httponly=True,
+            secure=CLOUD,
+            samesite="lax",
+            max_age=28800,
+        )
     return response
 
 
 @router.post("/auth/logout")
 def logout(request: Request):
     identity(request)
+    session_hash = hashed(request.cookies.get("anvil_session", ""))
     with transaction() as c:
         c.execute(
             "UPDATE anvil.sessions SET revoked_at=now() WHERE token_hash=%s",
-            (hashed(request.cookies.get("anvil_session", "")),),
+            (session_hash,),
         )
     result = {"signed_out": True}
     if c4_oidc():
@@ -229,12 +243,23 @@ def logout(request: Request):
             "client_id": setting("OIDC_CLIENT_ID"),
             "post_logout_redirect_uri": setting("WEB_ORIGIN") + "/gym",
         }
+        sealed_hint = request.cookies.get(LOGOUT_HINT_COOKIE)
+        if sealed_hint:
+            try:
+                bound_hash, _, hint = cipher().decrypt(sealed_hint, ttl=28800).decode().partition(":")
+                if secrets.compare_digest(bound_hash, session_hash) and hint:
+                    params["id_token_hint"] = hint
+            except InvalidToken:
+                pass
         result["redirect"] = (
             setting("OIDC_ISSUER") + "/protocol/openid-connect/logout?" + urlencode(params)
         )
     response = JSONResponse({"data": result})
     response.delete_cookie("anvil_session", secure=CLOUD)
     response.delete_cookie("anvil_csrf", secure=CLOUD)
+    if c4_oidc():
+        response.headers["Cache-Control"] = "no-store"
+        response.delete_cookie(LOGOUT_HINT_COOKIE, path=LOGOUT_PATH, httponly=True, secure=CLOUD)
     return response
 
 

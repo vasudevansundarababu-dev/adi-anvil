@@ -156,6 +156,19 @@ def test_req_b04_c4_login_consumes_state_and_binds_existing_realm_session(
         assert inserts[0][3:] == (ISSUER, CLIENT, "realm-session")
         assert client.get(path, params=params, follow_redirects=False).status_code == 401
 
+        monkeypatch.setattr(auth, "identity", Mock())
+        response = client.post(auth.LOGOUT_PATH)
+        assert response.status_code == 200
+        query = parse_qs(urlsplit(response.json()["data"]["redirect"]).query)
+        assert query == {
+            "client_id": [CLIENT], "id_token_hint": [values["id_token"]],
+            "post_logout_redirect_uri": [WEB + "/gym"],
+        }
+        assert any(
+            "UPDATE anvil.sessions SET revoked_at=now() WHERE token_hash=%s" in call.args[0]
+            for call in connection.execute.call_args_list
+        )
+
 
 def test_req_b04_c4_logout_applies_once_and_refuses_altered_or_unverified_body(
     mode, monkeypatch, provider

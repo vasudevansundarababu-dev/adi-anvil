@@ -19,12 +19,9 @@ export function BrandLockup({
   size?: 'header' | 'signin';
 }) {
   const signin = size === 'signin';
-  return (
-    <a
-      href="/gym"
-      className={`brand-lockup ${tone} ${size}`}
-      aria-label={`${FAMILY} · ${PRODUCT} home`}
-    >
+  const className = `brand-lockup ${tone} ${size}`;
+  const mark = (
+    <>
       <img
         src={signin ? '/brand/adi-labs-forge-mark-240.png' : '/brand/adi-labs-forge-mark-96.png'}
         alt=""
@@ -38,6 +35,8 @@ export function BrandLockup({
         <span className="brand-divider" aria-hidden="true" />
         <span className="brand-product">{PRODUCT.toUpperCase()}</span>
       </span>
-    </a>
+    </>
   );
+  if (signin) return <div className={className}>{mark}</div>;
+  return <a href="/gym" className={className} aria-label={`${FAMILY} · ${PRODUCT} home`}>{mark}</a>;
 }

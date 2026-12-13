@@ -92,8 +92,7 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
           <section className="signin-card">
             <h3>Sign in to {PRODUCT}</h3>
             <p>
-              Sign in with your assigned local Keycloak identity. Each identity is a distinct
-              person; switching people means signing out.
+              Use your assigned Keycloak account.
             </p>
             <p>
               <a className="button brand-primary" href="/api/v1/auth/login">
