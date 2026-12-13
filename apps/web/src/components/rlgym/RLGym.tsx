@@ -182,9 +182,12 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
             </a>
             <button
               onClick={() =>
-                send('POST', '/api/v1/auth/logout', {}, undefined, { quiet: true }).finally(() => {
-                  window.location.href = '/gym';
-                })
+                send<{ redirect?: string }>('POST', '/api/v1/auth/logout', {}, undefined, {
+                  quiet: true,
+                }).then(
+                  (result) => (window.location.href = result.redirect ?? '/gym'),
+                  () => (window.location.href = '/gym'),
+                )
               }
             >
               Sign out

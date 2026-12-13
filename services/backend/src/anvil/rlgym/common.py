@@ -22,7 +22,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from anvil import auth, db
-from anvil.config import setting
+from anvil.config import C4_PROFILES, c4_oidc, setting
 
 STATUS = {
     "VALIDATION_FAILED": 422,
@@ -198,6 +198,8 @@ def scope(request: Request, slug: str, services=(), people=True):
             if not member or member["status"] != "active":
                 raise GymError("TENANT_SCOPE_VIOLATION", "Not in this workspace")
             _scope(c, ws["id"])
+        if c4_oidc() and member["profile"] not in C4_PROFILES:
+            raise GymError("TENANT_SCOPE_VIOLATION", "Not in this workspace")
         ctx = Ctx(
             c,
             ws,
@@ -260,10 +262,19 @@ def idempotent(ctx: Ctx, request: Request, body, fn):
 
 def audit(c, ws, actor, action, subject, reason=None, details=None):
     kind = actor.kind if isinstance(actor, Actor) else "system"
-    name = actor.id if isinstance(actor, Actor) else str(actor)
+    actor_id = actor.id if isinstance(actor, Actor) else str(actor)
+    details = details or {}
+    if c4_oidc() and kind == "person":
+        details = {
+            **details,
+            "actor_name": actor.name,
+            "actor_role": {"admin": "rl_admin", "rl_engineer": "rl_engineer"}[actor.profile],
+            "skill_name": None,
+            "skill_invocation_ref": None,
+        }
     c.execute(
         "INSERT INTO admin.audit_events(workspace_id,actor,actor_kind,action,subject,reason,details) VALUES(%s,%s,%s,%s,%s,%s,%s)",
-        (ws, name, kind, action, subject, reason, Jsonb(jsonable_encoder(details or {}))),
+        (ws, actor_id, kind, action, subject, reason, Jsonb(jsonable_encoder(details))),
     )
 
 

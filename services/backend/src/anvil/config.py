@@ -12,6 +12,9 @@ if (ROOT / ".env").exists():
 LOCAL_ORIGIN = "http://127.0.0.1:3202"
 PILOT_ORIGIN = "http://127.0.0.1:18082"
 PILOT_ISSUER = "http://127.0.0.1:8180/realms/adi-v3-pilot"
+C4_ORIGIN = "http://gym.localhost:3202"
+C4_ISSUER = "http://127.0.0.1:8280/realms/adi-v3-build"
+C4_PROFILES = ("admin", "rl_engineer")
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 
 
@@ -58,7 +61,9 @@ def validate_cloud():
 
 def environment() -> str:
     env = setting("ANVIL_ENV")
-    if os.environ.get("RLGYM_PILOT_OIDC_ENABLED") == "true":
+    if c4_oidc():
+        validate_c4(env)
+    elif os.environ.get("RLGYM_PILOT_OIDC_ENABLED") == "true":
         if (env, setting("WEB_ORIGIN"), setting("OIDC_ISSUER")) != (
             "local",
             PILOT_ORIGIN,
@@ -73,6 +78,40 @@ def environment() -> str:
     else:
         raise RuntimeError("Development identity/fixture installation is local-only")
     return env
+
+
+def c4_oidc():
+    return os.environ.get("RLGYM_C4_OIDC_ENABLED") == "true"
+
+
+def validate_c4(env):
+    if (
+        (env, setting("WEB_ORIGIN"), setting("OIDC_ISSUER"), setting("OIDC_CLIENT_ID"))
+        != ("local", C4_ORIGIN, C4_ISSUER, "rlgym-build")
+        or len(setting("ANVIL_SESSION_KEY")) < 32
+        or not setting("OIDC_CLIENT_SECRET")
+    ):
+        raise RuntimeError("RL Gym C4 requires the isolated build issuer and browser origin")
+    for name in ("DATABASE_URL", "MIGRATION_DATABASE_URL", "WORKER_DATABASE_URL"):
+        target = urlsplit(setting(name))
+        if (
+            (target.scheme, target.hostname, target.port, target.path)
+            not in {
+                ("postgres", "127.0.0.1", 55443, "/adi_gym_v3_build"),
+                ("postgresql", "127.0.0.1", 55443, "/adi_gym_v3_build"),
+            }
+            or target.query
+            or target.fragment
+        ):
+            raise RuntimeError(f"RL Gym C4 requires the isolated build database for {name}")
+    for name in (
+        "RLGYM_PILOT_OIDC_ENABLED",
+        "RLGYM_SINGLE_OPERATOR_LIVE",
+        "ANVIL_LIVE_PROVIDERS_ENABLED",
+        "ANVIL_REAL_EMAIL_ENABLED",
+    ):
+        if os.environ.get(name, "false") != "false":
+            raise RuntimeError(f"{name} must be false in the isolated C4 build")
 
 
 ENV = environment()

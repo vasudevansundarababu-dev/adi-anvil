@@ -1829,6 +1829,13 @@ function Users() {
   const [invited, setInvited] = useState<any>(null);
   const [history, setHistory] = useState<{ id: string; items: any[] } | null>(null);
   const admin = me.profile === 'admin';
+  const profiles: string[] = data?.profile_options ?? [];
+  const legacy = profiles.includes('viewer');
+  const profileOptions = profiles.map((value) => (
+    <option key={value} value={value}>
+      {labelOf(value)}
+    </option>
+  ));
   async function patch(u: any, body: object, message?: string) {
     try {
       await send('PATCH', `${wsBase(ws)}/users/${u.id}`, body);
@@ -1850,10 +1857,9 @@ function Users() {
   return (
     <>
       <small>
-        Members are distinct people with their own sign-in (local Keycloak). Profiles are Admin, RL
-        Engineer and Viewer; the binding-approver flag lets an Admin or RL Engineer approve rule
-        overrides. SMEs have no accounts here: SME review happens in Authoring. Every change is in
-        the audit log.
+        Members sign in through Keycloak. The binding-approver grant lets an Admin or RL Engineer
+        approve rule overrides. SME review happens in Authoring. Changes are recorded in the audit
+        log.
       </small>
       <div className="toolbar">
         <Search value={q} onChange={setQ} placeholder="Search people" />
@@ -1861,13 +1867,18 @@ function Users() {
           Profile{' '}
           <select value={profile} onChange={(e) => setProfile(e.target.value)}>
             <option value="">All</option>
-            <option value="admin">Admin</option>
-            <option value="rl_engineer">RL Engineer</option>
-            <option value="viewer">Viewer</option>
+            {profileOptions}
           </select>
         </label>
-        {admin && (
-          <button className="primary" onClick={() => (setInviting(true), setInvited(null))}>
+        {admin && profiles.length > 0 && (
+          <button
+            className="primary"
+            onClick={() => {
+              setForm({ ...form, profile: legacy ? 'viewer' : 'rl_engineer' });
+              setInviting(true);
+              setInvited(null);
+            }}
+          >
             Invite user
           </button>
         )}
@@ -1931,9 +1942,7 @@ function Users() {
                     value={form.profile}
                     onChange={(e) => setForm({ ...form, profile: e.target.value })}
                   >
-                    <option value="viewer">Viewer</option>
-                    <option value="rl_engineer">RL Engineer</option>
-                    <option value="admin">Admin</option>
+                    {profileOptions}
                   </select>
                 </label>
               </div>
@@ -1995,9 +2004,12 @@ function Users() {
                               )
                             }
                           >
-                            <option value="admin">Admin</option>
-                            <option value="rl_engineer">RL Engineer</option>
-                            <option value="viewer">Viewer</option>
+                            {!profiles.includes(u.profile) && (
+                              <option value={u.profile} disabled>
+                                Inactive profile
+                              </option>
+                            )}
+                            {profileOptions}
                           </select>
                         ) : (
                           labelOf(u.profile)

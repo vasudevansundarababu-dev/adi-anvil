@@ -2758,3 +2758,7 @@ Environment issues: optional Playwright Chromium download failed (network timeou
 - Scheduler and the newest accepted reporting source are combined. The Steps 3–5 source hash comes from M2, which superseded the P4 snapshot for that file. Exact reruns reproduced 16 M2 receipts, 72 Steps 3–5 statuses and 64 unchanged official criterion receipts. The three source-evidence gaps remain blocked.
 - The authenticated report and PDF routes now read a private, exact-pass server attachment. Fixture Promptfoo labels are restricted to approved controlled replays. Real deterministic attachment accepts GoRules ZEN only through the network-disabled runner after a separately pinned post-run qualification. The PDF jobs can run with the model and execution workers disabled.
 - Both Scheduler modes passed authenticated suite readback, offline admission, persisted per-lane order and retry tests. The E07 mapping matched. Release and retained gates are tracked in the local deployment receipt.
+
+## C4 sign-in and roles
+
+The isolated build accepts its Keycloak realm session, applies only the RL Admin and RL Engineer profiles, and records the person's audit snapshot. Verified logout uses one receipt keyed by issuer, client and token ID. Six in-process fixtures and the web type check passed. The owner setup, database migration and browser smoke test remain separate.

@@ -1,18 +1,22 @@
 import base64
 import hashlib
 import secrets
-from urllib.parse import urlencode
+import time
+from urllib.parse import parse_qsl, urlencode
 
 import httpx
 from authlib.jose import JsonWebToken
+from authlib.jose.errors import JoseError
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from anvil.config import CLOUD, setting
+from anvil.config import CLOUD, c4_oidc, setting
 from anvil.db import one, transaction
 
 router = APIRouter(prefix="/api/v1")
+LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
 
 
 def hashed(value):
@@ -27,14 +31,16 @@ def cipher():
 
 def identity(request: Request):
     token = request.cookies.get("anvil_session", "")
+    oidc = (setting("OIDC_ISSUER"), setting("OIDC_CLIENT_ID")) if c4_oidc() else None
     with transaction() as c:
         user = one(
             c,
             """SELECT u.id,u.name,s.csrf_hash,s.issued_at FROM anvil.sessions s
                         JOIN anvil.users u ON u.id=s.user_id WHERE s.token_hash=%s
                         AND u.active AND s.revoked_at IS NULL AND s.expires_at>now()
-                        AND s.last_seen_at>now()-interval '30 minutes' """,
-            (hashed(token),),
+                        AND s.last_seen_at>now()-interval '30 minutes'
+                        AND (s.oidc_issuer,s.oidc_client_id) IS NOT DISTINCT FROM (%s::text,%s::text)""",
+            (hashed(token), *(oidc or (None, None))),
         )
         if not user:
             raise HTTPException(401, "Sign in required")
@@ -95,11 +101,12 @@ def login():
         "state": state,
         "nonce": nonce,
         "code_challenge_method": "S256",
-        "prompt": "login",
         "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
         .rstrip(b"=")
         .decode(),
     }
+    if not c4_oidc():
+        params["prompt"] = "login"
     response = RedirectResponse(
         setting("OIDC_ISSUER") + "/protocol/openid-connect/auth?" + urlencode(params)
     )
@@ -158,6 +165,15 @@ def callback(request: Request, state: str = "", code: str = ""):
             claims.validate(leeway=5)
             if not secrets.compare_digest(hashed(claims["nonce"]), attempt["nonce_hash"]):
                 raise ValueError("nonce")
+            if c4_oidc() and (
+                claims["aud"] != setting("OIDC_CLIENT_ID")
+                or claims.get("azp", claims["aud"]) != claims["aud"]
+                or "events" in claims
+                or not isinstance(claims.get("iat"), int)
+                or not valid_id(claims.get("sid"))
+                or not valid_id(claims["sub"])
+            ):
+                raise ValueError("C4 identity")
     except Exception:
         raise HTTPException(401, "OIDC verification failed") from None
     session, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
@@ -169,10 +185,25 @@ def callback(request: Request, state: str = "", code: str = ""):
         )
         if not user:
             raise HTTPException(403, "Invitation required")
-        c.execute(
-            "INSERT INTO anvil.sessions(token_hash,user_id,csrf_hash) VALUES(%s,%s,%s)",
-            (hashed(session), user["id"], hashed(csrf)),
-        )
+        if c4_oidc():
+            oidc = (claims["iss"], setting("OIDC_CLIENT_ID"), claims["sid"])
+            row = lock_realm_session(c, oidc)
+            if row["revoked_at"] is not None or row["subject"] not in (None, claims["sub"]):
+                raise HTTPException(401, "Keycloak session ended")
+            c.execute(
+                "UPDATE anvil.oidc_realm_sessions SET subject=%s WHERE (issuer,client_id,sid)=(%s,%s,%s)",
+                (claims["sub"], *oidc),
+            )
+            c.execute(
+                """INSERT INTO anvil.sessions(token_hash,user_id,csrf_hash,oidc_issuer,oidc_client_id,oidc_sid)
+                   VALUES(%s,%s,%s,%s,%s,%s)""",
+                (hashed(session), user["id"], hashed(csrf), *oidc),
+            )
+        else:
+            c.execute(
+                "INSERT INTO anvil.sessions(token_hash,user_id,csrf_hash) VALUES(%s,%s,%s)",
+                (hashed(session), user["id"], hashed(csrf)),
+            )
     response = RedirectResponse("/")
     response.delete_cookie("anvil_login", path="/api/v1/auth", secure=CLOUD)
     response.set_cookie(
@@ -192,10 +223,125 @@ def logout(request: Request):
             "UPDATE anvil.sessions SET revoked_at=now() WHERE token_hash=%s",
             (hashed(request.cookies.get("anvil_session", "")),),
         )
-    response = JSONResponse({"data": {"signed_out": True}})
+    result = {"signed_out": True}
+    if c4_oidc():
+        params = {
+            "client_id": setting("OIDC_CLIENT_ID"),
+            "post_logout_redirect_uri": setting("WEB_ORIGIN") + "/gym",
+        }
+        result["redirect"] = (
+            setting("OIDC_ISSUER") + "/protocol/openid-connect/logout?" + urlencode(params)
+        )
+    response = JSONResponse({"data": result})
     response.delete_cookie("anvil_session", secure=CLOUD)
     response.delete_cookie("anvil_csrf", secure=CLOUD)
     return response
+
+
+def valid_id(value):
+    return isinstance(value, str) and 0 < len(value) <= 255
+
+
+def lock_realm_session(c, key):
+    c.execute(
+        "INSERT INTO anvil.oidc_realm_sessions(issuer,client_id,sid) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING",
+        key,
+    )
+    return one(
+        c,
+        "SELECT subject,revoked_at FROM anvil.oidc_realm_sessions WHERE (issuer,client_id,sid)=(%s,%s,%s) FOR UPDATE",
+        key,
+    )
+
+
+def verify_logout(token, issuer, client_id):
+    with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
+        response = client.get(issuer + "/protocol/openid-connect/certs")
+        response.raise_for_status()
+        jwks = response.json()
+    claims = JsonWebToken(["RS256"]).decode(
+        token,
+        jwks,
+        claims_options={
+            "iss": {"essential": True, "value": issuer},
+            "aud": {"essential": True, "value": client_id},
+            "iat": {"essential": True},
+        },
+    )
+    claims.validate(leeway=5)
+    now = int(time.time())
+    events = claims.get("events")
+    if (
+        type(claims["iat"]) is not int
+        or not now - 300 <= claims["iat"] <= now + 5
+        or not isinstance(events, dict)
+        or not isinstance(events.get(LOGOUT_EVENT), dict)
+        or "nonce" in claims
+        or not valid_id(claims.get("sid"))
+        or not valid_id(claims.get("jti"))
+        or ("sub" in claims and not valid_id(claims["sub"]))
+    ):
+        raise ValueError("Invalid logout claims")
+    return claims
+
+
+def consume_logout(body: bytes):
+    issuer, client_id = setting("OIDC_ISSUER"), setting("OIDC_CLIENT_ID")
+    try:
+        fields = parse_qsl(body.decode("utf-8"), strict_parsing=True, max_num_fields=8)
+        tokens = [value for name, value in fields if name == "logout_token"]
+        if len(tokens) != 1 or not tokens[0]:
+            raise ValueError("Expected one logout token")
+        claims = verify_logout(tokens[0], issuer, client_id)
+    except (ValueError, httpx.HTTPError, JoseError):
+        raise HTTPException(401, "OIDC logout verification failed") from None
+    receipt = issuer, client_id, claims["jti"]
+    key = issuer, client_id, claims["sid"]
+    digest = hashlib.sha256(body).hexdigest()
+    with transaction() as c:
+        inserted = one(
+            c,
+            """INSERT INTO anvil.oidc_logout_receipts(issuer,client_id,jti,body_sha256)
+               VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING jti""",
+            (*receipt, digest),
+        )
+        if not inserted:
+            previous = one(
+                c,
+                "SELECT body_sha256 FROM anvil.oidc_logout_receipts WHERE (issuer,client_id,jti)=(%s,%s,%s)",
+                receipt,
+            )
+            if not secrets.compare_digest(previous["body_sha256"], digest):
+                raise HTTPException(409, "Logout delivery body changed")
+            return
+        row = lock_realm_session(c, key)
+        if row["subject"] is not None and claims.get("sub", row["subject"]) != row["subject"]:
+            raise HTTPException(401, "Keycloak logout subject did not match")
+        c.execute(
+            "UPDATE anvil.oidc_realm_sessions SET revoked_at=COALESCE(revoked_at,now()) WHERE (issuer,client_id,sid)=(%s,%s,%s)",
+            key,
+        )
+        c.execute(
+            """UPDATE anvil.sessions SET revoked_at=now()
+               WHERE (oidc_issuer,oidc_client_id,oidc_sid)=(%s,%s,%s) AND revoked_at IS NULL""",
+            key,
+        )
+
+
+@router.post("/auth/backchannel-logout")
+async def backchannel_logout(request: Request):
+    if not c4_oidc():
+        raise HTTPException(404, "Not found")
+    if (
+        request.headers.get("content-type", "").split(";", 1)[0]
+        != "application/x-www-form-urlencoded"
+    ):
+        raise HTTPException(415, "Expected a form-encoded logout token")
+    body = await request.body()
+    if len(body) > 16 * 1024:
+        raise HTTPException(413, "Logout request too large")
+    await run_in_threadpool(consume_logout, body)
+    return JSONResponse({})
 
 
 @router.get("/me")

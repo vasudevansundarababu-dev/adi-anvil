@@ -2,6 +2,10 @@
 
 | REQ id | Milestone-task | Files (path) | Tests (test id) | Status |
 | --- | --- | --- | --- | --- |
+| REQ-B04 | C4 step 2 | services/backend/src/anvil/auth.py; services/backend/migrations/105_c4_oidc.sql | test_req_b04_c4_login_consumes_state_and_binds_existing_realm_session; test_req_b04_c4_logout_applies_once_and_refuses_altered_or_unverified_body | partial |
+| REQ-B05 | C4 step 2 | services/backend/src/anvil/rlgym/admin/users.py; services/backend/src/anvil/rlgym/common.py | test_req_b05_c4_workspace_scope_excludes_viewer_and_does_not_use_service_for_people; test_req_b05_c4_invitation_admits_only_an_existing_owner_registered_person | partial |
+| REQ-A05 | C4 step 2 | services/backend/src/anvil/rlgym/common.py | test_req_a05_c4_audit_takes_person_snapshot_and_empty_skill_fields | partial |
+| REQ-A08 | C4 step 2 | services/backend/src/anvil/config.py | test_req_a08_c4_rejects_outside_database_issuer_and_pilot_flags | partial |
 | REQ-B1 | M1-T0, M1-F2 | M1-REPORT.md | GitHub readback of draft PR #25 and its `forge-v3-rlgym` base | met |
 | REQ-B2 | M1-T3, M1-F4 | services/backend/migrations/095_v3_archive.sql, services/backend/src/anvil/rlgym/v3/archive.py, apps/web/src/components/rlgym/Projects.tsx, .github/workflows/local-fixture.yml | services/backend/tests/contract/test_req_b2_archive.py, including required CI test `test_req_b2_archive_migration_preserves_rows_and_is_idempotent` | met |
 | REQ-B4 | M1-T1, M1-F3 | SNAPSHOT-BASE/ | Repeat generation and byte comparison in M1-REPORT.md | partial |

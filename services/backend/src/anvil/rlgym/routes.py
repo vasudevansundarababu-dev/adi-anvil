@@ -49,6 +49,8 @@ def ok(data, request: Request, status=200):
 
 
 def routes():
+    from anvil.config import C4_PROFILES, c4_oidc
+
     r = APIRouter()
 
     # --- identity and home -------------------------------------------------------------------------------------
@@ -58,6 +60,8 @@ def routes():
             with system_scope() as c:
                 member = personal_tokens.authenticate(c, token)
             require(member, "UNAUTHENTICATED", "Invalid or expired personal token")
+            if c4_oidc():
+                require(member["profile"] in C4_PROFILES, "FORBIDDEN", "Profile not active in C4")
             return ok(
                 {
                     "id": member["id"],
@@ -987,7 +991,8 @@ def routes():
     @r.get(W + "/users")
     def user_list(ws: str, request: Request):
         with scope(request, ws) as ctx:
-            return ok({"items": users.list_users(ctx)}, request)
+            profile_options = C4_PROFILES if c4_oidc() else (*C4_PROFILES, "viewer")
+            return ok({"items": users.list_users(ctx), "profile_options": profile_options}, request)
 
     @r.patch(W + "/users/{uid}")
     def user_update(ws: str, uid: str, request: Request, body: dict = Body(default_factory=dict)):

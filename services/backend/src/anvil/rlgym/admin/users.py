@@ -12,7 +12,7 @@ from pathlib import Path
 import psycopg
 from psycopg.rows import dict_row
 
-from anvil.config import ROOT, setting
+from anvil.config import C4_PROFILES, ROOT, c4_oidc, setting
 from anvil.rlgym.common import GymError, audit, emit, require
 
 WORKSPACE_ID = "b0000000-0000-4000-8000-0000000000a1"
@@ -228,7 +228,7 @@ def update_user(ctx, user_id, body):
     profile = body.get("profile", row["profile"])
     approver = body.get("binding_approver", row["binding_approver"])
     require(
-        profile in ("admin", "rl_engineer", "viewer"),
+        profile in (C4_PROFILES if c4_oidc() else (*C4_PROFILES, "viewer")),
         "VALIDATION_FAILED",
         "Unknown profile",
         field="profile",
@@ -266,7 +266,8 @@ def update_user(ctx, user_id, body):
 
 def my_workspaces(user_id):
     with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as c:
-        return c.execute("SELECT * FROM admin.workspaces_of(%s)", (user_id,)).fetchall()
+        workspaces = c.execute("SELECT * FROM admin.workspaces_of(%s)", (user_id,)).fetchall()
+    return [row for row in workspaces if row["profile"] in C4_PROFILES] if c4_oidc() else workspaces
 
 
 # --- invite and remove access (SPEC 07.8) -------------------------------------------------------------------------
@@ -362,7 +363,7 @@ def invite_user(ctx, body, transport=None):
     username = (body.get("username") or "").strip().lower()
     email = (body.get("email") or "").strip()
     name = (body.get("name") or "").strip()
-    profile = body.get("profile", "viewer")
+    profile = body.get("profile", "rl_engineer" if c4_oidc() else "viewer")
     approver = bool(body.get("binding_approver", False))
     require(
         re.match(r"^[a-z0-9][a-z0-9._-]{2,62}$", username),
@@ -378,7 +379,7 @@ def invite_user(ctx, body, transport=None):
     )
     require(name, "VALIDATION_FAILED", "Full name is required", field="name")
     require(
-        profile in ("admin", "rl_engineer", "viewer"),
+        profile in (C4_PROFILES if c4_oidc() else (*C4_PROFILES, "viewer")),
         "VALIDATION_FAILED",
         "Unknown profile",
         field="profile",
@@ -389,17 +390,26 @@ def invite_user(ctx, body, transport=None):
         "Binding approvers are Admins or RL Engineers",
         field="binding_approver",
     )
-    subject, temporary = _create_identity(username, email, name, transport)
-    user_id = str(_uuid.UUID(subject))
-    with psycopg.connect(setting("MIGRATION_DATABASE_URL"), row_factory=dict_row) as c:
-        c.execute(
-            "INSERT INTO anvil.organizations VALUES(%s,%s) ON CONFLICT DO NOTHING",
-            (LOCAL_ORG, "Anvil local synthetic lab"),
-        )
-        c.execute(
-            "INSERT INTO anvil.users(id,org_id,issuer,subject,name) VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
-            (user_id, LOCAL_ORG, setting("OIDC_ISSUER"), subject, name),
-        )
+    if c4_oidc():
+        person = ctx.c.execute(
+            """SELECT id,name FROM anvil.users
+               WHERE issuer=%s AND oidc_username=%s AND lower(oidc_email)=lower(%s) AND active""",
+            (setting("OIDC_ISSUER"), username, email),
+        ).fetchone()
+        require(person, "NOT_FOUND", "This person needs a registered build Keycloak account first")
+        user_id, name, temporary = str(person["id"]), person["name"], None
+    else:
+        subject, temporary = _create_identity(username, email, name, transport)
+        user_id = str(_uuid.UUID(subject))
+        with psycopg.connect(setting("MIGRATION_DATABASE_URL"), row_factory=dict_row) as c:
+            c.execute(
+                "INSERT INTO anvil.organizations VALUES(%s,%s) ON CONFLICT DO NOTHING",
+                (LOCAL_ORG, "Anvil local synthetic lab"),
+            )
+            c.execute(
+                "INSERT INTO anvil.users(id,org_id,issuer,subject,name) VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                (user_id, LOCAL_ORG, setting("OIDC_ISSUER"), subject, name),
+            )
     existing = ctx.c.execute(
         "SELECT * FROM admin.users WHERE workspace_id=%s AND id=%s", (ctx.ws, user_id)
     ).fetchone()
