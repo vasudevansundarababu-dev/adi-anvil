@@ -63,6 +63,7 @@ def test_no_component_writes_around_the_client():
 
 QUIET = {
     ("Runs.tsx", "admission-check"),  # recomputed as the form changes; not a click
+    ("OwnerRun.tsx", "admission-check"),  # the owner form also recomputes admission
     ("RLGym.tsx", "auth/logout"),  # the page navigates away
 }
 
@@ -70,7 +71,7 @@ QUIET = {
 def test_only_checks_are_quiet():
     found = set()
     for f in RLGYM.glob("*.tsx"):
-        for m in re.finditer(r"send\(([^;]*?)quiet: true", f.read_text(), re.S):
+        for m in re.finditer(r"\bsend(?:<[^>\n]+>)?\(([^;]*?)quiet: true", f.read_text(), re.S):
             hit = next((q for name, q in QUIET if name == f.name and q in m.group(1)), None)
             assert hit, f"{f.name}: unexpected quiet write: {m.group(1)[:120]}"
             found.add((f.name, hit))
