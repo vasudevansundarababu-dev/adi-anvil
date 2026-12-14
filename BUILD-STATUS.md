@@ -2762,3 +2762,7 @@ Environment issues: optional Playwright Chromium download failed (network timeou
 ## C4 sign-in and roles
 
 The isolated build accepts its Keycloak realm session, applies only the RL Admin and RL Engineer profiles, and records the person's audit snapshot. Verified logout uses one receipt keyed by issuer, client and token ID. Six in-process fixtures and the web type check passed. The owner setup, database migration and browser smoke test remain separate.
+
+## I9b environment readiness
+
+Admin → Environments shows arrived projects, Studio compile and image progress, and the six qualification checks. The Gym verifies Studio's recorded local image digest and qualifies it in an isolated episode. Migration 107 supports data-free V4 identities alongside the legacy seed constraint. Scratch PostgreSQL, in-process engine probes, Next build, typecheck and local mocked browser evidence are recorded in Checkpoint 16. The signed-in owner walkthrough remains pending.

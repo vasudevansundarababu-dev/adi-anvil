@@ -300,6 +300,32 @@ body:has(#gym) {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+#gym .environment-readiness-progress progress {
+  display: block;
+  width: 100%;
+  height: 0.625rem;
+  appearance: none;
+  overflow: hidden;
+  border: 0;
+  border-radius: 1rem;
+  background: var(--line);
+  color: var(--green);
+}
+#gym .environment-readiness-progress progress::-webkit-progress-bar {
+  background: var(--line);
+}
+#gym .environment-readiness-progress progress::-webkit-progress-value {
+  background: var(--green);
+}
+#gym .environment-readiness-progress progress::-moz-progress-bar {
+  background: var(--green);
+}
+#gym .environment-readiness-progress [data-widget='progress'] {
+  border-color: var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: inherit;
+}
 #gym .message {
   padding: 11px 13px;
   border: 1px solid var(--line);

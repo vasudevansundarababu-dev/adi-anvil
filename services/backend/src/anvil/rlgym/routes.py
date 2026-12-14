@@ -4,6 +4,7 @@ CSRF. Studio and ADI Forge use client keys. Every POST/PUT carries an Idempotenc
 
 import json
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Body, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -13,7 +14,15 @@ from starlette.concurrency import run_in_threadpool
 from anvil import auth
 from anvil.rlgym import integrations
 from anvil.rlgym.admin import personal_tokens, todo, users
-from anvil.rlgym.catalog import evaluators, inbox, registry, selection, templates, verifier
+from anvil.rlgym.catalog import (
+    environment_readiness,
+    evaluators,
+    inbox,
+    registry,
+    selection,
+    templates,
+    verifier,
+)
 from anvil.rlgym.common import (
     GymError,
     idempotent,
@@ -375,6 +384,30 @@ def routes():
             )
 
     # --- catalog: environments (read-only mirror) ----------------------------------------------------------------
+    @r.get(W + "/catalog/environment-readiness")
+    def environment_readiness_status(ws: str, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(environment_readiness.list_projects(ctx), request)
+
+    @r.post(W + "/catalog/environment-readiness/{pid}/{vid}", status_code=202)
+    def make_environment_ready(ws: str, request: Request, pid: str, vid: UUID, body: dict = Body(default_factory=dict)):
+        with scope(request, ws) as ctx:
+            ctx.actor.require_person()
+            require(ctx.actor.profile == "admin", "FORBIDDEN", "Admin only")
+
+            def enqueue():
+                require(not body, "VALIDATION_FAILED", "The selected environment is already in the request path")
+                return environment_readiness.enqueue(ctx, pid, str(vid))
+
+            key = request.headers.get("idempotency-key")
+            if key and len(key) <= 200:
+                ctx.c.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                    (f"environment-ready:{ctx.ws}:{ctx.actor.id}:{pid}:{vid}:{key}",),
+                )
+            data = idempotent(ctx, request, body, enqueue)
+            return ok(data, request, 202)
+
     @r.get(W + "/catalog/contracts")
     def contracts(ws: str, request: Request):
         with scope(request, ws, services=STUDIO) as ctx:
@@ -431,7 +464,8 @@ def routes():
             "note": "Instances arrive with work package 2.7",
         }
         row["can_requalify"] = bool(
-            receipts
+            row.get("schema_version") != registry.PROBE_SPEC
+            and receipts
             and receipts[0]["result"] == "failed"
             and receipts[0]["failure_class"] == "infrastructure"
         )

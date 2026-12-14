@@ -1,0 +1,142 @@
+/*
+ * The one theme (screen guidelines, section 8a). Every screen part takes its colours, type and spacing from the
+ * names defined here and from nowhere else. A changed value is changed in this file only (and mirrored in tokens.ts,
+ * which a test keeps equal to this file).
+ *
+ * Use: in a product's global stylesheet, after `@import "tailwindcss";`
+ *   @import "@praxis/screen-parts/theme/theme.css";
+ *   @source "<path to>/packages/screen-parts";
+ * Light is the default. Put class="dark" or data-theme="dark" on <html>, or on any element, for dark.
+ *
+ * Values approved by the owner on 12 Dec 2026 (checkpoints/C5-THEME-VALUES-FOR-APPROVAL.md). A change to any value needs his word.
+ */
+@theme inline {
+  /* The named colours of section 8a. */
+  --color-page: var(--sp-page);
+  --color-panel: var(--sp-panel);
+  --color-ink: var(--sp-ink);
+  --color-muted: var(--sp-muted);
+  --color-line: var(--sp-line);
+  --color-action: var(--sp-action);
+  --color-good: var(--sp-good);
+  --color-attention: var(--sp-attention);
+  --color-problem: var(--sp-problem);
+  --color-neutral: var(--sp-neutral);
+  --color-proposed: var(--sp-proposed);
+  --color-series-1: var(--sp-series-1);
+  --color-series-2: var(--sp-series-2);
+  --color-series-3: var(--sp-series-3);
+  --color-series-4: var(--sp-series-4);
+  --color-series-5: var(--sp-series-5);
+  --color-series-6: var(--sp-series-6);
+  --color-series-7: var(--sp-series-7);
+  --color-series-8: var(--sp-series-8);
+  --color-skills: var(--sp-skills);
+
+  /* Fixed helpers that follow from the names above. Screens do not choose among these. */
+  --color-on-action: var(--sp-on-action);
+  --color-control: var(--sp-control);
+  --color-field: var(--sp-field);
+  --color-focus: var(--sp-focus);
+  --color-skills-ink: var(--sp-skills-ink);
+  --color-bar: var(--sp-bar);
+  --color-on-bar: var(--sp-on-bar);
+  --color-on-bar-muted: color-mix(in srgb, var(--sp-on-bar) 78%, var(--sp-bar));
+  --color-bar-line: color-mix(in srgb, var(--sp-on-bar) 28%, var(--sp-bar));
+  --color-bar-current: color-mix(in srgb, var(--sp-on-bar) 16%, var(--sp-bar));
+  --background-image-bar-rule: linear-gradient(90deg, var(--sp-bar-rule-from) 0%, var(--sp-bar-rule-mid) 50%, var(--sp-bar-rule-to) 100%);
+  --color-action-tint: color-mix(in srgb, var(--sp-action) 12%, var(--sp-panel));
+  --color-good-tint: color-mix(in srgb, var(--sp-good) 14%, var(--sp-panel));
+  --color-attention-tint: color-mix(in srgb, var(--sp-attention) 14%, var(--sp-panel));
+  --color-problem-tint: color-mix(in srgb, var(--sp-problem) 14%, var(--sp-panel));
+  --color-neutral-tint: color-mix(in srgb, var(--sp-neutral) 14%, var(--sp-panel));
+  --color-proposed-tint: color-mix(in srgb, var(--sp-proposed) 14%, var(--sp-panel));
+  --color-skills-tint: color-mix(in srgb, var(--sp-skills) 14%, var(--sp-panel));
+  --color-shade: color-mix(in srgb, var(--sp-ink) 45%, transparent);
+  /* The heat map: five steps of Series 1 only. */
+  --color-heat-0: color-mix(in srgb, var(--sp-muted) 10%, var(--sp-panel));
+  --color-heat-1: color-mix(in srgb, var(--sp-series-1) 20%, var(--sp-panel));
+  --color-heat-2: color-mix(in srgb, var(--sp-series-1) 40%, var(--sp-panel));
+  --color-heat-3: color-mix(in srgb, var(--sp-series-1) 60%, var(--sp-panel));
+  --color-heat-4: color-mix(in srgb, var(--sp-series-1) 80%, var(--sp-panel));
+  --color-heat-5: color-mix(in srgb, var(--sp-series-1) 85%, var(--sp-ink));
+  --color-on-heat: var(--sp-on-heat);
+
+  /* The three typefaces. A product loads the fonts and sets the three variables, as Authoring does today. */
+  --font-sans: var(--font-praxis), 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-display: var(--font-forge-display), 'Geist', var(--font-praxis), 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-forge-mono), 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --shadow-panel: var(--sp-shadow);
+}
+
+:root {
+  --sp-page: #ffffff;
+  --sp-panel: #ffffff;
+  --sp-ink: #0a2170;
+  --sp-muted: #5b6b77;
+  --sp-line: #dde4ec;
+  --sp-action: #8126af;
+  --sp-on-action: #ffffff;
+  --sp-good: #15803d;
+  --sp-attention: #b45309;
+  --sp-problem: #b91c1c;
+  --sp-neutral: #5b6b77;
+  --sp-proposed: #3fac95;
+  --sp-series-1: #257de0;
+  --sp-series-2: #f47230;
+  --sp-series-3: #00b894;
+  --sp-series-4: #f2a600;
+  --sp-series-5: #ee7fac;
+  --sp-series-6: #008a17;
+  --sp-series-7: #6a4ce2;
+  --sp-series-8: #ec4647;
+  --sp-skills: #f36402;
+  --sp-skills-ink: #621600;
+  --sp-control: #8597a3;
+  --sp-field: #f5f7fa;
+  --sp-focus: #2a80d0;
+  --sp-bar: #082044;
+  --sp-on-bar: #ffffff;
+  --sp-bar-rule-from: #5b21b6;
+  --sp-bar-rule-mid: #8126af;
+  --sp-bar-rule-to: #b77ae8;
+  --sp-on-heat: #ffffff;
+  --sp-shadow: 0 1px 2px rgb(10 33 112 / 0.06), 0 8px 24px -12px rgb(10 33 112 / 0.18);
+}
+
+.dark,
+[data-theme='dark'] {
+  --sp-page: #212227;
+  --sp-panel: #2c2e36;
+  --sp-ink: #e6eaee;
+  --sp-muted: #8a9ca8;
+  --sp-line: #363944;
+  --sp-action: #b87ce9;
+  --sp-on-action: #212227;
+  --sp-good: #4ade80;
+  --sp-attention: #fbbf24;
+  --sp-problem: #f87171;
+  --sp-neutral: #8a9ca8;
+  --sp-proposed: #3fac95;
+  --sp-series-1: #338ced;
+  --sp-series-2: #e76624;
+  --sp-series-3: #00a888;
+  --sp-series-4: #d28e05;
+  --sp-series-5: #e24d8b;
+  --sp-series-6: #0aac23;
+  --sp-series-7: #9887ef;
+  --sp-series-8: #eb6263;
+  --sp-skills: #f36402;
+  --sp-skills-ink: #621600;
+  --sp-control: #3a3d46;
+  --sp-field: #2a2c33;
+  --sp-focus: #5aa3e6;
+  --sp-bar: #082044;
+  --sp-on-bar: #ffffff;
+  --sp-bar-rule-from: #5b21b6;
+  --sp-bar-rule-mid: #8126af;
+  --sp-bar-rule-to: #b77ae8;
+  --sp-on-heat: #212227;
+  --sp-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 12px 32px -14px rgb(0 0 0 / 0.6);
+}

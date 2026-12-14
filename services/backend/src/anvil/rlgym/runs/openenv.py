@@ -82,7 +82,12 @@ def recipe(env, content_at_reset=False):
     `content_at_reset`: the version loads its content at reset (its record's accepts_content), so BAKED_ONLY isn't
     required."""
     r = dict(env.get("image_recipe") or {})
+    from anvil.rlgym.catalog.registry import PROBE_SPEC
+
+    probe = content_at_reset and env.get("schema_version") == PROBE_SPEC
     skip = BAKED_ONLY if content_at_reset else ()
+    if probe:
+        skip = (*skip, "qualification", "qualification.read_operation", "qualification.write_call")
     missing = [
         k
         for k in ("image_ref", "image_digest", "port", "environment_key", "qualification")
@@ -107,8 +112,8 @@ def recipe(env, content_at_reset=False):
             "The recipe's image digest differs from the released version's image_digest",
             {"recipe": r["image_digest"], "version": env["image_digest"]},
         )
-    write = q["write_call"]
-    if not isinstance(write, dict) or not write.get("operation_id"):
+    write = q.get("write_call")
+    if not probe and (not isinstance(write, dict) or not write.get("operation_id")):
         raise GymError("VALIDATION_FAILED", "qualification.write_call needs an operation_id")
     port = int(r["port"])
     if not 1 <= port <= 65535:
@@ -1054,12 +1059,65 @@ def run_checks(bridge, env, rec, readiness_body=None, qualification=None):
     return checks, (None if checks[-1]["result"] == "pass" else "environment_defect")
 
 
-def qualify(env, qualification=None):
+def _probe_checks(bridge, env, rec, probe, progress):
+    """The six V4 checks. Progress and receipts contain statuses, never probe rows or inputs."""
+    from anvil.rlgym.common import require
+
+    checks = []
+
+    def state(snapshot):
+        return snapshot["state_sha256"], snapshot.get("clock_now")
+
+    def check(name, result, reason=None):
+        entry = {"name": name, "result": result}
+        if reason:
+            entry["evidence"] = {"reason": reason}
+        checks.append(entry)
+        progress(list(checks))
+        if result == "fail":
+            raise GymError("VALIDATION_FAILED", reason or f"Check {name} failed")
+
+    wait = wait_ready(bridge, rec["ready_path"])
+    require(not admit(env, rec, wait, content_at_reset=True), "HASH_MISMATCH", "Environment identity differs")
+    try:
+        health = bridge.call("GET", rec["health_path"])
+        check("health", "pass" if health.get("status") == 200 else "fail")
+        loaded, evidence = _content_reset(bridge, probe["block"], probe["sent"])
+        check("probe_loaded", "pass" if loaded else "fail", evidence.get("reason"))
+        first = bridge.ok("GET", "/state")
+        no_write = "Not applicable: this environment has no write tool"
+        if probe["write"] is None:
+            check("write_state", "not applicable", no_write)
+            dirty = first
+        else:
+            wrote = bridge.call("POST", "/step", {"action": probe["write"]})
+            dirty = bridge.ok("GET", "/state")
+            observation = (wrote.get("body") or {}).get("observation", {})
+            changed = (
+                wrote.get("status") == 200 and observation.get("state") == "completed"
+                and state(dirty) != state(first)
+            )
+            check("write_state", "pass" if changed else "fail")
+        reset, evidence = _content_reset(bridge, probe["block"], probe["sent"])
+        after = bridge.ok("GET", "/state") if reset else {}
+        reset = reset and after["reset_generation"] == dirty["reset_generation"] + 1
+        check("reset", "pass" if reset else "fail", evidence.get("reason"))
+        if probe["write"] is None:
+            check("state_cleared", "not applicable", no_write)
+        else:
+            check("state_cleared", "pass" if state(after) == state(first) else "fail")
+        check("pending_cleared", "pass" if after["pending"] == 0 and after["writes"] == 0 else "fail")
+    except GymError:
+        return checks, "environment_defect"
+    return checks, None
+
+
+def qualify(env, qualification=None, *, probe=None, progress=None):
     """Qualify a `studio-openenv` version in a disposable container. Returns (checks, failure_class); raises
     RuntimeError or OSError on infrastructure failures (the caller retries once). `qualification`: a content-at-reset
     version's qualification content (content.qualification); None for a baked image."""
     try:
-        rec = recipe(env, content_at_reset=bool(qualification))
+        rec = recipe(env, content_at_reset=bool(qualification or probe))
         image_id = check_image(env, rec)
     except GymError as exc:
         defect = exc.code == "HASH_MISMATCH"
@@ -1077,6 +1135,8 @@ def qualify(env, qualification=None):
     bridge = None
     try:
         bridge = Bridge(container, rec["port"], time.monotonic() + READY_WAIT_S)
+        if probe is not None:
+            return _probe_checks(bridge, env, rec, probe, progress)
         return run_checks(bridge, env, rec, qualification=qualification)
     finally:
         if bridge:

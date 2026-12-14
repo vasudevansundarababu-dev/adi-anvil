@@ -14,6 +14,8 @@ from anvil.rlgym.common import GymError, all_workspaces, emit, new_id, set_scope
 from anvil.rlgym.integrations import registry_get, studio_url
 
 CONSUMER = "rlgym-catalog"
+PROBE_SPEC = "adi.utility.environment.v2"
+SEED_FIELDS = {"seed_ref", "seed_sha256", "seed_family"}
 IDENTITY = [
     "id",
     "contract_id",
@@ -23,6 +25,7 @@ IDENTITY = [
     "seed_ref",
     "seed_sha256",
     "seed_family",
+    "schema_version",
 ]
 
 
@@ -53,6 +56,7 @@ VERSION_FIELDS = [
     "release_id",
     "released_at",
     "reset_strategy",
+    "schema_version",
 ]
 STATE_EVENTS = {
     "version.qualified": "qualified",
@@ -65,12 +69,17 @@ STATE_EVENTS = {
 
 
 def _identity_conflict(existing, v):
-    return [f for f in IDENTITY if str(existing.get(f)) != str(v.get(f))]
+    fields = IDENTITY
+    if existing.get("schema_version") == v.get("schema_version") == PROBE_SPEC:
+        fields = [field for field in IDENTITY if field not in SEED_FIELDS]
+    return [f for f in fields if str(existing.get(f)) != str(v.get(f))]
 
 
 def _upsert_version(c, v, seq, state, reg):
     """Insert a version, or confirm it. A different registry may confirm a mirrored version only with the same
     identity; anything else is a conflict, recorded and never applied (released versions are final)."""
+    if v.get("schema_version") == PROBE_SPEC and SEED_FIELDS.intersection(v):
+        return ["V4 versions must omit seed identity"]
     existing = c.execute(
         "SELECT * FROM catalog.environment_versions WHERE id=%s", (v["id"],)
     ).fetchone()
@@ -244,6 +253,8 @@ def apply_event(c, ev, via):
                WHERE id=%s AND (registry<>%s OR state_seq < %s)""",
             (STATE_EVENTS[kind], data.get("reason"), seq, reg, vid, reg, seq),
         )
+        if data["version"].get("schema_version") == PROBE_SPEC:
+            return True
         for ws in all_workspaces(c):
             set_scope(c, ws["id"])
             projects.reselect_all(
@@ -491,6 +502,8 @@ def qualify(version_id, requested_by="registry", attempt=1):
         ).fetchone()
     if not v:
         raise GymError("NOT_FOUND", "Version not in the registry mirror")
+    if v.get("schema_version") == PROBE_SPEC:
+        raise GymError("VALIDATION_FAILED", "Use Make environment ready for a V4 environment")
     from anvil.rlgym.integrations import loopback
     from anvil.rlgym.runs import openenv
 

@@ -8,6 +8,7 @@ import { GymApiError, get, send, short, startAction, when, wsBase } from './api'
 import { Keys, Models } from './Models';
 import { PageHelp } from './help';
 import { CompiledChecks, type CompiledTemplateView } from './CompiledChecks';
+import { EnvironmentReadiness } from './EnvironmentReadiness';
 import { labelOf } from './RLGym';
 import { templateTitle } from './templateTitle';
 import {
@@ -205,6 +206,7 @@ function Environments() {
   const { data, error } = useData<any>(`${wsBase(ws)}/catalog/environments?${lq.params}`);
   return (
     <>
+      <EnvironmentReadiness />
       <div className="toolbar">
         <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search environments" />
         <label>
