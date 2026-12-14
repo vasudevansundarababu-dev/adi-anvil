@@ -67,7 +67,7 @@ class Package(export_v3.Document):
     workspace: str
 
 
-def verify(ctx, project_id, command, document):
+def verify(ctx, project_id, command, document, *, delivery=False):
     try:
         package = Package.model_validate(document)
     except ValidationError:
@@ -103,7 +103,11 @@ def verify(ctx, project_id, command, document):
             "HASH_MISMATCH",
             "An approved submission does not match the published procedure or its digest",
         )
-    publication = integrations.studio_v4_publication(package.template.release_id)
+    publication = (
+        integrations.studio_v4_publication(package.template.release_id, check_link=True)
+        if delivery
+        else integrations.studio_v4_publication(package.template.release_id)
+    )
     try:
         handoff, receipt = publication["handoff"], publication["receipt"]
         released = {
@@ -136,8 +140,8 @@ def verify(ctx, project_id, command, document):
     return package, publication
 
 
-def pull(ctx, project_id, command, document):
-    package, publication = verify(ctx, project_id, command, document)
+def pull(ctx, project_id, command, document, *, delivery=False):
+    package, publication = verify(ctx, project_id, command, document, delivery=delivery)
     c, ws = ctx.c, ctx.ws
     template = package.template
     previous = c.execute(
@@ -222,7 +226,12 @@ def pull(ctx, project_id, command, document):
             )
         )
     result = export_v3._store_receipt(
-        ctx, project_id, command.export_sha256, changes, "project.v4_export_pulled"
+        ctx,
+        project_id,
+        command.export_sha256,
+        changes,
+        "project.v4_export_received" if delivery else "project.v4_export_pulled",
+        push_bytes=True,
     )
     c.execute(
         """INSERT INTO projects.v4_export_snapshots(workspace_id,project_id,export_id,document,publication)

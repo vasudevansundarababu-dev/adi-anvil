@@ -120,3 +120,7 @@ Arriving strip, receipt display, tests and screenshot remain pending.
 **Principles check.** P12–P14 preserve the owner's Export and the service
 handoff boundary. P20 records what was verified from source. P21–P22 keep
 credential selection with the owner. P24 keeps browser checks local.
+
+**A-412 decision.** Build and verify with fixtures. The owner runs the
+build-only peer provisioning step. Build credential setup and rollout remain
+with the owner and coordinator.

@@ -119,3 +119,9 @@ journeys passed. Missing declarations, immutable owner changes and retroactive s
 relabeling are blocked; exact dataset/run provenance and bounded row lineage verified.
 Non-synthetic policy permutations tested without storing fictional partner records.
 Fresh/repeated migrations001–018 passed. Rights/privacy review and live dispatch not run.
+
+## D-77 Part 2 step 1
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| REQ-A06 | `test_req_a06_d77_push_refusal_retry_and_deduplication`, `test_req_a06_d77_catches_eight_missed_exports`, `test_req_a06_d77_missing_links_are_explicit` | Scratch PostgreSQL passed. Local Projects browser fixture verified the Arriving states and the Retry transition. The eight build exports await rollout. |

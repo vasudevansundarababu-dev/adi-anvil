@@ -2766,3 +2766,9 @@ The isolated build accepts its Keycloak realm session, applies only the RL Admin
 ## I9b environment readiness
 
 Admin → Environments shows arrived projects, Studio compile and image progress, and the six qualification checks. The Gym verifies Studio's recorded local image digest and qualifies it in an isolated episode. Migration 107 supports data-free V4 identities alongside the legacy seed constraint. Scratch PostgreSQL, in-process engine probes, Next build, typecheck and local mocked browser evidence are recorded in Checkpoint 16. The signed-in owner walkthrough remains pending.
+
+## D-77 Part 2 step 1
+
+Authoring V4 exports arrive through the authenticated push intake. The Gym verifies the canonical bytes, uses the existing publication and project admission checks, and sends the verified receipt bytes to Authoring. Migration 108 adds a workspace-scoped arrival queue. Startup and three-minute checks find missed exports. Projects shows the arrival state and gives the workspace Admin Retry on refusals. The scratch database, 12 contract cases and a local mocked browser check covered this flow. The build restart and its saved exports remain pending. Full evidence and rollout notes are in Checkpoint 17.
+
+**Principles check.** P1–P11 and P19 preserve the template, environment, data, suite and scoring rules. P12–P16 keep Export with the person and make delivery a generic product action. P17–P18 use the existing screen controls. P20–P24 keep verification local and owner provisioning separate.

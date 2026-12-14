@@ -247,9 +247,11 @@ async def gym_error(request, exc):
 @app.on_event("startup")
 def rlgym_startup():
     from anvil.rlgym.catalog import environment_readiness
+    from anvil.rlgym.projects import arrivals
     from anvil.rlgym.results import jobs as report_jobs
 
     start_dispatcher()
+    arrivals.start()
     environment_readiness.start()
     start_runner()
     start_verification_runner()

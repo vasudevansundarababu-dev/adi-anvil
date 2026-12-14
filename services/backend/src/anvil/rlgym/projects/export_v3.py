@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveInt, StringConstraint
 
 from anvil.rlgym import integrations
 from anvil.rlgym.common import GymError, audit, emit, require
-from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.plugins.contract import jcs, jcs_sha256
 
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 Label = Annotated[str, StringConstraints(min_length=1, max_length=200)]
@@ -480,7 +480,23 @@ def pull(ctx, project_id, command):
     return _store_receipt(ctx, project_id, digest, changes, "project.v3_export_pulled")
 
 
-def _store_receipt(ctx, project_id, digest, changes, audit_event):
+def queue_v4_receipt(ctx, doc):
+    emit(
+        ctx.c,
+        ctx.ws,
+        "forge.v4_export_receipt",
+        doc["receipt_id"],
+        {
+            "export_sha256": doc["export_sha256"],
+            "receipt_id": doc["receipt_id"],
+            "receipt_sha256": jcs_sha256(doc),
+            "receipt_bytes": jcs(doc),
+        },
+        destination="forge",
+    )
+
+
+def _store_receipt(ctx, project_id, digest, changes, audit_event, *, push_bytes=False):
     c, ws = ctx.c, ctx.ws
     counts = {key: changes.count(key) for key in ("imported", "superseding", "unchanged")}
     disposition = (
@@ -512,6 +528,9 @@ def _store_receipt(ctx, project_id, digest, changes, audit_event):
         "receipt_id": doc["receipt_id"],
         "receipt_sha256": computed,
     }
-    emit(c, ws, "forge.export_receipt", doc["receipt_id"], notification, destination="forge")
+    if push_bytes:
+        queue_v4_receipt(ctx, doc)
+    else:
+        emit(c, ws, "forge.export_receipt", doc["receipt_id"], notification, destination="forge")
     audit(c, ws, ctx.actor, audit_event, project_id, details=notification)
     return {"receipt": doc, "receipt_sha256": computed}

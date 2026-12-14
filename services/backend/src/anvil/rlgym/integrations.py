@@ -148,7 +148,15 @@ CONTENT_OWNERS = {
 
 
 def _content_read(
-    owner, path, what, timeout, *, exact_sha256=None, signoff_sha256=None, revision_sha256=None
+    owner,
+    path,
+    what,
+    timeout,
+    *,
+    exact_sha256=None,
+    signoff_sha256=None,
+    revision_sha256=None,
+    check_studio_link=False,
 ):
     """One read of an owner's API: the document, as JSON. NOT_FOUND when the
     owner has none; HASH_MISMATCH when it holds a body that no longer matches its hash; the owner's unavailability code
@@ -163,6 +171,12 @@ def _content_read(
         raise GymError(
             unavailable, f"{name} is not answering; try again", {"cause": type(exc).__name__}
         ) from None
+    if check_studio_link and r.status_code in (401, 403):
+        raise GymError(
+            "FORBIDDEN",
+            "Studio refused the RL Gym publication link. Check RLGYM_ANVIL_KEY, "
+            "UTILITY_RLGYM_INBOUND_KEY_REF and UTILITY_RLGYM_TENANT_ID.",
+        )
     if r.status_code == 404:
         raise GymError("NOT_FOUND", f"{name} has no {what}")
     if r.status_code == 409:
@@ -381,9 +395,13 @@ def studio_compile_get(resource, sha256, timeout=15):
     return _content_read("studio", f"/api/v1/{resource}/{sha256}", resource, timeout)
 
 
-def studio_v4_publication(release_id):
+def studio_v4_publication(release_id, *, check_link=False):
     return _content_read(
-        "studio", f"/api/v1/registry/v4/publications/{release_id}", "V4 publication", 15
+        "studio",
+        f"/api/v1/registry/v4/publications/{release_id}",
+        "V4 publication",
+        15,
+        check_studio_link=check_link,
     )
 
 
@@ -391,6 +409,13 @@ def authoring_project_export(project_id, digest):
     _require_digest(digest)
     path = f"/api/v1/integrations/anvil/exports/projects/{quote(str(project_id), safe='')}/{digest}"
     return _content_read("authoring", path, "project export", 15, exact_sha256=digest)
+
+
+def authoring_v4_exports(workspace, after):
+    query = urlencode({"workspace": workspace, **({"after": after} if after else {})})
+    return _content_read(
+        "authoring", f"/api/v1/integrations/anvil/exports/v4?{query}", "V4 exports", 15
+    )
 
 
 def authoring_plan_sources(project_id, bundle_sha256, policy_pin, values_pin):
@@ -503,6 +528,7 @@ DESTINATIONS = {
     ),
     "forge.run_review": ("forge", None),
     "forge.export_receipt": ("forge", "/api/v1/integrations/rl-gym/export-receipts"),
+    "forge.v4_export_receipt": ("forge", "/api/v1/integrations/rl-gym/export-receipts"),
 }
 
 
@@ -555,12 +581,18 @@ def deliver(row):
             "X-ADI-Signature": sign(os.environ.get("RLGYM_REGISTRY_WEBHOOK_SECRET", ""), ts, raw),
         },
         authoring=(
-            row["topic"] == "forge.export_receipt"
+            row["topic"] in ("forge.export_receipt", "forge.v4_export_receipt")
             and dest == "forge"
             and not body.get("_base")
             and path == DESTINATIONS["forge.export_receipt"][1]
         ),
     )
+    if row["topic"] == "forge.v4_export_receipt":
+        from anvil.rlgym.projects.arrivals import require_authoring_link
+
+        require_authoring_link()
+        headers["Idempotency-Key"] = payload["receipt_id"]
+        headers["X-ADI-Content-SHA256"] = payload["receipt_sha256"]
     with httpx.Client(timeout=10, trust_env=False) as client:
         r = client.post(base + path, content=raw, headers=headers)
     if r.status_code >= 300:
@@ -570,7 +602,7 @@ def deliver(row):
     return r.json() if r.content else {}
 
 
-def dispatch_once(limit=50):
+def dispatch_once(limit=50, topic=None):
     """Deliver pending external outbox rows in order. Each row is delivered at most once successfully; failures
     stay pending with the error recorded and are retried (Idempotency-Key = outbox id)."""
     from anvil.rlgym.catalog import inbox
@@ -580,8 +612,9 @@ def dispatch_once(limit=50):
         rows = c.execute(
             """SELECT * FROM infra.outbox WHERE published_at IS NULL AND destination <> 'internal' AND attempts < 20
                AND NOT refused AND (next_attempt_at IS NULL OR next_attempt_at <= now())
+               AND topic = COALESCE(%s, topic)
                ORDER BY created_at LIMIT %s FOR UPDATE SKIP LOCKED""",
-            (limit,),
+            (topic, limit),
         ).fetchall()
         for row in rows:
             try:

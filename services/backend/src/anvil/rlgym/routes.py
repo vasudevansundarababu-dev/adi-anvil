@@ -34,7 +34,7 @@ from anvil.rlgym.common import (
     verify_signature,
 )
 from anvil.rlgym.plugins.contract import jcs
-from anvil.rlgym.projects import export_v3, export_v4
+from anvil.rlgym.projects import arrivals, export_v3, export_v4
 from anvil.rlgym.projects import service as projects
 from anvil.rlgym.v3.archive import (
     require_writable_project,
@@ -174,6 +174,60 @@ def routes():
             return ok(todo.list_open(ctx.c, ctx.ws, ctx.actor), request)
 
     # --- projects (A-04 and views) -----------------------------------------------------------------------------
+    @r.post(W + "/v4-export-arrivals/{authoring_id}/{digest}", status_code=202)
+    async def receive_v4_export(
+        ws: str, authoring_id: UUID, digest: export_v3.Digest, request: Request
+    ):
+        arrivals.require_push_link(ws)
+        raw = await request.body()
+
+        def receive():
+            with scope(request, ws, services=FORGE, people=False) as ctx:
+                result = arrivals.receive(
+                    ctx,
+                    authoring_id,
+                    digest,
+                    request.headers.get("X-ADI-Content-SHA256"),
+                    request.headers.get("Idempotency-Key"),
+                    raw,
+                )
+                if result["state"] == "refused":
+                    raise GymError(result["code"], result["message"])
+                return ok(result, request, 202)
+
+        return await run_in_threadpool(receive)
+
+    @r.get(W + "/v4-export-arrivals")
+    def list_v4_arrivals(ws: str, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(
+                {"items": arrivals.list_arriving(ctx), "link_error": arrivals.link_error(ws)},
+                request,
+            )
+
+    @r.post(W + "/v4-export-arrivals/{authoring_id}/{digest}/retry", status_code=202)
+    def retry_v4_arrival(
+        ws: str,
+        authoring_id: UUID,
+        digest: export_v3.Digest,
+        request: Request,
+        body: dict = Body(default_factory=dict),
+    ):
+        with scope(request, ws) as ctx:
+            ctx.actor.require_person()
+            require(
+                ctx.actor.profile == "admin",
+                "FORBIDDEN",
+                "Only a workspace Admin may retry an export.",
+            )
+            require(not body, "VALIDATION_FAILED", "Retry takes an empty JSON object.")
+            arrivals.lock(ctx, authoring_id)
+            return ok(
+                idempotent(ctx, request, body, lambda: arrivals.retry(ctx, authoring_id, digest)),
+                request,
+                202,
+            )
+
     @r.post(W + "/projects/{pid}/exports", status_code=201)
     def receive_export(
         ws: str, pid: str, request: Request, body: dict = Body(default_factory=dict)
@@ -243,7 +297,9 @@ def routes():
         export_sha256: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")],
     ):
         with scope(request, ws, services=FORGE, people=False) as ctx:
-            result = export_v3.receipt(ctx.c, ctx.ws, pid, export_sha256)
+            result = export_v3.receipt(
+                ctx.c, ctx.ws, pid, export_sha256
+            ) or arrivals.refused_receipt(ctx, pid, export_sha256)
             require(result, "NOT_FOUND", "No verified receipt for this Authoring export")
             return Response(
                 jcs(result["receipt"]),
@@ -390,13 +446,19 @@ def routes():
             return ok(environment_readiness.list_projects(ctx), request)
 
     @r.post(W + "/catalog/environment-readiness/{pid}/{vid}", status_code=202)
-    def make_environment_ready(ws: str, request: Request, pid: str, vid: UUID, body: dict = Body(default_factory=dict)):
+    def make_environment_ready(
+        ws: str, request: Request, pid: str, vid: UUID, body: dict = Body(default_factory=dict)
+    ):
         with scope(request, ws) as ctx:
             ctx.actor.require_person()
             require(ctx.actor.profile == "admin", "FORBIDDEN", "Admin only")
 
             def enqueue():
-                require(not body, "VALIDATION_FAILED", "The selected environment is already in the request path")
+                require(
+                    not body,
+                    "VALIDATION_FAILED",
+                    "The selected environment is already in the request path",
+                )
                 return environment_readiness.enqueue(ctx, pid, str(vid))
 
             key = request.headers.get("idempotency-key")

@@ -2,7 +2,9 @@
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
+import { Button } from '../../../vendor/screen-parts/src/ui';
+import { Message } from '../../../vendor/screen-parts/src/widgets/message';
 import { GymApiError, HELD_VERSIONS, at, send, short, when, wsBase } from './api';
 import { SuiteEditor, SuitesTab } from './Suites';
 import {
@@ -84,7 +86,7 @@ export function ProjectsList() {
   const [q, setQ] = useState('');
   const [state, setState] = useState('');
   const params = new URLSearchParams({ ...(q ? { q } : {}), ...(state ? { state } : {}) });
-  const { data, error } = useData<any>(`${wsBase(ws)}/projects?${params}`);
+  const { data, error, reload } = useData<any>(`${wsBase(ws)}/projects?${params}`);
   const list = useClientList<any>(data?.items, {
     name: 'projects',
     text: (p) => `${p.name} ${p.project_id}`,
@@ -111,6 +113,7 @@ export function ProjectsList() {
         </label>
       </div>
       <PageHelp page="projects" />
+      <Arriving refreshProjects={reload} />
       <Loading data={data} error={error}>
         {() => (
           <div className="table-wrap">
@@ -196,6 +199,72 @@ export function ProjectsList() {
         )}
       </Loading>
     </main>
+  );
+}
+
+type Arrival = {
+  authoring_project_id: string;
+  export_sha256: string;
+  project_id: string | null;
+  label: string;
+  state: 'received' | 'receiving' | 'refused';
+  message: string | null;
+};
+
+function Arriving({ refreshProjects }: { refreshProjects: () => void }) {
+  const { ws, me } = useGym();
+  const path = `${wsBase(ws)}/v4-export-arrivals`;
+  const { data, error, reload } = useData<{ items: Arrival[]; link_error: string | null }>(path);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [failure, setFailure] = useState<GymApiError | null>(null);
+  const received = data?.items.filter((item) => item.state === 'received').map((item) => item.export_sha256).join(',');
+  useEffect(() => {
+    const timer = window.setInterval(reload, 5_000);
+    return () => window.clearInterval(timer);
+  }, [reload]);
+  useEffect(() => {
+    if (received) refreshProjects();
+  }, [received, refreshProjects]);
+
+  async function retry(item: Arrival) {
+    setBusy(item.export_sha256);
+    setFailure(null);
+    try {
+      await send('POST', `${path}/${item.authoring_project_id}/${item.export_sha256}/retry`, {});
+      reload();
+    } catch (e) {
+      setFailure(e as GymApiError);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <section className="card" aria-labelledby="arriving-title">
+      <h3 id="arriving-title">Arriving</h3>
+      {data?.link_error && <Message kind="warning" title={data.link_error} />}
+      <Failure error={failure} />
+      <Loading data={data} error={error}>
+        {() => data?.items.length ? (
+          <ul>
+            {data.items.map((item) => (
+              <li className="row" key={item.export_sha256}>
+                {item.project_id && item.state === 'received'
+                  ? <Link className="link" href={`/gym/projects/${item.project_id}`}>{item.label}</Link>
+                  : <span>{item.label}</span>}
+                <Badge
+                  state={{ received: 'ready', receiving: 'progress', refused: 'blocked' }[item.state]}
+                  label={{ received: 'Received', receiving: 'Receiving', refused: 'Refused' }[item.state]}
+                />
+                {item.message && <span>{item.message}</span>}
+                {item.state === 'refused' && me.profile === 'admin' &&
+                  <Button disabled={busy !== null} onClick={() => void retry(item)}>Retry</Button>}
+              </li>
+            ))}
+          </ul>
+        ) : <small>No exports have arrived yet.</small>}
+      </Loading>
+    </section>
   );
 }
 

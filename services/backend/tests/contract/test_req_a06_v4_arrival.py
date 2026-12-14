@@ -1,4 +1,6 @@
+import json
 import os
+from contextlib import contextmanager
 from copy import deepcopy
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -6,12 +8,16 @@ from uuid import UUID, uuid4
 import httpx
 import psycopg
 import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 
-from anvil.rlgym import integrations
+from anvil.rlgym import common, integrations
 from anvil.rlgym.common import Actor, Ctx, GymError
 from anvil.rlgym.plugins.contract import jcs, jcs_sha256
-from anvil.rlgym.projects import export_v3, export_v4, service
+from anvil.rlgym.projects import arrivals, export_v3, export_v4, service
+from anvil.rlgym.routes import routes
 from anvil.rlgym.suites import service as suites
 
 
@@ -136,6 +142,7 @@ def test_req_a06_v4_arrival_saves_one_receipt_and_keeps_approvals_private(export
     assert target.hostname == "127.0.0.1" and target.port not in (5432, 5442, 5542, 55441, 55442)
     assert target.path.startswith("/i9_scratch_") and not target.query
     document, publication = export_pair
+    document["workspace"] = f"fixture-{uuid4().hex[:12]}"
     start = command_for(document)
     project = f"prj_{start.authoring_project_id.hex}"
     ws = uuid4()
@@ -184,7 +191,7 @@ def test_req_a06_v4_arrival_saves_one_receipt_and_keeps_approvals_private(export
         assert first["receipt_sha256"] == jcs_sha256(first["receipt"])
         assert (
             c.execute(
-                "SELECT count(*) AS n FROM infra.outbox WHERE workspace_id=%s AND topic='forge.export_receipt'",
+                "SELECT count(*) AS n FROM infra.outbox WHERE workspace_id=%s AND topic='forge.v4_export_receipt'",
                 (ws,),
             ).fetchone()["n"]
             == 1
@@ -230,3 +237,241 @@ def test_req_a06_v4_arrival_saves_one_receipt_and_keeps_approvals_private(export
         assert (
             c.execute("SELECT count(*) AS n FROM projects.v4_export_snapshots").fetchone()["n"] == 0
         )
+
+
+@pytest.fixture
+def d77_routes(monkeypatch):
+    dsn = os.environ.get("I9_GYM_SCRATCH_URL")
+    if not dsn:
+        pytest.skip("Requires the I9 isolated PostgreSQL fixture")
+    target = urlsplit(dsn)
+    assert target.hostname == "127.0.0.1" and target.port not in (
+        5432,
+        5442,
+        5542,
+        55441,
+        55442,
+        55443,
+    )
+    assert target.path.startswith("/i9_scratch_") and not target.query
+    ws, admin, engineer = uuid4(), uuid4(), uuid4()
+    slug = f"fixture-{ws.hex[:12]}"
+    with psycopg.connect(dsn, row_factory=dict_row) as c:
+        c.execute(
+            "INSERT INTO admin.workspaces(id,slug,name,tier) VALUES (%s,%s,'Fixture','dev')",
+            (ws, slug),
+        )
+        for user, profile in [(admin, "admin"), (engineer, "rl_engineer")]:
+            c.execute(
+                """INSERT INTO admin.users(id,workspace_id,email,name,profile,status)
+                   VALUES (%s,%s,%s,'Fixture',%s,'active')""",
+                (user, ws, f"{user}@example.test", profile),
+            )
+
+    @contextmanager
+    def connect():
+        with psycopg.connect(dsn, row_factory=dict_row) as c:
+            c.execute("SET LOCAL ROLE anvil_app")
+            yield c
+
+    monkeypatch.setattr(common, "_connect", connect)
+    monkeypatch.setattr(
+        common,
+        "_session_identity",
+        lambda req: {
+            "id": engineer if req.headers.get("X-Fixture-Engineer") else admin,
+            "name": "Fixture",
+        },
+    )
+    for key, value in {
+        "RLGYM_WORKSPACE": slug,
+        "RLGYM_FORGE_URL": "http://127.0.0.1:8212",
+        "RLGYM_STUDIO_URL": "http://127.0.0.1:8211",
+        "RLGYM_ANVIL_KEY": "fixture-studio",
+        "RLGYM_FORGE_CLIENT_KEY": "fixture-forge",
+        "RLGYM_AUTHORING_ANVIL_KEY": "fixture-authoring",
+    }.items():
+        monkeypatch.setenv(key, value)
+    app = FastAPI()
+    app.include_router(routes())
+
+    @app.exception_handler(GymError)
+    async def error(_request: Request, exc: GymError):
+        return JSONResponse(
+            {"error": {"code": exc.code, "message": exc.message}}, status_code=exc.status
+        )
+
+    with TestClient(app) as client:
+        yield client, {"id": ws, "slug": slug}, f"/api/v1/workspaces/{slug}/v4-export-arrivals"
+
+
+def test_req_a06_d77_push_refusal_retry_and_deduplication(export_pair, d77_routes, monkeypatch):
+    client, workspace, path = d77_routes
+    document, publication = export_pair
+    document["workspace"] = workspace["slug"]
+    digest = jcs_sha256(document)
+    url = f"{path}/{document['project_id']}/{digest}"
+    raw = jcs(document).encode()
+    headers = {
+        "Authorization": "Bearer fixture-forge",
+        "Idempotency-Key": digest,
+        "X-ADI-Content-SHA256": digest,
+    }
+    assert client.post(url, content=raw).status_code == 401
+    assert (
+        client.post(url, content=raw, headers={**headers, "Idempotency-Key": "other"}).status_code
+        == 409
+    )
+    assert client.post(url, content=raw + b" ", headers=headers).status_code == 422
+    assert client.post(url, content=raw, headers=headers).json()["data"]["state"] == "receiving"
+    assert client.get(path).json()["data"]["items"][0]["state"] == "receiving"
+    assert (
+        client.post(url + "/retry", json={}, headers={"Idempotency-Key": "too-early"}).status_code
+        == 409
+    )
+    invalid = deepcopy(publication)
+    invalid["receipt"]["authoring"]["template_version_id"] = str(uuid4())
+    monkeypatch.setattr(integrations, "studio_v4_publication", lambda _, **_kwargs: invalid)
+    arrivals.process(workspace)
+    refusal = client.get(path).json()["data"]["items"][0]
+    assert refusal["state"] == "refused"
+    assert (
+        refusal["message"] == "Studio's verified V4 publication does not match the Authoring export"
+    )
+    assert (
+        client.post(url, content=raw, headers=headers).json()["error"]["message"]
+        == refusal["message"]
+    )
+    receipt_url = (
+        f"/api/v1/workspaces/{workspace['slug']}/projects/"
+        f"prj_{UUID(document['project_id']).hex}/exports/{digest}/receipt"
+    )
+    repaired = client.get(receipt_url, headers=headers)
+    assert repaired.json()["message"] == refusal["message"]
+    assert repaired.headers["X-ADI-Content-SHA256"] == jcs_sha256(repaired.json())
+    assert (
+        client.post(url + "/retry", json={}, headers={"X-Fixture-Engineer": "yes"}).status_code
+        == 403
+    )
+    monkeypatch.setattr(integrations, "studio_v4_publication", lambda _, **_kwargs: publication)
+    retry = {"Idempotency-Key": "retry-once"}
+    assert client.post(url + "/retry", json={}, headers=retry).status_code == 202
+    arrivals.process(workspace)
+    assert client.post(url + "/retry", json={}, headers=retry).status_code == 202
+    assert (
+        client.post(
+            url + "/retry", json={}, headers={"Idempotency-Key": "already-done"}
+        ).status_code
+        == 409
+    )
+    received = client.post(url, content=raw, headers=headers).json()["data"]
+    assert received["state"] == "received"
+    assert client.post(url, content=raw, headers=headers).json()["data"] == received
+    with common.system_scope(workspace["id"]) as c:
+        assert (
+            c.execute("SELECT count(*) AS n FROM projects.v4_export_snapshots").fetchone()["n"] == 1
+        )
+        outbox = c.execute(
+            """SELECT * FROM infra.outbox WHERE workspace_id=%s AND topic='forge.v4_export_receipt'
+               ORDER BY created_at""",
+            (workspace["id"],),
+        ).fetchall()
+    calls = []
+    http = httpx.Client
+
+    def receipt_peer(request):
+        assert request.url.path == "/api/v1/integrations/rl-gym/export-receipts"
+        assert request.headers["Authorization"] == "Bearer fixture-authoring"
+        body = json.loads(request.content)
+        receipt = json.loads(body["receipt_bytes"])
+        assert request.headers["Idempotency-Key"] == receipt["receipt_id"]
+        assert (
+            request.headers["X-ADI-Content-SHA256"] == jcs_sha256(receipt) == body["receipt_sha256"]
+        )
+        assert body["receipt_bytes"] == jcs(receipt)
+        calls.append(receipt)
+        return httpx.Response(201, json={})
+
+    monkeypatch.setattr(
+        integrations.httpx,
+        "Client",
+        lambda **kwargs: http(transport=httpx.MockTransport(receipt_peer), **kwargs),
+    )
+    assert len(outbox) == 2
+    assert integrations.dispatch_once(topic="forge.v4_export_receipt") >= 2
+    assert integrations.dispatch_once(topic="forge.v4_export_receipt") == 0
+    receipts = [receipt for receipt in calls if receipt["export_sha256"] == digest]
+    assert [row["state"] for row in receipts] == ["refused", "imported"]
+    assert receipts[0]["message"] == refusal["message"]
+    assert receipts[1] == received["receipt"]
+
+
+def test_req_a06_d77_catches_eight_missed_exports(export_pair, d77_routes, monkeypatch):
+    client, workspace, path = d77_routes
+    base, publication = export_pair
+    documents = {}
+    for number in range(8):
+        document = {
+            **deepcopy(base),
+            "project_id": str(uuid4()),
+            "workspace": workspace["slug"],
+            "project_name": f"Fixture project {number + 1}",
+        }
+        documents[jcs_sha256(document)] = document
+    listing = [
+        {"project_id": doc["project_id"], "export_sha256": digest}
+        for digest, doc in documents.items()
+    ]
+    cursor = str(uuid4())
+    reads = []
+    http = httpx.Client
+
+    def peer(request):
+        if request.url.port == 8211:
+            assert request.headers["Authorization"] == "Bearer fixture-studio"
+            return httpx.Response(200, json=publication)
+        assert request.headers["Authorization"] == "Bearer fixture-authoring"
+        if request.url.path.endswith("/exports/v4"):
+            assert request.url.params["workspace"] == workspace["slug"]
+            page = (
+                {"items": listing[4:], "next": None}
+                if request.url.params.get("after") == cursor
+                else {
+                    "items": listing[:4],
+                    "next": cursor,
+                }
+            )
+            return httpx.Response(200, json=page)
+        digest = request.url.path.rsplit("/", 1)[-1]
+        reads.append(digest)
+        assert request.url.path.split("/")[-2] == documents[digest]["project_id"]
+        return httpx.Response(
+            200, content=jcs(documents[digest]), headers={"X-ADI-Content-SHA256": digest}
+        )
+
+    monkeypatch.setattr(
+        integrations.httpx,
+        "Client",
+        lambda **kwargs: http(transport=httpx.MockTransport(peer), **kwargs),
+    )
+    arrivals.discover(workspace)
+    assert [item["state"] for item in client.get(path).json()["data"]["items"]] == ["receiving"] * 8
+    arrivals.process(workspace)
+    arrivals.discover(workspace)
+    arrivals.process(workspace)
+    assert sorted(reads) == sorted(documents)
+    assert [item["state"] for item in client.get(path).json()["data"]["items"]] == ["received"] * 8
+
+
+def test_req_a06_d77_missing_links_are_explicit(export_pair, d77_routes, monkeypatch):
+    client, workspace, path = d77_routes
+    document, _ = export_pair
+    document["workspace"] = workspace["slug"]
+    digest = jcs_sha256(document)
+    url = f"{path}/{document['project_id']}/{digest}"
+    monkeypatch.delenv("RLGYM_FORGE_CLIENT_KEY")
+    result = client.post(url, content=jcs(document))
+    assert result.json()["error"]["message"] == "The export intake needs RLGYM_FORGE_CLIENT_KEY."
+    monkeypatch.setenv("RLGYM_FORGE_CLIENT_KEY", "fixture-forge")
+    monkeypatch.delenv("RLGYM_ANVIL_KEY")
+    assert "RLGYM_ANVIL_KEY" in client.get(path).json()["data"]["link_error"]
