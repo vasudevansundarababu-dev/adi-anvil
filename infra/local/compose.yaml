@@ -26,7 +26,7 @@ services:
       - "127.0.0.1:${ANVIL_NEO4J_BOLT_PORT:-7688}:7687"
     volumes: ["adi-anvil-neo4j:/data"]
   keycloak:
-    image: quay.io/keycloak/keycloak:26.3.5@sha256:357829ec7c4693397533035092ad13b0644bcc95ded311f33a3738c4d9e9bdba
+    image: quay.io/keycloak/keycloak:26.8.2-4@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
     command: [start-dev, --import-realm]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: anvil-bootstrap
