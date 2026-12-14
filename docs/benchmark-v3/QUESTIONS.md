@@ -82,3 +82,41 @@ git grep -n -e 'def reset' -e environment_spec -e spec_sha256 f2f055d9 -- servic
 No suite, proof, or fourth-check result is issued from these inputs. Keep the
 suite and C5 views pending under CODEX-RULES §6 while the owner settles the
 source of the missing inputs.
+
+## Q-D77-BUILD-PEERS · A-411
+
+Which already-issued peer credential references should the C4 build use for
+Authoring-to-Gym export delivery and Gym-to-Authoring receipt delivery and
+export discovery? Please identify the approved build credential references and
+workspace/client bindings without sending secret values.
+
+The build launcher sets the peer URLs and workspace in
+`comms/owner-steps/c4_build.py:96–170`. The startup path passes the explicit
+environment to each process (`c4_build.py:186–252,720–745`).
+`comms/owner-steps/c4-setup.py:400–433,481–514,756–794` adds browser OIDC and
+the Studio release peer settings. These paths provide neither export peer
+credential. Authoring's `apps/api/src/config.ts:126,295` defaults the Forge
+client key to empty. Gym's
+`services/backend/src/anvil/rlgym/common.py:129–148` verifies the matching
+Forge key. Gym's `services/backend/src/anvil/rlgym/integrations.py:51–57,542–561`
+uses its Authoring bearer for receipts and uses the shared Anvil setting as its
+existing fallback. Authoring checks a scoped ANVIL caller
+(`apps/api/src/auth/rbac.ts:34–65`,
+`apps/api/src/routes/benchmark.ts:512–587`). The pilot uses separate bindings.
+The Gym's existing publication check also reads Studio with the shared Anvil
+bearer (`integrations.py:51–57,384–387`), so the build needs its approved
+Gym-to-Studio binding to preserve that check.
+
+Checked the launcher with
+`rg -n 'RLGYM_|ANVIL_|build_environments|env=|saved_i3_peer_settings' c4_build.py c4-setup.py`
+in `comms/owner-steps` and checked the two product routes and credential
+lookups with `git show` and `git grep` on the respective
+`origin/automation/v3-build` heads. The reviewed launcher leaves these
+bindings unset. Any separate runtime provisioning is unverified.
+
+D-77 Part 2 step 1 is held at the credential check. The push paths, safety net,
+Arriving strip, receipt display, tests and screenshot remain pending.
+
+**Principles check.** P12–P14 preserve the owner's Export and the service
+handoff boundary. P20 records what was verified from source. P21–P22 keep
+credential selection with the owner. P24 keeps browser checks local.
