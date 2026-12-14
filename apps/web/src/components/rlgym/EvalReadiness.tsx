@@ -76,7 +76,7 @@ export function EvalReadiness({ project }: { project: string }) {
     setSending(true);
     setFailure(null);
     try {
-      await send('POST', path, {});
+      await send('POST', path, {}, undefined, { quiet: true });
       reload();
     } catch (cause) {
       setFailure(cause as GymApiError);
