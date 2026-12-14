@@ -48,3 +48,9 @@
 | REQ-I5, REQ-I1, REQ-I4 | M4-T10 | `services/backend/src/anvil/rlgym/projects/export_v3.py`, `rlgym/integrations.py`, `v3/compiled_bundle.py` | `test_req_i5_authoring_export_pulls_canonical_bytes_and_seals_scoped_reference_receipt`; approved local fixture. Legacy UUID upload classification and qualified release-flow pilot evidence remain open. |
 | REQ-I6 | M4-T11 | `services/backend/src/anvil/rlgym/admin/personal_tokens.py`, `runs/service.py` | `test_req_i6_personal_tokens_are_one_time_scoped_expiring_and_revocable`; approved same-Admin path exercised against a disposable database. |
 | REQ-I7 | M4-T12 | `services/backend/src/anvil/rlgym/v3/episode_records.py`, `services/backend/migrations/098_episode_records.sql` | `test_req_i7_episode_records_are_schema_checked_scoped_and_readable_by_run_and_hash`; synthetic actual native trace/verdict sealed, effective binding request shape verified against fixture pins. |
+
+## I9 evidence
+
+| Requirement | Task | Main source | Tests | Status |
+|---|---|---|---|---|
+| REQ-A06 | M9-T2, A-401 arrival | `services/backend/src/anvil/rlgym/projects/export_v4.py`, `services/backend/migrations/106_v4_export_snapshots.sql` | `test_req_a06_v4_arrival_verifies_authoring_and_studio`, `test_req_a06_v4_arrival_saves_one_receipt_and_keeps_approvals_private` | partial, scratch arrival verified and eight-project walkthrough pending |

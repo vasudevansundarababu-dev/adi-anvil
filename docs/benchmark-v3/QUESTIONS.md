@@ -41,5 +41,44 @@ git show 7b87aaa:api/utility/templates/v4_fit_routes.py
 git show 7b87aaa:api/utility/synthetic_bank/routes.py
 ```
 
-Gym I9 stops at these readback blockers. Arrival, the suite, the four checks and
-the C5 views remain pending. No Studio route, peer credential or scope was changed.
+These two readback questions are resolved by A-401. The Studio route manifest
+lists the three peer GETs under `/registry/v4/`. Gym arrival uses the verified
+publication route with the existing Studio bearer.
+
+## I9 · A-401 suite proof inputs
+
+**Q-I9-EPISODE-RESET.** Which qualified executable environment and scoped case
+reset input correspond to a saved I2 environment version? Studio
+`api/utility/persistence/models.py:1748–1765` stores the model, catalog and
+operations. I2's release Fit list supplies that version's ID and name
+(`api/utility/releases/v4.py:40–56`). It does not link an OpenEnv image,
+executable spec, qualification receipt or case reset document. The existing
+Gym verifier requires an exact spec and scoped reset body
+(`services/backend/src/anvil/rlgym/v3/environment_actions.py:470–528`).
+Which approved artifact ties those inputs and their allowed reads and
+transitions to I2? Please identify it or authorize an explicit link before the
+Gym signs a solvability check. A Fit result does not show replay to the required
+end state.
+
+**Q-I9-CASE-VARIATION.** What is the authoritative variation for each selected
+C3 case? Studio's `contracts/schemas/shared/suite.v1.schema.json:256–291`
+requires a variation and `contracts/shared_rules.py:331–345` checks that it
+does not cross splits. The C3 case root
+(`simulator/src/adi_simulator/domain_models/banking-canonical.v4.json:287–308`)
+records case type, trigger and references, and its seed
+(`api/utility/synthetic_bank/seed.py:378–397`) supplies no variation field.
+Please identify the source or confirm whether the RL Admin or Engineer defines
+and records the grouping while making the owner's split selection. A case kind
+is a selection scope and does not establish two cases as independent variations.
+
+Source-only searches at Studio `7b87aaa` and Gym `f2f055d9`:
+
+```sh
+git grep -n -i -e variation 7b87aaa -- api/utility/synthetic_bank simulator/src/adi_simulator/domain_models/banking-canonical.v4.json
+git grep -n -e V4EnvironmentVersion -e environment_version_id 7b87aaa -- api/utility/templates/v4_fit_routes.py api/utility/releases/v4.py api/utility/persistence/models.py
+git grep -n -e 'def reset' -e environment_spec -e spec_sha256 f2f055d9 -- services/backend/src/anvil/rlgym/v3/environment_actions.py
+```
+
+No suite, proof, or fourth-check result is issued from these inputs. Keep the
+suite and C5 views pending under CODEX-RULES §6 while the owner settles the
+source of the missing inputs.

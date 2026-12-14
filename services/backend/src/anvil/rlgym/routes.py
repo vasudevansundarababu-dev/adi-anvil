@@ -25,7 +25,7 @@ from anvil.rlgym.common import (
     verify_signature,
 )
 from anvil.rlgym.plugins.contract import jcs
-from anvil.rlgym.projects import export_v3
+from anvil.rlgym.projects import export_v3, export_v4
 from anvil.rlgym.projects import service as projects
 from anvil.rlgym.v3.archive import (
     require_writable_project,
@@ -177,10 +177,14 @@ def routes():
             if body.get("schema_version") in (
                 "adi.forge.project-export.v3",
                 "adi.forge.delegated-project-export.v1",
-            ) or (current and current["config"].get("bundle_sha256")):
+                export_v4.SCHEMA,
+            ) or (
+                current
+                and (current["config"].get("bundle_sha256") or current["config"].get("v4_arrival"))
+            ):
                 raise GymError(
                     "USE_API_HANDOFF",
-                    "Pull a v3 Authoring export by project ID and SHA-256",
+                    "Pull the Authoring export by project ID and SHA-256",
                 )
             if "pilot_protocol" in body:
                 # Serialize before the receipt lookup, including a first export without a project row.

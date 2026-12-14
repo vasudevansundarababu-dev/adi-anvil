@@ -2106,6 +2106,7 @@ def project_summary(c, ws, project):
         (ws, project["project_id"]),
     ).fetchone()["n"]
     binding = project.get("config") or {}
+    arrival = binding.get("v4_arrival")
     compiled = None
     if binding.get("bundle_sha256"):
         compiled = c.execute(
@@ -2122,6 +2123,7 @@ def project_summary(c, ws, project):
         or (activation or {}).get("name")
         or project["template_id"],
         "compiled_activation": compiled,
+        **({"v4_arrival": arrival} if arrival else {}),
         "tasks": tasks,
         "environments": environment_lines(c, ws, project["project_id"]),
         "overrides_waiting": overrides,
@@ -2185,6 +2187,16 @@ def task_detail(c, ws, actor, pid, task_id, revision=None):
     row = c.execute(sql + " ORDER BY revision DESC LIMIT 1", params).fetchone()
     if not row:
         raise GymError("NOT_FOUND", "Task not found")
+    if project["config"].get("v4_arrival"):
+        from anvil.rlgym.projects import export_v4
+
+        return {
+            "task": {
+                key: row[key] for key in ("task_id", "revision", "title", "state", "export_id")
+            },
+            "private": export_v4.approved_submission(c, ws, actor, pid, row),
+            "project": {"project_id": pid, "name": project["name"], "mode": project["mode"]},
+        }
     parts = {
         r["part"]: r["content"]
         for r in c.execute(

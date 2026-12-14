@@ -1039,6 +1039,11 @@ def sized_to_catalog(plan, catalog):
 
 def create_suite(c, ws, actor, pid, name, from_default=True, is_default=False):
     project = _project(c, ws, pid)
+    require(
+        not (project.get("config") or {}).get("v4_arrival"),
+        "CONFLICT",
+        "A V4 project needs the V4 suite checks before a suite can be saved",
+    )
     suite_id = SLUG.sub("-", name.lower()).strip("-")[:60]
     require(suite_id, "VALIDATION_FAILED", "A name is required", field="name")
     require(

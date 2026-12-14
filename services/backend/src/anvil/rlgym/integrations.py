@@ -381,6 +381,12 @@ def studio_compile_get(resource, sha256, timeout=15):
     return _content_read("studio", f"/api/v1/{resource}/{sha256}", resource, timeout)
 
 
+def studio_v4_publication(release_id):
+    return _content_read(
+        "studio", f"/api/v1/registry/v4/publications/{release_id}", "V4 publication", 15
+    )
+
+
 def authoring_project_export(project_id, digest):
     _require_digest(digest)
     path = f"/api/v1/integrations/anvil/exports/projects/{quote(str(project_id), safe='')}/{digest}"

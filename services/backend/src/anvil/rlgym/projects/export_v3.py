@@ -311,6 +311,8 @@ def _package_source(package, digest):
 
 
 def pull(ctx, project_id, command):
+    from anvil.rlgym.projects import export_v4
+
     c, ws = ctx.c, ctx.ws
     digest = command.export_sha256
     if command.owner_task:
@@ -345,6 +347,12 @@ def pull(ctx, project_id, command):
             )
         return prior
     document = integrations.authoring_project_export(command.authoring_project_id, digest)
+    if (
+        not command.owner_task
+        and isinstance(document, dict)
+        and document.get("schema_version") == export_v4.SCHEMA
+    ):
+        return export_v4.pull(ctx, project_id, command, document)
     if command.owner_task:
         require(
             isinstance(document, dict)
@@ -401,7 +409,8 @@ def pull(ctx, project_id, command):
     if old:
         previous = old["config"].get("authoring_export") or {}
         require(
-            not (source.get("delegated_review_reference_sha256") and old["test_only"])
+            not old["config"].get("v4_arrival")
+            and not (source.get("delegated_review_reference_sha256") and old["test_only"])
             and (not previous or previous["project_id"] == source["project_id"])
             and (not previous or previous["template"]["key"] == template["key"])
             and (
@@ -468,6 +477,11 @@ def pull(ctx, project_id, command):
             ),
         )
     changes = [_store_task(ctx, project_id, digest, task) for task in tasks]
+    return _store_receipt(ctx, project_id, digest, changes, "project.v3_export_pulled")
+
+
+def _store_receipt(ctx, project_id, digest, changes, audit_event):
+    c, ws = ctx.c, ctx.ws
     counts = {key: changes.count(key) for key in ("imported", "superseding", "unchanged")}
     disposition = (
         "superseding"
@@ -499,5 +513,5 @@ def pull(ctx, project_id, command):
         "receipt_sha256": computed,
     }
     emit(c, ws, "forge.export_receipt", doc["receipt_id"], notification, destination="forge")
-    audit(c, ws, ctx.actor, "project.v3_export_pulled", project_id, details=notification)
+    audit(c, ws, ctx.actor, audit_event, project_id, details=notification)
     return {"receipt": doc, "receipt_sha256": computed}
