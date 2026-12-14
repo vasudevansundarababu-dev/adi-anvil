@@ -29,3 +29,17 @@ Reviewed against `origin/main` at `dab62c9fc8c8baa2b4fdb457c0184358e2c4b2a7`, al
 - Q-5 (M1-T5/G1): Confirm K2 SOP and expected evidence, and accept explicit K3/K4 `BLOCKED.md` per T5 while those SOPs are unavailable. Distinguish README’s 8-use-case gate from six possible valid fixtures.
 - Q-6 (M1-T1): Gym baseline builds a module-level FastAPI app. Confirm using its registered routes without starting the app is the intended snapshot target. No factory is assumed.
 - Q-7 (M1-T0): Verify the untouched installed skill snapshot enters the Studio milestone draft PR targeting `forge-v3-studio`. The base branch currently remains the exact cut from main. No baseline skill behavior will be rewritten.
+
+## Eval basic blocks · A-417 to A-419
+
+| Existing source | Use |
+|---|---|
+| Studio `contracts/schemas/shared/template.v4.schema.json:215–308`, `api/utility/templates/v4_fit.py:310–335` | The V4 result kinds, parts, plan rules and source fields come from the existing procedure. |
+| `services/backend/src/anvil/rlgym/routes.py:451` and `services/backend/src/anvil/rlgym/common.py:168–183,239–259` | Reuse person and peer scope, body-bound idempotency, and advisory serialization. |
+| `services/backend/migrations/106_v4_export_snapshots.sql:1–13` and `services/backend/src/anvil/rlgym/projects/export_v4.py:244–260` | Read the pinned approved project export and its verified Studio publication. |
+| Authoring `apps/api/src/benchmark-v3/v4-project-setup.ts:13–17,85–93`, `v4-setup-documents.ts:190–200` | Resolve the Setup value's document and named section, and fingerprint the source text. |
+| `services/backend/src/anvil/rlgym/scoring/kinds.py:1307–1383`, `scoring/rubric.py:1–9` | Reuse the state comparison against the sealed environment snapshot. Existing GoZen rule execution remains in the M2 path. |
+| `services/backend/src/anvil/rlgym/v3/pddl_lite.py:160–211`, `v3/plan_validate.py:122–201` | Reuse the deterministic validator and sealed observation pattern. The legacy v3 plan adapter keeps its contract. |
+| `services/backend/src/anvil/rlgym/plugins/runner.py:20–47` | Run VAL with the existing pinned-image isolation flags. |
+| `services/backend/migrations/107_v4_environment_readiness.sql:26–50` and `services/backend/src/anvil/rlgym/catalog/environment_readiness.py:334–385` | Use durable progress, workspace isolation and the existing local worker loop. |
+| `apps/web/src/components/rlgym/Projects.tsx:273–384`, `Admin.tsx:204–256` | Use the existing Admin and project surfaces for Eval Fit receipts and library cards. |

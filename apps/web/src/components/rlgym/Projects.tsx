@@ -22,6 +22,7 @@ import {
 import { HowScored, ScoredBy } from './Scoring';
 import { PageHelp } from './help';
 import { CompiledChecks, type CompiledTemplateView } from './CompiledChecks';
+import { EvalReadiness } from './EvalReadiness';
 
 function caseText(sel: any) {
   if (!sel) return '—';
@@ -269,7 +270,7 @@ function Arriving({ refreshProjects }: { refreshProjects: () => void }) {
 }
 
 export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: string[] }) {
-  const { ws } = useGym();
+  const { ws, me } = useGym();
   const project = useData<any>(`${wsBase(ws)}/projects/${id}`);
   const base = `/gym/projects/${id}`;
   // D-108: the task page and the suite editor return before the tabs, so they carry their own help box.
@@ -355,6 +356,9 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                 current={tab}
                 items={[
                   { key: 'tasks', label: 'Tasks', href: `${base}/tasks` },
+                  ...(p.config?.v4_arrival && me.profile === 'admin'
+                    ? [{ key: 'evals', label: 'Evals and scoring', href: `${base}/evals` }]
+                    : []),
                   {
                     key: 'selection-rules',
                     label: p.config?.bundle_sha256 ? 'Scoring' : 'Selection rules',
@@ -368,6 +372,7 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
               />
               <PageHelp page={`project-${tab}`} />
               {tab === 'tasks' && !inactive && <TasksTab project={id} />}
+              {tab === 'evals' && p.config?.v4_arrival && <EvalReadiness project={id} />}
               {tab === 'selection-rules' && (
                 <SelectionRules project={id} reloadProject={project.reload} />
               )}

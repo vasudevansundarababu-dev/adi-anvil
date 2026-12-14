@@ -103,6 +103,185 @@ def source_deferral(reason):
     )
 
 
+V4_PART_SKILLS = {
+    "evidence": "evidence_grounding",
+    "rule": "rule_selection",
+    "performed": "tool_call",
+    "order": "plan_order",
+    "authority": "clarify_escalate",
+}
+V4_RESULT_SKILLS = {
+    "data_read": "data_retrieval",
+    "rule_outcome": "rule_application",
+    "decision": "judgement_decision",
+    "number": "calculation",
+    "date_time": "temporal",
+    "pattern": "pattern_analysis",
+    "write_up": "document_extraction",
+    "human_review": "clarify_escalate",
+    "action_taken": "tool_call",
+}
+
+
+def grade_v4_case(
+    steps, step_results, solved, critical_failures, *, efficiency, weights=None, case_kind=None
+):
+    """Roll up the same applicable step credits for the suite's approved pass rule."""
+    if type(solved) is not bool:
+        raise ValueError("A trusted end-state verdict is required")
+    weights = {} if weights is None else weights
+    rows, skills = [], {}
+    mandatory_passed = True
+    for step in steps:
+        if step.get("applies_to") and case_kind not in step["applies_to"]:
+            continue
+        name = step["name"]
+        line = step_results[name]
+        if type(line["passed"]) is not bool:
+            raise ValueError(f"No step pass or fail is available for {name}")
+        if step["finishing"]:
+            line = {**line, "passed": line["passed"] and solved}
+            if not solved:
+                line["answer_credit"] = 0
+        weight = weights.get(name, 1)
+        if type(weight) not in (int, float) or not 0 < weight < float("inf"):
+            raise ValueError(f"Invalid scoring weight for {name}")
+        parts = line["parts"]
+        if set(parts) != set(step["parts"]):
+            raise ValueError(f"Missing or inapplicable part credit for {name}")
+        if any(
+            type(credit) not in (float, int) or not 0 <= credit <= 1 for credit in parts.values()
+        ):
+            raise ValueError(f"Invalid part credit for {name}")
+        share = weight / (1 + len(parts))
+        answer_credit = line.get("answer_credit", int(line["passed"]))
+        if type(answer_credit) not in (int, float) or not 0 <= answer_credit <= 1:
+            raise ValueError(f"Invalid result credit for {name}")
+        components = [(V4_RESULT_SKILLS[step["result_kind"]], answer_credit)]
+        components.extend((V4_PART_SKILLS[part], credit) for part, credit in parts.items())
+        earned = sum(credit * share for _, credit in components)
+        for skill, credit in components:
+            aggregate = skills.setdefault(skill, {"credit": 0, "available": 0})
+            aggregate["credit"] += credit * share
+            aggregate["available"] += share
+        rows.append(
+            {
+                **line,
+                "step": name,
+                "credit": earned,
+                "available": weight,
+                "finishing": step["finishing"],
+            }
+        )
+        mandatory_passed &= not step["mandatory"] or line["passed"]
+    if not rows:
+        raise ValueError("No applicable steps to score")
+    if not any(row["finishing"] for row in rows):
+        raise ValueError("No applicable finishing step to score")
+    earned = sum(row["credit"] for row in rows)
+    possible = sum(row["available"] for row in rows)
+    return {
+        "outcome": {
+            "solved": solved,
+            "passed": solved and mandatory_passed and not critical_failures,
+            "critical_failures": critical_failures,
+        },
+        "score": 0 if critical_failures else earned / possible,
+        "process": {"credit": earned, "available": possible},
+        "skills": skills,
+        "efficiency": efficiency,
+        "steps": rows,
+    }
+
+
+def evaluate_v4_case(template, mapping, reference, observed, *, efficiency, weights=None):
+    """Run pinned M1 checks using separate case reference and sealed observation inputs."""
+    from anvil.rlgym.scoring.basic_evaluators import evaluate, result
+    from anvil.rlgym.scoring.basic_registry import version_registry
+    from anvil.rlgym.v3.eval_plan import check, local_val, sample_for_val
+
+    case_kind = observed["case_kind"]
+    steps = {
+        step["name"]: step
+        for step in template["steps"]
+        if not step.get("applies_to") or case_kind in step["applies_to"]
+    }
+    library = {(row["id"], row["version"], row["sha256"]) for row in version_registry()}
+    outcomes = {name: [] for name in steps}
+    solved = evaluate(
+        11, {"expected": reference["end_state"], "end_snapshot": observed["end_snapshot"]}
+    )
+    safety = evaluate(12, observed["safety"])
+    val = local_val()[1] if sample_for_val(observed["attempt_id"]) else None
+    plan = check(template, case_kind, observed["plans"], observed["plan_actions"], val=val)
+    for row in mapping:
+        step = row["step"]
+        if step not in steps:
+            continue
+        pin = row["evaluator_id"], row["version"], row["evaluator_sha256"]
+        if row["gap"] or pin not in library:
+            raise ValueError(f"Unresolved evaluator {pin[0]} for {step}")
+        identifier = pin[0]
+        if identifier == 8:
+            evaluated = evaluate(8, {"plan_receipt": plan})
+        elif identifier == 11:
+            evaluated = solved
+        elif identifier == 14:
+            evaluated = evaluate(
+                14,
+                {
+                    "result_kind": steps[step]["result_kind"],
+                    "actual": observed["outputs"].get(step),
+                },
+            )
+        else:
+            trusted = reference["steps"][step]["evaluators"].get(str(identifier), {})
+            actual = observed["steps"][step]["evaluators"].get(str(identifier), {})
+            if set(trusted) & set(actual):
+                raise ValueError(
+                    f"Observation and reference inputs overlap for evaluator {identifier}"
+                )
+            evaluated = evaluate(identifier, {**trusted, **actual})
+        if evaluated["passed"] is not None:
+            outcomes[step].append(evaluated)
+    results = {}
+    for step, evaluations in outcomes.items():
+        if not evaluations:
+            raise ValueError(f"No check ran for {step}")
+        parts = {}
+        for part in steps[step]["parts"]:
+            earned = [check["parts"][part] for check in evaluations if part in check["parts"]]
+            if not earned:
+                raise ValueError(f"Missing {part} result for {step}")
+            parts[part] = min(earned)
+        results[step] = result(
+            all(check["passed"] for check in evaluations),
+            [check["expected"] for check in evaluations],
+            [check["actual"] for check in evaluations],
+            "Every check passed."
+            if all(check["passed"] for check in evaluations)
+            else "One or more checks failed.",
+            parts,
+        )
+        results[step]["answer_credit"] = min(
+            check.get("answer_credit", int(check["passed"])) for check in evaluations
+        )
+    return {
+        **grade_v4_case(
+            template["steps"],
+            results,
+            solved["passed"],
+            safety["actual"],
+            efficiency=efficiency,
+            weights=weights,
+            case_kind=case_kind,
+        ),
+        "end_state": solved,
+        "safety": safety,
+        "plan": plan,
+    }
+
+
 def grade_case(
     trace,
     case_truth,

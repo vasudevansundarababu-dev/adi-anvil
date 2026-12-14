@@ -2772,3 +2772,7 @@ Admin → Environments shows arrived projects, Studio compile and image progress
 Authoring V4 exports arrive through the authenticated push intake. The Gym verifies the canonical bytes, uses the existing publication and project admission checks, and sends the verified receipt bytes to Authoring. Migration 108 adds a workspace-scoped arrival queue. Startup and three-minute checks find missed exports. Projects shows the arrival state and gives the workspace Admin Retry on refusals. The scratch database, 12 contract cases and a local mocked browser check covered this flow. The build restart and its saved exports remain pending. Full evidence and rollout notes are in Checkpoint 17.
 
 **Principles check.** P1–P11 and P19 preserve the template, environment, data, suite and scoring rules. P12–P16 keep Export with the person and make delivery a generic product action. P17–P18 use the existing screen controls. P20–P24 keep verification local and owner provisioning separate.
+
+### Eval M1 · A-417 to A-419
+
+The evaluator catalog publishes twelve standard versions. A Studio Admin saves Eval Fit separately from the procedure, and an RL Admin starts Make ready on the arrived project. The worker pins the export and eval set, checks the standard vectors and plan rules, and records a receipt and progress. The standard vectors are development evidence. SME confirmation, suite case qualification and the signed-in all-eight walkthrough remain pending. Checkpoint 19 holds commands and evidence.

@@ -817,6 +817,39 @@ function Evaluators() {
 
 const CONFIG_STATES = ['qualified', 'registered', 'failed', 'deprecated', 'revoked'] as const;
 
+type StandardEvaluator = {
+  id: number;
+  version: number;
+  sha256: string;
+  card: { name: string; purpose: string; passes_when: string; fails_when: string; inputs: string[]; output: string };
+  examples: { confirmed_by: string | null }[];
+  planted_faults: unknown[];
+};
+
+function StandardEvaluators({ items }: { items: StandardEvaluator[] }) {
+  if (!items.length) return null;
+  return (
+    <section className="card">
+      <h4>Standard evaluators</h4>
+      {items.map(({ id, version, sha256, card, examples, planted_faults }) => (
+        <details key={sha256}>
+          <summary>{id}. {card.name} v{version}</summary>
+          <p>{card.purpose}</p>
+          <dl>
+            <dt>Pass condition</dt><dd>{card.passes_when}</dd>
+            <dt>Fail condition</dt><dd>{card.fails_when}</dd>
+            <dt>Inputs</dt><dd>{card.inputs.join(', ')}</dd>
+            <dt>Output</dt><dd>{card.output}</dd>
+            <dt>Confirmed examples</dt><dd>{examples.filter((row) => row.confirmed_by).length} of {examples.length}</dd>
+            <dt>Planted faults</dt><dd>{planted_faults.length}</dd>
+            <dt>Fingerprint</dt><dd><Hash value={sha256} /></dd>
+          </dl>
+        </details>
+      ))}
+    </section>
+  );
+}
+
 function ConfigurationsTab() {
   const { ws } = useGym();
   // Server-paged (10 a page): search, state and page kept in the URL (?q=…&state=…&page=…).
@@ -825,6 +858,7 @@ function ConfigurationsTab() {
   const configs = useData<any>(`${wsBase(ws)}/catalog/evaluators?${lq.params}`);
   return (
     <>
+      <StandardEvaluators items={configs.data?.standard_evaluators ?? []} />
       <div className="toolbar">
         <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search configurations" />
         <StateFilter

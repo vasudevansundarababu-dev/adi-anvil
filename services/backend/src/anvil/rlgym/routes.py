@@ -16,6 +16,7 @@ from anvil.rlgym import integrations
 from anvil.rlgym.admin import personal_tokens, todo, users
 from anvil.rlgym.catalog import (
     environment_readiness,
+    eval_readiness,
     evaluators,
     inbox,
     registry,
@@ -36,6 +37,7 @@ from anvil.rlgym.common import (
 from anvil.rlgym.plugins.contract import jcs
 from anvil.rlgym.projects import arrivals, export_v3, export_v4
 from anvil.rlgym.projects import service as projects
+from anvil.rlgym.scoring.basic_registry import version_registry
 from anvil.rlgym.v3.archive import (
     require_writable_project,
     require_writable_runs,
@@ -470,6 +472,26 @@ def routes():
             data = idempotent(ctx, request, body, enqueue)
             return ok(data, request, 202)
 
+    @r.get(W + "/projects/{pid}/eval-readiness")
+    def eval_readiness_status(ws: str, pid: str, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(eval_readiness.status(ctx, pid), request)
+
+    @r.post(W + "/projects/{pid}/eval-readiness", status_code=202)
+    def make_evals_ready(ws: str, pid: str, request: Request, body: dict = Body(default_factory=dict)):
+        with scope(request, ws) as ctx:
+            def enqueue():
+                require(not body, "VALIDATION_FAILED", "The project is already in the request path")
+                return eval_readiness.enqueue(ctx, pid)
+
+            key = request.headers.get("idempotency-key")
+            if key and len(key) <= 200:
+                ctx.c.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                    (f"eval-ready:{ctx.ws}:{ctx.actor.id}:{pid}:{key}",),
+                )
+            return ok(idempotent(ctx, request, body, enqueue), request, 202)
+
     @r.get(W + "/catalog/contracts")
     def contracts(ws: str, request: Request):
         with scope(request, ws, services=STUDIO) as ctx:
@@ -782,6 +804,7 @@ def routes():
         with scope(request, ws, services=STUDIO) as ctx:
             # B: one page (searched by list_configurations), "used by" read for that page only.
             out = paginate(evaluators.list_configurations(ctx.c, ctx.ws, q, state), page)
+            out["standard_evaluators"] = version_registry()
             if "page" in out:
                 out["page"]["q"] = q or None
             for row in out["items"]:

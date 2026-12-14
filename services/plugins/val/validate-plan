@@ -1,0 +1,24 @@
+#!/usr/local/bin/python3
+"""Translate the fixed VAL CLI report into a single JSON verdict."""
+
+import json
+from pathlib import Path
+from subprocess import run
+import sys
+from tempfile import TemporaryDirectory
+
+document = json.load(sys.stdin)
+with TemporaryDirectory() as folder:
+    files = []
+    for key in ("domain", "problem", "plan"):
+        target = Path(folder) / key
+        target.write_text(document[key], encoding="ascii")
+        files.append(str(target))
+    process = run(["/usr/local/bin/Validate", *files], capture_output=True, text=True, timeout=20)
+    output = process.stdout.splitlines()
+    if "Plan valid" in output and process.returncode == 0:
+        print("true")
+    elif any("Plan failed to execute" in line for line in output):
+        print("false")
+    else:
+        raise SystemExit(2)
