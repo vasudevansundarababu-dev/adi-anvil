@@ -65,6 +65,22 @@ def run(manifest, jdm, inputs, invoke=None):
     return response
 
 
+def without_nulls(value):
+    """D-84 (owner, 14 Dec): ZEN leaves an output that evaluates to null out of its result,
+    so a missing field and a null field mean the same in rule checks. Drop both, and any
+    object left empty by that."""
+    if isinstance(value, dict):
+        kept = {}
+        for key, item in value.items():
+            item = without_nulls(item)
+            if item is not None and item != {}:
+                kept[key] = item
+        return kept
+    if isinstance(value, list):
+        return [without_nulls(item) for item in value]
+    return value
+
+
 def check_vectors(manifest, jdm, vectors, invoke=None):
     reply = run(manifest, jdm, [row["input"] for row in vectors], invoke=invoke)
     lines = [
@@ -72,7 +88,7 @@ def check_vectors(manifest, jdm, vectors, invoke=None):
             **row,
             **result,
             "passed": "result" in result
-            and jcs_sha256(result["result"]) == jcs_sha256(row["expected"]),
+            and jcs_sha256(without_nulls(result["result"])) == jcs_sha256(without_nulls(row["expected"])),
         }
         for row, result in zip(vectors, reply.get("results", []))
     ]
