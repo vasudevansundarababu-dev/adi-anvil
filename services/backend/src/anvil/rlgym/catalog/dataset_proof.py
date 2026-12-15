@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from jsonschema import Draft202012Validator
 
-from anvil.rlgym.catalog import datasets, registry, rule_studio, rule_studio_zen
+from anvil.rlgym.catalog import datasets, registry, rule_bank, rule_studio, rule_studio_zen
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.runs import content, images, openenv
@@ -24,10 +24,11 @@ def environment_spec(c, environment):
     return spec
 
 
-def rules(ctx, project):
+def rules(ctx, project, *, spec=None):
     pin = datasets.project_pin(ctx, project)
     export, sources = rule_studio.source_rows(ctx, project, pin["export_sha256"])
     approved, gaps, scopes = {}, {}, {}
+    shape = None
     for item in sources:
         ref, source = item["reference"], item.get("source")
         scopes[ref] = item["case_kinds"]
@@ -42,11 +43,15 @@ def rules(ctx, project):
         digest = decision["decision_sha256"]
         try:
             jdm, engine = rule_studio.registered(ctx.c, ctx.ws, decision["id"], text, digest)
+            if shape is None:
+                shape = rule_studio.bank_shape(ctx, project, pin, spec=spec)
+            fields, missing = rule_bank.bindings(jdm, shape)
+            require(not missing, "CONTENT_BLOCKED", rule_bank.missing_reason(missing))
         except GymError as error:
             gaps[ref] = error.message
             continue
         approved[ref] = ({"id": str(decision["id"]), "decision_sha256": digest,
-                          "text_sha256": text, "engine": engine["image"]}, jdm, engine)
+                          "text_sha256": text, "engine": engine["image"]}, jdm, engine, fields, shape)
     return export, approved, gaps, scopes
 
 
@@ -61,39 +66,13 @@ def _facts(collections, subject):
     return facts
 
 
-def _present(value, path):
-    if not path:
-        return True
-    head, *tail = path
-    if isinstance(value, list):
-        if head.isdecimal():
-            index = int(head)
-            return index < len(value) and _present(value[index], tail)
-        return bool(value) and all(_present(row, path) for row in value)
-    return isinstance(value, dict) and head in value and _present(value[head], tail)
-
-
-def _value(value, path):
-    if not path:
-        return value
-    head, *tail = path
-    if isinstance(value, list):
-        if head.isdecimal():
-            return _value(value[int(head)], tail)
-        return [_value(row, path) for row in value]
-    return _value(value[head], tail)
-
-
 def _evaluate(rule, inputs):
-    pin, jdm, engine = rule
-    fields = {
-        column["field"]
-        for node in jdm["nodes"] if node["type"] == "decisionTableNode"
-        for column in node["content"]["inputs"] if column.get("field")
-    }
+    pin, jdm, engine, fields, shape = rule
+    empty = {name: [] for name, value in shape.items() if isinstance(value, list)}
     blocked, runnable = {}, {}
     for case_id, facts in inputs.items():
-        absent = sorted(field for field in fields if not _present(facts, field.split(".")))
+        facts = {**empty, **facts}
+        absent = rule_bank.missing_fields(facts, fields)
         if absent:
             blocked[case_id] = f"Missing rule facts: {', '.join(absent)}"
         else:
@@ -114,7 +93,7 @@ def _evaluate(rule, inputs):
                     and any(entry.get("row") is not None for entry in trace)):
                 answers[case_id] = {
                     "rule": pin, "answer": line["result"], "trace": trace,
-                    "facts_sha256": jcs_sha256({field: _value(facts, field.split(".")) for field in fields}),
+                    "facts_sha256": jcs_sha256({".".join(path): rule_bank.value_at(facts, path) for path in fields}),
                 }
             else:
                 blocked[case_id] = "No approved decision row settles this case"
@@ -272,7 +251,7 @@ def dataset(ctx, project, data, environment, progress):
     bank = document["bank"]
     require(jcs_sha256(document) == data["sha256"], "HASH_MISMATCH", "Dataset content differs")
     spec = environment_spec(ctx.c, environment)
-    export, approved, gaps, scopes = rules(ctx, project)
+    export, approved, gaps, scopes = rules(ctx, project, spec=spec)
     inputs, unavailable = [], []
     for case in document["cases"]:
         case_id = case["case_id"]

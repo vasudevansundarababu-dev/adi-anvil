@@ -11,7 +11,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from anvil.rlgym import integrations
-from anvil.rlgym.catalog import eval_readiness, rule_studio_zen
+from anvil.rlgym.catalog import environment_readiness, eval_readiness, rule_bank, rule_studio_zen
 from anvil.rlgym.common import GymError, all_workspaces, audit, require, set_scope, system_scope
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.projects.arrivals import require_authoring_link
@@ -100,8 +100,46 @@ def latest_approval(c, ws, digest):
     ).fetchone()
 
 
+def bank_shape(ctx, project, pin, *, spec=None):
+    compiled, _ = eval_readiness.verified_snapshot(ctx.c, ctx.ws, project, pin["export_sha256"])
+    model = compiled["template"].get("canonical_model")
+    require(model, "CONTENT_BLOCKED", "The release does not declare a Synthetic Bank model.")
+    if spec is None:
+        from anvil.rlgym.catalog.dataset_proof import environment_spec
+
+        environment, _ = environment_readiness.dataset_environment(
+            ctx, pin["template"]["release_id"], allow_registered=True,
+        )
+        require(environment, "CONTENT_BLOCKED", "The release has no fitted environment with bank fields.")
+        spec = environment_spec(ctx.c, environment)
+    return rule_bank.fact_shape(f"{model['pack']}@{model['version']}", spec)
+
+
+def binding_gap(draft, shape):
+    jdm = draft.get("jdm")
+    if not jdm:
+        return None
+    fields, missing = rule_bank.bindings(jdm, shape)
+    if missing:
+        return rule_bank.missing_reason(missing)
+    root = next((name for name, fields in shape.items() if isinstance(fields, dict)), None)
+    for example in draft["examples"]:
+        values = example["input"]
+        if issue := rule_bank.invalid_example(values, shape):
+            return f"Use bank fields in boundary examples: {issue}"
+        if root in values and any(
+            name in values and values[name] != value for name, value in values[root].items()
+        ):
+            return f"Boundary examples need matching subject values under {root} and at the top level."
+        if absent := rule_bank.missing_fields(values, fields):
+            return f"Boundary examples need these bank facts: {', '.join(absent)}"
+    return None
+
+
 def status(ctx, project):
-    export, rows = sources(ctx, project)
+    pin = eval_readiness._project(ctx, project)
+    export, rows = source_rows(ctx, project, pin["export_sha256"])
+    shape, shape_error = None, None
     for row in rows:
         source = row.get("source")
         if not source:
@@ -114,6 +152,16 @@ def status(ctx, project):
             row["status"] = "Converting"
         elif latest:
             receipt = latest["receipt"]
+            if latest["draft"].get("jdm"):
+                if shape is None and shape_error is None:
+                    try:
+                        shape = bank_shape(ctx, project, pin)
+                    except GymError as error:
+                        shape_error = error.message
+                gap = shape_error or binding_gap(latest["draft"], shape)
+                if gap:
+                    row.update(status="Blocked", gap=gap)
+                    continue
             proof = ctx.c.execute(
                 """SELECT receipt,receipt_sha256 FROM catalog.rule_studio_suite_receipts
                    WHERE workspace_id=%s AND project_id=%s AND export_id=%s AND draft_id=%s
@@ -274,53 +322,69 @@ def act(ctx, project, action, body, key):
     require(source, "CONFLICT", row.get("gap") or "The confirmed Setup text is unavailable.")
     digest = source["text_sha256"]
     require(not _active(ctx.c, ctx.ws, digest), "CONFLICT", "This rule is being checked.")
+    pin = eval_readiness._project(ctx, project)
+    require(pin["export_sha256"] == export, "CONFLICT", "The arrived Setup changed. Reload Rule Studio.")
+    shape = bank_shape(ctx, project, pin)
     if action in ("code-review", "approve"):
+        if latest:
+            gap = binding_gap(latest["draft"], shape)
+            require(not gap, "CONFLICT", gap)
         return _review(ctx, project, export, action, latest)
     draft = None
     if action == "save":
         require(latest and latest["draft"].get("jdm"), "CONFLICT", "Convert this rule first.")
-        draft = _validated_draft({**latest["draft"], "jdm": body.get("jdm")})
+        saved = latest["draft"]
+        draft = _validated_draft({
+            **saved, "jdm": body.get("jdm"), "examples": body.get("examples", saved["examples"]),
+        })
         require(draft["jdm"], "VALIDATION_FAILED", "An edited JDM is required.")
     elif action == "convert":
         require(
             latest is None
             or not (latest["draft"].get("jdm") or latest["draft"].get("missing"))
-            or retry_allowed(latest),
+            or retry_allowed(latest, binding_gap(latest["draft"], shape)),
             "CONFLICT",
             "This text already has a draft.",
         )
     else:
         raise GymError("NOT_FOUND", "Unknown Rule Studio action.")
-    return _enqueue(ctx, project, export, row, draft, action)
+    return _enqueue(ctx, project, export, row, draft, action, shape)
 
 
-def retry_allowed(latest):
-    """D-85 (owner, 14 Dec): a Blocked draft (its examples failed, or it would not compile) can be
-    converted again from the confirmed text. An approved draft is kept; earlier drafts stay as history."""
-    return not latest.get("approved_by") and not (latest.get("receipt") or {}).get("passed")
+def retry_allowed(latest, gap=None):
+    """Allow a fresh conversion for a blocked draft, including one approved before binding checks."""
+    return bool(gap) or (not latest.get("approved_by") and not (latest.get("receipt") or {}).get("passed"))
 
 
 def _convert_project(ctx, project, body):
-    export, rows = sources(ctx, project)
+    pin = eval_readiness._project(ctx, project)
+    export, rows = source_rows(ctx, project, pin["export_sha256"])
     require_writable_project(ctx.c, ctx.ws, project)
     require(
         body.get("export_sha256") == export,
         "CONFLICT",
         "The arrived Setup changed. Reload Rule Studio.",
     )
-    by_digest = {row["source"]["text_sha256"]: row for row in rows if row.get("source")}
+    by_digest = {}
+    for row in rows:
+        if source := row.get("source"):
+            draft = by_digest.setdefault(source["text_sha256"], {**row, "case_kinds": []})
+            draft["case_kinds"] = sorted(set(draft["case_kinds"]) | set(row["case_kinds"]))
     jobs = []
+    shape = None
     for digest, row in sorted(by_digest.items()):
         ctx.c.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
             (f"rule-studio:{ctx.ws}:{digest}",),
         )
         if not _active(ctx.c, ctx.ws, digest) and _latest(ctx.c, ctx.ws, digest) is None:
-            jobs.append(_enqueue(ctx, project, export, row, None, "convert"))
+            if shape is None:
+                shape = bank_shape(ctx, project, pin)
+            jobs.append(_enqueue(ctx, project, export, row, None, "convert", shape))
     return {"queued": len(jobs)}
 
 
-def _enqueue(ctx, project, export, row, draft, action):
+def _enqueue(ctx, project, export, row, draft, action, shape):
     source = row["source"]
     job = ctx.c.execute(
         """INSERT INTO catalog.rule_studio_jobs
@@ -333,7 +397,8 @@ def _enqueue(ctx, project, export, row, draft, action):
             source["text_sha256"],
             ctx.actor.id,
             ctx.actor.name,
-            Jsonb({**source, "kind": row["reference"], "workspace": ctx.workspace["slug"]}),
+            Jsonb({**source, "kind": row["reference"], "workspace": ctx.workspace["slug"],
+                   "fact_shape": shape, "case_kinds": row["case_kinds"]}),
             Jsonb(draft) if draft is not None else None,
         ),
     ).fetchone()
@@ -416,7 +481,11 @@ def _advance(job):
             "Drafting was interrupted. Retry to request a new model draft.",
         )
         _progress(job, 0, "Drafting decision" if job["draft"] is None else "Saving edited decision")
+        shape = source.get("fact_shape")
         raw = job["draft"]
+        if not shape and raw is not None:
+            draft = _validated_draft(raw)
+        require(shape, "CONTENT_BLOCKED", "Retry conversion to check this draft against the bank fields.")
         if raw is None:
             raw = _authoring_post(
                 "rule-drafts",
@@ -427,11 +496,15 @@ def _advance(job):
                     "field": source["setup_field"],
                     "text": source["text"],
                     "text_sha256": job["rule_sha256"],
+                    "fact_shape": shape,
+                    "case_kinds": source["case_kinds"],
                 },
                 str(job["id"]),
                 90,
             )["draft"]
         draft = _validated_draft(raw)
+        gap = binding_gap(draft, shape)
+        require(not gap, "CONTENT_BLOCKED", gap)
         require(not draft["missing"], "CONTENT_BLOCKED", draft["missing"])
         jdm = draft["jdm"]
         require(
@@ -565,7 +638,8 @@ def qualify_suite(ctx, project, kind, dataset_sha256, cases, *, invoke=None):
     The suite supplies the already selected cases and the independently established facts and
     expected results. Only counts and identifiers leave the suite's private check receipt.
     """
-    export, rows = sources(ctx, project)
+    pin = eval_readiness._project(ctx, project)
+    export, rows = source_rows(ctx, project, pin["export_sha256"])
     source = next((row.get("source") for row in rows if row["reference"] == kind), None)
     require(source, "CONFLICT", "The suite has no confirmed text for this rule.")
     digest = source["text_sha256"]
@@ -578,6 +652,8 @@ def qualify_suite(ctx, project, kind, dataset_sha256, cases, *, invoke=None):
     require(
         latest and latest["receipt"]["passed"], "CONFLICT", "Convert the rule before suite checks."
     )
+    gap = binding_gap(latest["draft"], bank_shape(ctx, project, pin))
+    require(not gap, "CONFLICT", gap)
     require(
         cases and len({row["name"] for row in cases}) == len(cases),
         "VALIDATION_FAILED",

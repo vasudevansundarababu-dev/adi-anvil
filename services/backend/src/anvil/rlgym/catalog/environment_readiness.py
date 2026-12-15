@@ -75,14 +75,23 @@ def _ready(ctx, choices):
     ).fetchall()
 
 
-def dataset_environment(ctx, release):
+def dataset_environment(ctx, release, *, allow_registered=False):
     """The qualified fitted version used by Data Studio and the suite."""
     choices, missing = _options(ctx.c, release)
     ready = _ready(ctx, choices)
+    ids = [row["id"] for row in ready]
+    if not ids and allow_registered:
+        row = ctx.c.execute(
+            """SELECT * FROM catalog.environment_versions
+               WHERE id=ANY(%s) AND registry=%s AND schema_version=%s AND state='registered'
+                 AND channel IS DISTINCT FROM 'test' ORDER BY version DESC,id LIMIT 1""",
+            ([item["id"] for item in choices], registry.registry_id(), registry.PROBE_SPEC),
+        ).fetchone()
+        return row, missing
     return ctx.c.execute(
         """SELECT * FROM catalog.environment_versions
            WHERE id=ANY(%s) ORDER BY version DESC,id LIMIT 1""",
-        ([row["id"] for row in ready],),
+        (ids,),
     ).fetchone(), missing
 
 

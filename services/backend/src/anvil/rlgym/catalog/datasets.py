@@ -267,7 +267,7 @@ def preview_request(ctx, project_id, body):
         "VALIDATION_FAILED", "Supply an approved rule and a synthetic expected outcome together",
     )
     if requested_rule:
-        _, approved, gaps, scopes = dataset_proof.rules(ctx, project_id)
+        _, approved, gaps, scopes = dataset_proof.rules(ctx, project_id, spec=spec)
         require(requested_rule in approved and kind in scopes[requested_rule], "CONTENT_BLOCKED",
                 gaps.get(requested_rule) or "The project does not cite this rule")
     preview_id = str(uuid4())

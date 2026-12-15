@@ -18,6 +18,7 @@ type Example = {
   name: string; input: unknown; expected: unknown; result?: unknown; error?: string; passed: boolean;
   trace?: { id: string; node: string; row: number | null }[];
 };
+type BoundaryExample = Pick<Example, 'name' | 'input' | 'expected'>;
 type Rule = {
   reference: string; steps: string[]; status: Status; gap?: string;
   source?: { text: string; document: string; section: string | null; text_sha256: string };
@@ -26,7 +27,7 @@ type Rule = {
     id: string; actor_name: string; approved_by?: string; approved_at?: string; reviewed_by?: string;
     decision_sha256?: string; receipt_sha256: string;
     suite?: { summary: string; receipt_sha256: string };
-    draft: { jdm?: DecisionGraphType; assumptions?: string[]; highlights?: string[]; missing?: string };
+    draft: { jdm?: DecisionGraphType; assumptions?: string[]; highlights?: string[]; missing?: string; examples?: BoundaryExample[] };
     receipt: { suite: string; examples?: Example[]; compile_error?: string; passed: boolean };
   };
 };
@@ -77,11 +78,13 @@ function Examples({ examples }: { examples: Example[] }) {
   </div>;
 }
 
-function RulePage({ rule, root, path, exportSha, reload }: {
-  rule: Rule; root: string; path: string; exportSha: string; reload: () => void;
+function RulePage({ rule, root, dataPath, path, exportSha, reload }: {
+  rule: Rule; root: string; dataPath: string; path: string; exportSha: string; reload: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [graph, setGraph] = useState(rule.revision?.draft.jdm);
+  const [examples, setExamples] = useState('');
+  const [exampleError, setExampleError] = useState('');
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<GymApiError | null>(null);
   const [sendingBack, setSendingBack] = useState(false);
@@ -113,12 +116,27 @@ function RulePage({ rule, root, path, exportSha, reload }: {
     }
   }
 
+  function saveDraft() {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(examples);
+    } catch {
+      setExampleError('Enter valid JSON for the boundary examples.');
+      return;
+    }
+    if (!Array.isArray(parsed)) {
+      setExampleError('Enter a JSON array of boundary examples.');
+      return;
+    }
+    void act('save', { jdm: graph, examples: parsed });
+  }
+
   return <>
     <Link href={root}>← Rule Studio</Link>
     <section className="card">
       <div className="between"><h3>{rule.reference}</h3><RuleStatus rule={rule} /></div>
       <p>Used by {rule.steps.join(', ')}</p>
-      {revision?.approved_at && <p>Approved by {revision.approved_by} · {when(revision.approved_at)}</p>}
+      {revision?.approved_at && <p>{rule.status === 'Blocked' ? 'Previously approved' : 'Approved'} by {revision.approved_by} · {when(revision.approved_at)}</p>}
       <Failure error={failure} />
       <div style={{ display: 'grid', alignItems: 'start', gridTemplateColumns: editing ? 'minmax(14rem, 1fr) minmax(0, 2fr)' : '1fr', gap: '1rem' }}>
         {rule.source && <section className="card" aria-label="Policy text from Setup">
@@ -133,8 +151,13 @@ function RulePage({ rule, root, path, exportSha, reload }: {
         {editing && graph && <section className="card" aria-label="JDM editor">
           <h4>Decision model</h4>
           <DecisionEditor value={graph} onChange={setGraph} />
+          <label>Boundary examples (JSON)<textarea value={examples} rows={8} onChange={(event) => {
+            setExamples(event.target.value);
+            setExampleError('');
+          }} /></label>
+          {exampleError && <p role="alert">{exampleError}</p>}
           <div className="row">
-            <Button className="primary" disabled={busy} onClick={() => void act('save', { jdm: graph })}>Save as new draft</Button>
+            <Button className="primary" disabled={busy} onClick={saveDraft}>Save as new draft</Button>
             <Button onClick={() => setEditing(false)}>Cancel</Button>
           </div>
         </section>}
@@ -155,6 +178,8 @@ function RulePage({ rule, root, path, exportSha, reload }: {
         </Button>}
         {revision?.draft.jdm && !editing && <Button disabled={busy} onClick={() => {
           setGraph(revision.draft.jdm);
+          setExamples(JSON.stringify(revision.draft.examples ?? [], null, 2));
+          setExampleError('');
           setEditing(true);
         }}>Edit in JDM editor</Button>}
         {rule.status === 'Awaiting approval' && !rule.gap && !editing && <>
@@ -162,6 +187,7 @@ function RulePage({ rule, root, path, exportSha, reload }: {
           <Button className="primary" disabled={busy || Boolean(code && !revision?.reviewed_by)} onClick={() => setConfirmation('approve')}>Approve rule</Button>
         </>}
         <Button disabled={busy} onClick={() => { setSent(false); setSendingBack(true); }}>Send back to Setup</Button>
+        {rule.status === 'Blocked' && <Link href={dataPath}>Ask for data in Data Studio</Link>}
       </div>
       {confirmation && <div className="card" role="group" aria-label="Confirm rule review">
         <p>{confirmation === 'approve' ? 'Register this revision under your name?' : 'Record your review of this version’s code?'}</p>
@@ -183,7 +209,8 @@ function RulePage({ rule, root, path, exportSha, reload }: {
 
 export function RuleStudio({ project, kind }: { project: string; kind?: string }) {
   const { ws, me } = useGym();
-  const root = `/gym/projects/${encodeURIComponent(project)}/rules`;
+  const base = `/gym/projects/${encodeURIComponent(project)}`;
+  const root = `${base}/rules`;
   const path = `${wsBase(ws)}/projects/${encodeURIComponent(project)}/rule-studio`;
   const { data, error, reload } = useData<Studio>(me.profile === 'admin' ? path : null);
   const [converting, setConverting] = useState(false);
@@ -213,7 +240,7 @@ export function RuleStudio({ project, kind }: { project: string; kind?: string }
     if (!data) return null;
     if (kind) {
       const rule = data.rules.find((row) => row.reference === kind);
-      return rule ? <RulePage key={`${kind}:${rule.revision?.id}`} rule={rule} root={root} path={path}
+      return rule ? <RulePage key={`${kind}:${rule.revision?.id}`} rule={rule} root={root} dataPath={`${base}/data-studio`} path={path}
         exportSha={data.export_sha256} reload={reload} /> : <p>Rule kind not found in this arrived project.</p>;
     }
     return <section className="card">

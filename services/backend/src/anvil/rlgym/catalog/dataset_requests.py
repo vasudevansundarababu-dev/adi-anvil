@@ -30,7 +30,7 @@ def refine(ctx, project, body, key):
     environment, _ = environment_readiness.dataset_environment(ctx, release)
     require(environment, "CONTENT_BLOCKED", "Make a fitted environment ready before requesting data")
     spec = dataset_proof.environment_spec(ctx.c, environment)
-    export, approved, _, _ = dataset_proof.rules(ctx, project)
+    export, approved, _, _ = dataset_proof.rules(ctx, project, spec=spec)
     require(approved, "CONTENT_BLOCKED", "Waits for rule approval")
     return rule_studio._authoring_post(
         "data-request-refinements",
@@ -93,7 +93,7 @@ def _prove(c, job, actor, evidence):
             and environment["image_digest"] == evidence["environment_digest"], "CONFLICT",
             "The qualified environment changed. Preview again.")
     spec = dataset_proof.environment_spec(c, environment)
-    export, approved, gaps, scopes = dataset_proof.rules(ctx, project)
+    export, approved, gaps, scopes = dataset_proof.rules(ctx, project, spec=spec)
     require(export == evidence["export_sha256"], "CONFLICT", "The approved export changed. Preview again.")
     path = f"/v4/publications/{UUID(release)}/case-previews/{UUID(evidence['preview_id'])}"
     _record(job, {"stage": "Making rows", "completed": 0, "total": 4})

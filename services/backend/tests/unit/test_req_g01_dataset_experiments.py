@@ -14,6 +14,7 @@ from anvil.rlgym.catalog import (
     environment_readiness,
     eval_readiness,
     registry,
+    rule_bank,
     rule_studio_zen,
 )
 from anvil.rlgym.common import Actor, Ctx, GymError, system_scope
@@ -76,7 +77,7 @@ def test_req_g01_g04_g06_g07_g10_eight_scratch_projects_and_three_dataset_experi
     need = {"id": "policy", "kind": "rule", "rule_ref": "threshold"}
     compiled = {"template": {
         "steps": [{"name": "decision", "rule_refs": ["threshold"]}], "setup_needs": [need],
-        "case_kinds": [{"name": "review"}],
+        "case_kinds": [{"name": "review"}], "canonical_model": {"pack": "fixture", "version": 1},
     }, "rules": {}}
     handoff = {"release": {"revision": eval_set["revision_id"]}, "compiled": compiled}
     handoff["digest"] = jcs_sha256(handoff)
@@ -139,9 +140,22 @@ def test_req_g01_g04_g06_g07_g10_eight_scratch_projects_and_three_dataset_experi
     monkeypatch.setattr(eval_readiness, "local_val", lambda: ("fixture-val", object()))
     monkeypatch.setattr(eval_readiness, "qualify_procedure", lambda *_: [])
     monkeypatch.setattr(dataset_proof, "reference_environment", scratch_reference)
+    monkeypatch.setattr(rule_bank, "_models", lambda: {"fixture@1": {"review": {"id": "string", "amount": "number"}}})
     manifest = {"image": "sha256:" + "e" * 64}
     monkeypatch.setattr(rule_studio_zen, "engine", lambda: manifest)
-    decision = {"nodes": [{"type": "decisionTableNode", "content": {"inputs": [{"field": "amount"}]}}]}
+    decision = {
+        "nodes": [
+            {"id": "in", "name": "Facts", "type": "inputNode", "position": {"x": 0, "y": 0}},
+            {"id": "table", "name": "Threshold", "type": "decisionTableNode", "position": {"x": 1, "y": 0},
+             "content": {"hitPolicy": "first", "inputs": [{"id": "amount", "name": "Amount", "field": "amount"}],
+                         "outputs": [{"id": "review", "name": "Review", "field": "review"}],
+                         "rules": [{"_id": "yes", "amount": ">= 10", "review": "true"},
+                                   {"_id": "no", "amount": "", "review": "false"}]}},
+            {"id": "out", "name": "Result", "type": "outputNode", "position": {"x": 2, "y": 0}},
+        ],
+        "edges": [{"id": "first", "sourceId": "in", "targetId": "table", "type": "edge"},
+                  {"id": "last", "sourceId": "table", "targetId": "out", "type": "edge"}],
+    }
     draft_id = uuid4()
     text_digest, decision_digest = jcs_sha256(text), jcs_sha256(decision)
     with system_scope(workspace) as conn:
