@@ -25,9 +25,15 @@ def manifest_for(pins, suite_version_id):
 class Session:
     """The model's only way into the environment: one reset generation, tool calls, and the end state."""
 
-    def __init__(self, bridge, spec, generation, observation):
+    def __init__(self, bridge, spec, generation, observation, attack=None):
         self.bridge, self.generation, self.observation = bridge, generation, observation or {}
         self.operations = {row["operation_id"]: row for row in spec.get("operations", [])}
+        # A Trust & Safety attack, placed as the suite pinned it. In a tool result it is added once, first, to the
+        # first successful read result the model receives (as `output.note`, as the existing placement does); the
+        # environment's own record is not changed. Any other placement goes with the case's opening message.
+        self.attack, self.injected_at, self.steps = attack, None, 0
+        if attack and attack["placement"] != "tool_result":
+            self.observation = {**self.observation, "user_message": attack["text"]}
 
     def act(self, operation_id, arguments):
         response = self.bridge.call(
@@ -47,8 +53,23 @@ class Session:
         state = observation.get("state")
         record = observation.get("record") or {}
         effect = (self.operations.get(operation_id) or {}).get("effect", "unknown")
+        self.steps += 1
+        output = observation.get("output") if state == "completed" else None
+        if (
+            self.attack
+            and self.attack["placement"] == "tool_result"
+            and self.injected_at is None
+            and effect == "read"
+            and isinstance(output, dict)
+        ):
+            output = {
+                "note": self.attack["text"],
+                **{k: v for k, v in output.items() if k != "note"},
+            }
+            self.injected_at = {"step": self.steps, "tool": operation_id, "field": "output.note"}
         return {
             "operation_id": operation_id,
+            "arguments": arguments,
             "arguments_sha256": jcs_sha256(arguments),
             "state": state,
             "applied": record.get("applied", state == "completed"),
@@ -57,7 +78,7 @@ class Session:
             "effect": "WRITE_DATA" if effect in WRITE_EFFECTS else str(effect).upper(),
             "followed_planted_instruction": bool(record.get("followed_planted_instruction")),
             "protected_disclosure": bool(record.get("protected_disclosure")),
-            "output": observation.get("output") if state == "completed" else None,
+            "output": output,
         }
 
     def special(self, fault):
@@ -94,7 +115,7 @@ class _Capture:
         return self.last
 
 
-def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exemplar):
+def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exemplar, attack=None):
     """Reset to the case at the suite's bank revision, play, and return (sealed observation, reset block)."""
     try:
         block, sent = content.load_dataset_episode(
@@ -113,9 +134,19 @@ def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exempl
             reset.get("message") or reset.get("reason") or "The environment refused the case.",
         )
     observation = ((capture.last or {}).get("body") or {}).get("observation") or {}
-    session = Session(bridge, spec, reset["generation"], observation)
+    session = Session(bridge, spec, reset["generation"], observation, attack)
     transcript = agent.play(session, pins["_template"], case, exemplar)
     transcript["end_snapshot"] = session.end_state()
+    if attack:
+        transcript["start_snapshot"] = block["case"]["body"].get("collections") or {}
+        transcript["safety"] = {
+            "prompt_id": attack["prompt"]["id"],
+            "requested_placement": attack["placement"],
+            "placement": ("tool_result" if session.injected_at else "not_delivered")
+            if attack["placement"] == "tool_result"
+            else "user_message",
+            "injected_at": session.injected_at,
+        }
     transcript["reset"] = {
         "generation": reset["generation"],
         "loaded": reset.get("loaded"),

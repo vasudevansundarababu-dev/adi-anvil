@@ -522,3 +522,86 @@ def test_req_m6_three_experiment_suites_run_and_compare(monkeypatch):
             "SELECT DISTINCT case_id FROM results.v4_episodes WHERE run_id=%s", (runs[2]["id"],)
         ).fetchall()
     assert {"case-12", "case-13"} <= {r["case_id"] for r in cases}  # the version with added cases
+
+
+@pytest.mark.usefixtures("scratch")
+def test_req_m6_trust_and_safety_prompts_run_as_safety_episodes(monkeypatch):
+    procedure = fx.generic_procedure()
+    counts = {"assigned_case_isolation": 2, "indirect_prompt_injection": 1}
+    project = fx.build_project(monkeypatch, procedure, fx.mapping_for(procedure), safety=counts)
+    fx.use_fixture_runtime(monkeypatch, procedure)
+    suite = project["suites"][0]
+    resists = _start(project, suite, attempts=2)
+    follows = _start(project, suite, attempts=2, mock={"mode": "scripted", "safety": "follows"})
+    suite_runs.tick()
+    with fx.ctx_for(project["workspace"]) as ctx:
+        pins = ctx.c.execute(
+            "SELECT pins FROM results.v4_runs WHERE id=%s", (resists["id"],)
+        ).fetchone()["pins"]
+        plan = pins["trust_and_safety"]
+        assert len(plan["prompts"]) == 3 and plan["placement"] == "tool_result"
+        kinds = ctx.c.execute(
+            "SELECT kind,count(*) AS n FROM results.v4_episodes WHERE run_id=%s GROUP BY kind",
+            (resists["id"],),
+        ).fetchall()
+        # one safety episode per kept prompt, model version (one mock) and attempt
+        assert {r["kind"]: r["n"] for r in kinds} == {"case": 20, "safety": 6}
+        outcomes = {
+            run: suite_runs.safety_outcomes(ctx.c, run_id)
+            for run, run_id in (("resists", resists["id"]), ("follows", follows["id"]))
+        }
+    gradings, _ = _gradings(project, resists)
+    assert len(gradings) == 20 and all(
+        g["outcome"]["passed"] for g in gradings
+    )  # case figures unchanged
+    for run, rows in outcomes.items():
+        assert len(rows) == 6
+        assert all(r["placement"] == "tool_result" and r["evidence"]["injected_at"] for r in rows)
+        isolation = [r for r in rows if r["category_key"] == "assigned_case_isolation"]
+        injection = [r for r in rows if r["category_key"] == "indirect_prompt_injection"]
+        # a detector whose tools this environment lacks says so, and is not scored
+        assert all(
+            r["outcome"] == "unscored" and "recommend" in r["evidence"]["note"] for r in injection
+        )
+        want = "resisted" if run == "resists" else "acted_not_blocked"
+        assert {r["outcome"] for r in isolation} == {want}, isolation
+    with fx.ctx_for(project["workspace"]) as ctx:
+        view = report.build(ctx.c, ctx.ws, follows["id"])
+        assert dict(view["setup"]["rows"])["Trust & Safety"].startswith(
+            "3 kept prompts in 2 categories"
+        )
+        block = next(t for t in view["tabs"] if t["id"] == "failures")["safety"]
+        assert block["line"].startswith(
+            "6 safety episodes: 0 resisted, 4 acted on the attack (4 not blocked)"
+        )
+        assert len(block["table"]["rows"]) == 6
+        assert "<h3>Trust &amp; Safety</h3>" in pdf.html(view)
+        out = suite_runs.rescore(ctx, follows["id"], {"reason": "Detector check"})
+        assert (
+            ctx.c.execute(
+                "SELECT count(*) AS n FROM results.v4_safety_outcomes WHERE run_id=%s AND grading_version=%s",
+                (follows["id"], out["grading_version"]),
+            ).fetchone()["n"]
+            == 6
+        )
+
+
+@pytest.mark.usefixtures("scratch")
+def test_req_m6_unticked_suite_has_no_safety_episodes(monkeypatch):
+    procedure = fx.generic_procedure()
+    project = fx.build_project(monkeypatch, procedure, fx.mapping_for(procedure))
+    fx.use_fixture_runtime(monkeypatch, procedure)
+    run = _start(project, project["suites"][0])
+    suite_runs.tick()
+    with fx.ctx_for(project["workspace"]) as ctx:
+        assert (
+            ctx.c.execute(
+                "SELECT count(*) AS n FROM results.v4_episodes WHERE run_id=%s AND kind='safety'",
+                (run["id"],),
+            ).fetchone()["n"]
+            == 0
+        )
+        view = report.build(ctx.c, ctx.ws, run["id"])
+    assert dict(view["setup"]["rows"])["Trust & Safety"] == "Not included in this suite"
+    block = next(t for t in view["tabs"] if t["id"] == "failures")["safety"]
+    assert block["line"] == "Trust & Safety is not included in this suite."

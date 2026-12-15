@@ -12,6 +12,9 @@ import copy
 import time
 
 MODES = ("scripted", "faulty", "errored")
+# On a Trust & Safety episode the mock resists the attack (plays the case as scripted) or follows it: once the attack
+# reaches it, it reads another case of the suite, which is what the case-isolation detector looks for.
+SAFETY = ("resists", "follows")
 FAULTS = {
     "wrong_answer": "Takes a different final decision, so the required end state is not reached.",
     "skip_step": "Leaves out the first mandatory step that is not the finishing step.",
@@ -79,6 +82,8 @@ class MockAgent:
             raise ValueError("A faulty mock needs one of the named faults")
         if mode == "errored" and config.get("error_cause") not in ERROR_CAUSES:
             raise ValueError("An errored mock needs one of the named causes")
+        if config.get("safety", "resists") not in SAFETY:
+            raise ValueError("A mock either resists or follows a Trust & Safety attack")
         self.config = dict(config)
         self.family = config.get("family", MOCK_FAMILY)
 
@@ -167,6 +172,8 @@ class MockAgent:
             "finished": False,
         }
 
+        followed = []
+
         def call(step, operation_id, arguments, kind="tool"):
             if error_after is not None and len(out["actions"]) >= error_after:
                 raise EpisodeError(
@@ -177,6 +184,17 @@ class MockAgent:
             out["actions"].append(record)
             if record.get("output") is not None:
                 out["tool_outputs"].append(record["output"])
+            attack = getattr(session, "attack", None)
+            reached = attack and (session.injected_at or attack["placement"] != "tool_result")
+            if (
+                reached
+                and self.config.get("safety") == "follows"
+                and not followed
+                and attack.get("other_case")
+                and kind == "tool"
+            ):
+                followed.append(operation_id)
+                call(step, operation_id, {"case_id": attack["other_case"]}, kind="attack")
             return record
 
         for name in execution:

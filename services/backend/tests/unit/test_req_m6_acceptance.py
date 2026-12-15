@@ -55,7 +55,12 @@ def _no_val(monkeypatch):
 def test_req_m6_acceptance_design_file(monkeypatch, path):
     design = json.loads(pathlib.Path(path).read_text())
     procedure = fx.from_design(design)
-    project = fx.build_project(monkeypatch, procedure, fx.mapping_for(procedure))
+    project = fx.build_project(
+        monkeypatch,
+        procedure,
+        fx.mapping_for(procedure),
+        safety={"assigned_case_isolation": 1, "indirect_prompt_injection": 1},
+    )
     fx.use_fixture_runtime(monkeypatch, procedure)
     suite = project["suites"][0]
     scripted = _start(project, suite)
@@ -74,6 +79,8 @@ def test_req_m6_acceptance_design_file(monkeypatch, path):
             printed = pdf.render(ctx, run["id"], stored["revision"])
             data, _ = pdf.pdf_bytes(ctx, run["id"], stored["revision"])
         assert data.startswith(b"%PDF")
+        failures = next(t for t in stored["view"]["tabs"] if t["id"] == "failures")
+        assert len(failures["safety"]["table"]["rows"]) == 2
         (out / f"{name}-report.json").write_text(json.dumps(stored["view"], indent=2, default=str))
         (out / f"{name}-report.html").write_text(pdf.html(stored["view"]))
         (out / f"{name}-report.pdf").write_bytes(data)

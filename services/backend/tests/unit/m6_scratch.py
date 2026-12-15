@@ -18,6 +18,7 @@ from anvil.rlgym.catalog import (
     environment_readiness,
     eval_readiness,
     registry,
+    rule_bank,
     rule_studio_zen,
 )
 from anvil.rlgym.common import Actor, Ctx, system_scope
@@ -26,7 +27,7 @@ from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.runs import content
 from anvil.rlgym.scoring.basic_registry import version_registry
 from anvil.rlgym.suite_runs import service as suite_runs
-from anvil.rlgym.suites import dataset_suite
+from anvil.rlgym.suites import dataset_safety, dataset_suite
 
 RULE = "threshold"
 RULE_TEXT = "Refer the case when the amount is at least ten."
@@ -375,7 +376,9 @@ def _prover(_environment):
     yield ReferenceProver()
 
 
-def build_project(monkeypatch, procedure, mapping, *, samples=((0, 2),), case_kind=None, cases=12):
+def build_project(
+    monkeypatch, procedure, mapping, *, samples=((0, 2),), case_kind=None, cases=12, safety=None
+):
     """Arrive a scratch project, then for each (bank revision, start) sample: save a dataset version of 10 cases,
     Make evals ready with it, and create a suite version, all through M5's code. Returns the scratch handles."""
     workspace, release = uuid4(), str(uuid4())
@@ -390,6 +393,7 @@ def build_project(monkeypatch, procedure, mapping, *, samples=((0, 2),), case_ki
             "setup_needs": [need],
             "case_kinds": procedure["case_kinds"],
             "decisions": procedure["decisions"],
+            "canonical_model": {"pack": "fixture", "version": 1},
         },
         "rules": {
             "steps": [
@@ -483,8 +487,34 @@ def build_project(monkeypatch, procedure, mapping, *, samples=((0, 2),), case_ki
     monkeypatch.setattr(dataset_proof, "reference_environment", _prover)
     manifest = {"image": "sha256:" + "e" * 64}
     monkeypatch.setattr(rule_studio_zen, "engine", lambda: manifest)
+    # The fixture bank model (D-87): the rule's input is a bank field the environment exposes.
+    monkeypatch.setattr(
+        rule_bank, "_models", lambda: {"fixture@1": {ROOT: {"id": "string", "amount": "number"}}}
+    )
     decision = {
-        "nodes": [{"type": "decisionTableNode", "content": {"inputs": [{"field": "amount"}]}}]
+        "nodes": [
+            {"id": "in", "name": "Facts", "type": "inputNode", "position": {"x": 0, "y": 0}},
+            {
+                "id": "table",
+                "name": "Threshold",
+                "type": "decisionTableNode",
+                "position": {"x": 1, "y": 0},
+                "content": {
+                    "hitPolicy": "first",
+                    "inputs": [{"id": "amount", "name": "Amount", "field": "amount"}],
+                    "outputs": [{"id": "outcome", "name": "Outcome", "field": "outcome"}],
+                    "rules": [
+                        {"_id": "high", "amount": ">= 10", "outcome": '"high"'},
+                        {"_id": "low", "amount": "", "outcome": '"low"'},
+                    ],
+                },
+            },
+            {"id": "out", "name": "Result", "type": "outputNode", "position": {"x": 2, "y": 0}},
+        ],
+        "edges": [
+            {"id": "first", "sourceId": "in", "targetId": "table", "type": "edge"},
+            {"id": "last", "sourceId": "table", "targetId": "out", "type": "edge"},
+        ],
     }
     draft_id = uuid4()
     with system_scope(workspace) as conn:
@@ -574,7 +604,26 @@ def build_project(monkeypatch, procedure, mapping, *, samples=((0, 2),), case_ki
             ctx = Ctx(conn, {"id": workspace, "slug": "scratch"}, ADMIN)
             receipt = eval_readiness.status(ctx, project, saved["id"])["job"]["receipt"]
             assert receipt["status"] == "Ready", receipt
-            suites.append(dataset_suite.create(ctx, project, saved["id"]))
+            revision = None
+            if (
+                safety
+            ):  # TS1: the RL Admin includes Trust & Safety, generates, keeps and approves prompts
+                dataset_safety.update(
+                    ctx,
+                    project,
+                    saved["id"],
+                    {"action": "toggle", "enabled": True, "expected_revision": 0},
+                )
+                dataset_safety.update(
+                    ctx,
+                    project,
+                    saved["id"],
+                    {"action": "generate", "counts": safety, "expected_revision": 1},
+                )
+                revision = dataset_safety.update(
+                    ctx, project, saved["id"], {"action": "approve", "expected_revision": 2}
+                )["revision"]
+            suites.append(dataset_suite.create(ctx, project, saved["id"], revision))
     return {
         "workspace": workspace,
         "project": project,

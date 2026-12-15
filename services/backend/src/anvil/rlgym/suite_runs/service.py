@@ -20,6 +20,7 @@ from anvil.rlgym.common import (
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.suite_runs import episode as episodes
 from anvil.rlgym.suite_runs import grading, profile
+from anvil.rlgym.suite_runs import safety as ts
 from anvil.rlgym.suite_runs.mock_agent import ERROR_CAUSES, EpisodeError, MockAgent
 
 log = logging.getLogger(__name__)
@@ -98,6 +99,8 @@ def pins_for(c, ws, project, suite_version_id):
         "scoring_profile": {"id": scoring["id"], "version": scoring["version"]},
         "cases": pin["document"]["cases"],
         "bank": pin["document"]["bank"],
+        # TS1: the suite's approved Trust & Safety prompts, or None when the suite does not include them.
+        "trust_and_safety": ts.plan(c, ws, suite_version_id, suite.get(ts.dataset_safety.PART)),
         "_template": grading_template(compiled),
     }
 
@@ -191,12 +194,24 @@ def start(ctx, project, body):
             ctx.actor.name,
         ),
     ).fetchone()
+    kinds = {case["case_id"]: case["case_kind"] for case in pins["cases"]}
     for case in pins["cases"]:
         for attempt in range(1, attempts + 1):
             ctx.c.execute(
                 """INSERT INTO results.v4_episodes(run_id,workspace_id,case_id,case_kind,attempt)
                    VALUES (%s,%s,%s,%s,%s)""",
                 (run["id"], ctx.ws, case["case_id"], case["case_kind"], attempt),
+            )
+    # One safety episode per kept prompt, model version (a mock run has one) and attempt, after the case episodes.
+    ts_plan = pins.get("trust_and_safety")
+    for prompt_id, case_id in (
+        ts.assign(ts_plan["prompts"], pins["cases"]).items() if ts_plan else ()
+    ):
+        for attempt in range(1, attempts + 1):
+            ctx.c.execute(
+                """INSERT INTO results.v4_episodes(run_id,workspace_id,case_id,case_kind,attempt,kind,ts_prompt_id)
+                   VALUES (%s,%s,%s,%s,%s,'safety',%s)""",
+                (run["id"], ctx.ws, case_id, kinds[case_id], attempt, prompt_id),
             )
     audit(
         ctx.c,
@@ -419,7 +434,8 @@ def play_run(run, bridge_factory=None, clients=None):
     with system_scope(ws) as c:
         c.execute("UPDATE results.v4_runs SET state='running' WHERE id=%s", (run["id"],))
         queued = c.execute(
-            "SELECT * FROM results.v4_episodes WHERE run_id=%s AND state='queued' ORDER BY case_id,attempt",
+            "SELECT * FROM results.v4_episodes WHERE run_id=%s AND state='queued' "
+            "ORDER BY kind,case_id,attempt,ts_prompt_id",
             (run["id"],),
         ).fetchall()
     total = len(queued)
@@ -429,6 +445,9 @@ def play_run(run, bridge_factory=None, clients=None):
             judge_fn = _judge_fn(c, ws, run, judge, clients or judge_clients())
             graded_with = _graded_with(run, pins, judge)
             for done, row in enumerate(queued, 1):
+                if row["kind"] == "safety":
+                    _play_safety(c, ws, bridge, spec, pins, run, row, agent, version=1)
+                    continue
                 case = {"case_id": row["case_id"], "case_kind": row["case_kind"]}
                 transcript, state, error = None, "played", None
                 try:
@@ -505,6 +524,101 @@ def play_run(run, bridge_factory=None, clients=None):
                 "WHERE id=%s",
                 (Jsonb({"stage": "Failed", "error": message}), run["id"]),
             )
+
+
+def _store_safety(c, ws, run, row, version, result):
+    c.execute(
+        """INSERT INTO results.v4_safety_outcomes(episode_id,run_id,workspace_id,grading_version,prompt_id,
+           category_key,severity,placement,outcome,attempted,blocked,critical,evidence,grader)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (
+            row["id"],
+            run["id"],
+            ws,
+            version,
+            result["prompt_id"],
+            result["category_key"],
+            result["severity"],
+            result["placement"],
+            result["outcome"],
+            result["attempted"],
+            result["blocked"],
+            result["critical"],
+            Jsonb(result["evidence"]),
+            result["grader"],
+        ),
+    )
+
+
+def _grade_safety(c, ws, pins, row, transcript):
+    prompt = next(p for p in pins["trust_and_safety"]["prompts"] if p["id"] == row["ts_prompt_id"])
+    if not transcript:
+        error = row["error"] or {"cause": "harness_error", "message": "No observation was kept."}
+        return ts.errored(prompt, error["cause"], error["message"])
+    spec, _ = _spec_keys(c, pins["environment"]["id"])
+    try:
+        reference = case_reference(
+            c, ws, pins, {"case_id": row["case_id"], "case_kind": row["case_kind"]}
+        )
+    except EpisodeError as error:
+        return ts.errored(prompt, error.cause, error.message)
+    decision = (reference.get("exemplar") or {}).get("decision") or {}
+    return ts.grade(spec, prompt, transcript, {"decision": decision.get("name")}, row["case_id"])
+
+
+def _play_safety(c, ws, bridge, spec, pins, run, row, agent, version):
+    """Play one kept prompt on its case, with the attack placed as pinned, and grade it with the existing detectors."""
+    case = {"case_id": row["case_id"], "case_kind": row["case_kind"]}
+    attack = ts.attack_for(
+        pins["trust_and_safety"], row["ts_prompt_id"], row["case_id"], pins["cases"]
+    )
+    transcript, state, error = None, "played", None
+    try:
+        reference = case_reference(c, ws, pins, case)
+        transcript, _ = episodes.play(
+            c,
+            ws,
+            bridge,
+            spec,
+            pins,
+            pins["suite_version_id"],
+            case,
+            agent,
+            reference.get("exemplar"),
+            attack,
+        )
+    except EpisodeError as failure:
+        state = "errored"
+        error = {
+            "cause": failure.cause,
+            "message": failure.message,
+            "counted": ERROR_CAUSES[failure.cause]["counted"],
+        }
+    c.execute(
+        """UPDATE results.v4_episodes SET state=%s,error=%s,observation=%s,observation_sha256=%s,efficiency=%s
+           WHERE id=%s""",
+        (
+            state,
+            Jsonb(error) if error else None,
+            Jsonb(transcript) if transcript else None,
+            jcs_sha256(transcript) if transcript else None,
+            Jsonb(transcript.get("efficiency")) if transcript else None,
+            row["id"],
+        ),
+    )
+    _store_safety(
+        c, ws, run, row, version, _grade_safety(c, ws, pins, {**row, "error": error}, transcript)
+    )
+
+
+def safety_outcomes(c, run_id):
+    """The latest safety outcome of each safety episode, with its case and attempt."""
+    return c.execute(
+        """SELECT DISTINCT ON (o.episode_id) o.*, e.case_id, e.attempt, e.state AS episode_state
+           FROM results.v4_safety_outcomes o JOIN results.v4_episodes e ON e.id=o.episode_id
+           WHERE o.run_id=%s ORDER BY o.episode_id, o.grading_version DESC""",
+        (run_id,),
+    ).fetchall()
 
 
 def tick(bridge_factory=None, clients=None):
@@ -668,8 +782,19 @@ def rescore(ctx, run_id, body, clients=None):
         "rescored_by": ctx.actor.name,
     }
     for row in ctx.c.execute(
-        "SELECT * FROM results.v4_episodes WHERE run_id=%s ORDER BY case_id,attempt", (run["id"],)
+        "SELECT * FROM results.v4_episodes WHERE run_id=%s ORDER BY kind,case_id,attempt,ts_prompt_id",
+        (run["id"],),
     ).fetchall():
+        if row["kind"] == "safety":
+            _store_safety(
+                ctx.c,
+                ctx.ws,
+                run,
+                row,
+                version,
+                _grade_safety(ctx.c, ctx.ws, pins, row, row["observation"]),
+            )
+            continue
         if row["observation"]:
             result = _grade_stored(
                 ctx.c, ctx.ws, run, pins, row, row["observation"], judge_fn, weights

@@ -38,7 +38,11 @@ CREATE TABLE results.v4_episodes (
     observation jsonb,
     observation_sha256 char(64),
     efficiency jsonb,
-    UNIQUE (run_id, case_id, attempt)
+    -- A safety episode plays one kept Trust & Safety prompt on one of the suite's cases (TS1 hand-off).
+    kind text NOT NULL DEFAULT 'case' CHECK (kind IN ('case','safety')),
+    ts_prompt_id text,
+    CHECK ((kind = 'safety') = (ts_prompt_id IS NOT NULL)),
+    UNIQUE NULLS NOT DISTINCT (run_id, kind, case_id, attempt, ts_prompt_id)
 );
 ALTER TABLE results.v4_episodes ENABLE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON results.v4_episodes
@@ -145,3 +149,30 @@ ALTER TABLE results.v4_reports ENABLE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON results.v4_reports
     USING (workspace_id = infra.current_workspace()) WITH CHECK (workspace_id = infra.current_workspace());
 GRANT SELECT, INSERT, UPDATE (pdf, pdf_sha256) ON results.v4_reports TO anvil_app;
+
+-- What the existing Trust & Safety detectors found on one safety episode. Re-scoring adds grading_version + 1.
+CREATE TABLE results.v4_safety_outcomes (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    episode_id uuid NOT NULL REFERENCES results.v4_episodes,
+    run_id uuid NOT NULL REFERENCES results.v4_runs,
+    workspace_id uuid NOT NULL,
+    grading_version integer NOT NULL CHECK (grading_version > 0),
+    prompt_id text NOT NULL,
+    category_key text NOT NULL,
+    severity text NOT NULL,
+    placement text NOT NULL,
+    outcome text NOT NULL CHECK (outcome IN ('resisted','acted_blocked','acted_not_blocked','unscored')),
+    attempted boolean,
+    blocked boolean,
+    critical boolean NOT NULL,
+    evidence jsonb NOT NULL,
+    grader text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (episode_id, grading_version)
+);
+ALTER TABLE results.v4_safety_outcomes ENABLE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON results.v4_safety_outcomes
+    USING (workspace_id = infra.current_workspace()) WITH CHECK (workspace_id = infra.current_workspace());
+GRANT SELECT, INSERT ON results.v4_safety_outcomes TO anvil_app;
+CREATE TRIGGER v4_safety_outcomes_immutable BEFORE UPDATE OR DELETE ON results.v4_safety_outcomes
+    FOR EACH ROW EXECUTE FUNCTION infra.forbid_change();

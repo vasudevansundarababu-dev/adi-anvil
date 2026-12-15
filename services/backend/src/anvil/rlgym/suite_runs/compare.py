@@ -11,6 +11,10 @@ SAME = (
     ("Environment digest", lambda p: p["environment"]["image_digest"]),
     ("Eval set fingerprint", lambda p: p["eval_set"]["sha256"]),
     ("Scoring profile", lambda p: (p["scoring_profile"]["id"], p["scoring_profile"]["version"])),
+    (
+        "Trust & Safety prompt set",
+        lambda p: (p.get("trust_and_safety") or {}).get("prompt_set_sha256"),
+    ),
 )
 FIGURES = (
     ("Counted runs", "counted", ""),

@@ -103,10 +103,19 @@ def html(view):
                 f"<section><h2>{e(tab['title'])}</h2><p class='line'>{e(tab['line'])}</p>"
                 + _chart(tab["chart"])
                 + _table(tab["table"])
+                + _safety(tab.get("safety"))
                 + "</section>"
             )
     parts.append("</body></html>")
     return "".join(parts)
+
+
+def _safety(block):
+    """The Trust & Safety part of Failures and evidence, as on screen: its line, then its table."""
+    if not block:
+        return ""
+    table = _table(block["table"]) if block["table"]["rows"] else ""
+    return f"<h3>{e(block['title'])}</h3><p class='line'>{e(block['line'])}</p>{table}"
 
 
 def findings_note(block):

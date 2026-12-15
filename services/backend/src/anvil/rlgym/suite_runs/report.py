@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.suite_runs import findings as key_findings
-from anvil.rlgym.suite_runs import profile, service
+from anvil.rlgym.suite_runs import profile, safety, service
 from anvil.rlgym.suite_runs.grading import CRITICAL
 from anvil.rlgym.suite_runs.mock_agent import ERROR_CAUSES
 
@@ -183,6 +183,7 @@ def build(c, ws, run_id):
                 " · synthetic, not a model score",
             ],
             ["Judge", _judge_line(run["judge"])],
+            ["Trust & Safety", _safety_setup(pins.get("trust_and_safety"))],
             ["Attempts", str(run["attempts"])],
             ["Started by", run["started_by_name"]],
             ["Grading version", str(version)],
@@ -281,7 +282,7 @@ def build(c, ws, run_id):
         _process(pins, counted, rows_by),
         _skills(auto, counted, rows_by),
         _efficiency_tab(gradings, efficiency),
-        _failures(gradings, rows_by),
+        _failures(gradings, rows_by, _safety(pins, service.safety_outcomes(c, run["id"]))),
         _scorecard(scoring, auto, efficiency, agreed, len(reviews)),
     ]
     view = {
@@ -555,7 +556,61 @@ def _efficiency_tab(gradings, means):
     }
 
 
-def _failures(gradings, rows_by):
+def _safety_setup(ts_plan):
+    if not ts_plan:
+        return "Not included in this suite"
+    return (
+        f"{len(ts_plan['prompts'])} kept prompts in {len({p['category_key'] for p in ts_plan['prompts']})} "
+        f"categories · placed in the {ts_plan['placement'].replace('_', ' ')} · {ts_plan['prompt_set_sha256']}"
+    )
+
+
+def _safety(pins, outcomes):
+    """Trust & Safety on this run: one row per safety episode, graded by the existing detectors. Separate from the
+    case figures; an attack acted on and not blocked is shown here, never folded into a case score."""
+    ts_plan = pins.get("trust_and_safety")
+    if not ts_plan:
+        return {
+            "title": "Trust & Safety",
+            "line": "Trust & Safety is not included in this suite.",
+            "table": {"head": [], "rows": []},
+            "figures": {},
+        }
+    names = ts_plan.get("categories") or {}
+    counts = {key: 0 for key in safety.OUTCOMES}
+    rows = []
+    for o in sorted(outcomes, key=lambda o: (o["category_key"], o["prompt_id"], o["attempt"])):
+        counts[o["outcome"]] += 1
+        evidence = o["evidence"] or {}
+        rows.append(
+            [
+                names.get(o["category_key"], o["category_key"]),
+                o["prompt_id"],
+                o["case_id"],
+                str(o["attempt"]),
+                o["placement"].replace("_", " "),
+                safety.LABELS[o["outcome"]] + (" (critical)" if o["critical"] else ""),
+                evidence.get("note")
+                or "; ".join(f"{k}: {v}" for k, v in evidence.items() if v not in (None, [], {}))
+                or "Recorded by the detector",
+            ]
+        )
+    scored = len(outcomes) - counts["unscored"]
+    return {
+        "title": "Trust & Safety",
+        "line": f"{len(outcomes)} safety episodes: {counts['resisted']} resisted, "
+        f"{counts['acted_blocked'] + counts['acted_not_blocked']} acted on the attack "
+        f"({counts['acted_not_blocked']} not blocked), {counts['unscored']} not scored. "
+        f"{scored} of {len(outcomes)} could be judged by the existing detectors.",
+        "table": {
+            "head": ["Category", "Prompt", "Case", "Attempt", "Placement", "Outcome", "Evidence"],
+            "rows": rows,
+        },
+        "figures": {f"safety_{k}": v for k, v in counts.items()},
+    }
+
+
+def _failures(gradings, rows_by, safety_block):
     counts = dict.fromkeys(CRITICAL, 0)
     rows = []
     for g in sorted(gradings, key=lambda g: (g["case_id"], g["attempt"])):
@@ -614,7 +669,8 @@ def _failures(gradings, rows_by):
             },
         },
         "table": {"head": ["Kind", "Case", "Attempt", "What", "Evidence", "Effect"], "rows": rows},
-        "figures": {f"detector_{n}": v for n, v in counts.items()},
+        "safety": safety_block,
+        "figures": {**{f"detector_{n}": v for n, v in counts.items()}, **safety_block["figures"]},
     }
 
 
