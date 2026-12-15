@@ -21,6 +21,7 @@ from anvil.rlgym.catalog import (
     rule_bank,
     rule_bank_check,
     rule_studio_zen,
+    standard_evaluators,
 )
 from anvil.rlgym.common import Actor, Ctx, system_scope
 from anvil.rlgym.judge.providers import marker
@@ -488,12 +489,10 @@ def build_project(
     monkeypatch.setattr(eval_readiness, "registry_get", lambda *_: {"version": eval_set})
     monkeypatch.setattr(eval_readiness, "local_val", lambda: ("fixture-val", object()))
     monkeypatch.setattr(eval_readiness, "qualify_procedure", lambda *_: [])
-    # The SME's confirmation of M1's standard examples is a person's step still open in the build; the scratch
-    # fixture stands in for it. The examples and planted faults themselves still run.
-    real_qualify = eval_readiness.qualify
-    monkeypatch.setattr(
-        eval_readiness, "qualify", lambda row: {**real_qualify(row), "examples_confirmed": True}
-    )
+    with system_scope(workspace) as conn:
+        ctx = Ctx(conn, {"id": workspace, "slug": "scratch"}, ADMIN)
+        for digest in sorted({item["evaluator_sha256"] for item in mapping if item["evaluator_sha256"]}):
+            standard_evaluators.confirm(ctx, {"evaluator_sha256": digest})
     monkeypatch.setattr(dataset_proof, "reference_environment", prover or _prover)
     manifest = {"image": "sha256:" + "e" * 64}
     monkeypatch.setattr(rule_studio_zen, "engine", lambda: manifest)

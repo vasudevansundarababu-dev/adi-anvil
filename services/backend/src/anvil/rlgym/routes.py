@@ -24,6 +24,7 @@ from anvil.rlgym.catalog import (
     registry,
     rule_studio,
     selection,
+    standard_evaluators,
     templates,
     verifier,
 )
@@ -1023,7 +1024,9 @@ def routes():
         with scope(request, ws, services=STUDIO) as ctx:
             # B: one page (searched by list_configurations), "used by" read for that page only.
             out = paginate(evaluators.list_configurations(ctx.c, ctx.ws, q, state), page)
-            out["standard_evaluators"] = version_registry()
+            out["standard_evaluators"] = (
+                standard_evaluators.cards(ctx) if ctx.actor.kind == "person" else version_registry()
+            )
             if "page" in out:
                 out["page"]["q"] = q or None
             for row in out["items"]:
@@ -1033,6 +1036,19 @@ def routes():
                     (ctx.ws, row["id"], row["version"]),
                 ).fetchall()
             return ok(out, request)
+
+    @r.post(W + "/catalog/evaluators/confirm-examples")
+    def confirm_evaluator_examples(ws: str, request: Request, body: dict):
+        with scope(request, ws) as ctx:
+            ctx.actor.require_person()
+            require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
+            key = request.headers.get("idempotency-key")
+            if key and len(key) <= 200:
+                ctx.c.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                    (f"confirm-evaluator-examples:{ctx.ws}:{ctx.actor.id}:{key}",),
+                )
+            return ok(idempotent(ctx, request, body, lambda: standard_evaluators.confirm(ctx, body)), request)
 
     @r.get(W + "/catalog/evaluators/{cid}/versions/{version}")
     def evaluator_get(ws: str, cid: str, version: int, request: Request):

@@ -5,7 +5,7 @@ from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
-from anvil.rlgym.catalog import custom_code
+from anvil.rlgym.catalog import custom_code, standard_evaluators
 from anvil.rlgym.common import (
     GymError,
     all_workspaces,
@@ -326,10 +326,12 @@ def _advance(job):
         )
     progress["completed"] += 1
     qualifications = {}
+    with system_scope(job["workspace_id"]) as c:
+        confirmations = standard_evaluators.confirmations(c, job["workspace_id"])
     for digest, row in checks.items():
         progress["stage"] = f"Checking {row['card']['name']}"
         _record(job, progress)
-        qualifications[digest] = qualify(row)
+        qualifications[digest] = qualify(row, confirmations.get(digest))
         progress["completed"] += 1
     for item in mapping:
         check = qualifications.get(item["evaluator_sha256"])

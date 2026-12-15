@@ -1,5 +1,9 @@
 # Build status
 
+## Standard evaluator examples · D-104 / A-437
+
+Admin → Evaluators shows each standard version’s examples and planted faults with their expected and current results. An RL Admin can confirm passing examples under their name. Migration 126 preserves each workspace confirmation with the exact evaluator fingerprint and time. Make evals ready reads those confirmations when it checks the pinned evaluators. Checkpoint 36 records the branch verification and screen comparison.
+
 ## Dataset suite Trust & Safety · A-428
 
 The suite has an optional Trust & Safety row and an Admin setup page with category counts, local generation, filterable prompts, review, approval and Save. The suite version pins the approved prompts in the existing run format. Checkpoint 26 records scratch episode and screen evidence. M6 owns arrived-task execution, detector grading and the Failures and evidence tab. The [TS1 references](docs/benchmark-v3/TS1-ASSUMPTIONS.md) describe the handoff.

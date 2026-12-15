@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { Button } from '../../../vendor/screen-parts/src/ui';
 import LiveApprovals from './Live';
 import PluginsPanel from './Plugins';
 import { GymApiError, get, send, short, startAction, when, wsBase } from './api';
@@ -816,7 +817,7 @@ function Evaluators() {
           </a>
         ))}
       </nav>
-      {tab === 'configs' && <ConfigurationsTab />}
+      {tab === 'configs' && <ConfigurationsTab key={ws} />}
       {tab === 'frameworks' && <FrameworksTab />}
       {tab === 'plugins' && <PluginsPanel />}
     </>
@@ -825,34 +826,127 @@ function Evaluators() {
 
 const CONFIG_STATES = ['qualified', 'registered', 'failed', 'deprecated', 'revoked'] as const;
 
+type StandardVector = {
+  input: Record<string, unknown>;
+  expected_pass: boolean;
+  expected_failures?: number[];
+};
+
+type StandardCheck = {
+  passed: boolean;
+  result: { passed: boolean | null };
+};
+
+type ExampleConfirmation = { actor_name: string; confirmed_at: string; evaluator_sha256: string };
+
 type StandardEvaluator = {
   id: number;
   version: number;
   sha256: string;
   card: { name: string; purpose: string; passes_when: string; fails_when: string; inputs: string[]; output: string };
-  examples: { confirmed_by: string | null }[];
-  planted_faults: unknown[];
+  examples: StandardVector[];
+  planted_faults: StandardVector[];
+  qualification: { passed: boolean; checks: StandardCheck[] };
+  confirmation: ExampleConfirmation | null;
 };
+
+function StandardVectors({ title, vectors, checks }: {
+  title: string;
+  vectors: StandardVector[];
+  checks: StandardCheck[];
+}) {
+  return (
+    <details>
+      <summary>{title} ({vectors.length})</summary>
+      <ol>
+        {vectors.map((vector, index) => {
+          const check = checks[index];
+          return (
+            <li key={index}>
+              <p>
+                Expected {vector.expected_pass ? 'pass' : 'fail'} · Returned{' '}
+                {check.result.passed === null ? 'no verdict' : check.result.passed ? 'pass' : 'fail'}
+                {!check.passed && <strong> · Result differs from expectation</strong>}
+                {vector.expected_failures && ` · Expected failure codes ${vector.expected_failures.join(', ')}`}
+              </p>
+              <details>
+                <summary>Input and returned result</summary>
+                <p>Input</p>
+                <pre>{JSON.stringify(vector.input, null, 2)}</pre>
+                <p>Returned result</p>
+                <pre>{JSON.stringify(check.result, null, 2)}</pre>
+              </details>
+            </li>
+          );
+        })}
+      </ol>
+    </details>
+  );
+}
+
+function StandardEvaluatorCard({ item }: { item: StandardEvaluator }) {
+  const { ws, me } = useGym();
+  const [saved, setSaved] = useState<ExampleConfirmation | null>(null);
+  const [reviewing, setReviewing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<GymApiError | null>(null);
+  const { id, version, sha256, card, examples, planted_faults, qualification } = item;
+  const confirmation = item.confirmation ?? saved;
+  const canConfirm = me.profile === 'admin' && !confirmation && qualification.passed;
+
+  async function confirmExamples() {
+    setBusy(true);
+    setFailure(null);
+    try {
+      setSaved(await send<ExampleConfirmation>('POST', `${wsBase(ws)}/catalog/evaluators/confirm-examples`, {
+        evaluator_sha256: sha256,
+      }));
+      setReviewing(false);
+    } catch (error) {
+      setFailure(error as GymApiError);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <details>
+      <summary>{id}. {card.name} v{version}</summary>
+      <p>{card.purpose}</p>
+      <dl>
+        <dt>Pass condition</dt><dd>{card.passes_when}</dd>
+        <dt>Fail condition</dt><dd>{card.fails_when}</dd>
+        <dt>Inputs</dt><dd>{card.inputs.join(', ')}</dd>
+        <dt>Output</dt><dd>{card.output}</dd>
+        <dt>Confirmed examples</dt><dd>{confirmation ? examples.length : 0} of {examples.length}</dd>
+        <dt>Fingerprint</dt><dd><Hash value={sha256} /></dd>
+      </dl>
+      <StandardVectors title="Examples" vectors={examples} checks={qualification.checks.slice(0, examples.length)} />
+      <StandardVectors title="Planted faults" vectors={planted_faults} checks={qualification.checks.slice(examples.length)} />
+      {!qualification.passed && <p className="error">An example or planted fault returned a different result than expected.</p>}
+      {confirmation && <p>Confirmed by {confirmation.actor_name} · {when(confirmation.confirmed_at)}</p>}
+      {me.profile === 'admin' && (
+        <Button disabled={reviewing || !canConfirm} onClick={() => setReviewing(true)}>Confirm examples</Button>
+      )}
+      {reviewing && canConfirm && (
+        <div className="card" role="group" aria-label="Confirm evaluator examples">
+          <p>Confirm these {examples.length} examples under your name?</p>
+          <Button disabled={busy} onClick={confirmExamples}>{busy ? 'Confirming…' : 'Confirm'}</Button>{' '}
+          <Button disabled={busy} onClick={() => setReviewing(false)}>Cancel</Button>
+        </div>
+      )}
+      <Failure error={failure} />
+    </details>
+  );
+}
 
 function StandardEvaluators({ items }: { items: StandardEvaluator[] }) {
   if (!items.length) return null;
   return (
     <section className="card">
       <h4>Standard evaluators</h4>
-      {items.map(({ id, version, sha256, card, examples, planted_faults }) => (
-        <details key={sha256}>
-          <summary>{id}. {card.name} v{version}</summary>
-          <p>{card.purpose}</p>
-          <dl>
-            <dt>Pass condition</dt><dd>{card.passes_when}</dd>
-            <dt>Fail condition</dt><dd>{card.fails_when}</dd>
-            <dt>Inputs</dt><dd>{card.inputs.join(', ')}</dd>
-            <dt>Output</dt><dd>{card.output}</dd>
-            <dt>Confirmed examples</dt><dd>{examples.filter((row) => row.confirmed_by).length} of {examples.length}</dd>
-            <dt>Planted faults</dt><dd>{planted_faults.length}</dd>
-            <dt>Fingerprint</dt><dd><Hash value={sha256} /></dd>
-          </dl>
-        </details>
+      {items.map((item) => (
+        <StandardEvaluatorCard key={item.sha256} item={item} />
       ))}
     </section>
   );

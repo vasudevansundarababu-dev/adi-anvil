@@ -291,7 +291,7 @@ def version_registry():
     return deepcopy(versions)
 
 
-def qualify(version):
+def qualify(version, confirmation=None):
     results = []
     for vector in version["examples"] + version["planted_faults"]:
         outcome = evaluate(version["id"], vector["input"])
@@ -305,5 +305,7 @@ def qualify(version):
         "evaluator_sha256": version["sha256"],
         "checks": results,
         "passed": all(check["passed"] for check in results),
-        "examples_confirmed": all(bool(item["confirmed_by"]) for item in version["examples"]),
+        "examples_confirmed": bool(
+            confirmation and confirmation["evaluator_sha256"] == version["sha256"]
+        ),
     }
