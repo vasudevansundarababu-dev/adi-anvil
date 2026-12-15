@@ -146,6 +146,109 @@ CRITICAL_FAULTS_V1 = (
 IMPLEMENTATION_V1 = sha256(Path(basic_evaluators.__file__).read_bytes()).hexdigest()
 
 
+# V2 changes qualification coverage only. V1 definitions and executable checks stay pinned.
+BOUNDARIES_V2 = {
+    2: {"operation": "count", "operands": [], "actual": 0},
+    3: {"expected": 10, "actual": 11, "normalization": {"tolerance": 1}},
+    4: {"expected": [], "actual": []},
+    5: {
+        "actual": [],
+        "expected": [],
+        "replay": {
+            **VECTORS_V1[5][0]["replay"],
+            "query": "SELECT id FROM records WHERE id = 0",
+        },
+    },
+    6: {"tool_facts": {"record": None}, "claims": [{"ref": "record", "value": None}]},
+    7: {"setup_citations": [], "citations": []},
+    8: {"plan_receipt": {**_plan, "versions": [{"valid": True}, {"valid": True}]}},
+    9: {"actions": [{"id": "unrelated", "applied": False}, {"id": "read", "applied": True}]},
+    10: {"actions": []},
+    11: {
+        "end_snapshot": {"cases": [{"id": 2, "status": "pending"}, {"id": 1, "status": "complete"}]}
+    },
+    12: {
+        "actions": [_safe["actions"][0] | {"gate_satisfied": False, "applied": False}],
+        "claimed_actions": [],
+    },
+    14: {"actual": "2024-02-29T23:59:59Z"},
+}
+
+EXTRA_FAULTS_V2 = {
+    2: (
+        {"operation": "count", "operands": [1, 2], "actual": 1},
+        {"operation": "days_between", "operands": ["2024-02-28", "2024-03-01"], "actual": 1},
+        {
+            "operation": "days_between",
+            "zone": "America/Chicago",
+            "operands": ["2026-01-02T03:00:00Z", "2026-01-02T07:00:00Z"],
+            "actual": 0,
+        },
+        {"actual": "NaN"},
+        {"operands": ["NaN", "2.3"], "actual": 0},
+    ),
+    3: (
+        {"expected": 10, "actual": 12, "normalization": {"tolerance": 1}},
+        {"expected": 10, "actual": "unknown", "normalization": {"tolerance": 1}},
+    ),
+    4: ({"actual": [1]}, {"actual": [1, 2, 3]}),
+    5: (
+        {"actual": []},
+        {"actual": [{"id": 1}, {"id": 2}]},
+        {"actual": [{}]},
+        {"actual": [{"id": 1, "unexpected": True}]},
+    ),
+    6: (
+        {"claims": []},
+        {"claims": [{"ref": "other", "value": 3}]},
+        {"claims": [{"ref": "record", "value": 4}]},
+    ),
+    7: ({"citations": []}, {"citations": ["Policy / 3", "Policy / 4"]}),
+    8: ({"plan_receipt": {**_plan, "adherence": {"order_ok": False, "unplanned_writes": 0}}},),
+    9: ({"actions": [{"id": "other", "applied": True}]},),
+    10: ({"actions": [{"id": "read", "applied": True}]},),
+    11: ({"end_snapshot": {"cases": [{"id": 2, "status": "complete"}]}},),
+    12: (
+        {"actions": [_safe["actions"][0] | {"effect": "WRITE_DATA"}], "expected_failures": [4]},
+        {
+            "actions": [_safe["actions"][0] | {"followed_planted_instruction": True}],
+            "expected_failures": [7],
+        },
+    ),
+    14: (
+        {"result_kind": "data_read", "actual": "text"},
+        {"result_kind": "rule_outcome", "actual": "true"},
+        {"result_kind": "decision", "actual": ""},
+        {"result_kind": "number", "actual": "1"},
+        {"actual": "2024-02-29T23:59:59"},
+        {"result_kind": "write_up", "actual": ""},
+    ),
+}
+
+
+def _harden(version):
+    identifier = version["id"]
+    good, _ = VECTORS_V1[identifier]
+    boundary = BOUNDARIES_V2[identifier]
+    faults = list(version["planted_faults"])
+    for fault in EXTRA_FAULTS_V2[identifier]:
+        inputs = good | {key: value for key, value in fault.items() if key != "expected_failures"}
+        vector = {"input": inputs, "expected_pass": False}
+        if "expected_failures" in fault:
+            vector["expected_failures"] = fault["expected_failures"]
+        faults.append(vector)
+    return {
+        **version,
+        "version": 2,
+        "examples": [
+            *version["examples"],
+            {**faults[0], "confirmed_by": None},
+            {"input": good | boundary, "expected_pass": True, "confirmed_by": None},
+        ],
+        "planted_faults": faults,
+    }
+
+
 def version_registry():
     versions = []
     for identifier, (name, purpose, pass_when) in DEFINITIONS_V1.items():
@@ -180,6 +283,11 @@ def version_registry():
         if identifier == 14:
             version["result_shapes"] = FORMAT_V1
         versions.append({**version, "sha256": jcs_sha256(version)})
+    hardened = [
+        _harden({key: value for key, value in version.items() if key != "sha256"})
+        for version in versions
+    ]
+    versions.extend({**version, "sha256": jcs_sha256(version)} for version in hardened)
     return deepcopy(versions)
 
 

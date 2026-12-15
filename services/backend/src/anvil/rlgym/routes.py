@@ -478,8 +478,11 @@ def routes():
             return ok(eval_readiness.status(ctx, pid), request)
 
     @r.post(W + "/projects/{pid}/eval-readiness", status_code=202)
-    def make_evals_ready(ws: str, pid: str, request: Request, body: dict = Body(default_factory=dict)):
+    def make_evals_ready(
+        ws: str, pid: str, request: Request, body: dict = Body(default_factory=dict)
+    ):
         with scope(request, ws) as ctx:
+
             def enqueue():
                 require(not body, "VALIDATION_FAILED", "The project is already in the request path")
                 return eval_readiness.enqueue(ctx, pid)
@@ -1150,6 +1153,11 @@ def routes():
         raw = await request.body()
         verify_signature(request.headers, raw)
         event = json.loads(raw)
+        if isinstance(event, dict) and ("publication" in event or "fit_status" in event):
+            receipt = await run_in_threadpool(
+                registry.receive_snapshot, event, request.headers.get("Idempotency-Key")
+            )
+            return ok(receipt, request, 202)
         require(
             event.get("type") and isinstance(event.get("data"), dict) and "seq" in event["data"],
             "VALIDATION_FAILED",

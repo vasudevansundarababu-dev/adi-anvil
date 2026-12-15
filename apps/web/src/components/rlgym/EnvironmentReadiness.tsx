@@ -6,7 +6,7 @@ import { Progress } from '../../../vendor/screen-parts/src/widgets/progress';
 import { GymApiError, send, when, wsBase } from './api';
 import { Badge, Failure, Loading, useData, useGym } from './ui';
 
-type Choice = { id: string; key: string; version: number };
+type Choice = { id: string; key: string; version: number; registry_received?: boolean };
 type CompileJob = {
   stage: string;
   completed: number;
@@ -162,6 +162,7 @@ export function EnvironmentReadiness() {
                                 {row.choices.map((item) => <option key={item.id} value={item.id}>{item.key} v{item.version}</option>)}
                               </select>
                             ) : choice ? `${choice.key} v${choice.version}` : '—'}
+                            {choice?.registry_received === true && <small>Received from Studio</small>}
                           </td>
                           <td>
                             <Badge state={current === 'Ready' ? 'qualified' : current.toLowerCase()} label={current} />

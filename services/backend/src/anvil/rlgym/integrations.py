@@ -596,6 +596,14 @@ def deliver(row):
     with httpx.Client(timeout=10, trust_env=False) as client:
         r = client.post(base + path, content=raw, headers=headers)
     if r.status_code >= 300:
+        if row["topic"] == "registry.receipt":
+            try:
+                message = r.json()["error"]["message"]
+            except (KeyError, TypeError, ValueError):
+                message = f"Studio returned HTTP {r.status_code} for the qualification receipt"
+            if 400 <= r.status_code < 500 and r.status_code not in (408, 429):
+                raise Refused(message)
+            raise RuntimeError(message)
         if 400 <= r.status_code < 500 and r.status_code not in (408, 429):
             raise Refused(f"{dest} refused it ({r.status_code}): {r.text[:300]}")
         raise RuntimeError(f"{dest} answered {r.status_code}: {r.text[:200]}")

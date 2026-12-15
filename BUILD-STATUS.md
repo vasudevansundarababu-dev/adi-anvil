@@ -2776,3 +2776,9 @@ Authoring V4 exports arrive through the authenticated push intake. The Gym verif
 ### Eval M1 · A-417 to A-419
 
 The evaluator catalog publishes twelve standard versions. A Studio Admin saves Eval Fit separately from the procedure, and an RL Admin starts Make ready on the arrived project. The worker pins the export and eval set, checks the standard vectors and plan rules, and records a receipt and progress. The standard vectors are development evidence. SME confirmation, suite case qualification and the signed-in all-eight walkthrough remain pending. Checkpoint 19 holds commands and evidence.
+
+## D-77 rows 4–8 and standard evaluator v2
+
+The signed Studio registry intake mirrors publication and Fit snapshots alongside the sequenced environment log. Admin → Environments correlates the saved release's fit with a mirrored image and shows its receipt. Gym catch-up uses the registry cursor after startup and every three minutes. Make environment ready remains an RL Admin action. The standard evaluator catalog includes v1 and v2, with pin verification and additional development examples and faults. Checkpoint 17 records verification and the pending C4 acceptance.
+
+**Principles check.** P2–P3, P6 and P9–P10 preserve the pinned procedure, data-free environment and suite boundaries. P12–P17 retain person-attributed decisions and shared controls. P19 keeps evaluation coverage separate from scoring. P20–P24 keep verification in fixtures and leave live provisioning with the owner.

@@ -4,13 +4,17 @@ Events arrive as signed webhooks with a registry sequence number. A duplicate is
 from the registry's event log, so the mirror never skips a revoke. The mirror is written only here.
 """
 
+import logging
+import os
 import subprocess
+import threading
 import time
+from uuid import UUID
 
 import httpx
 from psycopg.types.json import Jsonb
 
-from anvil.rlgym.common import GymError, all_workspaces, emit, new_id, set_scope, sha
+from anvil.rlgym.common import GymError, all_workspaces, emit, new_id, require, set_scope, sha
 from anvil.rlgym.integrations import registry_get, studio_url
 
 CONSUMER = "rlgym-catalog"
@@ -312,7 +316,7 @@ def receive(ev, via="webhook"):
             (consumer(),),
         ).fetchone()["last_seq"]
         if seq <= last:
-            return {"status": "duplicate", "last_seq": last}
+            return {"status": "duplicate", "last_seq": last, **_registration_refusal(c, seq)}
         applied, top = 0, last
         if seq > last + 1:
             # Gap: replay the registry's own log in order; the cursor moves only as far as events really applied.
@@ -337,6 +341,7 @@ def receive(ev, via="webhook"):
             "applied": applied,
             "last_seq": top,
             "resynced": seq > last + 1,
+            **_registration_refusal(c, seq),
         }
 
 
@@ -366,6 +371,149 @@ def resync():
 
 
 # --- qualification -------------------------------------------------------------------------------------------
+
+
+def receive_snapshot(event, key):
+    """Verify and file the signed snapshot, independent of the environment registry cursor."""
+    from anvil.rlgym.common import system_scope
+    from anvil.rlgym.integrations import STUB_STUDIO
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    require(
+        event.get("source") == "studio" and registry_id() != STUB_STUDIO,
+        "CONFLICT",
+        "The RL Gym is not following this Studio registry",
+    )
+    publication = "publication" in event
+    require(
+        publication != ("fit_status" in event), "VALIDATION_FAILED", "Send one registry snapshot"
+    )
+    try:
+        snapshot = event["publication" if publication else "fit_status"]
+        release_id = str(UUID(event["subject"]))
+        event_id = str(UUID(event["id"]))
+        seq, digest, doc = snapshot["seq"], snapshot["sha256"], snapshot["document"]
+        require(
+            key == f"registry:{event_id}",
+            "VALIDATION_FAILED",
+            "The snapshot needs its event idempotency key",
+        )
+        require(
+            type(seq) is int and 0 < seq < 2**53 and isinstance(doc, dict),
+            "VALIDATION_FAILED",
+            "The snapshot sequence or document is invalid",
+        )
+        require(
+            jcs_sha256(doc) == digest, "HASH_MISMATCH", "Studio's snapshot digest does not match"
+        )
+        if publication:
+            handoff, receipt = doc["handoff"], doc["receipt"]
+            require(
+                seq == 1
+                and handoff["schema_version"] == "adi.utility.release-handoff.v1"
+                and receipt["schema_version"] == "adi.utility.publish-receipt.v1"
+                and handoff["release"]["id"] == release_id
+                and handoff["digest"]
+                == jcs_sha256({k: v for k, v in handoff.items() if k != "digest"})
+                and receipt["release"] == {"id": release_id, "digest": handoff["digest"]},
+                "HASH_MISMATCH",
+                "Studio's publication does not match the release",
+            )
+        else:
+            require(
+                isinstance(doc["fitted"], list)
+                and isinstance(doc["later_covered"], list)
+                and isinstance(doc["release_digest"], str)
+                and len(doc["release_digest"]) == 64,
+                "VALIDATION_FAILED",
+                "Studio's fit snapshot is incomplete",
+            )
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise GymError("VALIDATION_FAILED", "Invalid Studio registry snapshot") from None
+
+    reg = registry_id()
+    body_hash = jcs_sha256(event)
+    with system_scope() as c:
+        c.execute(
+            """INSERT INTO catalog.v4_registry_snapshots
+               (registry,release_id,is_publication,seq,event_id,body_sha256,document)
+               VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+            (reg, release_id, publication, seq, event_id, body_hash, Jsonb(doc)),
+        )
+        row = c.execute(
+            "SELECT body_sha256 FROM catalog.v4_registry_snapshots WHERE registry=%s AND event_id=%s",
+            (reg, event_id),
+        ).fetchone()
+        require(
+            row and row["body_sha256"] == body_hash,
+            "CONFLICT",
+            "This Studio snapshot or event ID already has different content",
+        )
+    return {"sha256": digest}
+
+
+def mirrored_record(c, release_id, *, publication):
+    row = c.execute(
+        """SELECT document FROM catalog.v4_registry_snapshots
+           WHERE registry=%s AND release_id=%s AND is_publication=%s ORDER BY seq DESC LIMIT 1""",
+        (registry_id(), release_id, publication),
+    ).fetchone()
+    return row["document"] if row else None
+
+
+def registration_entry(c, version_id):
+    row = c.execute(
+        """SELECT payload->'data' data FROM catalog.registry_events
+           WHERE registry=%s AND type='version.registered' AND subject=%s ORDER BY seq DESC LIMIT 1""",
+        (registry_id(), version_id),
+    ).fetchone()
+    return row["data"] if row and "spec" in row["data"] else None
+
+
+def _registration_refusal(c, seq):
+    row = c.execute(
+        """SELECT e.subject FROM catalog.registry_events e
+           WHERE e.registry=%s AND e.seq=%s AND e.type='version.registered'
+             AND e.payload->'data'->'version'->>'schema_version'=%s
+             AND NOT EXISTS (
+                 SELECT 1 FROM catalog.environment_versions v
+                 WHERE v.registry=e.registry AND v.id=e.subject
+                   AND v.spec_sha256=e.payload->'data'->'version'->>'spec_sha256'
+                   AND v.image_digest=e.payload->'data'->'version'->>'image_digest'
+             )""",
+        (registry_id(), seq, PROBE_SPEC),
+    ).fetchone()
+    return (
+        {"refusal": f"Environment version {row['subject']} failed registry admission."}
+        if row
+        else {}
+    )
+
+
+_catchup_started = False
+
+
+def start_catchup():
+    global _catchup_started
+    if (
+        _catchup_started
+        or os.environ.get("RLGYM_V2") != "1"
+        or not os.environ.get("RLGYM_ANVIL_KEY")
+    ):
+        return
+    _catchup_started = True
+
+    def poll():
+        while True:
+            try:
+                resync()
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "Studio registry catch-up failed: %s", type(exc).__name__
+                )
+            time.sleep(180)
+
+    threading.Thread(target=poll, name="rlgym-registry-catchup", daemon=True).start()
 
 
 def _probe(client, base, check):
