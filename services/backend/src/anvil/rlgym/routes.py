@@ -20,6 +20,7 @@ from anvil.rlgym.catalog import (
     evaluators,
     inbox,
     registry,
+    rule_studio,
     selection,
     templates,
     verifier,
@@ -491,6 +492,24 @@ def routes():
                     (f"eval-ready:{ctx.ws}:{ctx.actor.id}:{pid}:{key}",),
                 )
             return ok(idempotent(ctx, request, body, enqueue), request, 202)
+
+    @r.get(W + "/projects/{pid}/rule-studio")
+    def rule_studio_status(ws: str, pid: str, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(rule_studio.status(ctx, pid), request)
+
+    @r.post(W + "/projects/{pid}/rule-studio/{action}")
+    def rule_studio_action(ws: str, pid: str, action: str, request: Request, body: dict):
+        with scope(request, ws) as ctx:
+            key = request.headers.get("idempotency-key")
+            if key and len(key) <= 200:
+                ctx.c.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                    (f"rule-action:{ctx.ws}:{ctx.actor.id}:{pid}:{action}:{key}",),
+                )
+            return ok(idempotent(ctx, request, body, lambda: rule_studio.act(
+                ctx, pid, action, body, key
+            )), request)
 
     @r.get(W + "/catalog/contracts")
     def contracts(ws: str, request: Request):

@@ -1,0 +1,83 @@
+"""Evaluate decision models on the existing, pinned, offline ZEN image."""
+
+import json
+import subprocess
+
+from anvil.rlgym.common import GymError, require
+from anvil.rlgym.plugins import runner
+from anvil.rlgym.plugins.contract import jcs, jcs_sha256
+from anvil.rlgym.v3.dry_run import verifier_images
+
+RUNNER = """
+import json
+import sys
+import zen
+
+job = json.load(sys.stdin)
+engine = zen.ZenEngine()
+try:
+    decision = engine.create_decision(job["jdm"])
+    decision.validate()
+except Exception as error:
+    json.dump({"error": str(error)[:500]}, sys.stdout)
+    sys.exit(0)
+
+results = []
+for facts in job["inputs"]:
+    try:
+        evaluated = decision.evaluate(facts, {"trace": True})
+        trace = []
+        for node in sorted(evaluated["trace"].values(), key=lambda value: value["order"]):
+            data = node.get("traceData") or {}
+            index = data.get("index") if isinstance(data, dict) else None
+            trace.append({"node": node["name"], "id": node["id"],
+                          "row": index + 1 if isinstance(index, int) else None})
+        results.append({"result": evaluated["result"], "trace": trace})
+    except Exception as error:
+        results.append({"error": str(error)[:500]})
+json.dump({"results": results}, sys.stdout)
+"""
+
+
+def engine():
+    return verifier_images({"gorules-zen"})["gorules-zen"]
+
+
+def run(manifest, jdm, inputs, invoke=None):
+    require(manifest["image"].startswith("sha256:"), "CONTENT_BLOCKED", "Missing ZEN image pin")
+    command = runner.docker_args({**manifest, "entrypoint": ["python", "-c", RUNNER]})
+    try:
+        code, stdout, _ = (invoke or runner._docker)(
+            command, json.dumps({"jdm": jcs(jdm), "inputs": inputs}).encode(), 30
+        )
+        response = json.loads(stdout) if code == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        response = None
+    if not isinstance(response, dict):
+        raise GymError("CONTENT_BLOCKED", "The offline ZEN container could not finish its checks.")
+    if "error" not in response:
+        results = response.get("results")
+        require(
+            isinstance(results, list) and len(results) == len(inputs),
+            "CONTENT_BLOCKED",
+            "The offline ZEN container returned an incomplete receipt.",
+        )
+    return response
+
+
+def check_vectors(manifest, jdm, vectors, invoke=None):
+    reply = run(manifest, jdm, [row["input"] for row in vectors], invoke=invoke)
+    lines = [
+        {
+            **row,
+            **result,
+            "passed": "result" in result
+            and jcs_sha256(result["result"]) == jcs_sha256(row["expected"]),
+        }
+        for row, result in zip(vectors, reply.get("results", []))
+    ]
+    return {
+        "compile_error": reply.get("error"),
+        "examples": lines,
+        "passed": bool(lines) and all(line["passed"] for line in lines),
+    }

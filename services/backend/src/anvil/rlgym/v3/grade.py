@@ -194,8 +194,15 @@ def grade_v4_case(
     }
 
 
-def evaluate_v4_case(template, mapping, reference, observed, *, efficiency, weights=None):
-    """Run pinned M1 checks using separate case reference and sealed observation inputs."""
+def evaluate_v4_case(
+    template, mapping, reference, observed, *, efficiency, weights=None, rule_context=None
+):
+    """Run pinned checks using separate case reference and sealed observation inputs.
+
+    The suite grader supplies rule_context with its connection, workspace, immutable
+    decision pins and sealed case facts. Actual outputs come from the observation.
+    """
+    from anvil.rlgym.catalog.rule_studio import grade_registered
     from anvil.rlgym.scoring.basic_evaluators import evaluate, result
     from anvil.rlgym.scoring.basic_registry import version_registry
     from anvil.rlgym.v3.eval_plan import check, local_val, sample_for_val
@@ -219,9 +226,25 @@ def evaluate_v4_case(template, mapping, reference, observed, *, efficiency, weig
         if step not in steps:
             continue
         pin = row["evaluator_id"], row["version"], row["evaluator_sha256"]
+        identifier = pin[0]
+        if identifier == 1 and row.get("reference"):
+            kind = row["reference"]
+            if rule_context is None or kind not in rule_context["pins"]:
+                raise ValueError(f"No registered decision supplied for {kind}")
+            actual = observed["outputs"].get(step)
+            if isinstance(actual, dict) and kind in actual:
+                actual = actual[kind]
+            evaluated = grade_registered(
+                rule_context["connection"],
+                rule_context["workspace"],
+                rule_context["pins"][kind],
+                rule_context["facts"][kind],
+                actual,
+            )
+            outcomes[step].append(evaluated)
+            continue
         if row["gap"] or pin not in library:
             raise ValueError(f"Unresolved evaluator {pin[0]} for {step}")
-        identifier = pin[0]
         if identifier == 8:
             evaluated = evaluate(8, {"plan_receipt": plan})
         elif identifier == 11:

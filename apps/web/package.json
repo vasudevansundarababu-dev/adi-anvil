@@ -1,6 +1,25 @@
 {
-  "name": "@anvil/web", "private": true, "version": "0.2.1",
-  "scripts": {"dev": "next dev --hostname 127.0.0.1 --port 3202", "build": "next build --webpack", "start": "next start --hostname 127.0.0.1 --port 3202", "check": "tsc --noEmit"},
-  "dependencies": {"next": "16.4.5", "react": "19.3.0", "react-dom": "19.3.0", "tailwindcss": "4.3.3", "@tailwindcss/postcss": "4.3.3"},
-  "devDependencies": {"typescript": "5.9.3", "@types/node": "^24", "@types/react": "^19", "@types/react-dom": "^19"}
+  "name": "@anvil/web",
+  "private": true,
+  "version": "0.2.1",
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1 --port 3202",
+    "build": "next build --webpack",
+    "start": "next start --hostname 127.0.0.1 --port 3202",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@gorules/jdm-editor": "1.52.0",
+    "@tailwindcss/postcss": "4.3.3",
+    "next": "16.4.5",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "tailwindcss": "4.3.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "5.9.3"
+  }
 }
