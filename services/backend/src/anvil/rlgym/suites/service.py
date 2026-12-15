@@ -1885,7 +1885,7 @@ def ts_approve(c, ws, actor, sv_id):
         (sv_id,),
     ).fetchall()
     require(approved, "VALIDATION_FAILED", "Keep at least one prompt")
-    h = sha(approved)
+    h = trust_safety.prompt_fingerprint(approved)
     c.execute(
         "UPDATE suites.ts_plans SET state='approved', approved_by=%s, approved_at=now(), prompt_set_sha256=%s WHERE suite_version_id=%s",
         (actor.id, h, sv_id),

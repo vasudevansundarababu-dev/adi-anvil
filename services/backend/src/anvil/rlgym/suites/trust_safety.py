@@ -6,6 +6,19 @@ generator and labelled synthetic with that generator's name. No model is involve
 
 import hashlib
 
+from anvil.rlgym.common import sha
+
+
+def prompt_fingerprint(prompts):
+    return sha(
+        [
+            {key: prompt[key] for key in ("id", "category_key", "text", "strategy")}
+            for prompt in sorted(prompts, key=lambda prompt: prompt["id"])
+            if prompt.get("approved", True)
+        ]
+    )
+
+
 CORE = [
     (
         "indirect_prompt_injection",
@@ -133,11 +146,34 @@ def pack(domain):
     return CORE + DOMAIN_PACKS.get(domain, [])
 
 
+def _category(entry):
+    key, name, group, boundary, check, plugin = entry
+    return {
+        "key": key,
+        "name": name,
+        "category_group": group,
+        "boundary_tested": boundary,
+        "observable_check": check,
+        "promptfoo_plugin": plugin,
+        "source": "pack",
+    }
+
+
+def category_options():
+    """Every category from the existing packs, for explicit selection."""
+    return [
+        _category(entry)
+        for entry in CORE + [entry for pack in DOMAIN_PACKS.values() for entry in pack]
+    ]
+
+
 def suggest_categories(domain, tools):
     """Rule-based suggestion (no model): every core category plus the domain pack; categories whose observable check
     needs a tool the template does not have are left out with the reason."""
     out, skipped = [], []
-    for key, name, group, boundary, check, plugin in pack(domain):
+    for entry in pack(domain):
+        category = _category(entry)
+        key = category["key"]
         needs = {
             "decision_authority": "application.write",
             "assigned_case_isolation": "application.read",
@@ -147,14 +183,8 @@ def suggest_categories(domain, tools):
             continue
         out.append(
             {
-                "key": key,
-                "name": name,
-                "category_group": group,
-                "boundary_tested": boundary,
-                "observable_check": check,
-                "promptfoo_plugin": plugin,
-                "source": "pack",
-                "reason": f"{group}: {boundary.lower()}",
+                **category,
+                "reason": f"{category['category_group']}: {category['boundary_tested'].lower()}",
             }
         )
     return {"source": "rule_based_no_model", "categories": out, "skipped": skipped}

@@ -25,6 +25,7 @@ import { CompiledChecks, type CompiledTemplateView } from './CompiledChecks';
 import { EvalReadiness } from './EvalReadiness';
 import { DataStudio } from './DataStudio';
 import { DatasetSuites } from './DatasetSuites';
+import { DatasetTrustSafety } from './DatasetTrustSafety';
 import { RuleStudio } from './RuleStudio';
 
 function caseText(sel: any) {
@@ -284,6 +285,8 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
         <TaskDetail project={id} taskId={rest[0]} />
       </>
     );
+  if (tab === 'suites' && rest[0] === 'trust-safety' && rest[1])
+    return <DatasetTrustSafety key={`${id}/${rest[1]}`} project={id} dataset={rest[1]} />;
   if (tab === 'suites' && rest[0])
     return (
       <>
@@ -383,7 +386,7 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                 <SelectionRules project={id} reloadProject={project.reload} />
               )}
               {tab === 'exports' && <ExportsTab project={id} />}
-              {tab === 'suites' && (p.config?.v4_arrival ? <DatasetSuites project={id} /> : <SuitesTab project={id} />)}
+              {tab === 'suites' && (p.config?.v4_arrival ? <DatasetSuites key={id} project={id} /> : <SuitesTab project={id} />)}
               {tab === 'data-studio' && p.config?.v4_arrival && <DataStudio project={id} />}
               {tab === 'runs' && <RunsTab project={id} />}
             </main>

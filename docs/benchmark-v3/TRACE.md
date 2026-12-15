@@ -59,3 +59,5 @@
 | REQ-G03 | M5-T1 | `catalog/datasets.py`, `122_v4_datasets.sql` | `test_req_g03_a_customer_never_crosses_parts`, `test_req_g03_save_refuses_case_without_customer` | partial, scratch customer split verified |
 | REQ-G04 | M5-T2, A-426 | `catalog/dataset_proof.py`, `catalog/eval_readiness.py`, `suites/dataset_suite.py` | `test_req_g01_g04_g06_g07_g10_eight_scratch_projects_and_three_dataset_experiments` | partial, fixture readiness and actual offline tool proof verified on scratch |
 | REQ-G10 | M5-T2 | `catalog/datasets.py`, `DataStudio.tsx` | `test_req_g01_g04_g06_g07_g10_eight_scratch_projects_and_three_dataset_experiments` | partial, scratch checks for preview and limit |
+
+TS1 adds REQ-I4 evidence in `test_req_i4_safety_suite_revisions_and_run_episode_plan`. It checks the dataset-suite Trust & Safety endpoint in `rlgym/routes.py` and the append-only revisions in `suites/dataset_safety.py` and migration `124_dataset_suite_safety.sql`.
