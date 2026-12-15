@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Fragment, useEffect, useState } from 'react';
 import { Button } from '../../../vendor/screen-parts/src/ui';
 import { Message } from '../../../vendor/screen-parts/src/widgets/message';
@@ -28,6 +28,7 @@ import { DatasetSuites } from './DatasetSuites';
 import { DatasetTrustSafety } from './DatasetTrustSafety';
 import { SuiteRuns } from './SuiteRuns';
 import { RuleStudio } from './RuleStudio';
+import { TaskDiagram } from './TaskDiagram';
 
 function caseText(sel: any) {
   if (!sel) return '—';
@@ -485,6 +486,15 @@ function TaskDetail({ project, taskId }: { project: string; taskId: string }) {
   const { data, error } = useData<any>(
     `${wsBase(ws)}/projects/${project}/tasks/${taskId}${revision ? `?revision=${revision}` : ''}`,
   );
+  const view = query.get('view');
+  const pathname = usePathname();
+  const viewHref = (next: string) => {
+    const params = new URLSearchParams(query.toString());
+    if (next === 'diagram') params.delete('view');
+    else params.set('view', next);
+    const text = params.toString();
+    return text ? `${pathname}?${text}` : pathname;
+  };
   return (
     <Loading data={data} error={error}>
       {() => data.revisions === undefined ? (
@@ -522,14 +532,26 @@ function TaskDetail({ project, taskId }: { project: string; taskId: string }) {
               <Badge state={data.task.state} />
               <span className="badge immut">Immutable</span>
             </div>
-            <section className="card">
-              <h4>Approved submission · reviewer only</h4>
-              {data.private ? (
-                <pre className="scroll">{JSON.stringify(data.private, null, 2)}</pre>
-              ) : (
-                <p>Only an RL Admin or RL Engineer can read the approved submission.</p>
-              )}
-            </section>
+            {/* D-94: the diagram is the default view; the D-92 JSON stays under Data. */}
+            <Tabs
+              current={view === 'data' ? 'data' : 'diagram'}
+              items={[
+                { key: 'diagram', label: 'Diagram', href: viewHref('diagram') },
+                { key: 'data', label: 'Data', href: viewHref('data') },
+              ]}
+            />
+            {view === 'data' ? (
+              <section className="card">
+                <h4>Approved submission · reviewer only</h4>
+                {data.private ? (
+                  <pre className="scroll">{JSON.stringify(data.private, null, 2)}</pre>
+                ) : (
+                  <p>Only an RL Admin or RL Engineer can read the approved submission.</p>
+                )}
+              </section>
+            ) : (
+              <TaskDiagram project={project} data={data} />
+            )}
           </main>
         </div>
       ) : (

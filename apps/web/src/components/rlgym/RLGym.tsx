@@ -51,7 +51,7 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
     // Browser tab: <Page> · RL Gym Evaluation · ADI Labs Forge
     const names: Record<string, string> = {
       home: 'Home',
-      tasks: 'Tasks',
+      tasks: 'Actions',
       projects: 'Projects',
       runs: 'Runs',
       admin: 'Admin',
@@ -131,7 +131,7 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
   if (section === 'home') body = <Home />;
   else if (section === 'tasks') body = (
     <main className="page">
-      <h2>Tasks</h2>
+      <h2>Actions</h2>
       <TodoItems todo={todo} />
     </main>
   );
@@ -149,7 +149,8 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
 
   const menu = [
     ['home', 'Home', '/gym'],
-    ['tasks', 'Tasks', '/gym/tasks'],
+    // D-93 (owner, 15 Dec): the to-do list is "Actions", so it is not confused with tasks authored by SMEs.
+    ['tasks', 'Actions', '/gym/tasks'],
     ['projects', 'Projects', '/gym/projects'],
     ['runs', 'Runs', '/gym/runs'],
     ['admin', 'Admin', '/gym/admin/models/frontier'],
