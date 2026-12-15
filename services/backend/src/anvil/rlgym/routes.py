@@ -45,7 +45,7 @@ from anvil.rlgym.suite_runs import compare as suite_compare
 from anvil.rlgym.suite_runs import pdf as suite_pdf
 from anvil.rlgym.suite_runs import report as suite_report
 from anvil.rlgym.suite_runs import service as suite_runs
-from anvil.rlgym.suites import dataset_safety, dataset_suite, trust_safety
+from anvil.rlgym.suites import dataset_safety, dataset_suite, safety_data, trust_safety
 from anvil.rlgym.v3.archive import (
     require_writable_project,
     require_writable_runs,
@@ -274,6 +274,15 @@ def routes():
             dataset_safety.validate_dataset(ctx, pid, dataset_id)
             return ok({"draft": dataset_safety.draft(ctx, pid, dataset_id),
                        "categories": trust_safety.category_options()}, request)
+
+    @r.get(W + "/projects/{pid}/dataset-suite/{dataset_id}/trust-safety/data")
+    def dataset_safety_data(ws: str, pid: str, dataset_id: UUID, request: Request):
+        """D-97: what each chosen category's cases must hold, and its pinned safety cases and linked request."""
+        with scope(request, ws) as ctx:
+            ctx.actor.require_person()
+            require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
+            dataset_safety.validate_dataset(ctx, pid, dataset_id)
+            return ok(safety_data.view(ctx, pid, dataset_safety.draft(ctx, pid, dataset_id)), request)
 
     @r.post(W + "/projects/{pid}/dataset-suite/{dataset_id}/trust-safety")
     def dataset_safety_update(ws: str, pid: str, dataset_id: UUID, request: Request, body: dict = Body(...)):

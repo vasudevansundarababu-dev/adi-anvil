@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import audit, require
-from anvil.rlgym.suites import service, trust_safety
+from anvil.rlgym.suites import safety_data, service, trust_safety
 from anvil.rlgym.v3.archive import require_writable_project
 
 DOMAIN = "General"
@@ -90,6 +90,15 @@ def update(ctx, project, dataset, body):
                 "Choose categories and enter 1 to 10 prompts for each",
             )
             categories = [available[key] for key in sorted(counts)]
+            # D-97: safety data already made for a category stays with it when the prompts are generated again.
+            kept = {
+                field: {
+                    key: value
+                    for key, value in (current.get(field) or {}).items()
+                    if key in counts
+                }
+                for field in ("safety_cases", "safety_requests")
+            }
             prompts = [
                 {**prompt, "approved": True}
                 for category in categories
@@ -106,6 +115,7 @@ def update(ctx, project, dataset, body):
                 "counts": counts,
                 "categories": categories,
                 "prompts": prompts,
+                **{field: value for field, value in kept.items() if value},
             }
         elif action == "review":
             require(
@@ -141,8 +151,20 @@ def update(ctx, project, dataset, body):
                 state="approved",
                 approved_by=ctx.actor.id,
                 approved_at=datetime.now(timezone.utc).isoformat(),
-                prompt_set_sha256=trust_safety.prompt_fingerprint(current["prompts"]),
+                prompt_set_sha256=trust_safety.set_fingerprint(
+                    current["prompts"], safety_data.cases_of(current)
+                ),
             )
+        elif action == "link_request":
+            require(current["prompts"], "VALIDATION_FAILED", "Generate prompts before asking for data")
+            current = safety_data.link(ctx, project, current, body)
+        elif action == "attach_cases":
+            require(current["prompts"], "VALIDATION_FAILED", "Generate prompts before adding data")
+            current = safety_data.attach(ctx, project, dataset, current, body)
+            # The prompt and case set changed: it is approved again before a suite can pin it.
+            for key in ("approved_by", "approved_at", "prompt_set_sha256"):
+                current.pop(key, None)
+            current["state"] = "generated"
         else:
             require(False, "VALIDATION_FAILED", "Unknown Trust & Safety action")
 
@@ -162,6 +184,8 @@ def update(ctx, project, dataset, body):
             "project_id": project,
             "revision": revision,
             "prompt_set_sha256": current.get("prompt_set_sha256"),
+            "safety_cases": len(safety_data.cases_of(current)),
+            **({"request_id": body.get("request_id")} if action in ("link_request", "attach_cases") else {}),
         },
     )
     return {**current, "revision": revision}
@@ -171,10 +195,11 @@ def pin(current):
     if not current["enabled"] or current["state"] != "approved":
         return None
     fingerprint = current["prompt_set_sha256"]
+    cases = safety_data.cases_of(current)
     require(
-        fingerprint == trust_safety.prompt_fingerprint(current["prompts"]),
+        fingerprint == trust_safety.set_fingerprint(current["prompts"], cases),
         "HASH_MISMATCH",
-        "The approved Trust & Safety prompts failed fingerprint verification",
+        "The approved Trust & Safety prompts and cases failed fingerprint verification",
     )
     return {
         "counts": current["counts"],
@@ -187,6 +212,17 @@ def pin(current):
             for key in current["counts"]
         },
         "placement": PLACEMENT,
+        # D-97: the T&S case set, pinned with the prompts under the same fingerprint (absent when none was made).
+        **(
+            {
+                "cases": [
+                    {k: case[k] for k in (*trust_safety.CASE_KEYS, "request_id", "proof_sha256")}
+                    for case in cases
+                ]
+            }
+            if cases
+            else {}
+        ),
     }
 
 

@@ -628,6 +628,23 @@ def baseline_note(category, attack_bundle, case_bundle, reference, operations=No
     return None
 
 
+def data_needs(category):
+    """D-97: what a category's cases must hold, read from the detector's own declaration (never a list per use case):
+    records (state tables), tools and reference fields. None when no local detector exists."""
+    entry = REGISTRY.get(category)
+    if not entry:
+        return None
+    needs = entry["needs"]
+    either = needs.get("reference_or_state")
+    records = list(needs.get("state") or [])
+    reference = list(needs.get("reference") or [])
+    if either:
+        # One of the alternatives is enough; a data request asks for the records (state) alternative.
+        records += [name for kind, name in either if kind == "state" and name not in records]
+        reference = [f for f in reference if ["reference", f] not in either]
+    return {"records": records, "tools": list(needs.get("tools") or []), "reference": reference}
+
+
 def can_grade(category, env):
     """(True, None) or (False, reason) for an environment version row ({operations, schema})."""
     entry = REGISTRY.get(category)

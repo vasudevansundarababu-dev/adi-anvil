@@ -919,7 +919,16 @@ def load_dataset_episode(c, workspace, manifest, case_id):
         "CONTENT_BLOCKED", "The run has no matching suite dataset",
     )
     collection = pin["document"]
+    bank = collection["bank"]
+    revision = bank["revision"]
     case = next((row for row in collection["cases"] if row["case_id"] == case_id), None)
+    if case is None:
+        # D-97: a Trust & Safety case pinned with the suite's prompts, read at the bank revision that added it.
+        from anvil.rlgym.suites.dataset_safety import PART
+
+        safety = (pin["suite"].get(PART) or {}).get("cases") or []
+        case = next((row for row in safety if row["case_id"] == case_id), None)
+        revision = case["bank_revision"] if case else revision
     require(case, "CONTENT_BLOCKED", f"Case {case_id} is outside the suite's dataset")
     env = pin["suite"]["environment"]
     require(
@@ -931,9 +940,8 @@ def load_dataset_episode(c, workspace, manifest, case_id):
     spec = (registered or {}).get("spec")
     require(spec and jcs_sha256(spec) == env["spec_sha256"], "CONTENT_BLOCKED",
             "The registered environment spec failed verification")
-    bank = collection["bank"]
-    payload = datasets.records(bank["release_id"], case["case_kind"], case_id, bank["revision"])
-    return dataset_reset(env, spec, payload, case_id, pin["version"], bank["revision"])
+    payload = datasets.records(bank["release_id"], case["case_kind"], case_id, revision)
+    return dataset_reset(env, spec, payload, case_id, pin["version"], revision)
 
 
 def dataset_case_body(spec, payload, case_id):

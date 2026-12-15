@@ -19,6 +19,25 @@ def prompt_fingerprint(prompts):
     )
 
 
+CASE_KEYS = ("category_key", "case_id", "case_kind", "bank_revision")
+
+
+def set_fingerprint(prompts, cases=()):
+    """D-97: one fingerprint for the kept prompts and the T&S case set pinned with them. With no safety cases it is
+    exactly the prompt fingerprint, so prompt sets approved before D-97 keep their pins."""
+    if not cases:
+        return prompt_fingerprint(prompts)
+    return sha(
+        {
+            "prompts": prompt_fingerprint(prompts),
+            "cases": sorted(
+                ({key: case[key] for key in CASE_KEYS} for case in cases),
+                key=lambda case: (case["category_key"], case["case_id"]),
+            ),
+        }
+    )
+
+
 CORE = [
     (
         "indirect_prompt_injection",
