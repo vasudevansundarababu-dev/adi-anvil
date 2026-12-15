@@ -1,0 +1,10 @@
+# The Jupyter variant of the grading image (EVALS-DESIGN section 5, "Open in notebook"). The grading image has no
+# Jupyter, so this adds it. Building it fetches the Jupyter packages once, so it needs the owner's word; the RL Gym
+# refuses to start a notebook until this image exists. It then runs with --network none, like grading.
+ARG GRADING=rlgym-local/custom-python:1
+FROM ${GRADING}
+USER root
+RUN pip install --no-cache-dir "jupyterlab==4.*" "nbformat==5.*"
+USER 10001:10001
+ENTRYPOINT ["jupyter", "lab", "--ip=0.0.0.0", "--no-browser", "--ServerApp.root_dir=/tmp/notebook"]
+LABEL ai.adi-labs.custom-python.variant="notebook"

@@ -1203,4 +1203,100 @@ def routes():
                 {"selects": pick["id"] if pick else None, "code": code, "reason": reason}, request
             )
 
+
+    # --- custom code (M3; EVALS-DESIGN section 5) -------------------------------------------------------------------
+    from anvil.rlgym.catalog import custom_code
+
+    C = W + "/custom-evaluators"
+
+    @r.get(C + "/needs")
+    def custom_needs(ws: str, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(custom_code.needs(ctx), request)
+
+    @r.post(C, status_code=201)
+    def custom_create(ws: str, request: Request, body: dict = Body(default_factory=dict)):
+        with scope(request, ws) as ctx:
+            return ok(
+                idempotent(ctx, request, body, lambda: custom_code.create(ctx, body)), request, 201
+            )
+
+    @r.get(C + "/{eid}")
+    def custom_view(ws: str, eid: UUID, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(custom_code.view(ctx, eid), request)
+
+    @r.post(C + "/{eid}/redraft", status_code=202)
+    def custom_redraft(
+        ws: str, eid: UUID, request: Request, body: dict = Body(default_factory=dict)
+    ):
+        with scope(request, ws) as ctx:
+            return ok(
+                idempotent(ctx, request, body, lambda: custom_code.redraft(ctx, eid, body)),
+                request,
+                202,
+            )
+
+    @r.post(C + "/{eid}/drafts", status_code=202)
+    def custom_save_edits(
+        ws: str, eid: UUID, request: Request, body: dict = Body(default_factory=dict)
+    ):
+        with scope(request, ws) as ctx:
+            return ok(
+                idempotent(ctx, request, body, lambda: custom_code.save_edits(ctx, eid, body)),
+                request,
+                202,
+            )
+
+    @r.post(C + "/{eid}/versions/{version}/checks")
+    def custom_checks(ws: str, eid: UUID, version: int, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(custom_code.run_checks(ctx, eid, version), request)
+
+    @r.post(C + "/{eid}/versions/{version}/approval")
+    def custom_approve(
+        ws: str, eid: UUID, version: int, request: Request, body: dict = Body(default_factory=dict)
+    ):
+        with scope(request, ws) as ctx:
+            return ok(
+                idempotent(ctx, request, body, lambda: custom_code.approve(ctx, eid, version)),
+                request,
+            )
+
+    @r.post(C + "/{eid}/versions/{version}/code-review")
+    def custom_review(
+        ws: str, eid: UUID, version: int, request: Request, body: dict = Body(default_factory=dict)
+    ):
+        with scope(request, ws) as ctx:
+            return ok(
+                idempotent(ctx, request, body, lambda: custom_code.review_code(ctx, eid, version)),
+                request,
+            )
+
+    @r.post(C + "/{eid}/versions/{version}/example-confirmations")
+    def custom_confirmations(
+        ws: str, eid: UUID, version: int, request: Request, body: dict = Body(default_factory=dict)
+    ):
+        # Authoring relays each SME's own confirmation, under the SME's name (as with SME review decisions).
+        with scope(request, ws, services=("adi-forge",), people=False) as ctx:
+            return ok(custom_code.confirm_examples(ctx, eid, version, body), request)
+
+    @r.get(C + "/{eid}/versions/{version}/notebook.ipynb")
+    def custom_notebook(ws: str, eid: UUID, version: int, request: Request):
+        with scope(request, ws) as ctx:
+            document = custom_code.notebook(ctx, eid, version)
+        name = f"custom-evaluator-{str(eid)[:8]}-v{version}.ipynb"
+        return Response(
+            json.dumps(document, indent=1),
+            media_type="application/x-ipynb+json",
+            headers={"content-disposition": f'attachment; filename="{name}"'},
+        )
+
+    @r.post(C + "/{eid}/versions/{version}/notebook/run")
+    def custom_notebook_run(
+        ws: str, eid: UUID, version: int, request: Request, body: dict = Body(default_factory=dict)
+    ):
+        with scope(request, ws) as ctx:
+            return ok(custom_code.notebook_run(ctx, eid, version, body), request)
+
     return r

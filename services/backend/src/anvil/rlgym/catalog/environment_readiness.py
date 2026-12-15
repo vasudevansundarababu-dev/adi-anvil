@@ -366,7 +366,7 @@ def start():
     _started = True
 
     def poll():
-        from anvil.rlgym.catalog import eval_readiness
+        from anvil.rlgym.catalog import custom_code, eval_readiness
 
         while True:
             try:
@@ -377,6 +377,10 @@ def start():
                 eval_readiness.tick()
             except Exception as exc:
                 log.warning("Evaluation readiness worker failed: %s", type(exc).__name__)
+            try:
+                custom_code.tick()
+            except Exception as exc:
+                log.warning("Custom code drafting worker failed: %s", type(exc).__name__)
             time.sleep(2)
 
     threading.Thread(target=poll, name="rlgym-environment-readiness", daemon=True).start()

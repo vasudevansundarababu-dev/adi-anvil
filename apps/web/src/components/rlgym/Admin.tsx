@@ -8,6 +8,7 @@ import { GymApiError, get, send, short, startAction, when, wsBase } from './api'
 import { Keys, Models } from './Models';
 import { PageHelp } from './help';
 import { CompiledChecks, type CompiledTemplateView } from './CompiledChecks';
+import { CustomCodeList, CustomEvaluatorPage, CustomNotebook } from './CustomCode';
 import { EnvironmentReadiness } from './EnvironmentReadiness';
 import { labelOf } from './RLGym';
 import { templateTitle } from './templateTitle';
@@ -43,6 +44,7 @@ export default function Admin({ parts }: { parts: string[] }) {
     ['live', 'Live approvals'],
     ['environments', 'Environments'],
     ['evaluators', 'Evaluators'],
+    ['custom-code', 'Custom code'],
     ['templates', 'Templates'],
     ['users', 'Users'],
     ['runner', 'Runner'],
@@ -53,6 +55,9 @@ export default function Admin({ parts }: { parts: string[] }) {
   else if (section === 'evaluators' && parts[1])
     body = <EvaluatorPage cid={parts[1]} version={parts[2] ?? '1'} />;
   else if (section === 'evaluators') body = <Evaluators />;
+  else if (section === 'custom-code' && parts[2] === 'notebook') body = <CustomNotebook eid={parts[1]} />;
+  else if (section === 'custom-code' && parts[1]) body = <CustomEvaluatorPage eid={parts[1]} />;
+  else if (section === 'custom-code') body = <CustomCodeList />;
   else if (section === 'templates' && parts[1])
     body = <TemplatePage tid={parts[1]} version={parts[2] ?? '1'} />;
   else if (section === 'templates') body = <Templates />;

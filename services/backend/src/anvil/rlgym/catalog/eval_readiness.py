@@ -5,6 +5,7 @@ from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
+from anvil.rlgym.catalog import custom_code
 from anvil.rlgym.common import GymError, all_workspaces, audit, require, set_scope, system_scope
 from anvil.rlgym.integrations import registry_get
 from anvil.rlgym.plugins.contract import jcs_sha256
@@ -231,6 +232,7 @@ def _advance(job):
                 else "The evaluator examples need confirmation."
             )
             work.append({**item, "status": "Blocked", "gap": reason})
+    custom_code.resolve(job["workspace_id"], version["revision_id"], work, qualifications)
     receipt = {
         "status": "Blocked",
         "reason": "Suite case qualification is outstanding.",
