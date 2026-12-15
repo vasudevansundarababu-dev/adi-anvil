@@ -49,15 +49,16 @@ def _eval_set(pin):
     return version
 
 
-def status(ctx, project_id):
+def status(ctx, project_id, dataset_id=None):
     pin = _project(ctx, project_id)
     job = ctx.c.execute(
         """SELECT j.id,j.actor_name,j.state,j.progress,j.created_at,j.eval_set->>'id' AS eval_set_id,
-                  r.receipt,r.sha256
+                  r.receipt,r.sha256,j.dataset_version_id
            FROM catalog.eval_readiness_jobs j LEFT JOIN catalog.eval_readiness_receipts r ON r.job_id=j.id
            WHERE j.workspace_id=%s AND j.project_id=%s AND j.export_id=%s
+             AND (%s::uuid IS NULL OR j.dataset_version_id=%s)
            ORDER BY j.created_at DESC,j.id DESC LIMIT 1""",
-        (ctx.ws, project_id, pin["export_sha256"]),
+        (ctx.ws, project_id, pin["export_sha256"], dataset_id, dataset_id),
     ).fetchone()
     if job and job["state"] in {"queued", "running"}:
         return {"version": None, "job": job}
@@ -68,16 +69,23 @@ def status(ctx, project_id):
     }
 
 
-def enqueue(ctx, project_id):
+def enqueue(ctx, project_id, dataset_id=None, *, latest=True):
     pin = _project(ctx, project_id)
     version = _eval_set(pin)
     require(version, "CONFLICT", "Save Eval Fit in Studio before making evals ready")
+    selected = ctx.c.execute(
+        """SELECT id FROM catalog.dataset_versions WHERE workspace_id=%s AND project_id=%s
+           AND (%s::uuid IS NULL OR id=%s) ORDER BY version DESC LIMIT 1""",
+        (ctx.ws, project_id, dataset_id, dataset_id),
+    ).fetchone() if dataset_id or latest else None
+    require(not dataset_id or selected, "NOT_FOUND", "This dataset version is unavailable")
     job = ctx.c.execute(
         """INSERT INTO catalog.eval_readiness_jobs
-           (workspace_id,project_id,actor_id,actor_name,export_id,eval_set)
-           VALUES (%s,%s,%s,%s,%s,%s)
+           (workspace_id,project_id,actor_id,actor_name,export_id,eval_set,dataset_version_id)
+           VALUES (%s,%s,%s,%s,%s,%s,%s)
            ON CONFLICT (workspace_id,project_id) WHERE state IN ('queued','running') DO NOTHING RETURNING id""",
-        (ctx.ws, project_id, ctx.actor.id, ctx.actor.name, pin["export_sha256"], Jsonb(version)),
+        (ctx.ws, project_id, ctx.actor.id, ctx.actor.name, pin["export_sha256"], Jsonb(version),
+         selected["id"] if selected else None),
     ).fetchone()
     require(job, "CONFLICT", "Evaluation readiness is already running")
     audit(
@@ -220,6 +228,44 @@ def _record(job, progress, receipt=None):
         )
 
 
+def _check_dataset(job, progress, work):
+    from anvil.rlgym.catalog import dataset_proof, environment_readiness
+    from anvil.rlgym.common import Actor, Ctx
+
+    selected = job.get("dataset_version_id")
+    if not selected:
+        return None, work
+    project, workspace = job["project_id"], job["workspace_id"]
+    with system_scope(workspace) as c:
+        ctx = Ctx(c, {"id": workspace}, Actor(job["actor_id"], "person", job["actor_name"], "admin"))
+        pin = _project(ctx, project)
+        require(pin["export_sha256"] == job["export_id"], "CONFLICT", "The approved export changed")
+        data = c.execute(
+            """SELECT * FROM catalog.dataset_versions
+               WHERE workspace_id=%s AND project_id=%s AND id=%s""",
+            (workspace, project, selected),
+        ).fetchone()
+        require(data, "NOT_FOUND", "The pinned dataset was not found")
+        release = pin["template"]["release_id"]
+        require(data["document"]["bank"]["release_id"] == release, "HASH_MISMATCH",
+                "The dataset does not use the approved release")
+        environment, _ = environment_readiness.dataset_environment(ctx, release)
+        if not environment:
+            return None, work + [{"name": "Environment", "gap": "Make a fitted environment ready"}]
+
+        def report(stage, count):
+            _record(job, {**progress, "stage": f"{stage} ({count}/{len(data['document']['cases'])})"})
+
+        proof, issues = dataset_proof.dataset(ctx, project, data, environment, report)
+    checked = {item["reference"] for item in issues}
+    checked.update(ref for case in proof["receipt"]["cases"] for ref in case["answers"])
+    remaining = [
+        row for row in work
+        if row.get("evaluator_id") != 1 or row.get("reference") not in checked
+    ]
+    return proof, remaining + issues
+
+
 def _advance(job):
     version = job["eval_set"]
     checks, work = assess_mapping(
@@ -232,7 +278,7 @@ def _advance(job):
     # M4: each wording item gets its judge version, calibration sets and the SME's labelling batch.
     from anvil.rlgym.judge.readiness import prepare as prepare_judges
 
-    prepare_judges(job, work, compiled, entries)
+    prepare_judges(job, work, compiled, entries, check_only=bool(job.get("dataset_version_id")))
     progress.update(completed=1, stage="Checking plan rules")
     _record(job, progress)
     try:
@@ -275,9 +321,16 @@ def _advance(job):
             )
             work.append({**item, "status": "Blocked", "gap": reason})
     custom_code.resolve(job["workspace_id"], version["revision_id"], work, qualifications)
+    proof, work = _check_dataset(job, progress, work)
+    dataset_ready = bool(proof and all(
+        case.get("proof_sha256") for case in proof["receipt"]["cases"]
+    ))
+    work = [row for row in work if row.get("status") != "Ready"]
+    ready = dataset_ready and not work
     receipt = {
-        "status": "Blocked",
-        "reason": "Suite case qualification is outstanding.",
+        "status": "Ready" if ready else "Blocked",
+        "reason": ("Evaluators and dataset cases passed their checks." if ready
+                   else "Resolve the outstanding evaluation and case checks."),
         "actor": {"id": job["actor_id"], "name": job["actor_name"]},
         "export_sha256": job["export_id"],
         "eval_set_id": version["id"],
@@ -285,20 +338,24 @@ def _advance(job):
         "qualifications": qualifications,
         "work": work,
         "plan": plan,
+        "dataset_readiness": proof if dataset_ready else None,
+        "case_checks": proof if not dataset_ready else None,
     }
     progress.update(stage="Receipt saved", completed=progress["total"])
     _record(job, progress, receipt)
 
 
-def tick():
+def tick(*, dataset_only=False):
     with system_scope() as c:
         for workspace in all_workspaces(c):
             set_scope(c, workspace["id"])
             job = c.execute(
                 """SELECT * FROM catalog.eval_readiness_jobs
-                   WHERE workspace_id=%s AND state IN ('queued','running') ORDER BY created_at
+                   WHERE workspace_id=%s AND state IN ('queued','running')
+                     AND (NOT %s OR dataset_version_id IS NOT NULL)
+                   ORDER BY created_at
                    LIMIT 1""",
-                (workspace["id"],),
+                (workspace["id"], dataset_only),
             ).fetchone()
             if not job:
                 continue
@@ -315,7 +372,7 @@ def tick():
                     continue
                 try:
                     _advance(job)
-                except (ValueError, KeyError, TypeError, GymError) as error:
+                except (ValueError, KeyError, TypeError, GymError, OSError, RuntimeError) as error:
                     log.warning("Evaluation readiness failed: %s", type(error).__name__)
                     _record(
                         job,

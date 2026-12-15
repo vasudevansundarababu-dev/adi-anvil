@@ -75,6 +75,17 @@ def _ready(ctx, choices):
     ).fetchall()
 
 
+def dataset_environment(ctx, release):
+    """The qualified fitted version used by Data Studio and the suite."""
+    choices, missing = _options(ctx.c, release)
+    ready = _ready(ctx, choices)
+    return ctx.c.execute(
+        """SELECT * FROM catalog.environment_versions
+           WHERE id=ANY(%s) ORDER BY version DESC,id LIMIT 1""",
+        ([row["id"] for row in ready],),
+    ).fetchone(), missing
+
+
 def authoring_status(ctx, authoring_id, release_id):
     """Read only a fitted environment and the matching project's public eval work list."""
     from anvil.rlgym.projects.arrivals import gym_project_id
@@ -420,20 +431,32 @@ def start():
     _started = True
 
     def poll():
-        from anvil.rlgym.catalog import custom_code, eval_readiness
+        from anvil.rlgym.admin import todo
+        from anvil.rlgym.catalog import custom_code, dataset_requests, eval_readiness
 
         while True:
             try:
+                with system_scope() as c:
+                    lock = c.execute(
+                        "SELECT pg_try_advisory_xact_lock(hashtextextended('v4-tasks-backfill',0)) AS ok",
+                    ).fetchone()
+                    if lock["ok"]:
+                        for workspace in all_workspaces(c):
+                            set_scope(c, workspace["id"])
+                            todo.backfill_arrived(c, workspace["id"])
                 tick()
                 if scoped_dispatch:
                     dispatch_once(topic="registry.receipt")
             except Exception as exc:
                 log.warning("Environment readiness worker failed: %s", type(exc).__name__)
             try:
-                if not scoped_dispatch:
-                    eval_readiness.tick()
+                eval_readiness.tick(dataset_only=scoped_dispatch)
             except Exception as exc:
                 log.warning("Evaluation readiness worker failed: %s", type(exc).__name__)
+            try:
+                dataset_requests.tick()
+            except Exception as exc:
+                log.warning("Data Studio worker failed: %s", type(exc).__name__)
             try:
                 custom_code.tick()
             except Exception as exc:

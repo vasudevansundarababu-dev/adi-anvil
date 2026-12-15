@@ -22,7 +22,7 @@ def request_limit():
     return min(100, max(1, int(os.environ.get("RLGYM_DATA_REQUEST_LIMIT", "100"))))
 
 
-def project_scope(ctx, project_id):
+def project_pin(ctx, project_id):
     ctx.actor.require_person()
     require(
         ctx.actor.profile in ("admin", "rl_engineer"), "FORBIDDEN", "RL Admin or RL Engineer only"
@@ -33,7 +33,11 @@ def project_scope(ctx, project_id):
         (ctx.ws, project_id),
     ).fetchone()
     require(row, "NOT_FOUND", "No arrived project")
-    pin = row["pin"]
+    return row["pin"]
+
+
+def project_scope(ctx, project_id):
+    pin = project_pin(ctx, project_id)
     compiled, _ = eval_readiness.verified_snapshot(ctx.c, ctx.ws, project_id, pin["export_sha256"])
     return str(UUID(pin["template"]["release_id"])), [
         kind["name"] for kind in compiled["template"]["case_kinds"]
@@ -71,7 +75,8 @@ def bank_catalog(ctx, project_id, *, include_withdrawn=False):
                 "The bank cursor did not advance",
             )
             after = cursor
-    return {"release_id": release, "model_ref": bank, "revision": revision, "cases": rows}
+    return {"release_id": release, "model_ref": bank, "revision": revision,
+            "case_kinds": kinds, "cases": rows}
 
 
 def customer_split(cases, seed, check_share, test_share):
@@ -124,8 +129,13 @@ def sample(catalog, size, seed, by):
 def versions(ctx, project_id):
     project_scope(ctx, project_id)
     return ctx.c.execute(
-        """SELECT id,version,document,sha256,saved_by,actor_name,saved_at FROM catalog.dataset_versions
-           WHERE workspace_id=%s AND project_id=%s ORDER BY version DESC""",
+        """SELECT d.id,d.version,d.document,d.sha256,d.saved_by,d.actor_name,d.saved_at,
+                  ARRAY(SELECT s.version FROM suites.dataset_pins p JOIN suites.suite_versions s
+                        ON s.id=p.suite_version_id AND s.workspace_id=p.workspace_id
+                        WHERE p.workspace_id=d.workspace_id AND p.dataset_version_id=d.id
+                        ORDER BY s.version) AS suite_versions
+           FROM catalog.dataset_versions d WHERE d.workspace_id=%s AND d.project_id=%s
+           ORDER BY d.version DESC""",
         (ctx.ws, project_id),
     ).fetchall()
 
@@ -149,15 +159,54 @@ def records(release, case_kind, case_id, revision):
 def browse_case(ctx, project_id, case_id, kind, revision):
     release, kinds = project_scope(ctx, project_id)
     require(kind in kinds, "NOT_FOUND", "The case kind is outside the published procedure")
-    return records(release, kind, case_id, revision)["records"]
+    checks = case_checks(ctx, project_id, revision)
+    return {"records": records(release, kind, case_id, revision)["records"],
+            "check": checks.get(case_id)}
+
+
+def case_checks(ctx, project_id, revision):
+    rows = ctx.c.execute(
+        """SELECT r.receipt,r.sha256 FROM catalog.eval_readiness_receipts r
+           JOIN catalog.eval_readiness_jobs j ON j.id=r.job_id AND j.workspace_id=r.workspace_id
+           WHERE j.workspace_id=%s AND j.project_id=%s
+             AND COALESCE(r.receipt->'dataset_readiness',r.receipt->'case_checks') IS NOT NULL
+           ORDER BY j.created_at DESC,j.id DESC""",
+        (ctx.ws, project_id),
+    ).fetchall()
+    checks = {}
+    for row in rows:
+        body = row["receipt"]
+        proof = body.get("dataset_readiness") or body.get("case_checks")
+        if (not proof or proof["receipt"]["bank_revision"] != revision
+                or jcs_sha256(body) != row["sha256"]
+                or jcs_sha256(proof["receipt"]) != proof["sha256"]):
+            continue
+        for case in proof["receipt"]["cases"]:
+            checks.setdefault(case["case_id"], case)
+    additions = ctx.c.execute(
+        """SELECT r.receipt,r.sha256 FROM catalog.dataset_request_receipts r
+           JOIN catalog.dataset_request_jobs j ON j.request_id=r.request_id AND j.workspace_id=r.workspace_id
+           WHERE j.workspace_id=%s AND j.project_id=%s AND r.receipt->'added'->>'revision'=%s
+           ORDER BY j.created_at DESC""",
+        (ctx.ws, project_id, str(revision)),
+    ).fetchall()
+    for row in additions:
+        if jcs_sha256(row["receipt"]) != row["sha256"]:
+            continue
+        for case in row["receipt"]["cases"]:
+            checks.setdefault(case["case_id"], case)
+    return checks
 
 
 def request_history(ctx, project_id):
     project_scope(ctx, project_id)
     requests = ctx.c.execute(
-        """SELECT id,summary,evidence,sent_at FROM catalog.inbox_items
-           WHERE workspace_id=%s AND project_id=%s AND kind='more_data'
-           ORDER BY sent_at DESC""",
+        """SELECT i.id,i.summary,i.evidence,i.sent_at,j.state,
+                  j.progress - 'append' - 'cases' AS progress,r.receipt
+           FROM catalog.inbox_items i LEFT JOIN catalog.dataset_request_jobs j ON j.request_id=i.id
+           LEFT JOIN catalog.dataset_request_receipts r ON r.request_id=i.id
+           WHERE i.workspace_id=%s AND i.project_id=%s AND i.kind='more_data'
+           ORDER BY i.sent_at DESC""",
         (ctx.ws, project_id),
     ).fetchall()
     withdrawals = ctx.c.execute(
@@ -170,6 +219,8 @@ def request_history(ctx, project_id):
 
 
 def preview_request(ctx, project_id, body):
+    from anvil.rlgym.catalog import dataset_proof, environment_readiness
+
     release, kinds = project_scope(ctx, project_id)
     kind, count, reason = body.get("case_kind"), body.get("count"), body.get("description")
     require(kind in kinds, "VALIDATION_FAILED", "Choose a case kind in the published procedure")
@@ -189,6 +240,36 @@ def preview_request(ctx, project_id, body):
         "VALIDATION_FAILED",
         "Remove personal identifiers from the request. Data Studio makes synthetic cases only.",
     )
+    environment, missing = environment_readiness.dataset_environment(ctx, release)
+    require(environment, "CONTENT_BLOCKED", f"Missing environment tools: {', '.join(missing)}"
+            if missing else "Make a fitted environment ready before requesting data")
+    spec = dataset_proof.environment_spec(ctx.c, environment)
+    records = body.get("required_records", [])
+    tools = body.get("required_tools", [])
+    require(isinstance(records, list) and all(isinstance(name, str) for name in records)
+            and isinstance(tools, list) and all(isinstance(name, str) for name in tools),
+            "VALIDATION_FAILED", "Provide the required records and tools as lists")
+    collections = {entry["name"]: {field["name"] for field in entry["fields"]}
+                   for entry in spec["schema"]["collections"]}
+    for item in records:
+        name, dot, field = item.partition(".")
+        require(name in collections and (not dot or field in collections[name]),
+                "VALIDATION_FAILED", f"The canonical model does not provide {item}")
+    available = {item["operation_id"] for item in spec["operations"]}
+    require(not set(tools) - available, "VALIDATION_FAILED",
+            f"The fitted environment is missing tools: {', '.join(sorted(set(tools) - available))}")
+    requested_rule = body.get("rule")
+    expected = body.get("expected")
+    require(
+        (requested_rule is None and expected is None)
+        or (isinstance(requested_rule, str) and isinstance(expected, dict) and bool(expected)
+            and not PERSONAL_IDENTIFIER.search(str(expected))),
+        "VALIDATION_FAILED", "Supply an approved rule and a synthetic expected outcome together",
+    )
+    if requested_rule:
+        _, approved, gaps, scopes = dataset_proof.rules(ctx, project_id)
+        require(requested_rule in approved and kind in scopes[requested_rule], "CONTENT_BLOCKED",
+                gaps.get(requested_rule) or "The project does not cite this rule")
     preview_id = str(uuid4())
     preview = integrations.registry_get(
         f"/v4/publications/{release}/case-previews/{preview_id}",
@@ -211,6 +292,20 @@ def preview_request(ctx, project_id, body):
         "preview_sha256": preview["sha256"],
         "records": {name: len(rows) for name, rows in preview["records"].items()},
         "requested_by": ctx.actor.name,
+        "requested_role": ctx.actor.profile,
+        "environment_id": environment["id"],
+        "environment_digest": environment["image_digest"],
+        "release_id": release,
+        "export_sha256": project_pin(ctx, project_id)["export_sha256"],
+        "rule": requested_rule,
+        "expected": expected,
+        "required_records": records,
+        "required_tools": tools,
+        "refinement": (
+            body["refinement"] if requested_rule and isinstance(body.get("refinement"), str)
+            and re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", body["refinement"]) else None
+        ),
+        "estimated_seconds": 10 + 5 * count,
     }
     item = inbox.create(
         ctx.c,
@@ -262,6 +357,7 @@ def save(ctx, project_id, body):
         "Enter whole percentages leaving a share for each split",
     )
     catalog = bank_catalog(ctx, project_id)
+    catalog.pop("case_kinds", None)
     selected = {case["case_id"]: case for case in catalog.pop("cases")}
     if choices is None:
         size = body.get("sample_size")

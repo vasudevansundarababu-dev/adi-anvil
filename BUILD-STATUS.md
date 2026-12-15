@@ -2790,3 +2790,12 @@ suite pins, and the Forge readiness read. Scratch tests exercise customer
 splits and suite pin stability with fixture qualification receipts. V4
 rule-derived reference execution and the all-eight acceptance remain open.
 Owner build actions and deployment remain pending review.
+
+### M5 case qualification · A-426
+
+Dataset qualification derives answers through approved ZEN decisions and matches
+them through a disposable reference run against the pinned environment tools.
+Scratch covered generated receipts, three stable suite experiments, the actual
+eight arrived project snapshots and the approval stop. The actual projects had
+zero approved rules when checked. Three cohorts needed new synthetic cases.
+Checkpoint 23 records the scratch results and outstanding owner actions.

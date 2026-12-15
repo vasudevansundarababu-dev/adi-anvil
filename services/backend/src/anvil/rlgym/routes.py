@@ -15,6 +15,7 @@ from anvil import auth
 from anvil.rlgym import integrations
 from anvil.rlgym.admin import personal_tokens, todo, users
 from anvil.rlgym.catalog import (
+    dataset_requests,
     datasets,
     environment_readiness,
     eval_readiness,
@@ -181,8 +182,12 @@ def routes():
     @r.get(W + "/projects/{pid}/data-studio")
     def data_studio(ws: str, pid: str, request: Request):
         with scope(request, ws) as ctx:
+            bank = datasets.bank_catalog(ctx, pid, include_withdrawn=True)
+            checks = datasets.case_checks(ctx, pid, bank["revision"])
             return ok({
-                "bank": datasets.bank_catalog(ctx, pid, include_withdrawn=True),
+                "bank": bank,
+                "proven_cases": [case_id for case_id, check in checks.items()
+                                 if check.get("proof_sha256")],
                 "versions": datasets.versions(ctx, pid),
                 "history": datasets.request_history(ctx, pid),
             }, request)
@@ -197,6 +202,21 @@ def routes():
     def data_studio_case(ws: str, pid: str, case_id: str, request: Request, case_kind: str, revision: int):
         with scope(request, ws) as ctx:
             return ok(datasets.browse_case(ctx, pid, case_id, case_kind, revision), request)
+
+    @r.post(W + "/projects/{pid}/data-studio/refine")
+    def refine_data_request(ws: str, pid: str, request: Request, body: dict = Body(...)):
+        with scope(request, ws) as ctx:
+            return ok(idempotent(ctx, request, body, lambda: dataset_requests.refine(
+                ctx, pid, body, request.headers["idempotency-key"],
+            )), request)
+
+    @r.post(W + "/projects/{pid}/data-studio/requests/{request_id}/make", status_code=202)
+    def make_data_request(ws: str, pid: str, request_id: str, request: Request, body: dict = Body(...)):
+        with scope(request, ws) as ctx:
+            require(not body, "VALIDATION_FAILED", "Confirm the existing preview")
+            return ok(idempotent(ctx, request, body, lambda: dataset_requests.enqueue(
+                ctx, pid, request_id,
+            )), request, 202)
 
     @r.post(W + "/projects/{pid}/dataset-versions", status_code=201)
     def save_dataset_version(ws: str, pid: str, request: Request, body: dict = Body(...)):
@@ -542,9 +562,9 @@ def routes():
             return ok(data, request, 202)
 
     @r.get(W + "/projects/{pid}/eval-readiness")
-    def eval_readiness_status(ws: str, pid: str, request: Request):
+    def eval_readiness_status(ws: str, pid: str, request: Request, dataset_id: UUID | None = None):
         with scope(request, ws) as ctx:
-            return ok(eval_readiness.status(ctx, pid), request)
+            return ok(eval_readiness.status(ctx, pid, dataset_id), request)
 
     @r.post(W + "/projects/{pid}/eval-readiness", status_code=202)
     def make_evals_ready(
@@ -553,8 +573,13 @@ def routes():
         with scope(request, ws) as ctx:
 
             def enqueue():
-                require(not body, "VALIDATION_FAILED", "The project is already in the request path")
-                return eval_readiness.enqueue(ctx, pid)
+                require(set(body) <= {"dataset_version_id"}, "VALIDATION_FAILED",
+                        "Choose a saved dataset version")
+                try:
+                    dataset = UUID(body["dataset_version_id"]) if body.get("dataset_version_id") else None
+                except (ValueError, TypeError, AttributeError):
+                    require(False, "VALIDATION_FAILED", "Choose a saved dataset version")
+                return eval_readiness.enqueue(ctx, pid, dataset, latest="dataset_version_id" not in body)
 
             key = request.headers.get("idempotency-key")
             if key and len(key) <= 200:

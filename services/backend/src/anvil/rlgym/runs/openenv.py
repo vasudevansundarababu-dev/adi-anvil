@@ -850,6 +850,8 @@ def _content_reset(bridge, block, sent):
     evidence = {"status": status, "generation": obs.get("reset_generation")}
     if status != 200:
         evidence["reason"] = (body.get("details") or {}).get("reason") or body.get("code")
+        if isinstance(body.get("message"), str):
+            evidence["message"] = body["message"]
         return False, evidence
     if obs.get("environment_error"):
         evidence["environment_error"] = obs["environment_error"]

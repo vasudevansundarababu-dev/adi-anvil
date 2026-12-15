@@ -74,7 +74,7 @@ def status_of(c, workspace_id, version):
         "Calibrated. Waiting for the RL Admin's approval.")
 
 
-def prepare(job, work, compiled, entries, *, cases=None, make_writers=writers):
+def prepare(job, work, compiled, entries, *, cases=None, make_writers=writers, check_only=False):
     """Called from eval Make ready with the receipt's work list. Updates each wording item in place."""
     items = [i for i in work if i.get("evaluator_id") == WORDING]
     if not items:
@@ -89,6 +89,19 @@ def prepare(job, work, compiled, entries, *, cases=None, make_writers=writers):
                 require(step, "CONFLICT", "The step is not in the verified procedure")
                 points = sets.points_from_setup(step, needs, entries)
                 document = sets.judge_document(job["project_id"], step["name"], points, configured_judges())
+                if check_only:
+                    from anvil.rlgym.plugins.contract import jcs_sha256
+
+                    version = c.execute(
+                        """SELECT * FROM catalog.judge_versions WHERE workspace_id=%s
+                           AND project_id=%s AND step=%s AND sha256=%s""",
+                        (job["workspace_id"], job["project_id"], step["name"], jcs_sha256(document)),
+                    ).fetchone()
+                    require(version, "CONFLICT", "Prepare evaluator setup before checking a dataset")
+                    status, gap = status_of(c, job["workspace_id"], version)
+                    item.update(status=status, gap=gap, judge_version_id=str(version["id"]),
+                                judge_version=version["version"])
+                    continue
                 version = sets.ensure_version(c, job["workspace_id"], document, job["actor_name"])
                 if not all(sets.latest_set(c, job["workspace_id"], version["id"], f) for f in JUDGE_FAMILIES):
                     source = cases if cases is not None else bank_cases(c, job["workspace_id"], job["project_id"])

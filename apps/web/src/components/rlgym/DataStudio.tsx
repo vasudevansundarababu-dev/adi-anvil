@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Button } from '../../../vendor/screen-parts/src/ui';
 import { Message } from '../../../vendor/screen-parts/src/widgets/message';
@@ -22,14 +22,31 @@ type Dataset = {
   version: number;
   actor_name: string;
   saved_at: string;
+  suite_versions: number[];
   document: { case_set_name: string; cases: { case_id: string }[]; bank: { revision: number } };
 };
 
-type RequestEntry = { id: string; summary: string; sent_at: string; evidence: {
-  description?: string; requested_by?: string; records?: Record<string, number>;
+type CaseCheck = {
+  answers: Record<string, { answer: unknown; trace: { id: string; node: string; row?: number }[] }>;
+  failures: Record<string, string>;
+  proof_sha256?: string;
+};
+type RequestEntry = { id: string; summary: string; sent_at: string;
+  state?: 'queued' | 'running' | 'succeeded' | 'failed';
+  progress?: { stage: string; total: number; completed: number };
+  receipt?: { added?: { case_ids: string[] }; refused?: Record<string, string | Record<string, string>> };
+  evidence: {
+    description?: string; requested_by?: string; records?: Record<string, number>;
+    preview_id?: string; estimated_seconds?: number; rule?: string; expected?: unknown;
+  };
+};
+type Refinement = { model: string; proposal: {
+  case_kind: string; count: number; rule: string; expected: Record<string, unknown>;
+  required_records: string[]; required_tools: string[];
 } };
 type StudioView = {
-  bank: { revision: number; cases: BankCase[] };
+  bank: { revision: number; cases: BankCase[]; case_kinds: string[] };
+  proven_cases: string[];
   versions: Dataset[];
   history: { limit: number; requests: RequestEntry[]; withdrawals: {
     case_id: string; reason: string; at: string; details: { actor_name: string };
@@ -38,11 +55,22 @@ type StudioView = {
 const tabs = ['Coverage and sample', 'Ask for data', 'Case browser', 'Dataset versions', 'Request record'] as const;
 
 function CaseRecords({ path }: { path: string }) {
-  const records = useData<Record<string, Record<string, unknown>[]>>(path);
+  const records = useData<{ records: Record<string, Record<string, unknown>[]>; check: CaseCheck | null }>(path);
   return <Loading data={records.data} error={records.error}>
-    {() => Object.entries(records.data ?? {}).map(([kind, rows]) =>
+    {() => <>
+      {records.data?.check ? <>
+        {Object.entries(records.data.check.answers).map(([ref, result]) => <details key={ref}>
+          <summary>Right answer · {ref}</summary>
+          <pre>{JSON.stringify(result.answer, null, 2)}</pre>
+          <ul>{result.trace.map((entry) => <li key={entry.id}>{entry.node}{entry.row ? ` · Row ${entry.row}` : ''}</li>)}</ul>
+        </details>)}
+        {Object.entries(records.data.check.failures).map(([ref, reason]) => <p key={ref}>{ref} · {reason}</p>)}
+        {records.data.check.proof_sha256 && <p>Solvability proof <code>{records.data.check.proof_sha256}</code></p>}
+      </> : <p>Case checks are pending. Run Make evals ready on its saved dataset version.</p>}
+      {Object.entries(records.data?.records ?? {}).map(([kind, rows]) =>
       <details key={kind}><summary>{kind} ({rows.length})</summary>
         <pre>{JSON.stringify(rows, null, 2)}</pre></details>)}
+    </>}
   </Loading>;
 }
 
@@ -67,11 +95,20 @@ export function DataStudio({ project }: { project: string }) {
   const [requestCount, setRequestCount] = useState(1);
   const [requestText, setRequestText] = useState('');
   const [inspection, setInspection] = useState<string | null>(null);
+  const [caseVersion, setCaseVersion] = useState('');
+  const [suggestion, setSuggestion] = useState<Refinement | null>(null);
+  const [useSuggestion, setUseSuggestion] = useState(false);
+  const making = data?.history.requests.some((item) => item.state === 'queued' || item.state === 'running');
+  useEffect(() => {
+    if (!making) return;
+    const timer = setInterval(reload, 1000);
+    return () => clearInterval(timer);
+  }, [making, reload]);
 
   function inspect(row: BankCase | null, revision: number) {
     setSelected(row);
     setReason('');
-    setInspection(row && !row.withdrawn
+    setInspection(row && (!row.withdrawn || revision !== data?.bank.revision)
       ? `${base}/data-studio/cases/${encodeURIComponent(row.case_id)}?${new URLSearchParams({
         case_kind: row.case_kind, revision: String(revision),
       })}` : null);
@@ -96,6 +133,19 @@ export function DataStudio({ project }: { project: string }) {
     }
   }
 
+  async function refine() {
+    setPending(true);
+    setIssue('');
+    setUseSuggestion(false);
+    try {
+      setSuggestion(await send<Refinement>('POST', base + '/data-studio/refine', { description: requestText }));
+    } catch (problem) {
+      setIssue(problem instanceof Error ? problem.message : 'The request could not be refined.');
+    } finally {
+      setPending(false);
+    }
+  }
+
   return (
     <section aria-label="Data Studio">
       <h3>Data Studio</h3>
@@ -109,11 +159,14 @@ export function DataStudio({ project }: { project: string }) {
         const view = data;
         const cases = view.bank.cases;
         const active = cases.filter((row) => !row.withdrawn);
-        const kinds = [...new Set(cases.map((row) => row.case_kind))];
+        const kinds = view.bank.case_kinds;
         if (tab === 'Ask for data') return <form className="card" onSubmit={(event) => {
           event.preventDefault();
           void act('/data-studio/requests', {
             case_kind: requestKind, count: requestCount, description: requestText,
+            ...(useSuggestion && suggestion ? {
+              ...suggestion.proposal, case_kind: requestKind, count: requestCount, refinement: suggestion.model,
+            } : {}),
           });
         }}>
           <label>Case kind <select required value={requestKind} onChange={(event) => setRequestKind(event.target.value)}>
@@ -123,7 +176,24 @@ export function DataStudio({ project }: { project: string }) {
           <label>Number of cases <input type="number" required min={1} max={view.history.limit} value={requestCount}
             onChange={(event) => setRequestCount(event.target.valueAsNumber)} /></label>
           <label>What synthetic cases are missing? <textarea required maxLength={2000} value={requestText}
-            onChange={(event) => setRequestText(event.target.value)} /></label>
+            onChange={(event) => {
+              setRequestText(event.target.value);
+              setSuggestion(null);
+              setUseSuggestion(false);
+            }} /></label>
+          <Button type="button" onClick={() => void refine()} disabled={pending || !requestText.trim()}>Refine with AI</Button>
+          {suggestion && <section>
+            <p>{suggestion.proposal.count} cases · {suggestion.proposal.case_kind} · {suggestion.proposal.rule}</p>
+            <p>Requested outcome {JSON.stringify(suggestion.proposal.expected)}</p>
+            <p>Records {suggestion.proposal.required_records.join(', ')} · Tools {suggestion.proposal.required_tools.join(', ')}</p>
+            <label><input type="checkbox" checked={useSuggestion} onChange={(event) => {
+              setUseSuggestion(event.target.checked);
+              if (event.target.checked) {
+                setRequestKind(suggestion.proposal.case_kind);
+                setRequestCount(suggestion.proposal.count);
+              }
+            }} /> Use this proposal</label>
+          </section>}
           <Button type="submit" look="main" disabled={pending}>Preview request</Button>
         </form>;
         if (tab === 'Request record') return <section>
@@ -132,6 +202,20 @@ export function DataStudio({ project }: { project: string }) {
             <small>{entry.evidence.requested_by} · {new Date(entry.sent_at).toLocaleString()}</small>
             {entry.evidence.records && <ul>{Object.entries(entry.evidence.records).map(([kind, count]) =>
               <li key={kind}>{kind} · {count}</li>)}</ul>}
+            {entry.evidence.estimated_seconds && <p>Estimated time about {entry.evidence.estimated_seconds} seconds</p>}
+            {entry.evidence.rule && <p>{entry.evidence.rule} · {JSON.stringify(entry.evidence.expected)}</p>}
+            {!entry.state && entry.evidence.estimated_seconds &&
+              <Button disabled={pending} onClick={() => void act(
+                `/data-studio/requests/${encodeURIComponent(entry.id)}/make`, {},
+              )}>Make the cases</Button>}
+            {entry.state === 'queued' && <p>Waiting to make the cases</p>}
+            {entry.progress && <div><p>{entry.progress.stage}</p>
+              <progress aria-label="Case generation progress" max={entry.progress.total} value={entry.progress.completed} />
+            </div>}
+            {entry.receipt?.added && <p>Added {entry.receipt.added.case_ids.join(', ')}</p>}
+            {Object.entries(entry.receipt?.refused ?? {}).map(([caseId, reason]) =>
+              <p key={caseId}>{caseId} · {typeof reason === 'string' ? reason : Object.entries(reason)
+                .map(([rule, detail]) => `${rule} · ${detail}`).join(' · ')}</p>)}
           </article>)}
           {view.history.withdrawals.map((entry) => <article className="card" key={`${entry.case_id}:${entry.at}`}>
             <h4>Withdrew {entry.case_id}</h4><p>{entry.reason}</p>
@@ -140,21 +224,36 @@ export function DataStudio({ project }: { project: string }) {
           {!view.history.requests.length && !view.history.withdrawals.length && <p>No requests or withdrawals.</p>}
         </section>;
         if (tab === 'Dataset versions') return <table>
-          <thead><tr><th>Version</th><th>Case set</th><th>Case count</th><th>New cases</th><th>Bank revision</th><th>Saved by</th></tr></thead>
+          <thead><tr><th>Version</th><th>Case set</th><th>Case count</th><th>New cases</th><th>Bank revision</th><th>Saved by</th><th>Suite versions</th></tr></thead>
           <tbody>{view.versions.map((version, index) => {
             const prior = new Set(view.versions[index + 1]?.document.cases.map((row) => row.case_id));
             return <tr key={version.id}><td>{version.version}</td><td>{version.document.case_set_name}</td>
               <td>{version.document.cases.length}</td>
               <td>{version.document.cases.filter((row) => !prior.has(row.case_id)).length}</td>
-              <td>{version.document.bank.revision}</td><td>{version.actor_name}</td></tr>;
+              <td>{version.document.bank.revision}</td><td>{version.actor_name}</td>
+              <td>{version.suite_versions.length ? version.suite_versions.join(', ') : '—'}</td></tr>;
           })}</tbody>
         </table>;
-        if (tab === 'Case browser') return <>
+        if (tab === 'Case browser') {
+          const version = view.versions.find((entry) => entry.id === caseVersion);
+          const revision = version?.document.bank.revision ?? view.bank.revision;
+          const historicalIds = new Set(version?.document.cases.map((entry) => entry.case_id));
+          const catalog = version ? cases.filter((entry) => historicalIds.has(entry.case_id)) : cases;
+          return <>
+          {view.versions.length > 0 && <label>Bank snapshot <select value={caseVersion} onChange={(event) => {
+            setCaseVersion(event.target.value);
+            inspect(null, view.bank.revision);
+          }}>
+            <option value="">Current bank</option>
+            {view.versions.map((entry) => <option key={entry.id} value={entry.id}>
+              Dataset {entry.version} · {entry.document.case_set_name}
+            </option>)}
+          </select></label>}
           <label>Case <select value={selected?.case_id ?? ''} onChange={(event) => {
-            inspect(cases.find((row) => row.case_id === event.target.value) ?? null, view.bank.revision);
+            inspect(catalog.find((row) => row.case_id === event.target.value) ?? null, revision);
           }}>
             <option value="">Choose a case</option>
-            {cases.map((row) => <option key={row.case_id} value={row.case_id}>
+            {catalog.map((row) => <option key={row.case_id} value={row.case_id}>
               {row.case_id} · {row.case_kind}{row.withdrawn ? ' · Withdrawn' : ''}
             </option>)}
           </select></label>
@@ -166,7 +265,7 @@ export function DataStudio({ project }: { project: string }) {
               <dt>Status</dt><dd>{selected.withdrawn ? 'Withdrawn' : selected.status}</dd>
             </dl>
             {inspection && <CaseRecords key={inspection} path={inspection} />}
-            {me.profile === 'admin' && !selected.withdrawn && <form onSubmit={(event) => {
+            {me.profile === 'admin' && !version && !selected.withdrawn && <form onSubmit={(event) => {
               event.preventDefault();
               void act(`/data-studio/cases/${encodeURIComponent(selected.case_id)}/withdraw`,
                 { case_kind: selected.case_kind, reason: reason.trim() });
@@ -176,12 +275,14 @@ export function DataStudio({ project }: { project: string }) {
               <Button type="submit" disabled={pending || !reason.trim()}>Withdraw case</Button>
             </form>}
           </div>}
-        </>;
+          </>;
+        }
         return <>
           <table>
-            <thead><tr><th>Case kind</th><th>In the bank</th><th>Withdrawn</th></tr></thead>
+            <thead><tr><th>Case kind</th><th>In the bank</th><th>Proven solvable</th><th>Withdrawn</th></tr></thead>
             <tbody>{kinds.map((kind) => <tr key={kind}><td>{kind}</td>
               <td>{cases.filter((row) => row.case_kind === kind).length}</td>
+              <td>{active.filter((row) => row.case_kind === kind && view.proven_cases.includes(row.case_id)).length}</td>
               <td>{cases.filter((row) => row.case_kind === kind && row.withdrawn).length}</td>
             </tr>)}</tbody>
           </table>

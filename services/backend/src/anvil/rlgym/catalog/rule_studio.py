@@ -39,15 +39,25 @@ class Proposal(BaseModel):
 
 def sources(ctx, project):
     pin = eval_readiness._project(ctx, project)
-    export = pin["export_sha256"]
+    return source_rows(ctx, project, pin["export_sha256"])
+
+
+def source_rows(ctx, project, export):
     compiled, entries = eval_readiness.verified_snapshot(ctx.c, ctx.ws, project, export)
     template = compiled["template"]
     grouped = {}
     for step in template["steps"]:
         for kind in step.get("rule_refs", []):
-            rule = grouped.setdefault(kind, {"reference": kind, "evaluator_id": 1, "steps": []})
+            rule = grouped.setdefault(kind, {
+                "reference": kind, "evaluator_id": 1, "steps": [], "case_kinds": set(),
+            })
             rule["steps"].append(step["name"])
+            rule["case_kinds"].update(step.get("applies_to") or (
+                case["name"] for case in template["case_kinds"]
+            ))
     rows = list(grouped.values())
+    for rule in rows:
+        rule["case_kinds"] = sorted(rule["case_kinds"])
     eval_readiness.resolve_rules(rows, template["setup_needs"], entries, include_text=True)
     return export, rows
 
@@ -73,6 +83,19 @@ def _active(c, ws, digest):
     return c.execute(
         """SELECT id,progress FROM catalog.rule_studio_jobs
            WHERE workspace_id=%s AND rule_sha256=%s AND state IN ('queued','running')""",
+        (ws, digest),
+    ).fetchone()
+
+
+def latest_approval(c, ws, digest):
+    """Find the newest registered decision for this exact confirmed rule text."""
+    return c.execute(
+        """SELECT d.id,d.decision_sha256
+           FROM catalog.rule_studio_drafts d
+           JOIN catalog.rule_studio_reviews r ON r.draft_id=d.id
+               AND r.workspace_id=d.workspace_id AND r.action='approved'
+           WHERE d.workspace_id=%s AND d.rule_sha256=%s
+           ORDER BY r.created_at DESC,d.id DESC LIMIT 1""",
         (ws, digest),
     ).fetchone()
 

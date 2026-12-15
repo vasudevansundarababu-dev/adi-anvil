@@ -64,6 +64,41 @@ def close_items(c, ws, event_id, kind, subject=None, project_id=None):
     c.execute(sql, params)
 
 
+def backfill_arrived(c, ws):
+    """Initialize the same notification workflow for projects that predate its arrival handler."""
+    from anvil.rlgym.catalog import environment_readiness
+    from anvil.rlgym.common import Ctx, GymError, emit
+
+    arrivals = c.execute(
+        """SELECT project_id,name,config->'v4_arrival' AS pin FROM projects.projects p
+           WHERE workspace_id=%s AND config ? 'v4_arrival'
+             AND NOT EXISTS (SELECT 1 FROM admin.notifications n
+                WHERE n.workspace_id=p.workspace_id AND n.project_id=p.project_id
+                  AND n.kind='v4_environment')""",
+        (ws,),
+    ).fetchall()
+    for row in arrivals:
+        project, pin = row["project_id"], row["pin"]
+        data = {"project_id": project, "project_name": row["name"]}
+        emit(c, ws, "project.v4_arrived", pin["export_sha256"], data)
+        try:
+            environment, _ = environment_readiness.dataset_environment(
+                Ctx(c, {"id": ws}, None), pin["template"]["release_id"],
+            )
+        except GymError:
+            environment = None
+        if environment:
+            emit(c, ws, "environment.v4_qualified", environment["id"], data)
+        for topic in ("dataset.saved", "eval.v4_checked", "suite.dataset_saved"):
+            prior = c.execute(
+                """SELECT id,payload FROM infra.outbox WHERE workspace_id=%s AND topic=%s
+                   AND payload->'data'->>'project_id'=%s ORDER BY created_at DESC LIMIT 1""",
+                (ws, topic, project),
+            ).fetchone()
+            if prior:
+                on_event(c, ws, topic, prior["payload"]["data"], str(prior["id"]))
+
+
 def on_event(c, ws, topic, d, event_id):
     p = d.get("project_id")
     name = d.get("project_name") or p
@@ -85,6 +120,10 @@ def on_event(c, ws, topic, d, event_id):
         close_items(c, ws, event_id, "v4_eval_item", project_id=p)
         if d["ready"]:
             close_items(c, ws, event_id, "v4_evals", project_id=p)
+        else:
+            open_item(c, ws, event_id, "v4_evals", p, "ready_to_run", "Make evals ready",
+                      "Check the eval set and work list.", f"{link_project}/evals",
+                      "Make evals ready", project_id=p)
         for index, item in enumerate(d["work"]):
             title = item.get("name") or item.get("reference") or "Evaluator"
             open_item(c, ws, event_id, "v4_eval_item", f"{p}:{index}", "ready_to_run",

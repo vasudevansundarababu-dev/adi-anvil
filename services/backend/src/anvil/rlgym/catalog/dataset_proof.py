@@ -1,0 +1,301 @@
+"""Derive answers from registered decisions and replay them against qualified tools."""
+
+import time
+from contextlib import contextmanager
+from uuid import uuid4
+
+from jsonschema import Draft202012Validator
+
+from anvil.rlgym.catalog import datasets, registry, rule_studio, rule_studio_zen
+from anvil.rlgym.common import GymError, require
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.runs import content, images, openenv
+
+
+def environment_spec(c, environment):
+    published = registry.registration_entry(c, environment["id"])
+    spec = (published or {}).get("spec")
+    require(
+        spec and jcs_sha256(spec) == environment["spec_sha256"]
+        and spec["deployment"]["image_digest"] == environment["image_digest"],
+        "HASH_MISMATCH",
+        "The registered environment spec failed verification",
+    )
+    return spec
+
+
+def rules(ctx, project):
+    pin = datasets.project_pin(ctx, project)
+    export, sources = rule_studio.source_rows(ctx, project, pin["export_sha256"])
+    approved, gaps, scopes = {}, {}, {}
+    for item in sources:
+        ref, source = item["reference"], item.get("source")
+        scopes[ref] = item["case_kinds"]
+        if not source:
+            gaps[ref] = item["gap"]
+            continue
+        text = source["text_sha256"]
+        decision = rule_studio.latest_approval(ctx.c, ctx.ws, text)
+        if not decision:
+            gaps[ref] = "Waits for rule approval"
+            continue
+        digest = decision["decision_sha256"]
+        try:
+            jdm, engine = rule_studio.registered(ctx.c, ctx.ws, decision["id"], text, digest)
+        except GymError as error:
+            gaps[ref] = error.message
+            continue
+        approved[ref] = ({"id": str(decision["id"]), "decision_sha256": digest,
+                          "text_sha256": text, "engine": engine["image"]}, jdm, engine)
+    return export, approved, gaps, scopes
+
+
+def _facts(collections, subject):
+    root = subject["collection"]
+    roots = [row for row in collections.get(root, []) if row.get(subject["id_field"]) == subject["id"]]
+    require(len(roots) == 1, "CONTENT_BLOCKED", "The case subject was not found in the evidence")
+    facts = {**roots[0], root: roots[0]}
+    for name, rows in collections.items():
+        if name != root:
+            facts[name] = rows
+    return facts
+
+
+def _present(value, path):
+    if not path:
+        return True
+    head, *tail = path
+    if isinstance(value, list):
+        if head.isdecimal():
+            index = int(head)
+            return index < len(value) and _present(value[index], tail)
+        return bool(value) and all(_present(row, path) for row in value)
+    return isinstance(value, dict) and head in value and _present(value[head], tail)
+
+
+def _value(value, path):
+    if not path:
+        return value
+    head, *tail = path
+    if isinstance(value, list):
+        if head.isdecimal():
+            return _value(value[int(head)], tail)
+        return [_value(row, path) for row in value]
+    return _value(value[head], tail)
+
+
+def _evaluate(rule, inputs):
+    pin, jdm, engine = rule
+    fields = {
+        column["field"]
+        for node in jdm["nodes"] if node["type"] == "decisionTableNode"
+        for column in node["content"]["inputs"] if column.get("field")
+    }
+    blocked, runnable = {}, {}
+    for case_id, facts in inputs.items():
+        absent = sorted(field for field in fields if not _present(facts, field.split(".")))
+        if absent:
+            blocked[case_id] = f"Missing rule facts: {', '.join(absent)}"
+        else:
+            runnable[case_id] = facts
+    answers = {}
+    rows = list(runnable.items())
+    for start in range(0, len(rows), 50):
+        batch = rows[start:start + 50]
+        try:
+            evaluated = rule_studio_zen.run(engine, jdm, [facts for _, facts in batch])
+        except GymError as error:
+            blocked.update(dict.fromkeys((case_id for case_id, _ in batch), error.message))
+            continue
+        for index, (case_id, facts) in enumerate(batch):
+            line = evaluated["results"][index] if "results" in evaluated else {}
+            trace = line.get("trace") or []
+            if (isinstance(line.get("result"), dict) and line["result"]
+                    and any(entry.get("row") is not None for entry in trace)):
+                answers[case_id] = {
+                    "rule": pin, "answer": line["result"], "trace": trace,
+                    "facts_sha256": jcs_sha256({field: _value(facts, field.split(".")) for field in fields}),
+                }
+            else:
+                blocked[case_id] = "No approved decision row settles this case"
+    return answers, blocked
+
+
+@contextmanager
+def reference_environment(environment):
+    recipe = openenv.recipe(environment, content_at_reset=True)
+    image = openenv.check_image(environment, recipe)
+    container, _ = openenv.start_instance(
+        f"dataset-proof-{uuid4().hex[:16]}", environment, image, content_at_reset=True
+    )
+    try:
+        bridge = openenv.Bridge(container, recipe["port"], time.monotonic() + 900)
+        try:
+            yield bridge
+        finally:
+            bridge.close()
+    finally:
+        images.stop_instance(container)
+
+
+def _action_inputs(operation, known, primary):
+    schema = operation["input_schema"]
+    required = schema.get("required", [])
+    validator = Draft202012Validator(schema)
+    properties = schema.get("properties", {})
+    if not required and validator.is_valid({}):
+        yield {}
+    for row in known:
+        values = {**row, "id": row[primary[0]]} if len(primary) == 1 and primary[0] in row else row
+        keys = required or [key for key in ("id", *primary) if key in properties and key in values]
+        if keys and all(key in values for key in keys):
+            args = {key: values[key] for key in keys}
+            if validator.is_valid(args):
+                yield args
+
+
+def _reference_evidence(bridge, spec, block, sent):
+    loaded, reset = openenv._content_reset(bridge, block, sent)
+    require(loaded, "CONTENT_BLOCKED",
+            reset.get("message") or reset.get("reason") or "The environment refused the case")
+    subject = block["case"]["body"]["subject"]
+    operations = [
+        operation for operation in spec["operations"]
+        if operation["effect"] == "read" and operation.get("collections")
+    ]
+    keys = {entry["name"]: entry["primary_key"] for entry in spec["schema"]["collections"]}
+    collected, calls = {}, {}
+    # The reference starts with the same subject identity as the agent. Later arguments
+    # come from records returned by tools, never from the reset payload.
+    seed = {subject["id_field"]: subject["id"]}
+    while True:
+        known = [seed]
+        for rows in collected.values():
+            known.extend(rows.values())
+        before = len(calls)
+        for operation in operations:
+            op = operation["operation_id"]
+            primary = keys[operation["collections"][0]]
+            for args in _action_inputs(operation, known, primary):
+                digest = jcs_sha256([op, args])
+                if digest in calls:
+                    continue
+                require(len(calls) < 500, "CONTENT_BLOCKED", "The reference read limit was reached")
+                response = bridge.call("POST", "/step", {
+                    "action": {"operation_id": op, "arguments": args},
+                    "reset_generation": reset["generation"],
+                })
+                observation = (response.get("body") or {}).get("observation") or {}
+                output = observation.get("output") or {}
+                calls[digest] = {
+                    "operation": op, "arguments_sha256": jcs_sha256(args),
+                    "output_sha256": jcs_sha256(output),
+                }
+                name = output.get("collection")
+                if (response.get("status") != 200 or observation.get("state") != "completed"
+                        or name not in operation["collections"]):
+                    continue
+                for row in output.get("records", []):
+                    if isinstance(row, dict) and all(key in row for key in keys[name]):
+                        identity = jcs_sha256([row[key] for key in keys[name]])
+                        collected.setdefault(name, {})[identity] = row
+        if len(calls) == before:
+            break
+    rows = {name: [values[key] for key in sorted(values)] for name, values in collected.items()}
+    return rows, list(calls.values())
+
+
+def _ordered(rows, spec):
+    keys = {entry["name"]: entry["primary_key"] for entry in spec["schema"]["collections"]}
+    return {
+        name: sorted(records, key=lambda row: jcs_sha256([row[key] for key in keys[name]]))
+        for name, records in rows.items()
+    }
+
+
+def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress=lambda *_: None):
+    """Return evidence for every input case. Any unresolved case keeps the set blocked."""
+    entries, bank_facts, kinds = {}, {}, {}
+    for case_id, kind, block, _ in case_inputs:
+        kinds[case_id] = kind
+        failures = {ref: reason for ref, reason in gaps.items() if kind in scopes[ref]}
+        if not any(kind in scope for scope in scopes.values()):
+            failures["rules"] = "No approved rule settles this case"
+        entries[case_id] = {"case_id": case_id, "answers": {}, "failures": failures}
+        subject = block["case"]["body"]["subject"]
+        bank_facts[case_id] = _facts(_ordered(block["case"]["body"]["collections"], spec), subject)
+    for ref, rule in approved.items():
+        answers, failed = _evaluate(rule, {
+            case_id: facts for case_id, facts in bank_facts.items() if kinds[case_id] in scopes[ref]
+        })
+        for case_id, result in answers.items():
+            entries[case_id]["answers"][ref] = result
+        for case_id, reason in failed.items():
+            entries[case_id]["failures"][ref] = reason
+    progress("Working out answers", len(entries))
+    if not any(not row["failures"] for row in entries.values()):
+        return list(entries.values())
+    observed, transcripts = {}, {}
+    with reference_environment(environment) as bridge:
+        for index, (case_id, _, block, sent) in enumerate(case_inputs, 1):
+            progress("Proving cases through environment tools", index)
+            entry = entries[case_id]
+            if entry["failures"]:
+                continue
+            try:
+                rows, calls = _reference_evidence(bridge, spec, block, sent)
+                observed[case_id] = _facts(rows, block["case"]["body"]["subject"])
+                transcripts[case_id] = {"loaded": sent, "calls": calls}
+            except GymError as error:
+                entry["failures"]["environment"] = error.message
+    for ref, rule in approved.items():
+        answers, failed = _evaluate(rule, {
+            case_id: facts for case_id, facts in observed.items() if kinds[case_id] in scopes[ref]
+        })
+        for case_id, result in answers.items():
+            if result != entries[case_id]["answers"][ref]:
+                failed[case_id] = "The environment tools led to a different decision or rule row"
+        for case_id, reason in failed.items():
+            entries[case_id]["failures"][ref] = reason
+    for case_id, transcript in transcripts.items():
+        entry = entries[case_id]
+        if not entry["failures"]:
+            entry["proof_sha256"] = jcs_sha256({
+                "environment_digest": environment["image_digest"], "case_id": case_id,
+                "decisions": entry["answers"], **transcript,
+            })
+    return list(entries.values())
+
+
+def dataset(ctx, project, data, environment, progress):
+    document = data["document"]
+    bank = document["bank"]
+    require(jcs_sha256(document) == data["sha256"], "HASH_MISMATCH", "Dataset content differs")
+    spec = environment_spec(ctx.c, environment)
+    export, approved, gaps, scopes = rules(ctx, project)
+    inputs, unavailable = [], []
+    for case in document["cases"]:
+        case_id = case["case_id"]
+        try:
+            payload = datasets.records(bank["release_id"], case["case_kind"], case_id, bank["revision"])
+            inputs.append((case_id, case["case_kind"], *content.dataset_reset(
+                environment, spec, payload, case_id, data["version"], bank["revision"],
+            )))
+        except GymError as error:
+            unavailable.append({"case_id": case_id, "answers": {}, "failures": {"bank": error.message}})
+        progress("Checking pinned bank cases", len(inputs) + len(unavailable))
+    evidence = prove_cases(environment, spec, inputs, approved, gaps, scopes, progress) + unavailable
+    work = {}
+    for entry in evidence:
+        for rule, reason in entry["failures"].items():
+            work.setdefault((rule, reason), []).append(entry["case_id"])
+    receipt = {
+        "dataset_sha256": data["sha256"], "export_sha256": export,
+        "environment_id": environment["id"], "environment_digest": environment["image_digest"],
+        "environment_spec_sha256": environment["spec_sha256"], "bank_revision": bank["revision"],
+        "cases": evidence,
+    }
+    return {"receipt": receipt, "sha256": jcs_sha256(receipt)}, [
+        {"reference": rule, "evaluator_id": 1, "status": "Blocked", "gap": reason, "cases": cases}
+        for (rule, reason), cases in work.items()
+    ]

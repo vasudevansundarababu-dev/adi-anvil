@@ -48,13 +48,9 @@ def _parts(ctx, project, dataset_id):
     tasks_ready = (
         bool(expected) and {(row["task_id"], row["revision"]) for row in tasks} == expected
     )
-    choices, _ = environment_readiness._options(ctx.c, release)
-    ready = environment_readiness._ready(ctx, choices)
-    environment = ctx.c.execute(
-        """SELECT id,version,spec_sha256,image_digest FROM catalog.environment_versions
-           WHERE id=ANY(%s) ORDER BY version DESC,id LIMIT 1""",
-        ([row["id"] for row in ready],),
-    ).fetchone()
+    environment, _ = environment_readiness.dataset_environment(ctx, release)
+    if environment:
+        environment = {key: environment[key] for key in ("id", "version", "spec_sha256", "image_digest")}
     data = (
         ctx.c.execute(
             """SELECT id,version,sha256,document FROM catalog.dataset_versions
@@ -64,20 +60,34 @@ def _parts(ctx, project, dataset_id):
         if dataset_id
         else None
     )
+    evals = eval_readiness.status(ctx, project, dataset_id)
+    version = evals["version"]
+    job = evals["job"] or {}
+    receipt = job.get("receipt") or {}
+    proof = receipt.get("dataset_readiness") or {}
+    verified = proof.get("receipt") or {}
+    proofs = {entry["case_id"]: entry for entry in verified.get("cases", [])}
     dataset_ready = bool(
         data
+        and environment
         and jcs_sha256(data["document"]) == data["sha256"]
         and data["document"]["bank"]["release_id"] == release
+        and job.get("sha256") == jcs_sha256(receipt)
+        and proof.get("sha256") == jcs_sha256(verified)
+        and verified.get("export_sha256") == pin["export_sha256"]
+        and verified.get("dataset_sha256") == data["sha256"]
+        and verified.get("environment_id") == environment["id"]
+        and verified.get("environment_digest") == environment["image_digest"]
+        and verified.get("environment_spec_sha256") == environment["spec_sha256"]
+        and {case["case_id"] for case in data["document"]["cases"]} == proofs.keys()
+        and all(entry["answers"] and entry.get("proof_sha256") and not entry["failures"]
+                for entry in proofs.values())
     )
-    evals = eval_readiness.status(ctx, project)
-    version = evals["version"]
-    receipt = (evals["job"] or {}).get("receipt")
     evals_ready = bool(
         version
-        and receipt
-        and receipt["status"] == "Ready"
-        and receipt.get("dataset_sha256") == (data or {}).get("sha256")
-        and receipt.get("environment_digest") == (environment or {}).get("image_digest")
+        and dataset_ready
+        and receipt.get("status") == "Ready"
+        and receipt.get("eval_set_sha256") == version["sha256"]
         and not receipt.get("work")
     )
     return {
@@ -87,7 +97,10 @@ def _parts(ctx, project, dataset_id):
         "environment": {"ready": bool(environment), "pin": environment},
         "dataset": {
             "ready": dataset_ready,
-            "pin": {key: data[key] for key in ("id", "version", "sha256")} if data else None,
+            "pin": {**{key: data[key] for key in ("id", "version", "sha256")},
+                    "readiness_sha256": proof["sha256"]} if dataset_ready else (
+                        {key: data[key] for key in ("id", "version", "sha256")} if data else None
+                    ),
         },
         "eval set": {
             "ready": evals_ready,

@@ -933,6 +933,14 @@ def load_dataset_episode(c, workspace, manifest, case_id):
             "The registered environment spec failed verification")
     bank = collection["bank"]
     payload = datasets.records(bank["release_id"], case["case_kind"], case_id, bank["revision"])
+    return dataset_reset(env, spec, payload, case_id, pin["version"], bank["revision"])
+
+
+def dataset_reset(env, spec, payload, case_id, version, bank_revision):
+    """Build the same reset for a dataset episode and its independent scripted check."""
+    from anvil.rlgym.common import require
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
     definitions = {row["name"]: row for row in spec["schema"]["collections"]}
     root = spec["input"]["record_type"]
     (key,) = definitions[root]["primary_key"]
@@ -955,8 +963,8 @@ def load_dataset_episode(c, workspace, manifest, case_id):
     case_body = {"subject": {"collection": root, "id_field": key, "id": case_id}, "collections": rows}
     return reset_content(
         {"id": env["id"], "version": env["version"], "sha256": env["spec_sha256"], "body": spec},
-        {"id": case_id, "version": pin["version"], "sha256": jcs_sha256(case_body), "body": case_body},
-        [{"id": profile["entity"], "version": bank["revision"] + 1, "sha256": jcs_sha256(profile), "body": profile}]
+        {"id": case_id, "version": version, "sha256": jcs_sha256(case_body), "body": case_body},
+        [{"id": profile["entity"], "version": bank_revision + 1, "sha256": jcs_sha256(profile), "body": profile}]
         if profile else None,
         clock=clock,
     )

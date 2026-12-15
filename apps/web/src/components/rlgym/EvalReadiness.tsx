@@ -15,6 +15,7 @@ type Mapping = {
   reference?: string;
   status?: string;
   gap: string | null;
+  cases?: string[];
 };
 
 type Status = {
@@ -48,7 +49,9 @@ function MappingTable({ items }: { items: Mapping[] }) {
               <td>{row.step ?? 'Whole case'}</td>
               <td>{[row.field, row.reference].filter(Boolean).join(' · ')}</td>
               <td>{row.name ? `${row.name} v${row.version}` : `Evaluator ${row.evaluator_id}`}</td>
-              <td>{row.status ? <Badge state="blocked" label={row.status} /> : null} {row.gap ?? 'Mapped'}</td>
+              <td>{row.status ? <Badge state="blocked" label={row.status} /> : null} {row.gap ?? 'Mapped'}
+                {row.cases?.length ? <div>Cases {row.cases.join(', ')}</div> : null}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -59,8 +62,15 @@ function MappingTable({ items }: { items: Mapping[] }) {
 
 export function EvalReadiness({ project }: { project: string }) {
   const { ws, me } = useGym();
-  const path = me.profile === 'admin' ? `${wsBase(ws)}/projects/${encodeURIComponent(project)}/eval-readiness` : null;
-  const { data, error, reload } = useData<Status>(path);
+  const base = me.profile === 'admin' ? `${wsBase(ws)}/projects/${encodeURIComponent(project)}` : null;
+  const path = base ? `${base}/eval-readiness` : null;
+  const [dataset, setDataset] = useState('');
+  const versions = useData<{ id: string; version: number; document: { case_set_name: string } }[]>(
+    base ? `${base}/dataset-versions` : null,
+  );
+  const { data, error, reload } = useData<Status>(
+    dataset && dataset !== 'setup' && path ? `${path}?dataset_id=${encodeURIComponent(dataset)}` : path,
+  );
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<GymApiError | null>(null);
   const job = data?.job;
@@ -77,7 +87,7 @@ export function EvalReadiness({ project }: { project: string }) {
     setSending(true);
     setFailure(null);
     try {
-      await send('POST', path, {});
+      await send('POST', path, dataset ? { dataset_version_id: dataset === 'setup' ? null : dataset } : {});
       reload();
     } catch (cause) {
       setFailure(cause as GymApiError);
@@ -95,6 +105,13 @@ export function EvalReadiness({ project }: { project: string }) {
           <>
             {data?.version ? (
               <>
+                {versions.data?.length ? <label>Dataset version <select value={dataset} onChange={(event) => setDataset(event.target.value)}>
+                  <option value="">Latest saved version</option>
+                  <option value="setup">Evaluator setup only</option>
+                  {versions.data.map((version) => <option key={version.id} value={version.id}>
+                    Version {version.version} · {version.document.case_set_name}
+                  </option>)}
+                </select></label> : null}
                 <Button className="primary" disabled={active || sending} onClick={() => void makeReady()}>
                   Make evals ready
                 </Button>
