@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 
 from anvil.rlgym.catalog import environment_probe, registry
 from anvil.rlgym.common import GymError, all_workspaces, audit, require, set_scope, system_scope
-from anvil.rlgym.integrations import registry_get
+from anvil.rlgym.integrations import dispatch_once, registry_get
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.runs import openenv
 
@@ -25,8 +25,16 @@ def _admin(ctx):
     require(ctx.actor.profile == "admin", "FORBIDDEN", "Admin only")
 
 
-def _options(release_id):
-    fit = registry_get(f"/v4/publications/{UUID(release_id)}/fit-status")
+def _options(c, release_id):
+    release_id = str(UUID(release_id))
+    fit = registry.mirrored_record(c, release_id, publication=False)
+    publication = registry.mirrored_record(c, release_id, publication=True)
+    if (
+        fit is None
+        or publication is None
+        or fit["release_digest"] != publication["handoff"]["digest"]
+    ):
+        fit = registry_get(f"/v4/publications/{release_id}/fit-status")
     choices = {
         item["environment"]["id"]: item["environment"]
         for item in fit["fitted"]
@@ -68,11 +76,18 @@ def list_projects(ctx):
         problem = None
         try:
             if release not in fits:
-                fits[release] = _options(release)
+                fits[release] = _options(ctx.c, release)
             choices, requests = fits[release]
         except GymError as exc:
             choices, requests = [], []
             problem = exc.message
+        registered = ctx.c.execute(
+            """SELECT id FROM catalog.environment_versions WHERE id=ANY(%s) AND registry=%s
+               AND schema_version=%s AND state IN ('registered','qualified') AND channel IS DISTINCT FROM 'test'""",
+            ([item["id"] for item in choices], registry.registry_id(), registry.PROBE_SPEC),
+        ).fetchall()
+        mirrored = {row["id"] for row in registered}
+        choices = [{**item, "registry_received": item["id"] in mirrored} for item in choices]
         ready = _ready(ctx, choices)
         job = ctx.c.execute(
             """SELECT id, version_id, actor_name, state, progress, created_at, updated_at
@@ -104,7 +119,7 @@ def enqueue(ctx, project_id, version_id):
     _admin(ctx)
     project = next(iter(_projects(ctx, project_id)), None)
     require(project, "NOT_FOUND", "No arrived project")
-    choices, requests = _options(project["release_id"])
+    choices, requests = _options(ctx.c, project["release_id"])
     require(
         version_id in {item["id"] for item in choices},
         "VALIDATION_FAILED",
@@ -226,14 +241,13 @@ def _advance(job):
             "The configured registry changed during this job",
         )
         if done.get("receipt_id"):
-            registry.resync()
             with system_scope() as c:
                 row = c.execute(
                     "SELECT state FROM catalog.environment_versions WHERE id=%s AND registry=%s",
                     (version_id, job["registry"]),
                 ).fetchone()
                 delivery = c.execute(
-                    "SELECT refused, attempts FROM infra.outbox WHERE id=%s",
+                    "SELECT refused, attempts, last_error FROM infra.outbox WHERE id=%s",
                     (done["delivery_id"],),
                 ).fetchone()
             if row and row["state"] == "qualified":
@@ -249,11 +263,17 @@ def _advance(job):
             elif delivery and (delivery["refused"] or delivery["attempts"] >= 20):
                 _update(
                     job,
-                    {**done, "error": "Studio did not accept the qualification receipt"},
+                    {
+                        **done,
+                        "error": delivery["last_error"]
+                        or "Studio did not accept the qualification receipt",
+                    },
                     "failed",
                 )
             return
-        choices, requests = _options(job["release_id"])
+        with system_scope() as c:
+            choices, requests = _options(c, job["release_id"])
+            published = registry.registration_entry(c, version_id)
         require(
             version_id in {item["id"] for item in choices},
             "VALIDATION_FAILED",
@@ -261,18 +281,20 @@ def _advance(job):
             if requests
             else "The environment no longer has a fully covered fit",
         )
-        response = registry_get(
-            f"/v4/environment-versions/{UUID(version_id)}/compile-request", base=job["registry"]
-        )
-        compile = response["compile"]
-        done = {**done, "compile": compile, "stage": compile["stage"]}
-        if compile["state"] == "failed":
-            _update(job, {**done, "error": compile["error"]}, "failed")
-            return
-        if compile["state"] != "succeeded":
-            _update(job, done)
-            return
-        registry.resync()
+        if published is None:
+            response = registry_get(
+                f"/v4/environment-versions/{UUID(version_id)}/compile-request", base=job["registry"]
+            )
+            compile = response["compile"]
+            done = {"compile": compile, "stage": compile["stage"], "checks": []}
+            if compile["state"] == "failed":
+                _update(job, {**done, "error": compile["error"]}, "failed")
+                return
+            if compile["state"] != "succeeded":
+                _update(job, done)
+                return
+            published = response.get("published")
+            registry.resync()
         with system_scope() as c:
             version = c.execute(
                 "SELECT * FROM catalog.environment_versions WHERE id=%s AND registry=%s",
@@ -286,7 +308,6 @@ def _advance(job):
             "VALIDATION_FAILED",
             "Studio's V4 image is unavailable in the registry mirror",
         )
-        published = response.get("published")
         require(
             published and published["version"]["id"] == version_id,
             "HASH_MISMATCH",
@@ -357,11 +378,9 @@ def tick():
 
 def start():
     global _started
-    if (
-        _started
-        or os.environ.get("RLGYM_V2", "0") != "1"
-        or os.environ.get("RLGYM_DISPATCHER") == "off"
-    ):
+    scoped_dispatch = os.environ.get("RLGYM_DISPATCHER") == "off"
+    c4 = os.environ.get("RLGYM_C4_OIDC_ENABLED") == "true"
+    if _started or os.environ.get("RLGYM_V2", "0") != "1" or (scoped_dispatch and not c4):
         return
     _started = True
 
@@ -371,10 +390,13 @@ def start():
         while True:
             try:
                 tick()
+                if scoped_dispatch:
+                    dispatch_once(topic="registry.receipt")
             except Exception as exc:
                 log.warning("Environment readiness worker failed: %s", type(exc).__name__)
             try:
-                eval_readiness.tick()
+                if not scoped_dispatch:
+                    eval_readiness.tick()
             except Exception as exc:
                 log.warning("Evaluation readiness worker failed: %s", type(exc).__name__)
             try:

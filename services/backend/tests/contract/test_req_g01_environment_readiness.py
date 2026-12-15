@@ -320,6 +320,7 @@ def test_req_g01_job_blocks_missing_tools_and_resumes_through_mirror_and_receipt
             == 1
         )
     qualified_event = True
+    registry.resync()
     environment_readiness.tick()
     ready = client.get(path).json()["data"]["items"][0]
     assert (
@@ -357,3 +358,135 @@ def test_req_g01_mirror_keeps_data_free_and_legacy_identity_constraints(scratch)
             "SELECT * FROM catalog.environment_versions WHERE id=%s", (version_id,)
         ).fetchone()
         assert current["seed_ref"] is current["seed_sha256"] is current["seed_family"] is None
+
+
+def test_req_g01_d77_eight_projects_list_two_signed_environments(scratch, monkeypatch):
+    import time
+
+    from anvil.rlgym.plugins.contract import jcs
+
+    workspace, *releases = [str(uuid4()) for _ in range(9)]
+    slug = "scratch-" + uuid4().hex[:8]
+    actor = common.Actor(str(uuid4()), "person", "Fixture Admin", "admin")
+    entries = [published(str(uuid4())) for _ in range(2)]
+    labels = ["alpha-fixture", "beta-fixture"]
+    monkeypatch.setenv("RLGYM_REGISTRY_WEBHOOK_SECRET", "fixture-secret")
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("The received records should satisfy the readiness screen without a pull")
+
+    monkeypatch.setattr(environment_readiness, "registry_get", unexpected)
+
+    @contextmanager
+    def scope(_request, _slug):
+        with common.system_scope(workspace) as c:
+            yield common.Ctx(c, {"id": workspace, "slug": slug}, actor)
+
+    monkeypatch.setattr(routes, "scope", scope)
+    app = FastAPI()
+    app.include_router(routes.routes())
+
+    @app.exception_handler(common.GymError)
+    async def on_error(_request, exc):
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse({"message": exc.message}, status_code=exc.status)
+
+    client = TestClient(app)
+
+    def send(event, *, valid=True):
+        raw = jcs(event).encode()
+        timestamp = str(int(time.time()))
+        return client.post(
+            "/api/v1/registry-events",
+            content=raw,
+            headers={
+                "Idempotency-Key": f"registry:{event['id']}",
+                "X-ADI-Timestamp": timestamp,
+                "X-ADI-Signature": common.sign("fixture-secret", timestamp, raw)
+                if valid
+                else "wrong",
+            },
+        )
+
+    # Use a separate registry cursor so other scratch cases can also exercise sequence one.
+    monkeypatch.setenv("RLGYM_STUDIO_URL", "http://127.0.0.1:19992")
+    with psycopg.connect(scratch) as c:
+        c.execute(
+            "INSERT INTO admin.workspaces(id,slug,name,tier) VALUES (%s,%s,'Fixture','dev')",
+            (workspace, slug),
+        )
+        for number, release in enumerate(releases):
+            c.execute(
+                """INSERT INTO projects.projects
+                   (workspace_id,project_id,name,template_id,template_version,spec_sha256,forge_template_id,
+                    forge_version,mode,config,state)
+                   VALUES (%s,%s,%s,'fixture',1,%s,'fixture',1,'single_agent',%s,'blocked')""",
+                (
+                    workspace,
+                    f"prj_{uuid4().hex}",
+                    f"Fixture project {number + 1}",
+                    "a" * 64,
+                    Jsonb({"v4_arrival": {"template": {"release_id": release}}}),
+                ),
+            )
+    for seq, entry in enumerate(entries, 1):
+        event = {
+            "id": str(uuid4()),
+            "type": "version.registered",
+            "source": "studio",
+            "subject": entry["version"]["id"],
+            "data": {"seq": seq, **entry},
+        }
+        assert send(event, valid=False).status_code >= 400
+        assert send(event).json()["data"]["status"] == "applied"
+        assert send(event).json()["data"]["status"] == "duplicate"
+
+    for number, release in enumerate(releases):
+        handoff = {"schema_version": "adi.utility.release-handoff.v1", "release": {"id": release}}
+        handoff["digest"] = jcs_sha256(handoff)
+        publication = {
+            "handoff": handoff,
+            "receipt": {
+                "schema_version": "adi.utility.publish-receipt.v1",
+                "release": {"id": release, "digest": handoff["digest"]},
+            },
+        }
+        entry = entries[number // 4]
+        fit = {
+            "release_digest": handoff["digest"],
+            "later_covered": [],
+            "fitted": [
+                {
+                    "environment": {
+                        "id": entry["version"]["id"],
+                        "key": labels[number // 4],
+                        "version": 1,
+                    },
+                    "covered": True,
+                    "frozen": True,
+                    "tool_requests": [],
+                }
+            ],
+        }
+        for kind, document in [("publication", publication), ("fit_status", fit)]:
+            snapshot = {
+                "id": str(uuid4()),
+                "source": "studio",
+                "subject": release,
+                kind: {"seq": 1, "document": document, "sha256": jcs_sha256(document)},
+            }
+            assert send(snapshot).json()["data"]["sha256"] == jcs_sha256(document)
+            assert send(snapshot).status_code == 202
+            tampered = {**snapshot, kind: {**snapshot[kind], "sha256": "0" * 64}}
+            assert send(tampered).status_code >= 400
+
+    screen = client.get(f"/api/v1/workspaces/{slug}/catalog/environment-readiness").json()["data"][
+        "items"
+    ]
+    assert len(screen) == 8
+    for idx, row in enumerate(screen):
+        assert row["job"] is None and row["ready"] == []
+        assert [(choice["key"], choice["registry_received"]) for choice in row["choices"]] == [
+            (labels[idx // 4], True)
+        ]

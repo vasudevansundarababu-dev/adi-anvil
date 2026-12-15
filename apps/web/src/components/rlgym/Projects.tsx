@@ -23,6 +23,7 @@ import { HowScored, ScoredBy } from './Scoring';
 import { PageHelp } from './help';
 import { CompiledChecks, type CompiledTemplateView } from './CompiledChecks';
 import { EvalReadiness } from './EvalReadiness';
+import { RuleStudio } from './RuleStudio';
 
 function caseText(sel: any) {
   if (!sel) return '—';
@@ -357,7 +358,8 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                 items={[
                   { key: 'tasks', label: 'Tasks', href: `${base}/tasks` },
                   ...(p.config?.v4_arrival && me.profile === 'admin'
-                    ? [{ key: 'evals', label: 'Evals and scoring', href: `${base}/evals` }]
+                    ? [{ key: 'evals', label: 'Evals and scoring', href: `${base}/evals` },
+                      { key: 'rules', label: 'Rule Studio', href: `${base}/rules` }]
                     : []),
                   {
                     key: 'selection-rules',
@@ -373,6 +375,7 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
               <PageHelp page={`project-${tab}`} />
               {tab === 'tasks' && !inactive && <TasksTab project={id} />}
               {tab === 'evals' && p.config?.v4_arrival && <EvalReadiness project={id} />}
+              {tab === 'rules' && p.config?.v4_arrival && <RuleStudio project={id} kind={rest[0]} />}
               {tab === 'selection-rules' && (
                 <SelectionRules project={id} reloadProject={project.reload} />
               )}

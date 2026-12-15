@@ -20,6 +20,7 @@ from anvil.rlgym.catalog import (
     evaluators,
     inbox,
     registry,
+    rule_studio,
     selection,
     templates,
     verifier,
@@ -478,8 +479,11 @@ def routes():
             return ok(eval_readiness.status(ctx, pid), request)
 
     @r.post(W + "/projects/{pid}/eval-readiness", status_code=202)
-    def make_evals_ready(ws: str, pid: str, request: Request, body: dict = Body(default_factory=dict)):
+    def make_evals_ready(
+        ws: str, pid: str, request: Request, body: dict = Body(default_factory=dict)
+    ):
         with scope(request, ws) as ctx:
+
             def enqueue():
                 require(not body, "VALIDATION_FAILED", "The project is already in the request path")
                 return eval_readiness.enqueue(ctx, pid)
@@ -491,6 +495,24 @@ def routes():
                     (f"eval-ready:{ctx.ws}:{ctx.actor.id}:{pid}:{key}",),
                 )
             return ok(idempotent(ctx, request, body, enqueue), request, 202)
+
+    @r.get(W + "/projects/{pid}/rule-studio")
+    def rule_studio_status(ws: str, pid: str, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(rule_studio.status(ctx, pid), request)
+
+    @r.post(W + "/projects/{pid}/rule-studio/{action}")
+    def rule_studio_action(ws: str, pid: str, action: str, request: Request, body: dict):
+        with scope(request, ws) as ctx:
+            key = request.headers.get("idempotency-key")
+            if key and len(key) <= 200:
+                ctx.c.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                    (f"rule-action:{ctx.ws}:{ctx.actor.id}:{pid}:{action}:{key}",),
+                )
+            return ok(idempotent(ctx, request, body, lambda: rule_studio.act(
+                ctx, pid, action, body, key
+            )), request)
 
     @r.get(W + "/catalog/contracts")
     def contracts(ws: str, request: Request):
@@ -1150,6 +1172,11 @@ def routes():
         raw = await request.body()
         verify_signature(request.headers, raw)
         event = json.loads(raw)
+        if isinstance(event, dict) and ("publication" in event or "fit_status" in event):
+            receipt = await run_in_threadpool(
+                registry.receive_snapshot, event, request.headers.get("Idempotency-Key")
+            )
+            return ok(receipt, request, 202)
         require(
             event.get("type") and isinstance(event.get("data"), dict) and "seq" in event["data"],
             "VALIDATION_FAILED",

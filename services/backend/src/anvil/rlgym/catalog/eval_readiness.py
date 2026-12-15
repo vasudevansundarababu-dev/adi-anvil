@@ -100,19 +100,25 @@ def assess_mapping(mapping, catalog):
 
 def _snapshot(job):
     with system_scope(job["workspace_id"]) as c:
-        saved = c.execute(
-            """SELECT document,publication FROM projects.v4_export_snapshots
-               WHERE workspace_id=%s AND project_id=%s AND export_id=%s""",
-            (job["workspace_id"], job["project_id"], job["export_id"]),
-        ).fetchone()
+        return verified_snapshot(
+            c, job["workspace_id"], job["project_id"], job["export_id"], job["eval_set"]["revision_id"]
+        )
+
+
+def verified_snapshot(c, workspace, project, export, revision=None):
+    saved = c.execute(
+        """SELECT document,publication FROM projects.v4_export_snapshots
+           WHERE workspace_id=%s AND project_id=%s AND export_id=%s""",
+        (workspace, project, export),
+    ).fetchone()
     require(
-        saved and jcs_sha256(saved["document"]) == job["export_id"],
+        saved and jcs_sha256(saved["document"]) == export,
         "HASH_MISMATCH",
         "The approved export failed verification",
     )
     handoff = saved["publication"]["handoff"]
     require(
-        handoff["release"]["revision"] == job["eval_set"]["revision_id"]
+        (revision is None or handoff["release"]["revision"] == revision)
         and handoff["digest"] == saved["document"]["template"]["release_digest"]
         and jcs_sha256({key: value for key, value in handoff.items() if key != "digest"})
         == handoff["digest"],
@@ -122,7 +128,7 @@ def _snapshot(job):
     return handoff["compiled"], saved["document"]["setup"]["entries"]
 
 
-def resolve_rules(work, needs, entries):
+def resolve_rules(work, needs, entries, *, include_text=False):
     declarations = {need["rule_ref"]: need for need in needs if need["kind"] == "rule"}
     for item in work:
         if item["evaluator_id"] != 1:
@@ -160,12 +166,17 @@ def resolve_rules(work, needs, entries):
                 gap="The confirmed Setup section could not be identified uniquely.",
             )
             continue
+        if not matched[0]["text"].strip():
+            item.update(status="Blocked", gap="The confirmed Setup section has no rule text.")
+            continue
         item["source"] = {
             "setup_field": need["id"],
             "document": value["document"]["name"],
             "section": section if len(section) <= 120 else None,
             "text_sha256": jcs_sha256(matched[0]["text"]),
         }
+        if include_text:
+            item["source"]["text"] = matched[0]["text"]
 
 
 def _record(job, progress, receipt=None):

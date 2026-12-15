@@ -1,0 +1,653 @@
+"""Rule Studio reads the confirmed Setup from the arrived export and versions decisions by exact text."""
+
+import logging
+import os
+import threading
+import time
+from uuid import UUID
+
+import httpx
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from anvil.rlgym import integrations
+from anvil.rlgym.catalog import eval_readiness, rule_studio_zen
+from anvil.rlgym.common import GymError, all_workspaces, audit, require, set_scope, system_scope
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.projects.arrivals import require_authoring_link
+from anvil.rlgym.v3.archive import require_writable_project
+
+log = logging.getLogger(__name__)
+_started = False
+
+
+class Example(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=240)
+    input: dict
+    expected: dict
+
+
+class Proposal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    jdm: dict | None
+    assumptions: list[str] = Field(max_length=30)
+    highlights: list[str] = Field(max_length=30)
+    examples: list[Example] = Field(max_length=30)
+    missing: str | None = Field(max_length=1000)
+
+
+def sources(ctx, project):
+    pin = eval_readiness._project(ctx, project)
+    export = pin["export_sha256"]
+    compiled, entries = eval_readiness.verified_snapshot(ctx.c, ctx.ws, project, export)
+    template = compiled["template"]
+    grouped = {}
+    for step in template["steps"]:
+        for kind in step.get("rule_refs", []):
+            rule = grouped.setdefault(kind, {"reference": kind, "evaluator_id": 1, "steps": []})
+            rule["steps"].append(step["name"])
+    rows = list(grouped.values())
+    eval_readiness.resolve_rules(rows, template["setup_needs"], entries, include_text=True)
+    return export, rows
+
+
+def _latest(c, ws, digest):
+    return c.execute(
+        """SELECT d.*, j.actor_name, j.export_id,
+                  approved.actor_name AS approved_by, approved.created_at AS approved_at,
+                  reviewer.actor_id AS reviewer_id, reviewer.actor_name AS reviewed_by
+           FROM catalog.rule_studio_drafts d
+           JOIN catalog.rule_studio_jobs j ON j.id=d.id
+           LEFT JOIN catalog.rule_studio_reviews approved ON approved.draft_id=d.id
+             AND approved.action='approved'
+           LEFT JOIN catalog.rule_studio_reviews reviewer ON reviewer.draft_id=d.id
+             AND reviewer.action='code_review'
+           WHERE d.workspace_id=%s AND d.rule_sha256=%s
+           ORDER BY d.created_at DESC,d.id DESC LIMIT 1""",
+        (ws, digest),
+    ).fetchone()
+
+
+def _active(c, ws, digest):
+    return c.execute(
+        """SELECT id,progress FROM catalog.rule_studio_jobs
+           WHERE workspace_id=%s AND rule_sha256=%s AND state IN ('queued','running')""",
+        (ws, digest),
+    ).fetchone()
+
+
+def status(ctx, project):
+    export, rows = sources(ctx, project)
+    for row in rows:
+        source = row.get("source")
+        if not source:
+            continue
+        digest = source["text_sha256"]
+        job = _active(ctx.c, ctx.ws, digest)
+        latest = _latest(ctx.c, ctx.ws, digest)
+        row.update(job=job, revision=latest, status="Needs converting")
+        if job:
+            row["status"] = "Converting"
+        elif latest:
+            receipt = latest["receipt"]
+            proof = ctx.c.execute(
+                """SELECT receipt,receipt_sha256 FROM catalog.rule_studio_suite_receipts
+                   WHERE workspace_id=%s AND project_id=%s AND export_id=%s AND draft_id=%s
+                   ORDER BY (receipt->>'passed')::boolean, created_at DESC, dataset_sha256 LIMIT 1""",
+                (ctx.ws, project, export, latest["id"]),
+            ).fetchone()
+            if proof:
+                suite = proof["receipt"]
+                latest["suite"] = {
+                    "summary": f"{suite['matched']} of {suite['total']} suite cases match",
+                    "receipt_sha256": proof["receipt_sha256"],
+                }
+            if not receipt["passed"]:
+                row.update(status="Blocked", gap=receipt["reason"])
+            elif proof and not proof["receipt"]["passed"]:
+                row.update(
+                    status="Awaiting approval",
+                    gap="Suite cases disagreed. Edit and check a new draft.",
+                )
+            elif latest["approved_by"]:
+                row["status"] = "Ready, reused"
+            else:
+                row["status"] = "Awaiting approval"
+    return {"export_sha256": export, "rules": rows}
+
+
+def _selected(ctx, project, body):
+    export, rows = sources(ctx, project)
+    require(
+        body.get("export_sha256") == export,
+        "CONFLICT",
+        "The arrived Setup changed. Reload Rule Studio.",
+    )
+    row = next((row for row in rows if row["reference"] == body.get("kind")), None)
+    require(row, "NOT_FOUND", "This arrived procedure does not cite that rule kind.")
+    source = row.get("source")
+    digest = source["text_sha256"] if source else None
+    # Serialize revision checks across projects that share the same text.
+    ctx.c.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+        (f"rule-studio:{ctx.ws}:{digest or project}",),
+    )
+    latest = _latest(ctx.c, ctx.ws, digest) if digest else None
+    require(
+        body.get("revision") == (str(latest["id"]) if latest else None),
+        "CONFLICT",
+        "The rule revision changed. Reload Rule Studio.",
+    )
+    return export, row, latest
+
+
+def _authoring_post(path, body, key, timeout):
+    require_authoring_link()
+    try:
+        with httpx.Client(timeout=timeout, trust_env=False) as client:
+            reply = client.post(
+                integrations.forge_url() + "/api/v1/integrations/rl-gym/" + path,
+                headers=integrations._headers({"Idempotency-Key": key}, authoring=True),
+                json=body,
+            )
+        if not reply.is_success:
+            raise GymError(
+                "CONTENT_BLOCKED",
+                f"Authoring refused the Rule Studio request ({reply.status_code}).",
+            )
+        return reply.json()
+    except (httpx.HTTPError, ValueError) as error:
+        raise GymError(
+            "CONTENT_BLOCKED", "Authoring did not return a Rule Studio receipt."
+        ) from error
+
+
+def contains_code(jdm):
+    return any(node.get("type") == "functionNode" for node in jdm["nodes"])
+
+
+def _validated_draft(raw):
+    try:
+        proposal = Proposal.model_validate(raw)
+    except ValidationError as error:
+        raise GymError(
+            "VALIDATION_FAILED", "The rule draft has invalid examples or assumptions."
+        ) from error
+    jdm = proposal.jdm
+    if jdm is not None:
+        require(
+            isinstance(jdm.get("nodes"), list)
+            and bool(jdm["nodes"])
+            and all(
+                isinstance(node, dict)
+                and node.get("type")
+                in (
+                    "inputNode",
+                    "outputNode",
+                    "decisionTableNode",
+                    "expressionNode",
+                    "switchNode",
+                    "functionNode",
+                )
+                for node in jdm["nodes"]
+            )
+            and isinstance(jdm.get("edges"), list),
+            "VALIDATION_FAILED",
+            "The JDM must contain nodes and edges and use only self-contained node types.",
+        )
+    return proposal.model_dump()
+
+
+def act(ctx, project, action, body, key):
+    if action == "convert-project":
+        return _convert_project(ctx, project, body)
+    export, row, latest = _selected(ctx, project, body)
+    require_writable_project(ctx.c, ctx.ws, project)
+    source = row.get("source")
+    if action == "send-back":
+        reason = body.get("reason")
+        require(
+            isinstance(reason, str) and 0 < len(reason.strip()) <= 2000,
+            "VALIDATION_FAILED",
+            "Enter what needs fixing in Setup.",
+        )
+        request = {
+            "export_sha256": export,
+            "workspace": ctx.workspace["slug"],
+            "kind": row["reference"],
+            "field": source and source["setup_field"],
+            "reason": reason.strip(),
+            "requested_by": ctx.actor.name,
+        }
+        peer_key = jcs_sha256([str(ctx.ws), project, ctx.actor.id, key])
+        reply = _authoring_post("setup-fix-requests", request, peer_key, 15)
+        audit(ctx.c, ctx.ws, ctx.actor, "rule.setup_fix_requested", project, details=reply)
+        return reply
+    require(source, "CONFLICT", row.get("gap") or "The confirmed Setup text is unavailable.")
+    digest = source["text_sha256"]
+    require(not _active(ctx.c, ctx.ws, digest), "CONFLICT", "This rule is being checked.")
+    if action in ("code-review", "approve"):
+        return _review(ctx, project, export, action, latest)
+    draft = None
+    if action == "save":
+        require(latest and latest["draft"].get("jdm"), "CONFLICT", "Convert this rule first.")
+        draft = _validated_draft({**latest["draft"], "jdm": body.get("jdm")})
+        require(draft["jdm"], "VALIDATION_FAILED", "An edited JDM is required.")
+    elif action == "convert":
+        require(
+            latest is None or not (latest["draft"].get("jdm") or latest["draft"].get("missing")),
+            "CONFLICT",
+            "This text already has a draft.",
+        )
+    else:
+        raise GymError("NOT_FOUND", "Unknown Rule Studio action.")
+    return _enqueue(ctx, project, export, row, draft, action)
+
+
+def _convert_project(ctx, project, body):
+    export, rows = sources(ctx, project)
+    require_writable_project(ctx.c, ctx.ws, project)
+    require(
+        body.get("export_sha256") == export,
+        "CONFLICT",
+        "The arrived Setup changed. Reload Rule Studio.",
+    )
+    by_digest = {row["source"]["text_sha256"]: row for row in rows if row.get("source")}
+    jobs = []
+    for digest, row in sorted(by_digest.items()):
+        ctx.c.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+            (f"rule-studio:{ctx.ws}:{digest}",),
+        )
+        if not _active(ctx.c, ctx.ws, digest) and _latest(ctx.c, ctx.ws, digest) is None:
+            jobs.append(_enqueue(ctx, project, export, row, None, "convert"))
+    return {"queued": len(jobs)}
+
+
+def _enqueue(ctx, project, export, row, draft, action):
+    source = row["source"]
+    job = ctx.c.execute(
+        """INSERT INTO catalog.rule_studio_jobs
+           (workspace_id,project_id,export_id,rule_sha256,actor_id,actor_name,source,draft)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+        (
+            ctx.ws,
+            project,
+            export,
+            source["text_sha256"],
+            ctx.actor.id,
+            ctx.actor.name,
+            Jsonb({**source, "kind": row["reference"], "workspace": ctx.workspace["slug"]}),
+            Jsonb(draft) if draft is not None else None,
+        ),
+    ).fetchone()
+    audit(ctx.c, ctx.ws, ctx.actor, "rule." + action, project, details={"job": str(job["id"])})
+    return job
+
+
+def _review(ctx, project, export, action, latest):
+    require(
+        latest and latest["receipt"]["passed"],
+        "CONFLICT",
+        "The current draft must pass its checks.",
+    )
+    require(latest["approved_by"] is None, "CONFLICT", "This draft is already registered.")
+    if action == "approve":
+        failed = ctx.c.execute(
+            """SELECT 1 FROM catalog.rule_studio_suite_receipts
+               WHERE workspace_id=%s AND project_id=%s AND export_id=%s AND draft_id=%s
+                 AND receipt->>'passed'='false' LIMIT 1""",
+            (ctx.ws, project, export, latest["id"]),
+        ).fetchone()
+        require(not failed, "CONFLICT", "A new draft is required after a suite mismatch.")
+    code = contains_code(latest["draft"]["jdm"])
+    if action == "code-review":
+        require(
+            code and not latest["reviewer_id"], "CONFLICT", "There is no outstanding code review."
+        )
+        require(
+            ctx.actor.id != _draft_author(ctx.c, latest["id"]),
+            "FORBIDDEN",
+            "Another person must review the code.",
+        )
+    elif code:
+        require(
+            latest["reviewer_id"] and latest["reviewer_id"] != ctx.actor.id,
+            "FORBIDDEN",
+            "A different person must review the code before approval.",
+        )
+    ctx.c.execute(
+        """INSERT INTO catalog.rule_studio_reviews
+           (workspace_id,draft_id,action,actor_id,actor_name,project_id,decision_sha256)
+           VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+        (
+            ctx.ws,
+            latest["id"],
+            "code_review" if action == "code-review" else "approved",
+            ctx.actor.id,
+            ctx.actor.name,
+            project,
+            latest["decision_sha256"],
+        ),
+    )
+    audit(ctx.c, ctx.ws, ctx.actor, "rule." + action, project, details={"draft": str(latest["id"])})
+    return {"id": latest["id"]}
+
+
+def _draft_author(c, draft_id):
+    return c.execute(
+        "SELECT actor_id FROM catalog.rule_studio_jobs WHERE id=%s", (draft_id,)
+    ).fetchone()["actor_id"]
+
+
+def _progress(job, completed, stage):
+    with system_scope(job["workspace_id"]) as c:
+        c.execute(
+            "UPDATE catalog.rule_studio_jobs SET state='running',progress=%s WHERE id=%s",
+            (Jsonb({"stage": stage, "completed": completed, "total": 3}), job["id"]),
+        )
+
+
+def _advance(job):
+    source = job["source"]
+    draft = {}
+    decision_sha = None
+    receipt = {"passed": False, "suite": "waits for dataset (M5)"}
+    try:
+        require(
+            job["state"] == "queued" or job["draft"] is not None,
+            "CONTENT_BLOCKED",
+            "Drafting was interrupted. Retry to request a new model draft.",
+        )
+        _progress(job, 0, "Drafting decision" if job["draft"] is None else "Saving edited decision")
+        raw = job["draft"]
+        if raw is None:
+            raw = _authoring_post(
+                "rule-drafts",
+                {
+                    "export_sha256": job["export_id"],
+                    "workspace": source["workspace"],
+                    "kind": source["kind"],
+                    "field": source["setup_field"],
+                    "text": source["text"],
+                    "text_sha256": job["rule_sha256"],
+                },
+                str(job["id"]),
+                90,
+            )["draft"]
+        draft = _validated_draft(raw)
+        require(not draft["missing"], "CONTENT_BLOCKED", draft["missing"])
+        jdm = draft["jdm"]
+        require(
+            jdm and len(draft["examples"]) >= 3,
+            "CONTENT_BLOCKED",
+            "The draft needs a decision and three boundary examples.",
+        )
+        decision_sha = jcs_sha256(jdm)
+        _progress(job, 1, "Compiling and checking boundary examples")
+        manifest = rule_studio_zen.engine()
+        receipt.update(rule_studio_zen.check_vectors(manifest, jdm, draft["examples"]))
+        receipt["engine"] = manifest["image"]
+        receipt["reason"] = receipt["compile_error"] or (
+            None
+            if receipt["passed"]
+            else "One or more boundary examples differed from the expected decision."
+        )
+        _progress(job, 2, "Checking suite cases")
+    except (GymError, KeyError, TypeError, ValueError) as error:
+        receipt.update(
+            passed=False,
+            reason=error.message
+            if isinstance(error, GymError)
+            else "The decision draft could not be checked.",
+        )
+    return draft, decision_sha, receipt
+
+
+def _save_draft(c, job, draft, decision_sha, receipt):
+    c.execute(
+        """INSERT INTO catalog.rule_studio_drafts
+           (id,workspace_id,rule_sha256,project_id,draft,decision_sha256,receipt,receipt_sha256)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (
+            job["id"],
+            job["workspace_id"],
+            job["rule_sha256"],
+            job["project_id"],
+            Jsonb(draft),
+            decision_sha,
+            Jsonb(receipt),
+            jcs_sha256(receipt),
+        ),
+    )
+
+
+def tick():
+    with system_scope() as c:
+        for ws in all_workspaces(c):
+            set_scope(c, ws["id"])
+            job = c.execute(
+                """SELECT * FROM catalog.rule_studio_jobs WHERE workspace_id=%s
+                   AND state IN ('queued','running') ORDER BY created_at
+                   LIMIT 1""",
+                (ws["id"],),
+            ).fetchone()
+            if not job:
+                continue
+            lock = c.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS locked",
+                (f"rule-job:{job['id']}",),
+            ).fetchone()
+            if not lock["locked"]:
+                continue
+            job = c.execute(
+                "SELECT * FROM catalog.rule_studio_jobs WHERE id=%s", (job["id"],)
+            ).fetchone()
+            if job["state"] not in ("queued", "running"):
+                continue
+            draft, decision_sha, receipt = _advance(job)
+            try:
+                with c.transaction():
+                    _save_draft(c, job, draft, decision_sha, receipt)
+                    if receipt["passed"]:
+                        _repeat_suite_checks(c, job, draft, decision_sha, receipt)
+            except GymError as error:
+                receipt.update(passed=False, reason=error.message)
+                _save_draft(c, job, draft, decision_sha, receipt)
+            c.execute(
+                "UPDATE catalog.rule_studio_jobs SET state='succeeded',progress=%s WHERE id=%s",
+                (Jsonb({"stage": "Receipt saved", "completed": 3, "total": 3}), job["id"]),
+            )
+            return
+
+
+def start():
+    global _started
+    if _started or os.environ.get("RLGYM_V2") != "1":
+        return
+    _started = True
+
+    def loop():
+        while True:
+            try:
+                tick()
+            except Exception as error:
+                log.warning("Rule Studio worker failed: %s", type(error).__name__)
+            time.sleep(2)
+
+    threading.Thread(target=loop, name="rlgym-rule-studio", daemon=True).start()
+
+
+def registered(c, ws, draft_id, text_sha256, decision_sha256):
+    """Resolve an immutable approval pin for suite proof or grading."""
+    pin = c.execute(
+        """SELECT d.draft,d.receipt,d.decision_sha256,r.decision_sha256 AS registered_sha256
+           FROM catalog.rule_studio_drafts d JOIN catalog.rule_studio_reviews r
+           ON r.draft_id=d.id AND r.workspace_id=d.workspace_id AND r.action='approved'
+           WHERE d.id=%s AND d.workspace_id=%s AND d.rule_sha256=%s""",
+        (UUID(str(draft_id)), ws, text_sha256),
+    ).fetchone()
+    require(
+        pin
+        and pin["registered_sha256"] == pin["decision_sha256"] == decision_sha256
+        and jcs_sha256(pin["draft"]["jdm"]) == decision_sha256,
+        "HASH_MISMATCH",
+        "The registered decision does not match the suite pin.",
+    )
+    manifest = rule_studio_zen.engine()
+    require(
+        pin["receipt"]["engine"] == manifest["image"],
+        "HASH_MISMATCH",
+        "The current ZEN image differs from the qualified engine.",
+    )
+    return pin["draft"]["jdm"], manifest
+
+
+def qualify_suite(ctx, project, kind, dataset_sha256, cases, *, invoke=None):
+    """Check a suite's complete, pinned vector set before it can use a candidate or reused rule.
+
+    The suite supplies the already selected cases and the independently established facts and
+    expected results. Only counts and identifiers leave the suite's private check receipt.
+    """
+    export, rows = sources(ctx, project)
+    source = next((row.get("source") for row in rows if row["reference"] == kind), None)
+    require(source, "CONFLICT", "The suite has no confirmed text for this rule.")
+    digest = source["text_sha256"]
+    ctx.c.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+        (f"rule-studio:{ctx.ws}:{digest}",),
+    )
+    latest = _latest(ctx.c, ctx.ws, digest)
+    require(not _active(ctx.c, ctx.ws, digest), "CONFLICT", "Wait for the ongoing rule checks.")
+    require(
+        latest and latest["receipt"]["passed"], "CONFLICT", "Convert the rule before suite checks."
+    )
+    require(
+        cases and len({row["name"] for row in cases}) == len(cases),
+        "VALIDATION_FAILED",
+        "Suite verification requires one vector per selected case.",
+    )
+    case_sha = jcs_sha256(cases)
+    keys = (ctx.ws, project, export, dataset_sha256)
+    existing = ctx.c.execute(
+        """SELECT r.draft_id,r.cases_sha256,r.receipt,r.receipt_sha256
+           FROM catalog.rule_studio_suite_receipts r JOIN catalog.rule_studio_drafts d ON d.id=r.draft_id
+           WHERE r.workspace_id=%s AND r.project_id=%s AND r.export_id=%s AND r.dataset_sha256=%s
+             AND d.rule_sha256=%s
+           ORDER BY r.created_at DESC,r.draft_id DESC LIMIT 1""",
+        (*keys, digest),
+    ).fetchone()
+    if existing:
+        require(
+            existing["cases_sha256"] == case_sha,
+            "HASH_MISMATCH",
+            "The suite cases changed under the same pin.",
+        )
+        if existing["draft_id"] == latest["id"]:
+            return existing
+    jdm = latest["draft"]["jdm"]
+    manifest = rule_studio_zen.engine()
+    require(
+        jcs_sha256(jdm) == latest["decision_sha256"]
+        and latest["receipt"]["engine"] == manifest["image"],
+        "HASH_MISMATCH",
+        "The decision or ZEN image differs from the qualified draft.",
+    )
+    return _save_suite_proof(
+        ctx.c,
+        (*keys[:3], latest["id"], dataset_sha256),
+        cases,
+        case_sha,
+        latest["decision_sha256"],
+        manifest,
+        jdm,
+        invoke=invoke,
+    )
+
+
+def _save_suite_proof(c, keys, cases, case_sha, decision_sha, manifest, jdm, *, invoke=None):
+    lines = []
+    # Keep each verifier call bounded when a suite has many cases.
+    for start in range(0, len(cases), 50):
+        checks = rule_studio_zen.check_vectors(
+            manifest, jdm, cases[start : start + 50], invoke=invoke
+        )
+        lines.extend({"case": row["name"], "passed": row["passed"]} for row in checks["examples"])
+    receipt = {
+        "matched": sum(row["passed"] for row in lines),
+        "total": len(cases),
+        "passed": len(lines) == len(cases) and all(row["passed"] for row in lines),
+        "cases_sha256": case_sha,
+        "dataset_sha256": keys[-1],
+        "cases": lines,
+        "decision_sha256": decision_sha,
+    }
+    return c.execute(
+        """INSERT INTO catalog.rule_studio_suite_receipts
+           (workspace_id,project_id,export_id,draft_id,dataset_sha256,cases_sha256,vectors,receipt,receipt_sha256)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING cases_sha256,receipt,receipt_sha256""",
+        (*keys, case_sha, Jsonb(cases), Jsonb(receipt), jcs_sha256(receipt)),
+    ).fetchone()
+
+
+def _repeat_suite_checks(c, job, draft, decision_sha, receipt):
+    sets = c.execute(
+        """SELECT DISTINCT ON (r.project_id,r.export_id,r.dataset_sha256)
+                  r.project_id,r.export_id,r.dataset_sha256,r.cases_sha256,r.vectors
+           FROM catalog.rule_studio_suite_receipts r
+           JOIN catalog.rule_studio_drafts d ON d.id=r.draft_id
+           JOIN projects.projects p ON p.workspace_id=r.workspace_id AND p.project_id=r.project_id
+           WHERE r.workspace_id=%s AND d.rule_sha256=%s
+             AND p.config->'v4_arrival'->>'export_sha256'=r.export_id
+           ORDER BY r.project_id,r.export_id,r.dataset_sha256,r.created_at DESC,r.draft_id DESC""",
+        (job["workspace_id"], job["rule_sha256"]),
+    ).fetchall()
+    if not sets:
+        return
+    manifest = rule_studio_zen.engine()
+    require(
+        receipt["engine"] == manifest["image"],
+        "HASH_MISMATCH",
+        "The ZEN image changed during the rule checks.",
+    )
+    for item in sets:
+        require(
+            jcs_sha256(item["vectors"]) == item["cases_sha256"],
+            "HASH_MISMATCH",
+            "The pinned suite vectors failed verification.",
+        )
+        keys = (
+            job["workspace_id"],
+            item["project_id"],
+            item["export_id"],
+            job["id"],
+            item["dataset_sha256"],
+        )
+        _save_suite_proof(
+            c, keys, item["vectors"], item["cases_sha256"], decision_sha, manifest, draft["jdm"]
+        )
+
+
+def grade_registered(c, ws, pin, facts, actual, *, invoke=None):
+    """Compare the step result to ZEN using sealed case facts supplied by the grader."""
+    from anvil.rlgym.scoring.basic_evaluators import result
+
+    jdm, manifest = registered(c, ws, pin["id"], pin["text_sha256"], pin["decision_sha256"])
+    reply = rule_studio_zen.run(manifest, jdm, [facts], invoke=invoke)
+    line = (reply.get("results") or [{}])[0]
+    require("result" in line, "CONTENT_BLOCKED", "The pinned rule could not grade this case.")
+    expected = line["result"]
+    if isinstance(expected, dict) and len(expected) == 1 and not isinstance(actual, dict):
+        expected = next(iter(expected.values()))
+    passed = jcs_sha256(expected) == jcs_sha256(actual)
+    return {
+        **result(
+            passed,
+            expected,
+            actual,
+            "Compared with the registered ZEN decision.",
+            {"rule": int(passed)},
+        ),
+        "trace": line["trace"],
+    }

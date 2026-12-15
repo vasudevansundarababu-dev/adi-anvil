@@ -8,6 +8,7 @@ from psycopg.types.json import Jsonb
 from pydantic import Field, ValidationError
 
 from anvil.rlgym import integrations
+from anvil.rlgym.catalog import registry
 from anvil.rlgym.common import GymError, audit, require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.projects import export_v3
@@ -104,10 +105,16 @@ def verify(ctx, project_id, command, document, *, delivery=False):
             "An approved submission does not match the published procedure or its digest",
         )
     publication = (
-        integrations.studio_v4_publication(package.template.release_id, check_link=True)
-        if delivery
-        else integrations.studio_v4_publication(package.template.release_id)
+        registry.mirrored_record(ctx.c, str(package.template.release_id), publication=True)
+        if ctx.c
+        else None
     )
+    if publication is None:
+        publication = (
+            integrations.studio_v4_publication(package.template.release_id, check_link=True)
+            if delivery
+            else integrations.studio_v4_publication(package.template.release_id)
+        )
     try:
         handoff, receipt = publication["handoff"], publication["receipt"]
         released = {
