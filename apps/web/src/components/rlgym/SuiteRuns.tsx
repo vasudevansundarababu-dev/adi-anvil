@@ -254,7 +254,7 @@ function Bars({ spec }: { spec: ChartSpec }) {
   return <figure aria-label={spec.title}>
     <figcaption><h4>{spec.title}</h4></figcaption>
     {rows.length === 0 ? <p>Nothing to draw: no value is measured.</p> :
-      <svg width="100%" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={spec.title}>
+      <svg width="100%" style={{ maxWidth: 720 }} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={spec.title}>
         <line x1={left} y1={2} x2={left} y2={height - 6} stroke="currentColor" opacity=".25" />
         {rows.map((row, ri) => <g key={row}>
           <text x={left - 10} y={ri * rowH + 8 + (per * 12) / 2 + 3} textAnchor="end" fill="currentColor"
