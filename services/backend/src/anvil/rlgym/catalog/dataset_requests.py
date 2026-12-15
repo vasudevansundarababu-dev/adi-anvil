@@ -115,7 +115,7 @@ def _prove(c, job, actor, evidence):
         _record(job, {"stage": f"{stage} ({count}/{len(cases)})",
                       "completed": 3 if stage.startswith("Proving") else 2, "total": 4})
 
-    proofs = dataset_proof.prove_cases(environment, spec, cases, approved, gaps, scopes, progress)
+    proofs = dataset_proof.prove_cases(environment, spec, cases, approved, gaps, scopes, progress, ctx=ctx)
     ref, expected = evidence["rule"], evidence["expected"]
     refused = {}
     for proof in proofs:

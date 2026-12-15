@@ -18,6 +18,7 @@ from pathlib import Path
 
 from anvil.rlgym.common import GymError
 from anvil.rlgym.judge.families import ANTHROPIC, GOOGLE
+from anvil.workspace_costs import billed_cost, managed
 
 CLAUDE_JUDGE_MODEL = "claude-sonnet-5-5"
 SETTINGS_FILE = Path.home() / ".local/share/adi-v3-build-c4/judge.settings"
@@ -78,6 +79,17 @@ class JudgeClient:
     def record(self):
         return {"family": self.family, "provider": self.provider, "model": self.model, "route": self.route}
 
+    def record_usage(self, inputs, outputs, *, cached=None, writes=None):
+        price = managed("gemini" if self.family == GOOGLE else self.provider, self.model)
+        cost = None
+        if price and inputs is not None and outputs is not None:
+            details = {"cached_tokens": cached, "cache_write_tokens": writes}
+            try:
+                cost = billed_cost(price, {"input_tokens_details": details}, inputs, outputs) / 1_000_000
+            except ValueError:
+                cost = None
+        self.last_usage = {"judge_tokens_in": inputs, "judge_tokens_out": outputs, "judge_cost_usd": cost}
+
 
 class MockJudge(JudgeClient):
     """Deterministic stand-in: a point is met when the text holds a sentence that starts with the point's marker.
@@ -96,12 +108,13 @@ class MockJudge(JudgeClient):
 
     def complete(self, system, user):
         self.calls += 1
+        self.last_usage = {"judge_tokens_in": 0, "judge_tokens_out": 0, "judge_cost_usd": 0}
         points = re.findall(r"^- (\S+): (.+)$", user.split("<agent_text>")[0], flags=re.M)
         text = user.split("<agent_text>\n", 1)[1].rsplit("\n</agent_text>", 1)[0]
         digest = hashlib.sha256(text.encode()).hexdigest()[:12]
         out = []
         for pid, ptext in points:
-            sentence = next((s for s in re.split(r"(?<=\.)\s+", text) if s.startswith(marker(ptext))), None)
+            sentence = next((s for s in re.split(r"(?<=\.)\s+|; ", text) if s.startswith(marker(ptext))), None)
             met = sentence is not None
             if (digest, pid) in self.flip:
                 met = not met
@@ -141,6 +154,10 @@ class AnthropicJudge(JudgeClient):
             model=self.model, max_tokens=MAX_OUT, temperature=0, system=system,
             messages=[{"role": "user", "content": user}],
         )
+        usage = reply.usage
+        cached = usage.cache_read_input_tokens or 0
+        writes = usage.cache_creation_input_tokens or 0
+        self.record_usage(usage.input_tokens + cached + writes, usage.output_tokens, cached=cached, writes=writes)
         return "".join(block.text for block in reply.content if getattr(block, "type", "") == "text")
 
 
@@ -162,6 +179,12 @@ class GeminiJudge(JudgeClient):
             config={"system_instruction": system, "temperature": 0, "response_mime_type": "application/json",
                     "max_output_tokens": MAX_OUT},
         )
+        usage = reply.usage_metadata
+        if usage:
+            outputs = (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
+            self.record_usage(usage.prompt_token_count, outputs, cached=usage.cached_content_token_count or 0, writes=0)
+        else:
+            self.last_usage = {}
         return reply.text or ""
 
 

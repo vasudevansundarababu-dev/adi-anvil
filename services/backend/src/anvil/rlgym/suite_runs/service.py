@@ -402,7 +402,7 @@ def _judge_fn(c, ws, run, judge, clients):
         )
     from anvil.rlgym.judge import calibration, readiness
 
-    def score(step, text):
+    def score(step, text, *, context=None):
         pin = judge["versions"][step]
         version = c.execute(
             "SELECT * FROM catalog.judge_versions WHERE workspace_id=%s AND id=%s", (ws, pin["id"])
@@ -418,6 +418,7 @@ def _judge_fn(c, ws, run, judge, clients):
             judge["agent_family"],
             clients,
             MOCK_JUDGES,
+            context=context,
         )
         result = row["result"]
         if pin.get("judgment"):
@@ -455,7 +456,7 @@ def _store(c, ws, run, row, version, result, graded_with, actor_id):
             Jsonb(result["outcome"]),
             Jsonb(result.get("checks") or {}),
             Jsonb(result.get("error")) if result.get("error") else None,
-            Jsonb(graded_with),
+            Jsonb({**graded_with, "judge_efficiency": result.get("judge_efficiency", {})}),
             actor_id,
         ),
     ).fetchone()

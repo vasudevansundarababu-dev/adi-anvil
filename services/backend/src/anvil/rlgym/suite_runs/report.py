@@ -481,7 +481,7 @@ def _judge_points(pins, counted, rows_by):
                     episode["case_id"], str(episode["attempt"]), step["step"],
                     ", ".join(sorted(rule_refs([point]))), point["text"],
                     {True: "Met", False: "Not met", None: "Waiting for SME"}[verdict["met"]],
-                    verdict.get("quote") or "—",
+                    verdict.get("quote") or verdict.get("reason") or "—",
                 ])
     if rows:
         return {
@@ -552,6 +552,7 @@ def _efficiency_tab(gradings, means):
     rows, by_case = [], defaultdict(list)
     for g in sorted(gradings, key=lambda g: (g["case_id"], g["attempt"])):
         eff = g["efficiency"] or {}
+        judge = (g.get("graded_with") or {}).get("judge_efficiency", {})
         if eff:
             by_case[g["case_id"]].append(eff.get("tool_calls", 0))
         rows.append(
@@ -568,6 +569,10 @@ def _efficiency_tab(gradings, means):
                     else ["—"] * 4
                 ),
                 f"{eff.get('cost_usd', 0):.2f}" if eff else "—",
+                str(eff.get("reason_characters", "—")),
+                str(eff.get("shortened_reasons", "—")),
+                *[str(judge[key]) if judge.get(key) is not None else "—"
+                  for key in ("judge_tokens_in", "judge_tokens_out", "judge_cost_usd")],
             ]
         )
     names = sorted(by_case)
@@ -599,6 +604,11 @@ def _efficiency_tab(gradings, means):
                 "Tokens out",
                 "Time (ms)",
                 "Cost (USD)",
+                "Reason characters",
+                "Shortened reasons",
+                "Judge tokens in",
+                "Judge tokens out",
+                "Judge cost (USD)",
             ],
             "rows": rows,
         },

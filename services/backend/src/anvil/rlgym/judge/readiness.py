@@ -89,7 +89,7 @@ def approved_points(c, ws, project, export, sources):
         source = row.get("source")
         if not source:
             continue
-        revision = rule_studio.latest_approval(c, ws, source["text_sha256"], project, export)
+        revision = rule_studio.latest_approval(c, ws, source["text_sha256"], project, export, judgment=True)
         if not revision or not revision["draft"].get("judge_points"):
             continue
         draft = rule_studio._validated_draft(revision["draft"])
@@ -118,13 +118,13 @@ def rule_refs(points):
     return {source["rule_ref"] for point in points for source in point["sources"]}
 
 
-def map_judgment(mapping, grouped):
+def map_judgment(mapping, grouped, fixed_refs=()):
     """Keep one evaluator 13 per step and replace the covered evaluator 1 rule references."""
     mapped = []
     for item in mapping:
         points = grouped.get(item.get("step"), [])
         refs = rule_refs(points)
-        if item["evaluator_id"] == 1 and item.get("reference") in refs:
+        if item["evaluator_id"] == 1 and item.get("reference") in refs and item["reference"] not in fixed_refs:
             continue
         if item["evaluator_id"] == WORDING and points:
             continue
@@ -180,12 +180,12 @@ def _calibrated_points(document, state):
     }
 
 
-def rule_calibration(ctx, project, export, sources, judgments):
+def rule_calibration(ctx, project, export, sources, judgments, *, pin=None):
     """Read the calibration for the points shown in Rule Studio."""
     from anvil.rlgym.catalog import eval_readiness
 
     compiled, entries = eval_readiness.verified_snapshot(ctx.c, ctx.ws, project, export)
-    base = eval_readiness._eval_set(eval_readiness._project(ctx, project))
+    base = eval_readiness._eval_set(pin or eval_readiness._project(ctx, project))
     grouped = approved_points(ctx.c, ctx.ws, project, export, sources)
     mapped = map_judgment(base["mapping"] if base else [], grouped)
     template = compiled["template"]

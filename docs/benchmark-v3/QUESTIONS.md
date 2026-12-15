@@ -238,3 +238,8 @@ git grep -n -E 'LIVE_REFUSAL|def judge_results|def play_run|transcript\["outputs
 owner. P14 and P19 preserve the difference between a computed disposition
 and the agent's reasoning in the score. P20 and P21 record the evidence and
 the decision needed to resume.
+
+**Resolved in A-435 and A-436.** Record the agent's stated reason in the sealed
+episode alongside each step output. Evaluator 13 reads that reason for an
+approved rule's judge points. Keep up to 600 characters and mark shortened
+reasons. Report reason length and judge usage under efficiency.

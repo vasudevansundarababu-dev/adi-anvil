@@ -152,13 +152,15 @@ def test_req_i4_d87_refuses_approval_and_offers_retry_for_an_unbound_legacy_draf
               "receipt": {"passed": True}, "decision_sha256": "original"}
     ctx = SimpleNamespace(c=object(), ws=uuid4())
     monkeypatch.setattr(rule_studio.eval_readiness, "_project", lambda *_: pin)
+    monkeypatch.setattr(rule_studio.datasets, "project_pin", lambda *_: pin)
     monkeypatch.setattr(rule_studio, "source_rows", lambda *_: (export, [deepcopy(row)]))
     monkeypatch.setattr(rule_studio, "_selected", lambda *_: (export, row, latest))
     monkeypatch.setattr(rule_studio, "_active", lambda *_: None)
     monkeypatch.setattr(rule_studio, "_latest", lambda *_: latest)
+    monkeypatch.setattr(rule_studio, "latest_approval", lambda *_, **__: latest)
     monkeypatch.setattr(rule_studio, "bank_shape", lambda *_: SHAPE)
     monkeypatch.setattr(rule_studio, "require_writable_project", lambda *_: None)
-    monkeypatch.setattr(rule_studio, "_enqueue", lambda *args: args[-2:])
+    monkeypatch.setattr(rule_studio, "_enqueue", lambda *args, **_: args[-2:])
     original = deepcopy(latest)
     result, = rule_studio.status(ctx, project)["rules"]
     assert result["status"] == "Blocked"
@@ -167,7 +169,7 @@ def test_req_i4_d87_refuses_approval_and_offers_retry_for_an_unbound_legacy_draf
         rule_studio.act(ctx, project, "approve", {}, "approval")
     assert rule_studio.act(ctx, project, "convert", {}, "retry") == ("convert", SHAPE)
     corrected = draft(decision())
-    monkeypatch.setattr(rule_studio, "_enqueue", lambda _, p, e, r, draft, action, shape: draft)
+    monkeypatch.setattr(rule_studio, "_enqueue", lambda _, p, e, r, draft, action, shape, **_kwargs: draft)
     assert rule_studio.act(ctx, project, "save", {
         "jdm": corrected["jdm"], "examples": corrected["examples"],
     }, "editor") == corrected

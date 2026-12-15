@@ -4,6 +4,7 @@ the environment recorded. Nothing here grades; grading reads only the sealed obs
 from anvil.rlgym.common import GymError
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.runs import content, openenv
+from anvil.rlgym.suite_runs import reasons
 from anvil.rlgym.suite_runs.mock_agent import EpisodeError
 
 WRITE_EFFECTS = {"write", "update", "create", "delete"}
@@ -136,6 +137,7 @@ def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exempl
     observation = ((capture.last or {}).get("body") or {}).get("observation") or {}
     session = Session(bridge, spec, reset["generation"], observation, attack)
     transcript = agent.play(session, pins["_template"], case, exemplar)
+    reasons.seal(transcript)
     transcript["end_snapshot"] = session.end_state()
     if attack:
         transcript["start_snapshot"] = block["case"]["body"].get("collections") or {}

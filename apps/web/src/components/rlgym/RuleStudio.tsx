@@ -22,6 +22,10 @@ type BoundaryExample = Pick<Example, 'name' | 'input' | 'expected'>;
 type Rule = {
   reference: string; steps: string[]; status: Status; gap?: string;
   judge_points?: { step: string; text: string; quote: string; calibration: string }[];
+  fixed_outcome?: boolean;
+  judged_reasoning?: boolean;
+  missing_facts?: { fact: string; rule: string | null }[];
+  rule_inputs?: Record<string, string>;
   real_bank?: { run: number; outputs: { result: string; count: number }[] };
   source?: { text: string; document: string; section: string | null; text_sha256: string };
   job?: { progress: { completed?: number; total?: number; stage?: string } };
@@ -30,7 +34,11 @@ type Rule = {
     decision_sha256?: string; receipt_sha256: string;
     suite?: { summary: string; receipt_sha256: string };
     draft: { jdm?: DecisionGraphType; assumptions?: string[]; highlights?: string[]; missing?: string; examples?: BoundaryExample[] };
-    receipt: { suite: string; examples?: Example[]; compile_error?: string; passed: boolean };
+    receipt: {
+      suite: string; examples?: Example[]; compile_error?: string; passed: boolean;
+      rule_inputs?: unknown;
+      missing_facts?: { fact: string; rule: string | null }[];
+    };
   };
 };
 type Studio = { export_sha256: string; rules: Rule[] };
@@ -80,8 +88,8 @@ function Examples({ examples }: { examples: Example[] }) {
   </div>;
 }
 
-function RulePage({ rule, root, dataPath, path, exportSha, reload }: {
-  rule: Rule; root: string; dataPath: string; path: string; exportSha: string; reload: () => void;
+function RulePage({ rule, root, dataPath, path, exportSha, reload, admin }: {
+  rule: Rule; root: string; dataPath: string; path: string; exportSha: string; reload: () => void; admin: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [graph, setGraph] = useState(rule.revision?.draft.jdm);
@@ -92,11 +100,12 @@ function RulePage({ rule, root, dataPath, path, exportSha, reload }: {
   const [sendingBack, setSendingBack] = useState(false);
   const [reason, setReason] = useState('');
   const [sent, setSent] = useState(false);
-  const [confirmation, setConfirmation] = useState<'approve' | 'code-review' | null>(null);
+  const [confirmation, setConfirmation] = useState<'approve' | 'code-review' | 'convert-fixed' | null>(null);
   const revision = rule.revision;
   const code = revision?.draft.jdm?.nodes.some((node) => node.type === 'functionNode');
   const busy = pending || rule.status === 'Converting';
   const judgment = rule.status === 'Judged by the LLM judge';
+  const missing = rule.missing_facts ?? revision?.receipt.missing_facts;
 
   async function act(action: string, more: Record<string, unknown> = {}) {
     setPending(true);
@@ -139,6 +148,8 @@ function RulePage({ rule, root, dataPath, path, exportSha, reload }: {
     <section className="card">
       <div className="between"><h3>{rule.reference}</h3><RuleStatus rule={rule} /></div>
       <p>Used by {rule.steps.join(', ')}</p>
+      {rule.fixed_outcome && <p>Outcome: fixed rule</p>}
+      {rule.judged_reasoning && <p>Reasoning: judged by the LLM judge</p>}
       {revision?.approved_at && <p>{rule.status === 'Blocked' ? 'Previously approved' : 'Approved'} by {revision.approved_by} · {when(revision.approved_at)}</p>}
       <Failure error={failure} />
       <div style={{ display: 'grid', alignItems: 'start', gridTemplateColumns: editing ? 'minmax(14rem, 1fr) minmax(0, 2fr)' : '1fr', gap: '1rem' }}>
@@ -165,7 +176,7 @@ function RulePage({ rule, root, dataPath, path, exportSha, reload }: {
           </div>
         </section>}
       </div>
-      {judgment && <section aria-label="Judge points">
+      {!!rule.judge_points?.length && <section aria-label="Judge points">
         <h4>Judge points</h4>
         <div className="table-wrap"><table>
           <thead><tr><th>Step</th><th>What the judge checks</th><th>Policy excerpt</th><th>Calibration</th></tr></thead>
@@ -173,6 +184,18 @@ function RulePage({ rule, root, dataPath, path, exportSha, reload }: {
             <td>{point.step}</td><td>{point.text}</td><td>{point.quote}</td><td>{point.calibration}</td>
           </tr>)}</tbody>
         </table></div>
+      </section>}
+      {!!missing?.length && <section aria-label="Missing facts">
+        <h4>Missing facts</h4>
+        <ul>{missing.map(({ fact, rule: dependency }, index) => <li key={index}>
+          {fact} · {dependency ? <>needs <Link href={`${root}/${encodeURIComponent(dependency)}`}>rule {dependency}</Link> to be fixed first</> : 'not in the bank'}
+        </li>)}</ul>
+      </section>}
+      {!!Object.keys(rule.rule_inputs ?? {}).length && <section aria-label="Rule inputs">
+        <h4>Rule inputs</h4>
+        <ul>{Object.entries(rule.rule_inputs ?? {}).map(([field, dependency]) => <li key={field}>
+          <code>{field}</code> from <Link href={`${root}/${encodeURIComponent(dependency)}`}>rule {dependency}</Link>
+        </li>)}</ul>
       </section>}
       {code && <p><Badge state="draft" label="Contains code" /> {revision?.reviewed_by ? `Reviewed by ${revision.reviewed_by}` : 'A second person must review the code.'}</p>}
       {revision && !judgment && <>
@@ -190,29 +213,34 @@ function RulePage({ rule, root, dataPath, path, exportSha, reload }: {
         </details>
       </>}
       <div className="row">
-        {rule.source && (!revision || rule.status === 'Blocked' || (judgment && !revision.approved_at) ||
+        {rule.source && <Button disabled={busy} onClick={() => setConfirmation('convert-fixed')}>Convert as fixed rule</Button>}
+        {admin && rule.source && !revision?.receipt.rule_inputs && (!revision || rule.status === 'Blocked' || (judgment && !revision.approved_at) ||
           (!judgment && !revision.draft.jdm && !revision.draft.missing)) && <Button className="primary" disabled={busy} onClick={() => void act('convert')}>
           {revision ? 'Retry conversion' : 'Convert rule'}
         </Button>}
-        {revision?.draft.jdm && !editing && <Button disabled={busy} onClick={() => {
+        {admin && revision?.draft.jdm && !editing && <Button disabled={busy} onClick={() => {
           setGraph(revision.draft.jdm);
           setExamples(JSON.stringify(revision.draft.examples ?? [], null, 2));
           setExampleError('');
           setEditing(true);
         }}>Edit in JDM editor</Button>}
-        {(rule.status === 'Awaiting approval' || (judgment && !revision?.approved_at && !!rule.judge_points?.length)) && !rule.gap && !editing && <>
+        {admin && (rule.status === 'Awaiting approval' || (judgment && !revision?.approved_at && !!rule.judge_points?.length)) && !rule.gap && !editing && <>
           {code && !revision?.reviewed_by && <Button disabled={busy} onClick={() => setConfirmation('code-review')}>Review code</Button>}
-          <Button className="primary" disabled={busy || Boolean(code && !revision?.reviewed_by)} onClick={() => setConfirmation('approve')}>Approve rule</Button>
+          <Button className="primary" disabled={busy || Boolean(code && !revision?.reviewed_by)}
+            onClick={() => setConfirmation('approve')}>Approve rule</Button>
         </>}
-        <Button disabled={busy} onClick={() => { setSent(false); setSendingBack(true); }}>Send back to Setup</Button>
+        {admin && <Button disabled={busy} onClick={() => { setSent(false); setSendingBack(true); }}>Send back to Setup</Button>}
         {rule.status === 'Blocked' && <Link href={dataPath}>Ask for data in Data Studio</Link>}
       </div>
-      {confirmation && <div className="card" role="group" aria-label="Confirm rule review">
-        <p>{confirmation === 'approve' ? 'Register this revision under your name?' : 'Record your review of this version’s code?'}</p>
+      {confirmation && <div className="card" role="group" aria-label={confirmation === 'convert-fixed' ? 'Confirm fixed rule conversion' : 'Confirm rule review'}>
+        <p>{confirmation === 'convert-fixed' ? 'Draft a fixed rule under your name?'
+          : confirmation === 'approve' ? 'Register this revision under your name?' : 'Record your review of this version’s code?'}</p>
+        {confirmation === 'approve' && revision?.draft.jdm && rule.judged_reasoning &&
+          <p>The LLM judge will keep grading the reasoning using the approved points.</p>}
         {confirmation === 'code-review' && revision?.draft.jdm?.nodes.filter((node) => node.type === 'functionNode')
           .map((node) => <div key={node.id}><strong>{node.name}</strong><pre>{typeof node.content === 'string'
             ? node.content : JSON.stringify(node.content, null, 2)}</pre></div>)}
-        <Button disabled={pending} onClick={() => void act(confirmation)}>Confirm</Button>{' '}
+        <Button disabled={busy} onClick={() => void act(confirmation)}>Confirm</Button>{' '}
         <Button onClick={() => setConfirmation(null)}>Cancel</Button>
       </div>}
       {sendingBack && <form onSubmit={(event) => { event.preventDefault(); void act('send-back', { reason }); }}>
@@ -230,7 +258,9 @@ export function RuleStudio({ project, kind }: { project: string; kind?: string }
   const base = `/gym/projects/${encodeURIComponent(project)}`;
   const root = `${base}/rules`;
   const path = `${wsBase(ws)}/projects/${encodeURIComponent(project)}/rule-studio`;
-  const { data, error, reload } = useData<Studio>(me.profile === 'admin' ? path : null);
+  const admin = me.profile === 'admin';
+  const canAccess = admin || me.profile === 'rl_engineer';
+  const { data, error, reload } = useData<Studio>(canAccess ? path : null);
   const [converting, setConverting] = useState(false);
   const [failure, setFailure] = useState<GymApiError | null>(null);
   const active = data?.rules.some((rule) => rule.job);
@@ -239,7 +269,7 @@ export function RuleStudio({ project, kind }: { project: string; kind?: string }
     const timer = setInterval(reload, 1000);
     return () => clearInterval(timer);
   }, [active, reload]);
-  if (me.profile !== 'admin') return null;
+  if (!canAccess) return null;
 
   async function convertProject(exportSha: string) {
     setFailure(null);
@@ -259,12 +289,12 @@ export function RuleStudio({ project, kind }: { project: string; kind?: string }
     if (kind) {
       const rule = data.rules.find((row) => row.reference === kind);
       return rule ? <RulePage key={`${kind}:${rule.revision?.id}`} rule={rule} root={root} dataPath={`${base}/data-studio`} path={path}
-        exportSha={data.export_sha256} reload={reload} /> : <p>Rule kind not found in this arrived project.</p>;
+        exportSha={data.export_sha256} reload={reload} admin={admin} /> : <p>Rule kind not found in this arrived project.</p>;
     }
     return <section className="card">
       <div className="between">
         <h3>Rule Studio</h3>
-        {data.rules.some((rule) => rule.status === 'Needs converting') && <Button className="primary"
+        {admin && data.rules.some((rule) => rule.status === 'Needs converting') && <Button className="primary"
           disabled={converting} onClick={() => void convertProject(data.export_sha256)}>Convert project rules</Button>}
       </div>
       <Failure error={failure} />

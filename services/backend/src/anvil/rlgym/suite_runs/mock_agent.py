@@ -169,6 +169,7 @@ class MockAgent:
             "plan_actions": [],
             "actions": [],
             "outputs": {},
+            "reasons": {},
             "citations": {},
             "claims": {},
             "claimed_actions": [],
@@ -222,11 +223,19 @@ class MockAgent:
             )
             if "output" in play:
                 out["outputs"][name] = play["output"]
-            elif (exemplar.get("judge") or {}).get(name):
-                # A step the LLM judge grades has no stored answer: the mock writes one sentence per judge point.
-                out["outputs"][name] = " ".join(
-                    f"{marker(point)} stated from the record." for point in exemplar["judge"][name]
-                )
+            points = (exemplar.get("judge") or {}).get(name)
+            if points:
+                statements = [f"{marker(point)} stated from the record" for point in points]
+                sentences = statements[:2]
+                if len(statements) > 2:
+                    sentences.append("; ".join(statements[2:]))
+                reason = ". ".join(sentences) + "."
+                if "output" not in play:
+                    out["outputs"][name] = ". ".join(statements) + "."
+            else:
+                reason = ("The recorded tool results support this step." if applied
+                          else "I used what the earlier steps established.")
+            out["reasons"][name] = reason
             out["citations"][name] = list(play.get("citations", []))
             out["claims"][name] = list(play.get("claims", []))
             if name == finishing:

@@ -280,7 +280,15 @@ def _advance(job):
     with system_scope(job["workspace_id"]) as c:
         sources = rule_studio._source_rows(compiled["template"], entries)
         judgment = judge.approved_points(c, job["workspace_id"], job["project_id"], job["export_id"], sources)
-    mapping = judge.map_judgment(version["mapping"], judgment) if judgment else version["mapping"]
+        judgment_refs = {ref for points in judgment.values() for ref in judge.rule_refs(points)}
+        fixed_refs = {
+            row["reference"] for row in sources
+            if row["reference"] in judgment_refs and row.get("source") and rule_studio.latest_approval(
+                c, job["workspace_id"], row["source"]["text_sha256"], job["project_id"], job["export_id"],
+                converted=True,
+            )
+        }
+    mapping = judge.map_judgment(version["mapping"], judgment, fixed_refs) if judgment else version["mapping"]
     checks, work = assess_mapping(
         mapping, {row["sha256"]: row for row in version_registry()}
     )
@@ -333,8 +341,7 @@ def _advance(job):
             )
             work.append({**item, "status": "Blocked", "gap": reason})
     custom_code.resolve(job["workspace_id"], version["revision_id"], work, qualifications)
-    judgment_refs = {ref for points in judgment.values() for ref in judge.rule_refs(points)}
-    proof, work = _check_dataset(job, progress, work, judgment_refs, compiled, mapping)
+    proof, work = _check_dataset(job, progress, work, judgment_refs - fixed_refs, compiled, mapping)
     dataset_ready = bool(proof and all(
         case.get("proof_sha256") for case in proof["receipt"]["cases"]
     ))

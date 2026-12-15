@@ -11,6 +11,7 @@ from anvil.rlgym.catalog import (
     datasets,
     registry,
     rule_bank,
+    rule_chain,
     rule_studio,
     rule_studio_zen,
 )
@@ -46,30 +47,34 @@ def rules(ctx, project, *, spec=None, judgment_refs=None):
             continue
         text = source["text_sha256"]
         decision = rule_studio.latest_approval(
-            ctx.c, ctx.ws, text, project if judgment_refs is None else None,
-            export if judgment_refs is None else None,
+            ctx.c, ctx.ws, text, project, export,
         )
         if not decision:
             gaps[ref] = "Waits for rule approval"
             continue
         if decision["draft"].get("judge_points"):
-            continue
+            decision = rule_studio.latest_approval(ctx.c, ctx.ws, text, project, export, converted=True)
+            if not decision:
+                continue
         digest = decision["decision_sha256"]
         try:
             jdm, engine = rule_studio.registered(ctx.c, ctx.ws, decision["id"], text, digest)
             if shape is None:
                 shape = rule_studio.bank_shape(ctx, project, pin, spec=spec)
                 check_bank = rule_studio.bank_checks(ctx, pin, shape, spec=spec)
-            gap = rule_studio.binding_gap(decision["draft"], shape)
+            chain = decision["receipt"].get("rule_inputs", {})
+            decision_shape = rule_chain.input_shape(shape, chain)
+            gap = rule_studio.binding_gap(decision["draft"], decision_shape)
             require(not gap, "CONTENT_BLOCKED", gap)
             real = check_bank(decision, item["case_kinds"])
             require(real["passed"], "CONTENT_BLOCKED", real["reason"])
-            fields, _ = rule_bank.bindings(jdm, shape)
+            fields, _ = rule_bank.bindings(jdm, decision_shape)
         except GymError as error:
             gaps[ref] = error.message
             continue
         approved[ref] = ({"id": str(decision["id"]), "decision_sha256": digest,
-                          "text_sha256": text, "engine": engine["image"]}, jdm, engine, fields, shape)
+                          "text_sha256": text, "engine": engine["image"],
+                          **({"rule_inputs": chain} if chain else {})}, jdm, engine, fields, decision_shape)
     return export, approved, gaps, scopes
 
 
@@ -84,12 +89,17 @@ def _facts(collections, subject):
     return facts
 
 
-def _evaluate(rule, inputs):
+def _evaluate(rule, inputs, *, ctx=None):
     pin, jdm, engine, fields, shape = rule
     empty = {name: [] for name, value in shape.items() if isinstance(value, list)}
     blocked, runnable = {}, {}
-    for case_id, facts in inputs.items():
-        facts = {**empty, **facts}
+    cases = [{**empty, **facts} for facts in inputs.values()]
+    if chain := pin.get("rule_inputs"):
+        try:
+            cases = rule_chain.attach_facts(ctx.c, ctx.ws, chain, cases)
+        except GymError as error:
+            return {}, dict.fromkeys(inputs, error.message)
+    for case_id, facts in zip(inputs, cases, strict=True):
         absent = rule_bank.missing_fields(facts, fields)
         if absent:
             blocked[case_id] = f"Missing rule facts: {', '.join(absent)}"
@@ -217,7 +227,7 @@ def case_facts(body, spec):
     return _facts(_ordered(body["collections"], spec), body["subject"])
 
 
-def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress=lambda *_: None, procedure=None):
+def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress=lambda *_: None, procedure=None, *, ctx=None):
     """Return evidence for every input case. Any unresolved case keeps the set blocked.
 
     With `procedure` (the template, the eval set's mapping and the rules' Setup sources), each proven case also gets
@@ -233,7 +243,7 @@ def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress
     for ref, rule in approved.items():
         answers, failed = _evaluate(rule, {
             case_id: facts for case_id, facts in bank_facts.items() if kinds[case_id] in scopes[ref]
-        })
+        }, ctx=ctx)
         for case_id, result in answers.items():
             entries[case_id]["answers"][ref] = result
         for case_id, reason in failed.items():
@@ -265,7 +275,7 @@ def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress
     for ref, rule in approved.items():
         answers, failed = _evaluate(rule, {
             case_id: facts for case_id, facts in observed.items() if kinds[case_id] in scopes[ref]
-        })
+        }, ctx=ctx)
         for case_id, result in answers.items():
             if result != entries[case_id]["answers"][ref]:
                 failed[case_id] = "The environment tools led to a different decision or rule row"
@@ -348,7 +358,7 @@ def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, co
     if compiled is not None and mapping is not None:
         _, sources = rule_studio.source_rows(ctx, project, export)
         procedure = procedure_for(compiled, mapping, sources, approved, judgment_refs)
-    evidence = prove_cases(environment, spec, inputs, approved, gaps, scopes, progress, procedure) + [
+    evidence = prove_cases(environment, spec, inputs, approved, gaps, scopes, progress, procedure, ctx=ctx) + [
         {**entry, **({"right_answer": _not_proven(entry)} if procedure else {})} for entry in unavailable
     ]
     work = {}
