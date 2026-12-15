@@ -65,6 +65,7 @@ QUIET = {
     ("Runs.tsx", "admission-check"),  # recomputed as the form changes; not a click
     ("OwnerRun.tsx", "admission-check"),  # the owner form also recomputes admission
     ("RLGym.tsx", "auth/logout"),  # the page navigates away
+    ("CustomCode.tsx", "notebook/run"),  # runs a cell and shows output in place; saves nothing
 }
 
 

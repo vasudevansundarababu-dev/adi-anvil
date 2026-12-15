@@ -4,7 +4,7 @@ from anvil.config import ROOT
 
 # Branches from 109 like the parallel builds' revisions; the coordinator re-points down_revision when merging.
 revision = "113"
-down_revision = "109"
+down_revision = "120"
 
 
 def upgrade():
