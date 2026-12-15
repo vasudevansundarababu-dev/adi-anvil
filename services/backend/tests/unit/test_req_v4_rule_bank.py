@@ -117,7 +117,7 @@ def test_req_v4_d87_checks_examples_before_calling_zen(monkeypatch):
     def authoring(path, body, key, timeout):
         assert body["fact_shape"] == SHAPE and body["case_kinds"] == ["review"]
         assert set(body) == {"export_sha256", "workspace", "kind", "field", "text", "text_sha256",
-                             "fact_shape", "case_kinds"}
+                             "fact_shape", "case_kinds", "bank_values"}
         return {"draft": example_draft}
 
     calls = []
@@ -130,11 +130,15 @@ def test_req_v4_d87_checks_examples_before_calling_zen(monkeypatch):
     monkeypatch.setattr(rule_studio, "_authoring_post", authoring)
     monkeypatch.setattr(rule_studio.rule_studio_zen, "engine", lambda: {"image": "offline"})
     monkeypatch.setattr(rule_studio.rule_studio_zen, "check_vectors", check_vectors)
-    assert rule_studio._advance(job)[2]["passed"]
+    monkeypatch.setattr(rule_studio.rule_bank_check, "check", lambda *_: {"passed": True, "reason": None})
+    def load_bank():
+        return 0, [], "spec"
+
+    assert rule_studio._advance(job, load_bank)[2]["passed"]
     assert calls == [example_draft["examples"]]
     invalid = deepcopy(example_draft)
     invalid["examples"][0]["input"]["matchesParty"] = True
-    receipt = rule_studio._advance({**job, "draft": invalid})[2]
+    receipt = rule_studio._advance({**job, "draft": invalid}, load_bank)[2]
     assert not receipt["passed"] and "Use bank fields in boundary examples: matchesParty" == receipt["reason"]
     assert len(calls) == 1
 

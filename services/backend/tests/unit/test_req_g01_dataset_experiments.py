@@ -15,6 +15,7 @@ from anvil.rlgym.catalog import (
     eval_readiness,
     registry,
     rule_bank,
+    rule_bank_check,
     rule_studio_zen,
 )
 from anvil.rlgym.common import Actor, Ctx, GymError, system_scope
@@ -184,7 +185,7 @@ def test_req_g01_g04_g06_g07_g10_eight_scratch_projects_and_three_dataset_experi
                 (workspace, draft_id, str(uuid4()), project, decision_digest),
             )
 
-    def zen(_, jdm, inputs):
+    def zen(_, jdm, inputs, invoke=None):
         assert jdm == decision
         return {"results": [
             {"result": {"review": facts["amount"] >= 10},
@@ -193,6 +194,11 @@ def test_req_g01_g04_g06_g07_g10_eight_scratch_projects_and_three_dataset_experi
         ]}
 
     monkeypatch.setattr(rule_studio_zen, "run", zen)
+    monkeypatch.setattr(rule_bank_check, "read", lambda *_, **__: (
+        0,
+        [{"amount": index, "review": {"amount": index}} for index in range(12)],
+        jcs_sha256(spec),
+    ))
     reads = []
 
     def bank_record(received_release, kind, case_id, revision):

@@ -21,6 +21,7 @@ type Example = {
 type BoundaryExample = Pick<Example, 'name' | 'input' | 'expected'>;
 type Rule = {
   reference: string; steps: string[]; status: Status; gap?: string;
+  real_bank?: { run: number; outputs: { result: string; count: number }[] };
   source?: { text: string; document: string; section: string | null; text_sha256: string };
   job?: { progress: { completed?: number; total?: number; stage?: string } };
   revision?: {
@@ -167,6 +168,11 @@ function RulePage({ rule, root, dataPath, path, exportSha, reload }: {
         <h4>Examples run on ZEN</h4>
         {revision.receipt.compile_error && <p>{revision.receipt.compile_error}</p>}
         {revision.receipt.examples?.length ? <Examples examples={revision.receipt.examples} /> : null}
+        {rule.real_bank && <p>Real bank cases: {rule.real_bank.run} run
+          {rule.real_bank.outputs.length > 0 && <> · outputs {rule.real_bank.outputs.map(
+            ({ result, count }) => `${result} (${count})`,
+          ).join(', ')}</>}
+        </p>}
         <p>Suite cases · {revision.suite?.summary ?? revision.receipt.suite}</p>
         <details><summary>Check receipt</summary><code>{revision.receipt_sha256}</code>
           {revision.decision_sha256 && <p>Decision <code>{revision.decision_sha256}</code></p>}

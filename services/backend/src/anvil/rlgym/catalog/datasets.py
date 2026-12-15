@@ -46,6 +46,11 @@ def project_scope(ctx, project_id):
 
 def bank_catalog(ctx, project_id, *, include_withdrawn=False):
     release, kinds = project_scope(ctx, project_id)
+    return release_catalog(release, kinds, include_withdrawn=include_withdrawn)
+
+
+def release_catalog(release, kinds, *, include_withdrawn=False):
+    """Read one pinned Studio bank snapshot for the selected release case kinds."""
     bank, revision, rows = None, None, []
     for kind in kinds:
         after = ""

@@ -2803,3 +2803,7 @@ Scratch covered generated receipts, three stable suite experiments, the actual
 eight arrived project snapshots and the approval stop. The actual projects had
 zero approved rules when checked. Three cohorts needed new synthetic cases.
 Checkpoint 23 records the scratch results and outstanding owner actions.
+
+### D-88 Rule Studio bank values and real case checks
+
+Rule Studio sends Authoring field counts, code lists and identifier patterns from the fitted bank projection. The check receipt includes output counts for up to 30 bank cases run in offline ZEN. Readiness rechecks older approvals against the scoped bank while preserving the review history. Checkpoint 27 records the isolated verification and the Authoring error-handling evidence.

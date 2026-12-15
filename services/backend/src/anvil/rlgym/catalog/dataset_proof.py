@@ -28,7 +28,7 @@ def rules(ctx, project, *, spec=None):
     pin = datasets.project_pin(ctx, project)
     export, sources = rule_studio.source_rows(ctx, project, pin["export_sha256"])
     approved, gaps, scopes = {}, {}, {}
-    shape = None
+    shape, check_bank = None, None
     for item in sources:
         ref, source = item["reference"], item.get("source")
         scopes[ref] = item["case_kinds"]
@@ -45,8 +45,12 @@ def rules(ctx, project, *, spec=None):
             jdm, engine = rule_studio.registered(ctx.c, ctx.ws, decision["id"], text, digest)
             if shape is None:
                 shape = rule_studio.bank_shape(ctx, project, pin, spec=spec)
-            fields, missing = rule_bank.bindings(jdm, shape)
-            require(not missing, "CONTENT_BLOCKED", rule_bank.missing_reason(missing))
+                check_bank = rule_studio.bank_checks(ctx, pin, shape, spec=spec)
+            gap = rule_studio.binding_gap(decision["draft"], shape)
+            require(not gap, "CONTENT_BLOCKED", gap)
+            real = check_bank(decision, item["case_kinds"])
+            require(real["passed"], "CONTENT_BLOCKED", real["reason"])
+            fields, _ = rule_bank.bindings(jdm, shape)
         except GymError as error:
             gaps[ref] = error.message
             continue
@@ -192,6 +196,10 @@ def _ordered(rows, spec):
     }
 
 
+def case_facts(body, spec):
+    return _facts(_ordered(body["collections"], spec), body["subject"])
+
+
 def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress=lambda *_: None):
     """Return evidence for every input case. Any unresolved case keeps the set blocked."""
     entries, bank_facts, kinds = {}, {}, {}
@@ -201,8 +209,7 @@ def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress
         if not any(kind in scope for scope in scopes.values()):
             failures["rules"] = "No approved rule settles this case"
         entries[case_id] = {"case_id": case_id, "answers": {}, "failures": failures}
-        subject = block["case"]["body"]["subject"]
-        bank_facts[case_id] = _facts(_ordered(block["case"]["body"]["collections"], spec), subject)
+        bank_facts[case_id] = case_facts(block["case"]["body"], spec)
     for ref, rule in approved.items():
         answers, failed = _evaluate(rule, {
             case_id: facts for case_id, facts in bank_facts.items() if kinds[case_id] in scopes[ref]

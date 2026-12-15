@@ -19,6 +19,7 @@ from anvil.rlgym.catalog import (
     eval_readiness,
     registry,
     rule_bank,
+    rule_bank_check,
     rule_studio_zen,
 )
 from anvil.rlgym.common import Actor, Ctx, system_scope
@@ -491,6 +492,11 @@ def build_project(
     monkeypatch.setattr(
         rule_bank, "_models", lambda: {"fixture@1": {ROOT: {"id": "string", "amount": "number"}}}
     )
+    monkeypatch.setattr(rule_bank_check, "read", lambda *_, **__: (
+        0,
+        [{"amount": index, ROOT: {"amount": index}} for index in range(cases)],
+        jcs_sha256(SPEC),
+    ))
     decision = {
         "nodes": [
             {"id": "in", "name": "Facts", "type": "inputNode", "position": {"x": 0, "y": 0}},

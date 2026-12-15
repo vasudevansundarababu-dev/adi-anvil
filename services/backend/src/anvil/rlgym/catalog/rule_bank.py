@@ -1,5 +1,6 @@
 """The bank projection supplied to Rule Studio and the fields used by a JDM."""
 
+import ast
 import json
 import re
 from functools import cache
@@ -36,7 +37,8 @@ STRING = r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"""
 ACCESS = rf"(?:\.{IDENTIFIER}|\[\s*(?:[0-9]+|{STRING})\s*\])*"
 PATH = re.compile(rf"(?:{IDENTIFIER}|#){ACCESS}")
 PART = re.compile(rf"{IDENTIFIER}|[0-9]+|{STRING}")
-TOKEN = re.compile(rf"{STRING}|\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?|{PATH.pattern}|[^\s]")
+TOKEN = re.compile(rf"{STRING}|==|!=|\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?|{PATH.pattern}|[^\s]")
+CODED = {"string", "enum"}
 PREDICATES = {"all", "some", "none", "one", "filter", "map", "flatMap", "count"}
 FUNCTIONS = PREDICATES | {
     "abs", "avg", "bool", "ceil", "contains", "date", "duration", "endsWith", "floor", "isNumeric", "len", "lower",
@@ -110,13 +112,39 @@ def _arguments(tokens, start):
     return [], len(tokens)
 
 
-def _references(tokens, lookup, missing, local=None):
+def _literal(token):
+    if isinstance(token, str) and re.fullmatch(STRING, token):
+        try:
+            return ast.literal_eval(token)
+        except (SyntaxError, ValueError):
+            return None
+    return None
+
+
+def _literal_list(tokens):
+    if not tokens or len(tokens) % 2 == 0 or any(token != "," for token in tokens[1::2]):
+        return []
+    values = [_literal(token) for token in tokens[::2]]
+    return values if all(value is not None for value in values) else []
+
+
+def _array_literals(tokens, index):
+    end = next((pos for pos in range(index + 1, len(tokens)) if tokens[pos] == "]"), index)
+    return _literal_list(tokens[index + 1:end]), end + 1
+
+
+def _references(tokens, lookup, missing, local=None, *, uses=None, prefix=None):
     """Resolve static ZEN paths, including # inside a predicate over a named collection."""
     fields = set()
     index = 0
     while index < len(tokens):
         token = tokens[index]
         index += 1
+        if token == "[" and index > 1 and tokens[index - 2] == "in":
+            values, end = _array_literals(tokens, index - 1)
+            if values:
+                index = end
+                continue
         if not PATH.fullmatch(token) or token in LITERALS:
             if token in {"$", "[", ".", "{", "}"}:
                 missing.add("expression with a dynamic path or object")
@@ -132,24 +160,50 @@ def _references(tokens, lookup, missing, local=None):
                 item = collection[0] if isinstance(collection, list) else (
                     "string" if collection == "string[]" else None
                 )
-                fields.update(_references(first, lookup, missing, local))
+                fields.update(_references(first, lookup, missing, local, uses=uses, prefix=prefix))
                 for arg in args[1:]:
                     scope = item if token in PREDICATES else local
-                    fields.update(_references(arg, lookup, missing, scope))
+                    path = prefix
+                    if token in PREDICATES:
+                        refs = lookup(first[0])[1] if collection is not None else set()
+                        path = (*next(iter(refs)), "*") if len(refs) == 1 else None
+                    fields.update(_references(arg, lookup, missing, scope, uses=uses, prefix=path))
                 if token == "date" and len(first) == 1 and first[0].strip("\"'") == "now":
                     missing.add("current time")
+            continue
         elif token.startswith("#"):
-            if local is None or _resolve(local, _path(token)) is None:
+            parts = _path(token)
+            shape = _resolve(local, parts)
+            if shape is None:
                 missing.add(token)
+            needed = {(*prefix, *parts)} if prefix else set()
         else:
             shape, needed = lookup(token)
             if shape is None:
                 missing.add(token)
             fields.update(needed)
+        if uses is not None:
+            paths, comparisons = uses
+            paths.update(needed)
+            if isinstance(shape, str) and shape in CODED and len(needed) == 1:
+                values = []
+                if index + 2 < len(tokens) and tokens[index] == "in" and tokens[index + 1] == "[":
+                    values, _ = _array_literals(tokens, index + 1)
+                if (index + 1 < len(tokens) and tokens[index] in {"==", "!="}
+                        and (index + 2 == len(tokens) or tokens[index + 2] in {"and", "or", ")", "?", "&", "|"})):
+                    value = _literal(tokens[index + 1])
+                    if value is not None:
+                        values.append(value)
+                if (index > 2 and tokens[index - 2] in {"==", "!="}
+                        and (index == 3 or tokens[index - 4] in {"and", "or", "(", "?", "&", "|"})):
+                    value = _literal(tokens[index - 3])
+                    if value is not None:
+                        values.append(value)
+                comparisons.update((next(iter(needed)), value) for value in values)
     return fields
 
 
-def bindings(jdm, shape):
+def bindings(jdm, shape, *, uses=None):
     """Verify dependency paths as they enter each node, following graph edges."""
     if any(not isinstance(node.get("id"), str) for node in jdm["nodes"]):
         return set(), {"decision node without an id"}
@@ -209,10 +263,11 @@ def bindings(jdm, shape):
                         missing.add(str(name))
                     elif isinstance(value, str) and value.strip():
                         unknown = set()
-                        refs = _references(TOKEN.findall(value), lookup, unknown)
+                        refs = _references(TOKEN.findall(value), lookup, unknown, uses=uses)
                         missing.update(unknown)
                         if not unknown:
-                            produced[name] = ("derived", refs)
+                            alias, _ = lookup(value.strip())
+                            produced[name] = (alias if isinstance(alias, str) and alias in CODED else "derived", refs)
                     else:
                         missing.add(name)
             else:
@@ -222,6 +277,19 @@ def bindings(jdm, shape):
                     if resolved is None:
                         missing.add(str(field or column.get("name") or "unnamed input"))
                     needed.update(refs)
+                    if uses is not None and isinstance(resolved, str) and resolved in CODED and len(refs) == 1:
+                        for row in content.get("rules", []):
+                            cell = row.get(column.get("id"))
+                            if not isinstance(cell, str):
+                                continue
+                            tokens = TOKEN.findall(cell)
+                            if tokens and tokens[0] in {"==", "!=", "in"}:
+                                tokens = tokens[1:]
+                            values = (
+                                _literal_list(tokens[1:-1]) if tokens[:1] == ["["] and tokens[-1:] == ["]"]
+                                else _literal_list(tokens)
+                            )
+                            uses[1].update((next(iter(refs)), value) for value in values)
                 # A decision-table output is not an expression-derived fact.
                 for column in content.get("outputs", []):
                     if path := _path(str(column.get("field", ""))):

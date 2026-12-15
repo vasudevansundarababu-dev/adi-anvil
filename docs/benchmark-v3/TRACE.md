@@ -61,3 +61,5 @@
 | REQ-G10 | M5-T2 | `catalog/datasets.py`, `DataStudio.tsx` | `test_req_g01_g04_g06_g07_g10_eight_scratch_projects_and_three_dataset_experiments` | partial, scratch checks for preview and limit |
 
 TS1 adds REQ-I4 evidence in `test_req_i4_safety_suite_revisions_and_run_episode_plan`. It checks the dataset-suite Trust & Safety endpoint in `rlgym/routes.py` and the append-only revisions in `suites/dataset_safety.py` and migration `124_dataset_suite_safety.sql`.
+
+D-88 adds REQ-I4 evidence in `test_req_i4_d88_old_approval_is_blocked_for_readiness_and_can_retry` and REQ-I5 evidence in `test_req_i5_d88_conversion_sends_only_value_sets_and_saves_real_case_summary`. REQ-V4 coverage is in `test_req_v4_d88_checks_real_case_outputs_and_reports_counts` and `test_req_v4_d88_uc1_scope_rule_blocks_and_a_varying_rule_passes_on_real_cases`. These checks cover `catalog/rule_studio.py`, `catalog/rule_bank_check.py` and `catalog/dataset_proof.py`. Existing requirement statuses remain partial.

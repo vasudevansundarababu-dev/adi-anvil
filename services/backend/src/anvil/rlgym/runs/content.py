@@ -936,10 +936,9 @@ def load_dataset_episode(c, workspace, manifest, case_id):
     return dataset_reset(env, spec, payload, case_id, pin["version"], bank["revision"])
 
 
-def dataset_reset(env, spec, payload, case_id, version, bank_revision):
-    """Build the same reset for a dataset episode and its independent scripted check."""
+def dataset_case_body(spec, payload, case_id):
+    """Project a bank case to the subject and collections exposed by the environment."""
     from anvil.rlgym.common import require
-    from anvil.rlgym.plugins.contract import jcs_sha256
 
     definitions = {row["name"]: row for row in spec["schema"]["collections"]}
     root = spec["input"]["record_type"]
@@ -949,18 +948,28 @@ def dataset_reset(env, spec, payload, case_id, version, bank_revision):
                for row in payload["records"][name]]
         for name, definition in definitions.items() if name in payload["records"]
     }
-    subject = next((row for row in rows.get(root, []) if row.get(key) == case_id), None)
-    require(subject, "CONTENT_BLOCKED", "The bank case has no subject in the environment schema")
+    require(any(row.get(key) == case_id for row in rows.get(root, [])),
+            "CONTENT_BLOCKED", "The bank case has no subject in the environment schema")
+    return {"subject": {"collection": root, "id_field": key, "id": case_id}, "collections": rows}
+
+
+def dataset_reset(env, spec, payload, case_id, version, bank_revision):
+    """Build the same reset for a dataset episode and its independent scripted check."""
+    from anvil.rlgym.common import require
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    case_body = dataset_case_body(spec, payload, case_id)
     profile = payload["profile"] if spec.get("profile_map") else None
     require(not spec.get("profile_map") or profile, "CONTENT_BLOCKED", "The case has no operating profile")
     clock = None
     if clock_field := spec["input"].get("clock_field"):
+        root, key = case_body["subject"]["collection"], case_body["subject"]["id_field"]
+        subject = next(row for row in case_body["collections"][root] if row.get(key) == case_id)
         timestamp = subject.get(clock_field.partition(".")[2])
         zone = (profile or {}).get("time_zone")
         if timestamp and zone:
             local = datetime.fromisoformat(timestamp).astimezone(ZoneInfo(zone)).replace(tzinfo=None)
             clock = {"now": local.isoformat(timespec="seconds"), "time_zone": zone}
-    case_body = {"subject": {"collection": root, "id_field": key, "id": case_id}, "collections": rows}
     return reset_content(
         {"id": env["id"], "version": env["version"], "sha256": env["spec_sha256"], "body": spec},
         {"id": case_id, "version": version, "sha256": jcs_sha256(case_body), "body": case_body},

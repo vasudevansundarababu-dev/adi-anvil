@@ -4,6 +4,7 @@ import logging
 import os
 import threading
 import time
+from types import SimpleNamespace
 from uuid import UUID
 
 import httpx
@@ -11,7 +12,13 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from anvil.rlgym import integrations
-from anvil.rlgym.catalog import environment_readiness, eval_readiness, rule_bank, rule_studio_zen
+from anvil.rlgym.catalog import (
+    environment_readiness,
+    eval_readiness,
+    rule_bank,
+    rule_bank_check,
+    rule_studio_zen,
+)
 from anvil.rlgym.common import GymError, all_workspaces, audit, require, set_scope, system_scope
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.projects.arrivals import require_authoring_link
@@ -90,7 +97,7 @@ def _active(c, ws, digest):
 def latest_approval(c, ws, digest):
     """Find the newest registered decision for this exact confirmed rule text."""
     return c.execute(
-        """SELECT d.id,d.decision_sha256
+        """SELECT d.id,d.decision_sha256,d.draft,d.receipt
            FROM catalog.rule_studio_drafts d
            JOIN catalog.rule_studio_reviews r ON r.draft_id=d.id
                AND r.workspace_id=d.workspace_id AND r.action='approved'
@@ -123,7 +130,7 @@ def binding_gap(draft, shape):
     if missing:
         return rule_bank.missing_reason(missing)
     root = next((name for name, fields in shape.items() if isinstance(fields, dict)), None)
-    for example in draft["examples"]:
+    for example in draft.get("examples", []):
         values = example["input"]
         if issue := rule_bank.invalid_example(values, shape):
             return f"Use bank fields in boundary examples: {issue}"
@@ -136,10 +143,40 @@ def binding_gap(draft, shape):
     return None
 
 
+def bank_checks(ctx, pin, shape, *, spec=None):
+    """Share reads across rules with the same case kinds during one readiness check."""
+    banks = {}
+    spec_sha = jcs_sha256(spec) if spec is not None else None
+
+    def check(revision, kinds):
+        kinds = tuple(sorted(set(kinds)))
+        scope = {"export_sha256": pin["export_sha256"], "case_kinds": list(kinds)}
+        saved = revision["receipt"].get("real_bank")
+        if saved and saved["scope"] == scope and (spec_sha is None or saved["environment_spec_sha256"] == spec_sha):
+            return saved
+        try:
+            if kinds not in banks:
+                try:
+                    banks[kinds] = rule_bank_check.read(ctx, pin, kinds, spec=spec)
+                except GymError as error:
+                    banks[kinds] = error
+            bank = banks[kinds]
+            if isinstance(bank, GymError):
+                raise bank
+            return {
+                **rule_bank_check.check(rule_studio_zen.engine(), revision["draft"]["jdm"], shape, bank),
+                "scope": scope,
+            }
+        except GymError as error:
+            return {"run": 0, "outputs": [], "passed": False, "reason": error.message, "scope": scope}
+
+    return check
+
+
 def status(ctx, project):
     pin = eval_readiness._project(ctx, project)
     export, rows = source_rows(ctx, project, pin["export_sha256"])
-    shape, shape_error = None, None
+    shape, shape_error, check_bank = None, None, None
     for row in rows:
         source = row.get("source")
         if not source:
@@ -156,12 +193,21 @@ def status(ctx, project):
                 if shape is None and shape_error is None:
                     try:
                         shape = bank_shape(ctx, project, pin)
+                        check_bank = bank_checks(ctx, pin, shape)
                     except GymError as error:
                         shape_error = error.message
                 gap = shape_error or binding_gap(latest["draft"], shape)
                 if gap:
                     row.update(status="Blocked", gap=gap)
                     continue
+                real = receipt.get("real_bank")
+                if receipt["passed"]:
+                    real = check_bank(latest, row["case_kinds"])
+                if real:
+                    row["real_bank"] = real
+                    if not real["passed"]:
+                        row.update(status="Blocked", gap=real["reason"])
+                        continue
             proof = ctx.c.execute(
                 """SELECT receipt,receipt_sha256 FROM catalog.rule_studio_suite_receipts
                    WHERE workspace_id=%s AND project_id=%s AND export_id=%s AND draft_id=%s
@@ -223,10 +269,15 @@ def _authoring_post(path, body, key, timeout):
                 json=body,
             )
         if not reply.is_success:
-            raise GymError(
-                "CONTENT_BLOCKED",
-                f"Authoring refused the Rule Studio request ({reply.status_code}).",
-            )
+            try:
+                error = reply.json()
+                reason = error.get("message") if isinstance(error, dict) else None
+            except ValueError:
+                reason = None
+            raise GymError("CONTENT_BLOCKED", (
+                f"Authoring: {reason.strip()[:1000]}" if isinstance(reason, str) and reason.strip()
+                else f"Authoring refused the Rule Studio request ({reply.status_code})."
+            ))
         return reply.json()
     except (httpx.HTTPError, ValueError) as error:
         raise GymError(
@@ -326,9 +377,11 @@ def act(ctx, project, action, body, key):
     require(pin["export_sha256"] == export, "CONFLICT", "The arrived Setup changed. Reload Rule Studio.")
     shape = bank_shape(ctx, project, pin)
     if action in ("code-review", "approve"):
-        if latest:
+        if latest and latest["receipt"]["passed"]:
             gap = binding_gap(latest["draft"], shape)
             require(not gap, "CONFLICT", gap)
+            real = bank_checks(ctx, pin, shape)(latest, row["case_kinds"])
+            require(real["passed"], "CONFLICT", real["reason"])
         return _review(ctx, project, export, action, latest)
     draft = None
     if action == "save":
@@ -339,10 +392,15 @@ def act(ctx, project, action, body, key):
         })
         require(draft["jdm"], "VALIDATION_FAILED", "An edited JDM is required.")
     elif action == "convert":
+        gap = None
+        if latest and latest["draft"].get("jdm"):
+            gap = binding_gap(latest["draft"], shape)
+            if not gap and (latest["receipt"]["passed"] or latest.get("approved_by")):
+                gap = bank_checks(ctx, pin, shape)(latest, row["case_kinds"])["reason"]
         require(
             latest is None
             or not (latest["draft"].get("jdm") or latest["draft"].get("missing"))
-            or retry_allowed(latest, binding_gap(latest["draft"], shape)),
+            or retry_allowed(latest, gap),
             "CONFLICT",
             "This text already has a draft.",
         )
@@ -469,7 +527,7 @@ def _progress(job, completed, stage):
         )
 
 
-def _advance(job):
+def _advance(job, load_bank):
     source = job["source"]
     draft = {}
     decision_sha = None
@@ -487,6 +545,7 @@ def _advance(job):
             draft = _validated_draft(raw)
         require(shape, "CONTENT_BLOCKED", "Retry conversion to check this draft against the bank fields.")
         if raw is None:
+            bank = load_bank()
             raw = _authoring_post(
                 "rule-drafts",
                 {
@@ -497,6 +556,7 @@ def _advance(job):
                     "text": source["text"],
                     "text_sha256": job["rule_sha256"],
                     "fact_shape": shape,
+                    "bank_values": rule_bank_check.value_sets(shape, bank[1]),
                     "case_kinds": source["case_kinds"],
                 },
                 str(job["id"]),
@@ -522,7 +582,15 @@ def _advance(job):
             if receipt["passed"]
             else "One or more boundary examples differed from the expected decision."
         )
-        _progress(job, 2, "Checking suite cases")
+        _progress(job, 2, "Checking real bank cases")
+        if not receipt["compile_error"]:
+            if job["draft"] is not None:
+                bank = load_bank()
+            real = rule_bank_check.check(manifest, jdm, shape, bank)
+            receipt["real_bank"] = {**real, "scope": {
+                "export_sha256": job["export_id"], "case_kinds": sorted(set(source["case_kinds"])),
+            }}
+            receipt.update(passed=receipt["passed"] and real["passed"], reason=receipt["reason"] or real["reason"])
     except (GymError, KeyError, TypeError, ValueError) as error:
         receipt.update(
             passed=False,
@@ -574,7 +642,20 @@ def tick():
             ).fetchone()
             if job["state"] not in ("queued", "running"):
                 continue
-            draft, decision_sha, receipt = _advance(job)
+            def load_bank():
+                project = c.execute(
+                    """SELECT config->'v4_arrival' AS pin FROM projects.projects
+                       WHERE workspace_id=%s AND project_id=%s""",
+                    (ws["id"], job["project_id"]),
+                ).fetchone()
+                pin = (project or {}).get("pin") or {}
+                require(pin.get("export_sha256") == job["export_id"], "CONFLICT", "The arrived Setup changed.")
+                ctx = SimpleNamespace(c=c, ws=ws["id"])
+                require(bank_shape(ctx, job["project_id"], pin) == job["source"].get("fact_shape"),
+                        "CONFLICT", "The fitted bank fields changed. Retry conversion.")
+                return rule_bank_check.read(ctx, pin, job["source"]["case_kinds"])
+
+            draft, decision_sha, receipt = _advance(job, load_bank)
             try:
                 with c.transaction():
                     _save_draft(c, job, draft, decision_sha, receipt)
@@ -652,8 +733,12 @@ def qualify_suite(ctx, project, kind, dataset_sha256, cases, *, invoke=None):
     require(
         latest and latest["receipt"]["passed"], "CONFLICT", "Convert the rule before suite checks."
     )
-    gap = binding_gap(latest["draft"], bank_shape(ctx, project, pin))
+    shape = bank_shape(ctx, project, pin)
+    gap = binding_gap(latest["draft"], shape)
     require(not gap, "CONFLICT", gap)
+    rule = next(row for row in rows if row["reference"] == kind)
+    real = bank_checks(ctx, pin, shape)(latest, rule["case_kinds"])
+    require(real["passed"], "CONFLICT", real["reason"])
     require(
         cases and len({row["name"] for row in cases}) == len(cases),
         "VALIDATION_FAILED",
