@@ -41,7 +41,7 @@ from anvil.rlgym.plugins.contract import jcs
 from anvil.rlgym.projects import arrivals, export_v3, export_v4
 from anvil.rlgym.projects import service as projects
 from anvil.rlgym.scoring.basic_registry import version_registry
-from anvil.rlgym.suites import dataset_suite
+from anvil.rlgym.suites import dataset_safety, dataset_suite, trust_safety
 from anvil.rlgym.v3.archive import (
     require_writable_project,
     require_writable_runs,
@@ -255,9 +255,31 @@ def routes():
         with scope(request, ws) as ctx:
             ctx.actor.require_person()
             require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
-            require(not body, "VALIDATION_FAILED", "The dataset is already selected in the request path")
-            ctx.c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"suite:{ctx.ws}:{pid}",))
-            return ok(idempotent(ctx, request, body, lambda: dataset_suite.create(ctx, pid, dataset_id)), request, 201)
+            require(not body or (set(body) == {"expected_revision"} and type(body["expected_revision"]) is int),
+                    "VALIDATION_FAILED", "Pass the expected Trust & Safety revision")
+            dataset_safety.lock(ctx, pid)
+            return ok(idempotent(ctx, request, body, lambda: dataset_suite.create(
+                ctx, pid, dataset_id, body.get("expected_revision"),
+            )), request, 201)
+
+    @r.get(W + "/projects/{pid}/dataset-suite/{dataset_id}/trust-safety")
+    def dataset_safety_get(ws: str, pid: str, dataset_id: UUID, request: Request):
+        with scope(request, ws) as ctx:
+            ctx.actor.require_person()
+            require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
+            dataset_safety.validate_dataset(ctx, pid, dataset_id)
+            return ok({"draft": dataset_safety.draft(ctx, pid, dataset_id),
+                       "categories": trust_safety.category_options()}, request)
+
+    @r.post(W + "/projects/{pid}/dataset-suite/{dataset_id}/trust-safety")
+    def dataset_safety_update(ws: str, pid: str, dataset_id: UUID, request: Request, body: dict = Body(...)):
+        with scope(request, ws) as ctx:
+            ctx.actor.require_person()
+            require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
+            dataset_safety.lock(ctx, pid)
+            return ok(idempotent(ctx, request, body, lambda: dataset_safety.update(
+                ctx, pid, dataset_id, body,
+            )), request)
 
     @r.get(W + "/authoring-readiness/{authoring_id}/{release_id}")
     def authoring_readiness(ws: str, authoring_id: UUID, release_id: UUID, request: Request):

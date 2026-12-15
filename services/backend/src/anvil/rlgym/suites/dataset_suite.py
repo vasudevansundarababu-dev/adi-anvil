@@ -2,11 +2,13 @@
 
 from uuid import uuid4
 
+from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.catalog import datasets, environment_readiness, eval_readiness
 from anvil.rlgym.common import audit, emit, require
 from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.suites import dataset_safety
 from anvil.rlgym.v3.archive import require_writable_project
 
 DEFAULT_SCORING_PROFILE = {"id": "default", "version": 1}
@@ -50,7 +52,9 @@ def _parts(ctx, project, dataset_id):
     )
     environment, _ = environment_readiness.dataset_environment(ctx, release)
     if environment:
-        environment = {key: environment[key] for key in ("id", "version", "spec_sha256", "image_digest")}
+        environment = {
+            key: environment[key] for key in ("id", "version", "spec_sha256", "image_digest")
+        }
     data = (
         ctx.c.execute(
             """SELECT id,version,sha256,document FROM catalog.dataset_versions
@@ -80,8 +84,10 @@ def _parts(ctx, project, dataset_id):
         and verified.get("environment_digest") == environment["image_digest"]
         and verified.get("environment_spec_sha256") == environment["spec_sha256"]
         and {case["case_id"] for case in data["document"]["cases"]} == proofs.keys()
-        and all(entry["answers"] and entry.get("proof_sha256") and not entry["failures"]
-                for entry in proofs.values())
+        and all(
+            entry["answers"] and entry.get("proof_sha256") and not entry["failures"]
+            for entry in proofs.values()
+        )
     )
     evals_ready = bool(
         version
@@ -97,10 +103,12 @@ def _parts(ctx, project, dataset_id):
         "environment": {"ready": bool(environment), "pin": environment},
         "dataset": {
             "ready": dataset_ready,
-            "pin": {**{key: data[key] for key in ("id", "version", "sha256")},
-                    "readiness_sha256": proof["sha256"]} if dataset_ready else (
-                        {key: data[key] for key in ("id", "version", "sha256")} if data else None
-                    ),
+            "pin": {
+                **{key: data[key] for key in ("id", "version", "sha256")},
+                "readiness_sha256": proof["sha256"],
+            }
+            if dataset_ready
+            else ({key: data[key] for key in ("id", "version", "sha256")} if data else None),
         },
         "eval set": {
             "ready": evals_ready,
@@ -114,15 +122,29 @@ def _parts(ctx, project, dataset_id):
 def status(ctx, project, dataset_id):
     parts = _parts(ctx, project, dataset_id)
     versions = ctx.c.execute(
-        """SELECT s.id,s.version,s.suite_sha256,p.document FROM suites.suite_versions s
+        """SELECT s.id,s.version,s.suite_sha256,p.dataset_version_id,p.document FROM suites.suite_versions s
            JOIN suites.dataset_pins p ON p.suite_version_id=s.id AND p.workspace_id=s.workspace_id
            WHERE s.workspace_id=%s AND s.project_id=%s ORDER BY s.version DESC""",
         (ctx.ws, project),
     ).fetchall()
-    return {"parts": parts, "versions": versions}
+    current = dataset_safety.draft(ctx, project, dataset_id)
+    pin = dataset_safety.pin(current)
+    latest = next(
+        (row["document"] for row in versions if row["dataset_version_id"] == dataset_id), {}
+    )
+    parts[dataset_safety.PART] = {
+        "ready": not current["enabled"]
+        or (pin is not None and pin == latest.get(dataset_safety.PART)),
+        "pin": pin,
+    }
+    return {
+        "parts": parts,
+        "versions": versions,
+        "safety": {key: current[key] for key in ("enabled", "revision")},
+    }
 
 
-def create(ctx, project, dataset_id):
+def create(ctx, project, dataset_id, expected_revision=None):
     require_writable_project(ctx.c, ctx.ws, project)
     project_row = ctx.c.execute(
         """SELECT name FROM projects.projects
@@ -130,21 +152,30 @@ def create(ctx, project, dataset_id):
         (ctx.ws, project),
     ).fetchone()
     require(project_row, "NOT_FOUND", "No arrived project")
+    current = dataset_safety.draft(ctx, project, dataset_id)
+    if expected_revision is not None or current["revision"]:
+        dataset_safety.require_revision(current, expected_revision)
+    safety_pin = dataset_safety.pin(current)
+    require(
+        not current["enabled"] or safety_pin,
+        "CONFLICT",
+        "Approve the Trust & Safety prompts before saving the suite.",
+    )
     parts = _parts(ctx, project, dataset_id)
     for name, part in parts.items():
         require(part["ready"], "CONFLICT", f"The {name} part needs to be Ready.")
-    from fastapi.encoders import jsonable_encoder
-
     document = jsonable_encoder({name: part["pin"] for name, part in parts.items()})
+    if safety_pin:
+        document[dataset_safety.PART] = safety_pin
     digest = jcs_sha256(document)
     previous = ctx.c.execute(
         """SELECT s.id,s.version,s.suite_sha256 FROM suites.suite_versions s
            JOIN suites.dataset_pins p ON p.suite_version_id=s.id
            WHERE s.workspace_id=%s AND s.project_id=%s AND p.dataset_version_id=%s
-           AND s.suite_sha256=%s""",
-        (ctx.ws, project, dataset_id, digest),
+           ORDER BY s.version DESC LIMIT 1""",
+        (ctx.ws, project, dataset_id),
     ).fetchone()
-    if previous:
+    if previous and previous["suite_sha256"] == digest:
         return previous
     name = project_row["name"]
     ctx.c.execute(
@@ -168,6 +199,8 @@ def create(ctx, project, dataset_id):
             "INSERT INTO suites.suite_tasks(suite_version_id,workspace_id,task_import_id) VALUES (%s,%s,%s)",
             (identity, ctx.ws, task["id"]),
         )
+    if safety_pin:
+        dataset_safety.freeze(ctx, identity, current)
     saved = ctx.c.execute(
         """UPDATE suites.suite_versions SET state='saved', suite_sha256=%s, saved_by=%s, saved_at=now(),
                version=(SELECT coalesce(max(version),0)+1 FROM suites.suite_versions

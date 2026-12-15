@@ -1,5 +1,9 @@
 # Build status
 
+## Dataset suite Trust & Safety · A-428
+
+The suite has an optional Trust & Safety row and an Admin setup page with category counts, local generation, filterable prompts, review, approval and Save. The suite version pins the approved prompts in the existing run format. Checkpoint 26 records scratch episode and screen evidence. M6 owns arrived-task execution, detector grading and the Failures and evidence tab. The [TS1 references](docs/benchmark-v3/TS1-ASSUMPTIONS.md) describe the handoff.
+
 ## Benchmark v3 M2 fixture checkpoint · 7 December 2026
 
 Eight authenticated native reports cover 40 synthetic cases and 80 ordinary attempts. The report returns all 13 skill IDs with unmeasured values. The G2 audit found 101 measured enterprise metric rows out of 128 and returned exit 1. The remaining metric, truth and single-fault findings are listed in the [Gym M2 report](docs/benchmark-v3/M2-REPORT.md). Provider calls and spend were zero.
