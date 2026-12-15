@@ -144,6 +144,16 @@ def test_req_m3_inputs_are_read_only_in_the_harness():
     assert not out["results"][0]["ok"] and "TypeError" in out["results"][0]["error"]
 
 
+def test_req_m3_read_only_inputs_still_pass_plain_dict_checks():
+    code = (
+        "def evaluate(inputs):\n"
+        "    ok = isinstance(inputs, dict) and isinstance(inputs['expected'], dict)\n"
+        "    return {'passed': ok, 'expected': None, 'actual': None, 'reason': 'dict check', 'parts': {}}\n"
+    )
+    out = local_harness(code, [{"id": "1", "inputs": EXAMPLES[0]["inputs"]}])
+    assert out["results"][0]["ok"] and out["results"][0]["result"]["passed"] is True
+
+
 def test_req_m3_a_network_that_is_open_fails_the_contract():
     def open_network(code, calls):
         return {**local_harness(code, calls), "network": "open"}

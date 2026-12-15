@@ -9,7 +9,6 @@ import json
 import signal
 import socket
 import sys
-import types
 
 JOB = "adi.custom-eval-job.v1"
 RESULT = "adi.custom-eval-result.v1"
@@ -33,16 +32,26 @@ def network_probe():
     return "open" if any(attempts) else "blocked"
 
 
+class ReadOnlyDict(dict):
+    """A dict the code can read and test with isinstance(x, dict), but never change."""
+
+    def _refuse(self, *args, **kwargs):
+        raise TypeError("inputs are read-only")
+
+    __setitem__ = __delitem__ = __ior__ = _refuse
+    clear = pop = popitem = setdefault = update = _refuse
+
+
 def freeze(value):
     if isinstance(value, dict):
-        return types.MappingProxyType({key: freeze(item) for key, item in value.items()})
+        return ReadOnlyDict({key: freeze(item) for key, item in value.items()})
     if isinstance(value, list):
         return tuple(freeze(item) for item in value)
     return value
 
 
 def thaw(value):
-    if isinstance(value, (dict, types.MappingProxyType)):
+    if isinstance(value, dict):
         return {key: thaw(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [thaw(item) for item in value]

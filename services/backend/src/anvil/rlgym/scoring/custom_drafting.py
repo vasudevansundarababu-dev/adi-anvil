@@ -22,10 +22,10 @@ from anvil.rlgym.scoring import custom_code
 
 ROLES = ("card", "code", "explain", "examples")
 DEFAULT_MODELS = {
-    "card": "gemini-2.5-pro",
-    "code": "gemini-2.5-pro",
-    "explain": "gemini-2.5-flash",
-    "examples": "gemini-2.5-pro",
+    "card": "gemini-3.8-flash",
+    "code": "gemini-3.8-flash",
+    "explain": "gemini-3.8-flash",
+    "examples": "gemini-3.8-flash",
 }
 
 RULES = (
