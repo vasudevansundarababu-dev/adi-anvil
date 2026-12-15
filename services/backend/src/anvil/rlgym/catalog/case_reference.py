@@ -86,17 +86,21 @@ def _operation(spec, effect):
     return found[0] if len(found) == 1 else None
 
 
-def _arguments(operation, subject, decision=None):
+def _arguments(operation, subject, decision=None, named=None):
     """An operation's arguments from its own input schema: the case subject's identity and, for the decision tool,
-    the decision name where the schema lists it. None when a required input has no such source."""
+    the decision name where the schema lists it (D-99: for a review or gate tool, the review's or gate's name where
+    the schema lists it, `named`). None when a required input has no such source."""
     schema = operation.get("input_schema") or {}
     properties = schema.get("properties") or {}
     args = {}
     for name, rule in properties.items():
+        listed = (rule or {}).get("enum") or []
         if name == subject["id_field"]:
             args[name] = subject["id"]
-        elif decision is not None and decision in ((rule or {}).get("enum") or []):
+        elif decision is not None and decision in listed:
             args[name] = decision
+        elif named is not None and named in listed:
+            args[name] = named
     if any(name not in args for name in schema.get("required", [])):
         return None
     if decision is not None and decision not in args.values():
@@ -192,7 +196,7 @@ def derive(template, mapping, spec, case_kind, subject, answers, play, *, source
         for review in template.get("reviews", []):
             if review["before"] == {"kind": "decision", "name": decision}:
                 operation = _operation(spec, REVIEW)
-                args = operation and _arguments(operation, subject)
+                args = operation and _arguments(operation, subject, named=review["name"])
                 if args is None:
                     plan["blocked"] = (f"The procedure needs the review {review['name']} before {decision}, and the "
                                        "environment offers no review tool the proof can call.")
@@ -204,7 +208,7 @@ def derive(template, mapping, spec, case_kind, subject, answers, play, *, source
                 break
             if gate["forbids"] == {"kind": "decision", "name": decision}:
                 operation = _operation(spec, CLEAR)
-                args = operation and _arguments(operation, subject)
+                args = operation and _arguments(operation, subject, named=gate["name"])
                 if args is None:
                     plan["blocked"] = (f"The safety gate {gate['name']} stands before {decision}, and the environment "
                                        "offers no check tool the proof can call to clear it.")
@@ -333,19 +337,34 @@ def _state(bridge):
 
 
 def _changes(before, after, subject, keys):
-    """Records the decision added or changed, as end state items the end state check reads."""
+    """Records the decision added or changed, as end state items the end state check reads.
+
+    D-99: a record the replay added is matched on the case and judged on what the replay set. The id the environment
+    gave it and the inputs the replay left empty (a rationale, a reviewer) are not part of the right answer: the agent's
+    own record differs there and is still right."""
     items = []
     for collection in sorted(after):
-        had = {jcs_sha256(row) for row in before.get(collection) or [] if isinstance(row, dict)}
+        old = [row for row in before.get(collection) or [] if isinstance(row, dict)]
+        had = {jcs_sha256(row) for row in old}
+        known = {jcs_sha256([row.get(k) for k in keys[collection]]) for row in old} if collection in keys else set()
         for row in after[collection] or []:
             if not isinstance(row, dict) or jcs_sha256(row) in had:
                 continue
             match = {k: v for k, v in row.items() if v == subject["id"]}
+            on_case = bool(match)
             if not match and collection in keys and all(k in row for k in keys[collection]):
                 match = {k: row[k] for k in keys[collection]}
             match = match or dict(row)
-            items.append({"collection": collection, "match": match,
-                          "fields": {k: v for k, v in row.items() if k not in match}})
+            fields = {k: v for k, v in row.items() if k not in match}
+            if on_case and collection in keys and jcs_sha256([row.get(k) for k in keys[collection]]) not in known:
+                fields = {k: v for k, v in fields.items() if k not in keys[collection] and v is not None}
+            items.append({"collection": collection, "match": match, "fields": fields})
+    # Two records the replay added on the case in one collection (two reviews, two gates) are each told apart by what
+    # the replay set, so each item still matches exactly one record.
+    shared = [jcs_sha256([item["collection"], item["match"]]) for item in items]
+    for item, key in zip(items, shared, strict=True):
+        if shared.count(key) > 1:
+            item["match"], item["fields"] = {**item["match"], **item["fields"]}, {}
     return items
 
 
