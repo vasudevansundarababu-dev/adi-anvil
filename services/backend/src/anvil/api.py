@@ -255,6 +255,9 @@ def rlgym_startup():
     registry.start_catchup()
     environment_readiness.start()
     rule_studio.start()
+    from anvil.rlgym.judge import link as judge_link
+
+    judge_link.start()
     start_runner()
     start_verification_runner()
     start_action_runner()

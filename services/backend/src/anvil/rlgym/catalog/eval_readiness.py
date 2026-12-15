@@ -202,6 +202,10 @@ def _advance(job):
     _record(job, progress)
     compiled, entries = _snapshot(job)
     resolve_rules(work, compiled["template"]["setup_needs"], entries)
+    # M4: each wording item gets its judge version, calibration sets and the SME's labelling batch.
+    from anvil.rlgym.judge.readiness import prepare as prepare_judges
+
+    prepare_judges(job, work, compiled, entries)
     progress.update(completed=1, stage="Checking plan rules")
     _record(job, progress)
     try:

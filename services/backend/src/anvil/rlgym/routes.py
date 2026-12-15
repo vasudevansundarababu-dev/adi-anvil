@@ -1326,4 +1326,53 @@ def routes():
         with scope(request, ws) as ctx:
             return ok(custom_code.notebook_run(ctx, eid, version, body), request)
 
+    # ---- M4: LLM judges (wording), calibration and approval. All M4 routes are in this one block. ----
+    from anvil.rlgym.judge import calibration as judge_calibration
+    from anvil.rlgym.judge import readiness as judge_readiness
+    from anvil.rlgym.judge.families import JUDGE_FAMILIES
+    from anvil.rlgym.judge.providers import live_judge
+
+    def _judge_admin(ctx):
+        ctx.actor.require_person()
+        require(ctx.actor.profile == "admin", "FORBIDDEN", "Admin only")
+
+    @r.get(W + "/judges")
+    def judges_list(ws: str, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(judge_readiness.judges_view(ctx), request)
+
+    @r.get(W + "/judges/{jid}")
+    def judge_detail(ws: str, jid: UUID, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(judge_readiness.judge_view(ctx, jid), request)
+
+    @r.post(W + "/judges/{jid}/calibrations", status_code=201)
+    def judge_calibrate(ws: str, jid: UUID, request: Request, body: dict = Body(...)):
+        """Run calibration for one judge family (calibration calls are always on; owner, 14 Dec)."""
+        with scope(request, ws) as ctx:
+            _judge_admin(ctx)
+            family = body.get("family")
+            require(family in JUDGE_FAMILIES, "VALIDATION_FAILED", "family must be anthropic or google")
+            version = ctx.c.execute(
+                "SELECT * FROM catalog.judge_versions WHERE workspace_id=%s AND id=%s", (ctx.ws, jid)
+            ).fetchone()
+            require(version, "NOT_FOUND", "Judge version not found")
+
+            def run():
+                row = judge_calibration.calibrate(
+                    ctx.c, ctx.ws, version, family, live_judge(family), ctx.actor.name
+                )
+                return {"id": row["id"], "passed": row["passed"], "receipt": row["receipt"]}
+
+            return ok(idempotent(ctx, request, {"jid": str(jid), **body}, run), request, 201)
+
+    @r.post(W + "/judges/{jid}/approve")
+    def judge_approve(ws: str, jid: UUID, request: Request, body: dict = Body(default_factory=dict)):
+        with scope(request, ws) as ctx:
+            def run():
+                row = judge_calibration.approve(ctx, jid)
+                return {"approved_by": row["actor_name"], "at": row["created_at"]}
+
+            return ok(idempotent(ctx, request, {"jid": str(jid)}, run), request)
+
     return r

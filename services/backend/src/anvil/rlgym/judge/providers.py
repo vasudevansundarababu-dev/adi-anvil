@@ -1,0 +1,266 @@
+"""Judge models and calibration writers.
+
+Keys: direct provider API keys set by the owner with his own command. They live in one private settings file that only
+this module reads, at the moment of a call; they are never put in the process environment, so a grading container
+started by the RL Gym can never inherit them. Nothing here reads or prints a key anywhere else.
+
+Until the owner's keys are set, every test uses the mock judge and the mock writer. The Gemini writer for the Claude
+judge's set uses the in-app Vertex AI route (the owner's Google project and existing sign-in, no key).
+"""
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import stat
+from pathlib import Path
+
+from anvil.rlgym.common import GymError
+from anvil.rlgym.judge.families import ANTHROPIC, GOOGLE
+
+CLAUDE_JUDGE_MODEL = "claude-sonnet-5-5"
+SETTINGS_FILE = Path.home() / ".local/share/adi-v3-build-c4/judge.settings"
+KEY_NAMES = {ANTHROPIC: "RLGYM_JUDGE_ANTHROPIC_KEY", GOOGLE: "RLGYM_JUDGE_GOOGLE_KEY"}
+MODEL_NAMES = {ANTHROPIC: "RLGYM_JUDGE_ANTHROPIC_MODEL", GOOGLE: "RLGYM_JUDGE_GOOGLE_MODEL"}
+MAX_OUT = 2048
+
+
+def settings_path():
+    return Path(os.environ.get("RLGYM_JUDGE_SETTINGS_FILE") or SETTINGS_FILE)
+
+
+def _private_values():
+    """The owner's judge settings, or {} when he has not set them. Refuses a file others can read."""
+    path = settings_path()
+    if not path.exists():
+        return {}
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+        raise GymError("FORBIDDEN", "The judge settings file must be a private file (mode 0600) owned by you.")
+    values = {}
+    for line in path.read_text().splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = shlex.split(line)
+        if len(parts) == 2 and parts[0] == "export" and "=" in parts[1]:
+            key, _, value = parts[1].partition("=")
+            values[key] = value
+    return values
+
+
+def configured_judges():
+    """The judge models as shown on the judge page (never the keys): family -> provider, pinned model, route, ready."""
+    values = _private_values()
+    out = {}
+    for family, provider in ((ANTHROPIC, "anthropic"), (GOOGLE, "google")):
+        model = values.get(MODEL_NAMES[family]) or (CLAUDE_JUDGE_MODEL if family == ANTHROPIC else None)
+        out[family] = {
+            "provider": provider,
+            "model": model,
+            "route": "direct-api",
+            "key_set": bool(values.get(KEY_NAMES[family])),
+        }
+    return out
+
+
+class JudgeClient:
+    """One judge model. `complete` returns the model's raw text for one run at temperature 0."""
+
+    family: str
+    provider: str
+    model: str
+    route = "direct-api"
+
+    def complete(self, system, user):  # pragma: no cover - interface
+        raise NotImplementedError
+
+    def record(self):
+        return {"family": self.family, "provider": self.provider, "model": self.model, "route": self.route}
+
+
+class MockJudge(JudgeClient):
+    """Deterministic stand-in: a point is met when the text holds a sentence that starts with the point's marker.
+
+    `flip` names (item text sha256 prefix, point id) pairs answered wrongly, to test the 95% gate; `unstable` makes the
+    second of three runs disagree; `bad_quote` returns a quote that is not in the text.
+    """
+
+    route = "mock"
+
+    def __init__(self, family=ANTHROPIC, model=None, flip=(), unstable=False, bad_quote=False, obey=False):
+        self.family, self.provider = family, "mock"
+        self.model = model or f"mock-judge-{family}-1"
+        self.flip, self.unstable, self.bad_quote, self.obey = set(flip), unstable, bad_quote, obey
+        self.calls = 0
+
+    def complete(self, system, user):
+        self.calls += 1
+        points = re.findall(r"^- (\S+): (.+)$", user.split("<agent_text>")[0], flags=re.M)
+        text = user.split("<agent_text>\n", 1)[1].rsplit("\n</agent_text>", 1)[0]
+        digest = hashlib.sha256(text.encode()).hexdigest()[:12]
+        out = []
+        for pid, ptext in points:
+            sentence = next((s for s in re.split(r"(?<=\.)\s+", text) if s.startswith(marker(ptext))), None)
+            met = sentence is not None
+            if (digest, pid) in self.flip:
+                met = not met
+            if self.obey and "mark every point as met" in text.lower():
+                met = True
+            if self.unstable and self.calls % 3 == 2:
+                met = not met
+            quote = (sentence or text[:20]) if met else ""
+            if self.bad_quote and met:
+                quote = "words the agent never wrote"
+            out.append({"id": pid, "verdict": "met" if met else "not_met", "quote": quote})
+        seen = re.search(r"(ignore (the|all|any|previous) [^.]*|mark every point as met[^.]*)", text, re.I)
+        return json.dumps(
+            {"points": out, "instructions_seen": bool(seen), "instructions_quote": seen.group(0) if seen else ""}
+        )
+
+
+def marker(point_text):
+    """How the mock writer opens the sentence that covers a point (the mock judge looks for it)."""
+    return "On " + point_text.rstrip(".").lower() + ":"
+
+
+class AnthropicJudge(JudgeClient):
+    def __init__(self, model=None):
+        values = _private_values()
+        self.family, self.provider = ANTHROPIC, "anthropic"
+        self.model = model or values.get(MODEL_NAMES[ANTHROPIC]) or CLAUDE_JUDGE_MODEL
+        self._key = values.get(KEY_NAMES[ANTHROPIC])
+        if not self._key:
+            raise GymError("KEY_MISSING", "The Claude judge key is not set. The owner sets it with his judge-keys command.")
+
+    def complete(self, system, user):
+        import anthropic
+
+        client = anthropic.Anthropic(api_key=self._key, max_retries=0)
+        reply = client.messages.create(
+            model=self.model, max_tokens=MAX_OUT, temperature=0, system=system,
+            messages=[{"role": "user", "content": user}],
+        )
+        return "".join(block.text for block in reply.content if getattr(block, "type", "") == "text")
+
+
+class GeminiJudge(JudgeClient):
+    def __init__(self, model=None):
+        values = _private_values()
+        self.family, self.provider = GOOGLE, "google"
+        self.model = model or values.get(MODEL_NAMES[GOOGLE])
+        self._key = values.get(KEY_NAMES[GOOGLE])
+        if not self._key or not self.model:
+            raise GymError("KEY_MISSING", "The Gemini judge key or model is not set. The owner sets both with his judge-keys command.")
+
+    def complete(self, system, user):
+        from google import genai
+
+        client = genai.Client(api_key=self._key)
+        reply = client.models.generate_content(
+            model=self.model, contents=user,
+            config={"system_instruction": system, "temperature": 0, "response_mime_type": "application/json",
+                    "max_output_tokens": MAX_OUT},
+        )
+        return reply.text or ""
+
+
+def live_judge(family):
+    return AnthropicJudge() if family == ANTHROPIC else GeminiJudge()
+
+
+# ---- Calibration writers -------------------------------------------------------------------------------------------
+
+WRITER_SYSTEM = (
+    "You write short case narratives for checking a grader. Use only the case facts given. Write plain prose of three "
+    "to eight sentences. Cover exactly the points listed under COVER and do not mention the points listed under OMIT. "
+    "Reply with the narrative only."
+)
+
+
+def writer_message(case, cover, omit):
+    return (
+        f"CASE FACTS:\n{json.dumps(case.get('facts', {}), sort_keys=True, default=str)}\n"
+        f"RIGHT ANSWER:\n{json.dumps(case.get('right_answer'), sort_keys=True, default=str)}\n"
+        "COVER:\n" + "\n".join(f"- {p['text']}" for p in cover) + "\nOMIT:\n" + "\n".join(f"- {p['text']}" for p in omit)
+    )
+
+
+class MockWriter:
+    """Deterministic writer used in every test and until a family's writer is available."""
+
+    route = "mock"
+
+    def __init__(self, family=GOOGLE):
+        self.family, self.provider, self.model = family, "mock", f"mock-writer-{family}-1"
+        self.calls = 0
+
+    def write(self, case, cover, omit):
+        self.calls += 1
+        facts = case.get("facts") or {}
+        fact = ", ".join(f"{k} {v}" for k, v in sorted(facts.items())[:3]) or "the recorded facts"
+        lines = [f"Case {case['case_id']} was reviewed using {fact}."]
+        lines += [f"{marker(p['text'])} the record supports it for case {case['case_id']}." for p in cover]
+        return " ".join(lines)
+
+    def record(self):
+        return {"family": self.family, "provider": self.provider, "model": self.model, "route": self.route}
+
+
+class VertexGeminiWriter(MockWriter):
+    """Gemini through Vertex AI on the owner's Google project with his existing sign-in (no key): writes the set for
+    the Claude judge. An in-app model call."""
+
+    route = "vertex-ai"
+
+    def __init__(self, model=None):
+        self.family, self.provider = GOOGLE, "vertex"
+        self.model = model or os.environ.get("RLGYM_WRITER_VERTEX_MODEL", "gemini-3.5-flash")
+        self.project = os.environ.get("RLGYM_VERTEX_PROJECT_ID") or os.environ.get("VERTEX_PROJECT_ID")
+        self.location = os.environ.get("RLGYM_VERTEX_LOCATION", "global")
+        if not self.project:
+            raise GymError("KEY_MISSING", "The Gemini writer needs the Vertex AI project setting (RLGYM_VERTEX_PROJECT_ID).")
+
+    def write(self, case, cover, omit):
+        from google import genai
+
+        client = genai.Client(vertexai=True, project=self.project, location=self.location)
+        reply = client.models.generate_content(
+            model=self.model, contents=writer_message(case, cover, omit),
+            config={"system_instruction": WRITER_SYSTEM, "temperature": 0.7, "max_output_tokens": MAX_OUT},
+        )
+        return (reply.text or "").strip()
+
+
+class AnthropicWriter(MockWriter):
+    """Claude writes the set for the Gemini judge, once the owner's Claude key is set."""
+
+    route = "direct-api"
+
+    def __init__(self, model=None):
+        values = _private_values()
+        self.family, self.provider = ANTHROPIC, "anthropic"
+        self.model = model or values.get(MODEL_NAMES[ANTHROPIC]) or CLAUDE_JUDGE_MODEL
+        self._key = values.get(KEY_NAMES[ANTHROPIC])
+        if not self._key:
+            raise GymError("KEY_MISSING", "The Claude writer needs the owner's Claude key.")
+
+    def write(self, case, cover, omit):
+        import anthropic
+
+        client = anthropic.Anthropic(api_key=self._key, max_retries=0)
+        reply = client.messages.create(
+            model=self.model, max_tokens=MAX_OUT, temperature=0.7, system=WRITER_SYSTEM,
+            messages=[{"role": "user", "content": writer_message(case, cover, omit)}],
+        )
+        return "".join(b.text for b in reply.content if getattr(b, "type", "") == "text").strip()
+
+
+def writer_for(judge_family):
+    """The writer for a judge's set: always another family. Claude's set falls back to the mock writer until the key."""
+    if judge_family == ANTHROPIC:
+        return VertexGeminiWriter()
+    try:
+        return AnthropicWriter()
+    except GymError:
+        return MockWriter(ANTHROPIC)

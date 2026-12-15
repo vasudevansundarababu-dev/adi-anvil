@@ -7,6 +7,7 @@ import PluginsPanel from './Plugins';
 import { GymApiError, get, send, short, startAction, when, wsBase } from './api';
 import { Keys, Models } from './Models';
 import { PageHelp } from './help';
+import { Judges } from './Judges';
 import { CompiledChecks, type CompiledTemplateView } from './CompiledChecks';
 import { CustomCodeList, CustomEvaluatorPage, CustomNotebook } from './CustomCode';
 import { EnvironmentReadiness } from './EnvironmentReadiness';
@@ -46,6 +47,7 @@ export default function Admin({ parts }: { parts: string[] }) {
     ['evaluators', 'Evaluators'],
     ['custom-code', 'Custom code'],
     ['templates', 'Templates'],
+    ['judges', 'LLM judges'],
     ['users', 'Users'],
     ['runner', 'Runner'],
   ].map(([key, label]) => ({ key, label, href: `/gym/admin/${key}` }));
@@ -61,6 +63,7 @@ export default function Admin({ parts }: { parts: string[] }) {
   else if (section === 'templates' && parts[1])
     body = <TemplatePage tid={parts[1]} version={parts[2] ?? '1'} />;
   else if (section === 'templates') body = <Templates />;
+  else if (section === 'judges') body = <Judges parts={parts.slice(1)} />;
   else if (section === 'users') body = <Users />;
   else if (section === 'runner') body = <Runner />;
   else if (section === 'keys') body = <Keys />;
@@ -70,7 +73,7 @@ export default function Admin({ parts }: { parts: string[] }) {
     <main className="page">
       <h2>Admin</h2>
       <Tabs items={tabs} current={section} />
-      {section !== 'models' && <PageHelp page={`admin-${section}`} />}
+      {section !== 'models' && section !== 'judges' && <PageHelp page={`admin-${section}`} />}
       {body}
     </main>
   );
