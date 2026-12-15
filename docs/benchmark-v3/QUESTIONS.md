@@ -124,3 +124,38 @@ credential selection with the owner. P24 keeps browser checks local.
 **A-412 decision.** Build and verify with fixtures. The owner runs the
 build-only peer provisioning step. Build credential setup and rollout remain
 with the owner and coordinator.
+
+## Q-I9-CASE-VARIATION · A-423 M5 decision needed
+
+For M5, should the existing Synthetic Bank `subject_party_id` be the
+authoritative variation key for the teach, check and locked-test split?
+If so, should dataset Save refuse a case whose authoritative grouping cannot
+be resolved, including a case without a subject or with multiple relevant
+parties? If the grouping uses another identity, please name its source.
+
+REQ-G03 requires rejection when a variation crosses splits. The Studio suite
+schema at `contracts/schemas/shared/suite.v1.schema.json:256–282` requires a
+nonempty variation for every case, and `contracts/shared_rules.py:329–337`
+enforces one split per variation. The existing peer response at
+`api/utility/releases/v4_peer_routes.py:223–255` uses
+`api/utility/synthetic_bank/reads.py:112–143`, which returns
+`subject_party_id`. The canonical case root at
+`simulator/src/adi_simulator/domain_models/banking-canonical.v4.json:287–306`
+makes that reference optional and has no variation field. EVALS-DESIGN
+section 11b calls one variation per customer a proposed answer. A-423 leaves
+the decision open and directs a stop when M5 depends on it.
+
+Source search on Studio build head `05d9394` and RL Gym build head `a4fbf574`:
+
+```sh
+git grep -n -E 'variation|subject_party_id|suite_cases' 05d9394 -- api/utility/synthetic_bank/reads.py api/utility/releases/v4_peer_routes.py contracts/schemas/shared/suite.v1.schema.json contracts/shared_rules.py simulator/src/adi_simulator/domain_models/banking-canonical.v4.json
+git grep -n -E 'case_variation|variation_id|group_by_customer|variation.*split|split.*variation' a4fbf574 -- 'services/backend/src/anvil/rlgym/*.py' docs/benchmark-v3/QUESTIONS.md
+```
+
+An immutable dataset version and its suite need the grouping at save time to
+prove the split. The M5 build and scratch acceptance are pending the decision.
+
+**Principles check.** P7–P11 keep case identity in the bank and the split in
+the dataset tied by the suite. P13 and P15 retain person-attributed product
+actions and rule-derived case evidence. P16 and P20 require a generic rule
+verified against the contract. P21–P22 preserve the scope of A-423.
