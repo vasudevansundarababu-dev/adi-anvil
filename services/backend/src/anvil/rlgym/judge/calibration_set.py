@@ -227,7 +227,7 @@ def batch_request(set_row, version, kind, authoring_project_id, task_ids, items,
         "points": [{"id": p["id"], "text": p["text"]} for p in document["points"]],
         "items": [
             {"item_id": i["item_id"], "narrative": i["narrative"], "narrative_sha256": i["narrative_sha256"],
-             "source_note": i["source"]["note"]}
+             "source_note": i["source"]["note"][:1000]}
             for i in items
         ],
     }

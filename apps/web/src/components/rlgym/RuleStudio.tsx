@@ -13,7 +13,7 @@ const DecisionEditor = dynamic(() => import('./RuleDecisionEditor').then((module
   loading: () => <p>Loading JDM editor…</p>,
 });
 
-type Status = 'Needs converting' | 'Converting' | 'Awaiting approval' | 'Ready, reused' | 'Blocked';
+type Status = 'Needs converting' | 'Converting' | 'Awaiting approval' | 'Ready, reused' | 'Blocked' | 'Judged by the LLM judge';
 type Example = {
   name: string; input: unknown; expected: unknown; result?: unknown; error?: string; passed: boolean;
   trace?: { id: string; node: string; row: number | null }[];
@@ -21,6 +21,7 @@ type Example = {
 type BoundaryExample = Pick<Example, 'name' | 'input' | 'expected'>;
 type Rule = {
   reference: string; steps: string[]; status: Status; gap?: string;
+  judge_points?: { step: string; text: string; quote: string; calibration: string }[];
   real_bank?: { run: number; outputs: { result: string; count: number }[] };
   source?: { text: string; document: string; section: string | null; text_sha256: string };
   job?: { progress: { completed?: number; total?: number; stage?: string } };
@@ -37,7 +38,7 @@ type Studio = { export_sha256: string; rules: Rule[] };
 function RuleStatus({ rule }: { rule: Rule }) {
   return (
     <>
-      <Badge state={rule.status === 'Ready, reused' ? 'ready' : rule.status === 'Blocked' ? 'blocked' : 'draft'} label={rule.status} />
+      <Badge state={rule.status === 'Ready, reused' || (rule.judge_points?.length && rule.revision?.approved_at) ? 'ready' : rule.status === 'Blocked' ? 'blocked' : 'draft'} label={rule.status} />
       {rule.job ? <div>
         <small>{rule.job.progress.stage ?? 'Waiting to start'}</small>
         <progress aria-label={`Converting ${rule.reference}`} value={rule.job.progress.completed ?? 0} max={rule.job.progress.total ?? 3} />
@@ -95,6 +96,7 @@ function RulePage({ rule, root, dataPath, path, exportSha, reload }: {
   const revision = rule.revision;
   const code = revision?.draft.jdm?.nodes.some((node) => node.type === 'functionNode');
   const busy = pending || rule.status === 'Converting';
+  const judgment = rule.status === 'Judged by the LLM judge';
 
   async function act(action: string, more: Record<string, unknown> = {}) {
     setPending(true);
@@ -163,8 +165,17 @@ function RulePage({ rule, root, dataPath, path, exportSha, reload }: {
           </div>
         </section>}
       </div>
+      {judgment && <section aria-label="Judge points">
+        <h4>Judge points</h4>
+        <div className="table-wrap"><table>
+          <thead><tr><th>Step</th><th>What the judge checks</th><th>Policy excerpt</th><th>Calibration</th></tr></thead>
+          <tbody>{rule.judge_points?.map((point) => <tr key={JSON.stringify([point.step, point.text])}>
+            <td>{point.step}</td><td>{point.text}</td><td>{point.quote}</td><td>{point.calibration}</td>
+          </tr>)}</tbody>
+        </table></div>
+      </section>}
       {code && <p><Badge state="draft" label="Contains code" /> {revision?.reviewed_by ? `Reviewed by ${revision.reviewed_by}` : 'A second person must review the code.'}</p>}
-      {revision && <>
+      {revision && !judgment && <>
         <h4>Examples run on ZEN</h4>
         {revision.receipt.compile_error && <p>{revision.receipt.compile_error}</p>}
         {revision.receipt.examples?.length ? <Examples examples={revision.receipt.examples} /> : null}
@@ -179,7 +190,8 @@ function RulePage({ rule, root, dataPath, path, exportSha, reload }: {
         </details>
       </>}
       <div className="row">
-        {rule.source && (!revision || (!revision.draft.jdm && !revision.draft.missing) || rule.status === 'Blocked') && <Button className="primary" disabled={busy} onClick={() => void act('convert')}>
+        {rule.source && (!revision || rule.status === 'Blocked' || (judgment && !revision.approved_at) ||
+          (!judgment && !revision.draft.jdm && !revision.draft.missing)) && <Button className="primary" disabled={busy} onClick={() => void act('convert')}>
           {revision ? 'Retry conversion' : 'Convert rule'}
         </Button>}
         {revision?.draft.jdm && !editing && <Button disabled={busy} onClick={() => {
@@ -188,7 +200,7 @@ function RulePage({ rule, root, dataPath, path, exportSha, reload }: {
           setExampleError('');
           setEditing(true);
         }}>Edit in JDM editor</Button>}
-        {rule.status === 'Awaiting approval' && !rule.gap && !editing && <>
+        {(rule.status === 'Awaiting approval' || (judgment && !revision?.approved_at && !!rule.judge_points?.length)) && !rule.gap && !editing && <>
           {code && !revision?.reviewed_by && <Button disabled={busy} onClick={() => setConfirmation('code-review')}>Review code</Button>}
           <Button className="primary" disabled={busy || Boolean(code && !revision?.reviewed_by)} onClick={() => setConfirmation('approve')}>Approve rule</Button>
         </>}

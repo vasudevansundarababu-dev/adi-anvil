@@ -63,6 +63,10 @@ def status(ctx, project_id, dataset_id=None):
     if job and job["state"] in {"queued", "running"}:
         return {"version": None, "job": job}
     version = _eval_set(pin)
+    if version and job and version["id"] == job["eval_set_id"]:
+        receipt = job.get("receipt") or {}
+        if receipt.get("mapping") and job["sha256"] == jcs_sha256(receipt):
+            version = {**version, "mapping": receipt["mapping"]}
     return {
         "version": version,
         "job": job if version and job and version["id"] == job["eval_set_id"] else None,
@@ -228,7 +232,7 @@ def _record(job, progress, receipt=None):
         )
 
 
-def _check_dataset(job, progress, work):
+def _check_dataset(job, progress, work, judgment_refs):
     from anvil.rlgym.catalog import dataset_proof, environment_readiness
     from anvil.rlgym.common import Actor, Ctx
 
@@ -256,7 +260,8 @@ def _check_dataset(job, progress, work):
         def report(stage, count):
             _record(job, {**progress, "stage": f"{stage} ({count}/{len(data['document']['cases'])})"})
 
-        proof, issues = dataset_proof.dataset(ctx, project, data, environment, report)
+        proof, issues = dataset_proof.dataset(ctx, project, data, environment, report,
+                                              judgment_refs=judgment_refs)
     checked = {item["reference"] for item in issues}
     checked.update(ref for case in proof["receipt"]["cases"] for ref in case["answers"])
     remaining = [
@@ -267,18 +272,25 @@ def _check_dataset(job, progress, work):
 
 
 def _advance(job):
+    from anvil.rlgym.catalog import rule_studio
+    from anvil.rlgym.judge import readiness as judge
+
     version = job["eval_set"]
+    compiled, entries = _snapshot(job)
+    with system_scope(job["workspace_id"]) as c:
+        sources = rule_studio._source_rows(compiled["template"], entries)
+        judgment = judge.approved_points(c, job["workspace_id"], job["project_id"], job["export_id"], sources)
+    mapping = judge.map_judgment(version["mapping"], judgment) if judgment else version["mapping"]
     checks, work = assess_mapping(
-        version["mapping"], {row["sha256"]: row for row in version_registry()}
+        mapping, {row["sha256"]: row for row in version_registry()}
     )
     progress = {"completed": 0, "total": len(checks) + 3, "stage": "Loading pinned evaluators"}
     _record(job, progress)
-    compiled, entries = _snapshot(job)
     resolve_rules(work, compiled["template"]["setup_needs"], entries)
-    # M4: each wording item gets its judge version, calibration sets and the SME's labelling batch.
-    from anvil.rlgym.judge.readiness import prepare as prepare_judges
-
-    prepare_judges(job, work, compiled, entries, check_only=bool(job.get("dataset_version_id")))
+    judge.prepare(job, work, compiled, entries, check_only=bool(job.get("dataset_version_id")))
+    if judgment:
+        by_step = {row["step"]: row for row in work if row.get("judge_points")}
+        mapping = [by_step[row["step"]] if row.get("judge_points") else row for row in mapping]
     progress.update(completed=1, stage="Checking plan rules")
     _record(job, progress)
     try:
@@ -311,7 +323,7 @@ def _advance(job):
         _record(job, progress)
         qualifications[digest] = qualify(row)
         progress["completed"] += 1
-    for item in version["mapping"]:
+    for item in mapping:
         check = qualifications.get(item["evaluator_sha256"])
         if check and (not check["passed"] or not check["examples_confirmed"]):
             reason = (
@@ -321,7 +333,8 @@ def _advance(job):
             )
             work.append({**item, "status": "Blocked", "gap": reason})
     custom_code.resolve(job["workspace_id"], version["revision_id"], work, qualifications)
-    proof, work = _check_dataset(job, progress, work)
+    judgment_refs = {ref for points in judgment.values() for ref in judge.rule_refs(points)}
+    proof, work = _check_dataset(job, progress, work, judgment_refs)
     dataset_ready = bool(proof and all(
         case.get("proof_sha256") for case in proof["receipt"]["cases"]
     ))
@@ -335,6 +348,7 @@ def _advance(job):
         "export_sha256": job["export_id"],
         "eval_set_id": version["id"],
         "eval_set_sha256": version["sha256"],
+        **({"mapping": mapping} if judgment else {}),
         "qualifications": qualifications,
         "work": work,
         "plan": plan,

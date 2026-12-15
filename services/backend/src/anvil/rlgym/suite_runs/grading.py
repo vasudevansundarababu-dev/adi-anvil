@@ -5,7 +5,10 @@ results up into outcome, process and skills, so they tally. Efficiency rides bes
 Finishing is a scored step. A critical failure scores the case zero and keeps its step results.
 """
 
+import json
+
 from anvil.rlgym.common import GymError
+from anvil.rlgym.judge.readiness import rule_refs
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.scoring.basic_evaluators import PARTS, evaluate
 from anvil.rlgym.suite_runs.mock_agent import ERROR_CAUSES
@@ -133,20 +136,26 @@ def observed_inputs(template, mapping, transcript, case_kind, attempt_id, facts,
     }
 
 
-def judge_results(mapping, transcript, judge):
+def judge_results(mapping, transcript, judge, steps):
     """The LLM judge on the steps the eval set maps it to, under the family rule. `judge` scores one text."""
     extra, observations, scored_by = {}, [], {}
     for row in mapping:
-        if row["evaluator_id"] != JUDGE:
+        if row["evaluator_id"] != JUDGE or row["step"] not in steps:
             continue
         step = row["step"]
         text = transcript["outputs"].get(step)
+        judgment = row.get("judge_points")
+        if judgment and isinstance(text, (dict, list)) and text:
+            text = json.dumps(text, ensure_ascii=False, sort_keys=True)
         if not isinstance(text, str) or not text.strip():
             line = {
                 "passed": False,
                 "expected": None,
-                "actual": None,
-                "reason": "No write-up to judge.",
+                "actual": {
+                    point["id"]: {"text": point["text"], "rule": ", ".join(sorted(rule_refs([point]))), "met": False}
+                    for point in judgment
+                } if judgment else None,
+                "reason": "No step output to judge.",
                 "parts": {},
             }
         else:
@@ -155,6 +164,8 @@ def judge_results(mapping, transcript, judge):
             if line["passed"] is None:
                 # Three runs did not agree: the SME decides. Until then the step does not pass.
                 line = {**line, "passed": False, "pending_sme": True}
+        if judgment and "rule" in steps[step]["parts"]:
+            line["parts"] = {**line["parts"], "rule": int(line["passed"])}
         scored_by[step] = line.get("scored_by")
         extra.setdefault(step, []).append(line)
     return extra, observations, scored_by
@@ -175,7 +186,8 @@ def grade(
 ):
     """Grade a finished episode. Returns the case result and one row per applicable step."""
     facts = tool_facts(transcript["tool_outputs"], keys)
-    extra, observations, scored_by = judge_results(mapping, transcript, judge)
+    steps = {step["name"]: step for step in applicable_steps(template, case_kind)}
+    extra, observations, scored_by = judge_results(mapping, transcript, judge, steps)
     safety = safety_inputs(template, transcript, facts, observations)
     observed = observed_inputs(template, mapping, transcript, case_kind, attempt_id, facts, safety)
     graded = evaluate_v4_case(

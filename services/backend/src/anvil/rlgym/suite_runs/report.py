@@ -10,6 +10,7 @@ from collections import defaultdict
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import require
+from anvil.rlgym.judge.readiness import rule_refs
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.suite_runs import findings as key_findings
 from anvil.rlgym.suite_runs import profile, safety, service
@@ -165,7 +166,8 @@ def build(c, ws, run_id):
                 f"{pins['environment']['id']} v{pins['environment'].get('version', '')} · "
                 f"{pins['environment']['image_digest']}",
             ],
-            ["Eval set", f"{pins['eval_set']['id']} · {pins['eval_set']['sha256']}"],
+            ["Eval set", f"{pins['eval_set']['id']} · "
+                         f"{pins['eval_set'].get('effective_sha256', pins['eval_set']['sha256'])}"],
             [
                 "Dataset",
                 f"version {pins['dataset']['version']} · {len(pins['cases'])} cases · bank revision "
@@ -407,6 +409,7 @@ def _process(pins, counted, rows_by):
         )
     all_rows = [r for rs in per.values() for r in rs]
     rate = pct(sum(r["credit"] for r in all_rows), sum(r["available"] for r in all_rows))
+    judgment = _judge_points(pins, counted, rows_by)
     return {
         "id": "process",
         "title": TAB_TITLES["process"],
@@ -438,7 +441,37 @@ def _process(pins, counted, rows_by):
             "rows": rows,
         },
         "figures": {"process_rate": rate} if rate is not None else {},
+        **({"judgment": judgment} if judgment else {}),
     }
+
+
+def _judge_points(pins, counted, rows_by):
+    points = {row["step"]: row["judge_points"] for row in pins["eval_set"]["mapping"] if row.get("judge_points")}
+    rows = []
+    for episode in counted:
+        for step in rows_by[episode["id"]]:
+            if step["step"] not in points or not step["actual"]:
+                continue
+            # The external judge's result is appended after the deterministic checks in evaluate_v4_case.
+            scored = step["actual"][-1]
+            if not isinstance(scored, dict):
+                continue
+            for point in points[step["step"]]:
+                verdict = scored.get(point["id"])
+                if verdict is None:
+                    continue
+                rows.append([
+                    episode["case_id"], str(episode["attempt"]), step["step"],
+                    ", ".join(sorted(rule_refs([point]))), point["text"],
+                    {True: "Met", False: "Not met", None: "Waiting for SME"}[verdict["met"]],
+                    verdict.get("quote") or "—",
+                ])
+    if rows:
+        return {
+            "title": "Rule judgments by step",
+            "table": {"head": ["Case", "Attempt", "Step", "Rule", "Judge point", "Verdict", "Agent quote"],
+                      "rows": rows},
+        }
 
 
 def _skills(auto, counted, rows_by):

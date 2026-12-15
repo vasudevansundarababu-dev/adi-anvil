@@ -112,7 +112,10 @@ def _parts(ctx, project, dataset_id):
         },
         "eval set": {
             "ready": evals_ready,
-            "pin": {"id": version["id"], "sha256": version["sha256"]} if version else None,
+            "pin": {
+                "id": version["id"], "sha256": version["sha256"],
+                **({"readiness_sha256": job["sha256"]} if receipt.get("mapping") and evals_ready else {}),
+            } if version else None,
             "work": receipt.get("work", []) if receipt else [],
         },
         "scoring profile": {"ready": True, "pin": DEFAULT_SCORING_PROFILE},

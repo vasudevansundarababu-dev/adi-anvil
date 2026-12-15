@@ -2807,3 +2807,7 @@ Checkpoint 23 records the scratch results and outstanding owner actions.
 ### D-88 Rule Studio bank values and real case checks
 
 Rule Studio sends Authoring field counts, code lists and identifier patterns from the fitted bank projection. The check receipt includes output counts for up to 30 bank cases run in offline ZEN. Readiness rechecks older approvals against the scoped bank while preserving the review history. Checkpoint 27 records the isolated verification and the Authoring error-handling evidence.
+
+### D-89 judgment rules
+
+Rule Studio registers policy-backed judge points against the arrived project and cited steps. Make evals ready creates M4 calibration sets and includes evaluator 13 once each point clears the 95% gate. The saved suite pins the readiness receipt and judge version. Mock runs show the points, verdicts and agent quotes in the Process tab. Checkpoint 28 records scratch verification and the existing case-reference dependency.

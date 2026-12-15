@@ -22,7 +22,8 @@ type Table = { head: string[]; rows: string[][] };
 type Behind = { episode_id: string; case_id: string; attempt: number; step: string; credit: number;
   available: number; passed: boolean | null };
 type Tab = { id: string; title: string; line: string; chart: ChartSpec; table: Table;
-  behind?: Record<string, Behind[]>; safety?: { title: string; line: string; table: Table } };
+  behind?: Record<string, Behind[]>; safety?: { title: string; line: string; table: Table };
+  judgment?: { title: string; table: Table } };
 type Finding = { text: string; evidence: string; opens: string };
 type View = {
   run: { number: number; grading_version: number; synthetic?: boolean };
@@ -205,6 +206,10 @@ function Report({ run }: { run: string }) {
         <Bars spec={current.chart} />
         <TableOf table={current.table} open={current.behind ? (name) => setSkill(skill === name ? null : name)
           : undefined} canOpen={(name) => Boolean(current.behind?.[name]?.length)} />
+        {current.judgment && <section>
+          <h4>{current.judgment.title}</h4>
+          <TableOf table={current.judgment.table} />
+        </section>}
         {current.safety && <section>
           <h4>{current.safety.title}</h4>
           <p>{current.safety.line}</p>

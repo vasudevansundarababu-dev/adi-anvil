@@ -13,6 +13,7 @@ from anvil.rlgym.judge import calibration as cal
 from anvil.rlgym.judge import calibration_set as sets
 from anvil.rlgym.judge.families import JUDGE_FAMILIES, LABEL
 from anvil.rlgym.judge.providers import configured_judges, writer_for
+from anvil.rlgym.plugins.contract import jcs_sha256
 
 log = logging.getLogger(__name__)
 WORDING = 13
@@ -59,6 +60,9 @@ def status_of(c, workspace_id, version):
     if approved:
         return "Ready", None
     state = cal.calibration_state(c, workspace_id, version)
+    rule_only = version["document"].get("rule_only")
+    if rule_only and all(line["passed"] for line in state.values()):
+        return "Ready", None
     waiting = []
     for family, s in state.items():
         if not s["set"]:
@@ -70,8 +74,139 @@ def status_of(c, workspace_id, version):
                 f"{LABEL[family]} judge: {done} of {len(truth)} labelled" if done < len(truth)
                 else f"{LABEL[family]} judge: labels done, calibration not passed yet"
             )
-    return "Needs work", "; ".join(waiting) + ". Then the RL Admin approves the judge." if waiting else (
-        "Calibrated. Waiting for the RL Admin's approval.")
+    if waiting:
+        gap = "; ".join(waiting) + "."
+        return "Needs work", gap if rule_only else gap + " Then the RL Admin approves the judge."
+    return "Needs work", "Calibrated. Waiting for the RL Admin's approval."
+
+
+def approved_points(c, ws, project, export, sources):
+    """Resolve project-scoped approvals against the verified Setup and cited steps."""
+    from anvil.rlgym.catalog import rule_studio
+
+    grouped = {}
+    for row in sources:
+        source = row.get("source")
+        if not source:
+            continue
+        revision = rule_studio.latest_approval(c, ws, source["text_sha256"], project, export)
+        if not revision or not revision["draft"].get("judge_points"):
+            continue
+        draft = rule_studio._validated_draft(revision["draft"])
+        rule_studio._validate_judgment(draft, source["text"], row["judgment_steps"])
+        require(jcs_sha256(draft["judge_points"]) == revision["decision_sha256"],
+                "HASH_MISMATCH", "The approved judge points failed verification.")
+        for point in draft["judge_points"]:
+            if point["step"] not in row["steps"]:
+                continue
+            text = point["text"]
+            by_text = grouped.setdefault(point["step"], {})
+            criterion = by_text.setdefault(text, {
+                "id": "p-" + jcs_sha256(text)[:18], "text": text, "sources": [],
+            })
+            criterion["sources"].append({
+                "setup_field": source["setup_field"], "document": source["document"],
+                "section": source["section"], "quote": point["quote"],
+                "rule_ref": row["reference"], "draft_id": str(revision["id"]),
+            })
+    return {
+        step: sorted(points.values(), key=lambda point: point["id"]) for step, points in grouped.items()
+    }
+
+
+def rule_refs(points):
+    return {source["rule_ref"] for point in points for source in point["sources"]}
+
+
+def map_judgment(mapping, grouped):
+    """Keep one evaluator 13 per step and replace the covered evaluator 1 rule references."""
+    mapped = []
+    for item in mapping:
+        points = grouped.get(item.get("step"), [])
+        refs = rule_refs(points)
+        if item["evaluator_id"] == 1 and item.get("reference") in refs:
+            continue
+        if item["evaluator_id"] == WORDING and points:
+            continue
+        mapped.append(item)
+    for step, points in sorted(grouped.items()):
+        wording = any(item["evaluator_id"] == WORDING and item.get("step") == step for item in mapping)
+        mapped.append({
+            "step": step, "field": "rule_refs", "reference": None,
+            "evaluator_id": WORDING, "name": "LLM judge", "version": None, "evaluator_sha256": None,
+            "gap": "The judge points need calibration.",
+            "judge_points": points, "includes_wording": wording,
+        })
+    return mapped
+
+
+def _document(project, step, needs, entries, item):
+    points = item.get("judge_points") or []
+    rule_only = bool(points)
+    if not points:
+        points = sets.points_from_setup(step, needs, entries)
+    elif item["includes_wording"]:
+        refs = rule_refs(points)
+        remaining = [ref for ref in step.get("rule_refs", []) if ref not in refs]
+        if remaining:
+            rule_only = False
+            points = [*sets.points_from_setup({**step, "rule_refs": remaining}, needs, entries), *points]
+    if item.get("judge_points"):
+        require(len(points) <= 40 and len({point["id"] for point in points}) == len(points),
+                "CONFLICT", "Calibration needs at most 40 distinct points per step.")
+    document = sets.judge_document(project, step["name"], points, configured_judges())
+    if item.get("judge_points"):
+        document.update(name=f"Rule judgments: {step['name']}", rule_only=rule_only)
+    return document
+
+
+def _version_for(c, ws, document):
+    return c.execute(
+        """SELECT * FROM catalog.judge_versions WHERE workspace_id=%s
+           AND project_id=%s AND step=%s AND sha256=%s""",
+        (ws, document["project_id"], document["step"], jcs_sha256(document)),
+    ).fetchone()
+
+
+def _calibrated_points(document, state):
+    rates = {
+        family: line["calibration"]["receipt"]["points"] if line["calibration"] else {}
+        for family, line in state.items()
+    }
+    minimum = document["settings"]["agreement_required"]
+    return {
+        point["id"] for point in document["points"]
+        if all(rates[family].get(point["id"], {}).get("rate", 0) >= minimum for family in JUDGE_FAMILIES)
+    }
+
+
+def rule_calibration(ctx, project, export, sources, judgments):
+    """Read the calibration for the points shown in Rule Studio."""
+    from anvil.rlgym.catalog import eval_readiness
+
+    compiled, entries = eval_readiness.verified_snapshot(ctx.c, ctx.ws, project, export)
+    base = eval_readiness._eval_set(eval_readiness._project(ctx, project))
+    grouped = approved_points(ctx.c, ctx.ws, project, export, sources)
+    mapped = map_judgment(base["mapping"] if base else [], grouped)
+    template = compiled["template"]
+    steps = {step["name"]: step for step in template["steps"]}
+    for item in mapped:
+        if not item.get("judge_points"):
+            continue
+        try:
+            document = _document(project, steps[item["step"]], template["setup_needs"], entries, item)
+        except GymError:
+            continue
+        if version := _version_for(ctx.c, ctx.ws, document):
+            calibrated = _calibrated_points(document, cal.calibration_state(ctx.c, ctx.ws, version))
+            covered = {
+                (ref, point["text"]) for point in item["judge_points"] if point["id"] in calibrated
+                for ref in rule_refs([point])
+            }
+            for ref, points in judgments.items():
+                for point in points:
+                    if point["step"] == item["step"] and (ref, point["text"]) in covered:
+                        point["calibration"] = "Calibrated"
 
 
 def prepare(job, work, compiled, entries, *, cases=None, make_writers=writers, check_only=False):
@@ -87,32 +222,44 @@ def prepare(job, work, compiled, entries, *, cases=None, make_writers=writers, c
             try:
                 step = steps.get(item.get("step"))
                 require(step, "CONFLICT", "The step is not in the verified procedure")
-                points = sets.points_from_setup(step, needs, entries)
-                document = sets.judge_document(job["project_id"], step["name"], points, configured_judges())
-                if check_only:
-                    from anvil.rlgym.plugins.contract import jcs_sha256
-
-                    version = c.execute(
-                        """SELECT * FROM catalog.judge_versions WHERE workspace_id=%s
-                           AND project_id=%s AND step=%s AND sha256=%s""",
-                        (job["workspace_id"], job["project_id"], step["name"], jcs_sha256(document)),
-                    ).fetchone()
+                document = _document(job["project_id"], step, needs, entries, item)
+                judgment = bool(item.get("judge_points"))
+                if check_only and not judgment:
+                    version = _version_for(c, job["workspace_id"], document)
                     require(version, "CONFLICT", "Prepare evaluator setup before checking a dataset")
                     status, gap = status_of(c, job["workspace_id"], version)
                     item.update(status=status, gap=gap, judge_version_id=str(version["id"]),
                                 judge_version=version["version"])
                     continue
-                version = sets.ensure_version(c, job["workspace_id"], document, job["actor_name"])
-                if not all(sets.latest_set(c, job["workspace_id"], version["id"], f) for f in JUDGE_FAMILIES):
-                    source = cases if cases is not None else bank_cases(c, job["workspace_id"], job["project_id"])
-                    slug = c.execute("SELECT slug FROM admin.workspaces WHERE id=%s", (job["workspace_id"],)).fetchone()
-                    made = make_writers(job["export_id"], slug["slug"] if slug else None)
-                    for set_row in sets.make_sets(c, job["workspace_id"], version, source, made):
-                        sets.queue_labelling(c, job["workspace_id"], version, set_row, project, tasks)
-                status, gap = status_of(c, job["workspace_id"], version)
+                with c.transaction():
+                    version = sets.ensure_version(c, job["workspace_id"], document, job["actor_name"])
+                    if not all(sets.latest_set(c, job["workspace_id"], version["id"], f) for f in JUDGE_FAMILIES):
+                        source = cases if cases is not None else bank_cases(c, job["workspace_id"], job["project_id"])
+                        slug = c.execute("SELECT slug FROM admin.workspaces WHERE id=%s", (job["workspace_id"],)).fetchone()
+                        made = make_writers(job["export_id"], slug["slug"] if slug else None)
+                        for set_row in sets.make_sets(c, job["workspace_id"], version, source, made):
+                            sets.queue_labelling(c, job["workspace_id"], version, set_row, project, tasks)
+                if judgment:
+                    state = cal.calibration_state(c, job["workspace_id"], version)
+                    calibrated = _calibrated_points(document, state)
+                    waiting = [point["text"] for point in document["points"] if point["id"] not in calibrated]
+                    item["waiting_points"] = waiting
+                    if waiting:
+                        status, gap = "Needs work", "Waiting for calibration at 95% on every point."
+                    elif not all(line["passed"] for line in state.values()):
+                        status, gap = "Needs work", "The judge's planted fault checks must also pass."
+                    elif not document["rule_only"]:
+                        status, gap = status_of(c, job["workspace_id"], version)
+                    else:
+                        status, gap = "Ready", None
+                    item["judge_sha256"] = version["sha256"]
+                else:
+                    status, gap = status_of(c, job["workspace_id"], version)
                 item.update(status=status, gap=gap, judge_version_id=str(version["id"]), judge_version=version["version"])
             except GymError as error:
                 item.update(status="Blocked", gap=error.message)
+                if item.get("judge_points"):
+                    item["waiting_points"] = [point["text"] for point in item["judge_points"]]
 
 
 def judges_view(ctx):

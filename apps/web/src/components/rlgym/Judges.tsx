@@ -39,7 +39,7 @@ type Detail = {
   id: string; version: number; sha256: string; project_name: string; status: string; gap: string | null;
   approved_by: string | null; approved_at: string | null;
   document: {
-    name: string; step: string; points: { id: string; text: string }[];
+    name: string; step: string; points: { id: string; text: string }[]; rule_only?: boolean;
     prompt: { version: number; sha256: string; system: string };
     judges: Partial<Record<Family, { provider: string; model: string | null; route: string }>>;
     settings: { temperature: number; runs: number; agreement_required: number; spot_check_share: number };
@@ -140,7 +140,9 @@ function JudgePage({ id, tab }: { id: string; tab: string }) {
             <>
               <div className="row">
                 <h3>{d.document.name}</h3>
-                {d.approved_by ? <Badge state="approved" label={`v${d.version} approved`} /> : <Badge state={bothPassed ? 'queued' : 'blocked'} label={`v${d.version} ${bothPassed ? 'calibrated, waiting for approval' : 'not calibrated'}`} />}
+                {d.approved_by ? <Badge state="approved" label={`v${d.version} approved`} /> :
+                  <Badge state={bothPassed ? (d.document.rule_only ? 'ready' : 'queued') : 'blocked'}
+                    label={`v${d.version} ${bothPassed ? (d.document.rule_only ? 'calibrated' : 'calibrated, waiting for approval') : 'not calibrated'}`} />}
               </div>
               <small>{d.project_name} · step {d.document.step} · judge version <Hash value={d.sha256} /></small>
               <Tabs items={tabs} current={tab} />
@@ -248,12 +250,13 @@ function JudgePage({ id, tab }: { id: string; tab: string }) {
                         {FAMILIES.map((f) => (
                           <tr key={f}><td>{NAME[f]}: 95% on every point and planted faults caught</td><td>{d.calibrations[f]?.passed ? <Badge state="pass" label="Yes" /> : <Badge state="blocked" label="No" />}</td></tr>
                         ))}
-                        <tr><td>Approved by an RL Admin</td><td>{d.approved_by ? `${d.approved_by} · ${when(d.approved_at)}` : 'Waiting'}</td></tr>
+                        <tr><td>Approved by an RL Admin</td><td>{d.document.rule_only ? 'Approved in Rule Studio' :
+                          d.approved_by ? `${d.approved_by} · ${when(d.approved_at)}` : 'Waiting'}</td></tr>
                       </tbody>
                     </table>
                   </div>
                   {d.gap ? <p>{d.gap}</p> : null}
-                  {admin && !d.approved_by && (
+                  {admin && !d.approved_by && !d.document.rule_only && (
                     <Button className="primary" disabled={busy || !bothPassed} onClick={() => void act(`${base}/approve`, {})}>Approve judge v{d.version}</Button>
                   )}
                   <small>First benchmark: the SME spot-checks {pct(d.document.settings.spot_check_share)} of verdicts at random. Disagreements join the set and the judge is calibrated again.</small>

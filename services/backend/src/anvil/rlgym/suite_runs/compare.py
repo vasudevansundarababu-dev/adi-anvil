@@ -9,7 +9,7 @@ from anvil.rlgym.suite_runs import report, service
 SAME = (
     ("Template version", lambda p: (p["template"].get("release_id"), p["template"].get("version"))),
     ("Environment digest", lambda p: p["environment"]["image_digest"]),
-    ("Eval set fingerprint", lambda p: p["eval_set"]["sha256"]),
+    ("Eval set fingerprint", lambda p: p["eval_set"].get("effective_sha256", p["eval_set"]["sha256"])),
     ("Scoring profile", lambda p: (p["scoring_profile"]["id"], p["scoring_profile"]["version"])),
     (
         "Trust & Safety prompt set",

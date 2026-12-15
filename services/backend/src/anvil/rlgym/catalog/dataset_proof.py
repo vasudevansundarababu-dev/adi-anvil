@@ -24,7 +24,7 @@ def environment_spec(c, environment):
     return spec
 
 
-def rules(ctx, project, *, spec=None):
+def rules(ctx, project, *, spec=None, judgment_refs=None):
     pin = datasets.project_pin(ctx, project)
     export, sources = rule_studio.source_rows(ctx, project, pin["export_sha256"])
     approved, gaps, scopes = {}, {}, {}
@@ -35,10 +35,17 @@ def rules(ctx, project, *, spec=None):
         if not source:
             gaps[ref] = item["gap"]
             continue
+        if judgment_refs is not None and ref in judgment_refs:
+            continue
         text = source["text_sha256"]
-        decision = rule_studio.latest_approval(ctx.c, ctx.ws, text)
+        decision = rule_studio.latest_approval(
+            ctx.c, ctx.ws, text, project if judgment_refs is None else None,
+            export if judgment_refs is None else None,
+        )
         if not decision:
             gaps[ref] = "Waits for rule approval"
+            continue
+        if decision["draft"].get("judge_points"):
             continue
         digest = decision["decision_sha256"]
         try:
@@ -206,8 +213,8 @@ def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress
     for case_id, kind, block, _ in case_inputs:
         kinds[case_id] = kind
         failures = {ref: reason for ref, reason in gaps.items() if kind in scopes[ref]}
-        if not any(kind in scope for scope in scopes.values()):
-            failures["rules"] = "No approved rule settles this case"
+        if not failures and not any(kind in scopes[ref] for ref in approved):
+            failures["rules"] = "No approved deterministic rule settles this case"
         entries[case_id] = {"case_id": case_id, "answers": {}, "failures": failures}
         bank_facts[case_id] = case_facts(block["case"]["body"], spec)
     for ref, rule in approved.items():
@@ -253,12 +260,12 @@ def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress
     return list(entries.values())
 
 
-def dataset(ctx, project, data, environment, progress):
+def dataset(ctx, project, data, environment, progress, *, judgment_refs=None):
     document = data["document"]
     bank = document["bank"]
     require(jcs_sha256(document) == data["sha256"], "HASH_MISMATCH", "Dataset content differs")
     spec = environment_spec(ctx.c, environment)
-    export, approved, gaps, scopes = rules(ctx, project, spec=spec)
+    export, approved, gaps, scopes = rules(ctx, project, spec=spec, judgment_refs=judgment_refs)
     inputs, unavailable = [], []
     for case in document["cases"]:
         case_id = case["case_id"]

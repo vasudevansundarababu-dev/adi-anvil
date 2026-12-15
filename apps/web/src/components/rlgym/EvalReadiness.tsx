@@ -16,6 +16,8 @@ type Mapping = {
   status?: string;
   gap: string | null;
   cases?: string[];
+  judge_version?: number;
+  waiting_points?: string[];
 };
 
 type Status = {
@@ -48,8 +50,9 @@ function MappingTable({ items }: { items: Mapping[] }) {
             <tr key={index}>
               <td>{row.step ?? 'Whole case'}</td>
               <td>{[row.field, row.reference].filter(Boolean).join(' · ')}</td>
-              <td>{row.name ? `${row.name} v${row.version}` : `Evaluator ${row.evaluator_id}`}</td>
-              <td>{row.status ? <Badge state="blocked" label={row.status} /> : null} {row.gap ?? 'Mapped'}
+              <td>{row.name ?? `Evaluator ${row.evaluator_id}`}{(row.judge_version ?? row.version) ? ` v${row.judge_version ?? row.version}` : ''}</td>
+              <td>{row.status ? <Badge state={row.status === 'Ready' ? 'ready' : 'blocked'} label={row.status} /> : null} {row.gap ?? 'Mapped'}
+                {!!row.waiting_points?.length && <ul>{row.waiting_points.map((point, index) => <li key={index}>{point}</li>)}</ul>}
                 {row.cases?.length ? <div>Cases {row.cases.join(', ')}</div> : null}
               </td>
             </tr>
@@ -115,7 +118,8 @@ export function EvalReadiness({ project }: { project: string }) {
                 <Button className="primary" disabled={active || sending} onClick={() => void makeReady()}>
                   Make evals ready
                 </Button>
-                {data.version.mapping.some((row) => row.evaluator_id === 1 && row.reference) && (
+                {data.version.mapping.some((row) => (row.evaluator_id === 1 && row.reference) ||
+                  (row.evaluator_id === 13 && row.field === 'rule_refs')) && (
                   <Link className="button" href={`/gym/projects/${encodeURIComponent(project)}/rules`}>Open Rule Studio</Link>
                 )}
               </>

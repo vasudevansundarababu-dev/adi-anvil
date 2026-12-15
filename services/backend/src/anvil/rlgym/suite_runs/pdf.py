@@ -103,6 +103,8 @@ def html(view):
                 f"<section><h2>{e(tab['title'])}</h2><p class='line'>{e(tab['line'])}</p>"
                 + _chart(tab["chart"])
                 + _table(tab["table"])
+                + (f"<h3>{e(tab['judgment']['title'])}</h3>" + _table(tab["judgment"]["table"])
+                   if tab.get("judgment") else "")
                 + _safety(tab.get("safety"))
                 + "</section>"
             )

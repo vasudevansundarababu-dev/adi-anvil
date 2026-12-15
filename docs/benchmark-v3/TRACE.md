@@ -63,3 +63,5 @@
 TS1 adds REQ-I4 evidence in `test_req_i4_safety_suite_revisions_and_run_episode_plan`. It checks the dataset-suite Trust & Safety endpoint in `rlgym/routes.py` and the append-only revisions in `suites/dataset_safety.py` and migration `124_dataset_suite_safety.sql`.
 
 D-88 adds REQ-I4 evidence in `test_req_i4_d88_old_approval_is_blocked_for_readiness_and_can_retry` and REQ-I5 evidence in `test_req_i5_d88_conversion_sends_only_value_sets_and_saves_real_case_summary`. REQ-V4 coverage is in `test_req_v4_d88_checks_real_case_outputs_and_reports_counts` and `test_req_v4_d88_uc1_scope_rule_blocks_and_a_varying_rule_passes_on_real_cases`. These checks cover `catalog/rule_studio.py`, `catalog/rule_bank_check.py` and `catalog/dataset_proof.py`. Existing requirement statuses remain partial.
+
+D-89 adds REQ-I4 and REQ-I05 scratch evidence in `test_req_i4_d89_validates_each_judge_point_against_the_policy_and_cited_steps` and `test_req_i4_req_i05_d89_rule_approval_calibration_suite_and_report`. The tests exercise Rule Studio revisions, M4 labelling and calibration, the pinned suite mapping and the M6 Process report. Existing requirement statuses remain partial.

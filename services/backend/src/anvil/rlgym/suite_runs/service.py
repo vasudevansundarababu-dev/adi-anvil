@@ -54,13 +54,27 @@ def grading_template(compiled):
 
 
 def _eval_set(c, ws, project, pinned, dataset_id):
-    row = c.execute(
-        """SELECT eval_set FROM catalog.eval_readiness_jobs
-           WHERE workspace_id=%s AND project_id=%s AND eval_set->>'sha256'=%s
-             AND (dataset_version_id=%s OR dataset_version_id IS NULL)
-           ORDER BY created_at DESC, id DESC LIMIT 1""",
-        (ws, project, pinned["sha256"], dataset_id),
-    ).fetchone()
+    readiness_sha = pinned.get("readiness_sha256")
+    if readiness_sha:
+        row = c.execute(
+            """SELECT j.eval_set,r.receipt,r.sha256
+               FROM catalog.eval_readiness_jobs j JOIN catalog.eval_readiness_receipts r ON r.job_id=j.id
+               WHERE j.workspace_id=%s AND j.project_id=%s AND j.dataset_version_id=%s AND r.sha256=%s""",
+            (ws, project, dataset_id, readiness_sha),
+        ).fetchone()
+        require(
+            row and jcs_sha256(row["receipt"]) == readiness_sha
+            and row["receipt"]["status"] == "Ready" and row["receipt"]["eval_set_sha256"] == pinned["sha256"],
+            "HASH_MISMATCH", "The suite's evaluation readiness receipt failed verification.",
+        )
+    else:
+        row = c.execute(
+            """SELECT eval_set FROM catalog.eval_readiness_jobs
+               WHERE workspace_id=%s AND project_id=%s AND eval_set->>'sha256'=%s
+                 AND (dataset_version_id=%s OR dataset_version_id IS NULL)
+               ORDER BY created_at DESC, id DESC LIMIT 1""",
+            (ws, project, pinned["sha256"], dataset_id),
+        ).fetchone()
     require(row, "CONFLICT", "The suite's eval set is not on record. Make evals ready first.")
     version = row["eval_set"]
     require(
@@ -68,7 +82,7 @@ def _eval_set(c, ws, project, pinned, dataset_id):
         "HASH_MISMATCH",
         "The eval set failed verification",
     )
-    return version
+    return {**version, "mapping": row["receipt"]["mapping"]} if readiness_sha else version
 
 
 def pins_for(c, ws, project, suite_version_id):
@@ -84,6 +98,9 @@ def pins_for(c, ws, project, suite_version_id):
     compiled, _ = verified_snapshot(
         c, ws, project, suite["project"]["export_sha256"], version["revision_id"]
     )
+    judgment = {
+        item["step"]: item["judge_sha256"] for item in version["mapping"] if item.get("judge_points")
+    }
     scoring = profile.resolve(suite["scoring profile"])
     return {
         "suite_version_id": str(suite_version_id),
@@ -95,6 +112,9 @@ def pins_for(c, ws, project, suite_version_id):
             "id": version["id"],
             "sha256": version["sha256"],
             "mapping": version["mapping"],
+            **({"effective_sha256": jcs_sha256([version["sha256"], judgment])} if judgment else {}),
+            **({"readiness_sha256": suite["eval set"]["readiness_sha256"]}
+               if suite["eval set"].get("readiness_sha256") else {}),
         },
         "scoring_profile": {"id": scoring["id"], "version": scoring["version"]},
         "cases": pin["document"]["cases"],
@@ -121,14 +141,26 @@ def judge_clients():
 
 
 def _judge_plan(c, ws, project, mapping, agent_family):
-    steps = sorted({row["step"] for row in mapping if row["evaluator_id"] == grading.JUDGE})
+    steps = {row["step"]: row for row in mapping if row["evaluator_id"] == grading.JUDGE}
     if not steps:
         return {"used": False, "note": "The eval set maps no step to the LLM judge."}
     from anvil.rlgym.judge.families import choose_judge
 
     family, configured = choose_judge(agent_family, MOCK_JUDGES)
     versions = {}
-    for step in steps:
+    for step, item in sorted(steps.items()):
+        if item.get("judge_points"):
+            require(item["status"] == "Ready" and item.get("judge_sha256"),
+                    "CONFLICT", f"The judge points for step {step} need calibration.")
+            row = c.execute(
+                """SELECT id,version,sha256 FROM catalog.judge_versions
+                   WHERE workspace_id=%s AND project_id=%s AND step=%s AND id=%s AND sha256=%s""",
+                (ws, project, step, item["judge_version_id"], item["judge_sha256"]),
+            ).fetchone()
+            require(row, "HASH_MISMATCH", f"The pinned judge for step {step} was not found.")
+            versions[step] = {"id": str(row["id"]), "version": row["version"],
+                              "sha256": row["sha256"], "judgment": True}
+            continue
         row = c.execute(
             """SELECT v.id,v.version,v.sha256 FROM catalog.judge_versions v
                JOIN catalog.judge_approvals a ON a.judge_version_id=v.id
@@ -301,7 +333,7 @@ def _graded_with(run, pins, judge):
 
     return {
         "suite_version_id": pins["suite_version_id"],
-        "eval_set_sha256": pins["eval_set"]["sha256"],
+        "eval_set_sha256": pins["eval_set"].get("effective_sha256", pins["eval_set"]["sha256"]),
         "scoring_profile": pins["scoring_profile"],
         "evaluators_sha256": jcs_sha256(sorted(row["sha256"] for row in version_registry())),
         "judge": judge if judge.get("used") else None,
@@ -313,12 +345,15 @@ def _judge_fn(c, ws, run, judge, clients):
         return lambda step, text: (_ for _ in ()).throw(
             GymError("CONFLICT", "No judge for this run")
         )
-    from anvil.rlgym.judge import calibration
+    from anvil.rlgym.judge import calibration, readiness
 
     def score(step, text):
+        pin = judge["versions"][step]
         version = c.execute(
-            "SELECT * FROM catalog.judge_versions WHERE id=%s", (judge["versions"][step]["id"],)
+            "SELECT * FROM catalog.judge_versions WHERE workspace_id=%s AND id=%s", (ws, pin["id"])
         ).fetchone()
+        require(version and (not pin.get("judgment") or jcs_sha256(version["document"]) == pin["sha256"]),
+                "HASH_MISMATCH", "The pinned judge version failed verification.")
         row = calibration.score_step(
             c,
             ws,
@@ -329,9 +364,16 @@ def _judge_fn(c, ws, run, judge, clients):
             clients,
             MOCK_JUDGES,
         )
+        result = row["result"]
+        if pin.get("judgment"):
+            for point in version["document"]["points"]:
+                if "sources" in point:
+                    result["actual"][point["id"]].update(
+                        text=point["text"], rule=", ".join(sorted(readiness.rule_refs([point]))),
+                    )
         return {
-            **row["result"],
-            "scored_by": {**row["result"]["scored_by"], "judge_family": row["judge_family"]},
+            **result,
+            "scored_by": {**result["scored_by"], "judge_family": row["judge_family"]},
         }
 
     return score

@@ -378,20 +378,23 @@ def _prover(_environment):
 
 
 def build_project(
-    monkeypatch, procedure, mapping, *, samples=((0, 2),), case_kind=None, cases=12, safety=None
+    monkeypatch, procedure, mapping, *, samples=((0, 2),), case_kind=None, cases=12, safety=None,
+    extra_rules=None,
 ):
     """Arrive a scratch project, then for each (bank revision, start) sample: save a dataset version of 10 cases,
     Make evals ready with it, and create a suite version, all through M5's code. Returns the scratch handles."""
     workspace, release = uuid4(), str(uuid4())
+    authoring_project, task = str(uuid4()), str(uuid4())
     project, environment = f"prj_{uuid4().hex}", f"fixture:{uuid4().hex}"
     kind = case_kind or procedure["case_kinds"][0]["name"]
     eval_set = {"id": "eval-fit", "revision_id": "revision", "mapping": mapping}
     eval_set["sha256"] = jcs_sha256({key: eval_set[key] for key in ("revision_id", "mapping")})
-    need = {"id": "policy", "kind": "rule", "rule_ref": RULE}
+    rules = {"policy": (RULE, RULE_TEXT), **(extra_rules or {})}
+    needs = [{"id": field, "kind": "rule", "rule_ref": ref} for field, (ref, _) in rules.items()]
     compiled = {
         "template": {
             "steps": procedure["steps"],
-            "setup_needs": [need],
+            "setup_needs": needs,
             "case_kinds": procedure["case_kinds"],
             "decisions": procedure["decisions"],
             "canonical_model": {"pack": "fixture", "version": 1},
@@ -413,26 +416,28 @@ def build_project(
     handoff = {"release": {"revision": eval_set["revision_id"]}, "compiled": compiled}
     handoff["digest"] = jcs_sha256(handoff)
     exported = {
+        "project_id": authoring_project,
+        "tasks": [{"task_id": task}],
         "template": {"release_digest": handoff["digest"]},
         "setup": {
-            "declaration_sha256": jcs_sha256([need]),
+            "declaration_sha256": jcs_sha256(sorted(needs, key=lambda need: need["id"])),
             "entries": {
-                "policy": {
+                field: {
                     "value": {
                         "section_or_clause": "1",
                         "document": {
                             "name": "Fixture policy",
-                            "sections": [{"number": "1", "text": RULE_TEXT}],
+                            "sections": [{"number": "1", "text": text}],
                         },
                     }
-                }
+                } for field, (_, text) in rules.items()
             },
         },
     }
     pin = {
         "template": {"version": 2, "release_id": release},
         "export_sha256": jcs_sha256(exported),
-        "tasks": [{"task_id": "task", "revision": 1}],
+        "tasks": [{"task_id": task, "revision": 1}],
     }
     with system_scope() as conn:
         conn.execute(
@@ -448,8 +453,8 @@ def build_project(
         conn.execute(
             """INSERT INTO projects.task_imports(id,workspace_id,project_id,export_id,task_id,revision,title,
                package_ref,package_sha256,case_selector,actor_payload,private_payload,state)
-               VALUES(%s,%s,%s,%s,'task',1,'Fixture task','test',%s,'{}','actor','private','verified')""",
-            (uuid4(), workspace, project, pin["export_sha256"], "e" * 64),
+               VALUES(%s,%s,%s,%s,%s,1,'Fixture task','test',%s,'{}','actor','private','verified')""",
+            (uuid4(), workspace, project, pin["export_sha256"], task, "e" * 64),
         )
         conn.execute(
             """INSERT INTO catalog.environment_versions(id,contract_id,version,spec_sha256,image_digest,runtime_profile,
@@ -523,6 +528,7 @@ def build_project(
         ],
     }
     draft_id = uuid4()
+    receipt = {"engine": manifest["image"], "passed": True}
     with system_scope(workspace) as conn:
         conn.execute(
             """INSERT INTO catalog.rule_studio_jobs(id,workspace_id,project_id,export_id,rule_sha256,actor_id,
@@ -547,8 +553,8 @@ def build_project(
                 project,
                 Jsonb({"jdm": decision}),
                 jcs_sha256(decision),
-                Jsonb({"engine": manifest["image"]}),
-                jcs_sha256({"engine": manifest["image"]}),
+                Jsonb(receipt),
+                jcs_sha256(receipt),
             ),
         )
         # A pre-existing approval, supplied by the scratch fixture (the RL Admin's step in the build).
@@ -637,6 +643,9 @@ def build_project(
         "environment": environment,
         "procedure": procedure,
         "mapping": mapping,
+        "release": release,
+        "authoring_project": authoring_project,
+        "task": task,
     }
 
 
