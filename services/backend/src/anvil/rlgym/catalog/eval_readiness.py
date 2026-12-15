@@ -125,7 +125,23 @@ def verified_snapshot(c, workspace, project, export, revision=None):
         "HASH_MISMATCH",
         "The project and eval set do not use the same verified procedure",
     )
-    return handoff["compiled"], saved["document"]["setup"]["entries"]
+    return handoff["compiled"], confirmed_entries(
+        saved["document"]["setup"], handoff["compiled"]["template"]["setup_needs"]
+    )
+
+
+def confirmed_entries(setup, needs):
+    """D-82: Authoring's export carries one fingerprint for the whole Setup (`declaration_sha256`,
+    over the release's setup needs sorted by id), not one per entry. When it matches this release's
+    needs, each entry is stamped with its own need's fingerprint, so every check below sees a
+    confirmed entry. A Setup made for different needs gets no stamp, and its rules stay Blocked."""
+    entries = {key: dict(value) for key, value in (setup.get("entries") or {}).items()}
+    if setup.get("declaration_sha256") != jcs_sha256(sorted(needs, key=lambda need: need["id"])):
+        return entries
+    for need in needs:
+        if need["id"] in entries:
+            entries[need["id"]].setdefault("declaration", jcs_sha256(need))
+    return entries
 
 
 def resolve_rules(work, needs, entries, *, include_text=False):
