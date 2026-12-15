@@ -300,6 +300,8 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
       {() => {
         const p = project.data;
         const inactive = p.state === 'revoked' || p.state === 'blocked';
+        // D-90: an arrived V4 project is 'blocked' only while its suite checks are pending; its tasks stay readable.
+        const tasksReadable = !inactive || (Boolean(p.config?.v4_arrival) && p.state === 'blocked');
         return (
           <div className="work wide">
             <main>
@@ -367,12 +369,14 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                     ? [{ key: 'evals', label: 'Evals and scoring', href: `${base}/evals` },
                       { key: 'rules', label: 'Rule Studio', href: `${base}/rules` }]
                     : []),
-                  {
+                  // D-91: V4 projects pin the environment by Make environment ready and the evals by the eval set
+                  // version, so the older per-run selection rules do not apply to them.
+                  ...(p.config?.v4_arrival ? [] : [{
                     key: 'selection-rules',
                     label: p.config?.bundle_sha256 ? 'Scoring' : 'Selection rules',
                     href: `${base}/selection-rules`,
                     badge: p.overrides_waiting,
-                  },
+                  }]),
                   { key: 'suites', label: 'Suites', href: `${base}/suites` },
                   ...(p.config?.v4_arrival ? [{ key: 'data-studio', label: 'Data Studio', href: `${base}/data-studio` }] : []),
                   { key: 'runs', label: 'Runs', href: `${base}/runs` },
@@ -380,10 +384,10 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                 ]}
               />
               <PageHelp page={`project-${tab}`} />
-              {tab === 'tasks' && !inactive && <TasksTab project={id} />}
+              {tab === 'tasks' && tasksReadable && <TasksTab project={id} />}
               {tab === 'evals' && p.config?.v4_arrival && <EvalReadiness project={id} />}
               {tab === 'rules' && p.config?.v4_arrival && <RuleStudio project={id} kind={rest[0]} />}
-              {tab === 'selection-rules' && (
+              {tab === 'selection-rules' && !p.config?.v4_arrival && (
                 <SelectionRules project={id} reloadProject={project.reload} />
               )}
               {tab === 'exports' && <ExportsTab project={id} />}
@@ -483,7 +487,52 @@ function TaskDetail({ project, taskId }: { project: string; taskId: string }) {
   );
   return (
     <Loading data={data} error={error}>
-      {() => (
+      {() => data.revisions === undefined ? (
+        // D-92: a V4 task arrives as an approved submission (task, private, project); it has no per-revision list,
+        // workflow or compiled binding, so it gets its own read-only view.
+        <div className="work">
+          <aside>
+            <Link href={`/gym/projects/${project}/tasks`}>← Back to {data.project.name}</Link>
+            <dl className="kv">
+              <dt>Project</dt>
+              <dd>
+                {data.project.name} · <code>{data.project.project_id}</code>
+              </dd>
+              <dt>Mode</dt>
+              <dd>{data.project.mode}</dd>
+              <dt>Export</dt>
+              <dd>
+                <code>{data.task.export_id}</code>
+              </dd>
+            </dl>
+            <small>Read-only: tasks change only in Authoring.</small>
+          </aside>
+          <main>
+            <div className="row">
+              <h3>
+                {data.task.title && data.task.title !== data.task.task_id ? (
+                  <>
+                    {data.task.title} <small>{data.task.task_id}</small>
+                  </>
+                ) : (
+                  data.task.task_id
+                )}{' '}
+                · revision {data.task.revision}
+              </h3>
+              <Badge state={data.task.state} />
+              <span className="badge immut">Immutable</span>
+            </div>
+            <section className="card">
+              <h4>Approved submission · reviewer only</h4>
+              {data.private ? (
+                <pre className="scroll">{JSON.stringify(data.private, null, 2)}</pre>
+              ) : (
+                <p>Only an RL Admin or RL Engineer can read the approved submission.</p>
+              )}
+            </section>
+          </main>
+        </div>
+      ) : (
         <div className="work">
           <aside>
             <Link href={`/gym/projects/${project}/tasks`}>← Back to {data.project.name}</Link>
