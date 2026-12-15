@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { Button } from '../../../vendor/screen-parts/src/ui';
 import { GymApiError, send, when, wsBase } from './api';
 import { Badge, Failure, Loading, useData, useGym } from './ui';
@@ -97,6 +98,9 @@ export function EvalReadiness({ project }: { project: string }) {
                 <Button className="primary" disabled={active || sending} onClick={() => void makeReady()}>
                   Make evals ready
                 </Button>
+                {data.version.mapping.some((row) => row.evaluator_id === 1 && row.reference) && (
+                  <Link className="button" href={`/gym/projects/${encodeURIComponent(project)}/rules`}>Open Rule Studio</Link>
+                )}
               </>
             ) : !active ? <p>Save an eval set version in Studio.</p> : null}
             {job ? (

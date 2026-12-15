@@ -11,3 +11,25 @@
 - Runtime mapping remains open. `contracts/studio-v3/schemas/trace.v1.schema.json:16–36` has effect, argument and result-reference evidence, with no touched-field member. Studio's PDDL currently gives `escalate-gap`, `submit-for-review` and every `route:*` the same signature (`CASE_ACTION` plus no fields). The plan contract's action field is text, and the authored fixtures use descriptive titles. Add no schema fields or operation-name mapping pending a verified source for distinct semantic action bindings.
 - M2-T10 compile pull uses the existing loopback-only client at `services/backend/src/anvil/rlgym/integrations.py:34,49,144` and RFC 8785 canonicalizer at `services/backend/src/anvil/rlgym/plugins/contract.py:70–91`. The runtime schema is the vendored M1 `contracts/studio-v3/schemas/compiled-bundle.v1.schema.json:3,175–210` with its existing validation-issue and common references. The protocol is validated by `enterprise_metrics.py:169–181`. Promote the existing locked JSON Schema and reference validator dependencies to runtime and copy the existing schema directory in `infra/docker/backend.Dockerfile:20` so the packaged backend can validate the same bytes.
 - M2-T10 activation and project persistence remain open. Gym's existing endpoint at `services/backend/src/anvil/rlgym/routes.py:783–797` runs legacy activation at `catalog/templates.py:502–670`. Studio's current `rlgym` release path at `api/utility/releases/coordinator.py:1225–1245` builds the legacy activation document. The Studio compile API stores the compiled version and digest separately. A v3 activation may proceed only with a verified identity and must preserve the existing qualification and workspace isolation boundaries.
+
+## M2 Rule Studio
+
+Settled by builder, per design in A-419 and A-422.
+
+| Use | Verified source |
+|---|---|
+| The arrived project points at an immutable Authoring export and its Studio publication | `services/backend/src/anvil/rlgym/projects/export_v4.py:149`, `services/backend/migrations/106_v4_export_snapshots.sql:1` |
+| The compile output retains `template.steps[].rule_refs` and `template.setup_needs`; the rule declaration links kind to Setup field | Studio `8b1b8a9:api/utility/templates/v4_fit.py:310`, `8b1b8a9:contracts/schemas/shared/template.v4.schema.json:302` |
+| The text resolver verifies the pinned export, publication, and Setup field declaration | `services/backend/src/anvil/rlgym/catalog/eval_readiness.py:107` and `:130` |
+| The signed-in workspace Admin uses the existing body-hash idempotency and audit helpers | `services/backend/src/anvil/rlgym/common.py:167`, `:239`, `:263`; project gate in `catalog/eval_readiness.py:16` |
+| Both Authoring operations use the existing Gym-to-Authoring service bearer and URL | `services/backend/src/anvil/rlgym/integrations.py:47`, `:51`; prior peer requirement in `projects/arrivals.py:32`; Authoring operation allowlist in `apps/api/src/auth/rbac.ts:81` |
+| ZEN qualification and grading run the same cached image via the existing offline Docker restrictions | `services/backend/src/anvil/rlgym/v3/dry_run.py:20`, `services/backend/src/anvil/rlgym/plugins/runner.py:21`, `services/plugins/gorules-zen/Dockerfile:1` |
+| JDM registry fingerprints are SHA-256 of canonical decision JSON. Canonical bytes go straight to ZEN | `services/backend/src/anvil/rlgym/plugins/contract.py:90`; existing grading precedent in `scoring/rubric.py:32` |
+| The V4 suite data adapter belongs to M5. Rule Studio exposes `qualify_suite` for the suite's immutable case vectors and `evaluate_v4_case` accepts the pinned rule context for M6 | Existing V4 suite-creation guard in `services/backend/src/anvil/rlgym/suites/service.py:1040`; V4 grader in `v3/grade.py:197` |
+| Rule Studio is a project tab. The rule detail uses the vendored screen parts and a client-loaded GoRules graph | `apps/web/src/components/rlgym/Projects.tsx:357`; [MIT JDM editor API](https://github.com/gorules/jdm-editor) |
+
+The conversion also runs when the Gym dispatchers for benchmark runs are off. The two-person function-node flow requires an Admin distinct from the draft author for code review, and an approving Admin distinct from that reviewer. The approval pin records the actor, draft and exact decision digest.
+
+### Principles check
+
+P1–P11 keep procedure declarations, private Setup, environment images and suite truth with their owners. P12–P18 keep requests and reviews attributable and use the shared screen parts. P19 receives the decision through the existing scoring rollup. P20–P24 use scratch proof, existing peer authority, and local browser checks.
