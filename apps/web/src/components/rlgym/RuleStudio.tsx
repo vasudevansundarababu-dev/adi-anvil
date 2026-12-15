@@ -150,7 +150,7 @@ function RulePage({ rule, root, path, exportSha, reload }: {
         </details>
       </>}
       <div className="row">
-        {rule.source && !revision?.draft.jdm && !revision?.draft.missing && <Button className="primary" disabled={busy} onClick={() => void act('convert')}>
+        {rule.source && (!revision || (!revision.draft.jdm && !revision.draft.missing) || rule.status === 'Blocked') && <Button className="primary" disabled={busy} onClick={() => void act('convert')}>
           {revision ? 'Retry conversion' : 'Convert rule'}
         </Button>}
         {revision?.draft.jdm && !editing && <Button disabled={busy} onClick={() => {

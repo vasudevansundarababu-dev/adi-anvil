@@ -283,13 +283,21 @@ def act(ctx, project, action, body, key):
         require(draft["jdm"], "VALIDATION_FAILED", "An edited JDM is required.")
     elif action == "convert":
         require(
-            latest is None or not (latest["draft"].get("jdm") or latest["draft"].get("missing")),
+            latest is None
+            or not (latest["draft"].get("jdm") or latest["draft"].get("missing"))
+            or retry_allowed(latest),
             "CONFLICT",
             "This text already has a draft.",
         )
     else:
         raise GymError("NOT_FOUND", "Unknown Rule Studio action.")
     return _enqueue(ctx, project, export, row, draft, action)
+
+
+def retry_allowed(latest):
+    """D-85 (owner, 14 Dec): a Blocked draft (its examples failed, or it would not compile) can be
+    converted again from the confirmed text. An approved draft is kept; earlier drafts stay as history."""
+    return not latest.get("approved_by") and not (latest.get("receipt") or {}).get("passed")
 
 
 def _convert_project(ctx, project, body):
