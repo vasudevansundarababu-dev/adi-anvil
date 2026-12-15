@@ -204,6 +204,7 @@ def test_req_g01_job_blocks_missing_tools_and_resumes_through_mirror_and_receipt
     coverage = False
     image = False
     qualified_event = False
+    newer, newer_id = False, str(uuid4())
 
     def event(seq, state):
         return {
@@ -228,6 +229,7 @@ def test_req_g01_job_blocks_missing_tools_and_resumes_through_mirror_and_receipt
                     }
                 ],
                 "later_covered": [{"id": version_id, "key": "fixture", "version": 1}]
+                + ([{"id": newer_id, "key": "fixture", "version": 2}] if newer else [])
                 if coverage
                 else [],
             }
@@ -327,6 +329,18 @@ def test_req_g01_job_blocks_missing_tools_and_resumes_through_mirror_and_receipt
         ready["job"]["state"] == "succeeded" and ready["job"]["progress"]["stage"] == "Registered"
     )
     assert ready["ready"][0]["id"] == version_id
+    # D-102: with one ready, the same version is refused, and only a newer fitted version can be made ready, by the
+    # same person step; the ready one stays ready.
+    assert ready["makeable"] == []
+    assert client.post(post, headers={"Idempotency-Key": str(uuid4())}).status_code == 409
+    newer = True
+    listed = client.get(path).json()["data"]["items"][0]
+    assert listed["makeable"] == [newer_id] and [row["id"] for row in listed["ready"]] == [version_id]
+    second = client.post(f"{path}/{project}/{newer_id}", headers={"Idempotency-Key": str(uuid4())})
+    assert second.status_code < 300, second.text
+    after = client.get(path).json()["data"]["items"][0]
+    assert after["job"]["version_id"] == newer_id and after["job"]["state"] == "queued"
+    assert [row["id"] for row in after["ready"]] == [version_id]
 
 
 def test_req_g01_mirror_keeps_data_free_and_legacy_identity_constraints(scratch):

@@ -120,7 +120,7 @@ def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exempl
     """Reset to the case at the suite's bank revision, play, and return (sealed observation, reset block)."""
     try:
         block, sent = content.load_dataset_episode(
-            c, workspace, manifest_for(pins, suite_version_id), case["case_id"]
+            c, workspace, manifest_for(pins, suite_version_id), case["case_id"], pins["_template"]
         )
     except GymError as error:
         raise EpisodeError("environment_error", error.message) from None

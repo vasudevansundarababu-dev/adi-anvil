@@ -75,6 +75,29 @@ def _ready(ctx, choices):
     ).fetchall()
 
 
+def _makeable(choices, ready):
+    """D-102: the fitted versions the RL Admin may make ready. With none ready, any fitted choice. With one ready, only a
+    newer version of the newest ready environment: the old one stays ready and whatever is pinned to it is unchanged,
+    while new datasets, eval readiness and suites take the newest ready version (`dataset_environment`). An older or
+    the same version, or another environment, is refused."""
+    if not ready:
+        return [item["id"] for item in choices]
+    ready_ids = {row["id"] for row in ready}
+    newest = max(
+        (item for item in choices if item["id"] in ready_ids),
+        key=lambda item: item.get("version") or 0,
+        default=None,
+    )
+    if newest is None:
+        return []
+    return [
+        item["id"]
+        for item in choices
+        if item.get("key") == newest.get("key")
+        and (item.get("version") or 0) > (newest.get("version") or 0)
+    ]
+
+
 def dataset_environment(ctx, release, *, allow_registered=False):
     """The qualified fitted version used by Data Studio and the suite."""
     choices, missing = _options(ctx.c, release)
@@ -153,6 +176,7 @@ def list_projects(ctx):
                 **project,
                 "choices": choices,
                 "ready": ready,
+                "makeable": _makeable(choices, ready),
                 "job": job,
                 "problem": problem,
                 "blocked": None
@@ -179,7 +203,12 @@ def enqueue(ctx, project_id, version_id):
         if requests
         else "Choose a fully covered fitted environment",
     )
-    require(not _ready(ctx, choices), "CONFLICT", "A fitted environment is already ready")
+    ready = _ready(ctx, choices)
+    require(
+        version_id in _makeable(choices, ready),
+        "CONFLICT",
+        "Only a newer version of the ready environment can be made ready",
+    )
     job = ctx.c.execute(
         """INSERT INTO catalog.environment_readiness_jobs
             (workspace_id,project_id,version_id,registry,release_id,actor_id,actor_name)
