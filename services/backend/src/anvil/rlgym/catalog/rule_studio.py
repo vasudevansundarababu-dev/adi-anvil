@@ -219,7 +219,31 @@ def _validated_draft(raw):
             "VALIDATION_FAILED",
             "The JDM must contain nodes and edges and use only self-contained node types.",
         )
-    return proposal.model_dump()
+    draft = proposal.model_dump()
+    if draft["jdm"] is not None:
+        draft["jdm"] = any_value_cells(draft["jdm"])
+    return draft
+
+
+ANY_VALUE = {"-", "*"}
+
+
+def any_value_cells(jdm):
+    """D-83 (owner, 14 Dec): in ZEN an empty input cell means "any value". DMN-style "-" (or "*")
+    is a test that never passes, so rows written that way can never fire. Clear them to empty.
+    Output cells are left as written."""
+    for node in jdm["nodes"]:
+        content = node.get("content")
+        if node.get("type") != "decisionTableNode" or not isinstance(content, dict):
+            continue
+        inputs = {column.get("id") for column in content.get("inputs") or [] if isinstance(column, dict)}
+        for row in content.get("rules") or []:
+            if not isinstance(row, dict):
+                continue
+            for key, cell in row.items():
+                if key in inputs and isinstance(cell, str) and cell.strip() in ANY_VALUE:
+                    row[key] = ""
+    return jdm
 
 
 def act(ctx, project, action, body, key):
