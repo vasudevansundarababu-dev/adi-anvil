@@ -39,8 +39,8 @@ def bank_cases(c, workspace_id, project_id, limit=CASES_FOR_WRITING):
     return cases
 
 
-def writers():
-    return {family: writer_for(family) for family in JUDGE_FAMILIES}
+def writers(export_sha256=None, workspace=None):
+    return {family: writer_for(family, export_sha256, workspace) for family in JUDGE_FAMILIES}
 
 
 def _export(c, workspace_id, project_id, export_id):
@@ -92,7 +92,9 @@ def prepare(job, work, compiled, entries, *, cases=None, make_writers=writers):
                 version = sets.ensure_version(c, job["workspace_id"], document, job["actor_name"])
                 if not all(sets.latest_set(c, job["workspace_id"], version["id"], f) for f in JUDGE_FAMILIES):
                     source = cases if cases is not None else bank_cases(c, job["workspace_id"], job["project_id"])
-                    for set_row in sets.make_sets(c, job["workspace_id"], version, source, make_writers()):
+                    slug = c.execute("SELECT slug FROM admin.workspaces WHERE id=%s", (job["workspace_id"],)).fetchone()
+                    made = make_writers(job["export_id"], slug["slug"] if slug else None)
+                    for set_row in sets.make_sets(c, job["workspace_id"], version, source, made):
                         sets.queue_labelling(c, job["workspace_id"], version, set_row, project, tasks)
                 status, gap = status_of(c, job["workspace_id"], version)
                 item.update(status=status, gap=gap, judge_version_id=str(version["id"]), judge_version=version["version"])

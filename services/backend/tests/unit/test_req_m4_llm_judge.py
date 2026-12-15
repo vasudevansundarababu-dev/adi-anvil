@@ -229,3 +229,40 @@ def test_req_m4_without_keys_nothing_live_can_start(tmp_path, monkeypatch):
 def test_req_m4_the_grading_container_gets_an_empty_environment():
     source = Path(__file__).parents[2] / "src/anvil/rlgym/scoring/sandbox.py"
     assert "env={}" in source.read_text()
+
+
+def test_req_m4_gemini_writes_for_claude_through_authoring(monkeypatch):
+    """The Claude judge's set is written by Gemini through Authoring (the route Rule Studio uses), over the existing
+    Authoring link with its key; without the link the mock Gemini writer stands in. No key in the RL Gym."""
+    import httpx
+
+    for name in ("RLGYM_FORGE_URL", "RLGYM_AUTHORING_ANVIL_KEY", "RLGYM_ANVIL_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    fallback = providers.writer_for(ANTHROPIC, "a" * 64, "bank")
+    assert isinstance(fallback, MockWriter) and fallback.family == GOOGLE
+    monkeypatch.setenv("RLGYM_FORGE_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("RLGYM_AUTHORING_ANVIL_KEY", "c4-anvil-export-test")
+    seen = {}
+
+    def answer(request):
+        seen.update(url=str(request.url), auth=request.headers["authorization"],
+                    key=request.headers["idempotency-key"], body=json.loads(request.content))
+        return httpx.Response(200, json={"text": " Case C1 narrative. ", "model": "gemini-3.8-flash"})
+
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(answer), **kw))
+    writer = providers.writer_for(ANTHROPIC, "a" * 64, "bank")
+    assert isinstance(writer, providers.AuthoringGeminiWriter) and writer.family == GOOGLE
+    text = writer.write({"case_id": "C1", "facts": {"amount": 9500}, "right_answer": "file"},
+                       [{"id": "p1", "text": "States the filing decision."}], [{"id": "p2", "text": "Cites dates."}])
+    assert text == "Case C1 narrative."
+    assert seen["url"] == "http://127.0.0.1:9/api/v1/integrations/rl-gym/calibration-narratives"
+    assert seen["auth"] == "Bearer c4-anvil-export-test" and seen["key"].startswith("m4-writer-")
+    assert seen["body"] == {"export_sha256": "a" * 64, "workspace": "bank", "facts": {"amount": 9500},
+                            "right_answer": "file", "cover": ["States the filing decision."], "omit": ["Cites dates."]}
+    assert writer.record() == {"family": GOOGLE, "provider": "vertex", "model": "gemini-3.8-flash",
+                               "route": "authoring-vertex"}
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(
+        lambda r: httpx.Response(503, json={})), **kw))
+    with pytest.raises(GymError, match="refused the narrative request"):
+        writer.write({"case_id": "C1"}, [], [])

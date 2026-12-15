@@ -207,29 +207,51 @@ class MockWriter:
         return {"family": self.family, "provider": self.provider, "model": self.model, "route": self.route}
 
 
-class VertexGeminiWriter(MockWriter):
-    """Gemini through Vertex AI on the owner's Google project with his existing sign-in (no key): writes the set for
-    the Claude judge. An in-app model call."""
+class AuthoringGeminiWriter(MockWriter):
+    """Gemini writes the set for the Claude judge, through Authoring (the route Rule Studio uses): the RL Gym asks over
+    its existing Authoring link, Authoring calls Gemini on Vertex AI with its own Google sign-in. No key in the RL Gym.
+    An in-app model call. Authoring checks the request names an export it received for this workspace."""
 
-    route = "vertex-ai"
+    route = "authoring-vertex"
 
-    def __init__(self, model=None):
-        self.family, self.provider = GOOGLE, "vertex"
-        self.model = model or os.environ.get("RLGYM_WRITER_VERTEX_MODEL", "gemini-3.5-flash")
-        self.project = os.environ.get("RLGYM_VERTEX_PROJECT_ID") or os.environ.get("VERTEX_PROJECT_ID")
-        self.location = os.environ.get("RLGYM_VERTEX_LOCATION", "global")
-        if not self.project:
-            raise GymError("KEY_MISSING", "The Gemini writer needs the Vertex AI project setting (RLGYM_VERTEX_PROJECT_ID).")
+    def __init__(self, export_sha256, workspace):
+        from anvil.rlgym.projects.arrivals import require_authoring_link
+
+        require_authoring_link()
+        self.family, self.provider, self.model = GOOGLE, "vertex", "authoring-gemini"
+        self.export_sha256, self.workspace = export_sha256, workspace
 
     def write(self, case, cover, omit):
-        from google import genai
+        import httpx
 
-        client = genai.Client(vertexai=True, project=self.project, location=self.location)
-        reply = client.models.generate_content(
-            model=self.model, contents=writer_message(case, cover, omit),
-            config={"system_instruction": WRITER_SYSTEM, "temperature": 0.7, "max_output_tokens": MAX_OUT},
-        )
-        return (reply.text or "").strip()
+        from anvil.rlgym import integrations
+
+        body = {
+            "export_sha256": self.export_sha256,
+            "workspace": self.workspace,
+            "facts": case.get("facts") or {},
+            "right_answer": case.get("right_answer"),
+            "cover": [p["text"] for p in cover],
+            "omit": [p["text"] for p in omit],
+        }
+        key = "m4-writer-" + hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
+        try:
+            with httpx.Client(timeout=90, trust_env=False) as client:
+                reply = client.post(
+                    integrations.forge_url() + "/api/v1/integrations/rl-gym/calibration-narratives",
+                    headers=integrations._headers({"Idempotency-Key": key}, authoring=True),
+                    json=json.loads(json.dumps(body, default=str)),
+                )
+            if not reply.is_success:
+                raise GymError("CONTENT_BLOCKED", f"Authoring refused the narrative request ({reply.status_code}).")
+            data = reply.json()
+        except (httpx.HTTPError, ValueError) as error:
+            raise GymError("CONTENT_BLOCKED", "Authoring did not return a narrative.") from error
+        self.model = data.get("model") or self.model
+        text = (data.get("text") or "").strip()
+        if not text:
+            raise GymError("CONTENT_BLOCKED", "Authoring returned an empty narrative.")
+        return text
 
 
 class AnthropicWriter(MockWriter):
@@ -256,10 +278,15 @@ class AnthropicWriter(MockWriter):
         return "".join(b.text for b in reply.content if getattr(b, "type", "") == "text").strip()
 
 
-def writer_for(judge_family):
-    """The writer for a judge's set: always another family. Claude's set falls back to the mock writer until the key."""
+def writer_for(judge_family, export_sha256=None, workspace=None):
+    """The writer for a judge's set: always another family. Gemini (through Authoring) writes for the Claude judge;
+    Claude writes for the Gemini judge once the owner's key is set. Without the Authoring link or the key, the mock
+    writer of that same family stands in."""
     if judge_family == ANTHROPIC:
-        return VertexGeminiWriter()
+        try:
+            return AuthoringGeminiWriter(export_sha256, workspace)
+        except GymError:
+            return MockWriter(GOOGLE)
     try:
         return AnthropicWriter()
     except GymError:

@@ -64,7 +64,7 @@ from anvil.rlgym.judge.families import ANTHROPIC, GOOGLE  # noqa: E402
 from anvil.rlgym.judge.providers import MockJudge, MockWriter  # noqa: E402
 from anvil.rlgym.plugins.contract import jcs_sha256  # noqa: E402
 
-WRITERS = lambda: {ANTHROPIC: MockWriter(GOOGLE), GOOGLE: MockWriter(ANTHROPIC)}  # noqa: E731
+WRITERS = lambda *_: {ANTHROPIC: MockWriter(GOOGLE), GOOGLE: MockWriter(ANTHROPIC)}  # noqa: E731
 JUDGES = {ANTHROPIC: {"provider": "mock", "model": "mock-judge-anthropic-1", "route": "mock"},
           GOOGLE: {"provider": "mock", "model": "mock-judge-google-1", "route": "mock"}}
 ADMIN = Actor(str(uuid4()), "person", "Fixture RL Admin", "admin")
