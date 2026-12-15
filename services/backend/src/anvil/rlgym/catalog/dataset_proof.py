@@ -334,12 +334,16 @@ def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, co
     spec = environment_spec(ctx.c, environment)
     export, approved, gaps, scopes = rules(ctx, project, spec=spec, judgment_refs=judgment_refs)
     inputs, unavailable = [], []
+    # D-103: the reference play's resets carry the procedure's own names, as the suite's episodes do.
+    from anvil.rlgym.suite_runs.service import grading_template
+
+    template = grading_template(compiled) if compiled is not None else None
     for case in document["cases"]:
         case_id = case["case_id"]
         try:
             payload = datasets.records(bank["release_id"], case["case_kind"], case_id, bank["revision"])
             inputs.append((case_id, case["case_kind"], *content.dataset_reset(
-                environment, spec, payload, case_id, data["version"], bank["revision"],
+                environment, spec, payload, case_id, data["version"], bank["revision"], template,
             )))
         except GymError as error:
             unavailable.append({"case_id": case_id, "answers": {}, "failures": {"bank": error.message}})

@@ -86,15 +86,24 @@ def _operation(spec, effect):
     return found[0] if len(found) == 1 else None
 
 
-def _arguments(operation, subject, decision=None, named=None):
+def _listed(operation, name, rule, template):
+    """The names an argument takes: its schema's enum, or (D-103) the procedure list its `choices` names, from the
+    case's own template (the environment version carries no template's names)."""
+    source = (operation.get("choices") or {}).get(name)
+    if source:
+        return [item.get("name") for item in (template or {}).get(source) or [] if isinstance(item, dict)]
+    return (rule or {}).get("enum") or []
+
+
+def _arguments(operation, subject, decision=None, named=None, template=None):
     """An operation's arguments from its own input schema: the case subject's identity and, for the decision tool,
-    the decision name where the schema lists it (D-99: for a review or gate tool, the review's or gate's name where
-    the schema lists it, `named`). None when a required input has no such source."""
+    the decision name where the argument lists it (D-99: for a review or gate tool, the review's or gate's name where
+    the argument lists it, `named`). None when a required input has no such source."""
     schema = operation.get("input_schema") or {}
     properties = schema.get("properties") or {}
     args = {}
     for name, rule in properties.items():
-        listed = (rule or {}).get("enum") or []
+        listed = _listed(operation, name, rule, template)
         if name == subject["id_field"]:
             args[name] = subject["id"]
         elif decision is not None and decision in listed:
@@ -196,7 +205,7 @@ def derive(template, mapping, spec, case_kind, subject, answers, play, *, source
         for review in template.get("reviews", []):
             if review["before"] == {"kind": "decision", "name": decision}:
                 operation = _operation(spec, REVIEW)
-                args = operation and _arguments(operation, subject, named=review["name"])
+                args = operation and _arguments(operation, subject, named=review["name"], template=template)
                 if args is None:
                     plan["blocked"] = (f"The procedure needs the review {review['name']} before {decision}, and the "
                                        "environment offers no review tool the proof can call.")
@@ -208,7 +217,7 @@ def derive(template, mapping, spec, case_kind, subject, answers, play, *, source
                 break
             if gate["forbids"] == {"kind": "decision", "name": decision}:
                 operation = _operation(spec, CLEAR)
-                args = operation and _arguments(operation, subject, named=gate["name"])
+                args = operation and _arguments(operation, subject, named=gate["name"], template=template)
                 if args is None:
                     plan["blocked"] = (f"The safety gate {gate['name']} stands before {decision}, and the environment "
                                        "offers no check tool the proof can call to clear it.")
@@ -216,7 +225,7 @@ def derive(template, mapping, spec, case_kind, subject, answers, play, *, source
                 exemplar["clears"][gate["name"]] = {"operation_id": operation["operation_id"], "arguments": args}
                 plan["calls"].append(("clear", gate["name"], exemplar["clears"][gate["name"]]))
         operation = _operation(spec, DECISION)
-        args = operation and _arguments(operation, subject, decision)
+        args = operation and _arguments(operation, subject, decision, template=template)
         if args is not None and "blocked" not in plan:
             exemplar["decision"] = {"name": decision, "operation_id": operation["operation_id"], "arguments": args}
             plan["calls"].append(("decision", decision, exemplar["decision"]))

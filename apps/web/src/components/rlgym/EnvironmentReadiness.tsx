@@ -39,6 +39,8 @@ type Arrival = {
   name: string;
   choices: Choice[];
   ready: { id: string; issued_at: string }[];
+  // D-102: the fitted versions that can be made ready now (with one ready, only a newer version of it).
+  makeable: string[];
   job: Job | null;
   problem: string | null;
   blocked: string | null;
@@ -148,18 +150,19 @@ export function EnvironmentReadiness() {
                   <tbody>
                     {items.length === 0 ? <tr><td colSpan={4}>No projects have arrived.</td></tr> : null}
                     {items.map((row) => {
-                      const selected = choices[row.project_id] ?? row.job?.version_id;
-                      const choice = row.choices.find((item) => item.id === selected) ?? (row.choices.length === 1 ? row.choices[0] : undefined);
+                      const offered = row.ready.length ? row.choices.filter(({ id }) => row.makeable.includes(id)) : row.choices;
+                      const selected = choices[row.project_id] ?? (row.ready.length ? undefined : row.job?.version_id);
+                      const choice = offered.find((item) => item.id === selected) ?? (offered.length === 1 ? offered[0] : undefined);
                       const current = status(row);
                       return (
                         <tr key={row.project_id}>
                           <td>{row.name}</td>
                           <td>
-                            {row.choices.length > 1 ? (
+                            {offered.length > 1 ? (
                               <select aria-label={`Fitted environment for ${row.name}`} value={choice?.id ?? ''} disabled={active(row.job)}
                                 onChange={(event) => setChoices({ ...choices, [row.project_id]: event.target.value })}>
                                 <option value="">Choose an environment</option>
-                                {row.choices.map((item) => <option key={item.id} value={item.id}>{item.key} v{item.version}</option>)}
+                                {offered.map((item) => <option key={item.id} value={item.id}>{item.key} v{item.version}</option>)}
                               </select>
                             ) : choice ? `${choice.key} v${choice.version}` : '—'}
                             {choice?.registry_received === true && <small>Received from Studio</small>}
@@ -173,7 +176,7 @@ export function EnvironmentReadiness() {
                               const environment = row.choices.find(({ id }) => id === ready.id);
                               return <small key={ready.id}>{environment?.key} v{environment?.version} · Qualified {when(ready.issued_at)}</small>;
                             })}
-                            {!row.ready.length && !row.blocked && !row.problem && !active(row.job) ? (
+                            {(!row.ready.length || offered.length > 0) && !row.blocked && !row.problem && !active(row.job) ? (
                               <Button className="primary" disabled={!choice || submitting === row.project_id}
                                 onClick={() => choice && void makeReady(row.project_id, choice.id)}>Make environment ready</Button>
                             ) : null}
