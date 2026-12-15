@@ -41,6 +41,10 @@ from anvil.rlgym.plugins.contract import jcs
 from anvil.rlgym.projects import arrivals, export_v3, export_v4
 from anvil.rlgym.projects import service as projects
 from anvil.rlgym.scoring.basic_registry import version_registry
+from anvil.rlgym.suite_runs import compare as suite_compare
+from anvil.rlgym.suite_runs import pdf as suite_pdf
+from anvil.rlgym.suite_runs import report as suite_report
+from anvil.rlgym.suite_runs import service as suite_runs
 from anvil.rlgym.suites import dataset_safety, dataset_suite, trust_safety
 from anvil.rlgym.v3.archive import (
     require_writable_project,
@@ -280,6 +284,69 @@ def routes():
             return ok(idempotent(ctx, request, body, lambda: dataset_safety.update(
                 ctx, pid, dataset_id, body,
             )), request)
+
+    # ---- M6: runs from a V4 suite, grading and the report ----
+    @r.get(W + "/projects/{pid}/suite-runs")
+    def suite_runs_list(ws: str, pid: str, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(suite_runs.list_runs(ctx, pid), request)
+
+    @r.post(W + "/projects/{pid}/suite-runs", status_code=201)
+    def suite_runs_start(ws: str, pid: str, request: Request, body: dict = Body(...)):
+        with scope(request, ws) as ctx:
+            ctx.c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"suite-run:{ctx.ws}:{pid}",))
+            return ok(idempotent(ctx, request, body, lambda: suite_runs.start(ctx, pid, body)), request, 201)
+
+    @r.get(W + "/projects/{pid}/suite-runs/compare")
+    def suite_runs_compare(ws: str, pid: str, request: Request, runs: str = Query(...)):
+        with scope(request, ws) as ctx:
+            ids = [UUID(item) for item in runs.split(",") if item]
+            return ok(suite_compare.compare(ctx, pid, ids), request)
+
+    @r.get(W + "/suite-runs/{run_id}")
+    def suite_run_get(ws: str, run_id: UUID, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(suite_runs.get_run(ctx, run_id), request)
+
+    @r.get(W + "/suite-runs/{run_id}/report")
+    def suite_run_report(ws: str, run_id: UUID, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(suite_report.latest(ctx, run_id), request)
+
+    @r.post(W + "/suite-runs/{run_id}/report", status_code=201)
+    def suite_run_report_write(ws: str, run_id: UUID, request: Request, body: dict = Body(...)):
+        with scope(request, ws) as ctx:
+            row = idempotent(ctx, request, body, lambda: suite_report.write(ctx, run_id))
+            return ok({"revision": row["revision"], "view": row["view"]}, request, 201)
+
+    @r.post(W + "/suite-runs/{run_id}/report/{revision}/pdf", status_code=201)
+    def suite_run_pdf(ws: str, run_id: UUID, revision: int, request: Request, body: dict = Body(...)):
+        with scope(request, ws) as ctx:
+            return ok(idempotent(ctx, request, body, lambda: suite_pdf.render(ctx, run_id, revision)), request, 201)
+
+    @r.get(W + "/suite-runs/{run_id}/report/{revision}/pdf")
+    def suite_run_pdf_get(ws: str, run_id: UUID, revision: int, request: Request):
+        with scope(request, ws) as ctx:
+            data, name = suite_pdf.pdf_bytes(ctx, run_id, revision)
+            return Response(data, media_type="application/pdf",
+                            headers={"content-disposition": f'attachment; filename="{name}"'})
+
+    @r.post(W + "/suite-runs/{run_id}/reviews", status_code=201)
+    def suite_run_review(ws: str, run_id: UUID, request: Request, body: dict = Body(...)):
+        with scope(request, ws) as ctx:
+            return ok(idempotent(ctx, request, body, lambda: suite_runs.record_review(ctx, run_id, body)),
+                      request, 201)
+
+    @r.post(W + "/suite-run-reviews/{review_id}/resolve")
+    def suite_run_review_resolve(ws: str, review_id: UUID, request: Request, body: dict = Body(...)):
+        with scope(request, ws) as ctx:
+            return ok(idempotent(ctx, request, body, lambda: suite_runs.resolve_review(ctx, review_id, body)),
+                      request)
+
+    @r.post(W + "/suite-runs/{run_id}/rescore")
+    def suite_run_rescore(ws: str, run_id: UUID, request: Request, body: dict = Body(...)):
+        with scope(request, ws) as ctx:
+            return ok(idempotent(ctx, request, body, lambda: suite_runs.rescore(ctx, run_id, body)), request)
 
     @r.get(W + "/authoring-readiness/{authoring_id}/{release_id}")
     def authoring_readiness(ws: str, authoring_id: UUID, release_id: UUID, request: Request):

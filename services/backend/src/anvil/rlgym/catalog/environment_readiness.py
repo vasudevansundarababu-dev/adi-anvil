@@ -470,6 +470,12 @@ def start():
                 custom_code.tick()
             except Exception as exc:
                 log.warning("Custom code drafting worker failed: %s", type(exc).__name__)
+            try:
+                from anvil.rlgym.suite_runs import service as suite_runs
+
+                suite_runs.tick()
+            except Exception as exc:
+                log.warning("Suite run worker failed: %s", type(exc).__name__)
             time.sleep(2)
 
     threading.Thread(target=poll, name="rlgym-environment-readiness", daemon=True).start()

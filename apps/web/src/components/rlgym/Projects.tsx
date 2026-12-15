@@ -26,6 +26,7 @@ import { EvalReadiness } from './EvalReadiness';
 import { DataStudio } from './DataStudio';
 import { DatasetSuites } from './DatasetSuites';
 import { DatasetTrustSafety } from './DatasetTrustSafety';
+import { SuiteRuns } from './SuiteRuns';
 import { RuleStudio } from './RuleStudio';
 
 function caseText(sel: any) {
@@ -388,7 +389,7 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
               {tab === 'exports' && <ExportsTab project={id} />}
               {tab === 'suites' && (p.config?.v4_arrival ? <DatasetSuites key={id} project={id} /> : <SuitesTab project={id} />)}
               {tab === 'data-studio' && p.config?.v4_arrival && <DataStudio project={id} />}
-              {tab === 'runs' && <RunsTab project={id} />}
+              {tab === 'runs' && (p.config?.v4_arrival ? <SuiteRuns project={id} /> : <RunsTab project={id} />)}
             </main>
           </div>
         );

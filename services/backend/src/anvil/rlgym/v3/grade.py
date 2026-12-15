@@ -160,10 +160,15 @@ def grade_v4_case(
         components = [(V4_RESULT_SKILLS[step["result_kind"]], answer_credit)]
         components.extend((V4_PART_SKILLS[part], credit) for part, credit in parts.items())
         earned = sum(credit * share for _, credit in components)
+        row_skills = {}
         for skill, credit in components:
             aggregate = skills.setdefault(skill, {"credit": 0, "available": 0})
             aggregate["credit"] += credit * share
             aggregate["available"] += share
+            # The same contribution, kept on the step's own row, so a skill opens the steps behind it.
+            mine = row_skills.setdefault(skill, {"credit": 0, "available": 0})
+            mine["credit"] += credit * share
+            mine["available"] += share
         rows.append(
             {
                 **line,
@@ -171,6 +176,9 @@ def grade_v4_case(
                 "credit": earned,
                 "available": weight,
                 "finishing": step["finishing"],
+                "mandatory": step["mandatory"],
+                "result_kind": step["result_kind"],
+                "skills": row_skills,
             }
         )
         mandatory_passed &= not step["mandatory"] or line["passed"]
@@ -194,13 +202,27 @@ def grade_v4_case(
     }
 
 
+# Evaluators that run outside this function: the LLM judge (13) and custom code (15). Their results reach the
+# step through `extra`, in the same result shape, so they tally with everything else.
+EXTERNAL_EVALUATORS = frozenset({13, 15})
+
+
 def evaluate_v4_case(
-    template, mapping, reference, observed, *, efficiency, weights=None, rule_context=None
+    template,
+    mapping,
+    reference,
+    observed,
+    *,
+    efficiency,
+    weights=None,
+    rule_context=None,
+    extra=None,
 ):
     """Run pinned checks using separate case reference and sealed observation inputs.
 
     The suite grader supplies rule_context with its connection, workspace, immutable
     decision pins and sealed case facts. Actual outputs come from the observation.
+    `extra` maps a step to results already made by an external evaluator (the judge).
     """
     from anvil.rlgym.catalog.rule_studio import grade_registered
     from anvil.rlgym.scoring.basic_evaluators import evaluate, result
@@ -227,6 +249,8 @@ def evaluate_v4_case(
             continue
         pin = row["evaluator_id"], row["version"], row["evaluator_sha256"]
         identifier = pin[0]
+        if identifier in EXTERNAL_EVALUATORS:
+            continue
         if identifier == 1 and row.get("reference"):
             kind = row["reference"]
             if rule_context is None or kind not in rule_context["pins"]:
@@ -267,6 +291,9 @@ def evaluate_v4_case(
             evaluated = evaluate(identifier, {**trusted, **actual})
         if evaluated["passed"] is not None:
             outcomes[step].append(evaluated)
+    for step, evaluations in (extra or {}).items():
+        if step in outcomes:
+            outcomes[step].extend(line for line in evaluations if line["passed"] is not None)
     results = {}
     for step, evaluations in outcomes.items():
         if not evaluations:

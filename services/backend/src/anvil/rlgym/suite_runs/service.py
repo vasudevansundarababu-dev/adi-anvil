@@ -1,0 +1,699 @@
+"""Runs from a V4 suite: start, play every case and attempt, grade into step results, review, re-score.
+
+A run is pinned to its suite version: template, environment, eval set, dataset version and scoring profile. Each
+episode resets to the suite's bank snapshot. Only the mock model runs here: a live model needs the owner's word.
+"""
+
+import logging
+from contextlib import contextmanager
+
+from psycopg.types.json import Jsonb
+
+from anvil.rlgym.common import (
+    GymError,
+    all_workspaces,
+    audit,
+    emit,
+    require,
+    system_scope,
+)
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.suite_runs import episode as episodes
+from anvil.rlgym.suite_runs import grading, profile
+from anvil.rlgym.suite_runs.mock_agent import ERROR_CAUSES, EpisodeError, MockAgent
+
+log = logging.getLogger(__name__)
+SET_ASIDE = {"task_needs_correcting", "environment_wrong", "step_needs_correcting"}
+VERDICTS = SET_ASIDE | {"agent_failure_confirmed", "grader_wrong"}
+LIVE_REFUSAL = "A live model run needs the owner's word. Only the mock model runs here."
+
+
+def _admin(ctx):
+    ctx.actor.require_person()
+    require(ctx.actor.profile == "admin", "FORBIDDEN", "Admin only")
+
+
+def grading_template(compiled):
+    """The procedure the grader checks against: the template's steps with their plan rules (needs first, decisions,
+    reviews and safety gates). It carries no case and no answer (principle 2)."""
+    rules = compiled.get("rules") or {}
+    template = compiled["template"]
+    by_rule = {row["name"]: row for row in rules.get("steps", [])}
+    steps = []
+    for step in template["steps"]:
+        merged = {**by_rule.get(step["name"], {}), **step}
+        merged.setdefault("needs_first", [])
+        steps.append(merged)
+    return {
+        "steps": steps,
+        "decisions": rules.get("decisions") or template.get("decisions") or [],
+        "reviews": rules.get("reviews") or template.get("reviews") or [],
+        "safety_gates": rules.get("safety_gates") or template.get("safety_gates") or [],
+    }
+
+
+def _eval_set(c, ws, project, pinned, dataset_id):
+    row = c.execute(
+        """SELECT eval_set FROM catalog.eval_readiness_jobs
+           WHERE workspace_id=%s AND project_id=%s AND eval_set->>'sha256'=%s
+             AND (dataset_version_id=%s OR dataset_version_id IS NULL)
+           ORDER BY created_at DESC, id DESC LIMIT 1""",
+        (ws, project, pinned["sha256"], dataset_id),
+    ).fetchone()
+    require(row, "CONFLICT", "The suite's eval set is not on record. Make evals ready first.")
+    version = row["eval_set"]
+    require(
+        jcs_sha256({key: version[key] for key in ("revision_id", "mapping")}) == pinned["sha256"],
+        "HASH_MISMATCH",
+        "The eval set failed verification",
+    )
+    return version
+
+
+def pins_for(c, ws, project, suite_version_id):
+    """Everything the run is pinned to, read from the suite version and verified."""
+    from anvil.rlgym.catalog.eval_readiness import verified_snapshot
+    from anvil.rlgym.suites.dataset_suite import dataset_pin
+
+    pin = dataset_pin(c, ws, suite_version_id)
+    require(pin, "NOT_FOUND", "This suite version has no dataset. Create the suite in Data Studio.")
+    suite = pin["suite"]
+    require(suite["project"]["id"] == project, "NOT_FOUND", "The suite belongs to another project")
+    version = _eval_set(c, ws, project, suite["eval set"], pin["id"])
+    compiled, _ = verified_snapshot(
+        c, ws, project, suite["project"]["export_sha256"], version["revision_id"]
+    )
+    scoring = profile.resolve(suite["scoring profile"])
+    return {
+        "suite_version_id": str(suite_version_id),
+        "project": suite["project"],
+        "template": suite["template"],
+        "environment": suite["environment"],
+        "dataset": {**suite["dataset"], "id": str(pin["id"]), "version": pin["version"]},
+        "eval_set": {
+            "id": version["id"],
+            "sha256": version["sha256"],
+            "mapping": version["mapping"],
+        },
+        "scoring_profile": {"id": scoring["id"], "version": scoring["version"]},
+        "cases": pin["document"]["cases"],
+        "bank": pin["document"]["bank"],
+        "_template": grading_template(compiled),
+    }
+
+
+# ---- The judge for a mock run ---------------------------------------------------------------------------------------
+
+MOCK_JUDGES = {
+    "anthropic": {"provider": "mock", "model": "mock-judge-anthropic-1", "route": "mock"},
+    "google": {"provider": "mock", "model": "mock-judge-google-1", "route": "mock"},
+}
+
+
+def judge_clients():
+    """A mock-model run is scored by the mock judge. A real judge call is a paid benchmark call: owner's word only."""
+    from anvil.rlgym.judge.providers import MockJudge
+
+    return {family: MockJudge(family) for family in MOCK_JUDGES}
+
+
+def _judge_plan(c, ws, project, mapping, agent_family):
+    steps = sorted({row["step"] for row in mapping if row["evaluator_id"] == grading.JUDGE})
+    if not steps:
+        return {"used": False, "note": "The eval set maps no step to the LLM judge."}
+    from anvil.rlgym.judge.families import choose_judge
+
+    family, configured = choose_judge(agent_family, MOCK_JUDGES)
+    versions = {}
+    for step in steps:
+        row = c.execute(
+            """SELECT v.id,v.version,v.sha256 FROM catalog.judge_versions v
+               JOIN catalog.judge_approvals a ON a.judge_version_id=v.id
+               WHERE v.workspace_id=%s AND v.project_id=%s AND v.step=%s ORDER BY v.version DESC LIMIT 1""",
+            (ws, project, step),
+        ).fetchone()
+        require(row, "CONFLICT", f"The judge for step {step} is not approved yet.")
+        versions[step] = {"id": str(row["id"]), "version": row["version"], "sha256": row["sha256"]}
+    return {
+        "used": True,
+        "agent_family": agent_family,
+        "judge_family": family,
+        "judge": {**configured, "family": family},
+        "versions": versions,
+    }
+
+
+# ---- Start -----------------------------------------------------------------------------------------------------------
+
+
+def start(ctx, project, body):
+    """Start a run from a suite version. On real projects this is the owner's step (principle 13)."""
+    _admin(ctx)
+    require(isinstance(body, dict), "VALIDATION_FAILED", "A run request is required")
+    require(body.get("model") == "mock", "CONFLICT", LIVE_REFUSAL)
+    attempts = body.get("attempts", 1)
+    require(
+        type(attempts) is int and 1 <= attempts <= 10,
+        "VALIDATION_FAILED",
+        "Attempts must be 1 to 10",
+    )
+    try:
+        agent = MockAgent(body.get("mock") or {"mode": "scripted"})
+    except ValueError as error:
+        raise GymError("VALIDATION_FAILED", str(error)) from None
+    pins = pins_for(ctx.c, ctx.ws, project, body.get("suite_version_id"))
+    mapping = pins["eval_set"]["mapping"]
+    custom = sorted({row["step"] for row in mapping if row["evaluator_id"] == grading.CUSTOM})
+    require(
+        not custom,
+        "CONFLICT",
+        "Custom code evaluators are not run by the benchmark yet: " + ", ".join(custom),
+    )
+    judge = _judge_plan(ctx.c, ctx.ws, project, mapping, agent.family)
+    number = ctx.c.execute(
+        "SELECT coalesce(max(number),0)+1 AS n FROM results.v4_runs WHERE workspace_id=%s AND project_id=%s",
+        (ctx.ws, project),
+    ).fetchone()["n"]
+    run = ctx.c.execute(
+        """INSERT INTO results.v4_runs(workspace_id,project_id,suite_version_id,number,pins,pins_sha256,agent,judge,
+           attempts,started_by,started_by_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+        (
+            ctx.ws,
+            project,
+            pins["suite_version_id"],
+            number,
+            Jsonb(pins),
+            jcs_sha256(pins),
+            Jsonb({**agent.record(), "config": agent.config}),
+            Jsonb(judge),
+            attempts,
+            ctx.actor.id,
+            ctx.actor.name,
+        ),
+    ).fetchone()
+    for case in pins["cases"]:
+        for attempt in range(1, attempts + 1):
+            ctx.c.execute(
+                """INSERT INTO results.v4_episodes(run_id,workspace_id,case_id,case_kind,attempt)
+                   VALUES (%s,%s,%s,%s,%s)""",
+                (run["id"], ctx.ws, case["case_id"], case["case_kind"], attempt),
+            )
+    audit(
+        ctx.c,
+        ctx.ws,
+        ctx.actor,
+        "suite_run.started",
+        str(run["id"]),
+        details={
+            "project_id": project,
+            "suite_version_id": pins["suite_version_id"],
+            "model": "mock",
+        },
+    )
+    emit(ctx.c, ctx.ws, "suite_run.started", str(run["id"]), {"project_id": project})
+    return _summary(run)
+
+
+def _summary(run):
+    return {
+        key: run[key]
+        for key in (
+            "id",
+            "number",
+            "project_id",
+            "suite_version_id",
+            "state",
+            "attempts",
+            "agent",
+            "judge",
+            "progress",
+            "started_by_name",
+            "created_at",
+        )
+    }
+
+
+# ---- Case reference (the right answer) ------------------------------------------------------------------------------
+
+
+def case_reference(c, ws, pins, case):
+    """The case's right answer for every mapped check, and the proven reference play, from the suite's case proof.
+
+    Today the proof holds the rule answers only; the full reference (end state, per-step expectations and the
+    scripted play) is what D-87 adds. A case without it is left out as "no right answer yet", never scored."""
+    row = c.execute(
+        """SELECT r.receipt FROM catalog.eval_readiness_receipts r JOIN catalog.eval_readiness_jobs j ON j.id=r.job_id
+           WHERE r.workspace_id=%s AND r.receipt->'dataset_readiness'->>'sha256'=%s LIMIT 1""",
+        (ws, pins["dataset"].get("readiness_sha256")),
+    ).fetchone()
+    proof = (((row or {}).get("receipt") or {}).get("dataset_readiness") or {}).get("receipt") or {}
+    entry = next((e for e in proof.get("cases", []) if e["case_id"] == case["case_id"]), None)
+    if not entry or not entry.get("reference"):
+        raise EpisodeError(
+            "case_not_ready", "This case has no right answer for every mapped check yet."
+        )
+    return {**entry["reference"], "rules": entry["answers"]}
+
+
+def _rule_context(c, ws, reference, rule_facts):
+    pins = {ref: answer["rule"] for ref, answer in (reference.get("rules") or {}).items()}
+    return {
+        "connection": c,
+        "workspace": ws,
+        "pins": pins,
+        "facts": dict.fromkeys(pins, rule_facts),
+    }
+
+
+@contextmanager
+def environment_bridge(c, environment_id):
+    """The run's environment instance: the suite's pinned image, reset with content for every episode."""
+    from anvil.rlgym.catalog import dataset_proof
+
+    row = c.execute(
+        "SELECT * FROM catalog.environment_versions WHERE id=%s", (environment_id,)
+    ).fetchone()
+    require(row, "CONTENT_BLOCKED", "The suite's environment version is not registered")
+    with dataset_proof.reference_environment(row) as bridge:
+        yield bridge
+
+
+# ---- Play and grade --------------------------------------------------------------------------------------------------
+
+
+def _graded_with(run, pins, judge):
+    from anvil.rlgym.scoring.basic_registry import version_registry
+
+    return {
+        "suite_version_id": pins["suite_version_id"],
+        "eval_set_sha256": pins["eval_set"]["sha256"],
+        "scoring_profile": pins["scoring_profile"],
+        "evaluators_sha256": jcs_sha256(sorted(row["sha256"] for row in version_registry())),
+        "judge": judge if judge.get("used") else None,
+    }
+
+
+def _judge_fn(c, ws, run, judge, clients):
+    if not judge.get("used"):
+        return lambda step, text: (_ for _ in ()).throw(
+            GymError("CONFLICT", "No judge for this run")
+        )
+    from anvil.rlgym.judge import calibration
+
+    def score(step, text):
+        version = c.execute(
+            "SELECT * FROM catalog.judge_versions WHERE id=%s", (judge["versions"][step]["id"],)
+        ).fetchone()
+        row = calibration.score_step(
+            c,
+            ws,
+            version,
+            {"run_id": str(run["id"]), "step": step},
+            text,
+            judge["agent_family"],
+            clients,
+            MOCK_JUDGES,
+        )
+        return {
+            **row["result"],
+            "scored_by": {**row["result"]["scored_by"], "judge_family": row["judge_family"]},
+        }
+
+    return score
+
+
+def _spec_keys(c, environment_id):
+    from anvil.rlgym.catalog import registry
+
+    spec = (registry.registration_entry(c, environment_id) or {}).get("spec") or {}
+    return spec, {
+        row["name"]: row["primary_key"] for row in spec.get("schema", {}).get("collections", [])
+    }
+
+
+def _store(c, ws, run, row, version, result, graded_with, actor_id):
+    grading_row = c.execute(
+        """INSERT INTO results.v4_gradings(episode_id,run_id,workspace_id,grading_version,outcome,checks,error,
+           graded_with,created_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+        (
+            row["id"],
+            run["id"],
+            ws,
+            version,
+            Jsonb(result["outcome"]),
+            Jsonb(result.get("checks") or {}),
+            Jsonb(result.get("error")) if result.get("error") else None,
+            Jsonb(graded_with),
+            actor_id,
+        ),
+    ).fetchone()
+    for position, step in enumerate(result["rows"]):
+        c.execute(
+            """INSERT INTO results.v4_step_results(grading_id,episode_id,run_id,workspace_id,grading_version,position,
+               step,mandatory,finishing,result_kind,passed,parts,answer_credit,credit,available,skills,expected,actual,
+               reason,evaluators,scored_by)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (
+                grading_row["id"],
+                row["id"],
+                run["id"],
+                ws,
+                version,
+                position,
+                step["step"],
+                step["mandatory"],
+                step["finishing"],
+                step["result_kind"],
+                step["passed"],
+                Jsonb(step["parts"]),
+                step.get("answer_credit", int(step["passed"])),
+                step["credit"],
+                step["available"],
+                Jsonb(step["skills"]),
+                Jsonb(step.get("expected")),
+                Jsonb(step.get("actual")),
+                step["reason"],
+                Jsonb(step["evaluators"]),
+                Jsonb(step["scored_by"]) if step.get("scored_by") else None,
+            ),
+        )
+
+
+def _grade_stored(c, ws, run, pins, row, transcript, judge_fn, weights):
+    """Grade a sealed transcript. Re-scoring calls this again on the same transcript; nothing is re-run."""
+    case = {"case_id": row["case_id"], "case_kind": row["case_kind"]}
+    try:
+        reference = case_reference(c, ws, pins, case)
+        _, keys = _spec_keys(c, pins["environment"]["id"])
+        return grading.grade(
+            pins["_template"],
+            pins["eval_set"]["mapping"],
+            reference,
+            transcript,
+            case_kind=row["case_kind"],
+            attempt_id=str(row["id"]),
+            keys=keys,
+            rule_context=_rule_context(c, ws, reference, transcript.get("rule_facts")),
+            judge=judge_fn,
+            weights=weights,
+        )
+    except EpisodeError as error:
+        return grading.errored(
+            pins["_template"], row["case_kind"], error.cause, error.message, weights
+        )
+    except GymError as error:
+        return grading.errored(
+            pins["_template"], row["case_kind"], "harness_error", error.message, weights
+        )
+
+
+def play_run(run, bridge_factory=None, clients=None):
+    """Play and grade every queued episode of one run, then mark it graded."""
+    from anvil.rlgym.catalog import dataset_proof
+
+    ws = run["workspace_id"]
+    pins, judge = run["pins"], run["judge"]
+    agent = MockAgent(run["agent"]["config"])
+    weights = profile.resolve(pins["scoring_profile"])["weights"]
+    bridge_factory = bridge_factory or environment_bridge
+    with system_scope(ws) as c:
+        c.execute("UPDATE results.v4_runs SET state='running' WHERE id=%s", (run["id"],))
+        queued = c.execute(
+            "SELECT * FROM results.v4_episodes WHERE run_id=%s AND state='queued' ORDER BY case_id,attempt",
+            (run["id"],),
+        ).fetchall()
+    total = len(queued)
+    try:
+        with system_scope(ws) as c, bridge_factory(c, pins["environment"]["id"]) as bridge:
+            spec, _ = _spec_keys(c, pins["environment"]["id"])
+            judge_fn = _judge_fn(c, ws, run, judge, clients or judge_clients())
+            graded_with = _graded_with(run, pins, judge)
+            for done, row in enumerate(queued, 1):
+                case = {"case_id": row["case_id"], "case_kind": row["case_kind"]}
+                transcript, state, error = None, "played", None
+                try:
+                    reference = case_reference(c, ws, pins, case)
+                    transcript, block = episodes.play(
+                        c,
+                        ws,
+                        bridge,
+                        spec,
+                        pins,
+                        pins["suite_version_id"],
+                        case,
+                        agent,
+                        reference.get("exemplar"),
+                    )
+                    body = block["case"]["body"]
+                    transcript["rule_facts"] = dataset_proof._facts(
+                        body["collections"], body["subject"]
+                    )
+                    result = _grade_stored(c, ws, run, pins, row, transcript, judge_fn, weights)
+                except EpisodeError as failure:
+                    state, error = (
+                        "errored",
+                        {
+                            "cause": failure.cause,
+                            "message": failure.message,
+                            "counted": ERROR_CAUSES[failure.cause]["counted"],
+                        },
+                    )
+                    result = grading.errored(
+                        pins["_template"], row["case_kind"], failure.cause, failure.message, weights
+                    )
+                if result.get("error") and state == "played":
+                    state, error = (
+                        "errored",
+                        {
+                            **result["error"],
+                            "counted": ERROR_CAUSES[result["error"]["cause"]]["counted"],
+                        },
+                    )
+                c.execute(
+                    """UPDATE results.v4_episodes SET state=%s,error=%s,observation=%s,observation_sha256=%s,
+                       efficiency=%s WHERE id=%s""",
+                    (
+                        state,
+                        Jsonb(error) if error else None,
+                        Jsonb(transcript) if transcript else None,
+                        jcs_sha256(transcript) if transcript else None,
+                        Jsonb((transcript or {}).get("efficiency")) if transcript else None,
+                        row["id"],
+                    ),
+                )
+                _store(c, ws, run, row, 1, result, graded_with, run["started_by"])
+                c.execute(
+                    "UPDATE results.v4_runs SET progress=%s WHERE id=%s",
+                    (
+                        Jsonb({"done": done, "total": total, "stage": "Playing and grading cases"}),
+                        run["id"],
+                    ),
+                )
+            c.execute(
+                "UPDATE results.v4_runs SET state='graded',finished_at=clock_timestamp(),progress=%s "
+                "WHERE id=%s",
+                (Jsonb({"done": total, "total": total, "stage": "Graded"}), run["id"]),
+            )
+    except (
+        Exception
+    ) as failure:  # the run fails in plain words; finished episodes keep their results
+        message = failure.message if isinstance(failure, GymError) else "The run could not finish."
+        log.warning("Suite run %s failed: %s", run["id"], type(failure).__name__)
+        with system_scope(ws) as c:
+            c.execute(
+                "UPDATE results.v4_runs SET state='failed',finished_at=clock_timestamp(),progress=%s "
+                "WHERE id=%s",
+                (Jsonb({"stage": "Failed", "error": message}), run["id"]),
+            )
+
+
+def tick(bridge_factory=None, clients=None):
+    """Play every queued run. Called by the RL Gym's background worker."""
+    with system_scope() as c:
+        workspaces = [row["id"] for row in all_workspaces(c)]
+    for workspace in workspaces:
+        with system_scope(workspace) as c:
+            runs = c.execute(
+                "SELECT * FROM results.v4_runs WHERE workspace_id=%s AND state='queued' ORDER BY created_at",
+                (workspace,),
+            ).fetchall()
+        for run in runs:
+            play_run(run, bridge_factory, clients)
+
+
+# ---- Read --------------------------------------------------------------------------------------------------------------
+
+
+def _run(c, ws, run_id):
+    run = c.execute(
+        "SELECT * FROM results.v4_runs WHERE workspace_id=%s AND id=%s", (ws, run_id)
+    ).fetchone()
+    require(run, "NOT_FOUND", "No such run")
+    return run
+
+
+def latest_gradings(c, run_id):
+    return c.execute(
+        """SELECT DISTINCT ON (g.episode_id) g.*, e.case_id, e.case_kind, e.attempt, e.state AS episode_state,
+                  e.efficiency, e.error AS episode_error
+           FROM results.v4_gradings g JOIN results.v4_episodes e ON e.id=g.episode_id
+           WHERE g.run_id=%s ORDER BY g.episode_id, g.grading_version DESC""",
+        (run_id,),
+    ).fetchall()
+
+
+def step_rows(c, grading_ids):
+    if not grading_ids:
+        return []
+    return c.execute(
+        "SELECT * FROM results.v4_step_results WHERE grading_id=ANY(%s) ORDER BY episode_id, position",
+        (list(grading_ids),),
+    ).fetchall()
+
+
+def list_runs(ctx, project):
+    rows = ctx.c.execute(
+        """SELECT * FROM results.v4_runs WHERE workspace_id=%s AND project_id=%s ORDER BY number DESC""",
+        (ctx.ws, project),
+    ).fetchall()
+    suites = ctx.c.execute(
+        """SELECT s.id,s.version FROM suites.suite_versions s JOIN suites.dataset_pins p
+           ON p.suite_version_id=s.id AND p.workspace_id=s.workspace_id
+           WHERE s.workspace_id=%s AND s.project_id=%s AND s.state='saved' ORDER BY s.version DESC""",
+        (ctx.ws, project),
+    ).fetchall()
+    return {
+        "runs": [
+            {**_summary(row), "suite_version": row["pins"]["dataset"].get("version")}
+            for row in rows
+        ],
+        "suites": suites,
+    }
+
+
+def get_run(ctx, run_id):
+    run = _run(ctx.c, ctx.ws, run_id)
+    return {
+        **_summary(run),
+        "pins": {k: v for k, v in run["pins"].items() if not k.startswith("_")},
+    }
+
+
+# ---- Reviews, set-aside and re-scoring ----------------------------------------------------------------------------------
+
+
+def record_review(ctx, run_id, body):
+    """A person's verdict on one graded result, under their own name."""
+    ctx.actor.require_person()
+    run = _run(ctx.c, ctx.ws, run_id)
+    verdict, reason = body.get("verdict"), (body.get("reason") or "").strip()
+    require(verdict in VERDICTS, "VALIDATION_FAILED", "Choose one of the review verdicts")
+    require(reason, "VALIDATION_FAILED", "Say why, in your own words")
+    row = ctx.c.execute(
+        "SELECT * FROM results.v4_episodes WHERE run_id=%s AND id=%s",
+        (run["id"], body.get("episode_id")),
+    ).fetchone()
+    require(row, "NOT_FOUND", "No such result in this run")
+    review = ctx.c.execute(
+        """INSERT INTO results.v4_case_reviews(workspace_id,project_id,case_id,run_id,episode_id,verdict,reason,
+           actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+        (
+            ctx.ws,
+            run["project_id"],
+            row["case_id"],
+            run["id"],
+            row["id"],
+            verdict,
+            reason,
+            ctx.actor.id,
+            ctx.actor.name,
+        ),
+    ).fetchone()
+    audit(
+        ctx.c,
+        ctx.ws,
+        ctx.actor,
+        "suite_run.reviewed",
+        str(review["id"]),
+        details={"verdict": verdict},
+    )
+    return review
+
+
+def resolve_review(ctx, review_id, body):
+    """The case was corrected: it stands again for every model and attempt."""
+    _admin(ctx)
+    note = (body.get("resolution") or "").strip()
+    require(note, "VALIDATION_FAILED", "Say what was corrected")
+    row = ctx.c.execute(
+        """UPDATE results.v4_case_reviews SET resolved_at=clock_timestamp(),resolved_by=%s,resolution=%s
+           WHERE workspace_id=%s AND id=%s AND resolved_at IS NULL AND verdict <> 'grader_wrong' RETURNING *""",
+        (ctx.actor.name, note, ctx.ws, review_id),
+    ).fetchone()
+    require(row, "NOT_FOUND", "No open review to resolve")
+    return row
+
+
+def set_aside(c, ws, project):
+    """Cases set aside for every model and attempt on the project, with why."""
+    rows = c.execute(
+        """SELECT case_id, verdict, reason, actor_name FROM results.v4_case_reviews
+           WHERE workspace_id=%s AND project_id=%s AND resolved_at IS NULL AND verdict = ANY(%s)
+           ORDER BY created_at""",
+        (ws, project, sorted(SET_ASIDE)),
+    ).fetchall()
+    out = {}
+    for row in rows:
+        out.setdefault(row["case_id"], row)
+    return out
+
+
+def rescore(ctx, run_id, body, clients=None):
+    """A grader fault was corrected: grade every stored episode again under the grader as it now stands. Nothing is
+    re-run and earlier gradings are kept. Open "grader wrong" reviews on this run are resolved by it."""
+    _admin(ctx)
+    reason = (body.get("reason") or "").strip()
+    require(reason, "VALIDATION_FAILED", "Say which grader fault was corrected")
+    run = _run(ctx.c, ctx.ws, run_id)
+    require(run["state"] == "graded", "CONFLICT", "Only a graded run can be re-scored")
+    pins, judge = run["pins"], run["judge"]
+    weights = profile.resolve(pins["scoring_profile"])["weights"]
+    version = ctx.c.execute(
+        "SELECT max(grading_version)+1 AS n FROM results.v4_gradings WHERE run_id=%s", (run["id"],)
+    ).fetchone()["n"]
+    judge_fn = _judge_fn(ctx.c, ctx.ws, run, judge, clients or judge_clients())
+    graded_with = {
+        **_graded_with(run, pins, judge),
+        "reason": reason,
+        "rescored_by": ctx.actor.name,
+    }
+    for row in ctx.c.execute(
+        "SELECT * FROM results.v4_episodes WHERE run_id=%s ORDER BY case_id,attempt", (run["id"],)
+    ).fetchall():
+        if row["observation"]:
+            result = _grade_stored(
+                ctx.c, ctx.ws, run, pins, row, row["observation"], judge_fn, weights
+            )
+        else:
+            error = row["error"] or {
+                "cause": "harness_error",
+                "message": "No observation was kept.",
+            }
+            result = grading.errored(
+                pins["_template"], row["case_kind"], error["cause"], error["message"], weights
+            )
+        _store(ctx.c, ctx.ws, run, row, version, result, graded_with, ctx.actor.id)
+    ctx.c.execute(
+        """UPDATE results.v4_case_reviews SET resolved_at=clock_timestamp(),resolved_by=%s,resolution=%s
+           WHERE workspace_id=%s AND run_id=%s AND verdict='grader_wrong' AND resolved_at IS NULL""",
+        (ctx.actor.name, f"Re-scored as grading version {version}: {reason}", ctx.ws, run["id"]),
+    )
+    audit(
+        ctx.c,
+        ctx.ws,
+        ctx.actor,
+        "suite_run.rescored",
+        str(run["id"]),
+        details={"grading_version": version, "reason": reason},
+    )
+    return {"run_id": str(run["id"]), "grading_version": version}
