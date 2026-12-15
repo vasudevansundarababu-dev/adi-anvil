@@ -30,6 +30,7 @@ type CaseCheck = {
   answers: Record<string, { answer: unknown; trace: { id: string; node: string; row?: number }[] }>;
   failures: Record<string, string>;
   proof_sha256?: string;
+  right_answer?: { ready: boolean; summary: string };
 };
 type RequestEntry = { id: string; summary: string; sent_at: string;
   state?: 'queued' | 'running' | 'succeeded' | 'failed';
@@ -66,6 +67,7 @@ function CaseRecords({ path }: { path: string }) {
         </details>)}
         {Object.entries(records.data.check.failures).map(([ref, reason]) => <p key={ref}>{ref} · {reason}</p>)}
         {records.data.check.proof_sha256 && <p>Solvability proof <code>{records.data.check.proof_sha256}</code></p>}
+        {records.data.check.right_answer && <p>{records.data.check.right_answer.summary}</p>}
       </> : <p>Case checks are pending. Run Make evals ready on its saved dataset version.</p>}
       {Object.entries(records.data?.records ?? {}).map(([kind, rows]) =>
       <details key={kind}><summary>{kind} ({rows.length})</summary>

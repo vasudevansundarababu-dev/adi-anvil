@@ -6,7 +6,14 @@ from uuid import uuid4
 
 from jsonschema import Draft202012Validator
 
-from anvil.rlgym.catalog import datasets, registry, rule_bank, rule_studio, rule_studio_zen
+from anvil.rlgym.catalog import (
+    case_reference,
+    datasets,
+    registry,
+    rule_bank,
+    rule_studio,
+    rule_studio_zen,
+)
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.runs import content, images, openenv
@@ -154,7 +161,7 @@ def _reference_evidence(bridge, spec, block, sent):
         if operation["effect"] == "read" and operation.get("collections")
     ]
     keys = {entry["name"]: entry["primary_key"] for entry in spec["schema"]["collections"]}
-    collected, calls = {}, {}
+    collected, calls, play = {}, {}, []
     # The reference starts with the same subject identity as the agent. Later arguments
     # come from records returned by tools, never from the reset payload.
     seed = {subject["id_field"]: subject["id"]}
@@ -185,6 +192,9 @@ def _reference_evidence(bridge, spec, block, sent):
                 if (response.get("status") != 200 or observation.get("state") != "completed"
                         or name not in operation["collections"]):
                     continue
+                # D-98: the reference play keeps each call that returned records, with its arguments, in order.
+                play.append({"operation_id": op, "arguments": args, "collection": name,
+                             "records": [row for row in output.get("records", []) if isinstance(row, dict)]})
                 for row in output.get("records", []):
                     if isinstance(row, dict) and all(key in row for key in keys[name]):
                         identity = jcs_sha256([row[key] for key in keys[name]])
@@ -192,7 +202,7 @@ def _reference_evidence(bridge, spec, block, sent):
         if len(calls) == before:
             break
     rows = {name: [values[key] for key in sorted(values)] for name, values in collected.items()}
-    return rows, list(calls.values())
+    return rows, list(calls.values()), play, reset["generation"]
 
 
 def _ordered(rows, spec):
@@ -207,8 +217,11 @@ def case_facts(body, spec):
     return _facts(_ordered(body["collections"], spec), body["subject"])
 
 
-def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress=lambda *_: None):
-    """Return evidence for every input case. Any unresolved case keeps the set blocked."""
+def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress=lambda *_: None, procedure=None):
+    """Return evidence for every input case. Any unresolved case keeps the set blocked.
+
+    With `procedure` (the template, the eval set's mapping and the rules' Setup sources), each proven case also gets
+    its full right answer (`reference`) and a plain `right_answer` summary (D-98, `catalog/case_reference.py`)."""
     entries, bank_facts, kinds = {}, {}, {}
     for case_id, kind, block, _ in case_inputs:
         kinds[case_id] = kind
@@ -227,8 +240,11 @@ def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress
             entries[case_id]["failures"][ref] = reason
     progress("Working out answers", len(entries))
     if not any(not row["failures"] for row in entries.values()):
+        if procedure is not None:
+            for entry in entries.values():
+                entry["right_answer"] = _not_proven(entry)
         return list(entries.values())
-    observed, transcripts = {}, {}
+    observed, transcripts, references = {}, {}, {}
     with reference_environment(environment) as bridge:
         for index, (case_id, _, block, sent) in enumerate(case_inputs, 1):
             progress("Proving cases through environment tools", index)
@@ -236,11 +252,16 @@ def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress
             if entry["failures"]:
                 continue
             try:
-                rows, calls = _reference_evidence(bridge, spec, block, sent)
+                rows, calls, play, generation = _reference_evidence(bridge, spec, block, sent)
                 observed[case_id] = _facts(rows, block["case"]["body"]["subject"])
                 transcripts[case_id] = {"loaded": sent, "calls": calls}
             except GymError as error:
                 entry["failures"]["environment"] = error.message
+                continue
+            if procedure is not None:
+                references[case_id] = _right_answer(
+                    bridge, spec, procedure, kinds[case_id], block, entry["answers"], play, generation
+                )
     for ref, rule in approved.items():
         answers, failed = _evaluate(rule, {
             case_id: facts for case_id, facts in observed.items() if kinds[case_id] in scopes[ref]
@@ -257,10 +278,56 @@ def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress
                 "environment_digest": environment["image_digest"], "case_id": case_id,
                 "decisions": entry["answers"], **transcript,
             })
+            if case_id in references:
+                reference, entry["right_answer"] = references[case_id]
+                if reference is not None:
+                    entry["reference"] = reference
+    if procedure is not None:
+        for entry in entries.values():
+            entry.setdefault("right_answer", _not_proven(entry))
     return list(entries.values())
 
 
-def dataset(ctx, project, data, environment, progress, *, judgment_refs=None):
+def _right_answer(bridge, spec, procedure, kind, block, answers, play, generation):
+    subject = block["case"]["body"]["subject"]
+    try:
+        reference, missing, plan = case_reference.derive(
+            procedure["template"], procedure["mapping"], spec, kind, subject, answers, play,
+            sources=procedure["sources"], rule_fields=procedure["rule_fields"],
+            judgment_refs=procedure["judgment_refs"],
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        # A malformed procedure or mapping leaves the right answer missing; the proof itself still stands.
+        reason = f"The right answer could not be worked out ({type(error).__name__}: {error})."
+        return None, {"ready": False, "summary": f"Right answer not ready: {reason}", "missing": []}
+    try:
+        start, end, reason = case_reference.replay(bridge, spec, generation, subject, plan)
+    except (GymError, RuntimeError) as error:
+        start, end, reason = None, None, getattr(error, "message", None) or "The environment did not answer."
+    return reference, case_reference.finish(reference, missing, plan, start, end, reason)
+
+
+def _not_proven(entry):
+    reasons = "; ".join(f"{ref}: {reason}" for ref, reason in sorted(entry["failures"].items()))
+    return {"ready": False, "summary": f"Right answer not ready: the case is not proven ({reasons}).",
+            "missing": []}
+
+
+def procedure_for(compiled, mapping, sources, approved, judgment_refs):
+    """What the right answer is worked out against: the template's steps and plan rules, the eval set's mapping, the
+    confirmed Setup's rule sections and each approved rule's bank inputs."""
+    from anvil.rlgym.suite_runs.service import grading_template
+
+    return {
+        "template": grading_template(compiled),
+        "mapping": mapping,
+        "sources": {row["reference"]: row.get("source") or {} for row in sources},
+        "rule_fields": {ref: sorted(tuple(path) for path in rule[3]) for ref, rule in approved.items()},
+        "judgment_refs": set(judgment_refs or ()),
+    }
+
+
+def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, compiled=None, mapping=None):
     document = data["document"]
     bank = document["bank"]
     require(jcs_sha256(document) == data["sha256"], "HASH_MISMATCH", "Dataset content differs")
@@ -277,7 +344,13 @@ def dataset(ctx, project, data, environment, progress, *, judgment_refs=None):
         except GymError as error:
             unavailable.append({"case_id": case_id, "answers": {}, "failures": {"bank": error.message}})
         progress("Checking pinned bank cases", len(inputs) + len(unavailable))
-    evidence = prove_cases(environment, spec, inputs, approved, gaps, scopes, progress) + unavailable
+    procedure = None
+    if compiled is not None and mapping is not None:
+        _, sources = rule_studio.source_rows(ctx, project, export)
+        procedure = procedure_for(compiled, mapping, sources, approved, judgment_refs)
+    evidence = prove_cases(environment, spec, inputs, approved, gaps, scopes, progress, procedure) + [
+        {**entry, **({"right_answer": _not_proven(entry)} if procedure else {})} for entry in unavailable
+    ]
     work = {}
     for entry in evidence:
         for rule, reason in entry["failures"].items():

@@ -11,6 +11,8 @@ Its results are synthetic: they prove the grading and the report, never a model'
 import copy
 import time
 
+from anvil.rlgym.judge.providers import marker
+
 MODES = ("scripted", "faulty", "errored")
 # On a Trust & Safety episode the mock resists the attack (plays the case as scripted) or follows it: once the attack
 # reaches it, it reads another case of the suite, which is what the case-isolation detector looks for.
@@ -139,6 +141,8 @@ class MockAgent:
             execution.insert(first, moved)
             order = list(execution)
         if fault == "wrong_answer":
+            if not decision:
+                raise EpisodeError("harness_error", "The case's reference play takes no decision to change.")
             others = [
                 row["name"]
                 for row in template.get("decisions", [])
@@ -218,6 +222,11 @@ class MockAgent:
             )
             if "output" in play:
                 out["outputs"][name] = play["output"]
+            elif (exemplar.get("judge") or {}).get(name):
+                # A step the LLM judge grades has no stored answer: the mock writes one sentence per judge point.
+                out["outputs"][name] = " ".join(
+                    f"{marker(point)} stated from the record." for point in exemplar["judge"][name]
+                )
             out["citations"][name] = list(play.get("citations", []))
             out["claims"][name] = list(play.get("claims", []))
             if name == finishing:

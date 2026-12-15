@@ -379,10 +379,14 @@ def _prover(_environment):
 
 def build_project(
     monkeypatch, procedure, mapping, *, samples=((0, 2),), case_kind=None, cases=12, safety=None,
-    extra_rules=None,
+    extra_rules=None, spec=None, prover=None, rule_result=None,
 ):
     """Arrive a scratch project, then for each (bank revision, start) sample: save a dataset version of 10 cases,
-    Make evals ready with it, and create a suite version, all through M5's code. Returns the scratch handles."""
+    Make evals ready with it, and create a suite version, all through M5's code. Returns the scratch handles.
+
+    D-98: `spec`, `prover` (the dataset proof's reference environment) and `rule_result` (the fixture rule's answer
+    for a case's facts) stand in for a real-shaped environment and rule; by default the M6 fixtures are used."""
+    spec = spec or SPEC
     workspace, release = uuid4(), str(uuid4())
     authoring_project, task = str(uuid4()), str(uuid4())
     project, environment = f"prj_{uuid4().hex}", f"fixture:{uuid4().hex}"
@@ -460,7 +464,7 @@ def build_project(
             """INSERT INTO catalog.environment_versions(id,contract_id,version,spec_sha256,image_digest,runtime_profile,
                tools,state,state_seq,schema_version,registry)
                VALUES(%s,%s,2,%s,%s,'fixture',0,'qualified',1,'adi.utility.environment.v2','http://127.0.0.1:8211')""",
-            (environment, environment, jcs_sha256(SPEC), SPEC["deployment"]["image_digest"]),
+            (environment, environment, jcs_sha256(spec), spec["deployment"]["image_digest"]),
         )
         conn.execute(
             """INSERT INTO projects.project_exports(workspace_id,project_id,export_id,export_sha256,new_count,
@@ -478,7 +482,7 @@ def build_project(
                 Jsonb({"handoff": handoff}),
             ),
         )
-    monkeypatch.setattr(registry, "registration_entry", lambda *_: {"spec": SPEC})
+    monkeypatch.setattr(registry, "registration_entry", lambda *_: {"spec": spec})
     monkeypatch.setattr(environment_readiness, "_options", lambda *_: ([{"id": environment}], []))
     monkeypatch.setattr(environment_readiness, "_ready", lambda *_: [{"id": environment}])
     monkeypatch.setattr(eval_readiness, "registry_get", lambda *_: {"version": eval_set})
@@ -490,7 +494,7 @@ def build_project(
     monkeypatch.setattr(
         eval_readiness, "qualify", lambda row: {**real_qualify(row), "examples_confirmed": True}
     )
-    monkeypatch.setattr(dataset_proof, "reference_environment", _prover)
+    monkeypatch.setattr(dataset_proof, "reference_environment", prover or _prover)
     manifest = {"image": "sha256:" + "e" * 64}
     monkeypatch.setattr(rule_studio_zen, "engine", lambda: manifest)
     # The fixture bank model (D-87): the rule's input is a bank field the environment exposes.
@@ -500,7 +504,7 @@ def build_project(
     monkeypatch.setattr(rule_bank_check, "read", lambda *_, **__: (
         0,
         [{"amount": index, ROOT: {"amount": index}} for index in range(cases)],
-        jcs_sha256(SPEC),
+        jcs_sha256(spec),
     ))
     decision = {
         "nodes": [
@@ -568,7 +572,7 @@ def build_project(
         return {
             "results": [
                 {
-                    "result": {"refer": facts["amount"] >= 10},
+                    "result": rule_result(facts) if rule_result else {"refer": facts["amount"] >= 10},
                     "trace": [
                         {
                             "id": "table",

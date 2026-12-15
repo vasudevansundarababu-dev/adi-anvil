@@ -4,6 +4,7 @@ A run is pinned to its suite version: template, environment, eval set, dataset v
 episode resets to the suite's bank snapshot. Only the mock model runs here: a live model needs the owner's word.
 """
 
+import copy
 import logging
 from contextlib import contextmanager
 
@@ -288,8 +289,9 @@ def _summary(run):
 def case_reference(c, ws, pins, case):
     """The case's right answer for every mapped check, and the proven reference play, from the suite's case proof.
 
-    Today the proof holds the rule answers only; the full reference (end state, per-step expectations and the
-    scripted play) is what D-87 adds. A case without it is left out as "no right answer yet", never scored.
+    The dataset proof works it out (D-98, `catalog/case_reference.py`) and the suite pins it with the proof's hash.
+    A case whose right answer is not ready is left out as "case not ready", with the reason, never scored. A check
+    the LLM judge grades needs no expected value; the mock writes its judged text from the pinned judge's points.
     D-97: a safety case pinned with the T&S prompts reads its proof from its own Data Studio request instead."""
     pinned = ts.safety_case(pins.get("trust_and_safety"), case["case_id"])
     if pinned:
@@ -301,11 +303,37 @@ def case_reference(c, ws, pins, case):
     ).fetchone()
     proof = (((row or {}).get("receipt") or {}).get("dataset_readiness") or {}).get("receipt") or {}
     entry = next((e for e in proof.get("cases", []) if e["case_id"] == case["case_id"]), None)
-    if not entry or not entry.get("reference"):
+    if not entry:
+        raise EpisodeError("case_not_ready", "This case is not in the suite's case proof.")
+    answer = entry.get("right_answer") or {}
+    if not entry.get("reference") or not answer.get("ready"):
         raise EpisodeError(
-            "case_not_ready", "This case has no right answer for every mapped check yet."
+            "case_not_ready",
+            answer.get("summary") or "This case has no right answer for every mapped check yet.",
         )
-    return {**entry["reference"], "rules": entry["answers"]}
+    reference = copy.deepcopy(entry["reference"])
+    reference["exemplar"]["judge"] = _judge_points(c, ws, pins)
+    return {**reference, "rules": entry["answers"]}
+
+
+def _judge_points(c, ws, pins):
+    """The point texts of each step the LLM judge grades: the judgment points pinned in the eval set, else the
+    step's approved judge version. They are not right answers; the mock model writes to them."""
+    out = {}
+    for row in pins["eval_set"]["mapping"]:
+        if row["evaluator_id"] != grading.JUDGE:
+            continue
+        points = row.get("judge_points")
+        if not points:
+            version = c.execute(
+                """SELECT v.document FROM catalog.judge_versions v
+                   JOIN catalog.judge_approvals a ON a.judge_version_id=v.id
+                   WHERE v.workspace_id=%s AND v.project_id=%s AND v.step=%s ORDER BY v.version DESC LIMIT 1""",
+                (ws, pins["project"]["id"], row["step"]),
+            ).fetchone()
+            points = ((version or {}).get("document") or {}).get("points") or []
+        out[row["step"]] = [point["text"] for point in points if point.get("text")]
+    return out
 
 
 def _safety_reference(c, ws, pinned):
