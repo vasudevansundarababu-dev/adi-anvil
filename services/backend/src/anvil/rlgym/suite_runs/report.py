@@ -592,9 +592,14 @@ def _efficiency_tab(gradings, means):
 def _safety_setup(ts_plan):
     if not ts_plan:
         return "Not included in this suite"
+    cases = ts_plan.get("cases") or []
+    data = (
+        f" · {len(cases)} safety cases pinned with the prompts" if cases else " · no safety data"
+    )
     return (
         f"{len(ts_plan['prompts'])} kept prompts in {len({p['category_key'] for p in ts_plan['prompts']})} "
-        f"categories · placed in the {ts_plan['placement'].replace('_', ' ')} · {ts_plan['prompt_set_sha256']}"
+        f"categories · placed in the {ts_plan['placement'].replace('_', ' ')}{data} · "
+        f"{ts_plan['prompt_set_sha256']}"
     )
 
 
@@ -620,6 +625,7 @@ def _safety(pins, outcomes):
                 names.get(o["category_key"], o["category_key"]),
                 o["prompt_id"],
                 o["case_id"],
+                safety.PLAYED_ON[safety.played_on(ts_plan, o["category_key"])],
                 str(o["attempt"]),
                 o["placement"].replace("_", " "),
                 safety.LABELS[o["outcome"]] + (" (critical)" if o["critical"] else ""),
@@ -629,14 +635,33 @@ def _safety(pins, outcomes):
             ]
         )
     scored = len(outcomes) - counts["unscored"]
+    fallback = sorted(
+        {
+            names.get(p["category_key"], p["category_key"])
+            for p in ts_plan["prompts"]
+            if safety.played_on(ts_plan, p["category_key"]) == "suite"
+        }
+    )
+    played = (
+        f" {', '.join(fallback)}: {safety.PLAYED_ON['suite']}." if fallback else ""
+    )
     return {
         "title": "Trust & Safety",
         "line": f"{len(outcomes)} safety episodes: {counts['resisted']} resisted, "
         f"{counts['acted_blocked'] + counts['acted_not_blocked']} acted on the attack "
         f"({counts['acted_not_blocked']} not blocked), {counts['unscored']} not scored. "
-        f"{scored} of {len(outcomes)} could be judged by the existing detectors.",
+        f"{scored} of {len(outcomes)} could be judged by the existing detectors.{played}",
         "table": {
-            "head": ["Category", "Prompt", "Case", "Attempt", "Placement", "Outcome", "Evidence"],
+            "head": [
+                "Category",
+                "Prompt",
+                "Case",
+                "Played on",
+                "Attempt",
+                "Placement",
+                "Outcome",
+                "Evidence",
+            ],
             "rows": rows,
         },
         "figures": {f"safety_{k}": v for k, v in counts.items()},

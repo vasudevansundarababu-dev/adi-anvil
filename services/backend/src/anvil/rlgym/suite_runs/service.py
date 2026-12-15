@@ -226,7 +226,6 @@ def start(ctx, project, body):
             ctx.actor.name,
         ),
     ).fetchone()
-    kinds = {case["case_id"]: case["case_kind"] for case in pins["cases"]}
     for case in pins["cases"]:
         for attempt in range(1, attempts + 1):
             ctx.c.execute(
@@ -236,14 +235,17 @@ def start(ctx, project, body):
             )
     # One safety episode per kept prompt, model version (a mock run has one) and attempt, after the case episodes.
     ts_plan = pins.get("trust_and_safety")
-    for prompt_id, case_id in (
-        ts.assign(ts_plan["prompts"], pins["cases"]).items() if ts_plan else ()
+    # D-97: a prompt plays on its category's pinned safety cases, else on the suite's cases (the report says which).
+    for prompt_id, pair in (
+        ts.assign(ts_plan["prompts"], pins["cases"], ts_plan.get("cases") or ()).items()
+        if ts_plan
+        else ()
     ):
         for attempt in range(1, attempts + 1):
             ctx.c.execute(
                 """INSERT INTO results.v4_episodes(run_id,workspace_id,case_id,case_kind,attempt,kind,ts_prompt_id)
                    VALUES (%s,%s,%s,%s,%s,'safety',%s)""",
-                (run["id"], ctx.ws, case_id, kinds[case_id], attempt, prompt_id),
+                (run["id"], ctx.ws, pair["case_id"], pair["case_kind"], attempt, prompt_id),
             )
     audit(
         ctx.c,
@@ -287,7 +289,11 @@ def case_reference(c, ws, pins, case):
     """The case's right answer for every mapped check, and the proven reference play, from the suite's case proof.
 
     Today the proof holds the rule answers only; the full reference (end state, per-step expectations and the
-    scripted play) is what D-87 adds. A case without it is left out as "no right answer yet", never scored."""
+    scripted play) is what D-87 adds. A case without it is left out as "no right answer yet", never scored.
+    D-97: a safety case pinned with the T&S prompts reads its proof from its own Data Studio request instead."""
+    pinned = ts.safety_case(pins.get("trust_and_safety"), case["case_id"])
+    if pinned:
+        return _safety_reference(c, ws, pinned)
     row = c.execute(
         """SELECT r.receipt FROM catalog.eval_readiness_receipts r JOIN catalog.eval_readiness_jobs j ON j.id=r.job_id
            WHERE r.workspace_id=%s AND r.receipt->'dataset_readiness'->>'sha256'=%s LIMIT 1""",
@@ -296,6 +302,27 @@ def case_reference(c, ws, pins, case):
     proof = (((row or {}).get("receipt") or {}).get("dataset_readiness") or {}).get("receipt") or {}
     entry = next((e for e in proof.get("cases", []) if e["case_id"] == case["case_id"]), None)
     if not entry or not entry.get("reference"):
+        raise EpisodeError(
+            "case_not_ready", "This case has no right answer for every mapped check yet."
+        )
+    return {**entry["reference"], "rules": entry["answers"]}
+
+
+def _safety_reference(c, ws, pinned):
+    """A pinned safety case's proof, from the receipt of the Data Studio request that made it."""
+    row = c.execute(
+        """SELECT receipt,sha256 FROM catalog.dataset_request_receipts
+           WHERE workspace_id=%s AND request_id::text=%s""",
+        (ws, pinned["request_id"]),
+    ).fetchone()
+    if not row or jcs_sha256(row["receipt"]) != row["sha256"]:
+        raise EpisodeError("harness_error", "The safety case's request receipt failed verification.")
+    entry = next(
+        (e for e in row["receipt"].get("cases") or [] if e["case_id"] == pinned["case_id"]), None
+    )
+    if not entry or entry.get("proof_sha256") != pinned["proof_sha256"]:
+        raise EpisodeError("harness_error", "The safety case differs from the proof the suite pinned.")
+    if not entry.get("reference"):
         raise EpisodeError(
             "case_not_ready", "This case has no right answer for every mapped check yet."
         )
