@@ -1,0 +1,167 @@
+"""Readiness and stable suite pins for arrived V4 projects."""
+
+from uuid import uuid4
+
+from psycopg.types.json import Jsonb
+
+from anvil.rlgym.catalog import datasets, environment_readiness, eval_readiness
+from anvil.rlgym.common import audit, emit, require
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.v3.archive import require_writable_project
+
+DEFAULT_SCORING_PROFILE = {"id": "default", "version": 1}
+SUITE_ID = "benchmark"
+
+
+def dataset_pin(c, ws, suite_version):
+    row = c.execute(
+        """SELECT d.id,d.version,d.sha256,d.document,p.document AS suite
+           FROM suites.dataset_pins p JOIN catalog.dataset_versions d
+             ON d.id=p.dataset_version_id AND d.workspace_id=p.workspace_id
+           WHERE p.workspace_id=%s AND p.suite_version_id=%s""",
+        (ws, suite_version),
+    ).fetchone()
+    if row:
+        require(
+            jcs_sha256(row["document"]) == row["sha256"],
+            "HASH_MISMATCH",
+            "The dataset version failed verification",
+        )
+        require(
+            row["suite"]["dataset"]["sha256"] == row["sha256"],
+            "HASH_MISMATCH",
+            "The suite does not match the dataset fingerprint",
+        )
+    return row
+
+
+def _parts(ctx, project, dataset_id):
+    release, _ = datasets.project_scope(ctx, project)
+    pin = eval_readiness._project(ctx, project)
+    tasks = ctx.c.execute(
+        """SELECT id,task_id,revision,package_sha256 FROM projects.task_imports
+           WHERE workspace_id=%s AND project_id=%s AND state <> 'superseded'
+           ORDER BY task_id,revision""",
+        (ctx.ws, project),
+    ).fetchall()
+    expected = {(task["task_id"], task["revision"]) for task in pin["tasks"]}
+    tasks_ready = (
+        bool(expected) and {(row["task_id"], row["revision"]) for row in tasks} == expected
+    )
+    choices, _ = environment_readiness._options(ctx.c, release)
+    ready = environment_readiness._ready(ctx, choices)
+    environment = ctx.c.execute(
+        """SELECT id,version,spec_sha256,image_digest FROM catalog.environment_versions
+           WHERE id=ANY(%s) ORDER BY version DESC,id LIMIT 1""",
+        ([row["id"] for row in ready],),
+    ).fetchone()
+    data = (
+        ctx.c.execute(
+            """SELECT id,version,sha256,document FROM catalog.dataset_versions
+           WHERE workspace_id=%s AND project_id=%s AND id=%s""",
+            (ctx.ws, project, dataset_id),
+        ).fetchone()
+        if dataset_id
+        else None
+    )
+    dataset_ready = bool(
+        data
+        and jcs_sha256(data["document"]) == data["sha256"]
+        and data["document"]["bank"]["release_id"] == release
+    )
+    evals = eval_readiness.status(ctx, project)
+    version = evals["version"]
+    receipt = (evals["job"] or {}).get("receipt")
+    evals_ready = bool(
+        version
+        and receipt
+        and receipt["status"] == "Ready"
+        and receipt.get("dataset_sha256") == (data or {}).get("sha256")
+        and receipt.get("environment_digest") == (environment or {}).get("image_digest")
+        and not receipt.get("work")
+    )
+    return {
+        "project": {"ready": True, "pin": {"id": project, "export_sha256": pin["export_sha256"]}},
+        "template": {"ready": True, "pin": pin["template"]},
+        "tasks": {"ready": tasks_ready, "pin": tasks},
+        "environment": {"ready": bool(environment), "pin": environment},
+        "dataset": {
+            "ready": dataset_ready,
+            "pin": {key: data[key] for key in ("id", "version", "sha256")} if data else None,
+        },
+        "eval set": {
+            "ready": evals_ready,
+            "pin": {"id": version["id"], "sha256": version["sha256"]} if version else None,
+            "work": receipt.get("work", []) if receipt else [],
+        },
+        "scoring profile": {"ready": True, "pin": DEFAULT_SCORING_PROFILE},
+    }
+
+
+def status(ctx, project, dataset_id):
+    parts = _parts(ctx, project, dataset_id)
+    versions = ctx.c.execute(
+        """SELECT s.id,s.version,s.suite_sha256,p.document FROM suites.suite_versions s
+           JOIN suites.dataset_pins p ON p.suite_version_id=s.id AND p.workspace_id=s.workspace_id
+           WHERE s.workspace_id=%s AND s.project_id=%s ORDER BY s.version DESC""",
+        (ctx.ws, project),
+    ).fetchall()
+    return {"parts": parts, "versions": versions}
+
+
+def create(ctx, project, dataset_id):
+    require_writable_project(ctx.c, ctx.ws, project)
+    project_row = ctx.c.execute(
+        """SELECT name FROM projects.projects
+           WHERE workspace_id=%s AND project_id=%s FOR UPDATE""",
+        (ctx.ws, project),
+    ).fetchone()
+    require(project_row, "NOT_FOUND", "No arrived project")
+    parts = _parts(ctx, project, dataset_id)
+    for name, part in parts.items():
+        require(part["ready"], "CONFLICT", f"The {name} part needs to be Ready.")
+    from fastapi.encoders import jsonable_encoder
+
+    document = jsonable_encoder({name: part["pin"] for name, part in parts.items()})
+    digest = jcs_sha256(document)
+    previous = ctx.c.execute(
+        """SELECT s.id,s.version,s.suite_sha256 FROM suites.suite_versions s
+           JOIN suites.dataset_pins p ON p.suite_version_id=s.id
+           WHERE s.workspace_id=%s AND s.project_id=%s AND p.dataset_version_id=%s
+           AND s.suite_sha256=%s""",
+        (ctx.ws, project, dataset_id, digest),
+    ).fetchone()
+    if previous:
+        return previous
+    name = project_row["name"]
+    ctx.c.execute(
+        """INSERT INTO suites.suites(workspace_id,project_id,suite_id,name,created_by)
+           VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+        (ctx.ws, project, SUITE_ID, name, ctx.actor.id),
+    )
+    identity = uuid4()
+    ctx.c.execute(
+        """INSERT INTO suites.suite_versions
+           (id,workspace_id,project_id,suite_id,name,state,planned_on_env_version,created_by)
+           VALUES (%s,%s,%s,%s,%s,'draft',%s,%s)""",
+        (identity, ctx.ws, project, SUITE_ID, name, document["environment"]["id"], ctx.actor.id),
+    )
+    ctx.c.execute(
+        "INSERT INTO suites.dataset_pins(suite_version_id,workspace_id,dataset_version_id,document) VALUES (%s,%s,%s,%s)",
+        (identity, ctx.ws, dataset_id, Jsonb(document)),
+    )
+    for task in document["tasks"]:
+        ctx.c.execute(
+            "INSERT INTO suites.suite_tasks(suite_version_id,workspace_id,task_import_id) VALUES (%s,%s,%s)",
+            (identity, ctx.ws, task["id"]),
+        )
+    saved = ctx.c.execute(
+        """UPDATE suites.suite_versions SET state='saved', suite_sha256=%s, saved_by=%s, saved_at=now(),
+               version=(SELECT coalesce(max(version),0)+1 FROM suites.suite_versions
+                        WHERE workspace_id=%s AND project_id=%s AND suite_id=%s)
+           WHERE id=%s RETURNING id,version,suite_sha256""",
+        (digest, ctx.actor.id, ctx.ws, project, SUITE_ID, identity),
+    ).fetchone()
+    audit(ctx.c, ctx.ws, ctx.actor, "suite.created", str(identity), details={"project_id": project})
+    emit(ctx.c, ctx.ws, "suite.dataset_saved", str(identity), {"project_id": project})
+    return saved

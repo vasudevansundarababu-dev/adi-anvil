@@ -2782,3 +2782,11 @@ The evaluator catalog publishes twelve standard versions. A Studio Admin saves E
 The signed Studio registry intake mirrors publication and Fit snapshots alongside the sequenced environment log. Admin → Environments correlates the saved release's fit with a mirrored image and shows its receipt. Gym catch-up uses the registry cursor after startup and every three minutes. Make environment ready remains an RL Admin action. The standard evaluator catalog includes v1 and v2, with pin verification and additional development examples and faults. Checkpoint 17 records verification and the pending C4 acceptance.
 
 **Principles check.** P2–P3, P6 and P9–P10 preserve the pinned procedure, data-free environment and suite boundaries. P12–P17 retain person-attributed decisions and shared controls. P19 keeps evaluation coverage separate from scoring. P20–P24 keep verification in fixtures and leave live provisioning with the owner.
+
+### M5 dataset and suite work · A-423 to A-425
+
+The branch adds versioned bank selection, the Data Studio and Tasks views,
+suite pins, and the Forge readiness read. Scratch tests exercise customer
+splits and suite pin stability with fixture qualification receipts. V4
+rule-derived reference execution and the all-eight acceptance remain open.
+Owner build actions and deployment remain pending review.

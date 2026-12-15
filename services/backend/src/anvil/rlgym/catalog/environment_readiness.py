@@ -11,7 +11,15 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.catalog import environment_probe, registry
-from anvil.rlgym.common import GymError, all_workspaces, audit, require, set_scope, system_scope
+from anvil.rlgym.common import (
+    GymError,
+    all_workspaces,
+    audit,
+    emit,
+    require,
+    set_scope,
+    system_scope,
+)
 from anvil.rlgym.integrations import dispatch_once, registry_get
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.runs import openenv
@@ -65,6 +73,30 @@ def _ready(ctx, choices):
            WHERE e.id=ANY(%s) AND e.registry=%s AND e.state='qualified'""",
         ([item["id"] for item in choices], registry.registry_id()),
     ).fetchall()
+
+
+def authoring_status(ctx, authoring_id, release_id):
+    """Read only a fitted environment and the matching project's public eval work list."""
+    from anvil.rlgym.projects.arrivals import gym_project_id
+
+    choices, _ = _options(ctx.c, release_id)
+    ready_ids = {row["id"] for row in _ready(ctx, choices)}
+    job = ctx.c.execute(
+        """SELECT r.receipt FROM projects.projects p
+           JOIN catalog.eval_readiness_jobs j ON j.workspace_id=p.workspace_id AND j.project_id=p.project_id
+            AND j.export_id=p.config->'v4_arrival'->>'export_sha256'
+           JOIN catalog.eval_readiness_receipts r ON r.job_id=j.id AND r.workspace_id=j.workspace_id
+           WHERE p.workspace_id=%s AND p.project_id=%s AND p.config->'v4_arrival'->'template'->>'release_id'=%s
+           ORDER BY j.created_at DESC, j.id DESC LIMIT 1""",
+        (ctx.ws, gym_project_id(authoring_id), str(release_id)),
+    ).fetchone()
+    return {
+        "environments": [{"id": item["id"], "ready": item["id"] in ready_ids} for item in choices],
+        "eval_work": [
+            {key: item.get(key) for key in ("name", "step", "reference", "status", "gap")}
+            for item in job["receipt"]["work"]
+        ] if job else None,
+    }
 
 
 def list_projects(ctx):
@@ -163,6 +195,9 @@ def _update(job, progress, state="running"):
                SET state=%s, progress=%s, updated_at=now() WHERE id=%s""",
             (state, Jsonb(progress), job["id"]),
         )
+        if state == "succeeded":
+            emit(c, job["workspace_id"], "environment.v4_qualified", job["version_id"],
+                 {"project_id": job["project_id"]})
 
 
 def _receipt(job, progress, spec_hash, probe_hash, checks, failure, diagnosis=None):

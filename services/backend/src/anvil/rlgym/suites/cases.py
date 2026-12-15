@@ -134,9 +134,21 @@ def gradable_checker(c, ws, env_id, registry=None, placeholder_ok=False):
 
 def case_set(c, ws, sv_id):
     from anvil.rlgym.runs import sampling
+    from anvil.rlgym.suites.dataset_suite import dataset_pin
     from anvil.rlgym.suites.service import _sv
 
     sv = _sv(c, ws, sv_id)
+    pinned = dataset_pin(c, ws, sv_id)
+    if pinned:
+        dataset = pinned["document"]
+        return {
+            "environment": sv["planned_on_env_version"],
+            "case_set": dataset["case_set_name"],
+            "sampling_seed": dataset["sampling_seed"],
+            "cases": dataset["cases"],
+            "case_ids_sha256": sha([case["case_id"] for case in dataset["cases"]]),
+            "short": [],
+        }
     plan = c.execute(
         "SELECT * FROM suites.data_plans WHERE workspace_id=%s AND suite_version_id=%s", (ws, sv_id)
     ).fetchone()

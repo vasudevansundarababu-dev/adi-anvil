@@ -202,3 +202,8 @@ withdrawals. P11 and P15 require rule-derived answers and solvability proof
 in the RL Gym flow. P13 requires the person who clicked to own the action.
 P20–P22 keep the scope decision explicit and the owner's build outside this
 source review.
+
+**Resolved in A-425.** The owner approved the Studio release-scoped append
+and withdrawal routes on the existing Gym link. Studio writes and records
+the signed-in Gym person. Earlier dataset versions keep withdrawn cases.
+The Gym must derive the right answer and scripted proof before making cases.

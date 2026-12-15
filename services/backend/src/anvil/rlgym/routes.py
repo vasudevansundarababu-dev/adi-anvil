@@ -15,6 +15,7 @@ from anvil import auth
 from anvil.rlgym import integrations
 from anvil.rlgym.admin import personal_tokens, todo, users
 from anvil.rlgym.catalog import (
+    datasets,
     environment_readiness,
     eval_readiness,
     evaluators,
@@ -39,6 +40,7 @@ from anvil.rlgym.plugins.contract import jcs
 from anvil.rlgym.projects import arrivals, export_v3, export_v4
 from anvil.rlgym.projects import service as projects
 from anvil.rlgym.scoring.basic_registry import version_registry
+from anvil.rlgym.suites import dataset_suite
 from anvil.rlgym.v3.archive import (
     require_writable_project,
     require_writable_runs,
@@ -175,6 +177,72 @@ def routes():
     def todo_list(ws: str, request: Request):
         with scope(request, ws) as ctx:
             return ok(todo.list_open(ctx.c, ctx.ws, ctx.actor), request)
+
+    @r.get(W + "/projects/{pid}/data-studio")
+    def data_studio(ws: str, pid: str, request: Request):
+        with scope(request, ws) as ctx:
+            return ok({
+                "bank": datasets.bank_catalog(ctx, pid, include_withdrawn=True),
+                "versions": datasets.versions(ctx, pid),
+                "history": datasets.request_history(ctx, pid),
+            }, request)
+
+    @r.post(W + "/projects/{pid}/data-studio/requests", status_code=201)
+    def preview_data_request(ws: str, pid: str, request: Request, body: dict = Body(...)):
+        with scope(request, ws) as ctx:
+            ctx.c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"dataset:{ctx.ws}:{pid}",))
+            return ok(idempotent(ctx, request, body, lambda: datasets.preview_request(ctx, pid, body)), request, 201)
+
+    @r.get(W + "/projects/{pid}/data-studio/cases/{case_id}")
+    def data_studio_case(ws: str, pid: str, case_id: str, request: Request, case_kind: str, revision: int):
+        with scope(request, ws) as ctx:
+            return ok(datasets.browse_case(ctx, pid, case_id, case_kind, revision), request)
+
+    @r.post(W + "/projects/{pid}/dataset-versions", status_code=201)
+    def save_dataset_version(ws: str, pid: str, request: Request, body: dict = Body(...)):
+        with scope(request, ws) as ctx:
+            ctx.c.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                (f"dataset:{ctx.ws}:{pid}",),
+            )
+            return ok(idempotent(ctx, request, body, lambda: datasets.save(ctx, pid, body)), request, 201)
+
+    @r.get(W + "/projects/{pid}/dataset-versions")
+    def list_dataset_versions(ws: str, pid: str, request: Request):
+        with scope(request, ws) as ctx:
+            return ok(datasets.versions(ctx, pid), request)
+
+    @r.post(W + "/projects/{pid}/data-studio/cases/{case_id}/withdraw")
+    def withdraw_dataset_case(ws: str, pid: str, case_id: str, request: Request, body: dict = Body(...)):
+        with scope(request, ws) as ctx:
+            ctx.c.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                (f"dataset:{ctx.ws}:{pid}",),
+            )
+            return ok(idempotent(
+                ctx, request, body, lambda: datasets.withdraw(
+                    ctx, pid, case_id, body, request.headers["idempotency-key"],
+                ),
+            ), request)
+
+    @r.get(W + "/projects/{pid}/dataset-suite")
+    def dataset_suite_status(ws: str, pid: str, request: Request, dataset_id: UUID | None = None):
+        with scope(request, ws) as ctx:
+            return ok(dataset_suite.status(ctx, pid, dataset_id), request)
+
+    @r.post(W + "/projects/{pid}/dataset-suite/{dataset_id}", status_code=201)
+    def create_dataset_suite(ws: str, pid: str, dataset_id: UUID, request: Request, body: dict = Body(...)):
+        with scope(request, ws) as ctx:
+            ctx.actor.require_person()
+            require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
+            require(not body, "VALIDATION_FAILED", "The dataset is already selected in the request path")
+            ctx.c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"suite:{ctx.ws}:{pid}",))
+            return ok(idempotent(ctx, request, body, lambda: dataset_suite.create(ctx, pid, dataset_id)), request, 201)
+
+    @r.get(W + "/authoring-readiness/{authoring_id}/{release_id}")
+    def authoring_readiness(ws: str, authoring_id: UUID, release_id: UUID, request: Request):
+        with scope(request, ws, services=FORGE, people=False) as ctx:
+            return ok(environment_readiness.authoring_status(ctx, authoring_id, release_id), request)
 
     # --- projects (A-04 and views) -----------------------------------------------------------------------------
     @r.post(W + "/v4-export-arrivals/{authoring_id}/{digest}", status_code=202)

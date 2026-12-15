@@ -68,7 +68,34 @@ def on_event(c, ws, topic, d, event_id):
     p = d.get("project_id")
     name = d.get("project_name") or p
     link_project = f"/gym/projects/{p}" if p else "/gym/projects"
-    if topic == "project.exported":
+    if topic == "project.v4_arrived":
+        actions = (
+            ("environment", "Make environment ready", "Qualify a fitted environment.", "/gym/admin/environments"),
+            ("dataset", "Choose data", "Save a dataset version in Data Studio.", f"{link_project}/data-studio"),
+            ("evals", "Make evals ready", "Check the eval set and work list.", f"{link_project}/evals"),
+            ("suite", "Create suite", "Use the project's Ready parts.", f"{link_project}/suites"),
+        )
+        for kind, title, reason, link in actions:
+            open_item(c, ws, event_id, f"v4_{kind}", p, "ready_to_run", title, reason, link, title, project_id=p)
+    elif topic == "dataset.saved":
+        close_items(c, ws, event_id, "v4_dataset", project_id=p)
+    elif topic == "environment.v4_qualified":
+        close_items(c, ws, event_id, "v4_environment", project_id=p)
+    elif topic == "eval.v4_checked":
+        close_items(c, ws, event_id, "v4_eval_item", project_id=p)
+        if d["ready"]:
+            close_items(c, ws, event_id, "v4_evals", project_id=p)
+        for index, item in enumerate(d["work"]):
+            title = item.get("name") or item.get("reference") or "Evaluator"
+            open_item(c, ws, event_id, "v4_eval_item", f"{p}:{index}", "ready_to_run",
+                      title, item.get("gap") or item.get("status") or "Needs work",
+                      f"{link_project}/evals", "View eval item", project_id=p)
+    elif topic == "suite.dataset_saved":
+        close_items(c, ws, event_id, "v4_suite", project_id=p)
+        open_item(c, ws, event_id, "v4_ask_owner", p, "ready_to_run", "Ask the owner to start the run",
+                  "The suite version is ready for the owner's review.", f"{link_project}/suites",
+                  "View suite", project_id=p)
+    elif topic == "project.exported":
         close_items(c, ws, event_id, "export_received", project_id=p)
         open_item(
             c,
@@ -386,8 +413,9 @@ def list_open(c, ws, actor):
            LEFT JOIN projects.projects p ON p.workspace_id=n.workspace_id AND p.project_id=n.project_id
            WHERE n.workspace_id=%s AND n.closed_at IS NULL
              AND (n.audience='workspace' OR (n.audience='binding_approvers' AND %s) OR (n.audience='user' AND n.user_id=%s::uuid))
+             AND (left(n.kind,3) <> 'v4_' OR %s)
            ORDER BY n.created_at""",
-        (ws, actor.binding_approver, actor.id if actor.kind == "person" else None),
+        (ws, actor.binding_approver, actor.id if actor.kind == "person" else None, actor.profile == "admin"),
     ).fetchall()
     groups = []
     for key, label in GROUPS.items():

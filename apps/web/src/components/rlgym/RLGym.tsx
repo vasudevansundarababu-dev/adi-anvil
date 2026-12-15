@@ -51,6 +51,7 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
     // Browser tab: <Page> · RL Gym Evaluation · ADI Labs Forge
     const names: Record<string, string> = {
       home: 'Home',
+      tasks: 'Tasks',
       projects: 'Projects',
       runs: 'Runs',
       admin: 'Admin',
@@ -128,6 +129,12 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
   const section = parts[0] ?? 'home';
   let body: React.ReactNode;
   if (section === 'home') body = <Home />;
+  else if (section === 'tasks') body = (
+    <main className="page">
+      <h2>Tasks</h2>
+      <TodoItems todo={todo} />
+    </main>
+  );
   else if (section === 'projects' && parts[1])
     body = <ProjectPage id={parts[1]} tab={parts[2] ?? 'tasks'} rest={parts.slice(3)} />;
   else if (section === 'projects') body = <ProjectsList />;
@@ -142,6 +149,7 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
 
   const menu = [
     ['home', 'Home', '/gym'],
+    ['tasks', 'Tasks', '/gym/tasks'],
     ['projects', 'Projects', '/gym/projects'],
     ['runs', 'Runs', '/gym/runs'],
     ['admin', 'Admin', '/gym/admin/models/frontier'],
@@ -254,7 +262,16 @@ function TodoPanel({ todo, close }: { todo: any; close: () => void }) {
           ✕
         </button>
       </div>
-      {!todo?.count && <p>Nothing is waiting on anyone.</p>}
+      <TodoItems todo={todo} close={close} />
+    </div>
+  );
+}
+
+function TodoItems({ todo, close }: { todo: any; close?: () => void }) {
+  if (!todo) return <p className="wait">Loading tasks…</p>;
+  return (
+    <>
+      {!todo.count && <p>Nothing is waiting on anyone.</p>}
       {todo?.groups?.map((g: any) => (
         <section className="todo-group" key={g.key}>
           <h4>
@@ -282,6 +299,6 @@ function TodoPanel({ todo, close }: { todo: any; close: () => void }) {
           ))}
         </section>
       ))}
-    </div>
+    </>
   );
 }

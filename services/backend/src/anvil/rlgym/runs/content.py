@@ -537,7 +537,7 @@ def accepts(version):
 def content_at_reset(manifest):
     """Whether a run sends its content at reset: its manifest froze the version's spec at admission (accepts_content),
     so it runs Studio's shared engine. False for every run without content (KYC's baked images)."""
-    return bool(((manifest or {}).get("content") or {}).get("environment_spec"))
+    return bool(((manifest or {}).get("content") or {}).get("environment_spec") or (manifest or {}).get("dataset"))
 
 
 # Studio's stage 6 design (G6, agreed 30 Nov): a content-at-reset version's record names the content the RL Gym
@@ -865,6 +865,8 @@ def load_episode(c, ws, manifest, episode):
     The task's part is found by the episode's task and revision, the case's by the episode's case id within it.
     A pinned piece that isn't stored, or a task with content but none for this case, is CONTENT_BLOCKED (an
     environment error, not retried, never a model failure)."""
+    if manifest.get("dataset"):
+        return load_dataset_episode(c, ws, manifest, episode["case_id"])
     part = manifest.get("content") or {}
     if not part:
         return None, {}
@@ -901,4 +903,60 @@ def load_episode(c, ws, manifest, episode):
         case.get("clock"),
         part.get("refuse"),
         library_revision=library,
+    )
+
+
+def load_dataset_episode(c, workspace, manifest, case_id):
+    """Read a case at the suite's immutable bank revision immediately before resetting."""
+    from anvil.rlgym.catalog import datasets, registry
+    from anvil.rlgym.common import require
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.suites.dataset_suite import dataset_pin
+
+    pin = dataset_pin(c, workspace, manifest["suite"]["id"])
+    require(
+        pin and str(pin["id"]) == manifest["dataset"]["id"] and pin["sha256"] == manifest["dataset"]["sha256"],
+        "CONTENT_BLOCKED", "The run has no matching suite dataset",
+    )
+    collection = pin["document"]
+    case = next((row for row in collection["cases"] if row["case_id"] == case_id), None)
+    require(case, "CONTENT_BLOCKED", f"Case {case_id} is outside the suite's dataset")
+    env = pin["suite"]["environment"]
+    require(
+        env["id"] == manifest["environment"]["version_id"]
+        and env["image_digest"] == manifest["environment"]["registry_image_digest"],
+        "HASH_MISMATCH", "The run's environment differs from the suite pin",
+    )
+    registered = registry.registration_entry(c, env["id"])
+    spec = (registered or {}).get("spec")
+    require(spec and jcs_sha256(spec) == env["spec_sha256"], "CONTENT_BLOCKED",
+            "The registered environment spec failed verification")
+    bank = collection["bank"]
+    payload = datasets.records(bank["release_id"], case["case_kind"], case_id, bank["revision"])
+    definitions = {row["name"]: row for row in spec["schema"]["collections"]}
+    root = spec["input"]["record_type"]
+    (key,) = definitions[root]["primary_key"]
+    rows = {
+        name: [{field["name"]: row[field["name"]] for field in definition["fields"] if field["name"] in row}
+               for row in payload["records"][name]]
+        for name, definition in definitions.items() if name in payload["records"]
+    }
+    subject = next((row for row in rows.get(root, []) if row.get(key) == case_id), None)
+    require(subject, "CONTENT_BLOCKED", "The bank case has no subject in the environment schema")
+    profile = payload["profile"] if spec.get("profile_map") else None
+    require(not spec.get("profile_map") or profile, "CONTENT_BLOCKED", "The case has no operating profile")
+    clock = None
+    if clock_field := spec["input"].get("clock_field"):
+        timestamp = subject.get(clock_field.partition(".")[2])
+        zone = (profile or {}).get("time_zone")
+        if timestamp and zone:
+            local = datetime.fromisoformat(timestamp).astimezone(ZoneInfo(zone)).replace(tzinfo=None)
+            clock = {"now": local.isoformat(timespec="seconds"), "time_zone": zone}
+    case_body = {"subject": {"collection": root, "id_field": key, "id": case_id}, "collections": rows}
+    return reset_content(
+        {"id": env["id"], "version": env["version"], "sha256": env["spec_sha256"], "body": spec},
+        {"id": case_id, "version": pin["version"], "sha256": jcs_sha256(case_body), "body": case_body},
+        [{"id": profile["entity"], "version": bank["revision"] + 1, "sha256": jcs_sha256(profile), "body": profile}]
+        if profile else None,
+        clock=clock,
     )

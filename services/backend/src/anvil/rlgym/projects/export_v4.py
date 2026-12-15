@@ -245,6 +245,9 @@ def pull(ctx, project_id, command, document, *, delivery=False):
            VALUES (%s,%s,%s,%s,%s)""",
         (ws, project_id, command.export_sha256, Jsonb(document), Jsonb(publication)),
     )
+    from anvil.rlgym.common import emit
+
+    emit(c, ws, "project.v4_arrived", command.export_sha256, {"project_id": project_id})
     return result
 
 

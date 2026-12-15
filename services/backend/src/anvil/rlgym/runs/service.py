@@ -617,7 +617,24 @@ def admission_check(ctx, body):
             (sv["id"],),
         ).fetchall()
         selected, unmatched, short = [], [], []
-        if env and plan:
+        pinned_dataset = None
+        if (project.get("config") or {}).get("v4_arrival"):
+            from anvil.rlgym.suites.dataset_suite import dataset_pin
+
+            pinned_dataset = dataset_pin(ctx.c, ctx.ws, sv["id"])
+            item("dataset", bool(pinned_dataset), "Dataset version pinned",
+                 None if pinned_dataset else "Save a dataset version and create a suite in Data Studio")
+            if pinned_dataset:
+                dataset = pinned_dataset["document"]
+                selected = dataset["cases"]
+                plan = {
+                    "sample_size": len(selected), "sampling_seed": dataset["sampling_seed"],
+                    "completeness_quotas": {}, "required_edges": {}, "missing_policy": "block",
+                }
+                resolved["dataset"] = {
+                    "id": str(pinned_dataset["id"]), "sha256": pinned_dataset["sha256"],
+                }
+        elif env and plan:
             ordered = "ordered_case_ids" in (sampling.own_selection(plan) or {})
             case_list = (
                 [] if ordered else catalog_cases(env["version"], resolved.get("tasks") or None)
@@ -767,7 +784,7 @@ def admission_check(ctx, body):
             )
             resolved["content"] = frozen
         # A run-time library with no usable pin is never graded with the image's own library: no judgment part.
-        if env and selected and not lib_blocked:
+        if env and selected and not lib_blocked and not pinned_dataset:
             # KYC Judgment v1: the pinned library and the cases' facts, frozen for grading (v8: nothing, no call).
             try:
                 resolved["judgment"] = env_judgment_part(env["version"], selected, lib_pin)
@@ -1459,6 +1476,7 @@ def _manifest(run_id, check):
         **({"library_revision": r["library_revision"]} if r.get("library_revision") else {}),
         # E-022: each episode's reset content, per task and per (task, case) (absent for runs without it, e.g. KYC).
         **({"content": r["content"]} if r.get("content") else {}),
+        **({"dataset": r["dataset"]} if r.get("dataset") else {}),
         # D-034: per criterion, the hash of what scores it and its plain description (absent before D-034).
         **({"graders": r["graders"]} if r.get("graders") else {}),
         "plugins": r.get("plugins") or {},

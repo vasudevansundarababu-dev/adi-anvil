@@ -23,6 +23,8 @@ import { HowScored, ScoredBy } from './Scoring';
 import { PageHelp } from './help';
 import { CompiledChecks, type CompiledTemplateView } from './CompiledChecks';
 import { EvalReadiness } from './EvalReadiness';
+import { DataStudio } from './DataStudio';
+import { DatasetSuites } from './DatasetSuites';
 import { RuleStudio } from './RuleStudio';
 
 function caseText(sel: any) {
@@ -368,6 +370,7 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                     badge: p.overrides_waiting,
                   },
                   { key: 'suites', label: 'Suites', href: `${base}/suites` },
+                  ...(p.config?.v4_arrival ? [{ key: 'data-studio', label: 'Data Studio', href: `${base}/data-studio` }] : []),
                   { key: 'runs', label: 'Runs', href: `${base}/runs` },
                   { key: 'exports', label: 'Exports', href: `${base}/exports` },
                 ]}
@@ -380,7 +383,8 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                 <SelectionRules project={id} reloadProject={project.reload} />
               )}
               {tab === 'exports' && <ExportsTab project={id} />}
-              {tab === 'suites' && <SuitesTab project={id} />}
+              {tab === 'suites' && (p.config?.v4_arrival ? <DatasetSuites project={id} /> : <SuitesTab project={id} />)}
+              {tab === 'data-studio' && p.config?.v4_arrival && <DataStudio project={id} />}
               {tab === 'runs' && <RunsTab project={id} />}
             </main>
           </div>

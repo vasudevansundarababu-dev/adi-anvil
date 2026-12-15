@@ -6,7 +6,15 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.catalog import custom_code
-from anvil.rlgym.common import GymError, all_workspaces, audit, require, set_scope, system_scope
+from anvil.rlgym.common import (
+    GymError,
+    all_workspaces,
+    audit,
+    emit,
+    require,
+    set_scope,
+    system_scope,
+)
 from anvil.rlgym.integrations import registry_get
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.scoring.basic_registry import qualify, version_registry
@@ -187,6 +195,9 @@ def _record(job, progress, receipt=None):
                    VALUES (%s,%s,%s,%s) ON CONFLICT (job_id) DO NOTHING""",
                 (job["id"], job["workspace_id"], Jsonb(receipt), jcs_sha256(receipt)),
             )
+            emit(c, job["workspace_id"], "eval.v4_checked", str(job["id"]), {
+                "project_id": job["project_id"], "ready": receipt["status"] == "Ready", "work": receipt["work"],
+            })
         c.execute(
             "UPDATE catalog.eval_readiness_jobs SET state=%s,progress=%s WHERE id=%s",
             ("succeeded" if receipt else "running", Jsonb(progress), job["id"]),
