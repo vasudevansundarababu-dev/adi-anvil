@@ -487,7 +487,52 @@ function TaskDetail({ project, taskId }: { project: string; taskId: string }) {
   );
   return (
     <Loading data={data} error={error}>
-      {() => (
+      {() => data.revisions === undefined ? (
+        // D-92: a V4 task arrives as an approved submission (task, private, project); it has no per-revision list,
+        // workflow or compiled binding, so it gets its own read-only view.
+        <div className="work">
+          <aside>
+            <Link href={`/gym/projects/${project}/tasks`}>← Back to {data.project.name}</Link>
+            <dl className="kv">
+              <dt>Project</dt>
+              <dd>
+                {data.project.name} · <code>{data.project.project_id}</code>
+              </dd>
+              <dt>Mode</dt>
+              <dd>{data.project.mode}</dd>
+              <dt>Export</dt>
+              <dd>
+                <code>{data.task.export_id}</code>
+              </dd>
+            </dl>
+            <small>Read-only: tasks change only in Authoring.</small>
+          </aside>
+          <main>
+            <div className="row">
+              <h3>
+                {data.task.title && data.task.title !== data.task.task_id ? (
+                  <>
+                    {data.task.title} <small>{data.task.task_id}</small>
+                  </>
+                ) : (
+                  data.task.task_id
+                )}{' '}
+                · revision {data.task.revision}
+              </h3>
+              <Badge state={data.task.state} />
+              <span className="badge immut">Immutable</span>
+            </div>
+            <section className="card">
+              <h4>Approved submission · reviewer only</h4>
+              {data.private ? (
+                <pre className="scroll">{JSON.stringify(data.private, null, 2)}</pre>
+              ) : (
+                <p>Only an RL Admin or RL Engineer can read the approved submission.</p>
+              )}
+            </section>
+          </main>
+        </div>
+      ) : (
         <div className="work">
           <aside>
             <Link href={`/gym/projects/${project}/tasks`}>← Back to {data.project.name}</Link>
