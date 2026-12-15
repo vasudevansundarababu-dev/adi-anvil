@@ -159,3 +159,46 @@ prove the split. The M5 build and scratch acceptance are pending the decision.
 the dataset tied by the suite. P13 and P15 retain person-attributed product
 actions and rule-derived case evidence. P16 and P20 require a generic rule
 verified against the contract. P21–P22 preserve the scope of A-423.
+
+**Resolved in A-424.** Group cases by the Synthetic Bank case root's
+`subject_party_id`. Every case of one subject customer belongs to the same
+teach, check or locked-test split. Use only the subject customer when a case
+names several parties. **Save dataset version** refuses a case that has no
+subject customer and names it. Required tests cover both cross-split leakage
+and refusal of a case without a subject customer.
+
+## Q-M5-BANK-WRITE-AUTHORITY · A-424 continuation
+
+Which approved write interface should the RL Gym call for **Make the cases**
+and **Withdraw case**? If there is none, may M5 extend the Studio build with
+a scoped append and withdrawal interface on the existing trusted link,
+with both actions authorized and attributed to the signed-in person?
+
+A-401 approved the current Synthetic Bank peer route for scoped reads. At
+Studio `05d9394`, `api/utility/releases/v4_peer_routes.py:223–255` uses
+the read-only connection in `api/utility/synthetic_bank/database.py:43–48`.
+The write function in that module (`65–98`) initializes the bank once and
+returns without adding rows after initialization. The peer bearer resolves
+to a service principal (`api/utility/registry/auth.py:48–66`).
+
+At RL Gym `1ee60dd1`, `services/backend/src/anvil/rlgym/suites/routes.py:359–365`
+and `suites/service.py:1911–1999` save a `more_data` inbox item for short
+cells. That request does not make or withdraw cases in the bank. The separate
+legacy variant request in `suites/cases.py:436–495` proposes a variant for an
+environment and expects an SME-supplied outcome. Reusing that outcome flow
+would conflict with principles 11 and 15. Using the registry bearer as the
+person who took the action would conflict with principle 13.
+
+```sh
+git grep -n -I -E 'def more_data|def send_more_data|def request_variant' 1ee60dd1 -- services/backend/src
+git grep -n -I -E 'build_connection_parameters|from utility\.synthetic_bank' 05d9394 -- 'api/*.py'
+git show 05d9394:api/utility/releases/v4_peer_routes.py
+git show 05d9394:api/utility/synthetic_bank/database.py
+git show 05d9394:api/utility/registry/auth.py
+```
+
+**Principles check.** P7 requires appending to the one bank and recording
+withdrawals. P11 and P15 require rule-derived answers and solvability proof
+in the RL Gym flow. P13 requires the person who clicked to own the action.
+P20–P22 keep the scope decision explicit and the owner's build outside this
+source review.
