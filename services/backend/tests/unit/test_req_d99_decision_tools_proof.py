@@ -8,6 +8,8 @@ Nothing names a template, project, bank or case.
 """
 
 import copy
+import json
+from pathlib import Path
 
 from anvil.rlgym.catalog import case_reference as cr
 from anvil.rlgym.scoring import kinds
@@ -199,3 +201,55 @@ def test_d99_without_the_names_in_the_schema_the_review_and_gate_are_still_calle
                                           rule_fields={"limit": [("amount",)]}, judgment_refs=set())
     assert reference["exemplar"]["review"]["arguments"] == {"case_id": "CASE-1"}
     assert cr.replay(Engine(), spec, 1, SUBJECT, plan)[2] is None
+
+
+# ---------------------------------------------------------------------- an environment version Studio itself made
+
+STUDIO = json.loads(
+    (Path(__file__).parents[1] / "fixtures/d99/studio-catalog8-engine.json").read_text()
+)
+
+
+class Recorded:
+    """The shared engine's own answers to the replay, recorded against the Studio-compiled spec, in order."""
+
+    def __init__(self, engine):
+        self.engine = list(engine)
+
+    def call(self, method, path, body=None):
+        expected = self.engine.pop(0)
+        assert (method, path, body) == (expected["method"], expected["path"], expected["request"])
+        return expected["response"]
+
+
+def test_d99_a_studio_made_environment_version_gives_a_real_shaped_case_an_end_state():
+    spec, subject = STUDIO["spec"], STUDIO["subject"]
+    # Studio, not this test, gave the tools their effects and the procedure's names.
+    tools = {op["operation_id"]: op for op in spec["operations"]}
+    assert {name: tools[name]["effect"] for name in ("case.decide", "review.request", "gate.clear")} == {
+        "case.decide": cr.DECISION, "review.request": cr.REVIEW, "gate.clear": cr.CLEAR,
+    }
+    names = {"case.decide": ("decision", "decisions"), "review.request": ("review", "reviews"),
+             "gate.clear": ("gate", "safety_gates")}
+    for tool, (field, listed) in names.items():
+        enum = tools[tool]["input_schema"]["properties"][field]["enum"]
+        assert enum == [item["name"] for item in STUDIO["procedure"][listed]]
+    template = {**copy.deepcopy(TEMPLATE), **copy.deepcopy(STUDIO["procedure"])}
+    template["steps"][0]["reads"] = ["case.case_type"]
+    play = [{"operation_id": "case.read", "arguments": {"case_id": subject["id"]}, "collection": "case",
+             "records": STUDIO["case_row"]}]
+    reference, missing, plan = cr.derive(template, MAPPING, spec, "k", subject, ANSWERS, play, sources={},
+                                         rule_fields={"limit": [("case_type",)]}, judgment_refs=set())
+    engine = Recorded(STUDIO["engine"])
+    start, end, reason = cr.replay(engine, spec, 1, subject, plan)
+    assert reason is None and engine.engine == []
+    assert end == [
+        {"collection": "case_decision", "match": {"case_id": subject["id"]}, "fields": {"decision": "decision-a"}},
+        {"collection": "gate_clearance", "match": {"case_id": subject["id"]}, "fields": {"gate": "gate-a"}},
+        {"collection": "review_request", "match": {"case_id": subject["id"]}, "fields": {"review": "review-a"}},
+    ]
+    assert cr.finish(reference, missing, plan, start, end, reason)["ready"]
+    final = STUDIO["engine"][-1]["response"]["body"]["collections"]
+    work = {"case_decision", "review_request", "gate_clearance"}
+    assert {k: v for k, v in final.items() if k not in work} == {k: v for k, v in start.items() if k not in work}
+    assert kinds.state({}, {"state": final}, {"state": end})["verdict"] == "pass"

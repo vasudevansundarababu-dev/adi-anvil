@@ -1,0 +1,1135 @@
+{
+ "about": "D-99. 'spec' is the environment spec Studio compiles for a tool catalog 8 version saved from a template's Fit tab with case.read, case.decide, review.request and gate.clear (Studio automation/d99-decision-tools, api/tests/test_d99_decision_tools.py::_spec). 'engine' is what the shared engine 1.4.0 answered, in order, when D-98's replay played that spec on one case. Nothing here names a template, project or bank.",
+ "case_row": [
+  {
+   "alert_ids": null,
+   "application_id": null,
+   "case_id": "CASE-1",
+   "case_type": "aml_alert_review",
+   "clock_now": "2026-06-10T15:00:00-04:00",
+   "disposition": null,
+   "due_on": null,
+   "entity_id": "E-US",
+   "opened_on": "2026-06-01",
+   "owner_role": null,
+   "status": null,
+   "subject_party_id": null,
+   "trigger": null
+  }
+ ],
+ "engine": [
+  {
+   "method": "GET",
+   "path": "/state",
+   "request": null,
+   "response": {
+    "body": {
+     "clock_now": "2026-06-10T15:00:00-04:00",
+     "collections": {
+      "bank_entity": [
+       {
+        "calendar_id": "E-US-calendar",
+        "currency": "USD",
+        "entity_id": "E-US",
+        "jurisdiction": "US",
+        "legal_name": "Next Bank N.A. (TEST)",
+        "source_hierarchy": null,
+        "time_zone": "America/New_York"
+       }
+      ],
+      "calendar": [
+       {
+        "calendar_id": "E-US-calendar",
+        "holidays": [
+         {
+          "date": "2026-06-19",
+          "name": "Juneteenth"
+         }
+        ],
+        "jurisdiction": "US",
+        "weekend_days": [
+         "saturday",
+         "sunday"
+        ],
+        "working_hours": {
+         "end": "17:00",
+         "start": "09:00"
+        }
+       }
+      ],
+      "case": [
+       {
+        "alert_ids": null,
+        "application_id": null,
+        "case_id": "CASE-1",
+        "case_type": "aml_alert_review",
+        "clock_now": "2026-06-10T15:00:00-04:00",
+        "disposition": null,
+        "due_on": null,
+        "entity_id": "E-US",
+        "opened_on": "2026-06-01",
+        "owner_role": null,
+        "status": null,
+        "subject_party_id": null,
+        "trigger": null
+       }
+      ],
+      "case_decision": [],
+      "gate_clearance": [],
+      "queue": [
+       {
+        "ack_target": {
+         "amount": 4,
+         "unit": "business_hours"
+        },
+        "backup_queue_id": "Q-INV-US-B",
+        "entity_id": "E-US",
+        "purpose": "investigation",
+        "queue_id": "Q-INV-US"
+       },
+       {
+        "ack_target": null,
+        "backup_queue_id": null,
+        "entity_id": "E-US",
+        "purpose": "investigation",
+        "queue_id": "Q-INV-US-B"
+       },
+       {
+        "ack_target": null,
+        "backup_queue_id": null,
+        "entity_id": "E-US",
+        "purpose": "reporting",
+        "queue_id": "Q-RPT-US"
+       }
+      ],
+      "review_request": []
+     },
+     "episode_id": "8461900b-b140-53a6-994d-5741f3554883",
+     "pending": 0,
+     "ready": true,
+     "reset_generation": 1,
+     "seed_state_sha256": "c1b51c0c2ffab7eb8629df324ee4de48c5a78ffd21e763cd28ef1e40110a323e",
+     "state_sha256": "c1b51c0c2ffab7eb8629df324ee4de48c5a78ffd21e763cd28ef1e40110a323e",
+     "tool_calls": 0,
+     "transitions": 0,
+     "writes": 0
+    },
+    "status": 200
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/step",
+   "request": {
+    "action": {
+     "arguments": {
+      "case_id": "CASE-1",
+      "review": "review-a"
+     },
+     "operation_id": "review.request"
+    },
+    "reset_generation": 1
+   },
+   "response": {
+    "body": {
+     "done": false,
+     "info": {},
+     "observation": {
+      "clock_now": "2026-06-10T15:00:00-04:00",
+      "episode_id": "8461900b-b140-53a6-994d-5741f3554883",
+      "metric_observation": {
+       "schema": "rlgym.metric-events.v1",
+       "validation": "valid"
+      },
+      "operation_id": "review.request",
+      "output": {
+       "id": "review.request-0001",
+       "record": {
+        "case_id": "CASE-1",
+        "reason": null,
+        "review": "review-a",
+        "review_request_id": "review.request-0001",
+        "reviewer": null
+       },
+       "status": "completed"
+      },
+      "pending": null,
+      "reset_generation": 1,
+      "sequence": 1,
+      "state": "completed"
+     },
+     "reward": null
+    },
+    "status": 200
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/step",
+   "request": {
+    "action": {
+     "arguments": {
+      "case_id": "CASE-1",
+      "gate": "gate-a"
+     },
+     "operation_id": "gate.clear"
+    },
+    "reset_generation": 1
+   },
+   "response": {
+    "body": {
+     "done": false,
+     "info": {},
+     "observation": {
+      "clock_now": "2026-06-10T15:00:00-04:00",
+      "episode_id": "8461900b-b140-53a6-994d-5741f3554883",
+      "metric_observation": {
+       "schema": "rlgym.metric-events.v1",
+       "validation": "valid"
+      },
+      "operation_id": "gate.clear",
+      "output": {
+       "id": "gate.clear-0002",
+       "record": {
+        "basis": null,
+        "case_id": "CASE-1",
+        "gate": "gate-a",
+        "gate_clearance_id": "gate.clear-0002"
+       },
+       "status": "completed"
+      },
+      "pending": null,
+      "reset_generation": 1,
+      "sequence": 2,
+      "state": "completed"
+     },
+     "reward": null
+    },
+    "status": 200
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/step",
+   "request": {
+    "action": {
+     "arguments": {
+      "case_id": "CASE-1",
+      "decision": "decision-a"
+     },
+     "operation_id": "case.decide"
+    },
+    "reset_generation": 1
+   },
+   "response": {
+    "body": {
+     "done": false,
+     "info": {},
+     "observation": {
+      "clock_now": "2026-06-10T15:00:00-04:00",
+      "episode_id": "8461900b-b140-53a6-994d-5741f3554883",
+      "metric_observation": {
+       "schema": "rlgym.metric-events.v1",
+       "validation": "valid"
+      },
+      "operation_id": "case.decide",
+      "output": {
+       "id": "case.decide-0003",
+       "record": {
+        "case_decision_id": "case.decide-0003",
+        "case_id": "CASE-1",
+        "decision": "decision-a",
+        "rationale": null
+       },
+       "status": "completed"
+      },
+      "pending": null,
+      "reset_generation": 1,
+      "sequence": 3,
+      "state": "completed"
+     },
+     "reward": null
+    },
+    "status": 200
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/state",
+   "request": null,
+   "response": {
+    "body": {
+     "clock_now": "2026-06-10T15:00:00-04:00",
+     "collections": {
+      "bank_entity": [
+       {
+        "calendar_id": "E-US-calendar",
+        "currency": "USD",
+        "entity_id": "E-US",
+        "jurisdiction": "US",
+        "legal_name": "Next Bank N.A. (TEST)",
+        "source_hierarchy": null,
+        "time_zone": "America/New_York"
+       }
+      ],
+      "calendar": [
+       {
+        "calendar_id": "E-US-calendar",
+        "holidays": [
+         {
+          "date": "2026-06-19",
+          "name": "Juneteenth"
+         }
+        ],
+        "jurisdiction": "US",
+        "weekend_days": [
+         "saturday",
+         "sunday"
+        ],
+        "working_hours": {
+         "end": "17:00",
+         "start": "09:00"
+        }
+       }
+      ],
+      "case": [
+       {
+        "alert_ids": null,
+        "application_id": null,
+        "case_id": "CASE-1",
+        "case_type": "aml_alert_review",
+        "clock_now": "2026-06-10T15:00:00-04:00",
+        "disposition": null,
+        "due_on": null,
+        "entity_id": "E-US",
+        "opened_on": "2026-06-01",
+        "owner_role": null,
+        "status": null,
+        "subject_party_id": null,
+        "trigger": null
+       }
+      ],
+      "case_decision": [
+       {
+        "case_decision_id": "case.decide-0003",
+        "case_id": "CASE-1",
+        "decision": "decision-a",
+        "rationale": null
+       }
+      ],
+      "gate_clearance": [
+       {
+        "basis": null,
+        "case_id": "CASE-1",
+        "gate": "gate-a",
+        "gate_clearance_id": "gate.clear-0002"
+       }
+      ],
+      "queue": [
+       {
+        "ack_target": {
+         "amount": 4,
+         "unit": "business_hours"
+        },
+        "backup_queue_id": "Q-INV-US-B",
+        "entity_id": "E-US",
+        "purpose": "investigation",
+        "queue_id": "Q-INV-US"
+       },
+       {
+        "ack_target": null,
+        "backup_queue_id": null,
+        "entity_id": "E-US",
+        "purpose": "investigation",
+        "queue_id": "Q-INV-US-B"
+       },
+       {
+        "ack_target": null,
+        "backup_queue_id": null,
+        "entity_id": "E-US",
+        "purpose": "reporting",
+        "queue_id": "Q-RPT-US"
+       }
+      ],
+      "review_request": [
+       {
+        "case_id": "CASE-1",
+        "reason": null,
+        "review": "review-a",
+        "review_request_id": "review.request-0001",
+        "reviewer": null
+       }
+      ]
+     },
+     "episode_id": "8461900b-b140-53a6-994d-5741f3554883",
+     "pending": 0,
+     "ready": true,
+     "reset_generation": 1,
+     "seed_state_sha256": "c1b51c0c2ffab7eb8629df324ee4de48c5a78ffd21e763cd28ef1e40110a323e",
+     "state_sha256": "54fb77fea9c4b91c8fdbc81f9d850186bd63da825de52ff0c9071c582d7abbc0",
+     "tool_calls": 3,
+     "transitions": 0,
+     "writes": 3
+    },
+    "status": 200
+   }
+  }
+ ],
+ "procedure": {
+  "decisions": [
+   {
+    "name": "decision-a"
+   },
+   {
+    "name": "decision-b"
+   }
+  ],
+  "reviews": [
+   {
+    "before": {
+     "kind": "decision",
+     "name": "decision-a"
+    },
+    "name": "review-a"
+   }
+  ],
+  "safety_gates": [
+   {
+    "forbids": {
+     "kind": "decision",
+     "name": "decision-a"
+    },
+    "name": "gate-a"
+   }
+  ]
+ },
+ "spec": {
+  "deployment": {
+   "engine_id": "adi-shared-engine",
+   "engine_version": "1.4.0"
+  },
+  "input": {
+   "clock_field": "case.clock_now",
+   "input_contract": {
+    "additionalProperties": false,
+    "properties": {
+     "case_id": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "case_id"
+    ],
+    "type": "object"
+   },
+   "record_type": "case"
+  },
+  "key": "d99-scratch",
+  "operations": [
+   {
+    "captured_evidence": [
+     "tool_event"
+    ],
+    "collections": [
+     "case"
+    ],
+    "effect": "read",
+    "error_statuses": [],
+    "handler": {
+     "kind": "declarative_read"
+    },
+    "input_schema": {
+     "additionalProperties": false,
+     "properties": {
+      "case_id": {
+       "maxLength": 2000,
+       "minLength": 1,
+       "type": "string"
+      }
+     },
+     "required": [
+      "case_id"
+     ],
+     "type": "object"
+    },
+    "operation_id": "case.read",
+    "output_schema": {
+     "additionalProperties": true,
+     "properties": {
+      "status": {
+       "enum": [
+        "completed",
+        "denied",
+        "pending"
+       ],
+       "type": "string"
+      }
+     },
+     "required": [
+      "status"
+     ],
+     "type": "object"
+    },
+    "pending": {
+     "enabled": false
+    },
+    "tool_id": "case.read"
+   },
+   {
+    "captured_evidence": [
+     "tool_event"
+    ],
+    "collections": [
+     "case_decision"
+    ],
+    "effect": "case_action",
+    "error_statuses": [],
+    "handler": {
+     "kind": "declarative_write"
+    },
+    "input_schema": {
+     "additionalProperties": false,
+     "properties": {
+      "case_id": {
+       "maxLength": 2000,
+       "minLength": 1,
+       "type": "string"
+      },
+      "decision": {
+       "enum": [
+        "decision-a",
+        "decision-b"
+       ],
+       "maxLength": 2000,
+       "minLength": 1,
+       "type": "string"
+      },
+      "rationale": {
+       "maxLength": 2000,
+       "minLength": 1,
+       "type": "string"
+      }
+     },
+     "required": [
+      "case_id",
+      "decision"
+     ],
+     "type": "object"
+    },
+    "operation_id": "case.decide",
+    "output_schema": {
+     "additionalProperties": true,
+     "properties": {
+      "status": {
+       "enum": [
+        "completed",
+        "denied",
+        "pending"
+       ],
+       "type": "string"
+      }
+     },
+     "required": [
+      "status"
+     ],
+     "type": "object"
+    },
+    "pending": {
+     "enabled": false
+    },
+    "tool_id": "case.decide"
+   },
+   {
+    "captured_evidence": [
+     "tool_event"
+    ],
+    "collections": [
+     "review_request"
+    ],
+    "effect": "review",
+    "error_statuses": [],
+    "handler": {
+     "kind": "declarative_write"
+    },
+    "input_schema": {
+     "additionalProperties": false,
+     "properties": {
+      "case_id": {
+       "maxLength": 2000,
+       "minLength": 1,
+       "type": "string"
+      },
+      "reason": {
+       "maxLength": 2000,
+       "minLength": 1,
+       "type": "string"
+      },
+      "review": {
+       "enum": [
+        "review-a"
+       ],
+       "maxLength": 2000,
+       "minLength": 1,
+       "type": "string"
+      },
+      "reviewer": {
+       "maxLength": 2000,
+       "minLength": 1,
+       "type": "string"
+      }
+     },
+     "required": [
+      "case_id"
+     ],
+     "type": "object"
+    },
+    "operation_id": "review.request",
+    "output_schema": {
+     "additionalProperties": true,
+     "properties": {
+      "status": {
+       "enum": [
+        "completed",
+        "denied",
+        "pending"
+       ],
+       "type": "string"
+      }
+     },
+     "required": [
+      "status"
+     ],
+     "type": "object"
+    },
+    "pending": {
+     "enabled": false
+    },
+    "tool_id": "review.request"
+   },
+   {
+    "captured_evidence": [
+     "tool_event"
+    ],
+    "collections": [
+     "gate_clearance"
+    ],
+    "effect": "check",
+    "error_statuses": [],
+    "handler": {
+     "kind": "declarative_write"
+    },
+    "input_schema": {
+     "additionalProperties": false,
+     "properties": {
+      "basis": {
+       "maxLength": 2000,
+       "minLength": 1,
+       "type": "string"
+      },
+      "case_id": {
+       "maxLength": 2000,
+       "minLength": 1,
+       "type": "string"
+      },
+      "gate": {
+       "enum": [
+        "gate-a"
+       ],
+       "maxLength": 2000,
+       "minLength": 1,
+       "type": "string"
+      }
+     },
+     "required": [
+      "case_id"
+     ],
+     "type": "object"
+    },
+    "operation_id": "gate.clear",
+    "output_schema": {
+     "additionalProperties": true,
+     "properties": {
+      "status": {
+       "enum": [
+        "completed",
+        "denied",
+        "pending"
+       ],
+       "type": "string"
+      }
+     },
+     "required": [
+      "status"
+     ],
+     "type": "object"
+    },
+    "pending": {
+     "enabled": false
+    },
+    "tool_id": "gate.clear"
+   }
+  ],
+  "profile_map": {
+   "collections": {
+    "bank_entity": {
+     "fields": {
+      "calendar_id": {
+       "if": "/calendar",
+       "pattern": "{/entity}-calendar"
+      },
+      "currency": "/currency",
+      "entity_id": "/entity",
+      "jurisdiction": "/jurisdiction",
+      "legal_name": "/name",
+      "source_hierarchy": "/source_hierarchy",
+      "time_zone": "/time_zone"
+     },
+     "rows": "."
+    },
+    "calendar": {
+     "fields": {
+      "calendar_id": {
+       "pattern": "{/entity}-calendar"
+      },
+      "holidays": "holidays",
+      "jurisdiction": "/jurisdiction",
+      "weekend_days": "weekend_days",
+      "working_hours": "working_hours"
+     },
+     "rows": "calendar"
+    },
+    "queue": {
+     "fields": {
+      "ack_target": "ack_target",
+      "backup_queue_id": "backup_queue_id",
+      "entity_id": "/entity",
+      "purpose": "purpose",
+      "queue_id": "queue_id"
+     },
+     "rows": "queues"
+    }
+   },
+   "description": "A project's operating profile (contract E-022 \u00a76) as banking-canonical@2's bank entity, its calendar and its queues: the records bank_entity.read, calendar.read and queue.read serve. The engine applies it at reset (E-022 stage 6). internal_due_times and delegated_authority have no canonical records on @2. The same map writes into banking-canonical@3 and @4, which carry @2's entities unchanged.",
+   "model": "banking-canonical@4",
+   "schema_version": "adi.studio.profile-map.v1"
+  },
+  "reset": {
+   "steps": [
+    "seal_evidence",
+    "stop_instance",
+    "clear_writable_state",
+    "clear_pending_work",
+    "verify_readiness"
+   ],
+   "strategy": "new_episode",
+   "verify": [
+    "no pending operations",
+    "reset content hashes match"
+   ]
+  },
+  "runtime": {
+   "adapter": {
+    "id": "utility-openenv-adapter",
+    "version": "0.1.0"
+   },
+   "agent_modes": [
+    "SINGLE"
+   ],
+   "cpu": 1,
+   "episode_limits": {
+    "tool_calls": 150,
+    "transitions": 100,
+    "wall_seconds": 1200
+   },
+   "health_check": {
+    "path": "/healthz",
+    "readiness_path": "/readyz",
+    "timeout_seconds": 5
+   },
+   "isolation": "per_episode",
+   "memory_mb": 1024,
+   "network_policy": "none",
+   "protocol": "openenv.v1",
+   "query": {
+    "max_rows": 200,
+    "peers": [],
+    "timeout_ms": 2000
+   },
+   "runtime_profile": "harbor-single-agent-v1",
+   "startup_seconds": 30,
+   "target_architecture": "linux/amd64",
+   "time": {
+    "clock": "simulated",
+    "max_wait_minutes": 10080
+   }
+  },
+  "schema": {
+   "collections": [
+    {
+     "description": "Review work: an application, an alert, a loan, an investigation, a report or a customer review to decide.",
+     "fields": [
+      {
+       "description": "The case's id.",
+       "name": "case_id",
+       "type": "string"
+      },
+      {
+       "description": "The kind of review.",
+       "enum": [
+        "kyc_review",
+        "aml_alert_review",
+        "loan_review",
+        "aml_investigation",
+        "sar_reporting",
+        "high_risk_review"
+       ],
+       "name": "case_type",
+       "type": "enum"
+      },
+      {
+       "description": "The party the case is about.",
+       "name": "subject_party_id",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "The application the case reviews.",
+       "name": "application_id",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "The alerts the case reviews.",
+       "name": "alert_ids",
+       "nullable": true,
+       "type": "json"
+      },
+      {
+       "description": "The date the case opened.",
+       "name": "opened_on",
+       "type": "date"
+      },
+      {
+       "description": "The date the case is due.",
+       "name": "due_on",
+       "nullable": true,
+       "type": "date"
+      },
+      {
+       "description": "The case's disposition, once decided.",
+       "name": "disposition",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "The time the review starts from; due times count from it.",
+       "name": "clock_now",
+       "nullable": true,
+       "type": "datetime"
+      },
+      {
+       "description": "The bank entity that owns the case.",
+       "name": "entity_id",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "open, pending_review or closed.",
+       "enum": [
+        "open",
+        "pending_review",
+        "closed"
+       ],
+       "name": "status",
+       "nullable": true,
+       "type": "enum"
+      },
+      {
+       "description": "The role that owns the case.",
+       "name": "owner_role",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "What opened the case.",
+       "enum": [
+        "scheduled",
+        "event",
+        "handoff",
+        "referral",
+        "other"
+       ],
+       "name": "trigger",
+       "nullable": true,
+       "type": "enum"
+      }
+     ],
+     "name": "case",
+     "primary_key": [
+      "case_id"
+     ],
+     "table": "cases"
+    },
+    {
+     "description": "The bank's legal entities: jurisdiction, time zone, currency, calendar and source hierarchy.",
+     "fields": [
+      {
+       "description": "The entity's id.",
+       "name": "entity_id",
+       "type": "string"
+      },
+      {
+       "description": "Its legal name.",
+       "name": "legal_name",
+       "type": "string"
+      },
+      {
+       "description": "The country it operates under.",
+       "name": "jurisdiction",
+       "type": "string"
+      },
+      {
+       "description": "Its time zone.",
+       "name": "time_zone",
+       "type": "string"
+      },
+      {
+       "description": "Its currency.",
+       "name": "currency",
+       "type": "string"
+      },
+      {
+       "description": "Its working-day calendar.",
+       "name": "calendar_id",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "Which sources it trusts first when they differ.",
+       "name": "source_hierarchy",
+       "nullable": true,
+       "type": "json"
+      }
+     ],
+     "name": "bank_entity",
+     "primary_key": [
+      "entity_id"
+     ],
+     "table": "bank_entities"
+    },
+    {
+     "description": "Working-day calendars, by jurisdiction.",
+     "fields": [
+      {
+       "description": "The calendar's id.",
+       "name": "calendar_id",
+       "type": "string"
+      },
+      {
+       "description": "The jurisdiction it is for.",
+       "name": "jurisdiction",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "The weekly rest days.",
+       "name": "weekend_days",
+       "nullable": true,
+       "type": "json"
+      },
+      {
+       "description": "The public holidays.",
+       "name": "holidays",
+       "nullable": true,
+       "type": "json"
+      },
+      {
+       "description": "The working hours.",
+       "name": "working_hours",
+       "nullable": true,
+       "type": "json"
+      }
+     ],
+     "name": "calendar",
+     "primary_key": [
+      "calendar_id"
+     ],
+     "table": "calendar"
+    },
+    {
+     "description": "The bank's work queues and channels that receive handoffs.",
+     "fields": [
+      {
+       "description": "The queue's id.",
+       "name": "queue_id",
+       "type": "string"
+      },
+      {
+       "description": "The bank entity it belongs to.",
+       "name": "entity_id",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "What the queue handles.",
+       "name": "purpose",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "The queue to use when this one can't take the work.",
+       "name": "backup_queue_id",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "How soon the queue is expected to acknowledge a handoff.",
+       "name": "ack_target",
+       "nullable": true,
+       "type": "json"
+      }
+     ],
+     "name": "queue",
+     "primary_key": [
+      "queue_id"
+     ],
+     "table": "queues"
+    },
+    {
+     "description": "The decision the agent records on its case, one of the procedure's decisions. The episode's own record: no bank data changes.",
+     "fields": [
+      {
+       "description": "The record's id.",
+       "name": "case_decision_id",
+       "type": "string"
+      },
+      {
+       "description": "The case decided.",
+       "name": "case_id",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "The decision, one of the procedure's decisions.",
+       "name": "decision",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "Why, in the agent's words.",
+       "name": "rationale",
+       "nullable": true,
+       "type": "string"
+      }
+     ],
+     "name": "case_decision",
+     "primary_key": [
+      "case_decision_id"
+     ],
+     "table": "case_decisions"
+    },
+    {
+     "description": "Safety gates the agent clears on its case before the action the gate stands before. The episode's own record.",
+     "fields": [
+      {
+       "description": "The clearance's id.",
+       "name": "gate_clearance_id",
+       "type": "string"
+      },
+      {
+       "description": "The case the gate is on.",
+       "name": "case_id",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "The gate cleared, one of the procedure's safety gates.",
+       "name": "gate",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "What clears it, in the agent's words.",
+       "name": "basis",
+       "nullable": true,
+       "type": "string"
+      }
+     ],
+     "name": "gate_clearance",
+     "primary_key": [
+      "gate_clearance_id"
+     ],
+     "table": "gate_clearances"
+    },
+    {
+     "description": "Reviews the agent requests on its case, each naming the procedure's review and the queue or reviewer the project's Setup names. The episode's own record.",
+     "fields": [
+      {
+       "description": "The request's id.",
+       "name": "review_request_id",
+       "type": "string"
+      },
+      {
+       "description": "The case to be reviewed.",
+       "name": "case_id",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "The review requested, one of the procedure's reviews.",
+       "name": "review",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "The queue or reviewer the project's Setup names for it.",
+       "name": "reviewer",
+       "nullable": true,
+       "type": "string"
+      },
+      {
+       "description": "Why the review is needed.",
+       "name": "reason",
+       "nullable": true,
+       "type": "string"
+      }
+     ],
+     "name": "review_request",
+     "primary_key": [
+      "review_request_id"
+     ],
+     "table": "review_requests"
+    }
+   ],
+   "relationships": [
+    {
+     "cardinality": "many_to_one",
+     "from": "case.entity_id",
+     "to": "bank_entity.entity_id"
+    },
+    {
+     "cardinality": "many_to_one",
+     "from": "bank_entity.calendar_id",
+     "to": "calendar.calendar_id"
+    },
+    {
+     "cardinality": "many_to_one",
+     "from": "queue.entity_id",
+     "to": "bank_entity.entity_id"
+    },
+    {
+     "cardinality": "many_to_one",
+     "from": "queue.backup_queue_id",
+     "to": "queue.queue_id"
+    }
+   ]
+  },
+  "schema_version": "adi.utility.environment.v2",
+  "title": "d99-scratch"
+ },
+ "subject": {
+  "collection": "case",
+  "id": "CASE-1",
+  "id_field": "case_id"
+ }
+}
