@@ -2188,9 +2188,13 @@ def task_detail(c, ws, actor, pid, task_id, revision=None):
     if not row:
         raise GymError("NOT_FOUND", "Task not found")
     if project["config"].get("v4_arrival"):
-        from anvil.rlgym.projects import export_v4
+        from anvil.rlgym.projects import export_v4, task_diagram
 
+        # D-94: the released procedure, laid out for the task diagram (template, not the SME's data).
+        procedure, procedure_error = task_diagram.task_procedure(c, ws, pid, row["export_id"])
         return {
+            "procedure": procedure,
+            "procedure_error": procedure_error,
             "task": {
                 key: row[key] for key in ("task_id", "revision", "title", "state", "export_id")
             },

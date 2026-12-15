@@ -1257,3 +1257,158 @@ body:has(#gym) {
 #gym details.help > p {
   margin: 2px 0;
 }
+/* D-94: the task diagram. Process boxes, decision diamonds, outcome pills, as in the owner's flow prototype. */
+#gym .flow-board {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+#gym .flow-track {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+#gym .flow-branches {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+}
+#gym .flow-branches.outcomes {
+  align-items: flex-end;
+}
+#gym .flow-cell {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  width: min(100%, 300px);
+}
+#gym .flow-node {
+  width: 100%;
+  min-height: 72px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  padding: 10px 14px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  border-radius: 0;
+  font-weight: 400;
+}
+#gym .flow-node > span {
+  display: grid;
+  gap: 2px;
+}
+#gym .flow-node small {
+  display: block;
+  color: var(--muted);
+}
+#gym .flow-node:hover,
+#gym .flow-node.selected {
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 2px light-dark(#bfdbfe, #1e3a5f);
+}
+#gym .flow-node.approval {
+  border: 3px double light-dark(#755995, #c9ade9);
+}
+#gym .flow-node.decision {
+  border: 0;
+  min-height: 210px;
+  padding: 44px 62px;
+  font-size: 13px;
+  background: none;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-content: center;
+  box-shadow: none;
+}
+#gym .flow-node.decision::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  background: light-dark(#7c4bac, #caa6f5);
+}
+#gym .flow-node.decision::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  z-index: -1;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  background: var(--panel);
+}
+#gym .flow-node.decision:hover::before,
+#gym .flow-node.decision.selected::before {
+  background: #3b82f6;
+}
+#gym .flow-node.outcome,
+#gym .flow-node.terminal {
+  border-radius: 999px;
+  min-height: 0;
+}
+#gym .flow-node.outcome {
+  border: 2px solid var(--green);
+}
+#gym .flow-arrow {
+  color: var(--muted);
+  font-weight: 700;
+}
+#gym .flow-note {
+  color: var(--muted);
+}
+#gym .flow-gateway {
+  font-size: 12.5px;
+  padding: 3px 10px;
+  border: 1px dashed light-dark(#755995, #c9ade9);
+  border-radius: 6px;
+  text-align: center;
+}
+#gym .flow-gateway.gate {
+  border-color: light-dark(#b84343, #fca5a5);
+}
+#gym .flow-rules {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+#gym .flow-rule {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+}
+#gym .flow-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+#gym .flow-key {
+  display: inline-block;
+  width: 14px;
+  height: 10px;
+  border: 1px solid var(--muted);
+  vertical-align: middle;
+}
+#gym .flow-key.decision {
+  width: 10px;
+  transform: rotate(45deg);
+  border-color: light-dark(#7c4bac, #caa6f5);
+}
+#gym .flow-key.approval {
+  border: 3px double light-dark(#755995, #c9ade9);
+}
+#gym .flow-key.outcome {
+  border-radius: 999px;
+  border-color: var(--green);
+}
+#gym .drawer li small {
+  display: block;
+}
