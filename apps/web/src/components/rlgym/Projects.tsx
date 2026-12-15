@@ -300,6 +300,8 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
       {() => {
         const p = project.data;
         const inactive = p.state === 'revoked' || p.state === 'blocked';
+        // D-90: an arrived V4 project is 'blocked' only while its suite checks are pending; its tasks stay readable.
+        const tasksReadable = !inactive || (Boolean(p.config?.v4_arrival) && p.state === 'blocked');
         return (
           <div className="work wide">
             <main>
@@ -367,12 +369,14 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                     ? [{ key: 'evals', label: 'Evals and scoring', href: `${base}/evals` },
                       { key: 'rules', label: 'Rule Studio', href: `${base}/rules` }]
                     : []),
-                  {
+                  // D-91: V4 projects pin the environment by Make environment ready and the evals by the eval set
+                  // version, so the older per-run selection rules do not apply to them.
+                  ...(p.config?.v4_arrival ? [] : [{
                     key: 'selection-rules',
                     label: p.config?.bundle_sha256 ? 'Scoring' : 'Selection rules',
                     href: `${base}/selection-rules`,
                     badge: p.overrides_waiting,
-                  },
+                  }]),
                   { key: 'suites', label: 'Suites', href: `${base}/suites` },
                   ...(p.config?.v4_arrival ? [{ key: 'data-studio', label: 'Data Studio', href: `${base}/data-studio` }] : []),
                   { key: 'runs', label: 'Runs', href: `${base}/runs` },
@@ -380,10 +384,10 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                 ]}
               />
               <PageHelp page={`project-${tab}`} />
-              {tab === 'tasks' && !inactive && <TasksTab project={id} />}
+              {tab === 'tasks' && tasksReadable && <TasksTab project={id} />}
               {tab === 'evals' && p.config?.v4_arrival && <EvalReadiness project={id} />}
               {tab === 'rules' && p.config?.v4_arrival && <RuleStudio project={id} kind={rest[0]} />}
-              {tab === 'selection-rules' && (
+              {tab === 'selection-rules' && !p.config?.v4_arrival && (
                 <SelectionRules project={id} reloadProject={project.reload} />
               )}
               {tab === 'exports' && <ExportsTab project={id} />}
