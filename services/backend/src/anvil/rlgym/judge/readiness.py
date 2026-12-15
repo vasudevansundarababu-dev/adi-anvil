@@ -20,9 +20,15 @@ WORDING = 13
 CASES_FOR_WRITING = 8
 
 
-def bank_cases(c, workspace_id, project_id, limit=CASES_FOR_WRITING):
-    """Synthetic Bank cases with their facts and right answers, from the environment the project was made ready on.
-    The right answers go to the writer only; the judge never sees them."""
+def bank_cases(c, workspace_id, project_id, dataset_version_id=None, limit=CASES_FOR_WRITING):
+    """Synthetic Bank cases with their facts and right answers. The right answers go to the writer only; the judge
+    never sees them.
+
+    With the dataset version the evals are being made ready with (D-105), the cases are that dataset's own: facts from
+    the Synthetic Bank snapshot it pins, right answers from the newest case proof of that same dataset. A V4
+    environment carries no cases (principle 7), so the environment's registry is read only when there is no dataset."""
+    if dataset_version_id:
+        return _dataset_cases(c, workspace_id, project_id, dataset_version_id, limit)
     env = c.execute(
         """SELECT version_id, registry FROM catalog.environment_readiness_jobs WHERE workspace_id=%s AND project_id=%s
            AND state='succeeded' ORDER BY created_at DESC LIMIT 1""",
@@ -37,6 +43,57 @@ def bank_cases(c, workspace_id, project_id, limit=CASES_FOR_WRITING):
         cases.append({"case_id": case_id, "facts": truth.get("facts") or truth.get("records") or {},
                       "right_answer": truth.get("expected") or truth.get("answer") or truth.get("expected_outcome")})
     require(cases, "CONFLICT", "No Synthetic Bank cases were found to write the calibration set from.")
+    return cases
+
+
+def proven_answers(c, workspace_id, project_id, data):
+    """case id -> right answer, from the newest verified case proof of this exact dataset (its content hash and bank
+    revision). Only proven cases with a ready right answer count."""
+    rows = c.execute(
+        """SELECT r.receipt, r.sha256 FROM catalog.eval_readiness_receipts r
+           JOIN catalog.eval_readiness_jobs j ON j.id=r.job_id AND j.workspace_id=r.workspace_id
+           WHERE j.workspace_id=%s AND j.project_id=%s AND j.dataset_version_id=%s
+           ORDER BY j.created_at DESC, j.id DESC""",
+        (workspace_id, project_id, data["id"]),
+    ).fetchall()
+    for row in rows:
+        body = row["receipt"]
+        proof = body.get("dataset_readiness") or body.get("case_checks")
+        if (not proof or jcs_sha256(body) != row["sha256"] or jcs_sha256(proof["receipt"]) != proof["sha256"]
+                or proof["receipt"].get("dataset_sha256") != data["sha256"]
+                or proof["receipt"].get("bank_revision") != data["document"]["bank"]["revision"]):
+            continue
+        return {
+            case["case_id"]: case.get("reference") or case["right_answer"]
+            for case in proof["receipt"]["cases"]
+            if case.get("proof_sha256") and (case.get("right_answer") or {}).get("ready")
+        }
+    return {}
+
+
+def _dataset_cases(c, workspace_id, project_id, dataset_version_id, limit):
+    from anvil.rlgym.catalog import datasets
+
+    data = c.execute(
+        """SELECT id, document, sha256 FROM catalog.dataset_versions WHERE workspace_id=%s AND project_id=%s AND id=%s""",
+        (workspace_id, project_id, dataset_version_id),
+    ).fetchone()
+    require(data, "NOT_FOUND", "The pinned dataset was not found")
+    require(jcs_sha256(data["document"]) == data["sha256"], "HASH_MISMATCH", "Dataset content differs")
+    answers = proven_answers(c, workspace_id, project_id, data)
+    bank = data["document"]["bank"]
+    cases = []
+    # Locked test cases are kept out of calibration writing, as they are kept out of everything shown before a run.
+    for case in data["document"]["cases"]:
+        if len(cases) >= limit:
+            break
+        if case.get("split") == "locked_test" or case["case_id"] not in answers:
+            continue
+        records = datasets.records(bank["release_id"], case["case_kind"], case["case_id"], bank["revision"])
+        cases.append({"case_id": case["case_id"], "facts": records["records"],
+                      "right_answer": answers[case["case_id"]]})
+    require(cases, "CONFLICT", "No proven dataset case has a right answer yet: make evals ready again once the "
+                               "dataset's cases are proven; the calibration set is written from proven right answers.")
     return cases
 
 
@@ -234,7 +291,8 @@ def prepare(job, work, compiled, entries, *, cases=None, make_writers=writers, c
                 with c.transaction():
                     version = sets.ensure_version(c, job["workspace_id"], document, job["actor_name"])
                     if not all(sets.latest_set(c, job["workspace_id"], version["id"], f) for f in JUDGE_FAMILIES):
-                        source = cases if cases is not None else bank_cases(c, job["workspace_id"], job["project_id"])
+                        source = cases if cases is not None else bank_cases(
+                            c, job["workspace_id"], job["project_id"], job.get("dataset_version_id"))
                         slug = c.execute("SELECT slug FROM admin.workspaces WHERE id=%s", (job["workspace_id"],)).fetchone()
                         made = make_writers(job["export_id"], slug["slug"] if slug else None)
                         for set_row in sets.make_sets(c, job["workspace_id"], version, source, made):
