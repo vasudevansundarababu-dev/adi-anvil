@@ -35,10 +35,21 @@ def test_req_i4_d89_validates_each_judge_point_against_the_policy_and_cited_step
         POINTS[0], {**POINTS[1], "step": "Decide"},
     ]})
     rule_studio._validate_judgment(decision, POLICY, steps)
-    for invalid in ([], POINTS, [{**POINTS[0], "step": "Other"}],
-                    [POINTS[0], {**POINTS[1], "step": "Decide", "quote": "Invented policy"}]):
+    for invalid in ([], POINTS, [{**POINTS[0], "step": "Other"}]):
         with pytest.raises(GymError, match="List distinct judge points"):
             rule_studio._validate_judgment({"judge_points": invalid}, POLICY, steps)
+    with pytest.raises(GymError, match="Judge point 2: quote not found in the policy"):
+        rule_studio._validate_judgment({
+            "judge_points": [POINTS[0], {**POINTS[1], "step": "Decide", "quote": "Invented policy"}],
+        }, POLICY, steps)
+
+
+def test_req_i5_d96_accepts_the_same_grounded_quote_as_authoring():
+    policy = 'Review required when:\n* **The reviewer** checks `record_id`\n  against “open”.\n- Keep the result.'
+    quote = 'The reviewer checks record_id against "open". Keep the result.'
+    rule_studio._validate_judgment(
+        {"judge_points": [{**POINTS[0], "quote": quote}]}, policy, [{"name": STEP}],
+    )
 
 
 @pytest.mark.skipif(not ADMIN_URL, reason="Set M4_GYM_SCRATCH_ADMIN_URL to a throwaway Postgres")
@@ -75,6 +86,7 @@ def test_req_i4_req_i05_d89_rule_approval_calibration_suite_and_report(monkeypat
 
     def draft_peer(path, body, key, timeout):
         assert path == "rule-drafts"
+        assert timeout > 2 * 120
         assert body["steps"] == [{"name": STEP, "result_kind": "write_up"}]
         assert body["text"] == POLICY
         received.append(body)
@@ -94,6 +106,20 @@ def test_req_i4_req_i05_d89_rule_approval_calibration_suite_and_report(monkeypat
             _, body = rule(ctx)
             return rule_studio.act(ctx, pid, action, body, str(uuid4()))
 
+    def rejected_draft(*_args):
+        raise GymError("CONTENT_BLOCKED", "Authoring: Judge point 2: quote not found in the policy.")
+
+    monkeypatch.setattr(rule_studio, "_authoring_post", rejected_draft)
+    act("convert")
+    rule_studio.tick()
+    with fx.ctx_for(ws) as ctx:
+        failed, _ = rule(ctx)
+        assert failed["status"] == "Blocked"
+        assert failed["gap"] == failed["revision"]["receipt"]["reason"]
+        assert failed["gap"] == "Authoring: Judge point 2: quote not found in the policy."
+        assert failed["revision"]["draft"] == {}
+
+    monkeypatch.setattr(rule_studio, "_authoring_post", draft_peer)
     act("convert")
     rule_studio.tick()
     with fx.ctx_for(ws) as ctx:

@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import threading
 import time
 from types import SimpleNamespace
@@ -367,16 +368,28 @@ def _validated_draft(raw):
     return draft
 
 
+def _normalize_policy_quote(text):
+    # Keep this in step with Authoring's quote check. The policy text digest remains exact.
+    text = re.sub(r"^[\t ]{0,3}(?:[-+*]|[0-9]+[.)])[\t ]+", "", text, flags=re.MULTILINE)
+    text = re.sub(r"(\*{1,3}|\b_{1,3})(?=\S)([^\n]*?\S)\1(?!\w)", r"\2", text, flags=re.ASCII)
+    text = text.replace("`", "").translate(str.maketrans("‘’“”", "''\"\""))
+    return " ".join(text.split())
+
+
 def _validate_judgment(draft, text, steps):
     points = draft.get("judge_points") or []
     keys = {(point["step"], point["text"]) for point in points}
     require(
         points and len(keys) == len(points)
-        and {point["step"] for point in points} == {step["name"] for step in steps}
-        and all(point["quote"] in text for point in points),
+        and {point["step"] for point in points} == {step["name"] for step in steps},
         "CONTENT_BLOCKED",
         "List distinct judge points for each cited step and quote the policy for every point.",
     )
+    policy = _normalize_policy_quote(text)
+    for index, point in enumerate(points, start=1):
+        quote = _normalize_policy_quote(point["quote"])
+        require(quote and quote in policy, "CONTENT_BLOCKED",
+                f"Judge point {index}: quote not found in the policy.")
 
 
 ANY_VALUE = {"-", "*"}
@@ -593,6 +606,11 @@ def _progress(job, completed, stage):
         )
 
 
+# Authoring can spend 120 seconds on each of two attempts. Leave room for
+# authentication and receipt handling before the Gym gives up on the response.
+AUTHORING_DRAFT_TIMEOUT_SECONDS = 270
+
+
 def _advance(job, load_bank):
     source = job["source"]
     draft = {}
@@ -627,7 +645,7 @@ def _advance(job, load_bank):
                     **({"steps": source["steps"]} if "steps" in source else {}),
                 },
                 str(job["id"]),
-                90,
+                AUTHORING_DRAFT_TIMEOUT_SECONDS,
             )["draft"]
         draft = _validated_draft(raw)
         if "judge_points" in draft:
