@@ -278,7 +278,7 @@ def derive(template, mapping, spec, case_kind, subject, answers, play, *, source
                 continue
             if identifier == 1:
                 ref = row.get("reference")
-                if not ref or ref in judgment_refs:
+                if not ref or (ref in judgment_refs and ref not in answers):
                     continue
                 if ref not in answers:
                     _missing(missing, name, 1, f"No approved fixed rule settles {ref} for this case.")

@@ -207,3 +207,39 @@ source review.
 and withdrawal routes on the existing Gym link. Studio writes and records
 the signed-in Gym person. Earlier dataset versions keep withdrawn cases.
 The Gym must derive the right answer and scripted proof before making cases.
+
+## Q-D101-DECISION-REASONING-CAPTURE · A-434
+
+Which existing agent-written text should evaluator 13 read for a V4 decision
+step that also has a fixed disposition? If there is no retained text for
+that step, should the procedure ask the agent to supply its reasoning, and
+what should it capture? A-434 requires this decision before building around
+the gap because a new procedure output may require a template version
+(Principle 3).
+
+At the pinned Gym commit `4e8e3b60`, `catalog/case_reference.py:237–256`
+stores the decision name as the reference step output.
+`suite_runs/mock_agent.py:167–177,223–229` keeps one output per step. The
+mock writes synthetic judge-point text only when there is no reference
+output, so a fixed decision takes that slot. `suite_runs/grading.py:139–162`
+reads that same slot as the text to judge. `suite_runs/episode.py:136–155`
+and `suite_runs/service.py:588–598` seal the transcript, including tool
+records and citations. The V4 path has no separate final narrative or
+decision reasoning field. `suite_runs/service.py:185–199,522–529` accepts
+only the mock agent. Source paths are relative to
+`services/backend/src/anvil/rlgym/`.
+
+```sh
+git grep -n -i -E 'narrative|rationale|assistant_message|final_answer|final_text|messages' 4e8e3b60 -- services/backend/src/anvil/rlgym/suite_runs
+git grep -n -E 'LIVE_REFUSAL|def judge_results|def play_run|transcript\["outputs"\]|if "output" in play|output = decision|Jsonb\(transcript\)' 4e8e3b60 -- services/backend/src/anvil/rlgym/suite_runs services/backend/src/anvil/rlgym/catalog/case_reference.py
+```
+
+**Principles check.** P3 reserves a possible procedure change for the
+owner. P14 and P19 preserve the difference between a computed disposition
+and the agent's reasoning in the score. P20 and P21 record the evidence and
+the decision needed to resume.
+
+**Resolved in A-435 and A-436.** Record the agent's stated reason in the sealed
+episode alongside each step output. Evaluator 13 reads that reason for an
+approved rule's judge points. Keep up to 600 characters and mark shortened
+reasons. Report reason length and judge usage under efficiency.

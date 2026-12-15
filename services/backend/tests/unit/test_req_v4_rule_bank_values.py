@@ -102,13 +102,15 @@ def test_req_i4_d88_old_approval_is_blocked_for_readiness_and_can_retry(monkeypa
     ctx = SimpleNamespace(c=None, ws=uuid4())
     original = deepcopy(latest)
     monkeypatch.setattr(rule_studio.eval_readiness, "_project", lambda *_: SCOPE)
+    monkeypatch.setattr(rule_studio.datasets, "project_pin", lambda *_: SCOPE)
     monkeypatch.setattr(rule_studio, "source_rows", lambda *_: ("export", [deepcopy(row)]))
     monkeypatch.setattr(rule_studio, "_selected", lambda *_: ("export", row, latest))
     monkeypatch.setattr(rule_studio, "_active", lambda *_: None)
     monkeypatch.setattr(rule_studio, "_latest", lambda *_: latest)
+    monkeypatch.setattr(rule_studio, "latest_approval", lambda *_, **__: latest)
     monkeypatch.setattr(rule_studio, "bank_shape", lambda *_, **__: SHAPE)
     monkeypatch.setattr(rule_studio, "require_writable_project", lambda *_: None)
-    monkeypatch.setattr(rule_studio, "_enqueue", lambda *args: args[-2])
+    monkeypatch.setattr(rule_studio, "_enqueue", lambda *args, **_: args[-2])
     monkeypatch.setattr(rule_bank_check, "read", lambda *_, **__: BANK)
     monkeypatch.setattr(rule_studio.rule_studio_zen, "engine", lambda: ENGINE)
     monkeypatch.setattr(rule_studio.rule_studio_zen, "run", evaluate([{"accept": False}] * 30))
@@ -120,8 +122,6 @@ def test_req_i4_d88_old_approval_is_blocked_for_readiness_and_can_retry(monkeypa
         rule_studio.act(ctx, "project", "approve", {}, "approval")
     assert rule_studio.act(ctx, "project", "convert", {}, "retry") == "convert"
 
-    monkeypatch.setattr(dataset_proof.datasets, "project_pin", lambda *_: SCOPE)
-    monkeypatch.setattr(rule_studio, "latest_approval", lambda *_: latest)
     monkeypatch.setattr(rule_studio, "registered", lambda *_: (latest["draft"]["jdm"], ENGINE))
     _, approved, gaps, _ = dataset_proof.rules(ctx, "project")
     assert approved == {} and gaps == {"scope": result["gap"]}

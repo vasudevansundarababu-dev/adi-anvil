@@ -663,8 +663,10 @@ def use_fixture_runtime(monkeypatch, procedure, environment=None):
 
     monkeypatch.setattr(suite_runs, "environment_bridge", bridge)
 
-    def reference(_c, _ws, _pins, case):
-        return reference_for(procedure, case)
+    def reference(c, ws, pins, case):
+        out = reference_for(procedure, case)
+        out["exemplar"]["judge"] = suite_runs._judge_points(c, ws, pins)
+        return out
 
     reference = _with_proof_rules(reference)
     monkeypatch.setattr(suite_runs, "case_reference", reference)

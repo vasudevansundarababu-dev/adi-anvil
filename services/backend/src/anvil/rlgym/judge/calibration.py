@@ -253,12 +253,18 @@ def approve(ctx, version_id):
 
 # ---- Scoring, re-scoring and the 20% spot-check --------------------------------------------------------------------
 
-def score_step(c, workspace_id, version, run_ref, text, agent_family, clients, configured, kind="benchmark"):
+def score_step(c, workspace_id, version, run_ref, text, agent_family, clients, configured, kind="benchmark", context=None):
     """Score one write-up step of a run under the family rule, and keep the result with the judge that scored it."""
     family, _ = choose_judge(agent_family, configured)
     client = clients[family]
-    out = judge(c, workspace_id, text, version["document"]["points"], client)
+    out = judge(c, workspace_id, text, version["document"]["points"], client, context)
     result = step_result(out)
+    result["judge_usage"] = (
+        dict.fromkeys(("judge_tokens_in", "judge_tokens_out", "judge_cost_usd"), 0)
+        if out["reused"] else out["usage"]
+    )
+    if context is not None:
+        run_ref = {**run_ref, "output_context": context}
     row = c.execute(
         """INSERT INTO catalog.judge_results(workspace_id,judge_version_id,kind,run_ref,agent_family,judge_family,
            verdict_fingerprint,result) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
@@ -281,7 +287,8 @@ def rescore(c, workspace_id, new_version, clients, configured):
     for row in rows:
         ref = {k: v for k, v in row["run_ref"].items() if k != "text"}
         out.append(score_step(c, workspace_id, new_version, {**ref, "rescored_from": str(row["id"])},
-                              row["run_ref"]["text"], row["agent_family"], clients, configured, kind="rescore"))
+                              row["run_ref"]["text"], row["agent_family"], clients, configured, kind="rescore",
+                              context=row["run_ref"].get("output_context")))
     return out
 
 

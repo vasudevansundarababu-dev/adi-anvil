@@ -14,10 +14,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from anvil.rlgym import integrations
 from anvil.rlgym.catalog import (
+    datasets,
     environment_readiness,
     eval_readiness,
     rule_bank,
     rule_bank_check,
+    rule_chain,
     rule_studio_zen,
 )
 from anvil.rlgym.common import GymError, all_workspaces, audit, require, set_scope, system_scope
@@ -43,6 +45,12 @@ class JudgePoint(BaseModel):
     quote: str = Field(min_length=1, max_length=2000)
 
 
+class MissingFact(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    fact: str = Field(min_length=1, max_length=500)
+    rule: str | None = None
+
+
 class Proposal(BaseModel):
     model_config = ConfigDict(extra="forbid")
     jdm: dict | None
@@ -51,10 +59,11 @@ class Proposal(BaseModel):
     examples: list[Example] = Field(max_length=30)
     missing: str | None = Field(max_length=1000)
     judge_points: list[JudgePoint] | None = Field(default=None, max_length=30)
+    missing_facts: list[MissingFact] | None = Field(default=None, min_length=1, max_length=30)
 
 
 def sources(ctx, project):
-    pin = eval_readiness._project(ctx, project)
+    pin = datasets.project_pin(ctx, project)
     return source_rows(ctx, project, pin["export_sha256"])
 
 
@@ -103,8 +112,9 @@ def _latest(c, ws, digest, project, export):
            LEFT JOIN catalog.rule_studio_reviews reviewer ON reviewer.draft_id=d.id
              AND reviewer.action='code_review'
            WHERE d.workspace_id=%s AND d.rule_sha256=%s
-             AND (NOT (d.draft ? 'judge_points') OR (j.project_id=%s AND j.export_id=%s))
-           ORDER BY (approved.draft_id IS NOT NULL AND d.draft ? 'judge_points') DESC,
+             AND (NOT (d.draft ? 'judge_points' OR j.source ? 'fixed_only')
+                  OR (j.project_id=%s AND j.export_id=%s))
+           ORDER BY (d.draft ? 'judge_points' OR j.source ? 'fixed_only') DESC,
                     d.created_at DESC,d.id DESC LIMIT 1""",
         (ws, digest, project, export),
     ).fetchone()
@@ -118,7 +128,9 @@ def _active(c, ws, digest):
     ).fetchone()
 
 
-def latest_approval(c, ws, digest, project=None, export=None):
+def latest_approval(
+    c, ws, digest, project=None, export=None, *, project_only=False, judgment=False, fixed=False, converted=False,
+):
     """Find the newest registered decision for this exact confirmed rule text."""
     return c.execute(
         """SELECT d.id,d.decision_sha256,d.draft,d.receipt
@@ -127,9 +139,15 @@ def latest_approval(c, ws, digest, project=None, export=None):
            JOIN catalog.rule_studio_reviews r ON r.draft_id=d.id
                AND r.workspace_id=d.workspace_id AND r.action='approved'
            WHERE d.workspace_id=%s AND d.rule_sha256=%s
-             AND (NOT (d.draft ? 'judge_points') OR (j.project_id=%s AND j.export_id=%s))
-           ORDER BY (d.draft ? 'judge_points') DESC,r.created_at DESC,d.id DESC LIMIT 1""",
-        (ws, digest, project, export),
+             AND (NOT %s OR r.project_id=%s)
+             AND (NOT (%s OR d.draft ? 'judge_points' OR j.source ? 'fixed_only')
+                  OR (j.project_id=%s AND j.export_id=%s))
+             AND (NOT %s OR d.draft ? 'judge_points')
+             AND (NOT %s OR d.draft->>'jdm' IS NOT NULL)
+             AND (NOT %s OR j.source ? 'fixed_only')
+           ORDER BY (d.draft ? 'judge_points' OR j.source ? 'fixed_only') DESC,
+                    r.created_at DESC,d.id DESC LIMIT 1""",
+        (ws, digest, project_only, project, project_only, project, export, judgment, fixed or converted, converted),
     ).fetchone()
 
 
@@ -189,8 +207,13 @@ def bank_checks(ctx, pin, shape, *, spec=None):
             bank = banks[kinds]
             if isinstance(bank, GymError):
                 raise bank
+            inputs = revision["receipt"].get("rule_inputs", {})
+            if inputs:
+                bank = (bank[0], rule_chain.attach_facts(ctx.c, ctx.ws, inputs, bank[1]), bank[2])
             return {
-                **rule_bank_check.check(rule_studio_zen.engine(), revision["draft"]["jdm"], shape, bank),
+                **rule_bank_check.check(
+                    rule_studio_zen.engine(), revision["draft"]["jdm"], rule_chain.input_shape(shape, inputs), bank,
+                ),
                 "scope": scope,
             }
         except GymError as error:
@@ -200,10 +223,13 @@ def bank_checks(ctx, pin, shape, *, spec=None):
 
 
 def status(ctx, project):
-    pin = eval_readiness._project(ctx, project)
+    pin = datasets.project_pin(ctx, project)
     export, rows = source_rows(ctx, project, pin["export_sha256"])
     shape, shape_error, check_bank = None, None, None
     judgments = {}
+    from anvil.rlgym.judge.readiness import approved_points, rule_calibration
+
+    points = approved_points(ctx.c, ctx.ws, project, export, rows)
     for row in rows:
         source = row.get("source")
         if not source:
@@ -212,6 +238,15 @@ def status(ctx, project):
         job = _active(ctx.c, ctx.ws, digest)
         latest = _latest(ctx.c, ctx.ws, digest, project, export)
         row.update(job=job, revision=latest, status="Needs converting")
+        row["fixed_outcome"] = bool(latest_approval(ctx.c, ctx.ws, digest, project, export, converted=True))
+        row["judge_points"] = [
+            {**point, "step": step, "quote": origin["quote"], "calibration": "Waiting for labels"}
+            for step, criteria in points.items() for point in criteria for origin in point["sources"]
+            if origin["rule_ref"] == row["reference"]
+        ]
+        if row["judge_points"]:
+            judgments[row["reference"]] = row["judge_points"]
+            row["judged_reasoning"] = True
         if job:
             row["status"] = "Converting"
         elif latest:
@@ -232,7 +267,9 @@ def status(ctx, project):
                         check_bank = bank_checks(ctx, pin, shape)
                     except GymError as error:
                         shape_error = error.message
-                gap = shape_error or binding_gap(latest["draft"], shape)
+                inputs = receipt.get("rule_inputs", {})
+                row["rule_inputs"] = {alias: bound["reference"] for alias, bound in inputs.items()}
+                gap = shape_error or binding_gap(latest["draft"], rule_chain.input_shape(shape, inputs))
                 if gap:
                     row.update(status="Blocked", gap=gap)
                     continue
@@ -243,6 +280,8 @@ def status(ctx, project):
                     row["real_bank"] = real
                     if not real["passed"]:
                         row.update(status="Blocked", gap=real["reason"])
+                        if "rule_inputs" in receipt and real.get("missing_fields"):
+                            row["missing_facts"] = [{"fact": fact, "rule": None} for fact in real["missing_fields"]]
                         continue
             proof = ctx.c.execute(
                 """SELECT receipt,receipt_sha256 FROM catalog.rule_studio_suite_receipts
@@ -265,12 +304,11 @@ def status(ctx, project):
                 )
             elif latest["approved_by"]:
                 row["status"] = "Ready, reused"
+                row["fixed_outcome"] = True
             else:
                 row["status"] = "Awaiting approval"
     if judgments:
-        from anvil.rlgym.judge.readiness import rule_calibration
-
-        rule_calibration(ctx, project, export, rows, judgments)
+        rule_calibration(ctx, project, export, rows, judgments, pin=pin)
     return {"export_sha256": export, "rules": rows}
 
 
@@ -359,7 +397,11 @@ def _validated_draft(raw):
             "The JDM must contain nodes and edges and use only self-contained node types.",
         )
     draft = proposal.model_dump()
-    if draft["judge_points"] is None or (not draft["judge_points"] and (jdm or draft["missing"])):
+    if draft["missing_facts"] is None:
+        del draft["missing_facts"]
+    if draft["judge_points"] is None or (not draft["judge_points"] and (
+        jdm or draft["missing"] or draft.get("missing_facts")
+    )):
         del draft["judge_points"]
     elif draft["jdm"] is not None or draft["missing"] is not None or draft["examples"]:
         raise GymError("VALIDATION_FAILED", "A judgment draft must contain only judge points and policy notes.")
@@ -441,7 +483,7 @@ def act(ctx, project, action, body, key):
     require(source, "CONFLICT", row.get("gap") or "The confirmed Setup text is unavailable.")
     digest = source["text_sha256"]
     require(not _active(ctx.c, ctx.ws, digest), "CONFLICT", "This rule is being checked.")
-    pin = eval_readiness._project(ctx, project)
+    pin = datasets.project_pin(ctx, project) if action == "convert-fixed" else eval_readiness._project(ctx, project)
     require(pin["export_sha256"] == export, "CONFLICT", "The arrived Setup changed. Reload Rule Studio.")
     if action in ("code-review", "approve"):
         if latest and latest["receipt"]["passed"]:
@@ -451,7 +493,8 @@ def act(ctx, project, action, body, key):
                         "HASH_MISMATCH", "The current judge points failed verification.")
             elif latest["draft"].get("jdm"):
                 shape = bank_shape(ctx, project, pin)
-                gap = binding_gap(latest["draft"], shape)
+                inputs = latest["receipt"].get("rule_inputs", {})
+                gap = binding_gap(latest["draft"], rule_chain.input_shape(shape, inputs))
                 require(not gap, "CONFLICT", gap)
                 real = bank_checks(ctx, pin, shape)(latest, row["case_kinds"])
                 require(real["passed"], "CONFLICT", real["reason"])
@@ -465,10 +508,16 @@ def act(ctx, project, action, body, key):
             **saved, "jdm": body.get("jdm"), "examples": body.get("examples", saved["examples"]),
         })
         require(draft["jdm"], "VALIDATION_FAILED", "An edited JDM is required.")
+    elif action == "convert-fixed":
+        _, rows = source_rows(ctx, project, export)
+        inputs, unavailable = rule_chain.candidates(ctx, project, export, rows, row, shape)
+        return _enqueue(ctx, project, export, row, None, action, shape, inputs=inputs, unavailable=unavailable)
     elif action == "convert":
         gap = None
         if latest and latest["draft"].get("jdm"):
-            gap = binding_gap(latest["draft"], shape)
+            gap = binding_gap(latest["draft"], rule_chain.input_shape(
+                shape, latest["receipt"].get("rule_inputs", {}),
+            ))
             if not gap and (latest["receipt"]["passed"] or latest.get("approved_by")):
                 gap = bank_checks(ctx, pin, shape)(latest, row["case_kinds"])["reason"]
         require(
@@ -480,7 +529,8 @@ def act(ctx, project, action, body, key):
         )
     else:
         raise GymError("NOT_FOUND", "Unknown Rule Studio action.")
-    return _enqueue(ctx, project, export, row, draft, action, shape)
+    inputs = latest["receipt"].get("rule_inputs") if action == "save" else None
+    return _enqueue(ctx, project, export, row, draft, action, shape, inputs=inputs)
 
 
 def retry_allowed(latest, gap=None):
@@ -518,7 +568,7 @@ def _convert_project(ctx, project, body):
     return {"queued": len(jobs)}
 
 
-def _enqueue(ctx, project, export, row, draft, action, shape):
+def _enqueue(ctx, project, export, row, draft, action, shape, *, inputs=None, unavailable=None):
     source = row["source"]
     job = ctx.c.execute(
         """INSERT INTO catalog.rule_studio_jobs
@@ -533,7 +583,9 @@ def _enqueue(ctx, project, export, row, draft, action, shape):
             ctx.actor.name,
             Jsonb({**source, "kind": row["reference"], "workspace": ctx.workspace["slug"],
                    "fact_shape": shape, "case_kinds": row["case_kinds"],
-                   "steps": row.get("judgment_steps", [])}),
+                   "steps": row.get("judgment_steps", []),
+                   **({"fixed_only": True, "rule_inputs": inputs, "rules_to_fix": unavailable or []}
+                      if inputs is not None else {})}),
             Jsonb(draft) if draft is not None else None,
         ),
     ).fetchone()
@@ -623,7 +675,9 @@ def _advance(job, load_bank):
             "Drafting was interrupted. Retry to request a new model draft.",
         )
         _progress(job, 0, "Drafting decision" if job["draft"] is None else "Saving edited decision")
-        shape = source.get("fact_shape")
+        inputs = source.get("rule_inputs", {})
+        fixed = source.get("fixed_only", False)
+        shape = rule_chain.input_shape(source.get("fact_shape") or {}, inputs)
         raw = job["draft"]
         if not shape and raw is not None:
             draft = _validated_draft(raw)
@@ -643,11 +697,39 @@ def _advance(job, load_bank):
                     "bank_values": rule_bank_check.value_sets(shape, bank[1]),
                     "case_kinds": source["case_kinds"],
                     **({"steps": source["steps"]} if "steps" in source else {}),
+                    **({"fixed_only": True,
+                        "rule_inputs": {alias: pin["reference"] for alias, pin in inputs.items()},
+                        "rules_to_fix": source["rules_to_fix"]} if fixed else {}),
                 },
                 str(job["id"]),
                 AUTHORING_DRAFT_TIMEOUT_SECONDS,
             )["draft"]
         draft = _validated_draft(raw)
+        if fixed:
+            receipt["rule_inputs"] = {}
+            require("judge_points" not in draft, "CONTENT_BLOCKED", "Fixed conversion cannot return judge points.")
+            if missing := draft.get("missing_facts"):
+                require(
+                    not draft["jdm"] and not draft["examples"] and not draft["missing"]
+                    and all(item["rule"] is None or item["rule"] in source["rules_to_fix"] for item in missing),
+                    "CONTENT_BLOCKED", "The missing facts must name bank gaps or rules that need fixing first.",
+                )
+                receipt["missing_facts"] = missing
+                require(False, "CONTENT_BLOCKED", "The fixed rule needs more facts.")
+            jdm = draft["jdm"]
+            require(
+                jdm and any(node["type"] == "decisionTableNode" for node in jdm["nodes"])
+                and all(node["type"] in ("inputNode", "expressionNode", "decisionTableNode", "outputNode")
+                        for node in jdm["nodes"]),
+                "CONTENT_BLOCKED", "Fixed conversion must return a self-contained decision table.",
+            )
+            referenced = set()
+            fields, missing = rule_bank.bindings(jdm, shape, uses=(referenced, set()))
+            if absent := [fact for fact in sorted(missing) if rule_bank.PATH.fullmatch(fact)]:
+                receipt["missing_facts"] = [{"fact": fact, "rule": None} for fact in absent]
+            used = {path[0] for path in fields | referenced}
+            used.update(key for example in draft["examples"] for key in example["input"] if key in inputs)
+            receipt["rule_inputs"] = {alias: pin for alias, pin in inputs.items() if alias in used}
         if "judge_points" in draft:
             points = draft["judge_points"]
             _validate_judgment(draft, source["text"], source.get("steps", []))
@@ -742,7 +824,11 @@ def tick():
                 ctx = SimpleNamespace(c=c, ws=ws["id"])
                 require(bank_shape(ctx, job["project_id"], pin) == job["source"].get("fact_shape"),
                         "CONFLICT", "The fitted bank fields changed. Retry conversion.")
-                return rule_bank_check.read(ctx, pin, job["source"]["case_kinds"])
+                bank = rule_bank_check.read(ctx, pin, job["source"]["case_kinds"])
+                inputs = job["source"].get("rule_inputs", {})
+                if inputs:
+                    bank = (bank[0], rule_chain.attach_facts(c, ws["id"], inputs, bank[1]), bank[2])
+                return bank
 
             draft, decision_sha, receipt = _advance(job, load_bank)
             try:
@@ -777,10 +863,9 @@ def start():
     threading.Thread(target=loop, name="rlgym-rule-studio", daemon=True).start()
 
 
-def registered(c, ws, draft_id, text_sha256, decision_sha256):
-    """Resolve an immutable approval pin for suite proof or grading."""
+def _registered(c, ws, draft_id, text_sha256, decision_sha256):
     pin = c.execute(
-        """SELECT d.draft,d.receipt,d.decision_sha256,r.decision_sha256 AS registered_sha256
+        """SELECT d.draft,d.receipt,d.receipt_sha256,d.decision_sha256,r.decision_sha256 AS registered_sha256
            FROM catalog.rule_studio_drafts d JOIN catalog.rule_studio_reviews r
            ON r.draft_id=d.id AND r.workspace_id=d.workspace_id AND r.action='approved'
            WHERE d.id=%s AND d.workspace_id=%s AND d.rule_sha256=%s""",
@@ -799,7 +884,16 @@ def registered(c, ws, draft_id, text_sha256, decision_sha256):
         "HASH_MISMATCH",
         "The current ZEN image differs from the qualified engine.",
     )
-    return pin["draft"]["jdm"], manifest
+    if pin["receipt"].get("rule_inputs"):
+        require(jcs_sha256(pin["receipt"]) == pin["receipt_sha256"], "HASH_MISMATCH",
+                "The approved rule inputs failed verification.")
+    return pin["draft"], pin["receipt"], manifest
+
+
+def registered(c, ws, draft_id, text_sha256, decision_sha256):
+    """Resolve an immutable approval pin for suite proof or grading."""
+    draft, _, manifest = _registered(c, ws, draft_id, text_sha256, decision_sha256)
+    return draft["jdm"], manifest
 
 
 def qualify_suite(ctx, project, kind, dataset_sha256, cases, *, invoke=None):
@@ -817,13 +911,14 @@ def qualify_suite(ctx, project, kind, dataset_sha256, cases, *, invoke=None):
         "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
         (f"rule-studio:{ctx.ws}:{digest}",),
     )
-    latest = _latest(ctx.c, ctx.ws, digest)
+    latest = _latest(ctx.c, ctx.ws, digest, project, export)
     require(not _active(ctx.c, ctx.ws, digest), "CONFLICT", "Wait for the ongoing rule checks.")
     require(
         latest and latest["receipt"]["passed"], "CONFLICT", "Convert the rule before suite checks."
     )
     shape = bank_shape(ctx, project, pin)
-    gap = binding_gap(latest["draft"], shape)
+    inputs = latest["receipt"].get("rule_inputs", {})
+    gap = binding_gap(latest["draft"], rule_chain.input_shape(shape, inputs))
     require(not gap, "CONFLICT", gap)
     rule = next(row for row in rows if row["reference"] == kind)
     real = bank_checks(ctx, pin, shape)(latest, rule["case_kinds"])
@@ -862,16 +957,17 @@ def qualify_suite(ctx, project, kind, dataset_sha256, cases, *, invoke=None):
     return _save_suite_proof(
         ctx.c,
         (*keys[:3], latest["id"], dataset_sha256),
-        cases,
+        _suite_inputs(ctx.c, ctx.ws, inputs, cases, invoke=invoke),
         case_sha,
         latest["decision_sha256"],
         manifest,
         jdm,
         invoke=invoke,
+        vectors=cases,
     )
 
 
-def _save_suite_proof(c, keys, cases, case_sha, decision_sha, manifest, jdm, *, invoke=None):
+def _save_suite_proof(c, keys, cases, case_sha, decision_sha, manifest, jdm, *, invoke=None, vectors=None):
     lines = []
     # Keep each verifier call bounded when a suite has many cases.
     for start in range(0, len(cases), 50):
@@ -892,7 +988,7 @@ def _save_suite_proof(c, keys, cases, case_sha, decision_sha, manifest, jdm, *, 
         """INSERT INTO catalog.rule_studio_suite_receipts
            (workspace_id,project_id,export_id,draft_id,dataset_sha256,cases_sha256,vectors,receipt,receipt_sha256)
            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING cases_sha256,receipt,receipt_sha256""",
-        (*keys, case_sha, Jsonb(cases), Jsonb(receipt), jcs_sha256(receipt)),
+        (*keys, case_sha, Jsonb(cases if vectors is None else vectors), Jsonb(receipt), jcs_sha256(receipt)),
     ).fetchone()
 
 
@@ -904,9 +1000,11 @@ def _repeat_suite_checks(c, job, draft, decision_sha, receipt):
            JOIN catalog.rule_studio_drafts d ON d.id=r.draft_id
            JOIN projects.projects p ON p.workspace_id=r.workspace_id AND p.project_id=r.project_id
            WHERE r.workspace_id=%s AND d.rule_sha256=%s
+             AND (NOT %s OR (r.project_id=%s AND r.export_id=%s))
              AND p.config->'v4_arrival'->>'export_sha256'=r.export_id
            ORDER BY r.project_id,r.export_id,r.dataset_sha256,r.created_at DESC,r.draft_id DESC""",
-        (job["workspace_id"], job["rule_sha256"]),
+        (job["workspace_id"], job["rule_sha256"], job["source"].get("fixed_only", False),
+         job["project_id"], job["export_id"]),
     ).fetchall()
     if not sets:
         return
@@ -930,16 +1028,25 @@ def _repeat_suite_checks(c, job, draft, decision_sha, receipt):
             item["dataset_sha256"],
         )
         _save_suite_proof(
-            c, keys, item["vectors"], item["cases_sha256"], decision_sha, manifest, draft["jdm"]
+            c, keys, _suite_inputs(c, job["workspace_id"], receipt.get("rule_inputs", {}), item["vectors"]),
+            item["cases_sha256"], decision_sha, manifest, draft["jdm"], vectors=item["vectors"],
         )
+
+
+def _suite_inputs(c, ws, inputs, cases, *, invoke=None):
+    if not inputs:
+        return cases
+    facts = rule_chain.attach_facts(c, ws, inputs, [case["input"] for case in cases], invoke=invoke)
+    return [{**case, "input": enriched} for case, enriched in zip(cases, facts, strict=True)]
 
 
 def grade_registered(c, ws, pin, facts, actual, *, invoke=None):
     """Compare the step result to ZEN using sealed case facts supplied by the grader."""
     from anvil.rlgym.scoring.basic_evaluators import result
 
-    jdm, manifest = registered(c, ws, pin["id"], pin["text_sha256"], pin["decision_sha256"])
-    reply = rule_studio_zen.run(manifest, jdm, [facts], invoke=invoke)
+    draft, receipt, manifest = _registered(c, ws, pin["id"], pin["text_sha256"], pin["decision_sha256"])
+    enriched = rule_chain.attach_facts(c, ws, receipt.get("rule_inputs", {}), [facts], invoke=invoke)
+    reply = rule_studio_zen.run(manifest, draft["jdm"], enriched, invoke=invoke)
     line = (reply.get("results") or [{}])[0]
     require("result" in line, "CONTENT_BLOCKED", "The pinned rule could not grade this case.")
     expected = line["result"]

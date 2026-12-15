@@ -37,7 +37,7 @@ def quote_found(quote, text):
     return len(q) >= 3 and q in _norm(text)
 
 
-def fingerprint(text, points, model_record):
+def fingerprint(text, points, model_record, context=None):
     """Text, prompt (with its points) and model: the key a verdict is saved under."""
     return jcs_sha256(
         {
@@ -45,6 +45,7 @@ def fingerprint(text, points, model_record):
             "prompt_sha256": prompt_record()["sha256"],
             "points_sha256": jcs_sha256([{"id": p["id"], "text": p["text"]} for p in points]),
             "model": {k: model_record[k] for k in ("provider", "model")},
+            **({"output_context": context} if context is not None else {}),
         }
     )
 
@@ -84,12 +85,13 @@ def _instructions(text, runs):
     return sorted(set(found))
 
 
-def judge_text(text, points, client):
+def judge_text(text, points, client, context=None):
     """Judge one text with one judge model: three runs at temperature 0. No database; see `judge` for saving."""
-    user = user_message(points, text)
-    runs, problems = [], []
+    user = user_message(points, text, context)
+    runs, problems, usage = [], [], []
     for _ in range(RUNS):
         parsed, problem = _parse(client.complete(SYSTEM_V1, user), points, text)
+        usage.append(getattr(client, "last_usage", {}))
         runs.append(parsed)
         if problem:
             problems.append(problem)
@@ -111,18 +113,22 @@ def judge_text(text, points, client):
         "prompt_sha256": prompt_record()["sha256"],
         "runs": RUNS,
         "temperature": 0,
+        "usage": {
+            key: sum(call[key] for call in usage) if all(call.get(key) is not None for call in usage) else None
+            for key in ("judge_tokens_in", "judge_tokens_out", "judge_cost_usd")
+        },
     }
 
 
-def judge(c, workspace_id, text, points, client):
+def judge(c, workspace_id, text, points, client, context=None):
     """Judge with saving: a verdict already saved under the same fingerprint is reused, never paid for twice."""
-    key = fingerprint(text, points, client.record())
+    key = fingerprint(text, points, client.record(), context)
     row = c.execute(
         "SELECT document FROM catalog.judge_verdicts WHERE workspace_id=%s AND fingerprint=%s", (workspace_id, key)
     ).fetchone()
     if row:
         return {**row["document"], "fingerprint": key, "reused": True}
-    document = judge_text(text, points, client)
+    document = judge_text(text, points, client, context)
     c.execute(
         """INSERT INTO catalog.judge_verdicts(workspace_id,fingerprint,document) VALUES (%s,%s,%s)
            ON CONFLICT DO NOTHING""",

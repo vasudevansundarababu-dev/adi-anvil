@@ -105,12 +105,14 @@ def check(manifest, jdm, shape, bank, *, invoke=None):
 
     referenced, comparisons = set(), set()
     required, _ = rule_bank.bindings(jdm, shape, uses=(referenced, comparisons))
-    absent = next((path for path in sorted(required | referenced) if not any(
+    absent = [path for path in sorted(required | referenced) if not any(
         any(True for _ in _values(case, path)) for case in sampled
-    )), None)
+    )]
     reason = None
+    missing = []
     if absent:
-        reason = f"This field is empty in the bank: {'.'.join(absent)}."
+        reason = f"This field is empty in the bank: {'.'.join(absent[0])}."
+        missing = [".".join(path) for path in absent]
     else:
         for path, value in sorted(comparisons):
             values = _codes(item for case in facts for item in _values(case, path))
@@ -118,11 +120,11 @@ def check(manifest, jdm, shape, bank, *, invoke=None):
                 observed = ", ".join(jcs(item) for item in values[:VALUE_LIMIT])
                 if len(values) > VALUE_LIMIT:
                     observed += f" and {len(values) - VALUE_LIMIT} more"
-                reason = (
+                reason = reason or (
                     f"This value never occurs in the bank: {jcs(value)} for {'.'.join(path)}, "
                     f"the bank has: {observed}."
                 )
-                break
+                missing.append(f"{'.'.join(path)} with value {jcs(value)}")
 
     empty = {name: [] for name, field in shape.items() if isinstance(field, list)}
     response = rule_studio_zen.run(manifest, jdm, [{**empty, **case} for case in sampled], invoke=invoke)
@@ -147,4 +149,5 @@ def check(manifest, jdm, shape, bank, *, invoke=None):
         **receipt, "run": len(sampled),
         "outputs": [{"result": value[:240], "count": count} for value, count in sorted(outputs.items())],
         "passed": reason is None, "reason": reason,
+        **({"missing_fields": missing} if missing else {}),
     }

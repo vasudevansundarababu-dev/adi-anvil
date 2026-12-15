@@ -690,11 +690,17 @@ def routes():
     @r.get(W + "/projects/{pid}/rule-studio")
     def rule_studio_status(ws: str, pid: str, request: Request):
         with scope(request, ws) as ctx:
+            require(ctx.actor.profile in ("admin", "rl_engineer"), "FORBIDDEN", "RL Admin or RL Engineer only")
             return ok(rule_studio.status(ctx, pid), request)
 
     @r.post(W + "/projects/{pid}/rule-studio/{action}")
     def rule_studio_action(ws: str, pid: str, action: str, request: Request, body: dict):
         with scope(request, ws) as ctx:
+            if action == "convert-fixed":
+                ctx.actor.require_person()
+                require(ctx.actor.profile in ("admin", "rl_engineer"), "FORBIDDEN", "RL Admin or RL Engineer only")
+            else:
+                require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
             key = request.headers.get("idempotency-key")
             if key and len(key) <= 200:
                 ctx.c.execute(

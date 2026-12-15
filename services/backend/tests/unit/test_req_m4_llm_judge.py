@@ -127,7 +127,10 @@ def test_req_m4_the_judge_is_blind_to_answers_scores_and_other_results():
     assert "You are not given the right answer" in SYSTEM_V1
     import inspect
 
-    assert list(inspect.signature(judge_text).parameters) == ["text", "points", "client"]
+    assert list(inspect.signature(judge_text).parameters) == ["text", "points", "client", "context"]
+    observed = user_message(pts, "agent reason", '"refer"')
+    assert '"refer"' in observed.split("<agent_text>", 1)[0]
+    assert "agent reason" in observed.split("<agent_text>", 1)[1]
 
 
 def test_req_m4_prompt_and_models_are_pinned_and_shown():

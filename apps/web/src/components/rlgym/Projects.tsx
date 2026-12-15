@@ -367,8 +367,10 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                 items={[
                   { key: 'tasks', label: 'Tasks', href: `${base}/tasks` },
                   ...(p.config?.v4_arrival && me.profile === 'admin'
-                    ? [{ key: 'evals', label: 'Evals and scoring', href: `${base}/evals` },
-                      { key: 'rules', label: 'Rule Studio', href: `${base}/rules` }]
+                    ? [{ key: 'evals', label: 'Evals and scoring', href: `${base}/evals` }]
+                    : []),
+                  ...(p.config?.v4_arrival && ['admin', 'rl_engineer'].includes(me.profile)
+                    ? [{ key: 'rules', label: 'Rule Studio', href: `${base}/rules` }]
                     : []),
                   // D-91: V4 projects pin the environment by Make environment ready and the evals by the eval set
                   // version, so the older per-run selection rules do not apply to them.

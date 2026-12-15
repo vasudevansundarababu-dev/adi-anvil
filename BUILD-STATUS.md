@@ -2811,3 +2811,7 @@ Rule Studio sends Authoring field counts, code lists and identifier patterns fro
 ### D-89 judgment rules
 
 Rule Studio registers policy-backed judge points against the arrived project and cited steps. Make evals ready creates M4 calibration sets and includes evaluator 13 once each point clears the 95% gate. The saved suite pins the readiness receipt and judge version. Mock runs show the points, verdicts and agent quotes in the Process tab. Checkpoint 28 records scratch verification and the existing case-reference dependency.
+
+### D-100 and D-101 fixed-rule conversion and reasoning
+
+RL Admins and RL Engineers can request a fixed draft from Rule Studio. Drafts can use approved fixed answers from the same project. Blocked drafts identify missing facts or rules that need a fixed approval. Approval keeps existing judge points. D-98 proof and grading recompute pinned dependencies from case evidence. Runs seal reasons beside step outputs, with a 600-character cap. Evaluator 13 grades reasons using approved judge points, and Efficiency reports reason length and judge usage. See Checkpoint 34 for verification.
