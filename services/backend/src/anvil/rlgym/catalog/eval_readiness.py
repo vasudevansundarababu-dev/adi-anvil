@@ -232,7 +232,7 @@ def _record(job, progress, receipt=None):
         )
 
 
-def _check_dataset(job, progress, work, judgment_refs):
+def _check_dataset(job, progress, work, judgment_refs, compiled=None, mapping=None):
     from anvil.rlgym.catalog import dataset_proof, environment_readiness
     from anvil.rlgym.common import Actor, Ctx
 
@@ -261,7 +261,7 @@ def _check_dataset(job, progress, work, judgment_refs):
             _record(job, {**progress, "stage": f"{stage} ({count}/{len(data['document']['cases'])})"})
 
         proof, issues = dataset_proof.dataset(ctx, project, data, environment, report,
-                                              judgment_refs=judgment_refs)
+                                              judgment_refs=judgment_refs, compiled=compiled, mapping=mapping)
     checked = {item["reference"] for item in issues}
     checked.update(ref for case in proof["receipt"]["cases"] for ref in case["answers"])
     remaining = [
@@ -334,7 +334,7 @@ def _advance(job):
             work.append({**item, "status": "Blocked", "gap": reason})
     custom_code.resolve(job["workspace_id"], version["revision_id"], work, qualifications)
     judgment_refs = {ref for points in judgment.values() for ref in judge.rule_refs(points)}
-    proof, work = _check_dataset(job, progress, work, judgment_refs)
+    proof, work = _check_dataset(job, progress, work, judgment_refs, compiled, mapping)
     dataset_ready = bool(proof and all(
         case.get("proof_sha256") for case in proof["receipt"]["cases"]
     ))

@@ -120,7 +120,14 @@ def _proof(c, ws, pins):
     if not cases:
         return None
     proven = sum(1 for case in cases if case.get("proof_sha256") and not case.get("failures"))
-    return {"proven": proven, "of": len(cases)}
+    # D-98: per case, "Right answer: ready" or the exact reason it isn't, from the pinned proof.
+    answers = {
+        case["case_id"]: (case.get("right_answer") or {}).get("summary")
+        or "Right answer not ready: the proof holds the rule answers only (made before right answers were kept)."
+        for case in cases
+    }
+    ready = sum(1 for case in cases if (case.get("right_answer") or {}).get("ready"))
+    return {"proven": proven, "of": len(cases), "right_answers": answers, "ready": ready}
 
 
 def build(c, ws, run_id):
@@ -200,6 +207,15 @@ def build(c, ws, run_id):
                 f"{proof['proven']} of {proof['of']}" if proof else NOT_MEASURED,
             ],
             [
+                "Cases with a right answer for every mapped check",
+                f"{proof['ready']} of {proof['of']}" if proof else NOT_MEASURED,
+            ],
+            [
+                "Right answer per case",
+                "; ".join(f"{case}: {text}" for case, text in sorted(proof["right_answers"].items()))
+                if proof else NOT_MEASURED,
+            ],
+            [
                 "SME review agreed with the grading",
                 f"{agreed} of {len(reviews)} reviewed results"
                 if reviews
@@ -235,6 +251,7 @@ def build(c, ws, run_id):
         "figures": {
             "proven": proof["proven"] if proof else None,
             "of": proof["of"] if proof else None,
+            "right_answers_ready": proof["ready"] if proof else None,
             "reviews": len(reviews),
             "agreed": agreed,
             "left_out": len(left_out),
