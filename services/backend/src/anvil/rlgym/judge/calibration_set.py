@@ -20,6 +20,7 @@ from anvil.rlgym.judge.families import JUDGE_FAMILIES, LABEL, writer_family_for
 from anvil.rlgym.judge.prompt import prompt_record
 from anvil.rlgym.judge.providers import configured_judges
 from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.catalog import setup_clause
 
 TARGET = 40
 SETTINGS = {"temperature": 0, "runs": 3, "agreement_required": 0.95, "spot_check_share": 0.2}
@@ -28,18 +29,9 @@ SETTINGS = {"temperature": 0, "runs": 3, "agreement_required": 0.95, "spot_check
 # ---- Points from Setup ---------------------------------------------------------------------------------------------
 
 def _section(value):
-    """The confirmed Setup section text, found the same way Make ready finds a rule (number, heading or phrase)."""
-    if not isinstance(value, dict) or not value.get("section_or_clause") or not value.get("document"):
-        return None
-    section = value["section_or_clause"].strip()
-    rows = value["document"].get("sections") or []
-    matched = [r for r in rows if r.get("number") == section] or [
-        r for r in rows if (r.get("heading") or "").casefold() == section.casefold()
-    ]
-    if not matched and not any(r.get("number") or r.get("heading") for r in rows):
-        phrase = " ".join(section.split()).casefold()
-        matched = [r for r in rows if len(phrase) >= 12 and phrase in " ".join(r["text"].split()).casefold()]
-    return matched[0] if len(matched) == 1 else None
+    """The confirmed Setup clause with its sub-clauses, found the same way Make ready finds a rule (D-106)."""
+    text = setup_clause.clause_text(value)
+    return {"text": text} if text is not None else None
 
 
 def _sentences(text):

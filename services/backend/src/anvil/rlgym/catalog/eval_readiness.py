@@ -19,6 +19,7 @@ from anvil.rlgym.integrations import registry_get
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.scoring.basic_registry import qualify, version_registry
 from anvil.rlgym.v3.eval_plan import PlanVerificationError, local_val, qualify_procedure
+from anvil.rlgym.catalog import setup_clause
 
 log = logging.getLogger(__name__)
 
@@ -182,37 +183,24 @@ def resolve_rules(work, needs, entries, *, include_text=False):
             item.update(status="Blocked", gap="No matching confirmed Setup rule was found.")
             continue
         section = value["section_or_clause"].strip()
-        sections = value["document"]["sections"]
-        matched = [row for row in sections if row.get("number") == section]
-        if not matched:
-            matched = [
-                row for row in sections if row.get("heading", "").casefold() == section.casefold()
-            ]
-        if not matched and not any(row.get("number") or row.get("heading") for row in sections):
-            phrase = " ".join(section.split()).casefold()
-            matched = (
-                [{"text": section}]
-                if len(phrase) >= 12
-                and any(phrase in " ".join(row["text"].split()).casefold() for row in sections)
-                else []
-            )
-        if len(matched) != 1:
+        text = setup_clause.clause_text(value)
+        if text is None:
             item.update(
                 status="Blocked",
                 gap="The confirmed Setup section could not be identified uniquely.",
             )
             continue
-        if not matched[0]["text"].strip():
+        if not text.strip():
             item.update(status="Blocked", gap="The confirmed Setup section has no rule text.")
             continue
         item["source"] = {
             "setup_field": need["id"],
             "document": value["document"]["name"],
             "section": section if len(section) <= 120 else None,
-            "text_sha256": jcs_sha256(matched[0]["text"]),
+            "text_sha256": jcs_sha256(text),
         }
         if include_text:
-            item["source"]["text"] = matched[0]["text"]
+            item["source"]["text"] = text
 
 
 def _record(job, progress, receipt=None):
