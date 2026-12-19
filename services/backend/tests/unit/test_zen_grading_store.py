@@ -116,13 +116,34 @@ def test_full_flow(project):
 
     with system_scope(project["ws"]) as c:
         gaps = [w["name"] for w in service.blockers(c, project["ws"], project["pid"])]
-    assert "Sort" in gaps and gaps.count("Fact map") == 8, "no sort approved; every needed fact unmapped"
+    assert "Sort" in gaps and gaps.count("Fact map") == 6, "no sort approved; every needed case fact unmapped (run facts are listed, not blocking)"
 
     saved = act(project, "plan", {"plan": PLAN})
+    assert saved["version"] == 1
     with pytest.raises(GymError):
         act(project, "approve-sort", {"plan_id": str(uuid4())})
+    act(project, "approve-plan", {"plan_id": saved["id"]})
     act(project, "approve-sort", {"plan_id": saved["id"]})
-    assert status(project)["approval"]["by"] == "Scratch RL Admin"
+    assert set(status(project)["approvals"]) == {"plan", "sort"}
+
+    # Associations: an existing library rule on a step, never a new or edited rule; each makes the next version
+    # and needs both approvals again.
+    with pytest.raises(GymError):
+        act(project, "associate", {"plan_id": saved["id"], "step": "1", "rule": "R-INVENTED@1"})
+    moved = act(project, "associate", {"plan_id": saved["id"], "step": "1", "rule": "R-NOT-GRADED@1"})
+    assert moved["version"] == 2
+    with pytest.raises(GymError):
+        act(project, "associate", {"plan_id": saved["id"], "step": "2", "rule": "R-REFER@1"})  # stale version
+    moved = act(project, "move", {"plan_id": moved["id"], "rule": "R-NOT-GRADED@1", "from_step": "1", "to_step": "2"})
+    moved = act(project, "disassociate", {"plan_id": moved["id"], "step": "2", "rule": "R-NOT-GRADED@1"})
+    seen = status(project)
+    assert seen["plan_version"] == 4 and seen["plan_changed"] and seen["approvals"] == {}
+    assert [c["action"] for c in seen["changes"]] == ["disassociate", "move", "associate"]
+    assert all(c["actor_name"] == "Scratch RL Admin" for c in seen["changes"])
+    with system_scope(project["ws"]) as c:
+        assert {w["name"] for w in service.blockers(c, project["ws"], project["pid"])} >= {"Eval plan", "Sort"}
+    act(project, "approve-plan", {"plan_id": moved["id"]})
+    act(project, "approve-sort", {"plan_id": moved["id"]})
 
     partial = copy.deepcopy(FACT_MAP)
     partial["facts"].pop("guardian_present")
@@ -149,6 +170,36 @@ def test_full_flow(project):
     with system_scope(project["ws"]) as c:
         part = service.suite_part(c, project["ws"], project["pid"], project["dataset"])
     assert part["ready"] is True
+    class Model:
+        def complete(self, system, user):
+            assert "id_number" in user and "agent_flagged" not in user, "only this project's case facts are offered"
+            return ('{"facts": [{"fact": "applicant_age", "value": "16", "quote": "a 16-year-old"},'
+                    ' {"fact": "process", "value": "mortgage", "quote": "a mortgage"},'
+                    ' {"fact": "credit_score", "value": 700, "quote": "a good credit score"}],'
+                    ' "outside": ["lives with an aunt"]}')
+
+        def record(self):
+            return {"family": "mock", "model": "mock-scenario"}
+
+    proposal = act(project, "describe-scenario", {"text": "A 16-year-old wants a mortgage; good credit score; "
+                                                          "lives with an aunt."}, model=Model())
+    assert proposal["facts"] == [{"fact": "applicant_age", "label": "applicant_age", "value": 16,
+                                  "quote": "a 16-year-old"}]
+    assert {o["quote"] for o in proposal["outside"]} == {"a mortgage", "a good credit score", "lives with an aunt"}
+    sent = []
+    made = act(project, "send-data-request",
+               {"situations": [{"facts": [{"fact": "applicant_age", "value": 16},
+                                          {"fact": "guardian_present", "value": False}],
+                                "cases": 3, "case_kind": "adult", "note": "minor without a guardian"}]},
+               send_request=lambda ctx, pid, body: sent.append(body) or {"id": "inbox-1"}, case_kinds=["adult"])
+    assert made["requests"] == [{"inbox_id": "inbox-1", "cases": 3, "case_kind": "adult"}]
+    assert sent[0]["count"] == 3 and "Guardian present: no" not in sent[0]["description"]
+    assert "guardian_present: no" in sent[0]["description"] and "expected" not in sent[0], "no answer is typed"
+    with pytest.raises(GymError):
+        act(project, "send-data-request", {"situations": [{"facts": [{"fact": "agent_flagged", "value": True}],
+                                                           "cases": 1, "case_kind": "adult"}]},
+            send_request=lambda *a: {"id": "x"}, case_kinds=["adult"])
+
     records = {"1": {"finding": "Incomplete", "rules": {"R-ID-NUMBER": "missing_information",
                                                         "R-PROOF-AGE": "satisfied"},
                      "asked_for": ["R-ID-NUMBER"]},

@@ -728,6 +728,20 @@ def routes():
             require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
             return ok(idempotent(ctx, request, body, lambda: zen_grading.act(ctx, pid, action, body)), request)
 
+    @r.get(W + "/suite-runs/{run_id}/zen-cases")
+    def zen_run_cases(ws: str, run_id: str, request: Request):
+        from anvil.rlgym.zen_grading import service as zen_grading
+
+        with scope(request, ws) as ctx:
+            return ok(zen_grading.run_cases(ctx, run_id), request)
+
+    @r.get(W + "/suite-runs/{run_id}/episodes/{episode_id}/zen-grading")
+    def zen_episode_grading(ws: str, run_id: str, episode_id: str, request: Request):
+        from anvil.rlgym.zen_grading import service as zen_grading
+
+        with scope(request, ws) as ctx:
+            return ok(zen_grading.episode_grading(ctx, run_id, episode_id), request)
+
     @r.get(W + "/catalog/contracts")
     def contracts(ws: str, request: Request):
         with scope(request, ws, services=STUDIO) as ctx:

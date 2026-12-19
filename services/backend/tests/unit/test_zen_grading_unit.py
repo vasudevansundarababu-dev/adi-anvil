@@ -291,3 +291,47 @@ def test_when_narrows_applicability():
     assert exp["w2"]["rules"]["R-PROOF-AGE@1"]["status"] == "satisfied"
     report = compiler.self_test([compiler.compile_rule(rule, item.many)], run_zen())
     assert report["R-PROOF-AGE@1"]["passed"]
+
+
+def test_companion_keyed_by_rule_id_means_latest_version():
+    by_id = {k.split("@")[0]: {key: v for key, v in q.items() if key not in ("rule_id", "version")}
+             for k, q in REQUIREMENTS["requirements"].items()}
+    a, b = intake(), library.read(LIBRARY, CATALOG, by_id)
+    assert [(r.key, r.met) for r in a.rules] == [(r.key, r.met) for r in b.rules]
+    assert "R-NOT-GRADED@1" in b.all_keys and "R-NOT-GRADED@1" not in {r.key for r in b.rules}
+
+
+def test_scenario_keeps_only_case_model_facts_with_allowed_values():
+    from anvil.rlgym.zen_grading import scenario
+
+    item = intake()
+    allowed = {f["id"] for f in scenario.allowed_facts(item, {"R-PROOF-AGE@1", "R-REFER@1", "R-FLAG@1"})}
+    assert allowed == {"process", "proof_age_days", "document_kinds"}, "case facts of the project's rules only"
+    raw = ('Here you go: {"facts": [{"fact": "process", "value": "onboarding", "quote": "new customer"},'
+           ' {"fact": "process", "value": "review", "quote": "again"},'
+           ' {"fact": "proof_age_days", "value": "about two months", "quote": "two months"},'
+           ' {"fact": "agent_flagged", "value": true, "quote": "flag it"}], "outside": ["a pet dog"]}')
+    out = scenario.check_proposal(raw, item.catalog, allowed)
+    assert out["facts"] == [{"fact": "process", "label": "process", "value": "onboarding", "quote": "new customer"}]
+    assert {o["quote"] for o in out["outside"]} == {"two months", "flag it", "a pet dog"}
+    with pytest.raises(scenario.ScenarioError):
+        scenario.check_situations([{"facts": [{"fact": "process", "value": "other"}], "cases": 2, "case_kind": "adult"}],
+                                  item, {"R-PROOF-AGE@1"}, ["adult"])
+
+
+def test_step_records_come_from_the_episode_outputs():
+    from anvil.rlgym.zen_grading import service
+
+    assert service.step_records({"outputs": {"1": {"finding": "Complete"}, "2": "free text"}}) == \
+        {"1": {"finding": "Complete"}}
+
+
+def test_export_associations_union_over_tasks():
+    from anvil.rlgym.zen_grading import service
+
+    document = {"tasks": [
+        {"task_id": "t1", "steps": [{"key": "1", "rules": ["R-ID-NUMBER@1", {"rule_id": "R-PROOF-AGE", "version": 1}]}]},
+        {"task_id": "t2", "steps": [{"step": 1, "rules": ["R-ID-NUMBER@1"]}, {"key": "2", "rules": ["R-FLAG"]}]},
+        {"task_id": "t3"}]}
+    assert service.export_associations(document) == {"1": ["R-ID-NUMBER@1", "R-PROOF-AGE@1"], "2": ["R-FLAG"]}
+    assert service.export_associations({"tasks": []}) == {}

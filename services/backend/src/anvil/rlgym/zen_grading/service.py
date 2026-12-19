@@ -1,21 +1,27 @@
-"""Deterministic grading, per project: library intake, compile, the RL Admin's sort, fact map, checks, grading.
+"""Deterministic grading, per project: library intake, compile, the eval plan and its associations, fact map,
+checks, scenarios and data requests, and grading.
 
-Screens (Rule Studio's library view, Step eval plan, Solvability check, Data Studio row coverage, Graded run)
-read `status`. Every write is a new append-only row under the signed-in person's name (principle 13).
-No model converts a rule or grades a step; only a rule's judged part is sent to the LLM judge, chosen from a
-different family than the agent (principle 10).
+Every write is a new append-only row under the signed-in person's name (principle 13). The eval plan is versioned:
+the RL Admin's associations (an existing library rule added to, removed from or moved between steps) each make the
+next version, and both approvals (eval plan, sort) are for one version. A suite pins the plan and fact map through
+its checks receipt, so later changes never move a suite already made. No model converts a rule or grades a step; the
+in-app model only proposes facts for "Describe a scenario", and a rule's judged part goes to the LLM judge of a
+different family from the agent (principle 10).
 """
 
 import collections
+import copy
 
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.catalog import rule_studio_zen
 from anvil.rlgym.common import GymError, audit, require
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.zen_grading import checks, compiler, facts, grader, library
+from anvil.rlgym.zen_grading import checks, compiler, facts, grader, library, scenario
 
-ADMIN_ACTIONS = ("intake", "plan", "approve-sort", "fact-map", "checks", "grade")
+ADMIN_ACTIONS = ("intake", "plan", "plan-from-export", "associate", "disassociate", "move", "approve-plan", "approve-sort", "fact-map",
+                 "checks", "describe-scenario", "send-data-request", "grade")
+APPROVALS = {"approve-plan": "plan", "approve-sort": "sort"}
 
 
 # --- ZEN --------------------------------------------------------------------------------------------------
@@ -50,27 +56,46 @@ def _intake(row):
     return library.read(row["library"], row["fact_catalog"], row["requirements"])
 
 
+def _by_id(c, ws, table, row_id):
+    return c.execute(f"SELECT * FROM catalog.{table} WHERE workspace_id=%s AND id=%s", (ws, row_id)).fetchone()
+
+
+def _approvals(c, ws, plan_id):
+    rows = c.execute("SELECT * FROM catalog.zen_plan_approvals WHERE workspace_id=%s AND plan_id=%s",
+                     (ws, plan_id)).fetchall()
+    return {row["kind"]: row for row in rows}
+
+
 def _state(c, ws, project):
     lib = _latest(c, ws, "zen_libraries", project)
     if lib is None:
         return None
-    plan = _latest(c, ws, "zen_plans", project, "AND library_id=%s", (lib["id"],))
-    approval = c.execute(
-        "SELECT * FROM catalog.zen_plan_approvals WHERE workspace_id=%s AND plan_id=%s",
-        (ws, plan["id"]),
-    ).fetchone() if plan else None
+    plan = c.execute(
+        """SELECT * FROM catalog.zen_plans WHERE workspace_id=%s AND project_id=%s AND library_id=%s
+           ORDER BY version DESC LIMIT 1""",
+        (ws, project, lib["id"]),
+    ).fetchone()
+    approvals = _approvals(c, ws, plan["id"]) if plan else {}
     fmap = _latest(c, ws, "zen_fact_maps", project)
-    return {"library": lib, "plan": plan, "approval": approval, "fact_map": fmap}
+    return {"library": lib, "plan": plan, "approvals": approvals, "fact_map": fmap}
+
+
+def plan_keys(plan):
+    return list(dict.fromkeys(k for step in (plan or {}).get("steps", []) for k in step.get("rules", [])))
 
 
 def needed_facts(intake, plan):
-    keys = {k for step in (plan or {}).get("steps", []) for k in step.get("rules", [])}
-    rules = [r for r in intake.rules if r.key in keys] if keys else intake.rules
+    keys = set(plan_keys(plan)) if plan else None
     needed = collections.defaultdict(list)
-    for rule in rules:
-        for fact in rule.facts:
-            needed[fact].append(rule.key)
+    for rule in intake.rules:
+        if keys is None or rule.key in keys:
+            for fact in rule.facts:
+                needed[fact].append(rule.key)
     return needed
+
+
+def _unmapped(intake, plan, fmap):
+    return facts.unmapped(fmap or {"facts": {}}, sorted(needed_facts(intake, plan)))
 
 
 def blockers(c, ws, project):
@@ -84,25 +109,29 @@ def blockers(c, ws, project):
     if failed:
         work.append({"name": "Rule tables", "status": "Blocked",
                      "gap": f"{len(failed)} rule tables failed their ZEN self-test: {', '.join(failed[:5])}"})
-    if state["plan"] is None or state["approval"] is None:
-        work.append({"name": "Sort", "status": "Blocked",
-                     "gap": "The RL Admin has not approved the sort of rules by kind, use case and step."})
+    for kind, words in (("plan", "the eval plan"), ("sort", "the sort of rules by step")):
+        if state["plan"] is None or kind not in state["approvals"]:
+            work.append({"name": "Eval plan" if kind == "plan" else "Sort", "status": "Blocked",
+                         "gap": f"The RL Admin has not approved {words} for the current version."})
     intake = _intake(state["library"])
-    needed = needed_facts(intake, state["plan"]["plan"] if state["plan"] else None)
+    plan = state["plan"]["plan"] if state["plan"] else None
+    needed = needed_facts(intake, plan)
     fmap = state["fact_map"]["fact_map"] if state["fact_map"] else {"facts": {}}
     for fact in facts.unmapped(fmap, sorted(needed)):
+        if intake.catalog[fact]["availability"] != "case_data":
+            continue  # read from the run: a rule whose run fact has no source is not scored, and is listed
         rules = needed[fact]
         work.append({"name": "Fact map", "field": fact, "status": "Blocked",
-                     "gap": f"Fact {fact} ({intake.catalog[fact]['availability']}) has no source in the fact map; "
+                     "gap": f"Case fact {fact} has no source in the fact map (needs a canonical-model field); "
                             f"{len(rules)} rule(s) need it, e.g. {', '.join(rules[:3])}."})
-    problems = facts.check_map(fmap, intake.catalog)
-    for item in problems:
+    for item in facts.check_map(fmap, intake.catalog):
         work.append({"name": "Fact map", "field": item["fact"], "status": "Blocked", "gap": item["problem"]})
     return work
 
 
 def suite_part(c, ws, project, dataset_version_id):
-    """The constant-answer part of a suite (None when the project grades no library rules)."""
+    """The constant-answer part of a suite (None when the project grades no library rules). Its pin (the checks
+    receipt) fixes the eval-plan version and fact map the suite is graded with."""
     if _latest(c, ws, "zen_libraries", project) is None:
         return None
     row = _latest(c, ws, "zen_check_receipts", project, "AND dataset_version_id=%s", (dataset_version_id,))
@@ -110,7 +139,37 @@ def suite_part(c, ws, project, dataset_version_id):
         return {"ready": False, "work": [{"gap": "Run the solvability and constant-answer checks on this dataset."}]}
     if row["blocked"]:
         return {"ready": False, "work": [{"gap": row["receipt"]["constant_answer"]["reason"]}]}
-    return {"ready": True, "pin": {"check_receipt": str(row["id"]), "sha256": row["sha256"].strip()}}
+    state = _state(c, ws, project)
+    if state["plan"] is None or str(state["plan"]["id"]) != str(row["plan_id"]):
+        return {"ready": False, "work": [{"gap": "The eval plan changed since the checks ran. Run them again."}]}
+    return {"ready": True, "pin": {"check_receipt": str(row["id"]), "plan_id": str(row["plan_id"]),
+                                   "fact_map_id": str(row["fact_map_id"]), "sha256": row["sha256"].strip()}}
+
+
+def _used_by(c, ws, project, keys):
+    """Which steps of which projects use each rule (latest plan of every project in the workspace)."""
+    rows = c.execute(
+        """SELECT DISTINCT ON (project_id) project_id, plan FROM catalog.zen_plans WHERE workspace_id=%s
+           ORDER BY project_id, version DESC""",
+        (ws,),
+    ).fetchall()
+    out = collections.defaultdict(list)
+    for row in rows:
+        for step in row["plan"].get("steps", []):
+            for key in step.get("rules", []):
+                if key in keys:
+                    out[key].append({"project": row["project_id"], "step": str(step["key"]),
+                                     "this_project": row["project_id"] == project})
+    return out
+
+
+def _changes(c, ws, project):
+    return c.execute(
+        """SELECT ch.action, ch.rule_key, ch.from_step, ch.to_step, ch.actor_name, ch.created_at, p.version
+           FROM catalog.zen_plan_changes ch JOIN catalog.zen_plans p ON p.id=ch.plan_id
+           WHERE ch.workspace_id=%s AND ch.project_id=%s ORDER BY ch.created_at DESC LIMIT 200""",
+        (ws, project),
+    ).fetchall()
 
 
 def status(ctx, project):
@@ -123,21 +182,43 @@ def status(ctx, project):
     plan = state["plan"]["plan"] if state["plan"] else None
     fmap = state["fact_map"]["fact_map"] if state["fact_map"] else {"facts": {}}
     needed = needed_facts(intake, plan)
+    graded = {r.key: r for r in intake.rules}
+    keys = plan_keys(plan)
+    used = _used_by(ctx.c, ctx.ws, project, set(keys))
     rules = []
-    sorted_to = collections.defaultdict(list)
+    for key in keys:
+        rule = graded.get(key)
+        result = compiled["rules"].get(key, {})
+        rules.append({
+            "rule": key, "title": intake.all_keys.get(key, key), "graded": rule is not None,
+            "kind": rule.kind if rule else None, "subject": rule.subject if rule else None,
+            "judged": rule.judged if rule else None, "text": rule.text if rule else None,
+            "applies_when": rule.condition if rule else None, "when": rule.when if rule else None,
+            "met_when": rule.met if rule else None, "facts": rule.facts if rule else [],
+            "steps": [u["step"] for u in used.get(key, []) if u["this_project"]],
+            "used_by": [u for u in used.get(key, []) if not u["this_project"]],
+            "passed": result.get("passed"), "rows": result.get("rows"), "examples": result.get("examples"),
+            "unreached_rows": result.get("unreached_rows", []), "error": result.get("error"),
+            "table": result.get("table")})
+    steps = []
     for step in (plan or {}).get("steps", []):
-        for key in step.get("rules", []):
-            sorted_to[key].append(str(step["key"]))
-    for rule in intake.rules:
-        result = compiled["rules"].get(rule.key, {})
-        rules.append({"rule": rule.key, "title": rule.title, "kind": rule.kind, "subject": rule.subject,
-                      "judged": rule.judged, "process": rule.process, "steps": sorted_to.get(rule.key, []),
-                      "passed": result.get("passed"), "rows": result.get("rows"),
-                      "examples": result.get("examples"), "unreached_rows": result.get("unreached_rows", []),
-                      "error": result.get("error"), "table": result.get("table")})
-    fact_lines = [{"fact": f, "availability": intake.catalog[f]["availability"], "type": intake.catalog[f]["type"],
-                   "rules": len(needed[f]), "source": fmap.get("facts", {}).get(f)} for f in sorted(needed)]
+        mine = step.get("rules", [])
+        steps.append({**step, "graded": sum(1 for k in mine if k in graded),
+                      "judged": sum(1 for k in mine if k in graded and graded[k].judged),
+                      "no_rules": not mine})
+    fact_lines = []
+    for f in sorted(needed):
+        source = fmap.get("facts", {}).get(f)
+        evidence = intake.catalog[f]["availability"] == "episode_evidence"
+        fact_lines.append({
+            "fact": f, "label": intake.catalog[f].get("label") or f, "availability": intake.catalog[f]["availability"],
+            "type": intake.catalog[f]["type"], "rules": len(needed[f]), "source": source,
+            "group": "run" if evidence else ("mapped" if source else "needs_canonical_field")})
     check = _latest(ctx.c, ctx.ws, "zen_check_receipts", project)
+    version = state["plan"]["version"] if state["plan"] else None
+    first_version = ctx.c.execute(
+        "SELECT min(version) AS v FROM catalog.zen_plans WHERE workspace_id=%s AND project_id=%s",
+        (ctx.ws, project)).fetchone()["v"]
     return {
         "library": {"id": str(lib["id"]), "library_id": intake.library_id, "schema_version": lib["schema_version"],
                     "fact_catalog": intake.fact_catalog, "graded": len(intake.rules),
@@ -147,20 +228,28 @@ def status(ctx, project):
                     "rows": sum(v.get("rows", 0) for v in compiled["rules"].values()),
                     "examples": sum(v.get("examples", 0) for v in compiled["rules"].values()),
                     "image": compiled.get("image"), "sha256": lib["compiled_sha256"].strip()},
+        "catalogue": [{"rule": k, "title": t, "graded": k in graded, "kind": graded[k].kind if k in graded else None}
+                      for k, t in sorted(intake.all_keys.items())],
         "rules": rules,
         "plan": plan, "plan_id": str(state["plan"]["id"]) if state["plan"] else None,
-        "approval": {"by": state["approval"]["actor_name"], "at": state["approval"]["created_at"]}
-        if state["approval"] else None,
+        "plan_version": version, "plan_changed": bool(version and first_version and version > first_version),
+        "steps": steps,
+        "approvals": {kind: {"by": row["actor_name"], "at": row["created_at"]}
+                      for kind, row in state["approvals"].items()},
+        "changes": _changes(ctx.c, ctx.ws, project),
         "facts": fact_lines,
         "unmapped": [line["fact"] for line in fact_lines if not line["source"]],
+        "scenario_facts": scenario.allowed_facts(intake, set(keys)),
         "blockers": blockers(ctx.c, ctx.ws, project),
         "checks": check["receipt"] if check else None,
+        "constant_answer_limit": checks.DEFAULT_CONSTANT_LIMIT,
+        "constant_answer_limit_note": "Placeholder until the owner confirms; set per suite.",
     }
 
 
 # --- writes -----------------------------------------------------------------------------------------------
 
-def act(ctx, project, action, body, *, run_zen=None, load_cases=None):
+def act(ctx, project, action, body, *, run_zen=None, load_cases=None, model=None, send_request=None, case_kinds=None):
     ctx.actor.require_person()
     require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
     require(action in ADMIN_ACTIONS, "NOT_FOUND", "Unknown action")
@@ -168,12 +257,20 @@ def act(ctx, project, action, body, *, run_zen=None, load_cases=None):
         return _intake_library(ctx, project, body, run_zen or zen_runner())
     if action == "plan":
         return _save_plan(ctx, project, body)
-    if action == "approve-sort":
-        return _approve(ctx, project, body)
+    if action == "plan-from-export":
+        return _plan_from_export(ctx, project)
+    if action in ("associate", "disassociate", "move"):
+        return _associate(ctx, project, action, body)
+    if action in APPROVALS:
+        return _approve(ctx, project, APPROVALS[action], body)
     if action == "fact-map":
         return _save_fact_map(ctx, project, body)
     if action == "checks":
         return _run_checks(ctx, project, body, run_zen or zen_runner(), load_cases or _dataset_cases)
+    if action == "describe-scenario":
+        return _describe(ctx, project, body, model)
+    if action == "send-data-request":
+        return _send_data_request(ctx, project, body, send_request, case_kinds)
     return _grade(ctx, project, body, run_zen or zen_runner())
 
 
@@ -207,40 +304,147 @@ def _intake_library(ctx, project, body, run_zen):
     return {"id": str(row["id"]), "graded": len(intake.rules), "passed": passed, "tables": len(compiled["rules"])}
 
 
+def _next_version(c, ws, project):
+    row = c.execute("SELECT coalesce(max(version),0)+1 AS v FROM catalog.zen_plans WHERE workspace_id=%s AND "
+                    "project_id=%s", (ws, project)).fetchone()
+    return row["v"]
+
+
+def _insert_plan(ctx, project, lib_id, plan, source):
+    return ctx.c.execute(
+        """INSERT INTO catalog.zen_plans (workspace_id,project_id,library_id,version,source,plan,sha256,actor_id,
+             actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id, version""",
+        (ctx.ws, project, lib_id, _next_version(ctx.c, ctx.ws, project), source, Jsonb(plan), jcs_sha256(plan),
+         ctx.actor.id, ctx.actor.name),
+    ).fetchone()
+
+
 def _save_plan(ctx, project, body):
+    """The draft sort and the bank's finding values, uploaded (or taken from the Authoring export)."""
     state = _state(ctx.c, ctx.ws, project)
     require(state, "CONFLICT", "Read the rule library first.")
     plan = body.get("plan")
     require(isinstance(plan, dict), "VALIDATION_FAILED", "Send the eval plan.")
-    keys = set(state["library"]["compiled"]["rules"])
-    problems = grader.check_plan(plan, keys)
+    problems = grader.check_plan(plan, set(_intake(state["library"]).all_keys))
     require(not problems, "VALIDATION_FAILED", "; ".join(problems[:5]))
-    row = ctx.c.execute(
-        """INSERT INTO catalog.zen_plans (workspace_id,project_id,library_id,plan,sha256,actor_id,actor_name)
-           VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-        (ctx.ws, project, state["library"]["id"], Jsonb(plan), jcs_sha256(plan), ctx.actor.id, ctx.actor.name),
-    ).fetchone()
-    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.save", project)
-    return {"id": str(row["id"])}
+    source = "authoring" if body.get("source") == "authoring" else "uploaded"
+    row = _insert_plan(ctx, project, state["library"]["id"], plan, source)
+    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.save", project, details={"version": row["version"]})
+    return {"id": str(row["id"]), "version": row["version"]}
 
 
-def _approve(ctx, project, body):
+def export_associations(document):
+    """The SME tasks' step associations in an Authoring export: {step key: [rule@version, ...]}, the union over tasks.
+
+    Read from `tasks[].steps[]` with a step `key` (or `step`) and `rules` given as "rule@version", a rule id, or
+    {rule_id, version}. Shape to be confirmed with Authoring (branch automation/authoring-setup-sme); nothing is read
+    when the export carries none.
+    """
+    out = collections.defaultdict(list)
+    for task in (document or {}).get("tasks") or []:
+        for step in (task or {}).get("steps") or []:
+            key = step.get("key", step.get("step")) if isinstance(step, dict) else None
+            for rule in (step.get("rules") or []) if key is not None else []:
+                if isinstance(rule, dict) and rule.get("rule_id"):
+                    rule = f"{rule['rule_id']}@{rule['version']}" if rule.get("version") else rule["rule_id"]
+                if isinstance(rule, str) and rule not in out[str(key)]:
+                    out[str(key)].append(rule)
+    return dict(out)
+
+
+def _plan_from_export(ctx, project):
+    """Apply the SME tasks' step associations from the arrived Authoring export, as the next eval-plan version."""
     state = _state(ctx.c, ctx.ws, project)
-    require(state and state["plan"], "CONFLICT", "Save the sort first.")
-    require(str(state["plan"]["id"]) == body.get("plan_id"), "CONFLICT", "The sort changed; reload and check it.")
-    require(state["approval"] is None, "CONFLICT", "This sort is already approved.")
-    failed = [k for k, v in state["library"]["compiled"]["rules"].items() if not v["passed"]]
-    used = {k for s in state["plan"]["plan"]["steps"] for k in s.get("rules", [])}
-    require(not (used & set(failed)), "CONFLICT",
-            "A sorted rule's table failed its ZEN self-test: " + ", ".join(sorted(used & set(failed))[:5]))
+    require(state and state["plan"], "CONFLICT", "Save the draft sort first; the export's associations are added to it.")
+    row = ctx.c.execute(
+        """SELECT s.document FROM projects.v4_export_snapshots s JOIN projects.projects p
+             ON p.workspace_id=s.workspace_id AND p.project_id=s.project_id
+           WHERE s.workspace_id=%s AND s.project_id=%s AND s.export_id=p.config->'v4_arrival'->>'export_sha256'""",
+        (ctx.ws, project),
+    ).fetchone()
+    found = export_associations(row["document"] if row else None)
+    require(found, "NOT_FOUND", "The arrived export carries no step associations for its tasks.")
+    intake = _intake(state["library"])
+    latest = {key.split("@")[0]: key for key in intake.all_keys}
+    plan = copy.deepcopy(state["plan"]["plan"])
+    steps = {str(s["key"]): s for s in plan["steps"]}
+    added, unknown = 0, []
+    for step_key, rules in found.items():
+        if step_key not in steps:
+            unknown.append(f"step {step_key}")
+            continue
+        for rule in rules:
+            key = rule if rule in intake.all_keys else latest.get(rule)
+            if key is None:
+                unknown.append(rule)
+            elif key not in steps[step_key]["rules"]:
+                steps[step_key]["rules"].append(key)
+                added += 1
+    require(added, "CONFLICT", "The export's associations are already in the eval plan."
+            + (f" Not in this library or procedure: {', '.join(unknown[:5])}" if unknown else ""))
+    made = _insert_plan(ctx, project, state["library"]["id"], plan, "authoring")
+    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.from_export", project, details={"added": added, "version": made["version"]})
+    return {"id": str(made["id"]), "version": made["version"], "added": added, "not_found": unknown}
+
+
+def _associate(ctx, project, action, body):
+    """Add an existing library rule to a step, remove it, or move it between steps. Never creates or edits a rule."""
+    state = _state(ctx.c, ctx.ws, project)
+    require(state and state["plan"], "CONFLICT", "Save the draft sort first.")
+    require(str(state["plan"]["id"]) == body.get("plan_id"), "CONFLICT",
+            "The eval plan changed; reload and check it.")
+    intake = _intake(state["library"])
+    key = body.get("rule")
+    require(key in intake.all_keys, "VALIDATION_FAILED", "Choose a rule from the project's library.")
+    plan = copy.deepcopy(state["plan"]["plan"])
+    steps = {str(s["key"]): s for s in plan["steps"]}
+    source, target = body.get("from_step"), body.get("to_step")
+    if action == "associate":
+        target = body.get("step")
+        require(target in steps, "VALIDATION_FAILED", "Choose a step of this project.")
+        require(key not in steps[target]["rules"], "CONFLICT", "The rule is already on this step.")
+        steps[target]["rules"].append(key)
+        source = None
+    elif action == "disassociate":
+        source = body.get("step")
+        require(source in steps and key in steps[source]["rules"], "CONFLICT", "The rule is not on this step.")
+        steps[source]["rules"].remove(key)
+        target = None
+    else:
+        require(source in steps and key in steps[source]["rules"], "CONFLICT", "The rule is not on that step.")
+        require(target in steps and target != source, "VALIDATION_FAILED", "Choose another step of this project.")
+        require(key not in steps[target]["rules"], "CONFLICT", "The rule is already on that step.")
+        steps[source]["rules"].remove(key)
+        steps[target]["rules"].append(key)
+    row = _insert_plan(ctx, project, state["library"]["id"], plan, "association")
     ctx.c.execute(
-        """INSERT INTO catalog.zen_plan_approvals (plan_id,workspace_id,project_id,plan_sha256,compiled_sha256,
-             actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-        (state["plan"]["id"], ctx.ws, project, state["plan"]["sha256"], state["library"]["compiled_sha256"],
+        """INSERT INTO catalog.zen_plan_changes (plan_id,from_plan_id,workspace_id,project_id,action,rule_key,from_step,
+             to_step,actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (row["id"], state["plan"]["id"], ctx.ws, project, action, key, source, target, ctx.actor.id, ctx.actor.name),
+    )
+    audit(ctx.c, ctx.ws, ctx.actor, f"zen_plan.{action}", project,
+          details={"rule": key, "from_step": source, "to_step": target, "version": row["version"]})
+    return {"id": str(row["id"]), "version": row["version"]}
+
+
+def _approve(ctx, project, kind, body):
+    state = _state(ctx.c, ctx.ws, project)
+    require(state and state["plan"], "CONFLICT", "Save the draft sort first.")
+    require(str(state["plan"]["id"]) == body.get("plan_id"), "CONFLICT", "The eval plan changed; reload and check it.")
+    require(kind not in state["approvals"], "CONFLICT", "This version is already approved.")
+    if kind == "sort":
+        failed = [k for k, v in state["library"]["compiled"]["rules"].items() if not v["passed"]]
+        used = set(plan_keys(state["plan"]["plan"]))
+        require(not (used & set(failed)), "CONFLICT",
+                "A sorted rule's table failed its ZEN self-test: " + ", ".join(sorted(used & set(failed))[:5]))
+    ctx.c.execute(
+        """INSERT INTO catalog.zen_plan_approvals (plan_id,kind,workspace_id,project_id,plan_sha256,compiled_sha256,
+             actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (state["plan"]["id"], kind, ctx.ws, project, state["plan"]["sha256"], state["library"]["compiled_sha256"],
          ctx.actor.id, ctx.actor.name),
     )
-    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.approve", project)
-    return {"approved": True}
+    audit(ctx.c, ctx.ws, ctx.actor, f"zen_plan.approve_{kind}", project, details={"version": state["plan"]["version"]})
+    return {"approved": kind, "version": state["plan"]["version"]}
 
 
 def _save_fact_map(ctx, project, body):
@@ -262,7 +466,8 @@ def _save_fact_map(ctx, project, body):
 
 def _ready_state(ctx, project):
     state = _state(ctx.c, ctx.ws, project)
-    require(state and state["approval"], "CONFLICT", "The RL Admin has not approved the sort.")
+    require(state and {"plan", "sort"} <= set(state["approvals"]), "CONFLICT",
+            "The RL Admin has not approved the eval plan and the sort for the current version.")
     require(state["fact_map"], "CONFLICT", "Save the project's fact map first.")
     return state
 
@@ -277,12 +482,15 @@ def _dataset_cases(ctx, project, dataset_version_id):
     ).fetchone()
     require(row, "NOT_FOUND", "No such dataset version")
     release, _ = datasets.project_scope(ctx, project)
-    out = []
-    for case in row["document"]["cases"]:
-        kind = case.get("case_kind") or case.get("kind")
-        records = datasets.records(release, kind, case["case_id"], case.get("revision"))["records"]
-        out.append({"case_id": case["case_id"], "case_kind": kind, "records": records})
-    return out
+    return [_bank_case(release, case) for case in row["document"]["cases"]]
+
+
+def _bank_case(release, case):
+    from anvil.rlgym.catalog import datasets
+
+    kind = case.get("case_kind") or case.get("kind")
+    records = datasets.records(release, kind, case["case_id"], case.get("revision"))["records"]
+    return {"case_id": case["case_id"], "case_kind": kind, "records": records}
 
 
 def _case_inputs(intake, fmap, cases):
@@ -302,16 +510,21 @@ def _case_inputs(intake, fmap, cases):
 def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CONSTANT_LIMIT):
     """Solvability, row coverage and the constant-answer check for a list of cases (pure but for ZEN)."""
     rules = {r.key: r for r in intake.rules}
-    needed = needed_facts(intake, plan)
-    unmapped = facts.unmapped(fmap, sorted(needed))
+    unmapped = _unmapped(intake, plan, fmap)
     items = _case_inputs(intake, fmap, cases)
     exp = grader.expected(plan, rules, intake.catalog, items, run_zen, many=intake.many, unmapped=set(unmapped))
-    used = {k for s in plan["steps"] for k in s.get("rules", [])}
+    used = {k for k in plan_keys(plan) if k in rules}
     rows = {k: compiler.rows_for(rules[k]) for k in sorted(used)}
     kinds = sorted({i["case_kind"] for i in items if i["case_kind"]})
     cov = checks.coverage(rows, exp, kinds)
+    reached = collections.Counter(line["rule"] for line in cov if line["total"])
+    rule_cover = [{"rule": k, "kind": rules[k].kind, "cases": sum(
+        1 for item in exp.values() if item["rules"].get(k, {}).get("status") not in (None, "not_applicable", "unmapped")),
+        "rows_reached": reached.get(k, 0), "rows": len(rows[k])} for k in sorted(used)]
     const = checks.constant_answer(plan, rules, exp, limit)
-    return {"solvability": checks.solvability(plan, exp, unmapped), "coverage": cov,
+    return {"solvability": checks.solvability(plan, exp, [f for f in unmapped
+                                                          if intake.catalog[f]["availability"] == "case_data"]),
+            "coverage": cov, "rule_coverage": rule_cover,
             "data_request": checks.data_request_lines(cov), "constant_answer": const,
             "expected": exp, "case_kinds": kinds}
 
@@ -327,6 +540,7 @@ def _run_checks(ctx, project, body, run_zen, load_cases):
     receipt = evaluate_dataset(intake, state["plan"]["plan"], state["fact_map"]["fact_map"],
                                load_cases(ctx, project, dataset), run_zen, limit)
     receipt["dataset_version_id"] = dataset
+    receipt["plan_version"] = state["plan"]["version"]
     row = ctx.c.execute(
         """INSERT INTO catalog.zen_check_receipts (workspace_id,project_id,dataset_version_id,plan_id,fact_map_id,
              receipt,sha256,blocked,actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
@@ -338,19 +552,73 @@ def _run_checks(ctx, project, body, run_zen, load_cases):
             "reason": receipt["constant_answer"]["reason"], "scorable": receipt["solvability"]["scorable"]}
 
 
+def _describe(ctx, project, body, model):
+    state = _state(ctx.c, ctx.ws, project)
+    require(state and state["plan"], "CONFLICT", "Save the draft sort first.")
+    intake = _intake(state["library"])
+    try:
+        out = scenario.convert(body.get("text"), intake, set(plan_keys(state["plan"]["plan"])),
+                               model or scenario.client_for_scenarios())
+    except scenario.ScenarioError as error:
+        raise GymError("VALIDATION_FAILED", str(error)) from error
+    row = ctx.c.execute(
+        """INSERT INTO catalog.zen_scenarios (workspace_id,project_id,description,proposal,model,actor_id,actor_name)
+           VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+        (ctx.ws, project, body["text"].strip(), Jsonb({"facts": out["facts"], "outside": out["outside"]}),
+         Jsonb(out["model"]), ctx.actor.id, ctx.actor.name),
+    ).fetchone()
+    return {"id": str(row["id"]), **out}
+
+
+def _send_data_request(ctx, project, body, send_request, kinds=None):
+    """Each situation (facts, number of cases, case kind) becomes one Data Studio request. No answer is typed."""
+    from anvil.rlgym.catalog import datasets
+
+    state = _state(ctx.c, ctx.ws, project)
+    require(state and state["plan"], "CONFLICT", "Save the draft sort first.")
+    intake = _intake(state["library"])
+    if kinds is None:
+        _, kinds = datasets.project_scope(ctx, project)
+    try:
+        situations = scenario.check_situations(body.get("situations"), intake,
+                                               set(plan_keys(state["plan"]["plan"])), kinds)
+    except scenario.ScenarioError as error:
+        raise GymError("VALIDATION_FAILED", str(error)) from error
+    send = send_request or datasets.preview_request
+    requests = []
+    for item in situations:
+        made = send(ctx, project, {"case_kind": item["case_kind"], "count": item["cases"],
+                                   "description": scenario.describe(item, intake.catalog)})
+        requests.append({"inbox_id": str(made["id"]), "cases": item["cases"], "case_kind": item["case_kind"]})
+    row = ctx.c.execute(
+        """INSERT INTO catalog.zen_data_requests (workspace_id,project_id,plan_id,situations,requests,actor_id,
+             actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+        (ctx.ws, project, state["plan"]["id"], Jsonb(situations), Jsonb(requests), ctx.actor.id, ctx.actor.name),
+    ).fetchone()
+    audit(ctx.c, ctx.ws, ctx.actor, "zen_data_request.send", project,
+          details={"cases": sum(r["cases"] for r in requests)})
+    return {"id": str(row["id"]), "requests": requests}
+
+
+# --- grading ----------------------------------------------------------------------------------------------
+
 def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, judge=None, efficiency=None):
     """Grade one finished episode: expected from the tables on the case facts (plus the run's own evidence),
-    then the agent's records item by item, rolled up by grade_v4_case."""
+    then the agent's records item by item, rolled up by grade_v4_case. A rule whose facts have no source in the
+    fact map is not scored."""
     rules = {r.key: r for r in intake.rules}
     item = _case_inputs(intake, fmap, [case])[0]
     item["episode"] = facts.episode_facts(fmap, intake.catalog, records_by_step, trace)
-    exp = grader.expected(plan, rules, intake.catalog, [item], run_zen, many=intake.many)[case["case_id"]]
-    return grader.grade_case(plan, rules, exp, records_by_step, judge=judge, efficiency=efficiency,
-                             case_kind=case["case_kind"])
+    exp = grader.expected(plan, rules, intake.catalog, [item], run_zen, many=intake.many,
+                          unmapped=set(_unmapped(intake, plan, fmap)))[case["case_id"]]
+    rolled = grader.grade_case(plan, rules, exp, records_by_step, judge=judge, efficiency=efficiency,
+                               case_kind=case["case_kind"])
+    rolled["expected"] = exp
+    return rolled
 
 
 def _grade(ctx, project, body, run_zen):
-    """Grade one agent record set for one case (the Graded run page's check, and the suite run's grader)."""
+    """Grade one agent record set for one case (a check by hand; suite runs use episode_grading)."""
     from anvil.rlgym.judge import families
 
     state = _ready_state(ctx, project)
@@ -359,16 +627,86 @@ def _grade(ctx, project, body, run_zen):
             "Send the case and its bank records.")
     intake = _intake(state["library"])
     agent_family = body.get("agent_family")
-    judge_family = families.judge_family_for(agent_family) if agent_family else None
     rolled = grade_episode(intake, state["plan"]["plan"], state["fact_map"]["fact_map"], case,
                            body.get("records") or {}, body.get("trace") or {}, run_zen,
                            efficiency=body.get("efficiency"))
     # Judged parts are queued for the LLM judge of another family; no live call is made here.
-    rolled["judge_family"] = judge_family
+    rolled["judge_family"] = families.judge_family_for(agent_family) if agent_family else None
+    return {"id": _store_grading(ctx, project, state["plan"]["id"], state["fact_map"]["id"], case["case_id"],
+                                 body.get("episode_ref"), rolled), **rolled}
+
+
+def _store_grading(ctx, project, plan_id, fact_map_id, case_id, episode_ref, rolled):
     row = ctx.c.execute(
         """INSERT INTO catalog.zen_gradings (workspace_id,project_id,plan_id,fact_map_id,case_id,episode_ref,result,
              sha256) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-        (ctx.ws, project, state["plan"]["id"], state["fact_map"]["id"], case["case_id"], body.get("episode_ref"),
-         Jsonb(rolled), jcs_sha256(rolled)),
+        (ctx.ws, project, plan_id, fact_map_id, case_id, episode_ref, Jsonb(rolled), jcs_sha256(rolled)),
     ).fetchone()
-    return {"id": str(row["id"]), **rolled}
+    return str(row["id"])
+
+
+def step_records(observation):
+    """The agent's step records from a played episode: its output for each step (the answer form's record)."""
+    outputs = (observation or {}).get("outputs") or {}
+    return {str(step): value for step, value in outputs.items() if isinstance(value, dict)}
+
+
+def episode_grading(ctx, run_id, episode_id, *, run_zen=None, load_case=None):
+    """Runs -> run -> case: the grader's result per step and rule against the agent's record, graded with the eval
+    plan and fact map the run's suite pinned. SME review opens this page. Computed once and kept."""
+    from anvil.rlgym.judge import families
+    from anvil.rlgym.suites.dataset_suite import dataset_pin
+
+    require(ctx.actor.profile in ("admin", "rl_engineer", "sme"), "FORBIDDEN", "RL Admin, RL Engineer or SME only")
+    run = ctx.c.execute("SELECT * FROM results.v4_runs WHERE workspace_id=%s AND id=%s", (ctx.ws, run_id)).fetchone()
+    require(run, "NOT_FOUND", "No such run")
+    episode = ctx.c.execute("SELECT * FROM results.v4_episodes WHERE run_id=%s AND id=%s AND kind='case'",
+                            (run["id"], episode_id)).fetchone()
+    require(episode, "NOT_FOUND", "No such case in this run")
+    pin = (dataset_pin(ctx.c, ctx.ws, run["suite_version_id"]) or {}).get("suite", {}).get("constant answer")
+    require(pin, "NOT_FOUND", "This run's suite is not graded from the bank's library.")
+    kept = ctx.c.execute(
+        """SELECT * FROM catalog.zen_gradings WHERE workspace_id=%s AND episode_ref=%s AND plan_id=%s
+           ORDER BY created_at DESC LIMIT 1""",
+        (ctx.ws, str(episode["id"]), pin["plan_id"]),
+    ).fetchone()
+    plan_row = _by_id(ctx.c, ctx.ws, "zen_plans", pin["plan_id"])
+    if kept is None:
+        require(episode["state"] == "played", "CONFLICT", "This case has not been played yet.")
+        lib = _by_id(ctx.c, ctx.ws, "zen_libraries", plan_row["library_id"])
+        fmap = _by_id(ctx.c, ctx.ws, "zen_fact_maps", pin["fact_map_id"])
+        intake = _intake(lib)
+        pinned_case = next((c for c in run["pins"].get("cases", []) if c.get("case_id") == episode["case_id"]),
+                           {"case_id": episode["case_id"], "case_kind": episode["case_kind"]})
+        case = (load_case or (lambda c: _bank_case(run["pins"]["bank"]["release_id"], c)))(
+            {**pinned_case, "case_kind": episode["case_kind"]})
+        rolled = grade_episode(intake, plan_row["plan"], fmap["fact_map"], case,
+                               step_records(episode["observation"]), episode["observation"] or {},
+                               run_zen or zen_runner(), efficiency=episode["efficiency"])
+        agent_family = (run["judge"] or {}).get("agent_family")
+        rolled["judge_family"] = families.judge_family_for(agent_family) if agent_family else None
+        _store_grading(ctx, run["project_id"], pin["plan_id"], pin["fact_map_id"], episode["case_id"],
+                       str(episode["id"]), rolled)
+    else:
+        rolled = kept["result"]
+    return {"run": {"id": str(run["id"]), "number": run["number"]}, "case_id": episode["case_id"],
+            "case_kind": episode["case_kind"], "plan_version": plan_row["version"], "plan": plan_row["plan"],
+            "result": rolled}
+
+
+def run_cases(ctx, run_id):
+    """The cases of a run whose suite is graded from the bank's library (empty when it is not)."""
+    from anvil.rlgym.suites.dataset_suite import dataset_pin
+
+    require(ctx.actor.profile in ("admin", "rl_engineer", "sme"), "FORBIDDEN", "RL Admin, RL Engineer or SME only")
+    run = ctx.c.execute("SELECT * FROM results.v4_runs WHERE workspace_id=%s AND id=%s", (ctx.ws, run_id)).fetchone()
+    require(run, "NOT_FOUND", "No such run")
+    pin = (dataset_pin(ctx.c, ctx.ws, run["suite_version_id"]) or {}).get("suite", {}).get("constant answer")
+    if not pin:
+        return {"library_graded": False, "cases": []}
+    rows = ctx.c.execute(
+        """SELECT id, case_id, case_kind, attempt, state FROM results.v4_episodes WHERE run_id=%s AND kind='case'
+           ORDER BY case_id, attempt""",
+        (run["id"],),
+    ).fetchall()
+    return {"library_graded": True, "cases": [{**row, "id": str(row["id"])} for row in rows]}
