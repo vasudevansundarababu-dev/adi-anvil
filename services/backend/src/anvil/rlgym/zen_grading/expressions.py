@@ -42,12 +42,12 @@ for job in jobs:
     out.append({"values": values, "errors": errors})
 json.dump(out, sys.stdout)
 """
-FACT_REF = re.compile(r"\bfacts\.([a-z][a-z0-9_]{0,63})\b")
+FACT_REF = re.compile(r"""\bfacts(?:\.([A-Za-z_][A-Za-z0-9_]{0,63})\b|\[\s*["']([^"'\]]{1,64})["']\s*\])""")
 
 
 def references(expression):
-    """The facts an expression reads (facts.<id>)."""
-    return sorted(set(FACT_REF.findall(expression or "")))
+    """The facts an expression reads: facts.<id> or facts["<id>"] (ids in any case)."""
+    return sorted({a or b for a, b in FACT_REF.findall(expression or "")})
 
 
 def zen_expressions(invoke=None, batch=200):
@@ -56,19 +56,40 @@ def zen_expressions(invoke=None, batch=200):
 
     manifest = rule_studio_zen.engine()
 
+    command = runner.docker_args({**manifest, "entrypoint": ["python", "-c", RUNNER]})
+
+    def once(part, timeout):
+        try:
+            code, stdout, _ = (invoke or runner._docker)(command, json.dumps(part, default=str).encode(), timeout)
+            reply = json.loads(stdout) if code == 0 else None
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            reply = None
+        return reply if isinstance(reply, list) and len(reply) == len(part) else None
+
+    def alone(job):
+        """A job the batch could not finish: each expression on its own, so only the failing fact is unknown."""
+        reply = once([job], 20)
+        if reply is not None:
+            return reply[0]
+        values, errors = {}, {}
+        for key, expression in job["expressions"].items():
+            got = once([{"expressions": {key: expression}, "context": job["context"]}], 20)
+            if got is None:
+                errors[key] = "The ZEN container did not finish this expression (timed out or failed)."
+            else:
+                values.update(got[0]["values"])
+                errors.update(got[0]["errors"])
+        return {"values": values, "errors": errors}
+
     def evaluate(jobs):
         out = []
         for start in range(0, len(jobs), batch):
             part = jobs[start:start + batch]
-            command = runner.docker_args({**manifest, "entrypoint": ["python", "-c", RUNNER]})
-            try:
-                code, stdout, _ = (invoke or runner._docker)(command, json.dumps(part, default=str).encode(), 60)
-                reply = json.loads(stdout) if code == 0 else None
-            except (OSError, ValueError, subprocess.TimeoutExpired):
-                reply = None
-            if not isinstance(reply, list) or len(reply) != len(part):
-                raise GymError("CONTENT_BLOCKED", "The offline ZEN container could not work out the derived facts.")
-            out += reply
+            reply = once(part, 60)
+            out += reply if reply is not None else [alone(job) for job in part]
+        if jobs and all(not r["values"] and r["errors"] and all("did not finish" in e for e in r["errors"].values())
+                        for r in out):
+            raise GymError("CONTENT_BLOCKED", "The offline ZEN container could not work out the derived facts.")
         return out
 
     return evaluate
@@ -83,7 +104,7 @@ def calendar_context(calendar):
     weekend = set(calendar.get("weekend") or [6, 7])
     holidays = set(calendar.get("holidays") or [])
     start = date.fromisoformat(calendar.get("from", "2024-01-01"))
-    end = date.fromisoformat(calendar.get("to", "2028-12-31"))
+    end = min(date.fromisoformat(calendar.get("to", "2028-12-31")), start + timedelta(days=366 * CALENDAR_YEARS))
     days, day = [], start
     while day <= end:
         if day.isoweekday() not in weekend and day.isoformat() not in holidays:
@@ -91,6 +112,9 @@ def calendar_context(calendar):
         day += timedelta(days=1)
     return {"time_zone": calendar.get("time_zone"), "holidays": sorted(holidays), "weekend": sorted(weekend),
             "business_days": days}
+
+
+CALENDAR_YEARS = 20  # the business-day calendar covers at most this many years
 
 
 def check_calendar(calendar):
@@ -110,6 +134,13 @@ def check_calendar(calendar):
             date.fromisoformat(item)
         except (TypeError, ValueError):
             problems.append(f"Holiday {item!r} is not a date.")
+    try:
+        span = date.fromisoformat(calendar.get("to", "2028-12-31")) - date.fromisoformat(calendar.get("from",
+                                                                                                    "2024-01-01"))
+        if span.days < 0 or span.days > 366 * CALENDAR_YEARS:
+            problems.append(f"The calendar runs from 'from' to 'to', at most {CALENDAR_YEARS} years.")
+    except (TypeError, ValueError):
+        pass
     if not set(calendar.get("weekend") or [6, 7]) <= set(range(1, 8)):
         problems.append("Weekend days are numbers 1 (Monday) to 7 (Sunday).")
     return problems

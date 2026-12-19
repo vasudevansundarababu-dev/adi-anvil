@@ -146,7 +146,8 @@ def _final(rule, raw, facts, catalog, many, unmapped=frozenset()):
         return "missing_information", blocking
     if raw != "missing":
         return raw, []
-    unknown = rule.condition if P.evaluate(rule.condition, facts, many) is None else rule.met
+    base = compiler._base(rule)  # `when` never makes a rule missing: undecided, it is not applicable
+    unknown = base if P.evaluate(base, facts, many) is None else rule.met
     blocking = P.blocking_facts(unknown, facts, many)
     if any(f in unmapped for f in blocking):
         # Preview only (solvability): the project's fact map has no source for it. Make evals ready blocks.

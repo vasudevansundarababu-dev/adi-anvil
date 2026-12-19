@@ -224,7 +224,7 @@ def status(ctx, project):
             "rule": key, "title": intake.all_keys.get(key, key), "graded": rule is not None,
             "kind": rule.kind if rule else None, "subject": rule.subject if rule else None,
             "judged": rule.judged if rule else None, "text": rule.text if rule else None,
-            "applies_when": rule.condition if rule else None, "when": rule.when if rule else None,
+            "applies_when": compiler._base(rule) if rule else None, "when": rule.when if rule else None,
             "met_when": rule.met if rule else None, "facts": rule.facts if rule else [],
             "steps": [u["step"] for u in used.get(key, []) if u["this_project"]],
             "used_by": [u for u in used.get(key, []) if not u["this_project"]],

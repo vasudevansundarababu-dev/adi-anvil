@@ -211,16 +211,97 @@ def test_path_aggregate_natural_persons_per_target():
     assert facts.path_aggregate(records, {**entry, "then": "count_targets"}) == 3
 
 
-def test_path_aggregate_refuses_a_cycle_and_names_it():
-    records = _ownership([("E", "A", 50), ("A", "B", 50), ("B", "A", 50)], {"A": "company", "B": "company"})
+def test_path_aggregate_refuses_a_cycle_on_a_path_to_a_target_and_names_it():
+    """A ↔ B, and B owns part of the trust: endless paths reach the target, so the fact is refused, naming the cycle."""
+    records = _ownership([("E", "A", 50), ("A", "B", 50), ("B", "A", 50), ("B", "T", 40)],
+                         {"A": "company", "B": "company", "T": "trust"})
     with pytest.raises(facts.FactMapError) as refused:
-        facts.path_aggregate(records, {**TRUST, "target": None})
+        facts.path_aggregate(records, TRUST)
     assert "A → B → A" in str(refused.value)
     catalog = {"trust_effective_pct": {"type": "number", "availability": "case_data"}}
     errors = []
-    got = facts.case_facts({"facts": {"trust_effective_pct": {**TRUST, "target": None}}}, catalog, records,
-                           errors=errors)
+    got = facts.case_facts({"facts": {"trust_effective_pct": TRUST}}, catalog, records, errors=errors)
     assert got == {} and "cycle" in errors[0]["error"], "the fact has no value and the cycle is reported"
+
+
+def test_path_aggregate_skips_a_cycle_that_reaches_no_target():
+    """Review fix 6: C ↔ D is reachable from E but leads to no trust, so it is skipped; E → T (10%) still counts."""
+    records = _ownership([("E", "T", 10), ("E", "C", 50), ("C", "D", 50), ("D", "C", 50)],
+                         {"C": "company", "D": "company", "T": "trust"})
+    assert facts.path_aggregate(records, TRUST) == pytest.approx(10)
+    # Without a target, a path ends at a node with no owner: a pure cycle has none, so it is skipped too.
+    assert facts.path_aggregate(_ownership([("E", "A", 50), ("A", "B", 50), ("B", "A", 50), ("E", "Z", 30)],
+                                           {"A": "company", "B": "company", "Z": "company"}),
+                                {**TRUST, "target": None}) == pytest.approx(30)
+
+
+def _wide(layers, width):
+    edges, prev = [], ["E"]
+    for n in range(layers):
+        layer = [f"L{n}_{k}" for k in range(width)]
+        edges += [(a, b, 50) for a in prev for b in layer]
+        prev = layer
+    return _ownership(edges, {node: "company" for node in prev})
+
+
+def test_path_aggregate_stops_at_the_path_cap_and_the_time_budget():
+    """Review fix 5: a 7-layer, 6-wide graph has 6^7 paths; the fact stops with a reason instead of running away."""
+    records = _wide(7, 6)
+    entry = {**TRUST, "target": None, "then": "count"}
+    with pytest.raises(facts.FactMapError) as capped:
+        facts.path_aggregate(records, {**entry, "max_paths": 500})
+    assert "max_paths" in str(capped.value)
+    with pytest.raises(facts.FactMapError) as slow:
+        facts.path_aggregate(records, {**entry, "max_paths": 100_000, "time_budget_ms": 1})
+    assert "time_budget_ms" in str(slow.value) or "max_paths" in str(slow.value)
+    assert facts.path_aggregate(_wide(3, 3), {**entry}) == 27, "a small graph is unaffected"
+    assert facts.check_path({**TRUST, "max_paths": 0}) and facts.check_path({**TRUST, "time_budget_ms": 10**6})
+    catalog = {"reach": {"type": "number", "availability": "case_data"}}
+    errors = []
+    got = facts.case_facts({"facts": {"reach": {**entry, "max_paths": 500}}}, catalog, records, errors=errors)
+    assert got == {} and "max_paths" in errors[0]["error"], "unknown, with the reason"
+
+
+def test_booleans_are_parsed_strictly():
+    """Review fix 4: "false", "N", "no" are false (not true); anything not a clear yes or no is unknown."""
+    item = {"type": "boolean"}
+    for raw in ("false", "False", "N", "no", 0, "0"):
+        assert facts._typed(raw, item) is False, raw
+    for raw in ("true", "Y", "yes", 1, "1"):
+        assert facts._typed(raw, item) is True, raw
+    for raw in ("maybe", "", 2, "-"):
+        assert facts._typed(raw, item) is None, raw
+
+
+def test_expression_references_any_case_and_brackets():
+    """Review fix 8: facts.<id> in any case and facts["id"] are both dependencies."""
+    assert expressions.references('facts.Cash_Total + facts["ach-returns"] + facts[\'x\'] + facts.lower') == [
+        "Cash_Total", "ach-returns", "lower", "x"]
+
+
+def test_a_slow_expression_leaves_only_its_own_fact_unknown():
+    """Review fix 7: a batch that times out is retried per job, then per expression."""
+    import subprocess
+
+    def invoke(command, stdin, timeout):
+        jobs = json.loads(stdin)
+        if any("slow" in e for j in jobs for e in j["expressions"].values()):
+            raise subprocess.TimeoutExpired(command, timeout)
+        return 0, json.dumps([{"values": {k: 1 for k in j["expressions"]}, "errors": {}} for j in jobs]).encode(), b""
+
+    evaluate = expressions.zen_expressions(invoke)  # the pinned manifest only; the container is the fake above
+    out = evaluate([{"expressions": {"a": "1", "b": "slow()"}, "context": {}},
+                    {"expressions": {"c": "2"}, "context": {}}])
+    assert out[0]["values"] == {"a": 1} and "did not finish" in out[0]["errors"]["b"]
+    assert out[1]["values"] == {"c": 1}
+
+
+def test_calendar_range_is_bounded():
+    """Review fix 7: the business-day calendar covers at most 20 years."""
+    assert expressions.check_calendar({"from": "1900-01-01", "to": "2100-01-01"})
+    assert expressions.check_calendar({"from": "2024-01-01", "to": "2030-12-31"}) == []
+    days = expressions.calendar_context({"from": "1900-01-01", "to": "2100-01-01"})["business_days"]
+    assert len(days) < 366 * 21
 
 
 def test_path_aggregate_network_hops_and_fan_out_with_a_depth_cap():

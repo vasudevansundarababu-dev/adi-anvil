@@ -30,7 +30,11 @@ def node_id(rule_key):
 
 
 def reference_status(rule, facts, many=frozenset()):
-    applies = P.evaluate(rule.condition, facts, many)
+    """A `when` that is false or cannot be decided (a fact unknown) gives not_applicable: "missing information, ask"
+    is for facts the rule's condition or requirement needs, never for `when` (owner rule, 20 Dec)."""
+    if rule.when is not None and P.evaluate(rule.when, facts, many) is not True:
+        return "not_applicable"
+    applies = P.evaluate(_base(rule), facts, many)
     if applies is False:
         return "not_applicable"
     if applies is None:
@@ -54,18 +58,29 @@ def can_be_unknown(predicate):
     return any(a["op"] not in ("present", "absent") for a in P.atoms(predicate))
 
 
+def _base(rule):
+    """The rule's own condition without `when` (older rules carry only the combined condition)."""
+    return rule.base if rule.when is not None else rule.condition
+
+
 def rows_for(rule, limit=512):
-    applies = P.dnf(rule.condition, True, limit)
+    """First match wins. With `when`: its rows come first in every applies row, a false `when` is not applicable, and
+    an undecided `when` falls to a last not-applicable row; an undecided condition (with `when` true) is missing."""
+    when_true = P.dnf(rule.when, True, limit)
+    base = _base(rule)
+    applies = [w + a for w in when_true for a in P.dnf(base, True, limit)]
     met = P.dnf(rule.met, True, limit)
     fails = P.dnf(rule.met, False, limit)
-    not_applies = P.dnf(rule.condition, False, limit)
+    not_applies = P.dnf(base, False, limit) + (P.dnf(rule.when, False, limit) if rule.when is not None else [])
     rows = [(a + m, "satisfied") for a in applies for m in met]
     rows += [(a + f, "not_satisfied") for a in applies for f in fails]
     if can_be_unknown(rule.met):
         rows += [(a, "missing") for a in applies]
     rows += [(n, "not_applicable") for n in not_applies]
-    if can_be_unknown(rule.condition):
-        rows += [([], "missing")]
+    if can_be_unknown(base):
+        rows += [(w, "missing") for w in when_true]
+    if rule.when is not None and can_be_unknown(rule.when):
+        rows += [([], "not_applicable")]
     rows = _dedupe(rows)
     if len(rows) > limit:
         raise P.PredicateError(f"The table would have {len(rows)} rows (limit {limit}).")

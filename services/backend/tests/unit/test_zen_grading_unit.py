@@ -338,3 +338,50 @@ def test_export_associations_union_over_tasks():
         {"task_id": "t3"}]}
     assert service.export_associations(document) == {"1": ["R-ID-NUMBER@1", "R-PROOF-AGE@1"], "2": ["R-FLAG"]}
     assert service.export_associations({"tasks": []}) == {}
+
+
+# --- review fix 1: an undecidable `when` is not applicable, never "ask" ------------------------------------
+
+def test_rows_equal_the_reference_with_when_for_every_assignment():
+    """With `when` kept apart: false or undecided `when` → not_applicable; the condition's unknowns still → missing."""
+    rng = random.Random(11)
+    values = [None, 0, 1, 2, 3, 4]
+    for _ in range(150):
+        base, when = _random_predicate(rng), _random_predicate(rng)
+        rule = library.GradedRule("R", 1, "R", "case", "case", library._both(base, when), _random_predicate(rng),
+                                  None, "", None, when=when, base=base)
+        rows = compiler.rows_for(rule)
+        for a, b, c in itertools.product(values, repeat=3):
+            assignment = {k: v for k, v in zip("abc", (a, b, c)) if v is not None}
+            hit = compiler.first_row(rows, assignment)
+            assert hit is not None
+            assert rows[hit - 1][1] == compiler.reference_status(rule, assignment)
+            if compiler.P.evaluate(when, assignment) is not True:
+                assert compiler.reference_status(rule, assignment) == "not_applicable"
+
+
+@needs_zen
+def test_undecidable_when_is_not_applicable_for_run_and_case_facts():
+    """A `when` on an unrecorded non-boolean run fact, or on an empty case fact, makes the rule not applicable (it is
+    neither failed nor asked for); an unknown fact in the rule's own condition is still asked for."""
+    import copy
+
+    catalog = copy.deepcopy(CATALOG)
+    catalog["facts"].append({"id": "agent_route", "type": "enum", "availability": "episode_evidence",
+                             "allowed_values": ["desk", "specialist"]})
+    reqs = copy.deepcopy(REQUIREMENTS)
+    reqs["requirements"]["R-REFER@1"]["when"] = {"fact": "agent_route", "op": "eq", "value": "specialist"}
+    reqs["requirements"]["R-PROOF-AGE@1"]["when"] = {"fact": "id_number", "op": "eq", "value": "123"}
+    item = library.read(LIBRARY, catalog, reqs)
+    rules = {r.key: r for r in item.rules}
+    cases = _inputs(item, [case("u1", tax_id=None, screening=True)])
+    for c in cases:
+        c["episode"] = {"agent_referred": False}  # agent_route not recorded
+    exp = grader.expected(PLAN, rules, item.catalog, cases, run_zen(), many=item.many)
+    got = exp["u1"]["rules"]
+    assert got["R-REFER@1"]["status"] == "not_applicable", "when on an unrecorded run fact"
+    assert got["R-PROOF-AGE@1"]["status"] == "not_applicable", "when on an empty case fact: not asked for"
+    assert got["R-ID-NUMBER@1"]["status"] == "missing_information", "a requirement's missing fact is still asked"
+    report = compiler.self_test([compiler.compile_rule(rules[k], item.many) for k in ("R-REFER@1", "R-PROOF-AGE@1")],
+                                run_zen())
+    assert all(v["passed"] for v in report.values())

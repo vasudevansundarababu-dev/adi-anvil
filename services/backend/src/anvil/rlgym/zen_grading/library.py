@@ -46,6 +46,7 @@ class GradedRule:
     process: str | None
     facts: list = field(default_factory=list)
     when: dict | None = None
+    base: dict | None = None  # the version's own condition, without `when`
 
     @property
     def key(self):
@@ -143,7 +144,7 @@ def read(library, catalog, requirements=None):
         rules.append(GradedRule(
             rule_id=rule_id, version=item["version"], title=rule.get("title", rule_id),
             subject=rule.get("subject", "case"), kind=kind, condition=applies, when=check.get("when"),
-            met=check["met"], judged=check.get("judged"), text=item.get("text", ""),
+            met=check["met"], judged=check.get("judged"), text=item.get("text", ""), base=item.get("condition"),
             process=(rule.get("scope") or {}).get("process"), facts=used))
         all_keys[key] = rule.get("title", rule_id)
     for key in companion:

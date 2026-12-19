@@ -270,8 +270,27 @@ def _typed(value, item):
     if isinstance(value, list):
         value = value[0] if value else None
     if item.get("type") == "boolean" and not isinstance(value, bool) and value is not None:
-        return bool(value)
+        return parse_boolean(value)
     return value
+
+
+TRUE_WORDS = {"true", "yes", "y", "1"}
+FALSE_WORDS = {"false", "no", "n", "0"}
+
+
+def parse_boolean(value):
+    """Strict yes/no: true/false (any case), yes/no, y/n, 1/0. Anything else is unknown (None), never a guess."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        word = value.strip().lower()
+        if word in TRUE_WORDS:
+            return True
+        if word in FALSE_WORDS:
+            return False
+    return None
 
 
 def case_facts(fact_map, catalog, records, *, party=None, errors=None):
@@ -467,6 +486,12 @@ def check_path(entry):
     depth = entry.get("max_depth")
     if type(depth) is not int or not 1 <= depth <= 50:
         problems.append("max_depth is a whole number from 1 to 50.")
+    cap = entry.get("max_paths", PATH_CAP)
+    if type(cap) is not int or not 1 <= cap <= PATH_CAP_LIMIT:
+        problems.append(f"max_paths is a whole number from 1 to {PATH_CAP_LIMIT}.")
+    budget = entry.get("time_budget_ms", PATH_BUDGET_MS)
+    if type(budget) is not int or not 1 <= budget <= PATH_BUDGET_LIMIT_MS:
+        problems.append(f"time_budget_ms is a whole number from 1 to {PATH_BUDGET_LIMIT_MS}.")
     start = entry.get("source") or {}
     if not (isinstance(start.get("path"), str) or "value" in start):
         problems.append("Name the start node: source.path (a field) or source.value.")
@@ -490,6 +515,10 @@ def _fold(values, how, scale=None):
     return result * scale if scale else result
 
 
+PATH_CAP, PATH_CAP_LIMIT = 10_000, 100_000           # paths (and edge steps) a path fact may follow
+PATH_BUDGET_MS, PATH_BUDGET_LIMIT_MS = 1_000, 10_000  # time a path fact may take for one case
+
+
 def path_aggregate(records, entry):
     """Follow `relation` edges (edge.from -> edge.to) from the start node, to any depth up to max_depth.
 
@@ -497,8 +526,15 @@ def path_aggregate(records, entry):
     reached (the walk goes on past it); without a target, a node with no outgoing edge. Along a path the edge values (edge.value) are combined with `combine` (product with `scale` 100
     treats values as percentages); across paths the results are combined with `then` (count_targets: distinct
     targets reached). `per_target` (sum, max, ...) first folds the paths to each target, then `then` folds the
-    targets. A cycle on a path refuses the fact, naming the cycle. Nothing here is written for one use case.
+    targets. A cycle refuses the fact, naming it, only when it lies on a path that reaches a target; a cycle off every
+    such path is skipped. The walk stops at the fact map's `max_paths` (paths and edge steps, default 10,000) and
+    `time_budget_ms` (default 1,000): over either, the fact is unknown with the reason. Nothing here is written for
+    one use case.
     """
+    import time
+
+    cap = entry.get("max_paths", PATH_CAP)
+    deadline = time.monotonic() + entry.get("time_budget_ms", PATH_BUDGET_MS) / 1000
     edge, scale = entry["edge"], entry.get("scale")
     rows = records.get(entry["relation"]) or []
     out_edges = {}
@@ -518,8 +554,17 @@ def path_aggregate(records, entry):
     if target and not every:
         targets = set(values(records, f"{target['collection']}.{target['key']}", target.get("where")))
     paths = []  # (target node, [edge values])
+    cycles = []
+    steps = [0]
 
     def walk(node, trail, nodes):
+        steps[0] += 1
+        if len(paths) > cap or steps[0] > cap:
+            raise FactMapError(f"The relation has more than {cap} paths from the start (max_paths); the fact is "
+                               "unknown.")
+        if time.monotonic() > deadline:
+            raise FactMapError(f"Following the relation took longer than {entry.get('time_budget_ms', PATH_BUDGET_MS)}"
+                               " ms (time_budget_ms); the fact is unknown.")
         nexts = out_edges.get(node, [])
         is_target = every or ((node in targets) if targets is not None else not nexts)
         if trail and is_target:
@@ -531,14 +576,30 @@ def path_aggregate(records, entry):
         for row in nexts:
             nxt = row.get(edge["to"])
             if nxt in nodes:
-                cycle = nodes[nodes.index(nxt):] + [nxt]
-                raise FactMapError("The relation has a cycle: " + " → ".join(str(n) for n in cycle))
+                cycles.append(nodes[nodes.index(nxt):] + [nxt])
+                continue
             value = row.get(edge.get("value")) if edge.get("value") else 1
             if entry["combine"] != "count" and not isinstance(value, (int, float)):
                 continue
             walk(nxt, trail + [value], nodes + [nxt])
 
     walk(origin, [], [origin])
+    if cycles:
+        # Refuse only a cycle from which a target can be reached: it would put endless paths into the fact.
+        ends = {n for n in {r.get(edge["to"]) for r in rows} | set(out_edges)
+                if every or ((n in targets) if targets is not None else not out_edges.get(n))}
+        reaches, frontier = set(ends), list(ends)
+        into = {}
+        for row in rows:
+            into.setdefault(row.get(edge["to"]), []).append(row.get(edge["from"]))
+        while frontier:
+            for prev in into.get(frontier.pop(), []):
+                if prev not in reaches:
+                    reaches.add(prev)
+                    frontier.append(prev)
+        for cycle in cycles:
+            if any(n in reaches for n in cycle):
+                raise FactMapError("The relation has a cycle: " + " → ".join(str(n) for n in cycle))
     if entry["then"] == "count_targets":
         return len({node for node, _ in paths})
     per_path = [(node, _fold(trail, entry["combine"], scale)) for node, trail in paths]
