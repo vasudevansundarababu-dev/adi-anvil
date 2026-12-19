@@ -1165,99 +1165,175 @@ def authoring_link(reply):
     return base + path
 
 
-SME_REVIEWER = "sme_reviewer"
-JUDGE_DISAGREEMENT = "adi.rlgym.judge-disagreement.v1"
-
-
-def _run_export(ctx, run):
-    """The Authoring export the run's project came from (Authoring ties a push to its project only through it)."""
-    pinned = ((run.get("pins") or {}).get("project") or {}).get("export_sha256")
-    if pinned:
-        return pinned
-    row = ctx.c.execute("""SELECT config->'v4_arrival'->>'export_sha256' AS sha FROM projects.projects
-                           WHERE workspace_id=%s AND project_id=%s""", (ctx.ws, run["project_id"])).fetchone()
-    return row["sha"] if row else None
-
-
 def _rule_ref(key):
     rule_id, _, version = key.rpartition("@")
     return {"rule_id": rule_id, "version": int(version)} if rule_id and version.isdigit() else {"rule_id": key,
                                                                                                "version": None}
 
 
-def disagreement_message(ctx, run, episode, step, step_name, request, record, export_sha256):
-    """What the project's SME reviewer needs in Authoring to settle a judge disagreement: the export it came from, the
-    step (1-based key and name, as in the export's tasks[].steps), the points the judge left undecided (rule_id and
-    version, as in the export) and the agent's own words. No expected answer (principle 15)."""
-    points = {p["rule"]: p["point"] for p in request["points"]}
-    return {"schema_version": JUDGE_DISAGREEMENT, "workspace": ctx.workspace.get("slug"),
-            "project_id": run["project_id"], "export_sha256": export_sha256,
-            "run_id": str(run["id"]), "episode_id": str(episode["id"]), "case_id": episode["case_id"],
-            "step_key": step, "step_name": step_name,
-            "points": [{**_rule_ref(r), "text": points[r]} for r in request["undecided"]],
-            "agent_text": _record_text(record)}
+def _export_task(document, step_key, rule):
+    """The export task whose step associates this rule with this step (its SME authored it); else the first task."""
+    ref = _rule_ref(rule)
+    tasks = (document or {}).get("tasks") or []
+    for task in tasks:
+        for step in task.get("steps") or []:
+            if str(step.get("key")) != step_key:
+                continue
+            for item in step.get("rules") or []:
+                if isinstance(item, dict) and item.get("rule_id") == ref["rule_id"]:
+                    return task
+                if isinstance(item, str) and item.split("@")[0] == ref["rule_id"]:
+                    return task
+    return tasks[0] if tasks else None
 
 
-def queue_disagreements(ctx, run, episode, rolled, records, plan):
-    """Push each step's undecided judged points to Authoring for the project's SME reviewer (outbox, retried). Without
-    the export the project came from, nothing is pushed (Authoring could not place it) and the case keeps waiting."""
+def judged_points_waiting(c, ws, run):
+    """The run's judged points the judge left undecided, not yet sent to the SME and not yet decided."""
+    pin = library_pin(c, ws, run["suite_version_id"])
+    if pin is None:
+        return []
+    plan = _by_id(c, ws, "zen_plans", pin["plan_id"])["plan"]
+    names = {str(s["key"]): s.get("name") or str(s["key"]) for s in plan["steps"]}
+    rows = c.execute(
+        """SELECT DISTINCT ON (g.episode_ref) g.result, e.id AS episode_id, e.case_id, e.observation
+           FROM catalog.zen_gradings g JOIN results.v4_episodes e ON e.id::text = g.episode_ref
+           WHERE g.workspace_id=%s AND e.run_id=%s AND g.plan_id=%s AND g.fact_map_id=%s
+           ORDER BY g.episode_ref, g.grading_version DESC""",
+        (ws, run["id"], pin["plan_id"], pin["fact_map_id"])).fetchall()
+    sent = {r["id"] for r in c.execute(
+        "SELECT id FROM results.sme_review_items WHERE workspace_id=%s AND kind='judged_point'", (ws,)).fetchall()}
+    out = []
+    for row in rows:
+        if not row["result"].get("pending_judge"):
+            continue
+        records = step_records(row["observation"])
+        for request in row["result"].get("judge_requests") or []:
+            step = str(request["step"])
+            texts = {p["rule"]: p["point"] for p in request["points"]}
+            for rule in request.get("undecided") or []:
+                item_id = f"{row['episode_id']}:{step}:{rule}"
+                if item_id in sent:
+                    continue
+                out.append({"item_id": item_id, "episode_id": str(row["episode_id"]), "case_id": row["case_id"],
+                            "step_key": step, "step_name": names.get(step, step), "rule": rule,
+                            "point": texts[rule].strip(), "agent_text": _record_text(records.get(step))})
+    return out
+
+
+def send_judged_to_sme(ctx, run_id):
+    """The RL Admin or RL Engineer sends the run's judge disagreements to the project's SME reviewer as an SME review
+    batch, the existing way (rlgym.sme-review-package.v1 to Authoring's run-reviews, through the outbox). One item per
+    undecided point (kind judged_point; shape agreed with Authoring, 20 Dec); never an expected answer."""
     from anvil.rlgym.common import emit
 
-    export_sha256 = _run_export(ctx, run)
-    names = {str(s["key"]): s.get("name") or str(s["key"]) for s in plan["steps"]}
-    for request in rolled.get("judge_requests") or []:
-        if request.get("undecided") and export_sha256:
-            step = str(request["step"])
-            message = disagreement_message(ctx, run, episode, step, names.get(step, step), request,
-                                           (records or {}).get(step), export_sha256)
-            emit(ctx.c, ctx.ws, "forge.judge_disagreement", f"{episode['id']}:{request['step']}", message,
-                 destination="forge")
-
-
-def settle_judged(ctx, run_id, episode_id, body):
-    """The project's SME reviewer settles a judge disagreement on a library rule's judged part (met or not, with the
-    reason). SMEs work only in Authoring: Authoring's service client posts the decision under the SME's own name and
-    role (principles 13 and 15); anyone else is refused (403). Only points the judge left undecided can be settled.
-    The case is then completed automatically as the next grading version; no re-score."""
-    from anvil.rlgym.suite_runs import service as suite_runs
-
-    require(ctx.actor.kind == "service" and ctx.actor.id == "adi-forge", "FORBIDDEN",
-            "Only the project's SME reviewer settles a judged part, in Authoring.")
-    sme = body.get("sme") if isinstance(body.get("sme"), dict) else {}
-    require(sme.get("role") == SME_REVIEWER and isinstance(sme.get("name"), str) and sme["name"].strip()
-            and isinstance(sme.get("id"), str) and sme["id"].strip(), "FORBIDDEN",
-            "Only the project's SME reviewer settles a judged part: name the SME reviewer (id, name, role).")
+    ctx.actor.require_person()
+    require(ctx.actor.profile in ("admin", "rl_engineer"), "FORBIDDEN", "Viewers cannot send an SME review")
     run = ctx.c.execute("SELECT * FROM results.v4_runs WHERE workspace_id=%s AND id=%s", (ctx.ws, run_id)).fetchone()
     require(run, "NOT_FOUND", "No such run")
-    episode = ctx.c.execute("SELECT * FROM results.v4_episodes WHERE run_id=%s AND id=%s AND kind='case'",
-                            (run["id"], episode_id)).fetchone()
-    require(episode, "NOT_FOUND", "No such case in this run")
-    step, met = str(body.get("step_key") or body.get("step") or ""), body.get("met")
-    rule = body.get("rule") or (f"{body['rule_id']}@{body['version']}" if body.get("rule_id") and body.get("version")
-                                is not None else None)
-    reason = (body.get("reason") or "").strip()
-    require(type(met) is bool, "VALIDATION_FAILED", "Say whether the point is met.")
-    require(0 < len(reason) <= 2000, "VALIDATION_FAILED", "Say why, in your own words.")
-    pin = library_pin(ctx.c, ctx.ws, run["suite_version_id"])
-    require(pin, "NOT_FOUND", "This run's suite is not graded from the bank's library.")
-    kept = ctx.c.execute(
-        """SELECT result FROM catalog.zen_gradings WHERE workspace_id=%s AND episode_ref=%s AND plan_id=%s
-             AND fact_map_id=%s ORDER BY grading_version DESC LIMIT 1""",
-        (ctx.ws, str(episode["id"]), pin["plan_id"], pin["fact_map_id"])).fetchone()
-    require(kept and step in (kept["result"].get("pending_judge") or []), "CONFLICT",
-            "This step is not waiting for the judge.")
-    request = next((r for r in kept["result"].get("judge_requests") or [] if str(r["step"]) == step), None)
-    require(request and rule in (request.get("undecided") or []), "CONFLICT",
-            "Only a point the judge left undecided can be settled; this one is the judge's to score.")
+    points = judged_points_waiting(ctx.c, ctx.ws, run)
+    require(points, "CONFLICT", "No judged point of this run is waiting for the SME.")
+    arrived = _arrived(ctx.c, ctx.ws, run["project_id"])
+    require(arrived, "CONFLICT", "The project's Authoring export is not available; Authoring could not place the review.")
+    document = arrived["document"]
+    batch_id = "smr-" + f"{ctx.c.execute('SELECT nextval(%s) n', ('results.batch_number',)).fetchone()['n']:04d}"
+    tasks, items = {}, []
+    for point in points:
+        task = _export_task(document, point["step_key"], point["rule"]) or {}
+        task_id = str(task.get("task_id") or "")
+        require(task_id, "CONFLICT", "The project's export has no task for the SME to review under.")
+        ref = _rule_ref(point["rule"])
+        episode = {"item_id": point["item_id"], "episode_id": point["episode_id"], "kind": "judged_point",
+                   "case_id": point["case_id"],
+                   "judged_point": {"step_key": point["step_key"], "step_name": point["step_name"], **ref,
+                                    "point": point["point"], "agent_text": point["agent_text"]}}
+        tasks.setdefault(task_id, {"task_id": task_id, "revision": task.get("submission_version"),
+                                   "package_sha256": task.get("submission_sha256"), "episodes": []})
+        tasks[task_id]["episodes"].append(episode)
+        items.append((point, task_id, task.get("submission_version") or 1, episode["judged_point"]))
+    template = document.get("template") or {}
+    package = {"schema": "rlgym.sme-review-package.v1", "batch_id": batch_id, "run_id": str(run["id"]),
+               "project_id": str(document.get("project_id")), "template": template,
+               "scoring_pass": {"pass": 1, "reason": "Judge disagreements on the bank library's judged points"},
+               "rubric": [], "tasks": [tasks[k] for k in sorted(tasks)], "synthetic": True,
+               "note": "Each item is one judged point the LLM judge could not decide: met or not met, with your reason."}
+    digest = jcs_sha256(package)
     ctx.c.execute(
-        """INSERT INTO catalog.zen_judge_settlements (workspace_id,project_id,run_id,episode_id,step,rule_key,met,reason,
-             actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-        (ctx.ws, run["project_id"], run["id"], episode["id"], step, rule, met, reason, sme["id"].strip(),
-         f"{sme['name'].strip()} (SME reviewer, in Authoring)"))
-    audit(ctx.c, ctx.ws, ctx.actor, "zen_judge.settled", str(episode["id"]),
-          details={"step": step, "rule": rule, "met": met, "sme": sme["name"].strip()})
-    completed = suite_runs.complete_pending_judges(ctx.c, ctx.ws, run, episode_id=str(episode["id"]))
-    return {"settled": True, "completed": bool(completed)}
+        """INSERT INTO results.sme_review_batches(id,workspace_id,project_id,run_id,v4_run_id,template_id,
+             template_version,state,batch_sha256,created_by) VALUES(%s,%s,%s,NULL,%s,%s,%s,'building',%s,%s)""",
+        (batch_id, ctx.ws, run["project_id"], run["id"], str(template.get("key") or template.get("template_id")),
+         int(template.get("version") or 1), digest, ctx.actor.id))
+    for point, task_id, revision, judged in items:
+        ctx.c.execute(
+            """INSERT INTO results.sme_review_items(id,batch_id,workspace_id,episode_id,v4_episode_id,task_id,
+                 task_revision,kind,judged_point) VALUES(%s,%s,%s,NULL,%s,%s,%s,'judged_point',%s)""",
+            (point["item_id"], batch_id, ctx.ws, point["episode_id"], task_id, int(revision), Jsonb(judged)))
+    emit(ctx.c, ctx.ws, "forge.run_review", batch_id,
+         {"_path": f"/api/v1/projects/{document.get('project_id')}/run-reviews", "_batch_id": batch_id, **package,
+          "batch_sha256": digest}, destination="forge")
+    audit(ctx.c, ctx.ws, ctx.actor, "sme_batch.created", batch_id,
+          details={"v4_run_id": str(run["id"]), "items": len(items), "sha256": digest, "kind": "judged_point"})
+    return {"batch_id": batch_id, "items": len(items)}
+
+
+JUDGED_DECISIONS = ("met", "not_met")
+
+
+def receive_judged_decisions(c, ws, actor, batch, body):
+    """Authoring posts the SME reviewer's decisions on judged points (rlgym.sme-decisions.v1): met or not_met, with
+    the reason, under the SME's name. Each decision is final. When every undecided point of a case is decided, the
+    case is completed as the next grading version (no re-score)."""
+    from anvil.rlgym.suite_runs import service as suite_runs
+
+    require(body.get("schema") == "rlgym.sme-decisions.v1", "VALIDATION_FAILED",
+            "schema must be rlgym.sme-decisions.v1")
+    require(batch["state"] in ("sent", "in_review", "decided"), "CONFLICT", f"Batch {batch['id']} is {batch['state']}")
+    decisions = body.get("decisions") or []
+    require(decisions, "VALIDATION_FAILED", "decisions are required")
+    items = {i["id"]: i for i in c.execute("SELECT * FROM results.sme_review_items WHERE batch_id=%s",
+                                           (batch["id"],)).fetchall()}
+    run = c.execute("SELECT * FROM results.v4_runs WHERE workspace_id=%s AND id=%s",
+                    (ws, batch["v4_run_id"])).fetchone()
+    touched = set()
+    for d in decisions:
+        item = items.get(d.get("item_id"))
+        require(item, "VALIDATION_FAILED", "Unknown item in this batch", item=d.get("item_id"))
+        require(item["kind"] == "judged_point", "VALIDATION_FAILED", "This item is not a judged point",
+                item=item["id"])
+        decision = d.get("decision")
+        require(decision in JUDGED_DECISIONS, "VALIDATION_FAILED", "A judged point is decided met or not_met",
+                item=item["id"])
+        require(d.get("verdict") in (None, decision), "VALIDATION_FAILED", "verdict must match the decision",
+                item=item["id"])
+        point = item["judged_point"]
+        rule = f"{point['rule_id']}@{point['version']}" if point.get("version") is not None else point["rule_id"]
+        require(d.get("criterion_id") == rule, "VALIDATION_FAILED", "criterion_id must name the judged rule",
+                item=item["id"])
+        rationale, decided_by = (d.get("rationale") or "").strip(), (d.get("decided_by") or "").strip()
+        require(rationale, "VALIDATION_FAILED", "A rationale is required", item=item["id"])
+        require(decided_by, "VALIDATION_FAILED", "decided_by is required", item=item["id"])
+        evidence = d.get("evidence_sha256")
+        require(evidence is None or (isinstance(evidence, str) and len(evidence) == 64
+                                     and all(ch in "0123456789abcdef" for ch in evidence)),
+                "VALIDATION_FAILED", "evidence_sha256 must be a SHA-256 hex digest", item=item["id"])
+        if item["decision"]:
+            require(item["decision"] == decision, "CONFLICT", "An SME decision is final", item=item["id"])
+            continue
+        c.execute("""UPDATE results.sme_review_items SET decision=%s, rationale=%s, decided_by=%s, decided_at=now(),
+                       criterion_id=%s, review_verdict=NULL, evidence_sha256=%s WHERE id=%s""",
+                  (decision, rationale, decided_by, rule, evidence, item["id"]))
+        c.execute(
+            """INSERT INTO catalog.zen_judge_settlements (workspace_id,project_id,run_id,episode_id,step,rule_key,met,
+                 reason,actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+            (ws, run["project_id"], run["id"], item["v4_episode_id"], point["step_key"], rule, decision == "met",
+             rationale, decided_by, f"{decided_by} (SME reviewer, in Authoring)"))
+        touched.add(str(item["v4_episode_id"]))
+    left = c.execute("SELECT count(*) AS n FROM results.sme_review_items WHERE batch_id=%s AND decision IS NULL",
+                     (batch["id"],)).fetchone()["n"]
+    c.execute("UPDATE results.sme_review_batches SET state=%s, decided_at=CASE WHEN %s THEN now() END WHERE id=%s",
+              ("decided" if not left else "in_review", not left, batch["id"]))
+    completed = sum(suite_runs.complete_pending_judges(c, ws, run, episode_id=e) for e in sorted(touched))
+    audit(c, ws, actor, "sme_batch.decided", batch["id"], details={"decided": len(decisions), "completed": completed})
+    return {"batch_id": batch["id"], "state": "decided" if not left else "in_review", "cases_completed": completed}
 
 
 def pending_send_backs(c, ws, after=None):
@@ -1502,14 +1578,8 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
     rolled["judge_family"] = None
     for request in rolled.get("judge_requests") or []:
         rolled["judge_family"] = ((request.get("scored_by") or {}).get("judge_family")) or rolled["judge_family"]
-    first = ctx.c.execute(
-        """SELECT 1 FROM catalog.zen_gradings WHERE workspace_id=%s AND episode_ref=%s AND plan_id=%s AND fact_map_id=%s
-             AND grading_version=%s""", (ctx.ws, str(episode["id"]), pin["plan_id"], pin["fact_map_id"], version)
-    ).fetchone() is None
     _store_grading(ctx, run["project_id"], pin["plan_id"], pin["fact_map_id"], episode["case_id"],
                    str(episode["id"]), rolled, version)
-    if first and run.get("id") is not None:
-        queue_disagreements(ctx, run, episode, rolled, step_records(transcript), plan_row["plan"])
     return official(rolled, base, pin, plan_row)
 
 
@@ -1568,4 +1638,10 @@ def run_cases(ctx, run_id):
            ORDER BY case_id, attempt""",
         (run["id"],),
     ).fetchall()
-    return {"library_graded": True, "cases": [{**row, "id": str(row["id"])} for row in rows]}
+    batches = ctx.c.execute(
+        """SELECT b.id, b.state, count(i.id) AS items, count(i.decision) AS decided FROM results.sme_review_batches b
+           JOIN results.sme_review_items i ON i.batch_id=b.id WHERE b.workspace_id=%s AND b.v4_run_id=%s
+           GROUP BY b.id, b.state ORDER BY b.id""", (ctx.ws, run["id"])).fetchall()
+    return {"library_graded": True, "cases": [{**row, "id": str(row["id"])} for row in rows],
+            "judged_points_waiting": len(judged_points_waiting(ctx.c, ctx.ws, run)), "sme_batches": batches,
+            "can_send": ctx.actor.profile in ("admin", "rl_engineer")}

@@ -735,14 +735,13 @@ def routes():
         with scope(request, ws) as ctx:
             return ok(zen_grading.run_cases(ctx, run_id), request)
 
-    @r.post(W + "/suite-runs/{run_id}/episodes/{episode_id}/zen-grading/settle")
-    def settle_judged_part(ws: str, run_id: UUID, episode_id: UUID, request: Request, body: dict = Body(...)):
-        """The project's SME reviewer settles a judge disagreement (posted by Authoring for the SME); others get 403."""
+    @r.post(W + "/suite-runs/{run_id}/judged-points/sme-review", status_code=201)
+    def send_judged_points(ws: str, run_id: UUID, request: Request, body: dict = Body(default_factory=dict)):
+        """Send the run's judge disagreements to the project's SME reviewer as an SME review batch."""
         from anvil.rlgym.zen_grading import service as zen_grading
 
-        with scope(request, ws, services=FORGE) as ctx:
-            return ok(idempotent(ctx, request, body, lambda: zen_grading.settle_judged(ctx, run_id, episode_id, body)),
-                      request)
+        with scope(request, ws) as ctx:
+            return ok(idempotent(ctx, request, body, lambda: zen_grading.send_judged_to_sme(ctx, run_id)), request)
 
     @r.get(W + "/setup-send-backs")
     def setup_send_backs(ws: str, request: Request, after: str | None = None):

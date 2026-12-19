@@ -1,11 +1,13 @@
 'use client';
 
 import Link from 'next/link';
+import { useState } from 'react';
+import { Button } from '../../../vendor/screen-parts/src/ui';
 import { Message } from '../../../vendor/screen-parts/src/widgets/message';
 import { StatusPill, type StatusLook } from '../../../vendor/screen-parts/src/widgets/status-pill';
 import { Table } from '../../../vendor/screen-parts/src/widgets/table';
-import { wsBase } from './api';
-import { Loading, useData, useGym } from './ui';
+import { GymApiError, send, wsBase } from './api';
+import { Failure, Loading, useData, useGym } from './ui';
 
 /** Runs → run → case: the grader's result per step and rule beside the agent's record, the expected decision with the
  * items to ask for, and the record and action score. SME review opens this page. Nobody wrote the answer: it comes
@@ -42,10 +44,24 @@ function efficiencyText(e: Record<string, unknown> | undefined) {
 
 export function GradedCases({ run }: { run: string }) {
   const { ws } = useGym();
-  const data = useData<{ library_graded: boolean; cases: { id: string; case_id: string; case_kind: string; attempt: number; state: string }[] }>(
+  const data = useData<{ library_graded: boolean; cases: { id: string; case_id: string; case_kind: string; attempt: number; state: string }[];
+    judged_points_waiting?: number; sme_batches?: { id: string; state: string; items: number; decided: number }[]; can_send?: boolean }>(
     `${wsBase(ws)}/suite-runs/${encodeURIComponent(run)}/zen-cases`);
+  const [failure, setFailure] = useState<GymApiError | null>(null);
+  const [busy, setBusy] = useState(false);
   return <Loading data={data.data} error={data.error}>{() => data.data?.library_graded ? <section>
     <h4>Cases graded from the bank's rules</h4>
+    <Failure error={failure} />
+    {(data.data.judged_points_waiting ?? 0) > 0 && <Message kind="warning"
+      title={`${data.data.judged_points_waiting} judged point(s) the LLM judge could not decide wait for the project's SME reviewer. Those cases are not counted until the SME decides, in Authoring.`}>
+      {data.data.can_send && <div className="actions"><Button look="main" disabled={busy} onClick={async () => {
+        setBusy(true); setFailure(null);
+        try { await send('POST', `${wsBase(ws)}/suite-runs/${encodeURIComponent(run)}/judged-points/sme-review`, {}); data.reload(); }
+        catch (error) { setFailure(error as GymApiError); }
+        finally { setBusy(false); }
+      }}>Send judge disagreements to the SME</Button></div>}
+    </Message>}
+    {(data.data.sme_batches ?? []).map((b) => <p key={b.id}>SME review {b.id}: {b.decided} of {b.items} judged points decided ({b.state.replace(/_/g, ' ')}).</p>)}
     <ul>{data.data.cases.map((c) => <li key={c.id}>
       <Link href={`/gym/suite-runs/${run}/episodes/${c.id}`}>{c.case_id} · {c.case_kind} · attempt {c.attempt}</Link> ({c.state})
     </li>)}</ul>
@@ -90,7 +106,7 @@ export function GradedCase({ run, episode }: { run: string; episode: string }) {
           {s.pending_judge && <p>{(() => {
             const r = g.result.judge_requests.find((x) => x.step === s.step);
             return r?.undecided?.length
-              ? `The judge's runs disagree on ${r.undecided.join(', ')}: the project's SME reviewer settles it in Authoring; the case is then completed.`
+              ? `The judge's runs disagree on ${r.undecided.join(', ')}: the project's SME reviewer decides it in Authoring (sent from the run as an SME review); the case is then completed.`
               : 'The judge has not answered yet; the case is completed when it does.';
           })()}</p>}
           <p>Finding: expected {s.expected.finding}, agent {s.actual.finding ?? 'not recorded'}.

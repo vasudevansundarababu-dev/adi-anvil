@@ -31,6 +31,7 @@ const VERBS: [RegExp, string][] = [
   [/\/zen-grading\/take-export$/, 'Take library, Setup brief and data requests from the export'],
   [/\/zen-grading\/finding$/, 'Choose finding values from the Setup brief'],
   [/\/zen-grading\/send-back$/, 'Send back to Setup'],
+  [/\/judged-points\/sme-review$/, 'Send judge disagreements to the SME'],
   [/\/zen-grading\/plan$/, 'Save eval plan'],
   [/\/zen-grading\/plan-from-export$/, 'Add step associations from the export'],
   [/\/zen-grading\/associate$/, 'Associate rule with step'],

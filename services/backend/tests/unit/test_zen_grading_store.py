@@ -98,7 +98,9 @@ def project(scratch):
     brief = {"revision": 1, "content_sha256": "a" * 64, "content": {"steps": {
         "Collect": {"meaning": "", "findingValues": ["Complete", "Incomplete"], "values": []},
         "Decide": {"meaning": "", "findingValues": ["Approve", "Refuse", "Ask"], "values": []}}}}
-    document = {"project_id": str(uuid4()), "setup_brief": brief, "tasks": []}
+    document = {"project_id": str(uuid4()), "setup_brief": brief, "tasks": [
+        {"task_id": "task-1", "submission_version": 2, "submission_sha256": "a" * 64,
+         "steps": [{"key": "2", "name": "Decide", "rules": [{"rule_id": "R-FLAG", "version": 1}]}]}]}
     sha = jcs_sha256(document)
     with system_scope(ws) as c:
         c.execute(
@@ -629,75 +631,98 @@ def _real_run(project):
 
 
 AUTHORING = Actor("adi-forge", "service", "adi-forge")
-SME = {"id": "sme-7", "name": "Scratch SME Reviewer", "role": "sme_reviewer"}
 
 
-def _settle(project, run, episode, body, actor=AUTHORING):
-    with system_scope(project["ws"]) as c:
-        return service.settle_judged(Ctx(c, {"id": project["ws"], "slug": "zen"}, actor), run["id"], episode["id"], body)
-
-
-def test_the_sme_reviewer_settles_a_disagreement_and_the_case_completes(project, monkeypatch):
-    """Re-checks: the judge's runs disagree, so the case waits with no score; the disagreement is pushed to Authoring
-    for the project's SME reviewer; only Authoring, for the SME reviewer, may settle it (others 403), and only a point
-    the judge left undecided; the case is then completed as the next grading version automatically (no re-score)."""
-    from anvil.rlgym.judge.providers import MockJudge
+def _pending_case(project, monkeypatch, clients, note):
+    """A played episode whose judged point the judge could not decide (graded and stored as the run worker does)."""
     from anvil.rlgym.suite_runs import service as suite_runs
 
     _calibrate(project)
-    pin, _ = _run_fixture(project, monkeypatch)
+    _run_fixture(project, monkeypatch)
     run, episode = _real_run(project)
-    other = {**RECORDS, "2": {**RECORDS["2"], "rationale": RECORDS["2"]["rationale"] + " Settled case."}}
+    records = {**RECORDS, "2": {**RECORDS["2"], "rationale": RECORDS["2"]["rationale"] + " " + note}}
     with system_scope(project["ws"]) as c:
-        c.execute("UPDATE results.v4_episodes SET observation=%s WHERE id=%s", (Jsonb({"outputs": other}), episode["id"]))
+        c.execute("UPDATE results.v4_episodes SET observation=%s WHERE id=%s", (Jsonb({"outputs": records}),
+                                                                               episode["id"]))
         episode = c.execute("SELECT * FROM results.v4_episodes WHERE id=%s", (episode["id"],)).fetchone()
         monkeypatch.setattr(service, "_bank_case", lambda release, pinned: case(pinned["case_id"], tax_id=None))
-        unstable = {f: MockJudge(f, unstable=True) for f in suite_runs.MOCK_JUDGES}
         base = {"outcome": {"critical_failures": [], "finished": True, "counted": True}, "checks": {}}
         first = suite_runs._library_result(c, project["ws"], run, episode, episode["observation"], base, "anthropic",
-                                           unstable, 1)
+                                           clients, 1)
         suite_runs._store(c, project["ws"], run, episode, 1, first, {}, "x")
+    return run, episode, first
+
+
+def test_judge_disagreements_go_to_the_sme_through_the_review_batch(project, monkeypatch):
+    """Coordinator, 20 Dec: an undecided judged point becomes an item (kind judged_point) of an SME review batch, sent
+    the existing way; the SME decides met or not_met in Authoring; the decision comes back on the batch's decisions
+    route, and the case is completed as the next grading version (no re-score). No direct settle exists."""
+    from anvil.rlgym.judge.providers import MockJudge
+    from anvil.rlgym.results import sme
+    from anvil.rlgym.suite_runs import service as suite_runs
+
+    unstable = {f: MockJudge(f, unstable=True) for f in suite_runs.MOCK_JUDGES}
+    run, episode, first = _pending_case(project, monkeypatch, unstable, "Batch case.")
+    with system_scope(project["ws"]) as c:
         row = c.execute("SELECT * FROM results.v4_step_results WHERE episode_id=%s AND step='Decide'",
                         (episode["id"],)).fetchone()
         kept = c.execute("SELECT result FROM catalog.zen_gradings WHERE episode_ref=%s",
                          (str(episode["id"]),)).fetchone()["result"]
-        pushed = c.execute("SELECT payload FROM infra.outbox WHERE topic='forge.judge_disagreement' AND key=%s",
-                           (f"{episode['id']}:2",)).fetchall()
     assert first["outcome"]["pending_judge"] == ["2"] and row["pending_judge"] is True, "stored on the step row"
-    assert kept["score"] is None and kept["outcome"]["passed"] is False, "no score while waiting (re-check 3)"
-    assert len(pushed) == 1
-    message = pushed[0]["payload"]["data"]
-    assert message["schema_version"] == "adi.rlgym.judge-disagreement.v1"
-    assert (message["step_key"], message["step_name"]) == ("2", "Decide"), "as in the export's tasks[].steps"
-    assert message["points"] == [{"rule_id": "R-FLAG", "version": 1, "text": "whether the reason fits"}]
-    with system_scope(project["ws"]) as c:
-        sent_export = c.execute("SELECT config->'v4_arrival'->>'export_sha256' AS s FROM projects.projects "
-                                "WHERE workspace_id=%s AND project_id=%s", (project["ws"], project["pid"])).fetchone()["s"]
-    assert message["export_sha256"] == sent_export, "always the export the project came from, never null"
-    assert "Settled case" in message["agent_text"] and "expected" not in json.dumps(message), "no answer is sent"
+    assert kept["score"] is None and kept["outcome"]["passed"] is False, "no score while waiting"
 
-    settle = {"step_key": "2", "rule_id": "R-FLAG", "version": 1, "met": True, "reason": "The reason fits.",
-              "sme": SME}
-    for actor, body in ((ADMIN, settle), (ENGINEER, settle), (AUTHORING, {**settle, "sme": None}),
-                        (AUTHORING, {**settle, "sme": {**SME, "role": "pm"}})):
-        with pytest.raises(GymError) as refused:
-            _settle(project, run, episode, body, actor)
-        assert refused.value.code == "FORBIDDEN", "only the project's SME reviewer, through Authoring (403)"
-    with pytest.raises(GymError):
-        _settle(project, run, episode, {**settle, "step_key": "1"})
-    done = _settle(project, run, episode, settle)
+    with pytest.raises(GymError) as viewer:
+        with system_scope(project["ws"]) as c:
+            service.send_judged_to_sme(Ctx(c, {"id": project["ws"]}, Actor("v", "person", "Viewer", "viewer")),
+                                       run["id"])
+    assert viewer.value.code == "FORBIDDEN"
     with system_scope(project["ws"]) as c:
+        made = service.send_judged_to_sme(Ctx(c, {"id": project["ws"]}, ADMIN), run["id"])
+        batch_id = made["batch_id"]
+        pushed = c.execute("SELECT payload FROM infra.outbox WHERE topic='forge.run_review' AND key=%s",
+                           (batch_id,)).fetchone()["payload"]["data"]
+        assert service.judged_points_waiting(c, project["ws"], run) == [], "a point is sent once"
+    item_id = f"{episode['id']}:2:R-FLAG@1"
+    assert made["items"] == 1 and pushed["schema"] == "rlgym.sme-review-package.v1"
+    assert pushed["_path"].endswith("/run-reviews") and pushed["tasks"][0]["task_id"] == "task-1"
+    sent_item = pushed["tasks"][0]["episodes"][0]
+    assert sent_item["item_id"] == item_id and sent_item["kind"] == "judged_point"
+    assert sent_item["judged_point"] == {"step_key": "2", "step_name": "Decide", "rule_id": "R-FLAG", "version": 1,
+                                         "point": "whether the reason fits",
+                                         "agent_text": RECORDS["2"]["rationale"] + " Batch case."}
+    assert "expected" not in json.dumps(pushed), "no answer is sent"
+
+    decision = {"item_id": item_id, "decision": "met", "verdict": "met", "criterion_id": "R-FLAG@1",
+                "rationale": "The reason fits.", "decided_by": "Scratch SME Reviewer"}
+    body = {"schema": "rlgym.sme-decisions.v1", "decisions": [decision]}
+    with pytest.raises(GymError):  # not sent yet
+        with system_scope(project["ws"]) as c:
+            sme.receive_decisions(c, project["ws"], AUTHORING, batch_id, body)
+    with system_scope(project["ws"]) as c:
+        sme.sent(c, project["ws"], batch_id, {"forge_batch_ref": "fb-1"})
+    for bad in ({**decision, "decision": "agent_failure", "verdict": None}, {**decision, "criterion_id": "R-X@1"},
+                {**decision, "verdict": "not_met"}, {**decision, "rationale": " "}):
+        with pytest.raises(GymError):
+            with system_scope(project["ws"]) as c:
+                sme.receive_decisions(c, project["ws"], AUTHORING, batch_id, {**body, "decisions": [bad]})
+    with system_scope(project["ws"]) as c:
+        got = sme.receive_decisions(c, project["ws"], AUTHORING, batch_id, body)
         latest = suite_runs.latest_gradings(c, run["id"])[0]
-        who = c.execute("SELECT actor_id, actor_name FROM catalog.zen_judge_settlements WHERE episode_id=%s",
+        who = c.execute("SELECT actor_id, actor_name, met FROM catalog.zen_judge_settlements WHERE episode_id=%s",
                         (episode["id"],)).fetchone()
-    assert done == {"settled": True, "completed": True}
+        state = c.execute("SELECT state FROM results.sme_review_batches WHERE id=%s", (batch_id,)).fetchone()["state"]
+    assert got == {"batch_id": batch_id, "state": "decided", "cases_completed": 1}
     assert latest["grading_version"] == 2 and latest["outcome"]["counted"] is True and latest["outcome"]["passed"]
-    assert "pending_judge" not in latest["outcome"]
-    assert who["actor_id"] == "sme-7" and who["actor_name"].startswith("Scratch SME Reviewer")
+    assert who["met"] is True and who["actor_name"] == "Scratch SME Reviewer (SME reviewer, in Authoring)"
+    assert state == "decided"
+    with pytest.raises(GymError):  # each decision is final
+        with system_scope(project["ws"]) as c:
+            sme.receive_decisions(c, project["ws"], AUTHORING, batch_id,
+                                  {**body, "decisions": [{**decision, "decision": "not_met", "verdict": "not_met"}]})
 
 
-def test_only_points_the_judge_left_undecided_can_be_settled(project, monkeypatch):
-    """Re-check 2: a step waiting because the judge did not answer at all is the judge's to score, not the SME's."""
+def test_only_points_the_judge_left_undecided_go_to_the_sme(project, monkeypatch):
+    """A step waiting because the judge did not answer at all is the judge's to score: nothing goes to the SME."""
     from anvil.rlgym.judge.providers import MockJudge
     from anvil.rlgym.suite_runs import service as suite_runs
 
@@ -705,20 +730,13 @@ def test_only_points_the_judge_left_undecided_can_be_settled(project, monkeypatc
         def complete(self, system, user):
             raise RuntimeError("the judge is not reachable")
 
-    _calibrate(project)
-    _run_fixture(project, monkeypatch)
-    run, episode = _real_run(project)
+    run, _, first = _pending_case(project, monkeypatch, {f: Down(f) for f in suite_runs.MOCK_JUDGES}, "Down case.")
+    assert first["outcome"]["pending_judge"] == ["2"]
     with system_scope(project["ws"]) as c:
-        monkeypatch.setattr(service, "_bank_case", lambda release, pinned: case(pinned["case_id"], tax_id=None))
-        down = {f: Down(f) for f in suite_runs.MOCK_JUDGES}
-        fresh = {**RECORDS, "2": {**RECORDS["2"], "rationale": RECORDS["2"]["rationale"] + " Down case."}}
-        result = suite_runs._library_result(c, project["ws"], run, episode, {"outputs": fresh},
-                                            {"outcome": {"critical_failures": [], "finished": True}, "checks": {}},
-                                            "anthropic", down, 1)
-    assert result["outcome"]["pending_judge"] == ["2"]
-    with pytest.raises(GymError) as refused:
-        _settle(project, run, episode, {"step": "2", "rule": "R-FLAG@1", "met": True, "reason": "x", "sme": SME})
-    assert "undecided" in refused.value.message
+        assert service.judged_points_waiting(c, project["ws"], run) == []
+        with pytest.raises(GymError) as refused:
+            service.send_judged_to_sme(Ctx(c, {"id": project["ws"]}, ADMIN), run["id"])
+    assert "No judged point" in refused.value.message
 
 
 def test_a_library_grading_error_fails_only_its_case(project, monkeypatch):
@@ -750,18 +768,3 @@ def test_judged_parts_join_make_ready_as_judge_items(project):
     document = readiness._document(project["pid"], {"name": "Decide", "rule_refs": []}, [], {}, items[0])
     assert document["rule_only"] is True and [p["id"] for p in document["points"]] == ["R-FLAG@1"]
     assert readiness.rule_refs(items[0]["judge_points"]) == {"R-FLAG@1"}
-
-
-
-def test_no_disagreement_is_pushed_without_the_projects_export(project, monkeypatch):
-    """Authoring places a push only through an export it sent: without one nothing is pushed, the case keeps waiting."""
-    monkeypatch.setattr(service, "_run_export", lambda ctx, run: None)
-    rolled = {"judge_requests": [{"step": "2", "undecided": ["R-FLAG@1"],
-                                  "points": [{"rule": "R-FLAG@1", "point": "whether the reason fits"}]}]}
-    episode = {"id": uuid4(), "case_id": "n1"}
-    with system_scope(project["ws"]) as c:
-        service.queue_disagreements(Ctx(c, {"id": project["ws"], "slug": "zen"}, None), {"id": uuid4(),
-                                    "project_id": project["pid"]}, episode, rolled, {}, PLAN)
-        n = c.execute("SELECT count(*) AS n FROM infra.outbox WHERE topic='forge.judge_disagreement' AND key=%s",
-                      (f"{episode['id']}:2",)).fetchone()["n"]
-    assert n == 0

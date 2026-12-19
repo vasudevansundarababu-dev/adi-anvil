@@ -530,7 +530,6 @@ DESTINATIONS = {
     "forge.export_receipt": ("forge", "/api/v1/integrations/rl-gym/export-receipts"),
     "forge.v4_export_receipt": ("forge", "/api/v1/integrations/rl-gym/export-receipts"),
     "forge.setup_send_back": ("forge", "/api/v1/integrations/rl-gym/setup-send-backs"),
-    "forge.judge_disagreement": ("forge", "/api/v1/integrations/rl-gym/judge-disagreements"),
 }
 
 
@@ -588,7 +587,7 @@ def deliver(row):
             and not body.get("_base")
             and path == DESTINATIONS["forge.export_receipt"][1]
         )
-        or row["topic"] in ("forge.setup_send_back", "forge.judge_disagreement"),
+        or row["topic"] == "forge.setup_send_back",
     )
     if row["topic"] == "forge.setup_send_back":
         # "Send back to Setup" (adi.rlgym.setup-send-back.v1): one id per send-back, so a retry is the same message.

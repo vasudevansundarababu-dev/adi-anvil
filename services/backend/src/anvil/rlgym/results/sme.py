@@ -302,6 +302,10 @@ def receive_decisions(c, ws, actor, batch_id, body):
         "schema must be rlgym.sme-decisions.v1",
     )
     b = _batch(c, ws, batch_id)
+    if b.get("v4_run_id"):  # judged points of a V4 suite run (kind judged_point): met or not_met
+        from anvil.rlgym.zen_grading import service as zen_grading
+
+        return zen_grading.receive_judged_decisions(c, ws, actor, b, body)
     require(
         b["state"] in ("sent", "in_review", "decided"),
         "CONFLICT",
@@ -917,6 +921,9 @@ def _validation(c, link, item):
 
 def batch_view(c, ws, batch_id):
     b = _batch(c, ws, batch_id)
+    if b.get("v4_run_id"):  # judged points of a V4 suite run
+        items = c.execute("SELECT * FROM results.sme_review_items WHERE batch_id=%s ORDER BY id", (batch_id,)).fetchall()
+        return {**b, "items": items}
     items = c.execute(
         """SELECT i.*, e.system_id, e.system_version, e.case_id, e.attempt, s.score, s.passed
            FROM results.sme_review_items i JOIN runs.episodes e ON e.id=i.episode_id
