@@ -335,6 +335,12 @@ def _advance(job):
     dataset_ready = bool(proof and all(
         case.get("proof_sha256") for case in proof["receipt"]["cases"]
     ))
+    # Deterministic grading from the bank's library: an unapproved sort, a failed rule table or a fact the rules
+    # need with no source in the project's fact map blocks Make evals ready, with the reason.
+    from anvil.rlgym.zen_grading import service as zen_grading
+
+    with system_scope(job["workspace_id"]) as c:
+        work += zen_grading.blockers(c, job["workspace_id"], job["project_id"]) or []
     work = [row for row in work if row.get("status") != "Ready"]
     ready = dataset_ready and not work
     receipt = {

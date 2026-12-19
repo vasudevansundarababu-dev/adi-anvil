@@ -712,6 +712,22 @@ def routes():
                 ctx, pid, action, body, key
             )), request)
 
+    @r.get(W + "/projects/{pid}/zen-grading")
+    def zen_grading_status(ws: str, pid: str, request: Request):
+        from anvil.rlgym.zen_grading import service as zen_grading
+
+        with scope(request, ws) as ctx:
+            require(ctx.actor.profile in ("admin", "rl_engineer"), "FORBIDDEN", "RL Admin or RL Engineer only")
+            return ok(zen_grading.status(ctx, pid), request)
+
+    @r.post(W + "/projects/{pid}/zen-grading/{action}")
+    def zen_grading_action(ws: str, pid: str, action: str, request: Request, body: dict):
+        from anvil.rlgym.zen_grading import service as zen_grading
+
+        with scope(request, ws) as ctx:
+            require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
+            return ok(idempotent(ctx, request, body, lambda: zen_grading.act(ctx, pid, action, body)), request)
+
     @r.get(W + "/catalog/contracts")
     def contracts(ws: str, request: Request):
         with scope(request, ws, services=STUDIO) as ctx:

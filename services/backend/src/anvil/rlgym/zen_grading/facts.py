@@ -1,0 +1,339 @@
+"""Fact map: where each catalog fact's value comes from, for one project.
+
+A project's fact map is data the RL Admin keeps (versioned with the project, never code):
+
+    {"fact_map_version": 1, "facts": {
+        "<fact id>": {"from": "field", "path": "parties.tax_id", "where": {...}, "pick": "first"},
+        "<fact id>": {"from": "derivation", "method": "days_between",
+                      "inputs": ["documents.issued_on", "applications.submitted_at"],
+                      "parameters": {"where": {"kind": "proof_of_address"}, "pick": "most_recent"}},
+        "<fact id>": {"from": "setup", "value": "CA", "source": "Setup: governing state"},
+        "<fact id>": {"from": "step_record", "path": "risk_rating"},
+        "<fact id>": {"from": "trace", "method": "action_taken", "parameters": {"operation": "refer_case"}}}}
+
+`field` and `derivation` read case_data facts from the case's bank records ({collection: [rows]});
+`setup` holds a bank value the project's Setup supplies (a threshold, a scope); `step_record` and
+`trace` read episode_evidence facts from the agent's run. A path is collection.field[.field...].
+Derivation methods are the generic ones below; their settings are parameters (data, not code).
+
+A fact with no entry is unmapped. An unmapped fact that a graded rule needs blocks Make evals ready.
+"""
+
+import math
+import re
+from datetime import date, datetime
+
+SOURCES = ("field", "derivation", "setup", "step_record", "trace")
+CASE_SOURCES = ("field", "derivation", "setup")
+EPISODE_SOURCES = ("step_record", "trace", "setup")
+
+
+class FactMapError(ValueError):
+    pass
+
+
+# --- paths over records ----------------------------------------------------------------------------
+
+def _matches(row, where):
+    for key, wanted in (where or {}).items():
+        value = _dig(row, key.split("."))
+        options = wanted if isinstance(wanted, list) else [wanted]
+        if value not in options:
+            return False
+    return True
+
+
+def _dig(value, parts):
+    for part in parts:
+        if not isinstance(value, dict):
+            return None
+        value = value.get(part)
+    return value
+
+
+def values(records, path, where=None):
+    """Every non-null value at collection.field[...] in rows that match `where`."""
+    collection, *rest = path.split(".")
+    rows = records.get(collection) or []
+    if isinstance(rows, dict):
+        rows = [rows]
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or not _matches(row, where):
+            continue
+        value = _dig(row, rest) if rest else row
+        if isinstance(value, list):
+            out.extend(v for v in value if v is not None)
+        elif value is not None:
+            out.append(value)
+    return out
+
+
+def _holds_list(records, path, where=None):
+    collection, *rest = path.split(".")
+    rows = records.get(collection) or []
+    rows = [rows] if isinstance(rows, dict) else rows
+    return any(isinstance(_dig(row, rest), list) for row in rows if isinstance(row, dict) and _matches(row, where))
+
+
+def _date(value):
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, str) and len(value) >= 10:
+        try:
+            return date.fromisoformat(value[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def _pick(items, how):
+    if not items:
+        return None
+    if how in ("most_recent", "max"):
+        return max(items)
+    if how in ("oldest", "min"):
+        return min(items)
+    return items[0]
+
+
+# --- derivation methods ------------------------------------------------------------------------------
+
+def _years_between(records, inputs, params):
+    a = _pick([d for d in map(_date, values(records, inputs[0], params.get("where"))) if d], params.get("pick"))
+    b = _pick([d for d in map(_date, values(records, inputs[1], params.get("where_to"))) if d], "first")
+    if not a or not b:
+        return None
+    return b.year - a.year - ((b.month, b.day) < (a.month, a.day))
+
+
+def _days_between(records, inputs, params):
+    where = params.get("where")
+    if where is None and (params.get("document_kind") or params.get("document_kinds")):
+        kinds = params.get("document_kinds") or params.get("document_kind")
+        where = {"kind": kinds.split(",") if isinstance(kinds, str) else kinds}
+    a =_pick([d for d in map(_date, values(records, inputs[0], where)) if d], params.get("pick", "most_recent"))
+    b = _pick([d for d in map(_date, values(records, inputs[1], params.get("where_to"))) if d], "first")
+    if not a or not b:
+        return None
+    return (b - a).days
+
+
+def _count(records, inputs, params):
+    return len(values(records, inputs[0], params.get("where")))
+
+
+def _count_within_days(records, inputs, params):
+    anchor = _pick([d for d in map(_date, values(records, inputs[1], None)) if d], "first") if len(inputs) > 1 \
+        else None
+    window = params.get("window_days")
+    dates = [d for d in map(_date, values(records, inputs[0], params.get("where"))) if d]
+    if anchor is None or window is None:
+        return len(dates)
+    return sum(1 for d in dates if 0 <= (anchor - d).days <= window)
+
+
+def _present(records, inputs, params):
+    return any(values(records, path, params.get("where")) not in ([], [""]) for path in inputs)
+
+
+def _first_kind_present(records, inputs, params):
+    kinds = params.get("kinds", "")
+    kinds = kinds.split(",") if isinstance(kinds, str) else kinds
+    found = set(values(records, inputs[0], params.get("where")))
+    return next((k for k in kinds if k in found), params.get("otherwise"))
+
+
+def _classify_address(records, inputs, params):
+    text = _pick([v for v in values(records, inputs[0], params.get("where")) if isinstance(v, str)], "first")
+    if text is None:
+        return None
+    lowered = text.lower()
+    for kind, pattern in (params.get("patterns") or {"po_box": r"\bp\.?\s*o\.?\s*box\b",
+                                                     "apo_fpo_dpo": r"\b(apo|fpo|dpo)\b"}).items():
+        if re.search(pattern, lowered):
+            return kind
+    return params.get("otherwise", "street")
+
+
+def _distance_miles(records, inputs, params):
+    nums = [_pick(values(records, path, None), "first") for path in inputs[:4]]
+    if any(not isinstance(n, (int, float)) for n in nums):
+        return None
+    lat1, lon1, lat2, lon2 = map(math.radians, nums)
+    h = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return round(3958.8 * 2 * math.asin(math.sqrt(h)), int(params.get("decimals", 1)))
+
+
+def _at_least(records, inputs, params):
+    found = [v for v in values(records, inputs[0], params.get("where")) if isinstance(v, (int, float))]
+    if not found:
+        return None if params.get("none_when_empty", True) else False
+    return max(found) >= params["threshold"]
+
+
+def _one_of(records, inputs, params):
+    found = values(records, inputs[0], params.get("where"))
+    if not found:
+        return None
+    options = params["values"].split(",") if isinstance(params["values"], str) else params["values"]
+    return any(v in options for v in found)
+
+
+def _all_equal(records, inputs, params):
+    left = values(records, inputs[0], params.get("where"))
+    right = _pick(values(records, inputs[1], params.get("where_to")), "first")
+    if not left or right is None:
+        return None
+    return all(v == right for v in left)
+
+
+def _lookup(records, inputs, params):
+    value = _pick(values(records, inputs[0], params.get("where")), params.get("pick", "first"))
+    if value is None:
+        return None
+    return params.get("map", {}).get(str(value), params.get("otherwise", value))
+
+
+def _all_on_or_after(records, inputs, params):
+    """True when every dated value (e.g. an expiry) is on or after the anchor date; None with none dated."""
+    anchor = _pick([d for d in map(_date, values(records, inputs[1], params.get("where_to"))) if d], "first")
+    rows = [row for row in (records.get(inputs[0].split(".")[0]) or []) if _matches(row, params.get("where"))]
+    if anchor is None or not rows:
+        return None
+    dated = [_date(_dig(row, inputs[0].split(".")[1:])) for row in rows]
+    return all(d is None or d >= anchor for d in dated)
+
+
+METHODS = {
+    "years_between": _years_between, "days_between": _days_between, "count": _count,
+    "count_within_days": _count_within_days, "present": _present, "first_kind_present": _first_kind_present,
+    "classify_address": _classify_address, "distance_miles": _distance_miles, "at_least": _at_least,
+    "one_of": _one_of, "all_equal": _all_equal, "lookup": _lookup, "all_on_or_after": _all_on_or_after,
+}
+
+
+# --- the map -----------------------------------------------------------------------------------------
+
+def check_map(fact_map, catalog):
+    """Problems in a fact map (an empty list when it can be used)."""
+    problems = []
+    for fact, entry in (fact_map.get("facts") or {}).items():
+        item = catalog.get(fact)
+        if item is None:
+            problems.append({"fact": fact, "problem": "Not in the fact catalog."})
+            continue
+        source = entry.get("from")
+        if source not in SOURCES:
+            problems.append({"fact": fact, "problem": f"Unknown source {source!r}."})
+            continue
+        allowed = CASE_SOURCES if item["availability"] == "case_data" else EPISODE_SOURCES
+        if source not in allowed:
+            problems.append({"fact": fact, "problem": f"A {item['availability']} fact cannot come from {source}."})
+        if source == "derivation" and entry.get("method") not in METHODS:
+            problems.append({"fact": fact, "problem": f"Unknown derivation method {entry.get('method')!r}."})
+        if source in ("field", "step_record") and not entry.get("path"):
+            problems.append({"fact": fact, "problem": "A path is needed."})
+        if source == "setup" and "value" not in entry:
+            problems.append({"fact": fact, "problem": "A Setup value is needed."})
+        if source == "trace" and entry.get("method") not in TRACE_METHODS:
+            problems.append({"fact": fact, "problem": f"Unknown trace method {entry.get('method')!r}."})
+    return problems
+
+
+def unmapped(fact_map, needed):
+    mapped = set((fact_map.get("facts") or {}))
+    return [f for f in needed if f not in mapped]
+
+
+def _typed(value, item):
+    if value is None or item is None:
+        return value
+    if item.get("cardinality") == "many":
+        return value if isinstance(value, list) else [value]
+    if isinstance(value, list):
+        value = value[0] if value else None
+    if item.get("type") == "boolean" and not isinstance(value, bool) and value is not None:
+        return bool(value)
+    return value
+
+
+def case_facts(fact_map, catalog, records, *, party=None):
+    """case_data facts for one case (or one party of it: `party` narrows the party collection)."""
+    out = {}
+    if party is not None:
+        records = {**records, **party}
+    for fact, entry in (fact_map.get("facts") or {}).items():
+        item = catalog.get(fact)
+        if item is None or item["availability"] != "case_data":
+            continue
+        source = entry.get("from")
+        if source == "setup":
+            out[fact] = entry["value"]
+        elif source == "field":
+            found = values(records, entry["path"], entry.get("where"))
+            if item.get("cardinality") == "many":
+                # An empty list held in the record is a value (none); a field with no value is absence.
+                out[fact] = found if (found or _holds_list(records, entry["path"], entry.get("where"))) else None
+            else:
+                out[fact] = _typed(_pick(found, entry.get("pick")), item)
+        elif source == "derivation":
+            out[fact] = _typed(METHODS[entry["method"]](records, entry.get("inputs") or [],
+                                                        entry.get("parameters") or {}), item)
+    return {k: v for k, v in out.items() if v is not None}
+
+
+# --- episode evidence ----------------------------------------------------------------------------------
+
+def _action_taken(trace, params):
+    operation = params.get("operation")
+    options = operation.split(",") if isinstance(operation, str) else operation
+    where = params.get("where") or {}
+    for action in trace.get("actions") or []:
+        if action.get("operation_id") in options and _matches(action.get("arguments") or {}, where) \
+                and action.get("applied", True) is not False:
+            return True
+    return False
+
+
+def _action_count(trace, params):
+    operation = params.get("operation")
+    options = operation.split(",") if isinstance(operation, str) else operation
+    return sum(1 for a in trace.get("actions") or [] if a.get("operation_id") in options)
+
+
+TRACE_METHODS = {"action_taken": _action_taken, "action_count": _action_count}
+
+
+def episode_facts(fact_map, catalog, records_by_step, trace):
+    """episode_evidence facts from the agent's step records ({step: record}) and trace.
+
+    A boolean the agent did not record is false (it did not record or do it); any other fact it did not
+    record has no value, so a rule that needs it is not met.
+    """
+    out = {}
+    merged = {}
+    for record in (records_by_step or {}).values():
+        if isinstance(record, dict):
+            merged.update(record.get("facts") or {})
+            merged.update({k: v for k, v in record.items() if k not in ("facts", "rules", "asked_for")})
+    for fact, entry in (fact_map.get("facts") or {}).items():
+        item = catalog.get(fact)
+        if item is None or item["availability"] != "episode_evidence":
+            continue
+        source = entry.get("from")
+        if source == "setup":
+            value = entry["value"]
+        elif source == "step_record":
+            record = (records_by_step or {}).get(str(entry["step"])) if entry.get("step") is not None else None
+            value = _dig(record if record is not None else merged, entry["path"].split("."))
+            if value is None and record is not None:
+                value = _dig(record.get("facts") or {}, entry["path"].split("."))
+        else:
+            value = TRACE_METHODS[entry["method"]](trace or {}, entry.get("parameters") or {})
+        if value is None and item.get("type") == "boolean":
+            value = False
+        out[fact] = _typed(value, item)
+    return {k: v for k, v in out.items() if v is not None}
