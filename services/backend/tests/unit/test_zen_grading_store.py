@@ -284,7 +284,7 @@ BRIEF = {"revision": 2, "content_sha256": "b" * 64, "confirmed": {"by": "Fixture
               "Decide": {"meaning": "", "findingValues": ["Approve", "Refuse"], "values": []}},
     "routing": {"timeZone": "America/Chicago"}}}
 ASKS = [{"schema_version": "adi.forge.coverage-situation.v1", "task_id": "t-1", "situation": 1, "cases": 2,
-         "note": "Minors with a guardian.", "facts": [{"fact": "guardian_present", "value": True}]}]
+         "facts": [{"fact": "guardian_present", "value": True}]}]
 
 
 def test_export_arrival_takes_library_brief_and_requests(project):

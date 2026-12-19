@@ -727,8 +727,9 @@ def export_brief(document):
 
 
 def export_data_requests(document):
-    """The SME's data requests in the export (adi.forge.coverage-situation.v1): a situation as fact = value and a
-    number of cases. Listed for the RL Admin, who sends them to Data Studio (principle 11)."""
+    """The SME's data requests in the export (adi.forge.coverage-situation.v1): a situation as fact = value (a date fact
+    may be a range {from, to}) and a number of cases; no free text. Listed for the RL Admin, who sends them to Data
+    Studio (principle 11)."""
     out = []
     for item in (document or {}).get("data_requests") or []:
         if not isinstance(item, dict) or item.get("schema_version") != "adi.forge.coverage-situation.v1":
@@ -736,7 +737,7 @@ def export_data_requests(document):
         pairs = [{"fact": f.get("fact"), "value": f.get("value")} for f in item.get("facts") or []
                  if isinstance(f, dict) and f.get("fact")]
         out.append({"task_id": item.get("task_id"), "situation": item.get("situation"), "facts": pairs,
-                    "cases": item.get("cases"), "note": str(item.get("note") or "")[:500], "source": "authoring"})
+                    "cases": item.get("cases"), "source": "authoring"})  # coverage carries no free text
     return out
 
 

@@ -35,8 +35,29 @@ def prompt(text, allowed):
     return "FACTS\n" + "\n".join(lines) + "\n\nDESCRIPTION\n" + text
 
 
+def _date(text):
+    from datetime import date
+
+    if not isinstance(text, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text.strip()):
+        raise ScenarioError("not a date (YYYY-MM-DD)")
+    try:
+        return date.fromisoformat(text.strip()).isoformat()
+    except ValueError:
+        raise ScenarioError("not a real date") from None
+
+
 def _typed(value, fact):
     kind = fact["type"]
+    if kind == "date":
+        # A date fact takes one date or a range {"from", "to"} (Authoring's coverage situations, 20 Dec).
+        if isinstance(value, dict):
+            if set(value) != {"from", "to"}:
+                raise ScenarioError("a date range has exactly 'from' and 'to'")
+            start, end = _date(value["from"]), _date(value["to"])
+            if start > end:
+                raise ScenarioError("a date range must not end before it starts")
+            return {"from": start, "to": end}
+        return _date(value)
     if kind == "boolean":
         if isinstance(value, bool):
             return value
@@ -147,7 +168,10 @@ def describe(situation, catalog):
     for entry in situation["facts"]:
         label = (catalog[entry["fact"]].get("label") or entry["fact"]).rstrip(".")
         value = entry["value"]
-        value = "yes" if value is True else "no" if value is False else str(value).replace("_", " ")
+        if isinstance(value, dict):
+            value = f"from {value['from']} to {value['to']}"
+        else:
+            value = "yes" if value is True else "no" if value is False else str(value).replace("_", " ")
         parts.append(f"{label}: {value}")
     text = "Cases where " + "; ".join(parts) + "."
     if situation.get("note"):

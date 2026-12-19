@@ -32,8 +32,9 @@ type NamedValue = { name: string; value: unknown; unit: string; source: string }
 type BriefStep = { meaning: string; finding_values: string[]; named_values: NamedValue[]; not_in_sop: boolean };
 type Step = { key: string; name?: string; rules: string[]; finding: Finding; outcome?: boolean; asks?: string | null;
   graded: number; judged: number; no_rules: boolean; brief?: BriefStep | null; values_not_in_brief?: string[] };
-type ExportRequest = { task_id: string | null; situation: number | null; facts: { fact: string; value: string | number | boolean }[];
-  cases: number; note: string; problems?: string[]; sent?: boolean };
+type FactValue = string | number | boolean | { from: string; to: string };
+type ExportRequest = { task_id: string | null; situation: number | null; facts: { fact: string; value: FactValue }[];
+  cases: number; problems?: string[]; sent?: boolean };
 type ExportIntake = { arrived: string | null; taken: string | null; current?: boolean; by?: string; at?: string;
   result?: { library: 'read' | 'unchanged' | 'refused' | 'none'; message?: string; passed?: number; tables?: number;
     steps?: number; data_requests?: number; plan?: { carried: boolean; from_version?: number; version?: number; dropped?: string[]; message?: string } };
@@ -469,7 +470,7 @@ function FactsView({ s, admin, busy, act }: ViewProps) {
 }
 
 type Proposed = { fact: string; label: string; value: string | number | boolean; quote: string };
-type Situation = { facts: { fact: string; value: string | number | boolean }[]; cases: number; case_kind: string; note?: string;
+type Situation = { facts: { fact: string; value: FactValue }[]; cases: number; case_kind: string; note?: string;
   source?: 'authoring'; task_id?: string | null };
 
 function ValueControl({ id, fact, value, onChange }: { id: string; fact?: ScenarioFact; value: string | number | boolean;
@@ -568,16 +569,17 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
     </>}
     {(s.export_requests ?? []).length > 0 && <Table title="Data requests from Authoring (the SME's)" emptyText="None."
       rows={(s.export_requests ?? []).map((r, k) => ({ id: String(k), values: {
-        facts: r.facts.map((f) => `${(byId[f.fact]?.label ?? f.fact).replace(/[.]$/, '')}: ${f.value === true ? 'yes' : f.value === false ? 'no' : String(f.value)}`).join('; '),
-        cases: r.cases, note: r.note || '—', state: r.sent ? 'Sent to Data Studio' : r.problems?.length ? r.problems.join('; ') : 'Not sent yet' } }))}
+        facts: r.facts.map((f) => `${(byId[f.fact]?.label ?? f.fact).replace(/[.]$/, '')}: ${f.value === true ? 'yes' : f.value === false ? 'no'
+          : typeof f.value === 'object' ? `from ${f.value.from} to ${f.value.to}` : String(f.value)}`).join('; '),
+        cases: r.cases, state: r.sent ? 'Sent to Data Studio' : r.problems?.length ? r.problems.join('; ') : 'Not sent yet' } }))}
       columns={[{ id: 'facts', label: 'Situation', searchable: true }, { id: 'cases', label: 'Cases', number: true },
-        { id: 'note', label: 'SME note' }, { id: 'state', label: 'State' }]}
+        { id: 'state', label: 'State' }]}
       draw={(row, column) => column.id === 'state'
         ? <StatusPill look={row.values.state === 'Sent to Data Studio' ? 'good' : row.values.state === 'Not sent yet' ? 'proposed' : 'problem'}>{String(row.values.state)}</StatusPill> : undefined}
       rowActions={admin && kind ? [{ label: 'Add to the request below', onAction: (row) => {
         const r = (s.export_requests ?? [])[Number(row.id)];
         if (r && kind && !r.problems?.length) setSituations([...situations, { facts: r.facts, cases: r.cases, case_kind: kind,
-          note: r.note, source: 'authoring', task_id: r.task_id }]);
+          source: 'authoring', task_id: r.task_id }]);
       } }] : undefined}
       note="Made by the SME in Authoring and carried by the export. Choose the case kind below first; then add it to the request and send it. Data Studio marks it as from Authoring." />}
     <h4>New data request · situations</h4>
@@ -600,6 +602,9 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
   </>;
 }
 
+const valueText = (v: FactValue) => (v === true ? 'yes' : v === false ? 'no'
+  : typeof v === 'object' ? `from ${v.from} to ${v.to}` : String(v));
+
 function SituationEditor({ n, situation, facts, onChange, onRemove }: { n: number; situation: Situation; facts: ScenarioFact[];
   onChange: (s: Situation) => void; onRemove: () => void }) {
   const byId = Object.fromEntries(facts.map((f) => [f.id, f]));
@@ -609,7 +614,7 @@ function SituationEditor({ n, situation, facts, onChange, onRemove }: { n: numbe
     <h5>Situation {n} · {situation.case_kind} · {situation.cases} cases</h5>
     <Table title={`Facts of situation ${n}`} emptyText="Add at least one fact."
       rows={situation.facts.map((f, k) => ({ id: String(k), values: { fact: byId[f.fact]?.label ?? f.fact,
-        value: f.value === true ? 'yes' : f.value === false ? 'no' : String(f.value) } }))}
+        value: valueText(f.value) } }))}
       columns={[{ id: 'fact', label: 'Fact' }, { id: 'value', label: 'Value' }]}
       rowActions={[{ label: 'Remove', onAction: (row) => onChange({ ...situation, facts: situation.facts.filter((_, k) => String(k) !== row.id) }) }]} />
     <PickList id={`fact-${n}`} label="Add a fact" value={pick} onChange={(v) => { setPick(v); setDraft(null); }}

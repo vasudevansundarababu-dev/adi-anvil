@@ -352,3 +352,27 @@ def test_export_brief_and_requests_are_read_generically():
     assert fmap["facts"]["limit_days"]["source"] == "Setup brief: Limit (days)" and len(filled) == 2
     kept, _ = service.fill_from_brief({"facts": {}, "calendar": {"time_zone": "UTC"}}, brief, catalog)
     assert kept["calendar"]["time_zone"] == "UTC", "the map's own time zone stays"
+
+
+def test_coverage_situations_carry_no_free_text_and_take_date_ranges():
+    """Authoring's export (20 Dec): a data request has no note, and a date fact's value may be a range {from, to}."""
+    from anvil.rlgym.zen_grading import scenario, service
+
+    asks = service.export_data_requests({"data_requests": [
+        {"schema_version": "adi.forge.coverage-situation.v1", "task_id": "t", "situation": 1, "cases": 2,
+         "facts": [{"fact": "opened_on", "value": {"from": "2026-01-01", "to": "2026-03-31"}}],
+         "note": "an older export's free text is not carried"}]})
+    assert "note" not in asks[0] and asks[0]["facts"][0]["value"] == {"from": "2026-01-01", "to": "2026-03-31"}
+    date_fact = {"type": "date"}
+    assert scenario._typed({"from": "2026-01-01", "to": "2026-03-31"}, date_fact) == {"from": "2026-01-01",
+                                                                                     "to": "2026-03-31"}
+    assert scenario._typed("2026-02-01", date_fact) == "2026-02-01"
+    for bad in ({"from": "2026-04-01", "to": "2026-03-31"}, {"from": "2026-01-01"}, "2026-02-30", "soon",
+                {"from": "2026-01-01", "to": "2026-02-01", "x": 1}):
+        with pytest.raises(scenario.ScenarioError):
+            scenario._typed(bad, date_fact)
+    with pytest.raises(scenario.ScenarioError):
+        scenario._typed({"from": "2026-01-01", "to": "2026-03-31"}, {"type": "string"})
+    words = scenario.describe({"facts": [{"fact": "opened_on", "value": {"from": "2026-01-01", "to": "2026-03-31"}}]},
+                              {"opened_on": {"label": "Account opened on"}})
+    assert words == "Cases where Account opened on: from 2026-01-01 to 2026-03-31."
