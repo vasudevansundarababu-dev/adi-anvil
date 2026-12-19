@@ -23,7 +23,7 @@ import { Failure, Loading, useData, useGym } from './ui';
 type Predicate = Record<string, unknown> | null;
 type FindingCondition = { status?: string; scope?: string; fact?: string; op?: string; value?: unknown };
 type Finding = { rules: { when: FindingCondition[]; value: string | null }[]; otherwise: string | null };
-type SendBackItem = { kind: 'step' | 'finding_value' | 'step_meaning'; step_key: string; step_name?: string; value?: string; note?: string };
+type SendBackItem = { part: 'meaning' | 'finding_values' | 'values' | 'sop'; step_key: string; step_name?: string; note?: string };
 type SendBack = { send_back_id: string; reason: string; items: SendBackItem[]; setup_revision: number; by: string; at: string;
   delivery: 'delivered' | 'refused' | 'retrying' | 'queued'; delivery_error: string | null; state: 'waiting' | 'answered';
   answered: { export_sha256: string; at: string } | null };
@@ -163,11 +163,13 @@ const short = (sha?: string | null) => (sha ? sha.slice(0, 12) : '—');
 function ExportPanel({ s, admin, busy, act }: ViewProps) {
   const e = s.export;
   if (!e) return s.library ? null
-    : <Message kind="information" title="No Authoring export has arrived for this project yet. The library, the Setup brief and the SME's data requests are taken from it when it arrives." />;
+    : <Message kind="information" title="No Authoring export has arrived for this project yet. When one arrives, take its library, Setup brief and data requests here." />;
   const r = e.result;
   if (!r && !e.arrived) return null;
-  const again = admin && e.arrived && (!e.taken || !e.current || r?.library === 'refused');
-  const said = !r ? `Export ${short(e.arrived)} has arrived; nothing has been taken from it yet.`
+  const again = admin && e.arrived && (!e.taken || !e.current || e.result?.library === 'refused');
+  const fresh = Boolean(e.arrived && (!e.taken || !e.current));
+  const said = fresh ? `New export arrived (${short(e.arrived)}): take the library, Setup brief and data requests.`
+    : !r ? `Export ${short(e.arrived)}: nothing taken yet.`
     : r.library === 'read' ? `Library read from the Authoring export ${short(e.taken)}: ${r.passed} of ${r.tables} rule tables pass.`
     : r.library === 'unchanged' ? `Authoring export ${short(e.taken)}: the project already has its library.`
     : r.library === 'none' ? `Authoring export ${short(e.taken)} carries no rule library.`
@@ -178,8 +180,9 @@ function ExportPanel({ s, admin, busy, act }: ViewProps) {
   const waiting = (s.send_backs ?? []).filter((b) => b.state === 'waiting');
   return <>
     {waiting.length > 0 && <Message kind="warning" title={`Sent back to Setup: waiting for the PM (${waiting.length} sent back by ${waiting[0].by}, ${when(waiting[0].at)}). When the corrected export arrives, the eval plan moves to its next version and needs approval again.`} />}
-    <Message kind={r?.library === 'refused' ? 'error' : 'information'}
-      title={`${said}${brief}${asks}${carried}${e.by ? ` Taken by ${e.by}, ${when(e.at ?? '')}.` : ''}${e.taken && !e.current ? ` A newer export (${short(e.arrived)}) has arrived.` : ''}`} />
+    <Message kind={fresh ? 'warning' : r?.library === 'refused' ? 'error' : 'information'}
+      title={fresh ? `${said}${e.taken ? ` Last taken: ${short(e.taken)} by ${e.by}, ${when(e.at ?? '')}.` : ''}`
+        : `${said}${brief}${asks}${carried}${e.by ? ` Taken by ${e.by}, ${when(e.at ?? '')}.` : ''}`} />
     {again && <div className="actions"><Button look="main" disabled={busy} onClick={() => act('take-export', {})}>
       {busy ? 'Reading and testing in ZEN…' : 'Take the library, Setup brief and data requests from the arrived export'}</Button></div>}
   </>;
@@ -194,7 +197,7 @@ function findingText(step: Step) {
 function PlanView({ s, admin, busy, act }: ViewProps) {
   const [plan, setPlan] = useState<unknown>(null);
   const [open, setOpen] = useState<string | null>(null);
-  if (!s.library) return <Message kind="information" title="Read the bank's rule library in Rule Studio first." />;
+  if (!s.library) return <Message kind="information" title="No library yet: take the arrived Authoring export above (or, as a fallback, upload a library in the Rule Studio tab)." />;
   const steps = s.steps ?? [];
   const empty = steps.filter((st) => st.no_rules);
   const rules = Object.fromEntries((s.rules ?? []).map((r) => [r.rule, r]));
@@ -228,7 +231,7 @@ function PlanView({ s, admin, busy, act }: ViewProps) {
     {admin && s.plan_id && <SendBackForm s={s} busy={busy} act={act} />}
     {(s.send_backs ?? []).length > 0 && <Table title="Sent back to Setup" emptyText="Nothing sent back."
       rows={(s.send_backs ?? []).map((b) => ({ id: b.send_back_id, values: { when: when(b.at), by: b.by,
-        items: b.items.map((i) => `${i.step_key}. ${i.step_name ?? ''}: ${SEND_KIND[i.kind]}${i.value ? ` “${i.value}”` : ''}`).join('; '),
+        items: b.items.map((i) => `${i.step_key}. ${i.step_name ?? ''}: ${SEND_PART[i.part]}${i.note ? ` (${i.note})` : ''}`).join('; '),
         reason: b.reason, delivery: DELIVERY[b.delivery], state: b.state === 'answered'
           ? `Answered by export ${(b.answered?.export_sha256 ?? '').slice(0, 12)}` : 'Waiting for the PM' } }))}
       columns={[{ id: 'when', label: 'When' }, { id: 'by', label: 'Sent by' }, { id: 'items', label: 'What', searchable: true },
@@ -249,7 +252,7 @@ function PlanView({ s, admin, busy, act }: ViewProps) {
   </>;
 }
 
-const SEND_KIND: Record<string, string> = { step: 'the step', finding_value: 'a finding value', step_meaning: 'the step meaning' };
+const SEND_PART: Record<string, string> = { meaning: 'the step meaning', finding_values: 'the finding values', values: 'the named values', sop: 'the SOP' };
 const DELIVERY: Record<string, string> = { delivered: 'Delivered', refused: 'Refused by Authoring', retrying: 'Retrying', queued: 'Sending' };
 
 /** The RL Admin chooses each finding row's value from the Setup brief's values for the step. Nothing is typed. */
@@ -273,32 +276,28 @@ function FindingChooser({ step, planId, busy, act }: { step: Step; planId: strin
 /** "Send back to Setup": steps, finding values or step meanings go back to the PM in Authoring, with a reason. */
 function SendBackForm({ s, busy, act }: { s: Status; busy: boolean; act: ViewProps['act'] }) {
   const [items, setItems] = useState<SendBackItem[]>([]);
-  const [kind, setKind] = useState<string>('step');
+  const [part, setPart] = useState<string>('finding_values');
   const [step, setStep] = useState('');
-  const [value, setValue] = useState('');
   const [note, setNote] = useState('');
   const [reason, setReason] = useState('');
   const steps = s.steps ?? [];
   const chosen = steps.find((st) => st.key === step);
-  const values = chosen ? [...new Set([...(chosen.brief?.finding_values ?? []), ...chosen.finding.rules.map((r) => r.value),
-    chosen.finding.otherwise].filter((v): v is string => Boolean(v)))] : [];
   return <>
     <h4>Send back to Setup</h4>
-    <p>Send steps, finding values or step meanings back to the PM in Authoring, with your reason. It goes under your
-      name; the project waits for the corrected export, and the eval plan then moves to its next version.</p>
-    <PickList id="send-back-kind" label="What" value={kind} onChange={setKind}
-      choices={[{ value: 'step', label: 'The step' }, { value: 'finding_value', label: 'A finding value' }, { value: 'step_meaning', label: 'The step meaning' }]} />
-    <PickList id="send-back-step" label="Step" value={step} onChange={(v) => { setStep(v); setValue(''); }}
+    <p>Send a step's meaning, finding values, named values or SOP back to the PM in Authoring, with your reason. It goes
+      under your name; the project waits until you take an export whose Setup addresses it, and the eval plan then moves
+      to its next version.</p>
+    <PickList id="send-back-part" label="What" value={part} onChange={setPart}
+      choices={Object.entries(SEND_PART).map(([value, label]) => ({ value, label: label.replace(/^the /, '').replace(/^./, (c) => c.toUpperCase()) }))} />
+    <PickList id="send-back-step" label="Step" value={step} onChange={setStep}
       choices={steps.map((st) => ({ value: st.key, label: `${st.key}. ${st.name ?? ''}` }))} />
-    {kind === 'finding_value' && <PickList id="send-back-value" label="Finding value" value={value} onChange={setValue}
-      choices={values.map((v) => ({ value: v, label: v }))} help="A value of the Setup brief or of the eval plan for this step." />}
-    <TextBox id="send-back-note" label="Note (optional)" value={note} onChange={setNote} />
-    <div className="actions"><Button disabled={!step || (kind === 'finding_value' && !value)} onClick={() => {
-      setItems([...items, { kind: kind as SendBackItem['kind'], step_key: step, step_name: chosen?.name, ...(kind === 'finding_value' ? { value } : {}), ...(note ? { note } : {}) }]);
-      setNote(''); setValue('');
+    <TextBox id="send-back-note" label="Note (optional)" value={note} onChange={setNote} limit={500} />
+    <div className="actions"><Button disabled={!step} onClick={() => {
+      setItems([...items, { part: part as SendBackItem['part'], step_key: step, step_name: chosen?.name, ...(note ? { note } : {}) }]);
+      setNote('');
     }}>Add to what is sent back</Button></div>
-    {items.length > 0 && <ul>{items.map((i, k) => <li key={k}>{i.step_key}. {i.step_name}: {SEND_KIND[i.kind]}{i.value ? ` “${i.value}”` : ''}{i.note ? ` (${i.note})` : ''}</li>)}</ul>}
-    <LongTextBox id="send-back-reason" label="Reason" value={reason} onChange={setReason} limit={2000}
+    {items.length > 0 && <ul>{items.map((i, k) => <li key={k}>{i.step_key}. {i.step_name}: {SEND_PART[i.part]}{i.note ? ` (${i.note})` : ''}</li>)}</ul>}
+    <LongTextBox id="send-back-reason" label="Reason" value={reason} onChange={setReason} limit={4000}
       example="The brief gives Met / Not met / Not applicable, but this step decides between Complete and Incomplete." />
     <div className="actions"><Button look="main" disabled={busy || !items.length || !reason.trim()}
       onClick={async () => { if (await act('send-back', { reason, items: items.map(({ step_name: _n, ...rest }) => rest) })) { setItems([]); setReason(''); } }}>

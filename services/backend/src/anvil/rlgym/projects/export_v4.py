@@ -246,10 +246,7 @@ def pull(ctx, project_id, command, document, *, delivery=False):
         (ws, project_id, command.export_sha256, Jsonb(document), Jsonb(publication)),
     )
     from anvil.rlgym.common import emit
-    from anvil.rlgym.zen_grading import service as zen_grading
 
-    # Grading takes the export's rule library, Setup brief and SME data requests; it never refuses the arrival.
-    zen_grading.on_arrival(ctx, project_id, command.export_sha256, document)
     emit(c, ws, "project.v4_arrived", command.export_sha256, {"project_id": project_id})
     return result
 

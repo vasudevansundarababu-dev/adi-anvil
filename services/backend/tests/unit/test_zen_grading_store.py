@@ -92,7 +92,6 @@ def project(scratch):
         ).fetchone()["id"]
     # The project's Setup brief arrives with its export (finding values come only from it): no library in it here.
     from anvil.rlgym.plugins.contract import jcs_sha256
-    from anvil.rlgym.projects.arrivals import PEER
 
     brief = {"revision": 1, "content_sha256": "a" * 64, "content": {"steps": {
         "Collect": {"meaning": "", "findingValues": ["Complete", "Incomplete"], "values": []},
@@ -107,7 +106,8 @@ def project(scratch):
         c.execute("INSERT INTO projects.v4_export_snapshots VALUES (%s,%s,%s,%s,'{}')", (ws, pid, sha, Jsonb(document)))
         c.execute("UPDATE projects.projects SET config=%s WHERE workspace_id=%s AND project_id=%s",
                   (Jsonb({"v4_arrival": {"export_sha256": sha}}), ws, pid))
-        service.on_arrival(Ctx(c, {"id": ws}, PEER), pid, sha, document)
+    with system_scope(ws) as c:  # nothing is taken on arrival: the RL Admin presses Take (owner, 20 Dec)
+        service.act(Ctx(c, {"id": ws}, ADMIN), pid, "take-export", {})
     return {"ws": ws, "pid": pid, "dataset": str(dataset)}
 
 
@@ -248,9 +248,8 @@ def test_full_flow(project):
 
 
 def _arrive(project, pid, document):
-    """What export_v4.pull does for grading: the export record, its snapshot, the project's pin, then the hook."""
+    """An export arrives (record, snapshot, the project's pin), then the RL Admin presses Take."""
     from anvil.rlgym.plugins.contract import jcs_sha256
-    from anvil.rlgym.projects.arrivals import PEER
 
     sha = jcs_sha256(document)
     with system_scope(project["ws"]) as c:
@@ -267,7 +266,10 @@ def _arrive(project, pid, document):
                   (project["ws"], pid, sha, Jsonb(document)))
         c.execute("UPDATE projects.projects SET config=%s WHERE workspace_id=%s AND project_id=%s",
                   (Jsonb({"v4_arrival": {"export_sha256": sha}}), project["ws"], pid))
-        return service.on_arrival(Ctx(c, {"id": project["ws"]}, PEER), pid, sha, document)
+    with system_scope(project["ws"]) as c:
+        before = service.export_summary(c, project["ws"], pid)
+    assert before["arrived"] == sha and before.get("taken") != sha, "arrival alone takes nothing"
+    return act({"ws": project["ws"], "pid": pid}, "take-export", {})
 
 
 BRIEF = {"revision": 2, "content_sha256": "b" * 64, "confirmed": {"by": "Fixture PM"}, "content": {
@@ -280,7 +282,8 @@ ASKS = [{"schema_version": "adi.forge.coverage-situation.v1", "task_id": "t-1", 
 
 
 def test_export_arrival_takes_library_brief_and_requests(project):
-    """The project takes its library, Setup brief and the SME's data requests from the arrived export: no upload."""
+    """On the RL Admin's Take, the project takes its library, Setup brief and the SME's data requests from the arrived
+    export: no upload, and all under the RL Admin's name."""
     other = {"id": project["ws"], "pid": "prj_zenexport"}
     unknown = {**library_v14(), "fact_catalog": "unknown.facts@1"}
     got = _arrive(project, other["pid"], {"rule_library": {"library": unknown}, "setup_brief": BRIEF, "tasks": []})
@@ -296,7 +299,7 @@ def test_export_arrival_takes_library_brief_and_requests(project):
     assert got["library"] == "read" and got["passed"] == got["tables"] == 5 and got["data_requests"] == 1
     mine = {"ws": project["ws"], "pid": other["pid"]}
     seen = status(mine)
-    assert seen["library"]["added_by"] == "ADI Forge" and seen["export"]["current"]
+    assert seen["library"]["added_by"] == "Scratch RL Admin" and seen["export"]["current"]
     assert seen["export"]["brief"]["time_zone"] == "America/Chicago"
 
     act(mine, "plan", {"plan": PLAN})
@@ -359,27 +362,39 @@ def test_finding_values_from_the_brief_and_send_back_to_setup(project):
     act(mine, "approve-plan", {"plan_id": chosen["id"]})
 
     with pytest.raises(GymError):
-        act(mine, "send-back", {"reason": "x", "items": [{"kind": "step", "step_key": "9"}]})
+        act(mine, "send-back", {"reason": "x", "items": [{"part": "meaning", "step_key": "9"}]})
     with pytest.raises(GymError):
-        act(mine, "send-back", {"reason": " ", "items": [{"kind": "step", "step_key": "1"}]})
+        act(mine, "send-back", {"reason": " ", "items": [{"part": "meaning", "step_key": "1"}]})
+    with pytest.raises(GymError):
+        act(mine, "send-back", {"reason": "x", "items": [{"part": "everything", "step_key": "1"}]})
     sent = act(mine, "send-back", {"reason": "Step 2 needs an 'Ask' value.", "items": [
-        {"kind": "finding_value", "step_key": "2", "value": "Ask"}, {"kind": "step_meaning", "step_key": "2"}]})
+        {"part": "finding_values", "step_key": "2", "note": "Ask"}, {"part": "meaning", "step_key": "2"}]})
     with system_scope(project["ws"]) as c:
         row = c.execute("SELECT * FROM infra.outbox WHERE topic='forge.setup_send_back' AND key=%s",
                         (sent["send_back_id"],)).fetchone()
         pulled = pending_send_backs(c, project["ws"])
     body = row["payload"]["data"]
     assert row["destination"] == "forge" and body["schema_version"] == "adi.rlgym.setup-send-back.v1"
-    assert body["sent_by"]["name"] == "Scratch RL Admin" and body["setup_revision"] == 2
-    assert body["items"][0] == {"kind": "finding_value", "step_key": "2", "step_name": "Decide", "value": "Ask"}
+    # The shape agreed with Authoring (20 Dec), and nothing else.
+    assert set(body) == {"schema_version", "send_back_id", "export_sha256", "workspace", "requested_by", "reason",
+                         "items", "_sha256"}
+    assert body["requested_by"] == {"name": "Scratch RL Admin", "role": "rl_admin"}
+    assert body["items"][0] == {"step_key": "2", "step_name": "Decide", "part": "finding_values", "note": "Ask"}
     assert [b["send_back_id"] for b in pulled["items"]] == [sent["send_back_id"]], "the safety-net pull"
     line = status(mine)["send_backs"][0]
     assert line["state"] == "waiting" and line["delivery"] == "queued"
 
-    # The PM corrects Setup; the next export (revision 3) answers it and the plan moves to its next version.
+    # A later Setup revision that does not name it answers nothing.
+    later = copy.deepcopy(BRIEF)
+    later["revision"] = 3
+    assert "answered" not in _arrive(project, mine["pid"], {"setup_brief": later, "tasks": [], "x": 0})
+    assert status(mine)["send_backs"][0]["state"] == "waiting"
+
+    # The PM corrects Setup; the export whose brief addresses it answers it and the plan moves to its next version.
     before = status(mine)["plan_version"]
     corrected = copy.deepcopy(BRIEF)
-    corrected["revision"] = 3
+    corrected["revision"] = 4
+    corrected["addresses_send_backs"] = [sent["send_back_id"]]
     corrected["content"]["steps"]["Decide"]["findingValues"] = ["Approve", "Refuse", "Ask"]
     got = _arrive(project, mine["pid"], {"setup_brief": corrected, "tasks": [], "x": 1})
     assert got["answered"] == [sent["send_back_id"]] and got["plan_to_brief"]["version"] == before + 1

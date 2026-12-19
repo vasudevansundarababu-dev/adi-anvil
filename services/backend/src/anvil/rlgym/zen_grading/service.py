@@ -707,7 +707,8 @@ def export_brief(document):
                        "named_values": named, "not_in_sop": bool(item.get("notInSop"))}
     routing = content.get("routing") if isinstance(content.get("routing"), dict) else {}
     return {"revision": brief.get("revision"), "sha256": brief.get("content_sha256"),
-            "confirmed": brief.get("confirmed"), "steps": steps, "time_zone": routing.get("timeZone")}
+            "confirmed": brief.get("confirmed"), "steps": steps, "time_zone": routing.get("timeZone"),
+            "addresses_send_backs": [str(i) for i in brief.get("addresses_send_backs") or [] if isinstance(i, str)]}
 
 
 def export_data_requests(document):
@@ -814,8 +815,9 @@ def _record_export(ctx, project, digest, library_id, brief, requests, result):
 
 
 def take_export(ctx, project, run_zen, *, document=None, digest=None):
-    """Take the library, the Setup brief and the SME's data requests from the arrived Authoring export. The library is
-    read and compiled as an upload would be, unless the project already has this exact library."""
+    """The RL Admin's "Take": the library, the Setup brief and the SME's data requests from the arrived Authoring
+    export, read and tested under the RL Admin's name (owner, 20 Dec; principle 13). Nothing is taken on arrival.
+    The library is read and compiled as an upload would be, unless the project already has this exact library."""
     if document is None:
         row = _arrived(ctx.c, ctx.ws, project)
         require(row, "NOT_FOUND", "No Authoring export has arrived for this project.")
@@ -889,21 +891,6 @@ def _carry_plan(ctx, project, plan_row, library_id, intake):
     audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.carried", project,
           details={"from_version": plan_row["version"], "version": made["version"], "dropped": dropped})
     return {"carried": True, "from_version": plan_row["version"], "version": made["version"], "dropped": dropped}
-
-
-def on_arrival(ctx, project, digest, document, run_zen=None):
-    """Called when an Authoring export arrives: takes what grading needs from it. Never refuses the arrival; a failure
-    is kept with its reason, and the RL Admin can take the export again from the screen."""
-    if not any((document or {}).get(k) for k in ("rule_library", "setup_brief", "data_requests")):
-        return None
-    try:
-        with ctx.c.transaction():
-            return take_export(ctx, project, run_zen or zen_runner(), document=document, digest=digest)
-    except Exception as error:  # noqa: BLE001 - the export has arrived; grading's part is retried from the screen
-        message = getattr(error, "message", None) or str(error) or type(error).__name__
-        _record_export(ctx, project, digest, None, export_brief(document), export_data_requests(document),
-                       {"library": "refused", "message": f"Could not read the library on arrival: {message[:300]}"})
-        return None
 
 
 def export_summary(c, ws, project):
@@ -1010,56 +997,48 @@ def _choose_finding(ctx, project, body):
 # --- "Send back to Setup": pushed to Authoring (owner, 20 Dec) -------------------------------------------------
 
 SEND_BACK_SCHEMA = "adi.rlgym.setup-send-back.v1"
-SEND_BACK_KINDS = ("step", "finding_value", "step_meaning")
+SEND_BACK_PARTS = ("meaning", "finding_values", "values", "sop")
 
 
 def _send_back(ctx, project, body):
-    """The RL Admin sends steps, finding values or step meanings back to the PM, with a reason. The message is pushed
-    to Authoring under the RL Admin's name (the outbox retries it) and the project waits for the corrected export."""
-    from datetime import UTC, datetime
+    """The RL Admin sends parts of steps' Setup (meaning, finding values, named values, SOP) back to the PM, with a
+    reason. The message (shape agreed with Authoring, 20 Dec) is pushed to Authoring under the RL Admin's name through
+    the outbox, which retries it; the project waits until an export whose Setup brief addresses it is taken."""
     from uuid import uuid4
 
     from anvil.rlgym.common import emit
 
     arrived = _arrived(ctx.c, ctx.ws, project)
     require(arrived, "CONFLICT", "No Authoring export has arrived for this project.")
-    document = arrived["document"]
-    brief = (document.get("setup_brief") or {})
-    require(isinstance(brief.get("revision"), int), "CONFLICT", "The arrived export has no Setup brief to send back.")
+    brief = arrived["document"].get("setup_brief") or {}
     reason = body.get("reason")
-    require(isinstance(reason, str) and 0 < len(reason.strip()) <= 2000, "VALIDATION_FAILED",
-            "Give the reason (up to 2000 characters).")
+    require(isinstance(reason, str) and 0 < len(reason.strip()) <= 4000, "VALIDATION_FAILED",
+            "Give the reason (up to 4000 characters).")
     state = _state(ctx.c, ctx.ws, project)
     steps = {str(s["key"]): s for s in ((state or {}).get("plan") or {}).get("plan", {}).get("steps", [])}
     items = body.get("items")
     require(isinstance(items, list) and 1 <= len(items) <= 50, "VALIDATION_FAILED", "Send back 1 to 50 items.")
     out = []
     for item in items:
-        require(isinstance(item, dict) and item.get("kind") in SEND_BACK_KINDS, "VALIDATION_FAILED",
-                "Each item is a step, a finding value or a step meaning.")
+        require(isinstance(item, dict) and item.get("part") in SEND_BACK_PARTS, "VALIDATION_FAILED",
+                "Each item is a step's meaning, finding values, named values or SOP.")
         key = str(item.get("step_key") or "")
         require(key in steps, "VALIDATION_FAILED", f"Step {key or '?'} is not a step of this project.")
-        line = {"kind": item["kind"], "step_key": key, "step_name": steps[key].get("name") or ""}
-        if item["kind"] == "finding_value":
-            value = item.get("value")
-            require(isinstance(value, str) and 0 < len(value.strip()) <= 200, "VALIDATION_FAILED",
-                    "Name the finding value in question.")
-            line["value"] = value.strip()
+        line = {"step_key": key, "step_name": steps[key].get("name") or "", "part": item["part"]}
         if item.get("note"):
-            line["note"] = str(item["note"])[:500]
+            line["note"] = str(item["note"]).strip()[:500]
         out.append(line)
     send_back_id = str(uuid4())
-    message = {
-        "schema_version": SEND_BACK_SCHEMA, "send_back_id": send_back_id, "workspace": ctx.workspace.get("slug"),
-        "authoring_project_id": str(document.get("project_id")), "export_sha256": arrived["export_id"],
-        "setup_revision": brief["revision"], "setup_brief_sha256": brief.get("content_sha256"),
-        "sent_by": {"id": ctx.actor.id, "name": ctx.actor.name, "role": "rl_admin"},
-        "sent_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "reason": reason.strip(), "items": out}
+    message = {"schema_version": SEND_BACK_SCHEMA, "send_back_id": send_back_id,
+               "export_sha256": arrived["export_id"], "workspace": ctx.workspace.get("slug"),
+               "requested_by": {"name": ctx.actor.name, "role": "rl_admin"}, "reason": reason.strip(),
+               "items": out}
     digest = jcs_sha256(message)
+    revision = brief.get("revision") if isinstance(brief.get("revision"), int) else 0
     ctx.c.execute(
         """INSERT INTO catalog.zen_send_backs (id,workspace_id,project_id,export_sha256,setup_revision,body,sha256,
              actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-        (send_back_id, ctx.ws, project, arrived["export_id"], brief["revision"], Jsonb(message), digest,
+        (send_back_id, ctx.ws, project, arrived["export_id"], revision, Jsonb(message), digest,
          ctx.actor.id, ctx.actor.name))
     emit(ctx.c, ctx.ws, "forge.setup_send_back", send_back_id, {**message, "_sha256": digest}, destination="forge")
     audit(ctx.c, ctx.ws, ctx.actor, "zen_setup.send_back", project,
@@ -1068,16 +1047,16 @@ def _send_back(ctx, project, body):
 
 
 def _answered_by(c, ws, project, brief):
-    """Open send-backs a newer Setup revision answers (ids)."""
-    revision = (brief or {}).get("revision")
-    if not isinstance(revision, int):
+    """This project's open send-backs that the taken export's Setup brief says it addresses (ids)."""
+    named = [str(i) for i in (brief or {}).get("addresses_send_backs") or []]
+    if not named:
         return []
     done = {i for row in c.execute(
         "SELECT result FROM catalog.zen_export_intakes WHERE workspace_id=%s AND project_id=%s",
         (ws, project)).fetchall() for i in (row["result"].get("answered") or [])}
-    rows = c.execute("""SELECT id FROM catalog.zen_send_backs WHERE workspace_id=%s AND project_id=%s
-                          AND setup_revision < %s ORDER BY created_at""", (ws, project, revision)).fetchall()
-    return [str(r["id"]) for r in rows if str(r["id"]) not in done]
+    mine = {str(r["id"]) for r in c.execute(
+        "SELECT id FROM catalog.zen_send_backs WHERE workspace_id=%s AND project_id=%s", (ws, project)).fetchall()}
+    return [i for i in dict.fromkeys(named) if i in mine and i not in done]
 
 
 def send_backs(c, ws, project):
