@@ -222,11 +222,18 @@ def test_full_flow(project):
     made = act(project, "send-data-request",
                {"situations": [{"facts": [{"fact": "applicant_age", "value": 16},
                                           {"fact": "guardian_present", "value": False}],
-                                "cases": 3, "case_kind": "adult", "note": "minor without a guardian"}]},
+                                "cases": 3, "case_kind": "adult", "note": "minor without a guardian",
+                                "scenario_id": "scn-1"}]},
                send_request=lambda ctx, pid, body: sent.append(body) or {"id": "inbox-1"}, case_kinds=["adult"])
     assert made["requests"] == [{"inbox_id": "inbox-1", "cases": 3, "case_kind": "adult", "source": "rl_gym"}]
     assert sent[0]["count"] == 3 and "Guardian present: no" not in sent[0]["description"]
     assert "guardian_present: no" in sent[0]["description"] and "expected" not in sent[0], "no answer is typed"
+    # Structured only (owner, 20 Dec): the wording never travels; the scenario's id stays as a local record.
+    assert "minor without a guardian" not in sent[0]["description"] and "Described as" not in sent[0]["description"]
+    with system_scope(project["ws"]) as c:
+        kept = c.execute("SELECT situations FROM catalog.zen_data_requests WHERE workspace_id=%s ORDER BY created_at "
+                         "DESC LIMIT 1", (project["ws"],)).fetchone()["situations"][0]
+    assert "note" not in kept and kept["scenario_id"] == "scn-1"
     with pytest.raises(GymError):
         act(project, "send-data-request", {"situations": [{"facts": [{"fact": "agent_flagged", "value": True}],
                                                            "cases": 1, "case_kind": "adult"}]},

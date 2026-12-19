@@ -470,7 +470,7 @@ function FactsView({ s, admin, busy, act }: ViewProps) {
 }
 
 type Proposed = { fact: string; label: string; value: string | number | boolean; quote: string };
-type Situation = { facts: { fact: string; value: FactValue }[]; cases: number; case_kind: string; note?: string;
+type Situation = { facts: { fact: string; value: FactValue }[]; cases: number; case_kind: string; scenario_id?: string;
   source?: 'authoring'; task_id?: string | null };
 
 function ValueControl({ id, fact, value, onChange }: { id: string; fact?: ScenarioFact; value: string | number | boolean;
@@ -487,7 +487,7 @@ function ValueControl({ id, fact, value, onChange }: { id: string; fact?: Scenar
 function SolvabilityView({ s, admin, busy, act }: ViewProps) {
   const [dataset, setDataset] = useState('');
   const [text, setText] = useState('');
-  const [proposal, setProposal] = useState<{ facts: Proposed[]; outside: { quote: string; why: string }[]; model?: { model?: string; route?: string } } | null>(null);
+  const [proposal, setProposal] = useState<{ id?: string; facts: Proposed[]; outside: { quote: string; why: string }[]; model?: { model?: string; route?: string } } | null>(null);
   const [judged, setJudged] = useState<Record<number, Judgement>>({});
   const [values, setValues] = useState<Record<number, string | number | boolean>>({});
   const [situations, setSituations] = useState<Situation[]>([]);
@@ -540,7 +540,8 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
     </>}
     <h4>Describe a scenario</h4>
     <p>Write the situation in your own words. The in-app model turns it into facts from the case model, using only the
-      facts and values the model allows. You judge each fact; only what you accept is kept. You never give the answer.</p>
+      facts and values the model allows. You judge each fact; only what you accept is kept. You never give the answer.
+      Your wording stays here as a record; only the facts, values and number of cases go to Data Studio.</p>
     {admin && <>
       <LongTextBox id="scenario" label="Scenario" value={text} onChange={setText} limit={2000}
         example="An applicant applies online and gives only one of the identity documents the bank accepts." />
@@ -563,7 +564,8 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
       <div className="actions"><Button disabled={!allJudged || !kind} onClick={() => {
         const kept = proposal.facts.map((p, i) => ({ p, i })).filter(({ i }) => judged[i]?.choice !== 'exclude')
           .map(({ p, i }) => ({ fact: p.fact, value: judged[i]?.choice === 'change' ? values[i] : p.value }));
-        if (kept.length) setSituations([...situations, { facts: kept, cases: Number(cases) || 1, case_kind: kind, note: text }]);
+        if (kept.length) setSituations([...situations, { facts: kept, cases: Number(cases) || 1, case_kind: kind,
+          ...(proposal.id ? { scenario_id: proposal.id } : {}) }]);
         setProposal(null); setText('');
       }}>Add as a situation</Button></div>
     </>}

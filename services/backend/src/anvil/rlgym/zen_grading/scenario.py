@@ -157,8 +157,11 @@ def check_situations(situations, intake, rule_keys, case_kinds):
             except ScenarioError as error:
                 raise ScenarioError(f"Situation {n}: {fact_id} {error}.") from error
             clean.append({"fact": fact_id, "value": value})
+        # Structured only (owner, 20 Dec): fact, value, count. A situation made from "Describe a scenario" keeps the
+        # scenario's id, a local record in the RL Gym; its wording never travels with the request.
+        scenario_id = item.get("scenario_id")
         out.append({"facts": clean, "cases": count, "case_kind": kind,
-                    "note": str(item.get("note") or "")[:500]})
+                    **({"scenario_id": str(scenario_id)[:64]} if isinstance(scenario_id, str) and scenario_id else {})})
     return out
 
 
@@ -173,10 +176,7 @@ def describe(situation, catalog):
         else:
             value = "yes" if value is True else "no" if value is False else str(value).replace("_", " ")
         parts.append(f"{label}: {value}")
-    text = "Cases where " + "; ".join(parts) + "."
-    if situation.get("note"):
-        text += f" Described as: {situation['note']}"
-    return text[:2000]
+    return ("Cases where " + "; ".join(parts) + ".")[:2000]
 
 
 class MockScenarioModel:
