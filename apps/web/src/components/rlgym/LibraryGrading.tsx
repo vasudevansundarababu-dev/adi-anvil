@@ -22,7 +22,8 @@ import { Failure, Loading, useData, useGym } from './ui';
 
 type Predicate = Record<string, unknown> | null;
 type FindingCondition = { status?: string; scope?: string; fact?: string; op?: string; value?: unknown };
-type Finding = { rules: { when: FindingCondition[]; value: string | null }[]; otherwise: string | null };
+type Finding = { rules: { when: FindingCondition[]; value: string | null }[]; otherwise: string | null;
+  assigned?: { row: number | 'otherwise'; value: string; by: string; at: string }[] };
 type SendBackItem = { part: 'meaning' | 'finding_values' | 'values' | 'sop'; step_key: string; step_name?: string; note?: string };
 type SendBack = { send_back_id: string; reason: string; items: SendBackItem[]; setup_revision: number; by: string; at: string;
   delivery: 'delivered' | 'refused' | 'retrying' | 'queued'; delivery_error: string | null; state: 'waiting' | 'answered';
@@ -261,21 +262,41 @@ function PlanView({ s, admin, busy, act }: ViewProps) {
 const SEND_PART: Record<string, string> = { meaning: 'the step meaning', finding_values: 'the finding values', values: 'the named values', sop: 'the SOP' };
 const DELIVERY: Record<string, string> = { delivered: 'Delivered', refused: 'Refused by Authoring', retrying: 'Retrying', queued: 'Sending' };
 
-/** The RL Admin chooses each finding row's value from the Setup brief's values for the step. Nothing is typed. */
+const RESULT: Record<string, string> = { satisfied: 'All satisfied', not_satisfied: 'Not satisfied',
+  missing_information: 'Information missing', not_applicable: 'Not applicable' };
+
+/** The RL Admin assigns each of the Setup brief's values for the step to a rule result. Every value must be used;
+ * nothing is typed. A value that fits no result goes back to Setup. */
 function FindingChooser({ step, planId, busy, act }: { step: Step; planId: string; busy: boolean; act: ViewProps['act'] }) {
   const allowed = step.brief?.finding_values ?? [];
   const [values, setValues] = useState<string[]>(step.finding.rules.map((r) => (r.value && allowed.includes(r.value) ? r.value : '')));
   const [otherwise, setOtherwise] = useState(step.finding.otherwise && allowed.includes(step.finding.otherwise) ? step.finding.otherwise : '');
+  const [added, setAdded] = useState<{ status: string; value: string }[]>([]);
   if (!allowed.length) return <Message kind="warning" title={`The Setup brief gives step ${step.key} no finding values. Send it back to Setup below.`} />;
   const choices = allowed.map((v) => ({ value: v, label: v }));
-  const cond = (w: FindingCondition[]) => w.map((c) => (c.fact ? words(c as Predicate) : `${(c.status ?? '').replace(/_/g, ' ')} (${c.scope ?? 'step'})`)).join(' and ');
+  const cond = (w: FindingCondition[]) => w.map((c) => (c.fact ? words(c as Predicate) : `${RESULT[c.status ?? ''] ?? c.status} (${c.scope ?? 'step'})`)).join(' and ');
+  const used = [...values, ...added.map((x) => x.value), otherwise];
+  const unused = allowed.filter((v) => !used.includes(v));
+  const last = step.finding.assigned?.[0];
   return <>
-    <h4>Finding values for step {step.key} (from the Setup brief)</h4>
+    <h4>Finding values for step {step.key}: assign each of the Setup brief's values to a result</h4>
+    {last && <p>Assigned by {last.by}, {when(last.at)}.</p>}
     {step.finding.rules.map((r, i) => <PickList key={i} id={`finding-${step.key}-${i}`} label={`When ${cond(r.when)}`}
       value={values[i]} onChange={(v) => setValues(values.map((x, k) => (k === i ? v : x)))} choices={choices} />)}
+    {added.map((x, i) => <div key={`a${i}`}>
+      <PickList id={`finding-${step.key}-added-${i}-result`} label="When (added row): result" value={x.status}
+        onChange={(v) => setAdded(added.map((y, k) => (k === i ? { ...y, status: v } : y)))}
+        choices={Object.entries(RESULT).map(([value, label]) => ({ value, label }))} />
+      <PickList id={`finding-${step.key}-added-${i}-value`} label="Value" value={x.value}
+        onChange={(v) => setAdded(added.map((y, k) => (k === i ? { ...y, value: v } : y)))} choices={choices} />
+      <div className="actions"><Button onClick={() => setAdded(added.filter((_, k) => k !== i))}>Remove this row</Button></div>
+    </div>)}
     <PickList id={`finding-${step.key}-otherwise`} label="Otherwise" value={otherwise} onChange={setOtherwise} choices={choices} />
-    <div className="actions"><Button disabled={busy || values.some((v) => !v) || !otherwise}
-      onClick={() => act('finding', { plan_id: planId, step: step.key, values, otherwise })}>Save as a new eval-plan version</Button></div>
+    {unused.length > 0 && <Message kind="warning" title={`Not yet assigned: ${unused.join(', ')}. Every value the Setup brief lists must be assigned to a result; if one fits none, send it back to Setup.`} />}
+    <div className="actions">
+      <Button onClick={() => setAdded([...added, { status: '', value: '' }])}>Add a row for a result</Button>
+      <Button disabled={busy || values.some((v) => !v) || !otherwise || unused.length > 0 || added.some((x) => !x.status || !x.value)}
+        onClick={() => act('finding', { plan_id: planId, step: step.key, values, otherwise, added })}>Save as a new eval-plan version</Button></div>
   </>;
 }
 

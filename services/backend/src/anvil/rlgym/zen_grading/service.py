@@ -936,6 +936,9 @@ def finding_problems(plan, brief):
         elif any(v not in allowed for v in used):
             out.append(f"{label}: {', '.join(dict.fromkeys(v for v in used if v not in allowed))} is not among "
                        f"the Setup brief's values ({', '.join(allowed)}).")
+        elif any(v not in used for v in allowed):
+            out.append(f"{label}: the Setup brief's value {', '.join(v for v in allowed if v not in used)} has no "
+                       "result assigned. Assign it, or send it back to Setup.")
     return out
 
 
@@ -950,6 +953,8 @@ def to_brief(plan, brief):
                 row["value"], changed = None, True
         if finding.get("otherwise") is not None and finding["otherwise"] not in allowed:
             finding["otherwise"], changed = None, True
+        if changed and finding.get("assigned"):
+            finding["assigned"] = [a for a in finding["assigned"] if a.get("value") in allowed]
     return plan, changed
 
 
@@ -968,8 +973,18 @@ def _plan_to_brief(ctx, project, brief, force=False):
             "to_choose": sum(v is None for st in plan["steps"] for v in _finding_slots(st))}
 
 
+RESULTS = ("satisfied", "not_satisfied", "missing_information", "not_applicable")
+
+
 def _choose_finding(ctx, project, body):
-    """The RL Admin chooses, for each row of a step's finding, one of the Setup brief's values. Nothing is typed."""
+    """The RL Admin assigns each of the Setup brief's values for a step to a rule result (owner, 20 Dec): every value
+    the brief lists must be used, none can be typed, and who assigned each value and when is kept on the plan version.
+
+    body: {plan_id, step, values: [one per existing row], otherwise, added?: [{status, scope?, value}]}. An added row
+    is a rule result of the step (all satisfied, not satisfied, information missing, not applicable), for a brief with
+    more values than the draft sort has rows; nothing else about the step changes."""
+    from datetime import UTC, datetime
+
     state = _state(ctx.c, ctx.ws, project)
     require(state and state["plan"], "CONFLICT", "Save the draft sort first.")
     require(str(state["plan"]["id"]) == body.get("plan_id"), "CONFLICT", "The eval plan changed; reload and check it.")
@@ -980,17 +995,36 @@ def _choose_finding(ctx, project, body):
     require(step, "VALIDATION_FAILED", "Choose a step of this project.")
     allowed = brief_values(brief, step)
     require(allowed, "CONFLICT", "The Setup brief gives this step no finding values; send it back to Setup.")
-    values, otherwise = body.get("values"), body.get("otherwise")
+    values, otherwise, added = body.get("values"), body.get("otherwise"), body.get("added") or []
     finding = step["finding"]
     require(isinstance(values, list) and len(values) == len(finding.get("rules") or []), "VALIDATION_FAILED",
-            "Choose one value for each row of the finding.")
-    require(all(v in allowed for v in [*values, otherwise]), "VALIDATION_FAILED",
-            f"Choose from the Setup brief's values: {', '.join(allowed)}.")
+            "Assign one value to each row of the finding.")
+    require(isinstance(added, list) and all(
+        isinstance(a, dict) and a.get("status") in RESULTS and a.get("scope", "step") in grader.SCOPES for a in added),
+        "VALIDATION_FAILED", "An added row is a rule result: all satisfied, not satisfied, information missing or "
+                             "not applicable.")
+    chosen = [*values, *(a.get("value") for a in added), otherwise]
+    require(all(v in allowed for v in chosen), "VALIDATION_FAILED",
+            f"Assign the Setup brief's values only: {', '.join(allowed)}.")
+    unused = [v for v in allowed if v not in chosen]
+    require(not unused, "VALIDATION_FAILED",
+            f"Every value the Setup brief lists must be assigned to a result; not yet: {', '.join(unused)}. "
+            "If a value fits no result, send it back to Setup.")
     for row, value in zip(finding["rules"], values, strict=True):
         row["value"] = value
+    for a in added:
+        finding["rules"].append({"when": [{"status": a["status"], "scope": a.get("scope", "step")}],
+                                 "value": a["value"]})
     finding["otherwise"] = otherwise
+    at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    who = {"by": ctx.actor.name, "by_id": ctx.actor.id, "at": at}
+    finding["assigned"] = [{"row": i, "value": r["value"], **who} for i, r in enumerate(finding["rules"])] + [
+        {"row": "otherwise", "value": otherwise, **who}]
+    problems = grader.check_plan(plan, set(_intake(state["library"]).all_keys), _intake(state["library"]).catalog)
+    require(not problems, "VALIDATION_FAILED", "; ".join(problems[:3]))
     made = _insert_plan(ctx, project, state["library"]["id"], plan, "finding")
-    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.finding", project, details={"step": step["key"], "version": made["version"]})
+    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.finding", project,
+          details={"step": step["key"], "version": made["version"], "added_rows": len(added)})
     return {"id": str(made["id"]), "version": made["version"]}
 
 

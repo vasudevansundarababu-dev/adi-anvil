@@ -356,8 +356,18 @@ def test_finding_values_from_the_brief_and_send_back_to_setup(project):
     assert "to be chosen" in refused.value.message
     with pytest.raises(GymError):  # nothing typed: only the brief's values
         act(mine, "finding", {"plan_id": seen["plan_id"], "step": "2", "values": ["Ask", "Refuse"], "otherwise": "Approve"})
+    with pytest.raises(GymError) as unused:  # every value the brief lists must be assigned to a result
+        act(mine, "finding", {"plan_id": seen["plan_id"], "step": "2", "values": ["Approve", "Approve"],
+                              "otherwise": "Approve"})
+    assert "Refuse" in unused.value.message
+    with pytest.raises(GymError):  # an added row is a rule result, nothing else
+        act(mine, "finding", {"plan_id": seen["plan_id"], "step": "2", "values": ["Refuse", "Refuse"],
+                              "otherwise": "Approve", "added": [{"status": "anything", "value": "Refuse"}]})
     chosen = act(mine, "finding", {"plan_id": seen["plan_id"], "step": "2", "values": ["Refuse", "Refuse"],
                                    "otherwise": "Approve"})
+    assigned = status(mine)["plan"]["steps"][1]["finding"]["assigned"]
+    assert {a["value"] for a in assigned} == {"Refuse", "Approve"} and all(a["by"] == "Scratch RL Admin" and a["at"]
+                                                                           for a in assigned)
     assert chosen["version"] == seen["plan_version"] + 1 and status(mine)["finding_problems"] == []
     act(mine, "approve-plan", {"plan_id": chosen["id"]})
 
@@ -411,6 +421,15 @@ def test_finding_values_from_the_brief_and_send_back_to_setup(project):
     assert got["answered"] == [sent["send_back_id"]] and got["plan_to_brief"]["version"] == before + 1
     seen = status(mine)
     assert seen["send_backs"][0]["state"] == "answered" and seen["approvals"] == {}
+    # The corrected brief adds "Ask" to step 2: it has no result yet, so approval waits until it is assigned.
+    assert any("Ask has no result assigned" in p for p in seen["finding_problems"])
+    added = act(mine, "finding", {"plan_id": seen["plan_id"], "step": "2", "values": ["Refuse", "Refuse"],
+                                  "otherwise": "Approve",
+                                  "added": [{"status": "missing_information", "scope": "case", "value": "Ask"}]})
+    seen = status(mine)
+    assert seen["finding_problems"] == [] and seen["plan_version"] == added["version"]
+    assert seen["plan"]["steps"][1]["finding"]["rules"][-1] == {
+        "when": [{"status": "missing_information", "scope": "case"}], "value": "Ask"}
     # The same revision arriving again answers nothing new.
     again = _arrive(project, mine["pid"], {"setup_brief": corrected, "tasks": [], "x": 2})
     assert "answered" not in again
