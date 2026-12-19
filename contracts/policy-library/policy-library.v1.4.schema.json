@@ -701,6 +701,10 @@
             "action"
           ]
         },
+        "when": {
+          "description": "Extra applicability: the rule applies only when its condition and this both hold (for example 'may accept X' applies only when X is offered). Absent: the condition alone decides.",
+          "$ref": "urn:adi-labs:utility:clause-condition:v1#/$defs/predicate"
+        },
         "met": {
           "description": "The rule is satisfied when this holds (three-valued: a comparison on a fact with no value decides nothing).",
           "$ref": "urn:adi-labs:utility:clause-condition:v1#/$defs/predicate"

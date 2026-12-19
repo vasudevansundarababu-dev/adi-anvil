@@ -270,3 +270,24 @@ def test_plan_checks():
     bad = {"steps": [{"key": "1", "rules": ["R-X@1"], "finding": {}}]}
     problems = grader.check_plan(bad, keys)
     assert any("outcome" in p for p in problems) and any("R-X@1" in p for p in problems)
+
+
+@needs_zen
+def test_when_narrows_applicability():
+    """`when` adds to the condition: a "may accept X" rule does not apply, and is not failed, when X is absent."""
+    import copy
+
+    reqs = copy.deepcopy(REQUIREMENTS)
+    reqs["requirements"]["R-PROOF-AGE@1"]["when"] = {"fact": "document_kinds", "op": "eq", "value": "proof"}
+    item = library.read(LIBRARY, CATALOG, reqs)
+    rule = next(r for r in item.rules if r.key == "R-PROOF-AGE@1")
+    assert rule.when and "document_kinds" in rule.facts
+    assert [r.condition for r in library.read(library.to_v14(LIBRARY, reqs), CATALOG).rules] == \
+        [r.condition for r in item.rules], "v1.1 + when and v1.4 with when read the same"
+    rules = {r.key: r for r in item.rules}
+    exp = grader.expected(PLAN, rules, item.catalog, _inputs(item, [case("w1", proof=None), case("w2")]),
+                          run_zen(), many=item.many)
+    assert exp["w1"]["rules"]["R-PROOF-AGE@1"]["status"] == "not_applicable"
+    assert exp["w2"]["rules"]["R-PROOF-AGE@1"]["status"] == "satisfied"
+    report = compiler.self_test([compiler.compile_rule(rule, item.many)], run_zen())
+    assert report["R-PROOF-AGE@1"]["passed"]

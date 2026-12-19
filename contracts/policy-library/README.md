@@ -8,6 +8,7 @@
 ```json
 "requirement_check": {
   "kind": "case | record | action",
+  "when": { "optional clause-condition.v1 predicate: applies only when condition AND when hold" : "..." },
   "met": { "clause-condition.v1 predicate" : "..." },
   "judged": "the part a predicate cannot settle (optional)"
 }

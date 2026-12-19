@@ -4,7 +4,8 @@ Two inputs are read, and they give the same result:
 - policy-library v1.1 (or v1.2/v1.3) plus a companion requirements file, keyed `rule_id@version`;
 - policy-library v1.4, where each version may carry `requirement_check` itself.
 
-`requirement_check` = {kind, met, judged?}. kind: case (read from the case data), record (read from the
+`requirement_check` = {kind, met, when?, judged?}. when, when present, narrows applicability: the rule applies
+when its condition and `when` both hold ("may accept X" applies only when X is offered). kind: case (read from the case data), record (read from the
 agent's step record) or action (read from the agent's actions in the trace). met is a clause-condition.v1
 predicate. judged, when present, names the part a predicate cannot settle; it goes to the LLM judge.
 
@@ -37,12 +38,13 @@ class GradedRule:
     title: str
     subject: str
     kind: str
-    condition: dict | None
+    condition: dict | None  # applicability: the version's condition AND the check's `when`
     met: dict
     judged: str | None
     text: str
     process: str | None
     facts: list = field(default_factory=list)
+    when: dict | None = None
 
     @property
     def key(self):
@@ -110,6 +112,7 @@ def read(library, catalog, requirements=None):
             if kind not in KINDS:
                 raise P.PredicateError(f"kind must be one of {', '.join(KINDS)}")
             P.check(item.get("condition"), facts)
+            P.check(check.get("when"), facts)
             if not check.get("met"):
                 raise P.PredicateError("met is empty")
             P.check(check["met"], facts)
@@ -119,17 +122,25 @@ def read(library, catalog, requirements=None):
         if version != FORMAT_WITH_CHECKS and versions[-1] is not item:
             problems.append({"rule": key, "problem": "The requirement is for an older version; the latest is "
                              f"{versions[-1].get('version')}. Graded on the version it was written for."})
-        used = P.facts_of(item.get("condition")) + [f for f in P.facts_of(check["met"])
-                                                    if f not in P.facts_of(item.get("condition"))]
+        applies = _both(item.get("condition"), check.get("when"))
+        used = list(dict.fromkeys(P.facts_of(applies) + P.facts_of(check["met"])))
         rules.append(GradedRule(
             rule_id=rule_id, version=item["version"], title=rule.get("title", rule_id),
-            subject=rule.get("subject", "case"), kind=kind, condition=item.get("condition"),
+            subject=rule.get("subject", "case"), kind=kind, condition=applies, when=check.get("when"),
             met=check["met"], judged=check.get("judged"), text=item.get("text", ""),
             process=(rule.get("scope") or {}).get("process"), facts=used))
     for key in companion:
         if key not in seen:
             problems.append({"rule": key, "problem": "No rule version with this id in the library."})
     return Intake(library.get("library_id", ""), version, pinned, rules, ungraded, facts, problems)
+
+
+def _both(condition, when):
+    if not when:
+        return condition
+    if not condition:
+        return when
+    return {"all": [condition, when]}
 
 
 def to_v14(library, requirements):
@@ -141,7 +152,7 @@ def to_v14(library, requirements):
         for item in rule.get("versions", []):
             check = companion.get(f"{rule['rule_id']}@{item.get('version')}")
             if check:
-                item = {**item, "requirement_check": {k: check[k] for k in ("kind", "met", "judged") if k in check}}
+                item = {**item, "requirement_check": {k: check[k] for k in ("kind", "met", "when", "judged") if k in check}}
             versions.append(item)
         out["rules"].append({**rule, "versions": versions})
     return out

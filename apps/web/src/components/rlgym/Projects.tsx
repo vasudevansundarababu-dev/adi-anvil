@@ -28,7 +28,6 @@ import { DatasetSuites } from './DatasetSuites';
 import { DatasetTrustSafety } from './DatasetTrustSafety';
 import { SuiteRuns } from './SuiteRuns';
 import { RuleStudio } from './RuleStudio';
-import { LibraryGrading } from './LibraryGrading';
 import { TaskDiagram } from './TaskDiagram';
 
 function caseText(sel: any) {
@@ -373,9 +372,6 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                   ...(p.config?.v4_arrival && ['admin', 'rl_engineer'].includes(me.profile)
                     ? [{ key: 'rules', label: 'Rule Studio', href: `${base}/rules` }]
                     : []),
-                  ...(p.config?.v4_arrival && ['admin', 'rl_engineer'].includes(me.profile)
-                    ? [{ key: 'grading', label: 'Library grading', href: `${base}/grading` }]
-                    : []),
                   // D-91: V4 projects pin the environment by Make environment ready and the evals by the eval set
                   // version, so the older per-run selection rules do not apply to them.
                   ...(p.config?.v4_arrival ? [] : [{
@@ -394,7 +390,6 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
               {tab === 'tasks' && tasksReadable && <TasksTab project={id} />}
               {tab === 'evals' && p.config?.v4_arrival && <EvalReadiness project={id} />}
               {tab === 'rules' && p.config?.v4_arrival && <RuleStudio project={id} kind={rest[0]} />}
-              {tab === 'grading' && p.config?.v4_arrival && <LibraryGrading project={id} />}
               {tab === 'selection-rules' && !p.config?.v4_arrival && (
                 <SelectionRules project={id} reloadProject={project.reload} />
               )}
