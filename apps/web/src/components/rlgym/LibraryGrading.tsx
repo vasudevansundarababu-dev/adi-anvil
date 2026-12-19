@@ -352,7 +352,7 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
     {check && <>
       <Message kind={check.constant_answer.blocked ? 'error' : 'information'}
         title={check.constant_answer.blocked ? `Suite blocked: ${check.constant_answer.reason}`
-          : `Constant-answer check passed (limit ${Math.round(check.constant_answer.limit * 100)}%, owner to confirm). ${check.solvability.scorable} of ${check.solvability.cases.length} cases fully scorable. Eval plan v${check.plan_version}.`} />
+          : `Constant-answer check passed (limit ${Math.round(check.constant_answer.limit * 100)}%). ${check.solvability.scorable} of ${check.solvability.cases.length} cases fully scorable. Eval plan v${check.plan_version}.`} />
       <Table title="Constant answers" emptyText="No outcome values."
         rows={check.constant_answer.answers.map((a) => ({ id: a.answer, values: { answer: a.answer,
           right: `${a.decision_right} / ${a.cases}`, passed: `${a.passed} / ${a.cases}`, score: a.mean_score.toFixed(2) } }))}

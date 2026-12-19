@@ -243,7 +243,7 @@ def status(ctx, project):
         "blockers": blockers(ctx.c, ctx.ws, project),
         "checks": check["receipt"] if check else None,
         "constant_answer_limit": checks.DEFAULT_CONSTANT_LIMIT,
-        "constant_answer_limit_note": "Placeholder until the owner confirms; set per suite.",
+        "constant_answer_limit_note": "The owner's limit (19 Dec): 50%. It is the scoring-profile default and is set per suite.",
     }
 
 
