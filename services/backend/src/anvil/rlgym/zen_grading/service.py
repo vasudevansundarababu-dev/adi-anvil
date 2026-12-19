@@ -371,9 +371,9 @@ def _save_plan(ctx, project, body):
 def export_associations(document):
     """The SME tasks' step associations in an Authoring export: {step key: [rule@version, ...]}, the union over tasks.
 
-    Read from `tasks[].steps[]` with a step `key` (or `step`) and `rules` given as "rule@version", a rule id, or
-    {rule_id, version}. Shape to be confirmed with Authoring (branch automation/authoring-setup-sme); nothing is read
-    when the export carries none.
+    Read from the V4 export's `tasks[].steps[]` (agreed with Authoring, 20 Dec): `key` is the step's 1-based position
+    in the template, the same key the eval plan uses; `rules` are {rule_id, version, applies_to?, rationale?,
+    exception?} (a "rule@version" string or a bare rule id is read too). Nothing is read when the export has none.
     """
     out = collections.defaultdict(list)
     for task in (document or {}).get("tasks") or []:
@@ -409,7 +409,8 @@ def _plan_from_export(ctx, project):
             unknown.append(f"step {step_key}")
             continue
         for rule in rules:
-            key = rule if rule in intake.all_keys else latest.get(rule)
+            # The SME may cite an earlier version; the step carries the rule as the library grades it now.
+            key = rule if rule in intake.all_keys else latest.get(rule.split("@")[0])
             if key is None:
                 unknown.append(rule)
             elif key not in steps[step_key]["rules"]:

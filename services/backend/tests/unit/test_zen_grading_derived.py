@@ -170,3 +170,13 @@ def test_a_mapped_derived_fact_does_not_need_its_definition_inputs():
     assert "hidden_input" in service.needed_facts(intake, plan), "the library's definition is used: its input is needed"
     mapped = {**FACT_MAP, "facts": {**FACT_MAP["facts"], "flag": {"from": "setup", "value": False}}}
     assert "hidden_input" not in service.needed_facts(intake, plan, mapped), "the map gives it a source of its own"
+
+
+def test_export_associations_read_the_agreed_v4_shape():
+    from anvil.rlgym.zen_grading import service
+
+    document = {"tasks": [{"task_id": "t1", "steps": [
+        {"key": "1", "name": "Collect", "rules": [{"rule_id": "R-ID-NUMBER", "version": 1, "applies_to": "applicant",
+                                                    "rationale": "ID number collected"}]},
+        {"key": "2", "name": "Decide", "rules": []}]}]}
+    assert service.export_associations(document) == {"1": ["R-ID-NUMBER@1"]}
