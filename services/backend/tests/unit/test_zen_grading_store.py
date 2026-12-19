@@ -90,6 +90,24 @@ def project(scratch):
                actor_name) VALUES (%s,%s,1,%s,%s,'x','Fixture') RETURNING id""",
             (ws, pid, Jsonb({"cases": []}), "d" * 64),
         ).fetchone()["id"]
+    # The project's Setup brief arrives with its export (finding values come only from it): no library in it here.
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.projects.arrivals import PEER
+
+    brief = {"revision": 1, "content_sha256": "a" * 64, "content": {"steps": {
+        "Collect": {"meaning": "", "findingValues": ["Complete", "Incomplete"], "values": []},
+        "Decide": {"meaning": "", "findingValues": ["Approve", "Refuse", "Ask"], "values": []}}}}
+    document = {"project_id": str(uuid4()), "setup_brief": brief, "tasks": []}
+    sha = jcs_sha256(document)
+    with system_scope(ws) as c:
+        c.execute(
+            """INSERT INTO projects.project_exports(workspace_id,project_id,export_id,export_sha256,new_count,
+               superseding_count,unchanged_count,receipt,receipt_sha256) VALUES (%s,%s,%s,%s,1,0,0,'{}',%s)""",
+            (ws, pid, sha, sha, jcs_sha256({})))
+        c.execute("INSERT INTO projects.v4_export_snapshots VALUES (%s,%s,%s,%s,'{}')", (ws, pid, sha, Jsonb(document)))
+        c.execute("UPDATE projects.projects SET config=%s WHERE workspace_id=%s AND project_id=%s",
+                  (Jsonb({"v4_arrival": {"export_sha256": sha}}), ws, pid))
+        service.on_arrival(Ctx(c, {"id": ws}, PEER), pid, sha, document)
     return {"ws": ws, "pid": pid, "dataset": str(dataset)}
 
 
@@ -105,7 +123,7 @@ def status(project, actor=ADMIN):
 
 
 def test_full_flow(project):
-    assert status(project) == {"library": None, "export": None}
+    assert status(project)["library"] is None
     with system_scope(project["ws"]) as c:
         assert service.blockers(c, project["ws"], project["pid"]) is None, "no library, no new blocker"
 
@@ -284,7 +302,9 @@ def test_export_arrival_takes_library_brief_and_requests(project):
     act(mine, "plan", {"plan": PLAN})
     seen = status(mine)
     assert seen["steps"][0]["brief"]["meaning"] == "Gather what the rules need."
-    assert seen["steps"][0]["values_not_in_brief"] == [] and seen["steps"][1]["values_not_in_brief"] == ["Ask"]
+    # Finding values come only from the brief: the upload's "Ask" is not in it, so it is left to choose.
+    assert seen["steps"][1]["finding"]["rules"][0]["value"] is None
+    assert any("Step 2" in p and "to be chosen" in p for p in seen["finding_problems"])
     request = seen["export_requests"][0]
     assert request["problems"] == [] and request["sent"] is False
 
@@ -319,3 +339,52 @@ def test_export_arrival_takes_library_brief_and_requests(project):
     # The RL Admin can take the same export again: nothing new is read.
     again = act(mine, "take-export", {})
     assert again["library"] == "unchanged"
+
+
+def test_finding_values_from_the_brief_and_send_back_to_setup(project):
+    """Owner, 20 Dec: finding values are chosen only from the Setup brief; "Send back to Setup" is pushed to Authoring
+    under the RL Admin's name and answered by the corrected export, which makes the next plan version."""
+    from anvil.rlgym.zen_grading.service import pending_send_backs
+
+    mine = {"ws": project["ws"], "pid": "prj_zenexport"}
+    seen = status(mine)
+    with pytest.raises(GymError) as refused:
+        act(mine, "approve-plan", {"plan_id": seen["plan_id"]})
+    assert "to be chosen" in refused.value.message
+    with pytest.raises(GymError):  # nothing typed: only the brief's values
+        act(mine, "finding", {"plan_id": seen["plan_id"], "step": "2", "values": ["Ask", "Refuse"], "otherwise": "Approve"})
+    chosen = act(mine, "finding", {"plan_id": seen["plan_id"], "step": "2", "values": ["Refuse", "Refuse"],
+                                   "otherwise": "Approve"})
+    assert chosen["version"] == seen["plan_version"] + 1 and status(mine)["finding_problems"] == []
+    act(mine, "approve-plan", {"plan_id": chosen["id"]})
+
+    with pytest.raises(GymError):
+        act(mine, "send-back", {"reason": "x", "items": [{"kind": "step", "step_key": "9"}]})
+    with pytest.raises(GymError):
+        act(mine, "send-back", {"reason": " ", "items": [{"kind": "step", "step_key": "1"}]})
+    sent = act(mine, "send-back", {"reason": "Step 2 needs an 'Ask' value.", "items": [
+        {"kind": "finding_value", "step_key": "2", "value": "Ask"}, {"kind": "step_meaning", "step_key": "2"}]})
+    with system_scope(project["ws"]) as c:
+        row = c.execute("SELECT * FROM infra.outbox WHERE topic='forge.setup_send_back' AND key=%s",
+                        (sent["send_back_id"],)).fetchone()
+        pulled = pending_send_backs(c, project["ws"])
+    body = row["payload"]["data"]
+    assert row["destination"] == "forge" and body["schema_version"] == "adi.rlgym.setup-send-back.v1"
+    assert body["sent_by"]["name"] == "Scratch RL Admin" and body["setup_revision"] == 2
+    assert body["items"][0] == {"kind": "finding_value", "step_key": "2", "step_name": "Decide", "value": "Ask"}
+    assert [b["send_back_id"] for b in pulled["items"]] == [sent["send_back_id"]], "the safety-net pull"
+    line = status(mine)["send_backs"][0]
+    assert line["state"] == "waiting" and line["delivery"] == "queued"
+
+    # The PM corrects Setup; the next export (revision 3) answers it and the plan moves to its next version.
+    before = status(mine)["plan_version"]
+    corrected = copy.deepcopy(BRIEF)
+    corrected["revision"] = 3
+    corrected["content"]["steps"]["Decide"]["findingValues"] = ["Approve", "Refuse", "Ask"]
+    got = _arrive(project, mine["pid"], {"setup_brief": corrected, "tasks": [], "x": 1})
+    assert got["answered"] == [sent["send_back_id"]] and got["plan_to_brief"]["version"] == before + 1
+    seen = status(mine)
+    assert seen["send_backs"][0]["state"] == "answered" and seen["approvals"] == {}
+    # The same revision arriving again answers nothing new.
+    again = _arrive(project, mine["pid"], {"setup_brief": corrected, "tasks": [], "x": 2})
+    assert "answered" not in again

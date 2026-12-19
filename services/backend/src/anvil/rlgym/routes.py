@@ -735,6 +735,14 @@ def routes():
         with scope(request, ws) as ctx:
             return ok(zen_grading.run_cases(ctx, run_id), request)
 
+    @r.get(W + "/setup-send-backs")
+    def setup_send_backs(ws: str, request: Request, after: str | None = None):
+        """Authoring's safety-net pull of "Send back to Setup" messages (the RL Gym pushes them first)."""
+        from anvil.rlgym.zen_grading import service as zen_grading
+
+        with scope(request, ws, services=FORGE, people=False) as ctx:
+            return ok(zen_grading.pending_send_backs(ctx.c, ctx.ws, after), request)
+
     @r.get(W + "/suite-runs/{run_id}/episodes/{episode_id}/zen-grading")
     def zen_episode_grading(ws: str, run_id: str, episode_id: str, request: Request):
         from anvil.rlgym.zen_grading import service as zen_grading

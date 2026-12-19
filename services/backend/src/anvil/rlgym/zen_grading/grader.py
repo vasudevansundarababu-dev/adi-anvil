@@ -54,7 +54,8 @@ def check_plan(plan, rule_keys, catalog=None):
             if key not in rule_keys:
                 problems.append(f"Step {step.get('key')}: {key} is not a compiled rule.")
         finding = step.get("finding") or {}
-        if not finding.get("otherwise"):
+        # A value may be null: still to be chosen from the Setup brief (blocked until chosen, never graded).
+        if "otherwise" not in finding:
             problems.append(f"Step {step.get('key')}: the finding needs an 'otherwise' value.")
         for rule in finding.get("rules", []):
             for cond in rule.get("when", []):

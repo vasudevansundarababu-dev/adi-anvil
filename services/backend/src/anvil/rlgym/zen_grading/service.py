@@ -19,7 +19,7 @@ from anvil.rlgym.common import GymError, audit, require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.zen_grading import checks, compiler, expressions, facts, grader, library, scenario
 
-ADMIN_ACTIONS = ("take-export", "intake", "plan", "plan-from-export", "associate", "disassociate", "move", "approve-plan", "approve-sort", "fact-map",
+ADMIN_ACTIONS = ("take-export", "finding", "send-back", "intake", "plan", "plan-from-export", "associate", "disassociate", "move", "approve-plan", "approve-sort", "fact-map",
                  "checks", "describe-scenario", "send-data-request", "grade")
 APPROVALS = {"approve-plan": "plan", "approve-sort": "sort"}
 
@@ -142,6 +142,9 @@ def blockers(c, ws, project):
                          "gap": f"The RL Admin has not approved {words} for the current version."})
     intake = _intake(state["library"])
     plan = state["plan"]["plan"] if state["plan"] else None
+    if plan:
+        brief = (export_summary(c, ws, project) or {}).get("brief")
+        work += [{"name": "Eval plan", "status": "Blocked", "gap": gap} for gap in finding_problems(plan, brief)]
     fmap = state["fact_map"]["fact_map"] if state["fact_map"] else {"facts": {}}
     needed = needed_facts(intake, plan, fmap)
     for fact in facts.unmapped(fmap, sorted(needed), intake.derived):
@@ -281,6 +284,8 @@ def status(ctx, project):
                          """SELECT id, version, document FROM catalog.dataset_versions WHERE workspace_id=%s
                             AND project_id=%s ORDER BY version DESC""", (ctx.ws, project)).fetchall()],
         "export": arrived,
+        "send_backs": send_backs(ctx.c, ctx.ws, project),
+        "finding_problems": finding_problems(plan, (arrived or {}).get("brief")) if plan else [],
         "export_requests": _export_requests(ctx.c, ctx.ws, project, arrived, intake, set(keys)),
         "constant_answer_limit": checks.DEFAULT_CONSTANT_LIMIT,
         "constant_answer_limit_note": "The owner's limit (19 Dec): 50%. It is the scoring-profile default and is set per suite.",
@@ -295,6 +300,10 @@ def act(ctx, project, action, body, *, run_zen=None, load_cases=None, model=None
     require(action in ADMIN_ACTIONS, "NOT_FOUND", "Unknown action")
     if action == "take-export":
         return take_export(ctx, project, run_zen or zen_runner())
+    if action == "finding":
+        return _choose_finding(ctx, project, body)
+    if action == "send-back":
+        return _send_back(ctx, project, body)
     if action == "intake":
         return _intake_library(ctx, project, body, run_zen or zen_runner())
     if action == "plan":
@@ -370,6 +379,9 @@ def _save_plan(ctx, project, body):
     intake = _intake(state["library"])
     problems = grader.check_plan(plan, set(intake.all_keys), intake.catalog)
     require(not problems, "VALIDATION_FAILED", "; ".join(problems[:5]))
+    brief = (export_summary(ctx.c, ctx.ws, project) or {}).get("brief")
+    if brief:  # finding values come only from the Setup brief: an upload may leave them to choose, never invent one
+        plan, _ = to_brief(plan, brief)
     source = "authoring" if body.get("source") == "authoring" else "uploaded"
     row = _insert_plan(ctx, project, state["library"]["id"], plan, source)
     audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.save", project, details={"version": row["version"]})
@@ -471,6 +483,9 @@ def _approve(ctx, project, kind, body):
     require(state and state["plan"], "CONFLICT", "Save the draft sort first.")
     require(str(state["plan"]["id"]) == body.get("plan_id"), "CONFLICT", "The eval plan changed; reload and check it.")
     require(kind not in state["approvals"], "CONFLICT", "This version is already approved.")
+    if kind == "plan":
+        problems = finding_problems(state["plan"]["plan"], (export_summary(ctx.c, ctx.ws, project) or {}).get("brief"))
+        require(not problems, "CONFLICT", " ".join(problems[:3]))
     if kind == "sort":
         failed = [k for k, v in state["library"]["compiled"]["rules"].items() if not v["passed"]]
         used = set(plan_keys(state["plan"]["plan"]))
@@ -841,6 +856,13 @@ def take_export(ctx, project, run_zen, *, document=None, digest=None):
             (ctx.ws, project)).fetchone()
         if state["plan"] is None and earlier is not None:
             result["plan"] = _carry_plan(ctx, project, earlier, library_id, _intake(state["library"]))
+    if brief:
+        answered = _answered_by(ctx.c, ctx.ws, project, brief)
+        if answered:
+            result["answered"] = answered
+        moved = _plan_to_brief(ctx, project, brief, force=bool(answered))
+        if moved:
+            result["plan_to_brief"] = moved
     result.update(steps=len((brief or {}).get("steps") or {}), data_requests=len(requests))
     row = _record_export(ctx, project, digest, library_id, brief, requests, result)
     return {"id": str(row["id"]), "library_id": str(library_id) if library_id else None, **result}
@@ -899,6 +921,196 @@ def export_summary(c, ws, project):
             "result": row["result"], "library_id": str(row["library_id"]) if row["library_id"] else None,
             "brief": row["brief"], "data_requests": row["data_requests"], "by": row["actor_name"],
             "at": row["created_at"]}
+
+
+# --- finding values come only from the Setup brief (owner, 20 Dec) -----------------------------------------------
+
+def brief_values(brief, step):
+    return ((((brief or {}).get("steps") or {}).get(step.get("name")) or {}).get("finding_values")) or []
+
+
+def _finding_slots(step):
+    finding = step.get("finding") or {}
+    return [r.get("value") for r in finding.get("rules") or []] + [finding.get("otherwise")]
+
+
+def finding_problems(plan, brief):
+    """Why the eval plan's findings are not yet the Setup brief's values (empty when they all are)."""
+    if not brief:
+        return ["No Setup brief has arrived from Authoring; the eval plan's finding values come only from it."]
+    out = []
+    for step in plan.get("steps") or []:
+        allowed, used = brief_values(brief, step), _finding_slots(step)
+        label = f"Step {step.get('key')} ({step.get('name')})"
+        if not allowed:
+            out.append(f"{label}: the Setup brief gives this step no finding values.")
+        elif any(v is None for v in used):
+            out.append(f"{label}: a finding value is still to be chosen from the Setup brief.")
+        elif any(v not in allowed for v in used):
+            out.append(f"{label}: {', '.join(dict.fromkeys(v for v in used if v not in allowed))} is not among "
+                       f"the Setup brief's values ({', '.join(allowed)}).")
+    return out
+
+
+def to_brief(plan, brief):
+    """The plan with every finding value the brief does not list for its step set to null (to choose)."""
+    plan, changed = copy.deepcopy(plan), False
+    for step in plan.get("steps") or []:
+        allowed = brief_values(brief, step)
+        finding = step.setdefault("finding", {"rules": [], "otherwise": None})
+        for row in finding.get("rules") or []:
+            if row.get("value") is not None and row["value"] not in allowed:
+                row["value"], changed = None, True
+        if finding.get("otherwise") is not None and finding["otherwise"] not in allowed:
+            finding["otherwise"], changed = None, True
+    return plan, changed
+
+
+def _plan_to_brief(ctx, project, brief, force=False):
+    """A new Setup brief: the current eval plan moves to its values as the next version (needs approval again)."""
+    state = _state(ctx.c, ctx.ws, project)
+    if not state or not state["plan"]:
+        return None
+    plan, changed = to_brief(state["plan"]["plan"], brief)
+    if not changed and not force:
+        return None
+    made = _insert_plan(ctx, project, state["library"]["id"], plan, "setup_brief")
+    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.to_setup_brief", project,
+          details={"from_version": state["plan"]["version"], "version": made["version"]})
+    return {"from_version": state["plan"]["version"], "version": made["version"],
+            "to_choose": sum(v is None for st in plan["steps"] for v in _finding_slots(st))}
+
+
+def _choose_finding(ctx, project, body):
+    """The RL Admin chooses, for each row of a step's finding, one of the Setup brief's values. Nothing is typed."""
+    state = _state(ctx.c, ctx.ws, project)
+    require(state and state["plan"], "CONFLICT", "Save the draft sort first.")
+    require(str(state["plan"]["id"]) == body.get("plan_id"), "CONFLICT", "The eval plan changed; reload and check it.")
+    brief = (export_summary(ctx.c, ctx.ws, project) or {}).get("brief")
+    require(brief, "CONFLICT", "No Setup brief has arrived from Authoring yet.")
+    plan = copy.deepcopy(state["plan"]["plan"])
+    step = next((s for s in plan["steps"] if str(s["key"]) == str(body.get("step"))), None)
+    require(step, "VALIDATION_FAILED", "Choose a step of this project.")
+    allowed = brief_values(brief, step)
+    require(allowed, "CONFLICT", "The Setup brief gives this step no finding values; send it back to Setup.")
+    values, otherwise = body.get("values"), body.get("otherwise")
+    finding = step["finding"]
+    require(isinstance(values, list) and len(values) == len(finding.get("rules") or []), "VALIDATION_FAILED",
+            "Choose one value for each row of the finding.")
+    require(all(v in allowed for v in [*values, otherwise]), "VALIDATION_FAILED",
+            f"Choose from the Setup brief's values: {', '.join(allowed)}.")
+    for row, value in zip(finding["rules"], values, strict=True):
+        row["value"] = value
+    finding["otherwise"] = otherwise
+    made = _insert_plan(ctx, project, state["library"]["id"], plan, "finding")
+    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.finding", project, details={"step": step["key"], "version": made["version"]})
+    return {"id": str(made["id"]), "version": made["version"]}
+
+
+# --- "Send back to Setup": pushed to Authoring (owner, 20 Dec) -------------------------------------------------
+
+SEND_BACK_SCHEMA = "adi.rlgym.setup-send-back.v1"
+SEND_BACK_KINDS = ("step", "finding_value", "step_meaning")
+
+
+def _send_back(ctx, project, body):
+    """The RL Admin sends steps, finding values or step meanings back to the PM, with a reason. The message is pushed
+    to Authoring under the RL Admin's name (the outbox retries it) and the project waits for the corrected export."""
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from anvil.rlgym.common import emit
+
+    arrived = _arrived(ctx.c, ctx.ws, project)
+    require(arrived, "CONFLICT", "No Authoring export has arrived for this project.")
+    document = arrived["document"]
+    brief = (document.get("setup_brief") or {})
+    require(isinstance(brief.get("revision"), int), "CONFLICT", "The arrived export has no Setup brief to send back.")
+    reason = body.get("reason")
+    require(isinstance(reason, str) and 0 < len(reason.strip()) <= 2000, "VALIDATION_FAILED",
+            "Give the reason (up to 2000 characters).")
+    state = _state(ctx.c, ctx.ws, project)
+    steps = {str(s["key"]): s for s in ((state or {}).get("plan") or {}).get("plan", {}).get("steps", [])}
+    items = body.get("items")
+    require(isinstance(items, list) and 1 <= len(items) <= 50, "VALIDATION_FAILED", "Send back 1 to 50 items.")
+    out = []
+    for item in items:
+        require(isinstance(item, dict) and item.get("kind") in SEND_BACK_KINDS, "VALIDATION_FAILED",
+                "Each item is a step, a finding value or a step meaning.")
+        key = str(item.get("step_key") or "")
+        require(key in steps, "VALIDATION_FAILED", f"Step {key or '?'} is not a step of this project.")
+        line = {"kind": item["kind"], "step_key": key, "step_name": steps[key].get("name") or ""}
+        if item["kind"] == "finding_value":
+            value = item.get("value")
+            require(isinstance(value, str) and 0 < len(value.strip()) <= 200, "VALIDATION_FAILED",
+                    "Name the finding value in question.")
+            line["value"] = value.strip()
+        if item.get("note"):
+            line["note"] = str(item["note"])[:500]
+        out.append(line)
+    send_back_id = str(uuid4())
+    message = {
+        "schema_version": SEND_BACK_SCHEMA, "send_back_id": send_back_id, "workspace": ctx.workspace.get("slug"),
+        "authoring_project_id": str(document.get("project_id")), "export_sha256": arrived["export_id"],
+        "setup_revision": brief["revision"], "setup_brief_sha256": brief.get("content_sha256"),
+        "sent_by": {"id": ctx.actor.id, "name": ctx.actor.name, "role": "rl_admin"},
+        "sent_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "reason": reason.strip(), "items": out}
+    digest = jcs_sha256(message)
+    ctx.c.execute(
+        """INSERT INTO catalog.zen_send_backs (id,workspace_id,project_id,export_sha256,setup_revision,body,sha256,
+             actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (send_back_id, ctx.ws, project, arrived["export_id"], brief["revision"], Jsonb(message), digest,
+         ctx.actor.id, ctx.actor.name))
+    emit(ctx.c, ctx.ws, "forge.setup_send_back", send_back_id, {**message, "_sha256": digest}, destination="forge")
+    audit(ctx.c, ctx.ws, ctx.actor, "zen_setup.send_back", project,
+          details={"send_back_id": send_back_id, "items": len(out)})
+    return {"send_back_id": send_back_id, "sha256": digest, "state": "sent"}
+
+
+def _answered_by(c, ws, project, brief):
+    """Open send-backs a newer Setup revision answers (ids)."""
+    revision = (brief or {}).get("revision")
+    if not isinstance(revision, int):
+        return []
+    done = {i for row in c.execute(
+        "SELECT result FROM catalog.zen_export_intakes WHERE workspace_id=%s AND project_id=%s",
+        (ws, project)).fetchall() for i in (row["result"].get("answered") or [])}
+    rows = c.execute("""SELECT id FROM catalog.zen_send_backs WHERE workspace_id=%s AND project_id=%s
+                          AND setup_revision < %s ORDER BY created_at""", (ws, project, revision)).fetchall()
+    return [str(r["id"]) for r in rows if str(r["id"]) not in done]
+
+
+def send_backs(c, ws, project):
+    """Each send-back with where it stands: delivered to Authoring or not, and answered or waiting for the PM."""
+    answered = {}
+    for row in c.execute("""SELECT result, export_sha256, created_at FROM catalog.zen_export_intakes
+                            WHERE workspace_id=%s AND project_id=%s""", (ws, project)).fetchall():
+        for i in row["result"].get("answered") or []:
+            answered[i] = {"export_sha256": row["export_sha256"], "at": row["created_at"]}
+    out = []
+    for row in c.execute("""SELECT s.*, o.published_at, o.refused, o.last_error, o.attempts FROM catalog.zen_send_backs s
+                            LEFT JOIN infra.outbox o ON o.key = s.id::text AND o.topic = 'forge.setup_send_back'
+                            WHERE s.workspace_id=%s AND s.project_id=%s ORDER BY s.created_at DESC""",
+                         (ws, project)).fetchall():
+        sid = str(row["id"])
+        delivery = ("delivered" if row["published_at"] else "refused" if row["refused"]
+                    else "retrying" if row["attempts"] else "queued")
+        out.append({"send_back_id": sid, "reason": row["body"]["reason"], "items": row["body"]["items"],
+                    "setup_revision": row["setup_revision"], "by": row["actor_name"], "at": row["created_at"],
+                    "delivery": delivery, "delivery_error": row["last_error"],
+                    "state": "answered" if sid in answered else "waiting", "answered": answered.get(sid)})
+    return out
+
+
+def pending_send_backs(c, ws, after=None):
+    """The safety-net pull for Authoring: every send-back body in this workspace, oldest first, after an id."""
+    rows = c.execute("""SELECT id, body, created_at FROM catalog.zen_send_backs WHERE workspace_id=%s
+                        ORDER BY created_at, id""", (ws,)).fetchall()
+    ids = [str(r["id"]) for r in rows]
+    start = ids.index(after) + 1 if after in ids else 0
+    page = rows[start:start + 100]
+    return {"items": [r["body"] for r in page],
+            "next": str(page[-1]["id"]) if len(page) == 100 and start + 100 < len(rows) else None}
 
 
 # --- grading ----------------------------------------------------------------------------------------------

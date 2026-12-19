@@ -529,6 +529,7 @@ DESTINATIONS = {
     "forge.run_review": ("forge", None),
     "forge.export_receipt": ("forge", "/api/v1/integrations/rl-gym/export-receipts"),
     "forge.v4_export_receipt": ("forge", "/api/v1/integrations/rl-gym/export-receipts"),
+    "forge.setup_send_back": ("forge", "/api/v1/integrations/rl-gym/setup-send-backs"),
 }
 
 
@@ -585,8 +586,16 @@ def deliver(row):
             and dest == "forge"
             and not body.get("_base")
             and path == DESTINATIONS["forge.export_receipt"][1]
-        ),
+        )
+        or row["topic"] == "forge.setup_send_back",
     )
+    if row["topic"] == "forge.setup_send_back":
+        # "Send back to Setup" (adi.rlgym.setup-send-back.v1): one id per send-back, so a retry is the same message.
+        from anvil.rlgym.projects.arrivals import require_authoring_link
+
+        require_authoring_link()
+        headers["Idempotency-Key"] = payload["send_back_id"]
+        headers["X-ADI-Content-SHA256"] = body["_sha256"]
     if row["topic"] == "forge.v4_export_receipt":
         from anvil.rlgym.projects.arrivals import require_authoring_link
 
