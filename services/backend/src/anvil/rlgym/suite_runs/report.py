@@ -142,7 +142,8 @@ def build(c, ws, run_id):
     aside = service.set_aside(c, ws, run["project_id"])
     counted = [g for g in gradings if g["outcome"]["counted"]]
     standing = [g for g in counted if g["case_id"] not in aside]
-    left_out = [g for g in gradings if not g["outcome"]["counted"]]
+    waiting = [g for g in gradings if g["outcome"].get("pending_judge")]  # complete when the judge decides
+    left_out = [g for g in gradings if not g["outcome"]["counted"] and not g["outcome"].get("pending_judge")]
     auto = _measures(counted, [r for g in counted for r in rows_by[g["id"]]])
     reviewed = _measures(standing, [r for g in standing for r in rows_by[g["id"]]])
     efficiency = _efficiency(counted)
@@ -266,7 +267,8 @@ def build(c, ws, run_id):
             "set_aside": len(aside),
             "standing_cases": reviewed["cases"],
         },
-        "covers": f"Covers {auto['counted']} counted runs; {len(left_out)} left out.",
+        "covers": f"Covers {auto['counted']} counted runs; {len(left_out)} left out"
+                  + (f"; {len(waiting)} waiting for the judge (counted when complete)." if waiting else "."),
         "cards": [
             [
                 "Passed",
@@ -559,7 +561,8 @@ def _efficiency_tab(gradings, means):
             [
                 g["case_id"],
                 str(g["attempt"]),
-                "Counted" if g["outcome"]["counted"] else "Left out",
+                "Counted" if g["outcome"]["counted"]
+                else "Waiting for judge" if g["outcome"].get("pending_judge") else "Left out",
                 *(
                     [
                         str(eff.get(k, "—"))

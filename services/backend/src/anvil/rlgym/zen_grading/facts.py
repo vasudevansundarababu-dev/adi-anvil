@@ -247,6 +247,11 @@ def check_map(fact_map, catalog, derived=None):
     from anvil.rlgym.zen_grading import expressions
 
     problems += [{"fact": "calendar", "problem": p} for p in expressions.check_calendar(fact_map.get("calendar"))]
+    budget = fact_map.get("expression_budget_s", expressions.DEFAULT_BUDGET_S)
+    if type(budget) is not int or not 1 <= budget <= expressions.MAX_BUDGET_S:
+        problems.append({"fact": "expression_budget_s",
+                         "problem": f"The expressions' time budget is a whole number of seconds, 1 to "
+                                    f"{expressions.MAX_BUDGET_S}."})
     if "party_collection" in fact_map and not (isinstance(fact_map["party_collection"], str)
                                                and fact_map["party_collection"]):
         problems.append({"fact": "party_collection", "problem": "Name the collection that holds a case's people."})
@@ -526,8 +531,9 @@ def path_aggregate(records, entry):
     reached (the walk goes on past it); without a target, a node with no outgoing edge. Along a path the edge values (edge.value) are combined with `combine` (product with `scale` 100
     treats values as percentages); across paths the results are combined with `then` (count_targets: distinct
     targets reached). `per_target` (sum, max, ...) first folds the paths to each target, then `then` folds the
-    targets. A cycle refuses the fact, naming it, only when it lies on a path that reaches a target; a cycle off every
-    such path is skipped. The walk stops at the fact map's `max_paths` (paths and edge steps, default 10,000) and
+    targets. Counting distinct targets (count_targets) walks with a visited set, so a cycle never refuses it. Folding
+    values along paths (sum, product, ...) refuses the fact, naming the cycle, only when the cycle lies on a path
+    that reaches a target; a cycle off every such path is skipped. The walk stops at the fact map's `max_paths` (paths and edge steps, default 10,000) and
     `time_budget_ms` (default 1,000): over either, the fact is unknown with the reason. Nothing here is written for
     one use case.
     """
@@ -583,6 +589,28 @@ def path_aggregate(records, entry):
                 continue
             walk(nxt, trail + [value], nodes + [nxt])
 
+    if entry["then"] == "count_targets":
+        # Distinct nodes reached: a visited set, so a cycle cannot repeat a node and needs no refusal (fan-in, fan-out).
+        seen, frontier = {origin}, [(origin, 0)]
+        reached = set()
+        while frontier:
+            node, depth = frontier.pop(0)  # breadth first: each node at its fewest hops
+            steps[0] += 1
+            if steps[0] > cap:
+                raise FactMapError(f"The relation has more than {cap} nodes from the start (max_paths); the fact is "
+                                   "unknown.")
+            if depth >= entry["max_depth"]:
+                continue
+            for row in out_edges.get(node, []):
+                nxt = row.get(edge["to"])
+                is_target = every or ((nxt in targets) if targets is not None else not out_edges.get(nxt))
+                if is_target:
+                    reached.add(nxt)
+                if nxt not in seen and not (is_target and targets is not None):  # a path ends at a listed target
+                    seen.add(nxt)
+                    frontier.append((nxt, depth + 1))
+        reached.discard(origin)
+        return len(reached)
     walk(origin, [], [origin])
     if cycles:
         # Refuse only a cycle from which a target can be reached: it would put endless paths into the fact.

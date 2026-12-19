@@ -283,6 +283,18 @@ def _advance(job):
     progress = {"completed": 0, "total": len(checks) + 3, "stage": "Loading pinned evaluators"}
     _record(job, progress)
     resolve_rules(work, compiled["template"]["setup_needs"], entries)
+    # The bank library's judged rule parts go through the same SME calibration as the eval set's judge points.
+    from anvil.rlgym.zen_grading import service as zen_grading
+
+    with system_scope(job["workspace_id"]) as c:
+        for item in zen_grading.judged_items(c, job["workspace_id"], job["project_id"]):
+            same = next((w for w in work if w.get("evaluator_id") == judge.WORDING and w.get("step") == item["step"]
+                         and w.get("judge_points")), None)
+            if same:
+                same["judge_points"] = same["judge_points"] + [p for p in item["judge_points"]
+                                                               if p["id"] not in {q["id"] for q in same["judge_points"]}]
+            else:
+                work.append(item)
     judge.prepare(job, work, compiled, entries, check_only=bool(job.get("dataset_version_id")))
     if judgment:
         by_step = {row["step"]: row for row in work if row.get("judge_points")}
@@ -337,10 +349,8 @@ def _advance(job):
     ))
     # Deterministic grading from the bank's library: an unapproved sort, a failed rule table or a fact the rules
     # need with no source in the project's fact map blocks Make evals ready, with the reason.
-    from anvil.rlgym.zen_grading import service as zen_grading
-
-    with system_scope(job["workspace_id"]) as c:
-        work += zen_grading.blockers(c, job["workspace_id"], job["project_id"]) or []
+    with system_scope(job["workspace_id"]) as c:  # judge calibration is in the work list already (prepare)
+        work += zen_grading.blockers(c, job["workspace_id"], job["project_id"], with_judge=False) or []
     work = [row for row in work if row.get("status") != "Ready"]
     ready = dataset_ready and not work
     receipt = {

@@ -337,7 +337,8 @@ def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_k
         if not finding_ok:
             reason.append(f"finding should be {exp_step['finding']}"
                           + ("" if record is not None else " (no record: the step was not finished)"))
-        passed = finding_ok and all(v == 1 for v in parts.values())
+        # A step whose judged part waits for the judge is not passed: it is pending, and the case is not counted.
+        passed = finding_ok and all(v == 1 for v in parts.values()) and key not in pending
         steps.append({"name": key, "finishing": bool(step.get("outcome")), "mandatory": True,
                       "result_kind": "decision" if step.get("outcome") else "rule_outcome", "parts": list(parts)})
         results[key] = {"passed": passed, "parts": parts, "answer_credit": int(finding_ok),

@@ -177,12 +177,13 @@ def test_full_flow(project):
     partial["facts"].pop("guardian_present")
     act(project, "fact-map", {"fact_map": partial})
     with system_scope(project["ws"]) as c:
-        work = service.blockers(c, project["ws"], project["pid"])
+        work = [w for w in service.blockers(c, project["ws"], project["pid"]) if w["name"] == "Fact map"]
     assert [w["field"] for w in work] == ["guardian_present"]
     assert "R-GUARDIAN@1" in work[0]["gap"], "the blocker names the rule that needs the fact"
     act(project, "fact-map", {"fact_map": FACT_MAP})
     with system_scope(project["ws"]) as c:
-        assert service.blockers(c, project["ws"], project["pid"]) == []
+        assert [w for w in service.blockers(c, project["ws"], project["pid"])
+                if w["name"] != "Judge calibration"] == [], "only the judge's calibration is left (tested below)"
         assert service.suite_part(c, project["ws"], project["pid"], project["dataset"])["ready"] is False
 
     uniform = [case(f"u{n}") for n in range(4)]
@@ -244,6 +245,14 @@ def test_full_flow(project):
                      "asked_for": ["R-ID-NUMBER"]},
                "2": {"finding": "Ask", "flagged": True, "asked_for": ["id_number"],
                      "rationale": marker("whether the reason fits") + " the ID number is missing."}}
+    with system_scope(project["ws"]) as c:  # re-check B: uncalibrated judged parts block Make evals ready
+        assert any(w["name"] == "Judge calibration" and "R-FLAG@1" in w["gap"]
+                   for w in service.blockers(c, project["ws"], project["pid"]))
+    pending = act(project, "grade", {"case": case("g0", tax_id=None), "records": records, "agent_family": "anthropic"})
+    assert pending["pending_judge"] == ["2"], "no calibrated judge yet: the judged step waits"
+    _calibrate(project)
+    with system_scope(project["ws"]) as c:
+        assert not any(w["name"] == "Judge calibration" for w in service.blockers(c, project["ws"], project["pid"]))
     graded = act(project, "grade", {"case": case("g1", tax_id=None), "records": records,
                                     "agent_family": "anthropic", "efficiency": {"cost_usd": 1.0}})
     assert graded["outcome"]["passed"] is True
@@ -255,7 +264,10 @@ def test_full_flow(project):
     with system_scope(project["ws"]) as c:
         rows = c.execute("SELECT count(*) AS n FROM catalog.zen_gradings WHERE workspace_id=%s",
                          (project["ws"],)).fetchone()["n"]
-        assert rows == 1
+        assert rows == 2
+        judged = c.execute("SELECT judge_version_id, judge_family FROM catalog.judge_results WHERE workspace_id=%s",
+                           (project["ws"],)).fetchall()
+        assert judged and all(r["judge_family"] == "google" for r in judged), "scored with the calibrated version"
         with pytest.raises(psycopg.Error):
             c.execute("UPDATE catalog.zen_gradings SET case_id='x' WHERE workspace_id=%s", (project["ws"],))
 
@@ -450,6 +462,23 @@ def test_finding_values_from_the_brief_and_send_back_to_setup(project):
 
 # --- review fixes 2, 3, 9 and the run's official result -----------------------------------------------------------
 
+def _calibrate(project):
+    """The judged part's judge version for step "Decide", approved after the SME's calibration (fixture: the
+    calibration itself is the judge module's own, tested there)."""
+    from anvil.rlgym.judge import calibration_set as sets
+
+    with system_scope(project["ws"]) as c:
+        state = service._state(c, project["ws"], project["pid"])
+        rules = {r.key: r for r in service._intake(state["library"]).rules}
+        points = service.judged_points(state["plan"]["plan"], rules)["2"]
+        document = sets.judge_document(project["pid"], "Decide", [{"id": p["id"], "text": p["text"]} for p in points],
+                                       {"anthropic": {"provider": "mock", "model": "m-a", "route": "mock"},
+                                        "google": {"provider": "mock", "model": "m-g", "route": "mock"}})
+        version = sets.ensure_version(c, project["ws"], document, "Scratch RL Admin")
+        c.execute("""INSERT INTO catalog.judge_approvals (judge_version_id,workspace_id,actor_id,actor_name,receipt)
+                     VALUES (%s,%s,'x','Scratch RL Admin','{}') ON CONFLICT DO NOTHING""", (version["id"], project["ws"]))
+        return version
+
 RECORDS = {"1": {"finding": "Incomplete", "rules": {"R-ID-NUMBER": "missing_information", "R-PROOF-AGE": "satisfied"},
                  "asked_for": ["R-ID-NUMBER"]},
            "2": {"finding": "Ask", "flagged": True, "asked_for": ["id_number"],
@@ -478,6 +507,7 @@ def _run_result(project, run, episode, base, records=RECORDS, family="anthropic"
 def test_library_grading_is_the_runs_official_result(project, monkeypatch):
     """The run's result is the library grading: steps by name, outcome and process from the same step rows, efficiency
     beside them; the eval set's critical failures stand; it is kept once per episode and version (fix 9)."""
+    _calibrate(project)
     pin, run = _run_fixture(project, monkeypatch)
     episode = {"id": uuid4(), "case_id": "r1", "case_kind": "adult"}
     base = {"outcome": {"critical_failures": [], "finished": True}, "checks": {"end_state": {"ok": True}},
@@ -511,6 +541,7 @@ def test_undecided_judge_leaves_the_step_pending_then_completes(project, monkeyp
         def complete(self, system, user):
             raise RuntimeError("the judge is not reachable")
 
+    _calibrate(project)
     _, run = _run_fixture(project, monkeypatch)
     episode = {"id": uuid4(), "case_id": "p1", "case_kind": "adult"}
     base = {"outcome": {"critical_failures": [], "finished": True}, "checks": {}}
@@ -543,3 +574,120 @@ def test_constant_answer_limit_comes_from_the_scoring_profile(project):
             load_cases=lambda *a: [])
     assert "scoring profile" in refused.value.message
     assert status(project)["constant_answer_limit"] == 0.5
+
+
+def test_a_case_waiting_for_the_judge_is_pending_not_passed(project, monkeypatch):
+    """Re-check A: a judged part the judge has not answered makes the case pending: not passed, not counted, and the
+    step row says so. A judge answering "not met" fails the step (it is not pending)."""
+    from anvil.rlgym.judge.providers import MockJudge
+    from anvil.rlgym.suite_runs import service as suite_runs
+
+    class Down(MockJudge):
+        def complete(self, system, user):
+            raise RuntimeError("the judge is not reachable")
+
+    _calibrate(project)
+    _, run = _run_fixture(project, monkeypatch)
+    base = {"outcome": {"critical_failures": [], "finished": True}, "checks": {}}
+    fresh = {**RECORDS, "2": {**RECORDS["2"], "rationale": RECORDS["2"]["rationale"] + " Not judged before."}}
+    got = _run_result(project, run, {"id": uuid4(), "case_id": "w1", "case_kind": "adult"}, base, records=fresh,
+                      clients={f: Down(f) for f in suite_runs.MOCK_JUDGES})
+    assert got["outcome"]["passed"] is False and got["outcome"]["counted"] is False and got["outcome"]["score"] is None
+    assert [r["pending_judge"] for r in got["rows"]] == [False, True]
+    unmet = {**RECORDS, "2": {**RECORDS["2"], "rationale": "No reason given."}}
+    failed = _run_result(project, run, {"id": uuid4(), "case_id": "w2", "case_kind": "adult"}, base, records=unmet)
+    assert failed["outcome"]["counted"] is True and failed["outcome"]["passed"] is False
+    assert failed["outcome"]["score"] < 1 and not any(r["pending_judge"] for r in failed["rows"])
+
+
+def _real_run(project):
+    """A run and one played episode of it, as the run worker stores them (scratch rows)."""
+    with system_scope(project["ws"]) as c:
+        c.execute("""INSERT INTO suites.suites (workspace_id,project_id,suite_id,name,created_by)
+                     VALUES (%s,%s,'benchmark','Benchmark','x') ON CONFLICT DO NOTHING""", (project["ws"], project["pid"]))
+        suite = c.execute(
+            """INSERT INTO suites.suite_versions (id,workspace_id,project_id,suite_id,version,name,state,suite_sha256,
+                 planned_on_env_version,created_by) VALUES (%s,%s,%s,'benchmark',
+                 (SELECT coalesce(max(version),0)+1 FROM suites.suite_versions WHERE workspace_id=%s),'v','saved',%s,
+                 'env','x') RETURNING id""",
+            (uuid4(), project["ws"], project["pid"], project["ws"], "0" * 64)).fetchone()["id"]
+        number = c.execute("SELECT coalesce(max(number),0)+1 AS n FROM results.v4_runs WHERE workspace_id=%s",
+                           (project["ws"],)).fetchone()["n"]
+        run = c.execute(
+            """INSERT INTO results.v4_runs (workspace_id,project_id,suite_version_id,number,pins,pins_sha256,agent,judge,
+                 attempts,state,started_by,started_by_name) VALUES (%s,%s,%s,%s,%s,%s,%s,'{}',1,'graded','x','X')
+               RETURNING *""",
+            (project["ws"], project["pid"], suite, number,
+             Jsonb({"cases": [], "bank": {"release_id": "r"}, "scoring_profile": {"id": "default", "version": 1},
+                    "_template": {"steps": []}}), "0" * 64, Jsonb({"config": {"family": "anthropic"}}))).fetchone()
+        episode = c.execute(
+            """INSERT INTO results.v4_episodes (run_id,workspace_id,case_id,case_kind,attempt,state,observation)
+               VALUES (%s,%s,'s1','adult',1,'played',%s) RETURNING *""",
+            (run["id"], project["ws"], Jsonb({"outputs": RECORDS}))).fetchone()
+    return run, episode
+
+
+def test_the_sme_settles_a_disagreement_and_the_case_completes(project, monkeypatch):
+    """Re-check A: the judge's runs disagree, the SME settles it under their own name, and the case is completed as
+    the next grading version automatically (no re-score)."""
+    from anvil.rlgym.judge.providers import MockJudge
+    from anvil.rlgym.suite_runs import service as suite_runs
+
+    _calibrate(project)
+    pin, _ = _run_fixture(project, monkeypatch)
+    run, episode = _real_run(project)
+    other = {**RECORDS, "2": {**RECORDS["2"], "rationale": RECORDS["2"]["rationale"] + " Settled case."}}
+    with system_scope(project["ws"]) as c:
+        c.execute("UPDATE results.v4_episodes SET observation=%s WHERE id=%s", (Jsonb({"outputs": other}), episode["id"]))
+        episode = c.execute("SELECT * FROM results.v4_episodes WHERE id=%s", (episode["id"],)).fetchone()
+        monkeypatch.setattr(service, "_bank_case", lambda release, pinned: case(pinned["case_id"], tax_id=None))
+        unstable = {f: MockJudge(f, unstable=True) for f in suite_runs.MOCK_JUDGES}
+        base = {"outcome": {"critical_failures": [], "finished": True, "counted": True}, "checks": {}}
+        first = suite_runs._library_result(c, project["ws"], run, episode, episode["observation"], base, "anthropic",
+                                           unstable, 1)
+        suite_runs._store(c, project["ws"], run, episode, 1, first, {}, "x")
+        row = c.execute("SELECT * FROM results.v4_step_results WHERE episode_id=%s AND step='Decide'",
+                        (episode["id"],)).fetchone()
+    assert first["outcome"]["pending_judge"] == ["2"] and row["pending_judge"] is True, "stored on the step row"
+    with pytest.raises(GymError):
+        with system_scope(project["ws"]) as c:
+            service.settle_judged(Ctx(c, {"id": project["ws"]}, ADMIN), run["id"], episode["id"],
+                                  {"step": "1", "rule": "R-FLAG@1", "met": True, "reason": "x"})
+    with system_scope(project["ws"]) as c:
+        done = service.settle_judged(Ctx(c, {"id": project["ws"]}, ADMIN), run["id"], episode["id"],
+                                     {"step": "2", "rule": "R-FLAG@1", "met": True, "reason": "The reason fits."})
+        latest = suite_runs.latest_gradings(c, run["id"])[0]
+    assert done == {"settled": True, "completed": True}
+    assert latest["grading_version"] == 2 and latest["outcome"]["counted"] is True and latest["outcome"]["passed"]
+    assert "pending_judge" not in latest["outcome"]
+
+
+def test_a_library_grading_error_fails_only_its_case(project, monkeypatch):
+    """Re-check D: one case the library cannot grade is "could not grade" (not counted), with the reason; the run goes on."""
+    from anvil.rlgym.suite_runs import service as suite_runs
+
+    run, episode = _real_run(project)
+
+    def broken(*a, **k):
+        raise GymError("CONTENT_BLOCKED", "ZEN refused the tables")
+
+    monkeypatch.setattr(service, "run_result", broken)
+    with system_scope(project["ws"]) as c:
+        got = suite_runs._library_result(c, project["ws"], run, episode, {}, {"outcome": {}}, "anthropic", {}, 1)
+    assert got["error"]["cause"] == "harness_error" and "ZEN refused the tables" in got["error"]["message"]
+    assert got["outcome"]["counted"] is False
+
+
+def test_judged_parts_join_make_ready_as_judge_items(project):
+    """Re-check B: the plan's judged rule parts become LLM-judge items with judge points, the shape the eval set's
+    own calibration path (judge.readiness.prepare) takes: one rule-only judge document per step."""
+    from anvil.rlgym.judge import readiness
+
+    with system_scope(project["ws"]) as c:
+        items = service.judged_items(c, project["ws"], project["pid"])
+    assert [(i["step"], i["evaluator_id"], [p["id"] for p in i["judge_points"]]) for i in items] == [
+        ("Decide", 13, ["R-FLAG@1"])]
+    assert items[0]["judge_points"][0]["text"] == "whether the reason fits"
+    document = readiness._document(project["pid"], {"name": "Decide", "rule_refs": []}, [], {}, items[0])
+    assert document["rule_only"] is True and [p["id"] for p in document["points"]] == ["R-FLAG@1"]
+    assert readiness.rule_refs(items[0]["judge_points"]) == {"R-FLAG@1"}

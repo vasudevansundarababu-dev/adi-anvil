@@ -19,6 +19,7 @@ value, which the rules then treat as unknown. Nothing here is written for one us
 import json
 import re
 import subprocess
+import time
 from datetime import date, datetime, timedelta, timezone
 
 from anvil.rlgym.common import GymError
@@ -42,6 +43,7 @@ for job in jobs:
     out.append({"values": values, "errors": errors})
 json.dump(out, sys.stdout)
 """
+DEFAULT_BUDGET_S, MAX_BUDGET_S = 600, 3600  # a checks run's overall time for expressions (fact map: expression_budget_s)
 FACT_REF = re.compile(r"""\bfacts(?:\.([A-Za-z_][A-Za-z0-9_]{0,63})\b|\[\s*["']([^"'\]]{1,64})["']\s*\])""")
 
 
@@ -66,13 +68,27 @@ def zen_expressions(invoke=None, batch=200):
             reply = None
         return reply if isinstance(reply, list) and len(reply) == len(part) else None
 
+    clock = {"deadline": None, "budget": None}
+
+    def over():
+        return clock["deadline"] is not None and time.monotonic() > clock["deadline"]
+
+    def out_of_time(job):
+        why = f"Over the checks run's time budget for expressions ({clock['budget']} s); not worked out."
+        return {"values": {}, "errors": {key: why for key in job["expressions"]}}
+
     def alone(job):
         """A job the batch could not finish: each expression on its own, so only the failing fact is unknown."""
+        if over():
+            return out_of_time(job)
         reply = once([job], 20)
         if reply is not None:
             return reply[0]
         values, errors = {}, {}
         for key, expression in job["expressions"].items():
+            if over():
+                errors[key] = f"Over the checks run's time budget for expressions ({clock['budget']} s); not worked out."
+                continue
             got = once([{"expressions": {key: expression}, "context": job["context"]}], 20)
             if got is None:
                 errors[key] = "The ZEN container did not finish this expression (timed out or failed)."
@@ -85,6 +101,9 @@ def zen_expressions(invoke=None, batch=200):
         out = []
         for start in range(0, len(jobs), batch):
             part = jobs[start:start + batch]
+            if over():
+                out += [out_of_time(job) for job in part]
+                continue
             reply = once(part, 60)
             out += reply if reply is not None else [alone(job) for job in part]
         if jobs and all(not r["values"] and r["errors"] and all("did not finish" in e for e in r["errors"].values())
@@ -92,6 +111,12 @@ def zen_expressions(invoke=None, batch=200):
             raise GymError("CONTENT_BLOCKED", "The offline ZEN container could not work out the derived facts.")
         return out
 
+    def start(budget_s=DEFAULT_BUDGET_S):
+        """Begin one checks run's overall time budget for expressions (seconds, from the fact map)."""
+        clock["budget"] = budget_s
+        clock["deadline"] = time.monotonic() + budget_s
+
+    evaluate.start = start
     return evaluate
 
 

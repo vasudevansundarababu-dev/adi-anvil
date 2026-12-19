@@ -1,11 +1,15 @@
 'use client';
 
 import Link from 'next/link';
+import { useState } from 'react';
+import { PickList } from '../../../vendor/screen-parts/src/controls/choices';
+import { LongTextBox } from '../../../vendor/screen-parts/src/controls/text';
+import { Button } from '../../../vendor/screen-parts/src/ui';
 import { Message } from '../../../vendor/screen-parts/src/widgets/message';
 import { StatusPill, type StatusLook } from '../../../vendor/screen-parts/src/widgets/status-pill';
 import { Table } from '../../../vendor/screen-parts/src/widgets/table';
-import { wsBase } from './api';
-import { Loading, useData, useGym } from './ui';
+import { GymApiError, send, wsBase } from './api';
+import { Failure, Loading, useData, useGym } from './ui';
 
 /** Runs → run → case: the grader's result per step and rule beside the agent's record, the expected decision with the
  * items to ask for, and the record and action score. SME review opens this page. Nobody wrote the answer: it comes
@@ -52,9 +56,34 @@ export function GradedCases({ run }: { run: string }) {
   </section> : null}</Loading>;
 }
 
+/** The judge's runs disagreed on a judged part: the SME settles it (met or not, with the reason), under their own
+ * name. The case is then completed as the next grading version, with no re-score. */
+function SettleJudged({ path, step, rules, onDone }: { path: string; step: string; rules: string[]; onDone: () => void }) {
+  const [rule, setRule] = useState(rules[0] ?? '');
+  const [met, setMet] = useState('');
+  const [reason, setReason] = useState('');
+  const [failure, setFailure] = useState<GymApiError | null>(null);
+  const [busy, setBusy] = useState(false);
+  return <section aria-label={`Settle step ${step}`}>
+    <Failure error={failure} />
+    <PickList id={`settle-${step}-rule`} label="Judged part" value={rule} onChange={setRule}
+      choices={rules.map((r) => ({ value: r, label: r }))} />
+    <PickList id={`settle-${step}-met`} label="Your decision" value={met} onChange={setMet}
+      choices={[{ value: 'yes', label: 'Met' }, { value: 'no', label: 'Not met' }]} />
+    <LongTextBox id={`settle-${step}-reason`} label="Why" value={reason} onChange={setReason} limit={2000} />
+    <div className="actions"><Button look="main" disabled={busy || !rule || !met || !reason.trim()} onClick={async () => {
+      setBusy(true); setFailure(null);
+      try { await send('POST', `${path}/settle`, { step, rule, met: met === 'yes', reason }); onDone(); }
+      catch (error) { setFailure(error as GymApiError); }
+      finally { setBusy(false); }
+    }}>Settle the judged part (SME)</Button></div>
+  </section>;
+}
+
 export function GradedCase({ run, episode }: { run: string; episode: string }) {
   const { ws } = useGym();
-  const data = useData<Graded>(`${wsBase(ws)}/suite-runs/${encodeURIComponent(run)}/episodes/${encodeURIComponent(episode)}/zen-grading`);
+  const path = `${wsBase(ws)}/suite-runs/${encodeURIComponent(run)}/episodes/${encodeURIComponent(episode)}/zen-grading`;
+  const data = useData<Graded>(path);
   return <main aria-label="Graded case">
     <Loading data={data.data} error={data.error}>{() => {
       const g = data.data as Graded;
@@ -84,7 +113,9 @@ export function GradedCase({ run, episode }: { run: string; episode: string }) {
           rows={missing.map(([rule, facts]) => ({ id: rule, values: { rule, facts: facts.join(', ') || 'the item' } }))}
           columns={[{ id: 'rule', label: 'Rule that requires it', searchable: true }, { id: 'facts', label: 'Not in the case', searchable: true }]} />}
         {g.result.steps.map((s) => <section key={s.step} aria-label={`Step ${s.step}`}>
-          <h4>{s.step}. {names[s.step]} · {s.pending_judge ? 'pending the judge' : s.passed ? 'passed' : 'failed'}</h4>
+          <h4>{s.step}. {names[s.step]} · {s.pending_judge ? 'waiting for the judge' : s.passed ? 'passed' : 'failed'}</h4>
+          {s.pending_judge && <SettleJudged path={path} step={s.step} onDone={data.reload}
+            rules={(g.result.judge_requests.find((r) => r.step === s.step)?.points ?? []).map((p) => p.rule)} />}
           <p>Finding: expected {s.expected.finding}, agent {s.actual.finding ?? 'not recorded'}.
             {!s.passed && s.reason ? ` Why it failed: ${s.reason.charAt(0).toUpperCase()}${s.reason.slice(1)}.` : ''}</p>
           {(s.items?.length ?? 0) + (s.performed?.length ?? 0) > 0 && <Table title={`Rules on step ${s.step}`} emptyText="No rules apply."

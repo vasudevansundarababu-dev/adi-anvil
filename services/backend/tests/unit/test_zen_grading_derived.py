@@ -376,3 +376,31 @@ def test_coverage_situations_carry_no_free_text_and_take_date_ranges():
     words = scenario.describe({"facts": [{"fact": "opened_on", "value": {"from": "2026-01-01", "to": "2026-03-31"}}]},
                               {"opened_on": {"label": "Account opened on"}})
     assert words == "Cases where Account opened on: from 2026-01-01 to 2026-03-31."
+
+
+
+def test_counting_nodes_reached_needs_no_cycle_refusal():
+    """Re-check: with target "any", counting distinct nodes reached uses a visited set, so a cycle is fine; a value
+    folded along paths through the cycle is still refused."""
+    edges = _ownership([("E", "A", 50), ("A", "B", 50), ("B", "A", 50), ("A", "C", 50)],
+                       {"A": "company", "B": "company", "C": "company"})
+    fan_out = {**TRUST, "target": "any", "then": "count_targets", "combine": "count"}
+    assert facts.path_aggregate(edges, fan_out) == 3, "A, B and C, each once"
+    assert facts.path_aggregate(edges, {**fan_out, "max_depth": 1}) == 1, "within one hop: A"
+    with pytest.raises(facts.FactMapError):
+        facts.path_aggregate(edges, {**TRUST, "target": "any", "then": "sum"})
+
+
+def test_expressions_stop_at_the_checks_runs_overall_budget():
+    """Re-check C: past the checks run's overall time budget, the remaining facts are unknown with the reason."""
+    import subprocess
+
+    def invoke(command, stdin, timeout):
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    evaluate = expressions.zen_expressions(invoke)
+    evaluate.start(0)
+    out = evaluate([{"expressions": {"a": "1", "b": "2"}, "context": {}}])
+    assert out[0]["values"] == {} and all("time budget" in e for e in out[0]["errors"].values())
+    problems = facts.check_map({"facts": {}, "expression_budget_s": 0}, {})
+    assert any(p["fact"] == "expression_budget_s" for p in problems)

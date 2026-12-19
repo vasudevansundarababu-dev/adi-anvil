@@ -126,7 +126,7 @@ def _unmapped(intake, plan, fmap):
     return facts.unmapped(fmap or {"facts": {}}, sorted(needed_facts(intake, plan, fmap)), intake.derived)
 
 
-def blockers(c, ws, project):
+def blockers(c, ws, project, with_judge=True):
     """Why Make evals ready must wait (None when the project grades no library rules)."""
     state = _state(c, ws, project)
     if state is None:
@@ -146,6 +146,13 @@ def blockers(c, ws, project):
     if plan:
         brief = (export_summary(c, ws, project) or {}).get("brief")
         work += [{"name": "Eval plan", "status": "Blocked", "gap": gap} for gap in finding_problems(plan, brief)]
+        if with_judge:
+            names = {str(s["key"]): s.get("name") or str(s["key"]) for s in plan["steps"]}
+            for key, points in judged_points(plan, {r.key: r for r in intake.rules}).items():
+                if calibrated_version(c, ws, project, names[key], points) is None:
+                    work.append({"name": "Judge calibration", "status": "Blocked", "gap": (
+                        f"Step {key} ({names[key]}): the judged parts of {', '.join(p['id'] for p in points)} need the "
+                        "SME's calibration of both judges. Make evals ready sends them for labelling.")})
     fmap = state["fact_map"]["fact_map"] if state["fact_map"] else {"facts": {}}
     needed = needed_facts(intake, plan, fmap)
     for fact in facts.unmapped(fmap, sorted(needed), intake.derived):
@@ -622,8 +629,11 @@ def _run_checks(ctx, project, body, run_zen, load_cases):
             "The constant-answer limit comes from the suite's scoring profile; it is not set per run of the checks.")
     scoring, limit = constant_answer_limit()
     intake = _intake(state["library"])
-    receipt = evaluate_dataset(intake, state["plan"]["plan"], state["fact_map"]["fact_map"],
-                               load_cases(ctx, project, dataset), run_zen, limit)
+    fmap = state["fact_map"]["fact_map"]
+    if hasattr(getattr(run_zen, "expressions", None), "start"):
+        run_zen.expressions.start(fmap.get("expression_budget_s", expressions.DEFAULT_BUDGET_S))
+    receipt = evaluate_dataset(intake, state["plan"]["plan"], fmap, load_cases(ctx, project, dataset), run_zen,
+                               limit)
     receipt["dataset_version_id"] = dataset
     receipt["plan_version"] = state["plan"]["version"]
     receipt["scoring_profile"] = scoring
@@ -1155,6 +1165,42 @@ def authoring_link(reply):
     return base + path
 
 
+def settle_judged(ctx, run_id, episode_id, body):
+    """The SME settles a judge disagreement on a library rule's judged part (met or not, with the reason), under their
+    own name (principle 13). The case is then completed automatically as the next grading version; no re-score."""
+    from anvil.rlgym.suite_runs import service as suite_runs
+
+    ctx.actor.require_person()
+    run = ctx.c.execute("SELECT * FROM results.v4_runs WHERE workspace_id=%s AND id=%s", (ctx.ws, run_id)).fetchone()
+    require(run, "NOT_FOUND", "No such run")
+    episode = ctx.c.execute("SELECT * FROM results.v4_episodes WHERE run_id=%s AND id=%s AND kind='case'",
+                            (run["id"], episode_id)).fetchone()
+    require(episode, "NOT_FOUND", "No such case in this run")
+    step, rule, met = str(body.get("step") or ""), body.get("rule"), body.get("met")
+    reason = (body.get("reason") or "").strip()
+    require(type(met) is bool, "VALIDATION_FAILED", "Say whether the point is met.")
+    require(0 < len(reason) <= 2000, "VALIDATION_FAILED", "Say why, in your own words.")
+    pin = library_pin(ctx.c, ctx.ws, run["suite_version_id"])
+    require(pin, "NOT_FOUND", "This run's suite is not graded from the bank's library.")
+    kept = ctx.c.execute(
+        """SELECT result FROM catalog.zen_gradings WHERE workspace_id=%s AND episode_ref=%s AND plan_id=%s
+             AND fact_map_id=%s ORDER BY grading_version DESC LIMIT 1""",
+        (ctx.ws, str(episode["id"]), pin["plan_id"], pin["fact_map_id"])).fetchone()
+    require(kept and step in (kept["result"].get("pending_judge") or []), "CONFLICT",
+            "This step is not waiting for the judge.")
+    request = next((r for r in kept["result"].get("judge_requests") or [] if str(r["step"]) == step), None)
+    require(request and any(p["rule"] == rule for p in request["points"]), "VALIDATION_FAILED",
+            "Choose a judged part of this step.")
+    ctx.c.execute(
+        """INSERT INTO catalog.zen_judge_settlements (workspace_id,project_id,run_id,episode_id,step,rule_key,met,reason,
+             actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (ctx.ws, run["project_id"], run["id"], episode["id"], step, rule, met, reason, ctx.actor.id, ctx.actor.name))
+    audit(ctx.c, ctx.ws, ctx.actor, "zen_judge.settled", str(episode["id"]), details={"step": step, "rule": rule,
+                                                                                     "met": met})
+    completed = suite_runs.complete_pending_judges(ctx.c, ctx.ws, run, episode_id=str(episode["id"]))
+    return {"settled": True, "completed": bool(completed)}
+
+
 def pending_send_backs(c, ws, after=None):
     """The safety-net pull for Authoring: every send-back body in this workspace, oldest first, after an id."""
     rows = c.execute("""SELECT id, body, created_at FROM catalog.zen_send_backs WHERE workspace_id=%s
@@ -1203,7 +1249,8 @@ def _grade(ctx, project, body, run_zen):
     intake = _intake(state["library"])
     agent_family = body.get("agent_family")
     # Judged parts go through the LLM-judge path to the judge of the other family (the mock judge: no live call).
-    judge = library_judge(ctx.c, ctx.ws, agent_family, judge_clients(), MOCK_JUDGES) if agent_family else None
+    judge = library_judge(ctx.c, ctx.ws, project, state["plan"]["plan"], agent_family, judge_clients(), MOCK_JUDGES,
+                          run_ref={"manual": True, "case_id": case["case_id"]}) if agent_family else None
     rolled = grade_episode(intake, state["plan"]["plan"], state["fact_map"]["fact_map"], case,
                            body.get("records") or {}, body.get("trace") or {}, run_zen,
                            efficiency=body.get("efficiency"), judge=judge)
@@ -1248,34 +1295,94 @@ def _record_text(record):
     return json.dumps(record or {}, sort_keys=True, default=str)
 
 
-def library_judge(c, ws, agent_family, clients, configured):
-    """A rule's judged part, scored by the LLM judge of the other family (principle 10), through the judge's own
-    saving path (a verdict already given is reused, never paid for twice). Returns None (the whole judge) when no
-    eligible judge is configured; a step's score is None while the judge has not answered (it failed or is not
-    reachable) or its runs disagree (the SME decides). Such a step is pending the judge."""
-    from anvil.rlgym.judge.families import choose_judge
-    from anvil.rlgym.judge.service import judge as run_judge
+def judged_points(plan, rules):
+    """{step key: [point]} for the plan's judged rule parts: one judge point per rule (its id is the rule key)."""
+    out = {}
+    for step in (plan or {}).get("steps", []):
+        points = [{"id": k, "text": rules[k].judged.strip(), "rule": k} for k in step.get("rules", [])
+                  if k in rules and rules[k].judged]
+        if points:
+            out[str(step["key"])] = points
+    return out
 
-    try:
-        family, _ = choose_judge(agent_family, configured)
-    except GymError:
-        return None
-    client = clients.get(family)
-    if client is None:
-        return None
+
+def calibrated_version(c, ws, project, step_name, points):
+    """The judge version for this step whose points include these judged parts, word for word, and which has passed
+    the SME's calibration for both judge families (principle 10), or been approved. None when there is none yet."""
+    from anvil.rlgym.judge import calibration as cal
+    from anvil.rlgym.judge import readiness
+
+    wanted = {p["id"]: p["text"] for p in points}
+    for version in c.execute(
+            """SELECT * FROM catalog.judge_versions WHERE workspace_id=%s AND project_id=%s AND step=%s
+               ORDER BY version DESC""", (ws, project, step_name)).fetchall():
+        have = {p["id"]: p["text"] for p in version["document"].get("points", [])}
+        if any(have.get(k) != text for k, text in wanted.items()):
+            continue
+        if c.execute("SELECT 1 FROM catalog.judge_approvals WHERE judge_version_id=%s", (version["id"],)).fetchone():
+            return version
+        state = cal.calibration_state(c, ws, version)
+        if set(wanted) <= readiness._calibrated_points(version["document"], state) and all(
+                line["passed"] for line in state.values()):
+            return version
+    return None
+
+
+def judged_items(c, ws, project):
+    """Make evals ready: the library's judged rule parts as LLM-judge items (evaluator 13 with judge points), so they
+    go through the same SME calibration as the eval set's own judge points (principle 10)."""
+    state = _state(c, ws, project)
+    if not state or not state["plan"]:
+        return []
+    rules = {r.key: r for r in _intake(state["library"]).rules}
+    names = {str(s["key"]): s.get("name") for s in state["plan"]["plan"]["steps"]}
+    items = []
+    for key, points in judged_points(state["plan"]["plan"], rules).items():
+        items.append({
+            "step": names[key], "field": "library_judged", "reference": None, "evaluator_id": 13,
+            "name": "LLM judge (bank library rules)", "version": None, "evaluator_sha256": None,
+            "gap": "The judge points need calibration.", "includes_wording": False, "library": True,
+            "judge_points": [{"id": p["id"], "text": p["text"], "sources": [
+                {"rule_ref": p["rule"], "setup_field": None, "document": state["library"]["library"].get("library_id"),
+                 "section": p["rule"], "quote": rules[p["rule"]].text[:300]}]} for p in points]})
+    return items
+
+
+def library_judge(c, ws, project, plan, agent_family, clients, configured, *, run_ref=None, settled=None):
+    """A rule's judged part, scored by the LLM judge of the other family (principle 10) with the step's judge version
+    that passed the SME's calibration, through the judge's own path (catalog.judge_results; saved verdicts reused).
+    A step's score is None (pending the judge) while there is no calibrated version, the judge has not answered, or
+    its runs disagree and the SME has not settled it (`settled`: {(step key, rule key): met})."""
+    from anvil.rlgym.judge import calibration as cal
+
+    names = {str(s["key"]): s.get("name") or str(s["key"]) for s in plan["steps"]}
+    settled = settled or {}
 
     def score(step, record, points):
-        listed = [{"id": p["rule"], "text": p["point"]} for p in points]
-        try:
-            with c.transaction():
-                out = run_judge(c, ws, _record_text(record), listed, client)
-        except Exception:  # noqa: BLE001 - the judge did not answer: the step waits for it, nothing is guessed
-            return None
-        verdicts = out["verdicts"]
-        if out["to_sme"] or any(v["met"] is None for v in verdicts.values()):
-            return None  # the judge's runs disagree: the SME decides; the step stays pending until then
-        return {"credit": sum(bool(v["met"]) for v in verdicts.values()) / len(verdicts), "verdicts": verdicts,
-                "scored_by": {**out["judge"], "judge_family": family}}
+        listed = [{"id": p["rule"], "text": p["point"].strip(), "rule": p["rule"]} for p in points]
+        decided = {p["rule"]: settled[(step, p["rule"])] for p in points if (step, p["rule"]) in settled}
+        scored_by = {"sme_settled": sorted(decided)} if decided else {}
+        if len(decided) < len(listed):
+            version = calibrated_version(c, ws, project, names[step], listed)
+            if version is None:
+                return None
+            try:
+                with c.transaction():
+                    row = cal.score_step(c, ws, version, {**(run_ref or {}), "step": names[step]},
+                                         _record_text(record), agent_family, clients, configured)
+            except Exception:  # noqa: BLE001 - the judge did not answer: the step waits for it, nothing is guessed
+                return None
+            verdicts = row["result"]["actual"]
+            for p in listed:
+                if p["rule"] not in decided:
+                    met = (verdicts.get(p["rule"]) or {}).get("met")
+                    if met is None:
+                        return None  # the judge's runs disagree: the SME settles it
+                    decided[p["rule"]] = met
+            scored_by = {**row["result"]["scored_by"], "judge_family": row["judge_family"],
+                         "judge_version_id": str(version["id"]), **scored_by}
+        return {"credit": sum(bool(decided[p["rule"]]) for p in listed) / len(listed), "verdicts": decided,
+                "scored_by": scored_by}
 
     return score
 
@@ -1288,11 +1395,13 @@ def official(rolled, base, pin, plan_row):
     for row in rolled["steps"]:
         rows.append({**{k: v for k, v in row.items() if k not in ("items", "performed", "asked", "name")},
                      "step": names.get(row["step"], row["step"]), "key": row["step"],
-                     "evaluators": [LIBRARY_EVALUATOR], "scored_by": row.get("scored_by")})
+                     "evaluators": [LIBRARY_EVALUATOR], "scored_by": row.get("scored_by"),
+                     "pending_judge": bool(row.get("pending_judge"))})
     outcome = {**rolled["outcome"], "score": rolled["score"], "finished": base["outcome"].get("finished", True),
                "counted": True}
     if rolled.get("pending_judge"):
-        outcome["pending_judge"] = rolled["pending_judge"]
+        # Waiting for the judge: not passed and not counted until complete (the run report shows it as waiting).
+        outcome.update(pending_judge=rolled["pending_judge"], passed=False, score=None, counted=False)
     return {"outcome": outcome, "process": rolled["process"], "skills": rolled["skills"],
             "checks": {**(base.get("checks") or {}),
                        "library": {"plan_id": pin["plan_id"], "fact_map_id": pin["fact_map_id"],
@@ -1316,7 +1425,12 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
                        {"case_id": episode["case_id"], "case_kind": episode["case_kind"]})
     case = (load_case or (lambda c: _bank_case(run["pins"]["bank"]["release_id"], c)))(
         {**pinned_case, "case_kind": episode["case_kind"]})
-    judge = library_judge(ctx.c, ctx.ws, agent_family, clients, configured)
+    settled = {(r["step"], r["rule_key"]): r["met"] for r in ctx.c.execute(
+        "SELECT step, rule_key, met FROM catalog.zen_judge_settlements WHERE workspace_id=%s AND episode_id=%s",
+        (ctx.ws, episode["id"])).fetchall()}
+    judge = library_judge(ctx.c, ctx.ws, run["project_id"], plan_row["plan"], agent_family, clients, configured,
+                          run_ref={"run_id": str(run.get("id")), "episode_id": str(episode["id"]),
+                                   "case_id": episode["case_id"]}, settled=settled)
     rolled = grade_episode(_intake(lib), plan_row["plan"], fmap["fact_map"], case, step_records(transcript),
                            transcript or {}, run_zen or zen_runner(), judge=judge,
                            efficiency=(transcript or {}).get("efficiency") or {},

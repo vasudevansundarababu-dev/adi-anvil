@@ -465,8 +465,8 @@ def _store(c, ws, run, row, version, result, graded_with, actor_id):
         c.execute(
             """INSERT INTO results.v4_step_results(grading_id,episode_id,run_id,workspace_id,grading_version,position,
                step,mandatory,finishing,result_kind,passed,parts,answer_credit,credit,available,skills,expected,actual,
-               reason,evaluators,scored_by)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+               reason,evaluators,scored_by,pending_judge)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (
                 grading_row["id"],
                 row["id"],
@@ -489,6 +489,7 @@ def _store(c, ws, run, row, version, result, graded_with, actor_id):
                 step["reason"],
                 Jsonb(step["evaluators"]),
                 Jsonb(step["scored_by"]) if step.get("scored_by") else None,
+                bool(step.get("pending_judge")),
             ),
         )
 
@@ -526,12 +527,20 @@ def _library_result(c, ws, run, row, transcript, base, agent_family, clients, ve
     the run report and SME review show); efficiency stays beside it. Otherwise the eval set's own result."""
     from anvil.rlgym.zen_grading import service as zen_grading
 
-    got = zen_grading.run_result(Ctx(c, {"id": ws}, None), run, row, transcript, base, agent_family, clients,
-                                 MOCK_JUDGES, version=version)
+    try:
+        with c.transaction():
+            got = zen_grading.run_result(Ctx(c, {"id": ws}, None), run, row, transcript, base, agent_family, clients,
+                                         MOCK_JUDGES, version=version)
+    except Exception as failure:  # noqa: BLE001 - one case that cannot be graded never stops the run
+        message = failure.message if isinstance(failure, GymError) else type(failure).__name__
+        log.warning("Library grading of episode %s failed: %s", row["id"], message)
+        weights = profile.resolve(run["pins"]["scoring_profile"])["weights"]
+        return grading.errored(run["pins"]["_template"], row["case_kind"], "harness_error",
+                               f"Could not grade from the bank's library: {message}", weights)
     return got or base
 
 
-def complete_pending_judges(c, ws, run, clients=None):
+def complete_pending_judges(c, ws, run, clients=None, episode_id=None):
     """A judged part the judge had not decided is completed later: each case still pending the judge is graded again
     (as the next grading version) once the judge decides. Returns the number of cases completed."""
     from anvil.rlgym.zen_grading import service as zen_grading
@@ -541,7 +550,8 @@ def complete_pending_judges(c, ws, run, clients=None):
     rows = c.execute(
         """SELECT DISTINCT ON (g.episode_id) g.*, e.observation, e.case_id, e.case_kind, e.id AS eid
            FROM results.v4_gradings g JOIN results.v4_episodes e ON e.id=g.episode_id
-           WHERE g.run_id=%s ORDER BY g.episode_id, g.grading_version DESC""", (run["id"],)).fetchall()
+           WHERE g.run_id=%s AND (%s::uuid IS NULL OR g.episode_id=%s::uuid)
+           ORDER BY g.episode_id, g.grading_version DESC""", (run["id"], episode_id, episode_id)).fetchall()
     family = MockAgent(run["agent"]["config"]).family
     done = 0
     for row in rows:
@@ -549,11 +559,11 @@ def complete_pending_judges(c, ws, run, clients=None):
             continue
         version = row["grading_version"] + 1
         episode = {"id": row["eid"], "case_id": row["case_id"], "case_kind": row["case_kind"]}
-        base = {"outcome": {k: v for k, v in row["outcome"].items() if k != "pending_judge"},
+        base = {"outcome": {**{k: v for k, v in row["outcome"].items() if k != "pending_judge"}, "counted": True},
                 "checks": row["checks"]}
         result = _library_result(c, ws, run, episode, row["observation"] or {}, base, family,
                                  clients or judge_clients(), version)
-        if result is base or result["outcome"].get("pending_judge"):
+        if result is base or result.get("error") or result["outcome"].get("pending_judge"):
             continue
         _store(c, ws, run, {"id": row["eid"]}, version, result,
                {**(row["graded_with"] or {}), "completed": "judged part decided"}, run["started_by"])
