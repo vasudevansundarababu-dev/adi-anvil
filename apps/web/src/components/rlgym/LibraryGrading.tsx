@@ -23,8 +23,17 @@ import { Failure, Loading, useData, useGym } from './ui';
 type Predicate = Record<string, unknown> | null;
 type FindingCondition = { status?: string; scope?: string; fact?: string; op?: string; value?: unknown };
 type Finding = { rules: { when: FindingCondition[]; value: string }[]; otherwise: string };
+type NamedValue = { name: string; value: unknown; unit: string; source: string };
+type BriefStep = { meaning: string; finding_values: string[]; named_values: NamedValue[]; not_in_sop: boolean };
 type Step = { key: string; name?: string; rules: string[]; finding: Finding; outcome?: boolean; asks?: string | null;
-  graded: number; judged: number; no_rules: boolean };
+  graded: number; judged: number; no_rules: boolean; brief?: BriefStep | null; values_not_in_brief?: string[] };
+type ExportRequest = { task_id: string | null; situation: number | null; facts: { fact: string; value: string | number | boolean }[];
+  cases: number; note: string; problems?: string[]; sent?: boolean };
+type ExportIntake = { arrived: string | null; taken: string | null; current?: boolean; by?: string; at?: string;
+  result?: { library: 'read' | 'unchanged' | 'refused' | 'none'; message?: string; passed?: number; tables?: number;
+    steps?: number; data_requests?: number; plan?: { carried: boolean; from_version?: number; version?: number; dropped?: string[]; message?: string } };
+  brief?: { steps: Record<string, BriefStep>; time_zone: string | null; revision: number | null } | null;
+  data_requests?: ExportRequest[] };
 type RuleLine = {
   rule: string; title: string; graded: boolean; kind: string | null; judged: string | null; text: string | null;
   applies_when: Predicate; when: Predicate; met_when: Predicate; facts: string[]; steps: string[];
@@ -59,6 +68,7 @@ type Status = {
   blockers?: { name: string; field?: string; gap: string }[] | null; checks?: CheckReceipt | null; checks_stale?: boolean;
   datasets?: { id: string; version: number; cases: number }[];
   constant_answer_limit?: number; constant_answer_limit_note?: string;
+  export?: ExportIntake | null; export_requests?: ExportRequest[];
 };
 type ViewProps = { s: Status; admin: boolean; busy: boolean; act: (action: string, body: unknown) => Promise<unknown> };
 
@@ -129,6 +139,7 @@ export function LibraryGrading({ project }: { project: string }) {
         onSelect={setView}>
         {/* Keep each view inside the panel: a wide table scrolls in its own box instead of widening the page. */}
         <div style={{ minWidth: 0, maxWidth: '100%', overflowX: 'auto' }}>
+        <ExportPanel s={s} admin={admin} busy={busy} act={act} />
         {s.library && <p>{s.library.library_id} ({s.library.schema_version}) · {s.library.graded} graded rules ·
           eval plan v{s.plan_version ?? '—'}{s.plan_changed ? ' (changed since v1; suites already made stay pinned to their version)' : ''}</p>}
         {view === 'plan' && <PlanView s={s} admin={admin} busy={busy} act={act} />}
@@ -140,6 +151,31 @@ export function LibraryGrading({ project }: { project: string }) {
       </Tabs>;
     }}</Loading>
   </section>;
+}
+
+const short = (sha?: string | null) => (sha ? sha.slice(0, 12) : '—');
+
+/** What the RL Gym took from the arrived Authoring export: the library, the Setup brief and the SME's data requests. */
+function ExportPanel({ s, admin, busy, act }: ViewProps) {
+  const e = s.export;
+  if (!e) return s.library ? null
+    : <Message kind="information" title="No Authoring export has arrived for this project yet. The library, the Setup brief and the SME's data requests are taken from it when it arrives." />;
+  const r = e.result;
+  const again = admin && e.arrived && (!e.taken || !e.current || r?.library === 'refused');
+  const said = !r ? `Export ${short(e.arrived)} has arrived; nothing has been taken from it yet.`
+    : r.library === 'read' ? `Library read from the Authoring export ${short(e.taken)}: ${r.passed} of ${r.tables} rule tables pass.`
+    : r.library === 'unchanged' ? `Authoring export ${short(e.taken)}: the project already has its library.`
+    : r.library === 'none' ? `Authoring export ${short(e.taken)} carries no rule library.`
+    : `The library in Authoring export ${short(e.taken)} was not read: ${r.message ?? ''}`;
+  const brief = e.brief ? ` Setup brief: ${Object.keys(e.brief.steps).length} steps${e.brief.time_zone ? `, time zone ${e.brief.time_zone}` : ''}.` : ' No Setup brief.';
+  const asks = ` ${(e.data_requests ?? []).length} data request(s) from the SME.`;
+  const carried = r?.plan ? (r.plan.carried ? ` Eval plan v${r.plan.from_version} carried to the new library as v${r.plan.version}${r.plan.dropped?.length ? `; not in the new library: ${r.plan.dropped.join(', ')}` : ''}; approve it again.` : ` The eval plan was not carried: ${r.plan.message ?? ''}`) : '';
+  return <>
+    <Message kind={r?.library === 'refused' ? 'error' : 'information'}
+      title={`${said}${brief}${asks}${carried}${e.by ? ` Taken by ${e.by}, ${when(e.at ?? '')}.` : ''}${e.taken && !e.current ? ` A newer export (${short(e.arrived)}) has arrived.` : ''}`} />
+    {again && <div className="actions"><Button look="main" disabled={busy} onClick={() => act('take-export', {})}>
+      {busy ? 'Reading and testing in ZEN…' : 'Take the library, Setup brief and data requests from the arrived export'}</Button></div>}
+  </>;
 }
 
 function findingText(step: Step) {
@@ -160,12 +196,18 @@ function PlanView({ s, admin, busy, act }: ViewProps) {
     {empty.length > 0 && <Message kind="warning" title={`${empty.length} step(s) have no governing rules yet: ${empty.map((st) => `${st.key}. ${st.name ?? ''}`).join('; ')}. Curate the bank's own SOP for them, or the step can only be judged.`} />}
     {s.approvals?.plan ? <Message kind="information" title={`Eval plan v${s.plan_version} approved by ${s.approvals.plan.by}, ${when(s.approvals.plan.at)}`} />
       : <Message kind="warning" title={`Eval plan v${s.plan_version ?? '—'} is not approved yet. Make evals ready waits for it.`} />}
+    {steps.some((st) => st.values_not_in_brief?.length) && <Message kind="warning"
+      title="Some finding values in the eval plan are not among the step's finding values in the Setup brief">
+      <ul>{steps.filter((st) => st.values_not_in_brief?.length).map((st) => <li key={st.key}>{st.key}. {st.name}: {st.values_not_in_brief?.join(', ')} (the brief lists {st.brief?.finding_values.join(', ')})</li>)}</ul></Message>}
     <Table title="Steps" emptyText="No draft sort yet. Upload it below."
       rows={steps.map((st) => ({ id: st.key, values: { step: `${st.key}. ${st.name ?? ''}`, rules: st.rules.length,
-        graded: st.graded, judged: st.judged, finding: findingText(st), state: st.no_rules ? 'No rules' : 'Has rules' } }))}
+        graded: st.graded, judged: st.judged, finding: findingText(st),
+        brief: st.brief ? (st.brief.finding_values.join(' · ') || '—') : 'not in the brief',
+        state: st.no_rules ? 'No rules' : 'Has rules' } }))}
       columns={[{ id: 'step', label: 'Step', searchable: true }, { id: 'rules', label: 'Rules', number: true },
         { id: 'graded', label: 'Graded', number: true }, { id: 'judged', label: 'Judged part', number: true },
-        { id: 'finding', label: 'Finding (bank values from Setup)' }, { id: 'state', label: 'Governing rules' }]}
+        { id: 'finding', label: 'Finding (eval plan)' }, { id: 'brief', label: 'Finding values (Setup brief)' },
+        { id: 'state', label: 'Governing rules' }]}
       draw={(row, column) => column.id === 'state'
         ? <StatusPill look={row.values.state === 'No rules' ? 'problem' : 'good'}>{String(row.values.state)}</StatusPill> : undefined}
       rowActions={[{ label: 'Show rules', onAction: (row) => setOpen(open === row.id ? null : row.id) }]} />
@@ -174,7 +216,7 @@ function PlanView({ s, admin, busy, act }: ViewProps) {
         on: rules[key]?.graded ? KIND[rules[key].kind ?? ''] : 'not graded' } }))}
       columns={[{ id: 'rule', label: 'Rule', searchable: true }, { id: 'title', label: 'Title', searchable: true },
         { id: 'on', label: 'Graded on' }]}
-      note="What to record on every step: the finding, the evidence cited, the rules applied, the rules judged not to apply and why, and the items to ask for." />}
+      note={`${chosen.brief?.meaning ? `Step meaning (Setup brief): ${chosen.brief.meaning}. ` : ''}What to record on every step: the finding, the evidence cited, the rules applied, the rules judged not to apply and why, and the items to ask for.`} />}
     {admin && <>
       <div className="actions"><Button look="main" disabled={busy || !s.plan_id || Boolean(s.approvals?.plan)}
         onClick={() => act('approve-plan', { plan_id: s.plan_id })}>
@@ -232,6 +274,7 @@ function RulesView({ s, admin, busy, act }: ViewProps) {
   const [lib, setLib] = useState<unknown>(null);
   const [catalog, setCatalog] = useState<unknown>(null);
   const [reqs, setReqs] = useState<unknown>(null);
+  const [upload, setUpload] = useState(false);
   const [step, setStep] = useState('');
   const [open, setOpen] = useState<string | null>(null);
   const [adding, setAdding] = useState<string[]>([]);
@@ -275,7 +318,9 @@ function RulesView({ s, admin, busy, act }: ViewProps) {
         what: c.action, rule: c.rule_key, steps: [c.from_step, c.to_step].filter(Boolean).join(' → '), version: c.version } }))}
       columns={[{ id: 'when', label: 'When' }, { id: 'who', label: 'Who' }, { id: 'what', label: 'Change' },
         { id: 'rule', label: 'Rule', searchable: true }, { id: 'steps', label: 'Step' }, { id: 'version', label: 'Plan version', number: true }]} />}
-    {admin && <>
+    {admin && !upload && <div className="actions"><Button onClick={() => setUpload(true)}>
+      Upload a library instead (only when the Authoring export carries none, or for a fact catalog the RL Gym does not have yet)</Button></div>}
+    {admin && upload && <>
       <JsonFile id="library-file" label="Policy library" onRead={setLib}
         help="From Authoring. Requirement checks inside each version, or in the requirements file below." />
       <JsonFile id="catalog-file" label="Fact catalog" onRead={setCatalog} help="The catalog the library is written over." />
@@ -293,6 +338,7 @@ function FactsView({ s, admin, busy, act }: ViewProps) {
   const facts = s.facts ?? [];
   const count = (g: string) => facts.filter((f) => f.group === g).length;
   const label = { mapped: 'Mapped to a bank field', needs_canonical_field: 'Needs a canonical-model field', run: 'Read from the run' };
+  const named = Object.entries(s.export?.brief?.steps ?? {}).flatMap(([step, b]) => b.named_values.map((n) => ({ ...n, step })));
   return <>
     <p>{count('mapped')} mapped to a bank field · {count('needs_canonical_field')} need a canonical-model field · {count('run')} read from the run</p>
     {s.blockers?.some((b) => b.name === 'Fact map')
@@ -307,16 +353,22 @@ function FactsView({ s, admin, busy, act }: ViewProps) {
       draw={(row, column) => column.id === 'group'
         ? <StatusPill look={row.values.group === label.needs_canonical_field ? 'problem' : row.values.group === label.run ? 'proposed' : 'good'}>{String(row.values.group)}</StatusPill> : undefined}
       note="A run fact with no source leaves its rule not scored; it is listed here and does not block." />
+    {named.length > 0 && <Table title="Named values in the Setup brief" emptyText="None."
+      rows={named.map((n, k) => ({ id: String(k), values: { name: n.name, value: `${String(n.value)}${n.unit ? ` ${n.unit}` : ''}`, step: n.step, source: n.source } }))}
+      columns={[{ id: 'name', label: 'Named value', searchable: true }, { id: 'value', label: 'Value' },
+        { id: 'step', label: 'Step' }, { id: 'source', label: 'Source' }]}
+      note={`A Setup source can name one of these ({"from": "setup", "named": "<named value>"}); its value is copied when the map is saved.${s.export?.brief?.time_zone ? ` The calendar takes the brief's time zone (${s.export.brief.time_zone}) when the map gives none.` : ''}`} />}
     {admin && <>
       <JsonFile id="fact-map-file" label="Project fact map" onRead={setFmap}
-        help="Each fact: a bank field, a derivation (method and parameters), a Setup value, or the run's step record or trace." />
+        help="Each fact: a bank field, a derivation (method and parameters), a Setup value (or a named value of the Setup brief), or the run's step record or trace." />
       <div className="actions"><Button disabled={busy || !fmap} onClick={() => act('fact-map', { fact_map: fmap })}>Save fact map</Button></div>
     </>}
   </>;
 }
 
 type Proposed = { fact: string; label: string; value: string | number | boolean; quote: string };
-type Situation = { facts: { fact: string; value: string | number | boolean }[]; cases: number; case_kind: string; note?: string };
+type Situation = { facts: { fact: string; value: string | number | boolean }[]; cases: number; case_kind: string; note?: string;
+  source?: 'authoring'; task_id?: string | null };
 
 function ValueControl({ id, fact, value, onChange }: { id: string; fact?: ScenarioFact; value: string | number | boolean;
   onChange: (v: string | number | boolean) => void }) {
@@ -414,6 +466,20 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
         setProposal(null); setText('');
       }}>Add as a situation</Button></div>
     </>}
+    {(s.export_requests ?? []).length > 0 && <Table title="Data requests from Authoring (the SME's)" emptyText="None."
+      rows={(s.export_requests ?? []).map((r, k) => ({ id: String(k), values: {
+        facts: r.facts.map((f) => `${(byId[f.fact]?.label ?? f.fact).replace(/[.]$/, '')}: ${f.value === true ? 'yes' : f.value === false ? 'no' : String(f.value)}`).join('; '),
+        cases: r.cases, note: r.note || '—', state: r.sent ? 'Sent to Data Studio' : r.problems?.length ? r.problems.join('; ') : 'Not sent yet' } }))}
+      columns={[{ id: 'facts', label: 'Situation', searchable: true }, { id: 'cases', label: 'Cases', number: true },
+        { id: 'note', label: 'SME note' }, { id: 'state', label: 'State' }]}
+      draw={(row, column) => column.id === 'state'
+        ? <StatusPill look={row.values.state === 'Sent to Data Studio' ? 'good' : row.values.state === 'Not sent yet' ? 'proposed' : 'problem'}>{String(row.values.state)}</StatusPill> : undefined}
+      rowActions={admin && kind ? [{ label: 'Add to the request below', onAction: (row) => {
+        const r = (s.export_requests ?? [])[Number(row.id)];
+        if (r && kind && !r.problems?.length) setSituations([...situations, { facts: r.facts, cases: r.cases, case_kind: kind,
+          note: r.note, source: 'authoring', task_id: r.task_id }]);
+      } }] : undefined}
+      note="Made by the SME in Authoring and carried by the export. Choose the case kind below first; then add it to the request and send it. Data Studio marks it as from Authoring." />}
     <h4>New data request · situations</h4>
     <p>Build each situation from the facts this project's rules use, choosing from their allowed values, and say how many
       cases. Data Studio makes the cases; each right answer is worked out by the rules, never typed.</p>

@@ -19,7 +19,7 @@ from anvil.rlgym.common import GymError, audit, require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.zen_grading import checks, compiler, expressions, facts, grader, library, scenario
 
-ADMIN_ACTIONS = ("intake", "plan", "plan-from-export", "associate", "disassociate", "move", "approve-plan", "approve-sort", "fact-map",
+ADMIN_ACTIONS = ("take-export", "intake", "plan", "plan-from-export", "associate", "disassociate", "move", "approve-plan", "approve-sort", "fact-map",
                  "checks", "describe-scenario", "send-data-request", "grade")
 APPROVALS = {"approve-plan": "plan", "approve-sort": "sort"}
 
@@ -201,8 +201,9 @@ def _changes(c, ws, project):
 
 def status(ctx, project):
     state = _state(ctx.c, ctx.ws, project)
+    arrived = export_summary(ctx.c, ctx.ws, project)
     if state is None:
-        return {"library": None}
+        return {"library": None, "export": arrived}
     lib = state["library"]
     intake = _intake(lib)
     compiled = lib["compiled"]
@@ -228,11 +229,14 @@ def status(ctx, project):
             "unreached_rows": result.get("unreached_rows", []), "error": result.get("error"),
             "table": result.get("table")})
     steps = []
+    brief_steps = ((arrived or {}).get("brief") or {}).get("steps") or {}
     for step in (plan or {}).get("steps", []):
         mine = step.get("rules", [])
+        brief = brief_steps.get(step.get("name"))
         steps.append({**step, "graded": sum(1 for k in mine if k in graded),
                       "judged": sum(1 for k in mine if k in graded and graded[k].judged),
-                      "no_rules": not mine})
+                      "no_rules": not mine, "brief": brief,
+                      "values_not_in_brief": finding_values_not_in_brief(step, brief)})
     fact_lines = []
     for f in sorted(needed):
         source = fmap.get("facts", {}).get(f) or (
@@ -276,6 +280,8 @@ def status(ctx, project):
                      for r in ctx.c.execute(
                          """SELECT id, version, document FROM catalog.dataset_versions WHERE workspace_id=%s
                             AND project_id=%s ORDER BY version DESC""", (ctx.ws, project)).fetchall()],
+        "export": arrived,
+        "export_requests": _export_requests(ctx.c, ctx.ws, project, arrived, intake, set(keys)),
         "constant_answer_limit": checks.DEFAULT_CONSTANT_LIMIT,
         "constant_answer_limit_note": "The owner's limit (19 Dec): 50%. It is the scoring-profile default and is set per suite.",
     }
@@ -287,6 +293,8 @@ def act(ctx, project, action, body, *, run_zen=None, load_cases=None, model=None
     ctx.actor.require_person()
     require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
     require(action in ADMIN_ACTIONS, "NOT_FOUND", "Unknown action")
+    if action == "take-export":
+        return take_export(ctx, project, run_zen or zen_runner())
     if action == "intake":
         return _intake_library(ctx, project, body, run_zen or zen_runner())
     if action == "plan":
@@ -391,12 +399,7 @@ def _plan_from_export(ctx, project):
     """Apply the SME tasks' step associations from the arrived Authoring export, as the next eval-plan version."""
     state = _state(ctx.c, ctx.ws, project)
     require(state and state["plan"], "CONFLICT", "Save the draft sort first; the export's associations are added to it.")
-    row = ctx.c.execute(
-        """SELECT s.document FROM projects.v4_export_snapshots s JOIN projects.projects p
-             ON p.workspace_id=s.workspace_id AND p.project_id=s.project_id
-           WHERE s.workspace_id=%s AND s.project_id=%s AND s.export_id=p.config->'v4_arrival'->>'export_sha256'""",
-        (ctx.ws, project),
-    ).fetchone()
+    row = _arrived(ctx.c, ctx.ws, project)
     found = export_associations(row["document"] if row else None)
     require(found, "NOT_FOUND", "The arrived export carries no step associations for its tasks.")
     intake = _intake(state["library"])
@@ -489,6 +492,8 @@ def _save_fact_map(ctx, project, body):
     fmap = body.get("fact_map")
     require(isinstance(fmap, dict) and isinstance(fmap.get("facts"), dict), "VALIDATION_FAILED",
             "Send the fact map.")
+    fmap, filled = fill_from_brief(fmap, (export_summary(ctx.c, ctx.ws, project) or {}).get("brief"),
+                                   _intake(state["library"]).catalog)
     problems = facts.check_map(fmap, _intake(state["library"]).catalog, _intake(state["library"]).derived)
     require(not problems, "VALIDATION_FAILED", "; ".join(f"{p['fact']}: {p['problem']}" for p in problems[:5]))
     row = ctx.c.execute(
@@ -497,7 +502,7 @@ def _save_fact_map(ctx, project, body):
         (ctx.ws, project, Jsonb(fmap), jcs_sha256(fmap), ctx.actor.id, ctx.actor.name),
     ).fetchone()
     audit(ctx.c, ctx.ws, ctx.actor, "zen_fact_map.save", project)
-    return {"id": str(row["id"])}
+    return {"id": str(row["id"]), "from_setup_brief": filled}
 
 
 def _ready_state(ctx, project):
@@ -635,12 +640,18 @@ def _send_data_request(ctx, project, body, send_request, kinds=None):
                                                set(plan_keys(state["plan"]["plan"])), kinds)
     except scenario.ScenarioError as error:
         raise GymError("VALIDATION_FAILED", str(error)) from error
+    for item, sent in zip(situations, body["situations"], strict=True):
+        if sent.get("source") == "authoring":  # an SME's data request from the arrived export, sent on as it came
+            item.update(source="authoring", task_id=str(sent.get("task_id") or ""))
     send = send_request or datasets.preview_request
     requests = []
     for item in situations:
-        made = send(ctx, project, {"case_kind": item["case_kind"], "count": item["cases"],
-                                   "description": scenario.describe(item, intake.catalog)})
-        requests.append({"inbox_id": str(made["id"]), "cases": item["cases"], "case_kind": item["case_kind"]})
+        words = scenario.describe(item, intake.catalog)
+        if item.get("source") == "authoring":
+            words = "From Authoring (an SME's data request). " + words
+        made = send(ctx, project, {"case_kind": item["case_kind"], "count": item["cases"], "description": words})
+        requests.append({"inbox_id": str(made["id"]), "cases": item["cases"], "case_kind": item["case_kind"],
+                         "source": item.get("source", "rl_gym")})
     row = ctx.c.execute(
         """INSERT INTO catalog.zen_data_requests (workspace_id,project_id,plan_id,situations,requests,actor_id,
              actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
@@ -649,6 +660,245 @@ def _send_data_request(ctx, project, body, send_request, kinds=None):
     audit(ctx.c, ctx.ws, ctx.actor, "zen_data_request.send", project,
           details={"cases": sum(r["cases"] for r in requests)})
     return {"id": str(row["id"]), "requests": requests}
+
+
+# --- the arrived Authoring export: library, Setup brief, the SME's data requests -------------------------------
+
+def _arrived(c, ws, project):
+    return c.execute(
+        """SELECT s.export_id, s.document FROM projects.v4_export_snapshots s JOIN projects.projects p
+             ON p.workspace_id=s.workspace_id AND p.project_id=s.project_id
+           WHERE s.workspace_id=%s AND s.project_id=%s AND s.export_id=p.config->'v4_arrival'->>'export_sha256'""",
+        (ws, project),
+    ).fetchone()
+
+
+def export_brief(document):
+    """What grading reads from the export's Setup brief (written by the PM or Admin in Setup): per step, by the step's
+    name, its meaning, finding values and named values; and the bank's time zone. None when the export has none."""
+    brief = (document or {}).get("setup_brief")
+    content = (brief or {}).get("content") if isinstance(brief, dict) else None
+    if not isinstance(content, dict):
+        return None
+    steps = {}
+    for name, item in (content.get("steps") or {}).items():
+        if not isinstance(item, dict):
+            continue
+        named = [{"name": str(v["name"]), "value": v.get("value"), "unit": v.get("unit") or "",
+                  "source": v.get("source") or ""}
+                 for v in item.get("values") or [] if isinstance(v, dict) and v.get("name")]
+        steps[name] = {"meaning": str(item.get("meaning") or ""),
+                       "finding_values": [str(v) for v in item.get("findingValues") or []],
+                       "named_values": named, "not_in_sop": bool(item.get("notInSop"))}
+    routing = content.get("routing") if isinstance(content.get("routing"), dict) else {}
+    return {"revision": brief.get("revision"), "sha256": brief.get("content_sha256"),
+            "confirmed": brief.get("confirmed"), "steps": steps, "time_zone": routing.get("timeZone")}
+
+
+def export_data_requests(document):
+    """The SME's data requests in the export (adi.forge.coverage-situation.v1): a situation as fact = value and a
+    number of cases. Listed for the RL Admin, who sends them to Data Studio (principle 11)."""
+    out = []
+    for item in (document or {}).get("data_requests") or []:
+        if not isinstance(item, dict) or item.get("schema_version") != "adi.forge.coverage-situation.v1":
+            continue
+        pairs = [{"fact": f.get("fact"), "value": f.get("value")} for f in item.get("facts") or []
+                 if isinstance(f, dict) and f.get("fact")]
+        out.append({"task_id": item.get("task_id"), "situation": item.get("situation"), "facts": pairs,
+                    "cases": item.get("cases"), "note": str(item.get("note") or "")[:500], "source": "authoring"})
+    return out
+
+
+def finding_values_not_in_brief(step, brief):
+    """The finding values the eval plan gives a step that the Setup brief does not list for it."""
+    allowed = (brief or {}).get("finding_values") or []
+    if not allowed:
+        return []
+    finding = step.get("finding") or {}
+    used = [r.get("value") for r in finding.get("rules") or []] + [finding.get("otherwise")]
+    return [v for v in dict.fromkeys(used) if v is not None and v not in allowed]
+
+
+def fill_from_brief(fmap, brief, catalog):
+    """A `setup` entry may name a value of the Setup brief ({"from": "setup", "named": "<name>"}); its value is
+    copied from the brief when the map is saved. The brief's time zone goes into the calendar when the map has none."""
+    fmap = copy.deepcopy(fmap)
+    filled = []
+    named = {v["name"]: v for s in ((brief or {}).get("steps") or {}).values() for v in s["named_values"]}
+    for fact_id, entry in fmap["facts"].items():
+        if not (isinstance(entry, dict) and entry.get("from") == "setup" and "named" in entry and "value" not in entry):
+            continue
+        item = named.get(entry["named"])
+        require(item, "VALIDATION_FAILED", f"{fact_id}: the Setup brief has no named value '{entry['named']}'.")
+        require(fact_id in catalog, "VALIDATION_FAILED", f"{fact_id}: not a fact in the catalog.")
+        try:
+            entry["value"] = scenario._typed(item["value"], catalog[fact_id])
+        except scenario.ScenarioError as error:
+            raise GymError("VALIDATION_FAILED", f"{fact_id}: the Setup brief's '{item['name']}' is {error}.") from error
+        entry.setdefault("source", f"Setup brief: {item['name']}" + (f" ({item['unit']})" if item["unit"] else ""))
+        filled.append(fact_id)
+    zone = (brief or {}).get("time_zone")
+    if zone and not (fmap.get("calendar") or {}).get("time_zone"):
+        fmap["calendar"] = {**(fmap.get("calendar") or {}), "time_zone": zone}
+        filled.append("calendar.time_zone")
+    return fmap, filled
+
+
+def _request_problems(item, intake, rule_keys):
+    allowed = {f["id"] for f in scenario.allowed_facts(intake, rule_keys)}
+    problems = [f"{f['fact']} is not a case fact this project's rules use" for f in item["facts"]
+                if f["fact"] not in allowed]
+    if type(item.get("cases")) is not int or not 1 <= item["cases"] <= 50:
+        problems.append("asks for a number of cases outside 1 to 50")
+    return problems
+
+
+def _export_requests(c, ws, project, arrived, intake, rule_keys):
+    """The SME's data requests from the export, each with what stops it being sent and whether it was sent."""
+    sent = set()
+    for row in c.execute("SELECT situations FROM catalog.zen_data_requests WHERE workspace_id=%s AND project_id=%s",
+                         (ws, project)).fetchall():
+        for item in row["situations"]:
+            if item.get("source") == "authoring":
+                sent.add((item.get("task_id"), jcs_sha256(item["facts"])))
+    out = []
+    for item in (arrived or {}).get("data_requests") or []:
+        problems = _request_problems(item, intake, rule_keys)
+        typed = None
+        if not problems:
+            try:
+                typed = [{"fact": f["fact"], "value": scenario._typed(f["value"], intake.catalog[f["fact"]])}
+                         for f in item["facts"]]
+            except scenario.ScenarioError as error:
+                problems.append(f"a value is {error}")
+        out.append({**item, "problems": problems,
+                    "sent": bool(typed) and (str(item.get("task_id") or ""), jcs_sha256(typed)) in sent})
+    return out
+
+
+def _catalog_for(c, ws, pinned):
+    """The bank's fact catalog a library is written over, as the RL Gym was given it before (any project)."""
+    row = c.execute(
+        """SELECT fact_catalog FROM catalog.zen_libraries WHERE workspace_id=%s
+             AND (fact_catalog->>'catalog_id') || '@' || (fact_catalog->>'version') = %s
+           ORDER BY created_at DESC LIMIT 1""",
+        (ws, pinned),
+    ).fetchone()
+    return row["fact_catalog"] if row else None
+
+
+def _record_export(ctx, project, digest, library_id, brief, requests, result):
+    row = ctx.c.execute(
+        """INSERT INTO catalog.zen_export_intakes (workspace_id,project_id,export_sha256,library_id,brief,data_requests,
+             result,actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+        (ctx.ws, project, digest, library_id, Jsonb(brief), Jsonb(requests), Jsonb(result), ctx.actor.id,
+         ctx.actor.name),
+    ).fetchone()
+    audit(ctx.c, ctx.ws, ctx.actor, "zen_export.take", project, details={"export_sha256": digest, **result})
+    return row
+
+
+def take_export(ctx, project, run_zen, *, document=None, digest=None):
+    """Take the library, the Setup brief and the SME's data requests from the arrived Authoring export. The library is
+    read and compiled as an upload would be, unless the project already has this exact library."""
+    if document is None:
+        row = _arrived(ctx.c, ctx.ws, project)
+        require(row, "NOT_FOUND", "No Authoring export has arrived for this project.")
+        document, digest = row["document"], row["export_id"]
+    brief, requests = export_brief(document), export_data_requests(document)
+    part = (document or {}).get("rule_library") or {}
+    lib = part.get("library") if isinstance(part, dict) else None
+    library_id, result = None, {"export_library_sha256": part.get("sha256") if isinstance(part, dict) else None}
+    if not isinstance(lib, dict):
+        result.update(library="none", message="The export carries no rule library.")
+    else:
+        catalog = _catalog_for(ctx.c, ctx.ws, lib.get("fact_catalog"))
+        if catalog is None:
+            result.update(library="refused", message=(
+                f"The library is written over the fact catalog {lib.get('fact_catalog')}, which the RL Gym has not "
+                "been given yet. Add the library and its fact catalog once with the upload."))
+        else:
+            body = {"library": lib, "fact_catalog": catalog, "requirements": None}
+            latest = _latest(ctx.c, ctx.ws, "zen_libraries", project)
+            if latest and latest["sha256"].strip() == jcs_sha256(body):
+                library_id = latest["id"]
+                result.update(library="unchanged", message="The project already has this library.")
+            else:
+                try:
+                    with ctx.c.transaction():
+                        made = _intake_library(ctx, project, body, run_zen)
+                        library_id = made["id"]
+                        result.update(library="read", graded=made["graded"], passed=made["passed"],
+                                      tables=made["tables"])
+                except GymError as error:
+                    library_id = None
+                    result = {"export_library_sha256": result["export_library_sha256"], "library": "refused",
+                              "message": error.message}
+    if library_id is not None:
+        state = _state(ctx.c, ctx.ws, project)
+        earlier = ctx.c.execute(
+            """SELECT * FROM catalog.zen_plans WHERE workspace_id=%s AND project_id=%s ORDER BY version DESC LIMIT 1""",
+            (ctx.ws, project)).fetchone()
+        if state["plan"] is None and earlier is not None:
+            result["plan"] = _carry_plan(ctx, project, earlier, library_id, _intake(state["library"]))
+    result.update(steps=len((brief or {}).get("steps") or {}), data_requests=len(requests))
+    row = _record_export(ctx, project, digest, library_id, brief, requests, result)
+    return {"id": str(row["id"]), "library_id": str(library_id) if library_id else None, **result}
+
+
+def _carry_plan(ctx, project, plan_row, library_id, intake):
+    """A new library keeps the project's eval plan: the same steps, findings and rules, each rule at the version the
+    new library grades (by rule id). A rule the new library no longer has is listed. The approvals are not carried."""
+    latest = {key.split("@")[0]: key for key in intake.all_keys}
+    plan, dropped = copy.deepcopy(plan_row["plan"]), []
+    for step in plan["steps"]:
+        kept = []
+        for key in step.get("rules", []):
+            now = key if key in intake.all_keys else latest.get(key.split("@")[0])
+            if now is None:
+                dropped.append(key)
+            elif now not in kept:
+                kept.append(now)
+        step["rules"] = kept
+    problems = grader.check_plan(plan, set(intake.all_keys), intake.catalog)
+    if problems:
+        return {"carried": False, "message": "; ".join(problems[:3])}
+    made = _insert_plan(ctx, project, library_id, plan, "authoring")
+    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.carried", project,
+          details={"from_version": plan_row["version"], "version": made["version"], "dropped": dropped})
+    return {"carried": True, "from_version": plan_row["version"], "version": made["version"], "dropped": dropped}
+
+
+def on_arrival(ctx, project, digest, document, run_zen=None):
+    """Called when an Authoring export arrives: takes what grading needs from it. Never refuses the arrival; a failure
+    is kept with its reason, and the RL Admin can take the export again from the screen."""
+    if not any((document or {}).get(k) for k in ("rule_library", "setup_brief", "data_requests")):
+        return None
+    try:
+        with ctx.c.transaction():
+            return take_export(ctx, project, run_zen or zen_runner(), document=document, digest=digest)
+    except Exception as error:  # noqa: BLE001 - the export has arrived; grading's part is retried from the screen
+        message = getattr(error, "message", None) or str(error) or type(error).__name__
+        _record_export(ctx, project, digest, None, export_brief(document), export_data_requests(document),
+                       {"library": "refused", "message": f"Could not read the library on arrival: {message[:300]}"})
+        return None
+
+
+def export_summary(c, ws, project):
+    """What was taken from the arrived export, for the screens. None when nothing was taken yet."""
+    row = c.execute(
+        """SELECT * FROM catalog.zen_export_intakes WHERE workspace_id=%s AND project_id=%s
+           ORDER BY created_at DESC, id DESC LIMIT 1""",
+        (ws, project),
+    ).fetchone()
+    arrived = _arrived(c, ws, project)
+    if row is None:
+        return {"arrived": arrived["export_id"] if arrived else None, "taken": None} if arrived else None
+    return {"arrived": arrived["export_id"] if arrived else None, "taken": row["export_sha256"],
+            "current": bool(arrived and arrived["export_id"] == row["export_sha256"]),
+            "result": row["result"], "library_id": str(row["library_id"]) if row["library_id"] else None,
+            "brief": row["brief"], "data_requests": row["data_requests"], "by": row["actor_name"],
+            "at": row["created_at"]}
 
 
 # --- grading ----------------------------------------------------------------------------------------------

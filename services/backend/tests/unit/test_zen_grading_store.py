@@ -12,7 +12,16 @@ from uuid import uuid4
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
-from zen_grading_fixture import CATALOG, FACT_MAP, LIBRARY, PLAN, REQUIREMENTS, case, zen_available
+from zen_grading_fixture import (
+    CATALOG,
+    FACT_MAP,
+    LIBRARY,
+    PLAN,
+    REQUIREMENTS,
+    case,
+    library_v14,
+    zen_available,
+)
 
 ADMIN_URL = os.environ.get("M4_GYM_SCRATCH_ADMIN_URL")
 FORBIDDEN_PORTS = {5442, 5542, 55432, 55441, 55442, 55443}
@@ -96,7 +105,7 @@ def status(project, actor=ADMIN):
 
 
 def test_full_flow(project):
-    assert status(project) == {"library": None}
+    assert status(project) == {"library": None, "export": None}
     with system_scope(project["ws"]) as c:
         assert service.blockers(c, project["ws"], project["pid"]) is None, "no library, no new blocker"
 
@@ -196,7 +205,7 @@ def test_full_flow(project):
                                           {"fact": "guardian_present", "value": False}],
                                 "cases": 3, "case_kind": "adult", "note": "minor without a guardian"}]},
                send_request=lambda ctx, pid, body: sent.append(body) or {"id": "inbox-1"}, case_kinds=["adult"])
-    assert made["requests"] == [{"inbox_id": "inbox-1", "cases": 3, "case_kind": "adult"}]
+    assert made["requests"] == [{"inbox_id": "inbox-1", "cases": 3, "case_kind": "adult", "source": "rl_gym"}]
     assert sent[0]["count"] == 3 and "Guardian present: no" not in sent[0]["description"]
     assert "guardian_present: no" in sent[0]["description"] and "expected" not in sent[0], "no answer is typed"
     with pytest.raises(GymError):
@@ -218,3 +227,95 @@ def test_full_flow(project):
         assert rows == 1
         with pytest.raises(psycopg.Error):
             c.execute("UPDATE catalog.zen_gradings SET case_id='x' WHERE workspace_id=%s", (project["ws"],))
+
+
+def _arrive(project, pid, document):
+    """What export_v4.pull does for grading: the export record, its snapshot, the project's pin, then the hook."""
+    from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.projects.arrivals import PEER
+
+    sha = jcs_sha256(document)
+    with system_scope(project["ws"]) as c:
+        c.execute(
+            """INSERT INTO projects.projects(workspace_id,project_id,name,template_id,template_version,spec_sha256,
+               forge_template_id,forge_version,mode,config,state) VALUES (%s,%s,'Export project','fixture',1,%s,
+               'fixture',1,'single_agent','{}','blocked') ON CONFLICT DO NOTHING""",
+            (project["ws"], pid, "0" * 64))
+        c.execute(
+            """INSERT INTO projects.project_exports(workspace_id,project_id,export_id,export_sha256,new_count,
+               superseding_count,unchanged_count,receipt,receipt_sha256) VALUES (%s,%s,%s,%s,1,0,0,'{}',%s)""",
+            (project["ws"], pid, sha, sha, jcs_sha256({})))
+        c.execute("INSERT INTO projects.v4_export_snapshots VALUES (%s,%s,%s,%s,'{}')",
+                  (project["ws"], pid, sha, Jsonb(document)))
+        c.execute("UPDATE projects.projects SET config=%s WHERE workspace_id=%s AND project_id=%s",
+                  (Jsonb({"v4_arrival": {"export_sha256": sha}}), project["ws"], pid))
+        return service.on_arrival(Ctx(c, {"id": project["ws"]}, PEER), pid, sha, document)
+
+
+BRIEF = {"revision": 2, "content_sha256": "b" * 64, "confirmed": {"by": "Fixture PM"}, "content": {
+    "steps": {"Collect": {"meaning": "Gather what the rules need.", "findingValues": ["Complete", "Incomplete"],
+                          "values": [{"name": "Proof of address valid for", "value": "60", "unit": "days"}]},
+              "Decide": {"meaning": "", "findingValues": ["Approve", "Refuse"], "values": []}},
+    "routing": {"timeZone": "America/Chicago"}}}
+ASKS = [{"schema_version": "adi.forge.coverage-situation.v1", "task_id": "t-1", "situation": 1, "cases": 2,
+         "note": "Minors with a guardian.", "facts": [{"fact": "guardian_present", "value": True}]}]
+
+
+def test_export_arrival_takes_library_brief_and_requests(project):
+    """The project takes its library, Setup brief and the SME's data requests from the arrived export: no upload."""
+    other = {"id": project["ws"], "pid": "prj_zenexport"}
+    unknown = {**library_v14(), "fact_catalog": "unknown.facts@1"}
+    got = _arrive(project, other["pid"], {"rule_library": {"library": unknown}, "setup_brief": BRIEF, "tasks": []})
+    assert got["library"] == "refused" and "unknown.facts@1" in got["message"], "a fact catalog the RL Gym lacks"
+    with system_scope(project["ws"]) as c:
+        c.execute("SELECT 1")  # the arrival itself stands; only grading's part waits
+    seen = status({"ws": project["ws"], "pid": other["pid"]})
+    assert seen["library"] is None and seen["export"]["result"]["library"] == "refused"
+
+    # The catalog is the bank's: once given with any project's library (test_full_flow), the export's library reads.
+    got = _arrive(project, other["pid"], {"rule_library": {"library": library_v14(), "sha256": "x"},
+                                           "setup_brief": BRIEF, "data_requests": ASKS, "tasks": []})
+    assert got["library"] == "read" and got["passed"] == got["tables"] == 5 and got["data_requests"] == 1
+    mine = {"ws": project["ws"], "pid": other["pid"]}
+    seen = status(mine)
+    assert seen["library"]["added_by"] == "ADI Forge" and seen["export"]["current"]
+    assert seen["export"]["brief"]["time_zone"] == "America/Chicago"
+
+    act(mine, "plan", {"plan": PLAN})
+    seen = status(mine)
+    assert seen["steps"][0]["brief"]["meaning"] == "Gather what the rules need."
+    assert seen["steps"][0]["values_not_in_brief"] == [] and seen["steps"][1]["values_not_in_brief"] == ["Ask"]
+    request = seen["export_requests"][0]
+    assert request["problems"] == [] and request["sent"] is False
+
+    # A Setup value named from the brief is copied when the map is saved; the calendar takes the brief's time zone.
+    fmap = copy.deepcopy(FACT_MAP)
+    fmap["facts"]["proof_age_days"] = {"from": "setup", "named": "Proof of address valid for"}
+    saved = act(mine, "fact-map", {"fact_map": fmap})
+    assert set(saved["from_setup_brief"]) == {"proof_age_days", "calendar.time_zone"}
+    with system_scope(project["ws"]) as c:
+        stored = service._state(c, project["ws"], other["pid"])["fact_map"]["fact_map"]
+    assert stored["facts"]["proof_age_days"]["value"] == 60 and stored["calendar"]["time_zone"] == "America/Chicago"
+    with pytest.raises(GymError):
+        act(mine, "fact-map", {"fact_map": {**fmap, "facts": {**fmap["facts"], "applicant_age": {
+            "from": "setup", "named": "Not in the brief"}}}})
+
+    # The RL Admin sends the SME's request on; Data Studio's request says it came from Authoring.
+    sent = []
+    act(mine, "send-data-request", {"situations": [{**request, "case_kind": "adult", "source": "authoring"}]},
+        send_request=lambda ctx, pid, body: sent.append(body) or {"id": "inbox-a"}, case_kinds=["adult"])
+    assert sent[0]["description"].startswith("From Authoring") and sent[0]["count"] == 2
+    assert status(mine)["export_requests"][0]["sent"] is True
+
+    # A newer export with a changed library: read again, the eval plan carried to it as the next version, unapproved.
+    changed = library_v14()
+    changed["rules"][0]["versions"][0]["text"] = "Fixture rule text, revised."
+    plan_before = status(mine)["plan_version"]
+    got = _arrive(project, other["pid"], {"rule_library": {"library": changed}, "setup_brief": BRIEF, "tasks": []})
+    assert got["library"] == "read" and got["plan"]["carried"] and got["plan"]["version"] == plan_before + 1
+    seen = status(mine)
+    assert seen["plan_version"] == plan_before + 1 and seen["approvals"] == {}
+
+    # The RL Admin can take the same export again: nothing new is read.
+    again = act(mine, "take-export", {})
+    assert again["library"] == "unchanged"

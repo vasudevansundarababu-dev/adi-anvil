@@ -239,3 +239,35 @@ def test_path_aggregate_network_hops_and_fan_out_with_a_depth_cap():
     assert facts.path_aggregate(records, {**fan_out, "max_depth": 1}) == 2
     capped = {**hops, "max_depth": 1}
     assert facts.path_aggregate(records, capped) is None, "no flagged party within 1 hop"
+
+
+# --- what grading reads from an Authoring export --------------------------------------------------------------
+
+def test_export_brief_and_requests_are_read_generically():
+    from anvil.rlgym.zen_grading import service
+
+    document = {"setup_brief": {"revision": 3, "content_sha256": "c" * 64, "content": {
+        "steps": {"Step A": {"meaning": "m", "findingValues": ["Yes", "No"], "notInSop": True,
+                             "values": [{"name": "Limit", "value": "5", "unit": "days", "source": "SOP 2"}, {"x": 1}]},
+                  "Step B": "not an object"},
+        "routing": {"timeZone": "Europe/London"}}},
+        "data_requests": [{"schema_version": "adi.forge.coverage-situation.v1", "task_id": "t", "situation": 1,
+                           "cases": 4, "facts": [{"fact": "f", "value": 1}, {"value": 2}]},
+                          {"schema_version": "something.else"}]}
+    brief = service.export_brief(document)
+    assert brief["time_zone"] == "Europe/London" and list(brief["steps"]) == ["Step A"]
+    assert brief["steps"]["Step A"]["named_values"] == [{"name": "Limit", "value": "5", "unit": "days", "source": "SOP 2"}]
+    assert service.export_brief({}) is None
+    asks = service.export_data_requests(document)
+    assert len(asks) == 1 and asks[0]["facts"] == [{"fact": "f", "value": 1}] and asks[0]["source"] == "authoring"
+
+    step = {"finding": {"rules": [{"value": "Yes"}, {"value": "Maybe"}], "otherwise": "No"}}
+    assert service.finding_values_not_in_brief(step, brief["steps"]["Step A"]) == ["Maybe"]
+    assert service.finding_values_not_in_brief(step, None) == []
+
+    catalog = {"limit_days": {"type": "number"}}
+    fmap, filled = service.fill_from_brief({"facts": {"limit_days": {"from": "setup", "named": "Limit"}}}, brief, catalog)
+    assert fmap["facts"]["limit_days"]["value"] == 5 and fmap["calendar"] == {"time_zone": "Europe/London"}
+    assert fmap["facts"]["limit_days"]["source"] == "Setup brief: Limit (days)" and len(filled) == 2
+    kept, _ = service.fill_from_brief({"facts": {}, "calendar": {"time_zone": "UTC"}}, brief, catalog)
+    assert kept["calendar"]["time_zone"] == "UTC", "the map's own time zone stays"
