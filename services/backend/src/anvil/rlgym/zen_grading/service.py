@@ -1169,26 +1169,47 @@ SME_REVIEWER = "sme_reviewer"
 JUDGE_DISAGREEMENT = "adi.rlgym.judge-disagreement.v1"
 
 
-def disagreement_message(ctx, run, episode, step, request, record):
-    """What the project's SME reviewer needs in Authoring to settle a judge disagreement: the step, the points the
-    judge left undecided and the agent's own words. No expected answer (principle 15)."""
+def _run_export(ctx, run):
+    """The Authoring export the run's project came from (Authoring ties a push to its project only through it)."""
+    pinned = ((run.get("pins") or {}).get("project") or {}).get("export_sha256")
+    if pinned:
+        return pinned
+    row = ctx.c.execute("""SELECT config->'v4_arrival'->>'export_sha256' AS sha FROM projects.projects
+                           WHERE workspace_id=%s AND project_id=%s""", (ctx.ws, run["project_id"])).fetchone()
+    return row["sha"] if row else None
+
+
+def _rule_ref(key):
+    rule_id, _, version = key.rpartition("@")
+    return {"rule_id": rule_id, "version": int(version)} if rule_id and version.isdigit() else {"rule_id": key,
+                                                                                               "version": None}
+
+
+def disagreement_message(ctx, run, episode, step, step_name, request, record, export_sha256):
+    """What the project's SME reviewer needs in Authoring to settle a judge disagreement: the export it came from, the
+    step (1-based key and name, as in the export's tasks[].steps), the points the judge left undecided (rule_id and
+    version, as in the export) and the agent's own words. No expected answer (principle 15)."""
     points = {p["rule"]: p["point"] for p in request["points"]}
     return {"schema_version": JUDGE_DISAGREEMENT, "workspace": ctx.workspace.get("slug"),
-            "project_id": run["project_id"], "export_sha256": ((run.get("pins") or {}).get("project") or {}).get(
-                "export_sha256"),
-            "run_id": str(run["id"]), "episode_id": str(episode["id"]), "case_id": episode["case_id"], "step": step,
-            "points": [{"rule": r, "text": points[r]} for r in request["undecided"]],
+            "project_id": run["project_id"], "export_sha256": export_sha256,
+            "run_id": str(run["id"]), "episode_id": str(episode["id"]), "case_id": episode["case_id"],
+            "step_key": step, "step_name": step_name,
+            "points": [{**_rule_ref(r), "text": points[r]} for r in request["undecided"]],
             "agent_text": _record_text(record)}
 
 
-def queue_disagreements(ctx, run, episode, rolled, records):
-    """Push each step's undecided judged points to Authoring for the project's SME reviewer (outbox, retried)."""
+def queue_disagreements(ctx, run, episode, rolled, records, plan):
+    """Push each step's undecided judged points to Authoring for the project's SME reviewer (outbox, retried). Without
+    the export the project came from, nothing is pushed (Authoring could not place it) and the case keeps waiting."""
     from anvil.rlgym.common import emit
 
+    export_sha256 = _run_export(ctx, run)
+    names = {str(s["key"]): s.get("name") or str(s["key"]) for s in plan["steps"]}
     for request in rolled.get("judge_requests") or []:
-        if request.get("undecided"):
-            message = disagreement_message(ctx, run, episode, str(request["step"]), request,
-                                           (records or {}).get(str(request["step"])))
+        if request.get("undecided") and export_sha256:
+            step = str(request["step"])
+            message = disagreement_message(ctx, run, episode, step, names.get(step, step), request,
+                                           (records or {}).get(step), export_sha256)
             emit(ctx.c, ctx.ws, "forge.judge_disagreement", f"{episode['id']}:{request['step']}", message,
                  destination="forge")
 
@@ -1211,7 +1232,9 @@ def settle_judged(ctx, run_id, episode_id, body):
     episode = ctx.c.execute("SELECT * FROM results.v4_episodes WHERE run_id=%s AND id=%s AND kind='case'",
                             (run["id"], episode_id)).fetchone()
     require(episode, "NOT_FOUND", "No such case in this run")
-    step, rule, met = str(body.get("step") or ""), body.get("rule"), body.get("met")
+    step, met = str(body.get("step_key") or body.get("step") or ""), body.get("met")
+    rule = body.get("rule") or (f"{body['rule_id']}@{body['version']}" if body.get("rule_id") and body.get("version")
+                                is not None else None)
     reason = (body.get("reason") or "").strip()
     require(type(met) is bool, "VALIDATION_FAILED", "Say whether the point is met.")
     require(0 < len(reason) <= 2000, "VALIDATION_FAILED", "Say why, in your own words.")
@@ -1486,7 +1509,7 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
     _store_grading(ctx, run["project_id"], pin["plan_id"], pin["fact_map_id"], episode["case_id"],
                    str(episode["id"]), rolled, version)
     if first and run.get("id") is not None:
-        queue_disagreements(ctx, run, episode, rolled, step_records(transcript))
+        queue_disagreements(ctx, run, episode, rolled, step_records(transcript), plan_row["plan"])
     return official(rolled, base, pin, plan_row)
 
 

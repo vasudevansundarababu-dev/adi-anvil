@@ -667,18 +667,24 @@ def test_the_sme_reviewer_settles_a_disagreement_and_the_case_completes(project,
     assert kept["score"] is None and kept["outcome"]["passed"] is False, "no score while waiting (re-check 3)"
     assert len(pushed) == 1
     message = pushed[0]["payload"]["data"]
-    assert message["schema_version"] == "adi.rlgym.judge-disagreement.v1" and message["step"] == "2"
-    assert message["points"] == [{"rule": "R-FLAG@1", "text": "whether the reason fits"}]
+    assert message["schema_version"] == "adi.rlgym.judge-disagreement.v1"
+    assert (message["step_key"], message["step_name"]) == ("2", "Decide"), "as in the export's tasks[].steps"
+    assert message["points"] == [{"rule_id": "R-FLAG", "version": 1, "text": "whether the reason fits"}]
+    with system_scope(project["ws"]) as c:
+        sent_export = c.execute("SELECT config->'v4_arrival'->>'export_sha256' AS s FROM projects.projects "
+                                "WHERE workspace_id=%s AND project_id=%s", (project["ws"], project["pid"])).fetchone()["s"]
+    assert message["export_sha256"] == sent_export, "always the export the project came from, never null"
     assert "Settled case" in message["agent_text"] and "expected" not in json.dumps(message), "no answer is sent"
 
-    settle = {"step": "2", "rule": "R-FLAG@1", "met": True, "reason": "The reason fits.", "sme": SME}
+    settle = {"step_key": "2", "rule_id": "R-FLAG", "version": 1, "met": True, "reason": "The reason fits.",
+              "sme": SME}
     for actor, body in ((ADMIN, settle), (ENGINEER, settle), (AUTHORING, {**settle, "sme": None}),
                         (AUTHORING, {**settle, "sme": {**SME, "role": "pm"}})):
         with pytest.raises(GymError) as refused:
             _settle(project, run, episode, body, actor)
         assert refused.value.code == "FORBIDDEN", "only the project's SME reviewer, through Authoring (403)"
     with pytest.raises(GymError):
-        _settle(project, run, episode, {**settle, "step": "1"})
+        _settle(project, run, episode, {**settle, "step_key": "1"})
     done = _settle(project, run, episode, settle)
     with system_scope(project["ws"]) as c:
         latest = suite_runs.latest_gradings(c, run["id"])[0]
@@ -744,3 +750,18 @@ def test_judged_parts_join_make_ready_as_judge_items(project):
     document = readiness._document(project["pid"], {"name": "Decide", "rule_refs": []}, [], {}, items[0])
     assert document["rule_only"] is True and [p["id"] for p in document["points"]] == ["R-FLAG@1"]
     assert readiness.rule_refs(items[0]["judge_points"]) == {"R-FLAG@1"}
+
+
+
+def test_no_disagreement_is_pushed_without_the_projects_export(project, monkeypatch):
+    """Authoring places a push only through an export it sent: without one nothing is pushed, the case keeps waiting."""
+    monkeypatch.setattr(service, "_run_export", lambda ctx, run: None)
+    rolled = {"judge_requests": [{"step": "2", "undecided": ["R-FLAG@1"],
+                                  "points": [{"rule": "R-FLAG@1", "point": "whether the reason fits"}]}]}
+    episode = {"id": uuid4(), "case_id": "n1"}
+    with system_scope(project["ws"]) as c:
+        service.queue_disagreements(Ctx(c, {"id": project["ws"], "slug": "zen"}, None), {"id": uuid4(),
+                                    "project_id": project["pid"]}, episode, rolled, {}, PLAN)
+        n = c.execute("SELECT count(*) AS n FROM infra.outbox WHERE topic='forge.judge_disagreement' AND key=%s",
+                      (f"{episode['id']}:2",)).fetchone()["n"]
+    assert n == 0
