@@ -11,6 +11,7 @@ import Admin from './Admin';
 import Runs from './Runs';
 import { BrandLockup, PRODUCT, pageTitle } from './Brand';
 import { ActivityBar } from './Activity';
+import { GradedCase } from './GradedCase';
 
 type Me = {
   id: string;
@@ -55,6 +56,7 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
       projects: 'Projects',
       runs: 'Runs',
       admin: 'Admin',
+      'suite-runs': 'Graded case',
     };
     const first = parts[0] ?? 'home';
     const page = [names[first] ?? 'Not found', parts[1] && first !== 'admin' ? parts[1] : '']
@@ -139,6 +141,8 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
     body = <ProjectPage id={parts[1]} tab={parts[2] ?? 'tasks'} rest={parts.slice(3)} />;
   else if (section === 'projects') body = <ProjectsList />;
   else if (section === 'runs') body = <Runs parts={parts.slice(1)} />;
+  else if (section === 'suite-runs' && parts[1] && parts[2] === 'episodes' && parts[3])
+    body = <GradedCase run={parts[1]} episode={parts[3]} />;
   else if (section === 'admin') body = <Admin parts={parts.slice(1)} />;
   else
     body = (

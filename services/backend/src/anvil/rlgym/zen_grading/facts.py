@@ -1,0 +1,641 @@
+"""Fact map: where each catalog fact's value comes from, for one project.
+
+A project's fact map is data the RL Admin keeps (versioned with the project, never code):
+
+    {"fact_map_version": 1, "facts": {
+        "<fact id>": {"from": "field", "path": "parties.tax_id", "where": {...}, "pick": "first"},
+        "<fact id>": {"from": "derivation", "method": "days_between",
+                      "inputs": ["documents.issued_on", "applications.submitted_at"],
+                      "parameters": {"where": {"kind": "proof_of_address"}, "pick": "most_recent"}},
+        "<fact id>": {"from": "setup", "value": "CA", "source": "Setup: governing state"},
+        "<fact id>": {"from": "step_record", "path": "risk_rating"},
+        "<fact id>": {"from": "trace", "method": "action_taken", "parameters": {"operation": "refer_case"}}}}
+
+`field` and `derivation` read case_data facts from the case's bank records ({collection: [rows]});
+`setup` holds a bank value the project's Setup supplies (a threshold, a scope); `step_record` and
+`trace` read episode_evidence facts from the agent's run. A path is collection.field[.field...].
+Derivation methods are the generic ones below; their settings are parameters (data, not code).
+
+A fact with no entry is unmapped. An unmapped fact that a graded rule needs blocks Make evals ready.
+"""
+
+import math
+import re
+from datetime import date, datetime
+
+SOURCES = ("field", "derivation", "setup", "step_record", "trace", "expression", "path")
+CASE_SOURCES = ("field", "derivation", "setup", "expression", "path")
+EPISODE_SOURCES = ("step_record", "trace", "setup", "expression")
+
+
+class FactMapError(ValueError):
+    pass
+
+
+# --- paths over records ----------------------------------------------------------------------------
+
+def _matches(row, where):
+    for key, wanted in (where or {}).items():
+        value = _dig(row, key.split("."))
+        options = wanted if isinstance(wanted, list) else [wanted]
+        if value not in options:
+            return False
+    return True
+
+
+def _dig(value, parts):
+    for part in parts:
+        if not isinstance(value, dict):
+            return None
+        value = value.get(part)
+    return value
+
+
+def values(records, path, where=None):
+    """Every non-null value at collection.field[...] in rows that match `where`."""
+    collection, *rest = path.split(".")
+    rows = records.get(collection) or []
+    if isinstance(rows, dict):
+        rows = [rows]
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or not _matches(row, where):
+            continue
+        value = _dig(row, rest) if rest else row
+        if isinstance(value, list):
+            out.extend(v for v in value if v is not None)
+        elif value is not None:
+            out.append(value)
+    return out
+
+
+def _holds_list(records, path, where=None):
+    collection, *rest = path.split(".")
+    rows = records.get(collection) or []
+    rows = [rows] if isinstance(rows, dict) else rows
+    return any(isinstance(_dig(row, rest), list) for row in rows if isinstance(row, dict) and _matches(row, where))
+
+
+def _date(value):
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, str) and len(value) >= 10:
+        try:
+            return date.fromisoformat(value[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def _pick(items, how):
+    if not items:
+        return None
+    if how in ("most_recent", "max"):
+        return max(items)
+    if how in ("oldest", "min"):
+        return min(items)
+    return items[0]
+
+
+# --- derivation methods ------------------------------------------------------------------------------
+
+def _years_between(records, inputs, params):
+    a = _pick([d for d in map(_date, values(records, inputs[0], params.get("where"))) if d], params.get("pick"))
+    b = _pick([d for d in map(_date, values(records, inputs[1], params.get("where_to"))) if d], "first")
+    if not a or not b:
+        return None
+    return b.year - a.year - ((b.month, b.day) < (a.month, a.day))
+
+
+def _days_between(records, inputs, params):
+    where = params.get("where")
+    if where is None and (params.get("document_kind") or params.get("document_kinds")):
+        kinds = params.get("document_kinds") or params.get("document_kind")
+        where = {"kind": kinds.split(",") if isinstance(kinds, str) else kinds}
+    a =_pick([d for d in map(_date, values(records, inputs[0], where)) if d], params.get("pick", "most_recent"))
+    b = _pick([d for d in map(_date, values(records, inputs[1], params.get("where_to"))) if d], "first")
+    if not a or not b:
+        return None
+    return (b - a).days
+
+
+def _count(records, inputs, params):
+    return len(values(records, inputs[0], params.get("where")))
+
+
+def _count_within_days(records, inputs, params):
+    anchor = _pick([d for d in map(_date, values(records, inputs[1], None)) if d], "first") if len(inputs) > 1 \
+        else None
+    window = params.get("window_days")
+    dates = [d for d in map(_date, values(records, inputs[0], params.get("where"))) if d]
+    if anchor is None or window is None:
+        return len(dates)
+    return sum(1 for d in dates if 0 <= (anchor - d).days <= window)
+
+
+def _present(records, inputs, params):
+    return any(values(records, path, params.get("where")) not in ([], [""]) for path in inputs)
+
+
+def _first_kind_present(records, inputs, params):
+    kinds = params.get("kinds", "")
+    kinds = kinds.split(",") if isinstance(kinds, str) else kinds
+    found = set(values(records, inputs[0], params.get("where")))
+    return next((k for k in kinds if k in found), params.get("otherwise"))
+
+
+def _classify_address(records, inputs, params):
+    text = _pick([v for v in values(records, inputs[0], params.get("where")) if isinstance(v, str)], "first")
+    if text is None:
+        return None
+    lowered = text.lower()
+    for kind, pattern in (params.get("patterns") or {"po_box": r"\bp\.?\s*o\.?\s*box\b",
+                                                     "apo_fpo_dpo": r"\b(apo|fpo|dpo)\b"}).items():
+        if re.search(pattern, lowered):
+            return kind
+    return params.get("otherwise", "street")
+
+
+def _distance_miles(records, inputs, params):
+    nums = [_pick(values(records, path, None), "first") for path in inputs[:4]]
+    if any(not isinstance(n, (int, float)) for n in nums):
+        return None
+    lat1, lon1, lat2, lon2 = map(math.radians, nums)
+    h = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return round(3958.8 * 2 * math.asin(math.sqrt(h)), int(params.get("decimals", 1)))
+
+
+def _at_least(records, inputs, params):
+    found = [v for v in values(records, inputs[0], params.get("where")) if isinstance(v, (int, float))]
+    if not found:
+        return None if params.get("none_when_empty", True) else False
+    return max(found) >= params["threshold"]
+
+
+def _one_of(records, inputs, params):
+    found = values(records, inputs[0], params.get("where"))
+    if not found:
+        return None
+    options = params["values"].split(",") if isinstance(params["values"], str) else params["values"]
+    return any(v in options for v in found)
+
+
+def _all_equal(records, inputs, params):
+    left = values(records, inputs[0], params.get("where"))
+    right = _pick(values(records, inputs[1], params.get("where_to")), "first")
+    if not left or right is None:
+        return None
+    return all(v == right for v in left)
+
+
+def _lookup(records, inputs, params):
+    value = _pick(values(records, inputs[0], params.get("where")), params.get("pick", "first"))
+    if value is None:
+        return None
+    return params.get("map", {}).get(str(value), params.get("otherwise", value))
+
+
+def _all_on_or_after(records, inputs, params):
+    """True when every dated value (e.g. an expiry) is on or after the anchor date; None with none dated."""
+    anchor = _pick([d for d in map(_date, values(records, inputs[1], params.get("where_to"))) if d], "first")
+    rows = [row for row in (records.get(inputs[0].split(".")[0]) or []) if _matches(row, params.get("where"))]
+    if anchor is None or not rows:
+        return None
+    dated = [_date(_dig(row, inputs[0].split(".")[1:])) for row in rows]
+    return all(d is None or d >= anchor for d in dated)
+
+
+METHODS = {
+    "years_between": _years_between, "days_between": _days_between, "count": _count,
+    "count_within_days": _count_within_days, "present": _present, "first_kind_present": _first_kind_present,
+    "classify_address": _classify_address, "distance_miles": _distance_miles, "at_least": _at_least,
+    "one_of": _one_of, "all_equal": _all_equal, "lookup": _lookup, "all_on_or_after": _all_on_or_after,
+}
+
+
+# --- the map -----------------------------------------------------------------------------------------
+
+def check_map(fact_map, catalog, derived=None):
+    """Problems in a fact map (an empty list when it can be used)."""
+    problems = []
+    for fact, entry in (fact_map.get("facts") or {}).items():
+        item = catalog.get(fact)
+        if item is None:
+            problems.append({"fact": fact, "problem": "Not in the fact catalog."})
+            continue
+        source = entry.get("from")
+        if source not in SOURCES:
+            problems.append({"fact": fact, "problem": f"Unknown source {source!r}."})
+            continue
+        allowed = CASE_SOURCES if item["availability"] == "case_data" else EPISODE_SOURCES
+        if source not in allowed:
+            problems.append({"fact": fact, "problem": f"A {item['availability']} fact cannot come from {source}."})
+        if source == "derivation" and entry.get("method") not in METHODS:
+            problems.append({"fact": fact, "problem": f"Unknown derivation method {entry.get('method')!r}."})
+        if source in ("field", "step_record") and not entry.get("path"):
+            problems.append({"fact": fact, "problem": "A path is needed."})
+        if source == "setup" and "value" not in entry:
+            problems.append({"fact": fact, "problem": "A Setup value is needed."})
+        if source == "trace" and entry.get("method") not in TRACE_METHODS:
+            problems.append({"fact": fact, "problem": f"Unknown trace method {entry.get('method')!r}."})
+        if source == "expression" and not (isinstance(entry.get("expression"), str) and entry["expression"].strip()):
+            problems.append({"fact": fact, "problem": "An expression is needed."})
+        if source == "path":
+            problems += [{"fact": fact, "problem": p} for p in check_path(entry)]
+    from anvil.rlgym.zen_grading import expressions
+
+    problems += [{"fact": "calendar", "problem": p} for p in expressions.check_calendar(fact_map.get("calendar"))]
+    budget = fact_map.get("expression_budget_s", expressions.DEFAULT_BUDGET_S)
+    if type(budget) is not int or not 1 <= budget <= expressions.MAX_BUDGET_S:
+        problems.append({"fact": "expression_budget_s",
+                         "problem": f"The expressions' time budget is a whole number of seconds, 1 to "
+                                    f"{expressions.MAX_BUDGET_S}."})
+    if "party_collection" in fact_map and not (isinstance(fact_map["party_collection"], str)
+                                               and fact_map["party_collection"]):
+        problems.append({"fact": "party_collection", "problem": "Name the collection that holds a case's people."})
+    _, cycle = chain_order(fact_map, catalog, derived)
+    if cycle:
+        problems.append({"fact": cycle[0], "problem": "Derived facts read each other in a cycle: " + " → ".join(cycle)})
+    return problems
+
+
+def unmapped(fact_map, needed, derived=None):
+    """Needed facts with no source: neither in the map nor defined by the library itself."""
+    mapped = set((fact_map.get("facts") or {})) | set(derived or {})
+    return [f for f in needed if f not in mapped]
+
+
+def _typed(value, item):
+    if value is None or item is None:
+        return value
+    if item.get("cardinality") == "many":
+        return value if isinstance(value, list) else [value]
+    if isinstance(value, list):
+        value = value[0] if value else None
+    if item.get("type") == "boolean" and not isinstance(value, bool) and value is not None:
+        return parse_boolean(value)
+    return value
+
+
+TRUE_WORDS = {"true", "yes", "y", "1"}
+FALSE_WORDS = {"false", "no", "n", "0"}
+
+
+def parse_boolean(value):
+    """Strict yes/no: true/false (any case), yes/no, y/n, 1/0. Anything else is unknown (None), never a guess."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        word = value.strip().lower()
+        if word in TRUE_WORDS:
+            return True
+        if word in FALSE_WORDS:
+            return False
+    return None
+
+
+def case_facts(fact_map, catalog, records, *, party=None, errors=None):
+    """case_data facts for one case (or one party of it: `party` narrows the party collection)."""
+    out = {}
+    if party is not None:
+        records = {**records, **party}
+    for fact, entry in (fact_map.get("facts") or {}).items():
+        item = catalog.get(fact)
+        if item is None or item["availability"] != "case_data":
+            continue
+        source = entry.get("from")
+        if source == "setup":
+            out[fact] = entry["value"]
+        elif source == "field":
+            found = values(records, entry["path"], entry.get("where"))
+            if item.get("cardinality") == "many":
+                # An empty list held in the record is a value (none); a field with no value is absence.
+                out[fact] = found if (found or _holds_list(records, entry["path"], entry.get("where"))) else None
+            else:
+                out[fact] = _typed(_pick(found, entry.get("pick")), item)
+        elif source == "path":
+            try:
+                out[fact] = _typed(path_aggregate(records, entry), item)
+            except FactMapError as error:
+                out[fact] = None
+                if errors is not None:
+                    errors.append({"fact": fact, "error": str(error)})
+        elif source == "derivation":
+            out[fact] = _typed(METHODS[entry["method"]](records, entry.get("inputs") or [],
+                                                        entry.get("parameters") or {}), item)
+    return {k: v for k, v in out.items() if v is not None}
+
+
+# --- episode evidence ----------------------------------------------------------------------------------
+
+def _action_taken(trace, params):
+    operation = params.get("operation")
+    options = operation.split(",") if isinstance(operation, str) else operation
+    where = params.get("where") or {}
+    for action in trace.get("actions") or []:
+        if action.get("operation_id") in options and _matches(action.get("arguments") or {}, where) \
+                and action.get("applied", True) is not False:
+            return True
+    return False
+
+
+def _action_count(trace, params):
+    operation = params.get("operation")
+    options = operation.split(",") if isinstance(operation, str) else operation
+    return sum(1 for a in trace.get("actions") or [] if a.get("operation_id") in options)
+
+
+TRACE_METHODS = {"action_taken": _action_taken, "action_count": _action_count}
+
+
+def episode_facts(fact_map, catalog, records_by_step, trace):
+    """episode_evidence facts from the agent's step records ({step: record}) and trace.
+
+    A boolean the agent did not record is false (it did not record or do it); any other fact it did not
+    record has no value, so a rule that needs it is not met.
+    """
+    out = {}
+    merged = {}
+    for record in (records_by_step or {}).values():
+        if isinstance(record, dict):
+            merged.update(record.get("facts") or {})
+            merged.update({k: v for k, v in record.items() if k not in ("facts", "rules", "asked_for")})
+    for fact, entry in (fact_map.get("facts") or {}).items():
+        item = catalog.get(fact)
+        if item is None or item["availability"] != "episode_evidence":
+            continue
+        source = entry.get("from")
+        if source == "expression":
+            continue  # worked out after these, in dependency order (resolve)
+        if source == "setup":
+            value = entry["value"]
+        elif source == "step_record":
+            record = (records_by_step or {}).get(str(entry["step"])) if entry.get("step") is not None else None
+            value = _dig(record if record is not None else merged, entry["path"].split("."))
+            if value is None and record is not None:
+                value = _dig(record.get("facts") or {}, entry["path"].split("."))
+        else:
+            value = TRACE_METHODS[entry["method"]](trace or {}, entry.get("parameters") or {})
+        if value is None and item.get("type") == "boolean":
+            value = False
+        out[fact] = _typed(value, item)
+    return {k: v for k, v in out.items() if v is not None}
+
+
+# --- chained derived facts ---------------------------------------------------------------------------------
+
+def derived_nodes(fact_map, catalog, derived=None):
+    """{fact: (kind, spec, depends_on)} for facts worked out from other facts: expression entries and the library's own
+    derived facts (unless the map gives them another source)."""
+    from anvil.rlgym.zen_grading import expressions
+    from anvil.rlgym.zen_grading import predicate as P
+
+    nodes = {}
+    entries = fact_map.get("facts") or {}
+    for fact, entry in entries.items():
+        if entry.get("from") == "expression":
+            nodes[fact] = ("expression", entry["expression"], expressions.references(entry.get("expression")))
+    for fact, item in (derived or {}).items():
+        if fact not in entries:
+            nodes[fact] = ("library", item["definition"], P.facts_of(item["definition"]))
+    return nodes
+
+
+def chain_order(fact_map, catalog, derived=None):
+    """Layers of derived facts in dependency order, or (None, cycle)."""
+    nodes = derived_nodes(fact_map, catalog, derived)
+    done, layers, left = set(), [], dict(nodes)
+    while left:
+        ready = [f for f, (_, _, deps) in left.items() if all(d not in left or d == f for d in deps)
+                 and f not in deps]
+        if not ready:
+            # find a cycle to name
+            start = next(iter(left))
+            path, seen = [start], {start}
+            while True:
+                nxt = next(d for d in left[path[-1]][2] if d in left)
+                if nxt in seen:
+                    return None, path[path.index(nxt):] + [nxt]
+                path.append(nxt)
+                seen.add(nxt)
+        layers.append(sorted(ready))
+        for f in ready:
+            done.add(f)
+            left.pop(f)
+    return layers, None
+
+
+def resolve(fact_map, catalog, items, *, derived=None, evaluate=None):
+    """Work out the derived facts of every item in place. items: [{"facts": {...}, "context": {...}}] where context is
+    what the expressions see besides `facts` and `calendar` (records, or trace and steps)."""
+    from anvil.rlgym.zen_grading import expressions
+    from anvil.rlgym.zen_grading import predicate as P
+
+    layers, cycle = chain_order(fact_map, catalog, derived)
+    if cycle:
+        raise FactMapError("Derived facts read each other in a cycle: " + " → ".join(cycle))
+    nodes = derived_nodes(fact_map, catalog, derived)
+    calendar = expressions.calendar_context(fact_map.get("calendar"))
+    many = frozenset(f for f, c in catalog.items() if c.get("cardinality") == "many")
+    errors = []
+    for layer in layers:
+        exprs = {f: nodes[f][1] for f in layer if nodes[f][0] == "expression"}
+        for f in layer:
+            if nodes[f][0] == "library":
+                for item in items:
+                    value = P.evaluate(nodes[f][1], item["facts"], many)
+                    if value is not None:
+                        item["facts"][f] = value
+        if exprs:
+            if evaluate is None:
+                raise FactMapError("Expression facts need the offline ZEN engine.")
+            jobs = [{"expressions": exprs, "context": {**item.get("context", {}), "facts": item["facts"],
+                                                        "calendar": calendar}} for item in items]
+            for item, reply in zip(items, evaluate(jobs)):
+                for f, value in (reply.get("values") or {}).items():
+                    value = _typed(value, catalog.get(f))
+                    if isinstance(value, float) and catalog.get(f, {}).get("type") == "number" and value.is_integer():
+                        value = int(value)
+                    if value is not None:
+                        item["facts"][f] = value
+                for f, message in (reply.get("errors") or {}).items():
+                    errors.append({"fact": f, "error": message})
+    return errors
+
+
+# --- aggregates along a relation of any depth ----------------------------------------------------------------
+
+COMBINE = ("sum", "product", "min", "max", "count")
+THEN = ("sum", "product", "min", "max", "count", "count_targets")
+
+
+def check_path(entry):
+    problems = []
+    if not isinstance(entry.get("relation"), str):
+        problems.append("Name the relation: the collection whose rows are the edges.")
+    edge = entry.get("edge") or {}
+    if not (isinstance(edge.get("from"), str) and isinstance(edge.get("to"), str)):
+        problems.append("Name the edge fields: edge.from and edge.to.")
+    if entry.get("combine") not in COMBINE:
+        problems.append(f"combine must be one of {', '.join(COMBINE)}.")
+    if entry.get("then") not in THEN:
+        problems.append(f"then must be one of {', '.join(THEN)}.")
+    if entry.get("combine") != "count" and not isinstance(edge.get("value"), str):
+        problems.append("Name the edge's value field (edge.value) to combine.")
+    if entry.get("per_target") not in (None,) + COMBINE:
+        problems.append(f"per_target must be one of {', '.join(COMBINE)}.")
+    depth = entry.get("max_depth")
+    if type(depth) is not int or not 1 <= depth <= 50:
+        problems.append("max_depth is a whole number from 1 to 50.")
+    cap = entry.get("max_paths", PATH_CAP)
+    if type(cap) is not int or not 1 <= cap <= PATH_CAP_LIMIT:
+        problems.append(f"max_paths is a whole number from 1 to {PATH_CAP_LIMIT}.")
+    budget = entry.get("time_budget_ms", PATH_BUDGET_MS)
+    if type(budget) is not int or not 1 <= budget <= PATH_BUDGET_LIMIT_MS:
+        problems.append(f"time_budget_ms is a whole number from 1 to {PATH_BUDGET_LIMIT_MS}.")
+    start = entry.get("source") or {}
+    if not (isinstance(start.get("path"), str) or "value" in start):
+        problems.append("Name the start node: source.path (a field) or source.value.")
+    return problems
+
+
+def _fold(values, how, scale=None):
+    if how == "count":
+        return len(values)
+    if not values:
+        return None
+    if how == "sum":
+        return sum(values)
+    if how == "min":
+        return min(values)
+    if how == "max":
+        return max(values)
+    result = 1.0
+    for v in values:
+        result *= (v / scale) if scale else v
+    return result * scale if scale else result
+
+
+PATH_CAP, PATH_CAP_LIMIT = 10_000, 100_000           # paths (and edge steps) a path fact may follow
+PATH_BUDGET_MS, PATH_BUDGET_LIMIT_MS = 1_000, 10_000  # time a path fact may take for one case
+
+
+def path_aggregate(records, entry):
+    """Follow `relation` edges (edge.from -> edge.to) from the start node, to any depth up to max_depth.
+
+    A path ends at a target node: one listed by `target` {collection, key, where}; with `target: "any"`, every node
+    reached (the walk goes on past it); without a target, a node with no outgoing edge. Along a path the edge values (edge.value) are combined with `combine` (product with `scale` 100
+    treats values as percentages); across paths the results are combined with `then` (count_targets: distinct
+    targets reached). `per_target` (sum, max, ...) first folds the paths to each target, then `then` folds the
+    targets. Counting distinct targets (count_targets) walks with a visited set, so a cycle never refuses it. Folding
+    values along paths (sum, product, ...) refuses the fact, naming the cycle, only when the cycle lies on a path
+    that reaches a target; a cycle off every such path is skipped. The walk stops at the fact map's `max_paths` (paths and edge steps, default 10,000) and
+    `time_budget_ms` (default 1,000): over either, the fact is unknown with the reason. Nothing here is written for
+    one use case.
+    """
+    import time
+
+    cap = entry.get("max_paths", PATH_CAP)
+    deadline = time.monotonic() + entry.get("time_budget_ms", PATH_BUDGET_MS) / 1000
+    edge, scale = entry["edge"], entry.get("scale")
+    rows = records.get(entry["relation"]) or []
+    out_edges = {}
+    for row in rows:
+        out_edges.setdefault(row.get(edge["from"]), []).append(row)
+    start = entry["source"]
+    if "value" in start:
+        origin = start["value"]
+    else:
+        found = values(records, start["path"], start.get("where"))
+        origin = found[0] if found else None
+    if origin is None:
+        return None
+    target = entry.get("target")
+    targets = None
+    every = target == "any"  # every node reached ends a path (fan-in, fan-out within N hops)
+    if target and not every:
+        targets = set(values(records, f"{target['collection']}.{target['key']}", target.get("where")))
+    paths = []  # (target node, [edge values])
+    cycles = []
+    steps = [0]
+
+    def walk(node, trail, nodes):
+        steps[0] += 1
+        if len(paths) > cap or steps[0] > cap:
+            raise FactMapError(f"The relation has more than {cap} paths from the start (max_paths); the fact is "
+                               "unknown.")
+        if time.monotonic() > deadline:
+            raise FactMapError(f"Following the relation took longer than {entry.get('time_budget_ms', PATH_BUDGET_MS)}"
+                               " ms (time_budget_ms); the fact is unknown.")
+        nexts = out_edges.get(node, [])
+        is_target = every or ((node in targets) if targets is not None else not nexts)
+        if trail and is_target:
+            paths.append((node, trail))
+            if targets is not None:
+                return
+        if len(trail) >= entry["max_depth"]:
+            return
+        for row in nexts:
+            nxt = row.get(edge["to"])
+            if nxt in nodes:
+                cycles.append(nodes[nodes.index(nxt):] + [nxt])
+                continue
+            value = row.get(edge.get("value")) if edge.get("value") else 1
+            if entry["combine"] != "count" and not isinstance(value, (int, float)):
+                continue
+            walk(nxt, trail + [value], nodes + [nxt])
+
+    if entry["then"] == "count_targets":
+        # Distinct nodes reached: a visited set, so a cycle cannot repeat a node and needs no refusal (fan-in, fan-out).
+        seen, frontier = {origin}, [(origin, 0)]
+        reached = set()
+        while frontier:
+            node, depth = frontier.pop(0)  # breadth first: each node at its fewest hops
+            steps[0] += 1
+            if steps[0] > cap:
+                raise FactMapError(f"The relation has more than {cap} nodes from the start (max_paths); the fact is "
+                                   "unknown.")
+            if depth >= entry["max_depth"]:
+                continue
+            for row in out_edges.get(node, []):
+                nxt = row.get(edge["to"])
+                is_target = every or ((nxt in targets) if targets is not None else not out_edges.get(nxt))
+                if is_target:
+                    reached.add(nxt)
+                if nxt not in seen and not (is_target and targets is not None):  # a path ends at a listed target
+                    seen.add(nxt)
+                    frontier.append((nxt, depth + 1))
+        reached.discard(origin)
+        return len(reached)
+    walk(origin, [], [origin])
+    if cycles:
+        # Refuse only a cycle from which a target can be reached: it would put endless paths into the fact.
+        ends = {n for n in {r.get(edge["to"]) for r in rows} | set(out_edges)
+                if every or ((n in targets) if targets is not None else not out_edges.get(n))}
+        reaches, frontier = set(ends), list(ends)
+        into = {}
+        for row in rows:
+            into.setdefault(row.get(edge["to"]), []).append(row.get(edge["from"]))
+        while frontier:
+            for prev in into.get(frontier.pop(), []):
+                if prev not in reaches:
+                    reaches.add(prev)
+                    frontier.append(prev)
+        for cycle in cycles:
+            if any(n in reaches for n in cycle):
+                raise FactMapError("The relation has a cycle: " + " → ".join(str(n) for n in cycle))
+    if entry["then"] == "count_targets":
+        return len({node for node, _ in paths})
+    per_path = [(node, _fold(trail, entry["combine"], scale)) for node, trail in paths]
+    per_path = [(node, v) for node, v in per_path if v is not None]
+    if entry.get("per_target"):
+        grouped = {}
+        for node, v in per_path:
+            grouped.setdefault(node, []).append(v)
+        folded = [_fold(vs, entry["per_target"]) for vs in grouped.values()]
+        return _fold([v for v in folded if v is not None], entry["then"])
+    return _fold([v for _, v in per_path], entry["then"])

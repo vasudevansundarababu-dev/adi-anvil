@@ -119,7 +119,16 @@ def _parts(ctx, project, dataset_id):
             "work": receipt.get("work", []) if receipt else [],
         },
         "scoring profile": {"ready": True, "pin": DEFAULT_SCORING_PROFILE},
+        **_constant_answer_part(ctx, project, dataset_id),
     }
+
+
+def _constant_answer_part(ctx, project, dataset_id):
+    """A suite of a project graded from the bank's library also needs the constant-answer check to pass."""
+    from anvil.rlgym.zen_grading import service as zen_grading
+
+    part = zen_grading.suite_part(ctx.c, ctx.ws, project, dataset_id) if dataset_id else None
+    return {} if part is None else {"constant answer": part}
 
 
 def status(ctx, project, dataset_id):
@@ -166,7 +175,9 @@ def create(ctx, project, dataset_id, expected_revision=None):
     )
     parts = _parts(ctx, project, dataset_id)
     for name, part in parts.items():
-        require(part["ready"], "CONFLICT", f"The {name} part needs to be Ready.")
+        gap = next((w.get("gap") for w in part.get("work") or [] if w.get("gap")), None) if name == "constant answer" \
+            else None
+        require(part["ready"], "CONFLICT", f"The {name} part needs to be Ready." + (f" {gap}" if gap else ""))
     document = jsonable_encoder({name: part["pin"] for name, part in parts.items()})
     if safety_pin:
         document[dataset_safety.PART] = safety_pin

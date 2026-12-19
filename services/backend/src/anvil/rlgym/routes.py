@@ -712,6 +712,52 @@ def routes():
                 ctx, pid, action, body, key
             )), request)
 
+    @r.get(W + "/projects/{pid}/zen-grading")
+    def zen_grading_status(ws: str, pid: str, request: Request):
+        from anvil.rlgym.zen_grading import service as zen_grading
+
+        with scope(request, ws) as ctx:
+            require(ctx.actor.profile in ("admin", "rl_engineer"), "FORBIDDEN", "RL Admin or RL Engineer only")
+            return ok(zen_grading.status(ctx, pid), request)
+
+    @r.post(W + "/projects/{pid}/zen-grading/{action}")
+    def zen_grading_action(ws: str, pid: str, action: str, request: Request, body: dict):
+        from anvil.rlgym.zen_grading import service as zen_grading
+
+        with scope(request, ws) as ctx:
+            require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
+            return ok(idempotent(ctx, request, body, lambda: zen_grading.act(ctx, pid, action, body)), request)
+
+    @r.get(W + "/suite-runs/{run_id}/zen-cases")
+    def zen_run_cases(ws: str, run_id: str, request: Request):
+        from anvil.rlgym.zen_grading import service as zen_grading
+
+        with scope(request, ws) as ctx:
+            return ok(zen_grading.run_cases(ctx, run_id), request)
+
+    @r.post(W + "/suite-runs/{run_id}/judged-points/sme-review", status_code=201)
+    def send_judged_points(ws: str, run_id: UUID, request: Request, body: dict = Body(default_factory=dict)):
+        """Send the run's judge disagreements to the project's SME reviewer as an SME review batch."""
+        from anvil.rlgym.zen_grading import service as zen_grading
+
+        with scope(request, ws) as ctx:
+            return ok(idempotent(ctx, request, body, lambda: zen_grading.send_judged_to_sme(ctx, run_id)), request)
+
+    @r.get(W + "/setup-send-backs")
+    def setup_send_backs(ws: str, request: Request, after: str | None = None):
+        """Authoring's safety-net pull of "Send back to Setup" messages (the RL Gym pushes them first)."""
+        from anvil.rlgym.zen_grading import service as zen_grading
+
+        with scope(request, ws, services=FORGE, people=False) as ctx:
+            return ok(zen_grading.pending_send_backs(ctx.c, ctx.ws, after), request)
+
+    @r.get(W + "/suite-runs/{run_id}/episodes/{episode_id}/zen-grading")
+    def zen_episode_grading(ws: str, run_id: str, episode_id: str, request: Request):
+        from anvil.rlgym.zen_grading import service as zen_grading
+
+        with scope(request, ws) as ctx:
+            return ok(zen_grading.episode_grading(ctx, run_id, episode_id), request)
+
     @r.get(W + "/catalog/contracts")
     def contracts(ws: str, request: Request):
         with scope(request, ws, services=STUDIO) as ctx:

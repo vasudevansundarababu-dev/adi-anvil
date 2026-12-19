@@ -6,6 +6,7 @@ import { Message } from '../../../vendor/screen-parts/src/widgets/message';
 import { Tabs } from '../../../vendor/screen-parts/src/widgets/tabs';
 import { send, when, wsBase } from './api';
 import { Loading, useData, useGym } from './ui';
+import { GradedCases } from './GradedCase';
 
 /** Runs of a project's suites on the mock model, graded from one table of step results, and the report.
  *  The screen shows what the server's report view says, in the order it gives; the PDF prints the same view. */
@@ -109,6 +110,7 @@ export function SuiteRuns({ project }: { project: string }) {
         {compare ? 'Hide compare' : `Compare ${picked.length} runs`}</Button>
       {compare && picked.length >= 2 && <Compare base={base} runs={picked} />}
       {open && <Report run={open} />}
+      {open && <GradedCases run={open} />}
     </>}</Loading>
   </section>;
 }

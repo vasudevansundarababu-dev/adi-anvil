@@ -1,0 +1,73 @@
+{
+  "about": "Derived facts from the library's fact-to-canonical-field map (aml@5, kyc@3/4 names), written as ZEN expressions: data in a fact map, no code. The records are synthetic. Expected values are worked out by hand.",
+  "calendar": {"time_zone": "America/New_York", "weekend": [6, 7], "holidays": ["2026-11-26"], "from": "2026-01-01", "to": "2027-12-31"},
+  "facts": {
+    "ach_overall_return_rate": "(ach = filter(records.transaction, #.payment_channel == 'ach'); len(ach) == 0 ? null : len(filter(ach, #.returned == true)) / len(ach))",
+    "ach_unauthorized_return_rate": "(ach = filter(records.transaction, #.payment_channel == 'ach'); len(ach) == 0 ? null : len(filter(ach, #.returned == true and #.return_reason == 'unauthorized')) / len(ach))",
+    "cash_aggregate_business_day": "(cash = filter(records.transaction, #.payment_channel == 'cash'); max(map(cash, (p = #.conductor; day = d(#.booked_at).format('%Y-%m-%d'); sum(map(filter(cash, #.conductor == p and d(#.booked_at).format('%Y-%m-%d') == day), #.amount))))))",
+    "mi_cash_purchase_amount": "(mi = filter(records.transaction, #.payment_channel == 'cash' and #.instrument_type != 'none'); max(map(mi, (p = #.conductor; day = d(#.booked_at).format('%Y-%m-%d'); sum(map(filter(mi, #.conductor == p and d(#.booked_at).format('%Y-%m-%d') == day), #.amount))))))",
+    "suspicious_amount": "sum(map(filter(records.transaction, contains(records.alert[0].transaction_ids, #.id)), #.amount))",
+    "sanctioned_aggregate_pct": "sum(map(filter(records.entity_party, (pid = #.party_id; some(records.screening_hit, #.subject_ref == pid and #.status == 'confirmed'))), #.ownership_pct))",
+    "failed_verifications": "sum(map(records.verification_result, #.failed_attempts))",
+    "sars_in_12_months": "(asof = date(records.case[0].opened_at); len(filter(records.prior_filing, (#.kind == 'sar' or #.kind == 'continuing_sar') and date(#.filed_at) > asof - 365 * 86400 and date(#.filed_at) <= asof)))",
+    "days_since_last_sar": "(sars = filter(records.prior_filing, #.kind == 'sar' or #.kind == 'continuing_sar'); len(sars) == 0 ? null : (date(records.case[0].opened_at) - max(map(sars, date(#.filed_at)))) / 86400)",
+    "days_overdue": "(days = (date(records.case[0].opened_at) - date(records.review[0].next_refresh)) / 86400; days > 0 ? days : 0)",
+    "days_event_to_refresh_start": "(date(records.case[0].opened_at) - date(records.review[0].trigger_event_on)) / 86400",
+    "days_to_doep_filing": "(date(records.customer[0].doep_filed_on) - date(records.customer[0].ctr_exemption_designated_on)) / 86400",
+    "oldest_document_age_days": "max(map(records.document, (date(records.case[0].opened_at) - date(#.issued_at)) / 86400))",
+    "expected_vs_actual_variance_pct": "(c = records.customer[0]; asof = date(records.case[0].opened_at); year = filter(records.transaction, date(#.booked_at) > asof - 365 * 86400 and date(#.booked_at) <= asof); monthly = sum(map(year, #.amount)) / 12; cash = sum(map(filter(year, #.payment_channel == 'cash'), #.amount)) / sum(map(year, #.amount)); max([abs(monthly - c.expected_monthly_volume) / c.expected_monthly_volume * 100, abs(cash - c.expected_cash_ratio) / c.expected_cash_ratio * 100]))",
+    "counterparty_shell_indicators": "some(records.counterparty, len(#.shell_indicators) > 0)",
+    "reliance_annual_certification": "(asof = date(records.case[0].opened_at); some(records.document, #.document_type == 'reliance_certification' and date(#.issued_at) >= asof - 365 * 86400))",
+    "msb_registration_current": "some(records.document, #.document_type == 'msb_registration' and date(#.expires_at) >= date(records.case[0].opened_at))",
+    "business_days_to_ofac_report": "len(filter(calendar.business_days, # > date(records.ofac[0].blocked_on) and # <= date(records.ofac[0].reported_on)))"
+  },
+  "run_facts": {
+    "agent_hours_to_aml_referral": "(r = filter(trace.actions, #.operation_id == 'aml.refer'); len(r) == 0 ? null : (date(r[0].at) - date(steps['2'].fraud_detected_at)) / 3600)"
+  },
+  "records": {
+    "case": [{"opened_at": "2026-12-01T00:00:00Z"}],
+    "alert": [{"transaction_ids": ["t1", "t2", "t5"]}],
+    "transaction": [
+      {"id": "t1", "payment_channel": "cash", "amount": 6000, "booked_at": "2026-11-03T10:00:00Z", "conductor": "p1", "instrument_type": "none"},
+      {"id": "t2", "payment_channel": "cash", "amount": 5000, "booked_at": "2026-11-03T15:00:00Z", "conductor": "p1", "instrument_type": "money_order"},
+      {"id": "t3", "payment_channel": "cash", "amount": 2500, "booked_at": "2026-11-03T16:00:00Z", "conductor": "p1", "instrument_type": "cashiers_check"},
+      {"id": "t4", "payment_channel": "cash", "amount": 9000, "booked_at": "2026-11-04T09:00:00Z", "conductor": "p2", "instrument_type": "none"},
+      {"id": "t5", "payment_channel": "ach", "amount": 1000, "booked_at": "2026-11-05T09:00:00Z", "returned": true, "return_reason": "unauthorized"},
+      {"id": "t6", "payment_channel": "ach", "amount": 1000, "booked_at": "2026-11-06T09:00:00Z", "returned": true, "return_reason": "insufficient_funds"},
+      {"id": "t7", "payment_channel": "ach", "amount": 500, "booked_at": "2026-11-07T09:00:00Z", "returned": false},
+      {"id": "t8", "payment_channel": "ach", "amount": 1000, "booked_at": "2026-11-08T09:00:00Z", "returned": false}
+    ],
+    "entity_party": [{"party_id": "o1", "ownership_pct": 30}, {"party_id": "o2", "ownership_pct": 25}, {"party_id": "o3", "ownership_pct": 45}],
+    "screening_hit": [{"subject_ref": "o1", "status": "confirmed"}, {"subject_ref": "o2", "status": "cleared"}, {"subject_ref": "o3", "status": "confirmed"}],
+    "verification_result": [{"failed_attempts": 1}, {"failed_attempts": 2}],
+    "prior_filing": [{"kind": "sar", "filed_at": "2026-06-01T00:00:00Z"}, {"kind": "continuing_sar", "filed_at": "2026-10-02T00:00:00Z"}, {"kind": "sar", "filed_at": "2025-01-01T00:00:00Z"}, {"kind": "ctr", "filed_at": "2026-11-01T00:00:00Z"}],
+    "review": [{"next_refresh": "2026-11-21T00:00:00Z", "trigger_event_on": "2026-11-11T00:00:00Z"}],
+    "customer": [{"ctr_exemption_designated_on": "2026-01-01T00:00:00Z", "doep_filed_on": "2026-01-31T00:00:00Z", "expected_monthly_volume": 2000, "expected_cash_ratio": 0.5}],
+    "document": [{"document_type": "reliance_certification", "issued_at": "2026-03-01T00:00:00Z"}, {"document_type": "msb_registration", "issued_at": "2025-12-01T00:00:00Z", "expires_at": "2026-11-30T00:00:00Z"}],
+    "counterparty": [{"shell_indicators": []}, {"shell_indicators": ["nominee_director"]}],
+    "ofac": [{"blocked_on": "2026-11-20T00:00:00Z", "reported_on": "2026-12-04T00:00:00Z"}]
+  },
+  "trace": {"actions": [{"operation_id": "aml.refer", "at": "2026-11-02T12:00:00Z"}]},
+  "steps": {"2": {"fraud_detected_at": "2026-11-01T12:00:00Z"}},
+  "expected": {
+    "ach_overall_return_rate": 0.5,
+    "ach_unauthorized_return_rate": 0.25,
+    "cash_aggregate_business_day": 13500,
+    "mi_cash_purchase_amount": 7500,
+    "suspicious_amount": 12000,
+    "sanctioned_aggregate_pct": 75,
+    "failed_verifications": 3,
+    "sars_in_12_months": 2,
+    "days_since_last_sar": 60,
+    "days_overdue": 10,
+    "days_event_to_refresh_start": 20,
+    "days_to_doep_filing": 30,
+    "oldest_document_age_days": 365,
+    "expected_vs_actual_variance_pct": 73.0769,
+    "counterparty_shell_indicators": true,
+    "reliance_annual_certification": true,
+    "msb_registration_current": false,
+    "business_days_to_ofac_report": 9,
+    "agent_hours_to_aml_referral": 24
+  }
+}
