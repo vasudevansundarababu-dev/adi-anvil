@@ -737,10 +737,10 @@ def routes():
 
     @r.post(W + "/suite-runs/{run_id}/episodes/{episode_id}/zen-grading/settle")
     def settle_judged_part(ws: str, run_id: UUID, episode_id: UUID, request: Request, body: dict = Body(...)):
-        """The SME settles a judge disagreement on a library rule's judged part; the case is completed."""
+        """The project's SME reviewer settles a judge disagreement (posted by Authoring for the SME); others get 403."""
         from anvil.rlgym.zen_grading import service as zen_grading
 
-        with scope(request, ws) as ctx:
+        with scope(request, ws, services=FORGE) as ctx:
             return ok(idempotent(ctx, request, body, lambda: zen_grading.settle_judged(ctx, run_id, episode_id, body)),
                       request)
 

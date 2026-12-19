@@ -79,8 +79,9 @@ def constant_answer(plan, rules, exp, limit=DEFAULT_CONSTANT_LIMIT):
         passed = right = 0
         score = 0.0
         for item in exp.values():
+            # The dummy writes no reasoning, so a judged part cannot be met: 0, never waiting for a judge.
             rolled = grader.grade_case(plan, rules, item, constant_records(plan, answer),
-                                       case_kind=item["case_kind"])
+                                       case_kind=item["case_kind"], judge=lambda step, record, points: 0)
             passed += bool(rolled["outcome"]["passed"])
             right += bool(rolled["outcome"]["solved"])
             score += rolled["score"]

@@ -324,8 +324,9 @@ def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_k
             got = judge(key, record, points) if judge else None
             credit = got.get("credit") if isinstance(got, dict) else got
             judge_requests.append({"step": key, "points": points, "credit": credit,
-                                   **({"verdicts": got.get("verdicts"), "scored_by": got.get("scored_by")}
-                                      if isinstance(got, dict) else {})})
+                                   **({"verdicts": got.get("verdicts"), "scored_by": got.get("scored_by"),
+                                       "undecided": got.get("undecided") or []}
+                                      if isinstance(got, dict) else {"undecided": []})})
             if credit is not None:
                 parts["evidence"] = credit
                 if isinstance(got, dict) and got.get("scored_by"):
@@ -354,4 +355,7 @@ def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_k
                            case_kind=case_kind)
     rolled["judge_requests"] = judge_requests
     rolled["pending_judge"] = pending
+    if pending:  # waiting for the judge: no score and not passed until it is complete
+        rolled["score"] = None
+        rolled["outcome"] = {**rolled["outcome"], "passed": False}
     return rolled

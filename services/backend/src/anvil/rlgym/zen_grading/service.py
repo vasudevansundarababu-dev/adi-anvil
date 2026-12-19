@@ -1165,12 +1165,47 @@ def authoring_link(reply):
     return base + path
 
 
+SME_REVIEWER = "sme_reviewer"
+JUDGE_DISAGREEMENT = "adi.rlgym.judge-disagreement.v1"
+
+
+def disagreement_message(ctx, run, episode, step, request, record):
+    """What the project's SME reviewer needs in Authoring to settle a judge disagreement: the step, the points the
+    judge left undecided and the agent's own words. No expected answer (principle 15)."""
+    points = {p["rule"]: p["point"] for p in request["points"]}
+    return {"schema_version": JUDGE_DISAGREEMENT, "workspace": ctx.workspace.get("slug"),
+            "project_id": run["project_id"], "export_sha256": ((run.get("pins") or {}).get("project") or {}).get(
+                "export_sha256"),
+            "run_id": str(run["id"]), "episode_id": str(episode["id"]), "case_id": episode["case_id"], "step": step,
+            "points": [{"rule": r, "text": points[r]} for r in request["undecided"]],
+            "agent_text": _record_text(record)}
+
+
+def queue_disagreements(ctx, run, episode, rolled, records):
+    """Push each step's undecided judged points to Authoring for the project's SME reviewer (outbox, retried)."""
+    from anvil.rlgym.common import emit
+
+    for request in rolled.get("judge_requests") or []:
+        if request.get("undecided"):
+            message = disagreement_message(ctx, run, episode, str(request["step"]), request,
+                                           (records or {}).get(str(request["step"])))
+            emit(ctx.c, ctx.ws, "forge.judge_disagreement", f"{episode['id']}:{request['step']}", message,
+                 destination="forge")
+
+
 def settle_judged(ctx, run_id, episode_id, body):
-    """The SME settles a judge disagreement on a library rule's judged part (met or not, with the reason), under their
-    own name (principle 13). The case is then completed automatically as the next grading version; no re-score."""
+    """The project's SME reviewer settles a judge disagreement on a library rule's judged part (met or not, with the
+    reason). SMEs work only in Authoring: Authoring's service client posts the decision under the SME's own name and
+    role (principles 13 and 15); anyone else is refused (403). Only points the judge left undecided can be settled.
+    The case is then completed automatically as the next grading version; no re-score."""
     from anvil.rlgym.suite_runs import service as suite_runs
 
-    ctx.actor.require_person()
+    require(ctx.actor.kind == "service" and ctx.actor.id == "adi-forge", "FORBIDDEN",
+            "Only the project's SME reviewer settles a judged part, in Authoring.")
+    sme = body.get("sme") if isinstance(body.get("sme"), dict) else {}
+    require(sme.get("role") == SME_REVIEWER and isinstance(sme.get("name"), str) and sme["name"].strip()
+            and isinstance(sme.get("id"), str) and sme["id"].strip(), "FORBIDDEN",
+            "Only the project's SME reviewer settles a judged part: name the SME reviewer (id, name, role).")
     run = ctx.c.execute("SELECT * FROM results.v4_runs WHERE workspace_id=%s AND id=%s", (ctx.ws, run_id)).fetchone()
     require(run, "NOT_FOUND", "No such run")
     episode = ctx.c.execute("SELECT * FROM results.v4_episodes WHERE run_id=%s AND id=%s AND kind='case'",
@@ -1189,14 +1224,15 @@ def settle_judged(ctx, run_id, episode_id, body):
     require(kept and step in (kept["result"].get("pending_judge") or []), "CONFLICT",
             "This step is not waiting for the judge.")
     request = next((r for r in kept["result"].get("judge_requests") or [] if str(r["step"]) == step), None)
-    require(request and any(p["rule"] == rule for p in request["points"]), "VALIDATION_FAILED",
-            "Choose a judged part of this step.")
+    require(request and rule in (request.get("undecided") or []), "CONFLICT",
+            "Only a point the judge left undecided can be settled; this one is the judge's to score.")
     ctx.c.execute(
         """INSERT INTO catalog.zen_judge_settlements (workspace_id,project_id,run_id,episode_id,step,rule_key,met,reason,
              actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-        (ctx.ws, run["project_id"], run["id"], episode["id"], step, rule, met, reason, ctx.actor.id, ctx.actor.name))
-    audit(ctx.c, ctx.ws, ctx.actor, "zen_judge.settled", str(episode["id"]), details={"step": step, "rule": rule,
-                                                                                     "met": met})
+        (ctx.ws, run["project_id"], run["id"], episode["id"], step, rule, met, reason, sme["id"].strip(),
+         f"{sme['name'].strip()} (SME reviewer, in Authoring)"))
+    audit(ctx.c, ctx.ws, ctx.actor, "zen_judge.settled", str(episode["id"]),
+          details={"step": step, "rule": rule, "met": met, "sme": sme["name"].strip()})
     completed = suite_runs.complete_pending_judges(ctx.c, ctx.ws, run, episode_id=str(episode["id"]))
     return {"settled": True, "completed": bool(completed)}
 
@@ -1373,12 +1409,17 @@ def library_judge(c, ws, project, plan, agent_family, clients, configured, *, ru
             except Exception:  # noqa: BLE001 - the judge did not answer: the step waits for it, nothing is guessed
                 return None
             verdicts = row["result"]["actual"]
+            undecided = [p["rule"] for p in listed if p["rule"] not in decided
+                         and (verdicts.get(p["rule"]) or {}).get("met") is None]
+            if undecided:
+                # The judge's runs disagree on these points: the project's SME reviewer settles them (in Authoring).
+                return {"credit": None, "undecided": undecided, "verdicts": {
+                    k: (verdicts.get(k) or {}).get("met") for k in (p["rule"] for p in listed)},
+                    "scored_by": {**row["result"]["scored_by"], "judge_family": row["judge_family"],
+                                  "judge_version_id": str(version["id"])}}
             for p in listed:
                 if p["rule"] not in decided:
-                    met = (verdicts.get(p["rule"]) or {}).get("met")
-                    if met is None:
-                        return None  # the judge's runs disagree: the SME settles it
-                    decided[p["rule"]] = met
+                    decided[p["rule"]] = verdicts[p["rule"]]["met"]
             scored_by = {**row["result"]["scored_by"], "judge_family": row["judge_family"],
                          "judge_version_id": str(version["id"]), **scored_by}
         return {"credit": sum(bool(decided[p["rule"]]) for p in listed) / len(listed), "verdicts": decided,
@@ -1438,8 +1479,14 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
     rolled["judge_family"] = None
     for request in rolled.get("judge_requests") or []:
         rolled["judge_family"] = ((request.get("scored_by") or {}).get("judge_family")) or rolled["judge_family"]
+    first = ctx.c.execute(
+        """SELECT 1 FROM catalog.zen_gradings WHERE workspace_id=%s AND episode_ref=%s AND plan_id=%s AND fact_map_id=%s
+             AND grading_version=%s""", (ctx.ws, str(episode["id"]), pin["plan_id"], pin["fact_map_id"], version)
+    ).fetchone() is None
     _store_grading(ctx, run["project_id"], pin["plan_id"], pin["fact_map_id"], episode["case_id"],
                    str(episode["id"]), rolled, version)
+    if first and run.get("id") is not None:
+        queue_disagreements(ctx, run, episode, rolled, step_records(transcript))
     return official(rolled, base, pin, plan_row)
 
 

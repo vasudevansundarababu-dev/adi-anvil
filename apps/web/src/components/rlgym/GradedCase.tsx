@@ -1,15 +1,11 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
-import { PickList } from '../../../vendor/screen-parts/src/controls/choices';
-import { LongTextBox } from '../../../vendor/screen-parts/src/controls/text';
-import { Button } from '../../../vendor/screen-parts/src/ui';
 import { Message } from '../../../vendor/screen-parts/src/widgets/message';
 import { StatusPill, type StatusLook } from '../../../vendor/screen-parts/src/widgets/status-pill';
 import { Table } from '../../../vendor/screen-parts/src/widgets/table';
-import { GymApiError, send, wsBase } from './api';
-import { Failure, Loading, useData, useGym } from './ui';
+import { wsBase } from './api';
+import { Loading, useData, useGym } from './ui';
 
 /** Runs → run → case: the grader's result per step and rule beside the agent's record, the expected decision with the
  * items to ask for, and the record and action score. SME review opens this page. Nobody wrote the answer: it comes
@@ -23,9 +19,9 @@ type StepRow = { step: string; passed: boolean; reason: string; pending_judge?: 
 type Graded = {
   run: { id: string; number: number }; case_id: string; case_kind: string; plan_version: number;
   plan: { steps: { key: string; name?: string; outcome?: boolean }[] };
-  result: { outcome: { solved: boolean; passed: boolean }; score: number; process: { credit: number; available: number };
+  result: { outcome: { solved: boolean; passed: boolean }; score: number | null; process: { credit: number; available: number };
     efficiency: Record<string, unknown>; judge_family: string | null; steps: StepRow[];
-    judge_requests: { step: string; points: { rule: string; point: string }[]; credit: number | null }[];
+    judge_requests: { step: string; points: { rule: string; point: string }[]; credit: number | null; undecided?: string[] }[];
     pending_judge?: string[] };
 };
 const LOOK: Record<string, StatusLook> = { satisfied: 'good', not_satisfied: 'problem', missing_information: 'attention',
@@ -56,34 +52,9 @@ export function GradedCases({ run }: { run: string }) {
   </section> : null}</Loading>;
 }
 
-/** The judge's runs disagreed on a judged part: the SME settles it (met or not, with the reason), under their own
- * name. The case is then completed as the next grading version, with no re-score. */
-function SettleJudged({ path, step, rules, onDone }: { path: string; step: string; rules: string[]; onDone: () => void }) {
-  const [rule, setRule] = useState(rules[0] ?? '');
-  const [met, setMet] = useState('');
-  const [reason, setReason] = useState('');
-  const [failure, setFailure] = useState<GymApiError | null>(null);
-  const [busy, setBusy] = useState(false);
-  return <section aria-label={`Settle step ${step}`}>
-    <Failure error={failure} />
-    <PickList id={`settle-${step}-rule`} label="Judged part" value={rule} onChange={setRule}
-      choices={rules.map((r) => ({ value: r, label: r }))} />
-    <PickList id={`settle-${step}-met`} label="Your decision" value={met} onChange={setMet}
-      choices={[{ value: 'yes', label: 'Met' }, { value: 'no', label: 'Not met' }]} />
-    <LongTextBox id={`settle-${step}-reason`} label="Why" value={reason} onChange={setReason} limit={2000} />
-    <div className="actions"><Button look="main" disabled={busy || !rule || !met || !reason.trim()} onClick={async () => {
-      setBusy(true); setFailure(null);
-      try { await send('POST', `${path}/settle`, { step, rule, met: met === 'yes', reason }); onDone(); }
-      catch (error) { setFailure(error as GymApiError); }
-      finally { setBusy(false); }
-    }}>Settle the judged part (SME)</Button></div>
-  </section>;
-}
-
 export function GradedCase({ run, episode }: { run: string; episode: string }) {
   const { ws } = useGym();
-  const path = `${wsBase(ws)}/suite-runs/${encodeURIComponent(run)}/episodes/${encodeURIComponent(episode)}/zen-grading`;
-  const data = useData<Graded>(path);
+  const data = useData<Graded>(`${wsBase(ws)}/suite-runs/${encodeURIComponent(run)}/episodes/${encodeURIComponent(episode)}/zen-grading`);
   return <main aria-label="Graded case">
     <Loading data={data.data} error={data.error}>{() => {
       const g = data.data as Graded;
@@ -97,7 +68,9 @@ export function GradedCase({ run, episode }: { run: string; episode: string }) {
         <p>Runs → run → case. The grader's result comes from the bank's rules in ZEN on this case's facts; nobody wrote the
           answer. Eval plan v{g.plan_version}, as the run's suite pinned it.</p>
         <Message kind={g.result.outcome.passed ? 'information' : 'error'}
-          title={`${g.result.outcome.passed ? 'Passes' : 'Fails'} · decision ${g.result.outcome.solved ? 'right' : 'wrong'} · score ${g.result.score.toFixed(2)}`}>
+          title={g.result.score === null || (g.result.pending_judge?.length ?? 0) > 0
+            ? `Waiting for the judge · decision ${g.result.outcome.solved ? 'right' : 'wrong'} · no score until the case is complete`
+            : `${g.result.outcome.passed ? 'Passes' : 'Fails'} · decision ${g.result.outcome.solved ? 'right' : 'wrong'} · score ${g.result.score.toFixed(2)}`}>
           <p>Expected decision: <b>{decision?.expected.finding ?? '—'}</b>
             {missing.length ? <> · {missing.length} items to ask for (listed below)</> : null}</p>
           <p>Agent's decision: <b>{decision?.actual.finding ?? 'not recorded'}</b></p>
@@ -114,8 +87,12 @@ export function GradedCase({ run, episode }: { run: string; episode: string }) {
           columns={[{ id: 'rule', label: 'Rule that requires it', searchable: true }, { id: 'facts', label: 'Not in the case', searchable: true }]} />}
         {g.result.steps.map((s) => <section key={s.step} aria-label={`Step ${s.step}`}>
           <h4>{s.step}. {names[s.step]} · {s.pending_judge ? 'waiting for the judge' : s.passed ? 'passed' : 'failed'}</h4>
-          {s.pending_judge && <SettleJudged path={path} step={s.step} onDone={data.reload}
-            rules={(g.result.judge_requests.find((r) => r.step === s.step)?.points ?? []).map((p) => p.rule)} />}
+          {s.pending_judge && <p>{(() => {
+            const r = g.result.judge_requests.find((x) => x.step === s.step);
+            return r?.undecided?.length
+              ? `The judge's runs disagree on ${r.undecided.join(', ')}: the project's SME reviewer settles it in Authoring; the case is then completed.`
+              : 'The judge has not answered yet; the case is completed when it does.';
+          })()}</p>}
           <p>Finding: expected {s.expected.finding}, agent {s.actual.finding ?? 'not recorded'}.
             {!s.passed && s.reason ? ` Why it failed: ${s.reason.charAt(0).toUpperCase()}${s.reason.slice(1)}.` : ''}</p>
           {(s.items?.length ?? 0) + (s.performed?.length ?? 0) > 0 && <Table title={`Rules on step ${s.step}`} emptyText="No rules apply."
