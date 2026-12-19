@@ -26,7 +26,7 @@ type Finding = { rules: { when: FindingCondition[]; value: string | null }[]; ot
 type SendBackItem = { part: 'meaning' | 'finding_values' | 'values' | 'sop'; step_key: string; step_name?: string; note?: string };
 type SendBack = { send_back_id: string; reason: string; items: SendBackItem[]; setup_revision: number; by: string; at: string;
   delivery: 'delivered' | 'refused' | 'retrying' | 'queued'; delivery_error: string | null; state: 'waiting' | 'answered';
-  answered: { export_sha256: string; at: string } | null };
+  answered: { export_sha256: string; at: string } | null; authoring_url: string | null };
 type NamedValue = { name: string; value: unknown; unit: string; source: string };
 type BriefStep = { meaning: string; finding_values: string[]; named_values: NamedValue[]; not_in_sop: boolean };
 type Step = { key: string; name?: string; rules: string[]; finding: Finding; outcome?: boolean; asks?: string | null;
@@ -179,7 +179,10 @@ function ExportPanel({ s, admin, busy, act }: ViewProps) {
   const carried = r?.plan ? (r.plan.carried ? ` Eval plan v${r.plan.from_version} carried to the new library as v${r.plan.version}${r.plan.dropped?.length ? `; not in the new library: ${r.plan.dropped.join(', ')}` : ''}; approve it again.` : ` The eval plan was not carried: ${r.plan.message ?? ''}`) : '';
   const waiting = (s.send_backs ?? []).filter((b) => b.state === 'waiting');
   return <>
-    {waiting.length > 0 && <Message kind="warning" title={`Sent back to Setup: waiting for the PM (${waiting.length} sent back by ${waiting[0].by}, ${when(waiting[0].at)}). When the corrected export arrives, the eval plan moves to its next version and needs approval again.`} />}
+    {waiting.length > 0 && <Message kind="warning" title={`Sent back to Setup: waiting for the PM (${waiting.length} sent back by ${waiting[0].by}, ${when(waiting[0].at)}). When the corrected export arrives, the eval plan moves to its next version and needs approval again.`}>
+      {waiting.some((b) => b.authoring_url) && <ul>{waiting.filter((b) => b.authoring_url).map((b) => <li key={b.send_back_id}>
+        <a href={b.authoring_url ?? undefined} target="_blank" rel="noreferrer">Open on Authoring's Setup screen</a> ({b.items.map((i) => `${i.step_key}. ${SEND_PART[i.part]}`).join('; ')})</li>)}</ul>}
+    </Message>}
     <Message kind={fresh ? 'warning' : r?.library === 'refused' ? 'error' : 'information'}
       title={fresh ? `${said}${e.taken ? ` Last taken: ${short(e.taken)} by ${e.by}, ${when(e.at ?? '')}.` : ''}`
         : `${said}${brief}${asks}${carried}${e.by ? ` Taken by ${e.by}, ${when(e.at ?? '')}.` : ''}`} />
@@ -232,11 +235,14 @@ function PlanView({ s, admin, busy, act }: ViewProps) {
     {(s.send_backs ?? []).length > 0 && <Table title="Sent back to Setup" emptyText="Nothing sent back."
       rows={(s.send_backs ?? []).map((b) => ({ id: b.send_back_id, values: { when: when(b.at), by: b.by,
         items: b.items.map((i) => `${i.step_key}. ${i.step_name ?? ''}: ${SEND_PART[i.part]}${i.note ? ` (${i.note})` : ''}`).join('; '),
-        reason: b.reason, delivery: DELIVERY[b.delivery], state: b.state === 'answered'
+        reason: b.reason, delivery: DELIVERY[b.delivery], link: b.authoring_url ?? '', state: b.state === 'answered'
           ? `Answered by export ${(b.answered?.export_sha256 ?? '').slice(0, 12)}` : 'Waiting for the PM' } }))}
       columns={[{ id: 'when', label: 'When' }, { id: 'by', label: 'Sent by' }, { id: 'items', label: 'What', searchable: true },
-        { id: 'reason', label: 'Reason' }, { id: 'delivery', label: 'To Authoring' }, { id: 'state', label: 'State' }]}
-      draw={(row, column) => column.id === 'state' || column.id === 'delivery'
+        { id: 'reason', label: 'Reason' }, { id: 'delivery', label: 'To Authoring' }, { id: 'link', label: 'In Authoring' },
+        { id: 'state', label: 'State' }]}
+      draw={(row, column) => column.id === 'link'
+        ? (row.values.link ? <a href={String(row.values.link)} target="_blank" rel="noreferrer">Open its Setup</a> : '—')
+        : column.id === 'state' || column.id === 'delivery'
         ? <StatusPill look={String(row.values[column.id]).startsWith('Answered') || row.values[column.id] === DELIVERY.delivered ? 'good'
           : row.values[column.id] === DELIVERY.refused ? 'problem' : 'proposed'}>{String(row.values[column.id])}</StatusPill> : undefined} />}
     {admin && <>

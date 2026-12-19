@@ -1067,8 +1067,10 @@ def send_backs(c, ws, project):
         for i in row["result"].get("answered") or []:
             answered[i] = {"export_sha256": row["export_sha256"], "at": row["created_at"]}
     out = []
-    for row in c.execute("""SELECT s.*, o.published_at, o.refused, o.last_error, o.attempts FROM catalog.zen_send_backs s
+    for row in c.execute("""SELECT s.*, o.published_at, o.refused, o.last_error, o.attempts, r.reply
+                            FROM catalog.zen_send_backs s
                             LEFT JOIN infra.outbox o ON o.key = s.id::text AND o.topic = 'forge.setup_send_back'
+                            LEFT JOIN catalog.zen_send_back_receipts r ON r.send_back_id = s.id
                             WHERE s.workspace_id=%s AND s.project_id=%s ORDER BY s.created_at DESC""",
                          (ws, project)).fetchall():
         sid = str(row["id"])
@@ -1077,8 +1079,30 @@ def send_backs(c, ws, project):
         out.append({"send_back_id": sid, "reason": row["body"]["reason"], "items": row["body"]["items"],
                     "setup_revision": row["setup_revision"], "by": row["actor_name"], "at": row["created_at"],
                     "delivery": delivery, "delivery_error": row["last_error"],
-                    "state": "answered" if sid in answered else "waiting", "answered": answered.get(sid)})
+                    "state": "answered" if sid in answered else "waiting", "answered": answered.get(sid),
+                    "authoring_url": authoring_link(row["reply"])})
     return out
+
+
+def keep_send_back_reply(c, ws, send_back_id, reply):
+    """Authoring's reply to a delivered send-back ({id, project_id, setup_url}), kept once for the link."""
+    if not isinstance(reply, dict):
+        return
+    c.execute("""INSERT INTO catalog.zen_send_back_receipts (send_back_id, workspace_id, reply) VALUES (%s,%s,%s)
+                 ON CONFLICT (send_back_id) DO NOTHING""", (send_back_id, ws, Jsonb(reply)))
+
+
+def authoring_link(reply):
+    """The send-back on Authoring's Setup screen: Authoring's own path, on Authoring's console (never another host)."""
+    import os
+
+    path = (reply or {}).get("setup_url")
+    if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+        return None
+    from anvil.rlgym import integrations
+
+    base = (os.environ.get("RLGYM_AUTHORING_CONSOLE_URL") or integrations.forge_url()).rstrip("/")
+    return base + path
 
 
 def pending_send_backs(c, ws, after=None):

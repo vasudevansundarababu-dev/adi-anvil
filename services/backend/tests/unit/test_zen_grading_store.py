@@ -382,7 +382,18 @@ def test_finding_values_from_the_brief_and_send_back_to_setup(project):
     assert body["items"][0] == {"step_key": "2", "step_name": "Decide", "part": "finding_values", "note": "Ask"}
     assert [b["send_back_id"] for b in pulled["items"]] == [sent["send_back_id"]], "the safety-net pull"
     line = status(mine)["send_backs"][0]
-    assert line["state"] == "waiting" and line["delivery"] == "queued"
+    assert line["state"] == "waiting" and line["delivery"] == "queued" and line["authoring_url"] is None
+
+    # Authoring's reply on delivery is kept once; the RL Gym links to the send-back on Authoring's Setup screen.
+    from anvil.rlgym.zen_grading.service import authoring_link, keep_send_back_reply
+
+    with system_scope(project["ws"]) as c:
+        keep_send_back_reply(c, project["ws"], sent["send_back_id"],
+                             {"id": "a1", "project_id": "p1", "setup_url": "/projects/p1?tab=setup&send_back=a1"})
+        keep_send_back_reply(c, project["ws"], sent["send_back_id"], {"setup_url": "/other"})  # first reply stays
+    assert status(mine)["send_backs"][0]["authoring_url"].endswith("/projects/p1?tab=setup&send_back=a1")
+    assert authoring_link({"setup_url": "https://elsewhere.example/x"}) is None
+    assert authoring_link({"setup_url": "//elsewhere.example/x"}) is None
 
     # A later Setup revision that does not name it answers nothing.
     later = copy.deepcopy(BRIEF)

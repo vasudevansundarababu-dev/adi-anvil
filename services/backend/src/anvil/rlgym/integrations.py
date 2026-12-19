@@ -674,6 +674,11 @@ def dispatch_once(limit=50, topic=None):
                 "UPDATE infra.outbox SET published_at=now(), attempts=attempts+1, last_error=NULL WHERE id=%s",
                 (row["id"],),
             )
+            if row["topic"] == "forge.setup_send_back" and row["workspace_id"]:
+                from anvil.rlgym.zen_grading import service as zen_grading
+
+                set_scope(c, row["workspace_id"])
+                zen_grading.keep_send_back_reply(c, row["workspace_id"], row["key"], result)
             if row["topic"] == "forge.run_review" and row["workspace_id"]:
                 from anvil.rlgym.results import sme
 
