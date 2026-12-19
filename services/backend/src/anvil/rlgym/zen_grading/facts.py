@@ -23,8 +23,8 @@ import math
 import re
 from datetime import date, datetime
 
-SOURCES = ("field", "derivation", "setup", "step_record", "trace", "expression")
-CASE_SOURCES = ("field", "derivation", "setup", "expression")
+SOURCES = ("field", "derivation", "setup", "step_record", "trace", "expression", "path")
+CASE_SOURCES = ("field", "derivation", "setup", "expression", "path")
 EPISODE_SOURCES = ("step_record", "trace", "setup", "expression")
 
 
@@ -242,6 +242,8 @@ def check_map(fact_map, catalog, derived=None):
             problems.append({"fact": fact, "problem": f"Unknown trace method {entry.get('method')!r}."})
         if source == "expression" and not (isinstance(entry.get("expression"), str) and entry["expression"].strip()):
             problems.append({"fact": fact, "problem": "An expression is needed."})
+        if source == "path":
+            problems += [{"fact": fact, "problem": p} for p in check_path(entry)]
     from anvil.rlgym.zen_grading import expressions
 
     problems += [{"fact": "calendar", "problem": p} for p in expressions.check_calendar(fact_map.get("calendar"))]
@@ -272,7 +274,7 @@ def _typed(value, item):
     return value
 
 
-def case_facts(fact_map, catalog, records, *, party=None):
+def case_facts(fact_map, catalog, records, *, party=None, errors=None):
     """case_data facts for one case (or one party of it: `party` narrows the party collection)."""
     out = {}
     if party is not None:
@@ -291,6 +293,13 @@ def case_facts(fact_map, catalog, records, *, party=None):
                 out[fact] = found if (found or _holds_list(records, entry["path"], entry.get("where"))) else None
             else:
                 out[fact] = _typed(_pick(found, entry.get("pick")), item)
+        elif source == "path":
+            try:
+                out[fact] = _typed(path_aggregate(records, entry), item)
+            except FactMapError as error:
+                out[fact] = None
+                if errors is not None:
+                    errors.append({"fact": fact, "error": str(error)})
         elif source == "derivation":
             out[fact] = _typed(METHODS[entry["method"]](records, entry.get("inputs") or [],
                                                         entry.get("parameters") or {}), item)
@@ -432,3 +441,112 @@ def resolve(fact_map, catalog, items, *, derived=None, evaluate=None):
                 for f, message in (reply.get("errors") or {}).items():
                     errors.append({"fact": f, "error": message})
     return errors
+
+
+# --- aggregates along a relation of any depth ----------------------------------------------------------------
+
+COMBINE = ("sum", "product", "min", "max", "count")
+THEN = ("sum", "product", "min", "max", "count", "count_targets")
+
+
+def check_path(entry):
+    problems = []
+    if not isinstance(entry.get("relation"), str):
+        problems.append("Name the relation: the collection whose rows are the edges.")
+    edge = entry.get("edge") or {}
+    if not (isinstance(edge.get("from"), str) and isinstance(edge.get("to"), str)):
+        problems.append("Name the edge fields: edge.from and edge.to.")
+    if entry.get("combine") not in COMBINE:
+        problems.append(f"combine must be one of {', '.join(COMBINE)}.")
+    if entry.get("then") not in THEN:
+        problems.append(f"then must be one of {', '.join(THEN)}.")
+    if entry.get("combine") != "count" and not isinstance(edge.get("value"), str):
+        problems.append("Name the edge's value field (edge.value) to combine.")
+    if entry.get("per_target") not in (None,) + COMBINE:
+        problems.append(f"per_target must be one of {', '.join(COMBINE)}.")
+    depth = entry.get("max_depth")
+    if type(depth) is not int or not 1 <= depth <= 50:
+        problems.append("max_depth is a whole number from 1 to 50.")
+    start = entry.get("source") or {}
+    if not (isinstance(start.get("path"), str) or "value" in start):
+        problems.append("Name the start node: source.path (a field) or source.value.")
+    return problems
+
+
+def _fold(values, how, scale=None):
+    if how == "count":
+        return len(values)
+    if not values:
+        return None
+    if how == "sum":
+        return sum(values)
+    if how == "min":
+        return min(values)
+    if how == "max":
+        return max(values)
+    result = 1.0
+    for v in values:
+        result *= (v / scale) if scale else v
+    return result * scale if scale else result
+
+
+def path_aggregate(records, entry):
+    """Follow `relation` edges (edge.from -> edge.to) from the start node, to any depth up to max_depth.
+
+    A path ends at a target node: one listed by `target` {collection, key, where}; with `target: "any"`, every node
+    reached (the walk goes on past it); without a target, a node with no outgoing edge. Along a path the edge values (edge.value) are combined with `combine` (product with `scale` 100
+    treats values as percentages); across paths the results are combined with `then` (count_targets: distinct
+    targets reached). `per_target` (sum, max, ...) first folds the paths to each target, then `then` folds the
+    targets. A cycle on a path refuses the fact, naming the cycle. Nothing here is written for one use case.
+    """
+    edge, scale = entry["edge"], entry.get("scale")
+    rows = records.get(entry["relation"]) or []
+    out_edges = {}
+    for row in rows:
+        out_edges.setdefault(row.get(edge["from"]), []).append(row)
+    start = entry["source"]
+    if "value" in start:
+        origin = start["value"]
+    else:
+        found = values(records, start["path"], start.get("where"))
+        origin = found[0] if found else None
+    if origin is None:
+        return None
+    target = entry.get("target")
+    targets = None
+    every = target == "any"  # every node reached ends a path (fan-in, fan-out within N hops)
+    if target and not every:
+        targets = set(values(records, f"{target['collection']}.{target['key']}", target.get("where")))
+    paths = []  # (target node, [edge values])
+
+    def walk(node, trail, nodes):
+        nexts = out_edges.get(node, [])
+        is_target = every or ((node in targets) if targets is not None else not nexts)
+        if trail and is_target:
+            paths.append((node, trail))
+            if targets is not None:
+                return
+        if len(trail) >= entry["max_depth"]:
+            return
+        for row in nexts:
+            nxt = row.get(edge["to"])
+            if nxt in nodes:
+                cycle = nodes[nodes.index(nxt):] + [nxt]
+                raise FactMapError("The relation has a cycle: " + " → ".join(str(n) for n in cycle))
+            value = row.get(edge.get("value")) if edge.get("value") else 1
+            if entry["combine"] != "count" and not isinstance(value, (int, float)):
+                continue
+            walk(nxt, trail + [value], nodes + [nxt])
+
+    walk(origin, [], [origin])
+    if entry["then"] == "count_targets":
+        return len({node for node, _ in paths})
+    per_path = [(node, _fold(trail, entry["combine"], scale)) for node, trail in paths]
+    per_path = [(node, v) for node, v in per_path if v is not None]
+    if entry.get("per_target"):
+        grouped = {}
+        for node, v in per_path:
+            grouped.setdefault(node, []).append(v)
+        folded = [_fold(vs, entry["per_target"]) for vs in grouped.values()]
+        return _fold([v for v in folded if v is not None], entry["then"])
+    return _fold([v for _, v in per_path], entry["then"])

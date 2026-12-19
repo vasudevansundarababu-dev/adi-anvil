@@ -23,7 +23,8 @@ def solvability(plan, exp, unmapped_needed):
         finding = item["steps"][outcome_key]["finding"]
         outcomes[finding] = outcomes.get(finding, 0) + 1
         lines.append({"case_id": case_id, "case_kind": item["case_kind"], "outcome": finding,
-                      "missing_facts": missing, "scorable": not unmapped_needed})
+                      "missing_facts": missing, "scorable": not unmapped_needed,
+                      "fact_errors": item.get("fact_errors") or []})
     return {"cases": lines, "outcomes": outcomes, "unmapped": unmapped_needed,
             "scorable": sum(1 for line in lines if line["scorable"])}
 

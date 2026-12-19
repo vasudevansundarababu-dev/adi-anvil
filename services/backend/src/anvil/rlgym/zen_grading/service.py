@@ -539,8 +539,9 @@ def _case_inputs(intake, fmap, cases, evaluate=None):
     collection = fmap.get("party_collection")
     for case in cases:
         records = case["records"]
+        errors = []
         item = {"case_id": case["case_id"], "case_kind": case["case_kind"],
-                "facts": facts.case_facts(fmap, intake.catalog, records)}
+                "facts": facts.case_facts(fmap, intake.catalog, records, errors=errors), "fact_errors": errors}
         resolving.append({"facts": item["facts"], "context": {"records": records}})
         parties = (records.get(collection) or []) if collection else []
         if len(parties) > 1:
@@ -561,6 +562,8 @@ def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CO
     unmapped = _unmapped(intake, plan, fmap)
     items = _case_inputs(intake, fmap, cases, getattr(run_zen, "expressions", None))
     exp = grader.expected(plan, rules, intake.catalog, items, run_zen, many=intake.many, unmapped=set(unmapped))
+    for item in items:
+        exp[item["case_id"]]["fact_errors"] = item.get("fact_errors") or []
     used = {k for k in plan_keys(plan) if k in rules}
     rows = {k: compiler.rows_for(rules[k]) for k in sorted(used)}
     kinds = sorted({i["case_kind"] for i in items if i["case_kind"]})

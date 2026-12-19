@@ -180,3 +180,62 @@ def test_export_associations_read_the_agreed_v4_shape():
                                                     "rationale": "ID number collected"}]},
         {"key": "2", "name": "Decide", "rules": []}]}]}
     assert service.export_associations(document) == {"1": ["R-ID-NUMBER@1"]}
+
+
+def _ownership(edges, parties):
+    return {"entity": [{"party_id": "E"}], "ownership_edge": [{"owned": a, "owner": b, "pct": p} for a, b, p in edges],
+            "parties": [{"party_id": k, "kind": v} for k, v in parties.items()]}
+
+
+TRUST = {"from": "path", "relation": "ownership_edge", "edge": {"from": "owned", "to": "owner", "value": "pct"},
+         "source": {"path": "entity.party_id"}, "target": {"collection": "parties", "key": "party_id",
+                                                             "where": {"kind": "trust"}},
+         "combine": "product", "scale": 100, "then": "sum", "max_depth": 10}
+
+
+def test_path_aggregate_three_tier_trust():
+    """E -> H1 (50%) -> H2 (60%) -> trust T (80%), and E -> T (10%) directly: 0.5 x 0.6 x 0.8 = 24%, plus 10% = 34%."""
+    records = _ownership([("E", "H1", 50), ("H1", "H2", 60), ("H2", "T", 80), ("E", "T", 10)],
+                         {"H1": "company", "H2": "company", "T": "trust"})
+    assert facts.path_aggregate(records, TRUST) == pytest.approx(34)
+    assert facts.check_path(TRUST) == []
+
+
+def test_path_aggregate_natural_persons_per_target():
+    """Each natural person's effective ownership (paths summed per person), then the largest: P1 = 30% + 20% = 50%."""
+    records = _ownership([("E", "H", 60), ("H", "P1", 50), ("H", "P2", 50), ("E", "P1", 20), ("E", "P3", 20)],
+                         {"H": "company", "P1": "natural_person", "P2": "natural_person", "P3": "natural_person"})
+    entry = {**TRUST, "target": {"collection": "parties", "key": "party_id", "where": {"kind": "natural_person"}},
+             "per_target": "sum", "then": "max"}
+    assert facts.path_aggregate(records, entry) == pytest.approx(50)
+    assert facts.path_aggregate(records, {**entry, "then": "count_targets"}) == 3
+
+
+def test_path_aggregate_refuses_a_cycle_and_names_it():
+    records = _ownership([("E", "A", 50), ("A", "B", 50), ("B", "A", 50)], {"A": "company", "B": "company"})
+    with pytest.raises(facts.FactMapError) as refused:
+        facts.path_aggregate(records, {**TRUST, "target": None})
+    assert "A → B → A" in str(refused.value)
+    catalog = {"trust_effective_pct": {"type": "number", "availability": "case_data"}}
+    errors = []
+    got = facts.case_facts({"facts": {"trust_effective_pct": {**TRUST, "target": None}}}, catalog, records,
+                           errors=errors)
+    assert got == {} and "cycle" in errors[0]["error"], "the fact has no value and the cycle is reported"
+
+
+def test_path_aggregate_network_hops_and_fan_out_with_a_depth_cap():
+    """A counterparty network: fewest hops to a flagged party, and parties reached within 2 hops."""
+    records = {"customer": [{"id": "C"}],
+               "payment_edge": [{"payer": a, "payee": b} for a, b in
+                                [("C", "X"), ("X", "Y"), ("Y", "Z"), ("C", "W"), ("W", "Z")]],
+               "counterparty": [{"id": "Z", "flagged": True}, {"id": "W", "flagged": False}]}
+    base = {"from": "path", "relation": "payment_edge", "edge": {"from": "payer", "to": "payee"},
+            "source": {"path": "customer.id"}, "combine": "count", "max_depth": 5}
+    hops = {**base, "target": {"collection": "counterparty", "key": "id", "where": {"flagged": True}}, "then": "min"}
+    assert facts.check_path(hops) == []
+    assert facts.path_aggregate(records, hops) == 2, "C -> W -> Z"
+    fan_out = {**base, "target": "any", "then": "count_targets", "max_depth": 2}
+    assert facts.path_aggregate(records, fan_out) == 4, "X and W in one hop, Y and Z in two"
+    assert facts.path_aggregate(records, {**fan_out, "max_depth": 1}) == 2
+    capped = {**hops, "max_depth": 1}
+    assert facts.path_aggregate(records, capped) is None, "no flagged party within 1 hop"

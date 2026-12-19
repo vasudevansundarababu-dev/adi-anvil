@@ -38,7 +38,8 @@ type ScenarioFact = { id: string; type: string; label: string | null; allowed_va
 type CoverageLine = { rule: string; row: number; status: string; when: string[]; cases: Record<string, number>; total: number };
 type CheckReceipt = {
   dataset_version_id: string; case_kinds: string[]; plan_version: number;
-  solvability: { cases: { case_id: string; case_kind: string; outcome: string; missing_facts: string[] }[];
+  solvability: { cases: { case_id: string; case_kind: string; outcome: string; missing_facts: string[];
+    fact_errors?: { fact: string; error: string }[] }[];
     outcomes: Record<string, number>; unmapped: string[]; scorable: number };
   coverage: CoverageLine[]; rule_coverage: { rule: string; kind: string; cases: number; rows_reached: number; rows: number }[];
   data_request: { rule: string; row: number; need: string }[];
@@ -378,9 +379,11 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
         note="A graded rule no case reaches is a coverage gap: describe or build a situation for it below." />
       <Table title="Cases" emptyText="No cases."
         rows={check.solvability.cases.map((c) => ({ id: c.case_id, values: { case_id: c.case_id, kind: c.case_kind ?? '',
-          outcome: c.outcome ?? '', missing: c.missing_facts.join(', ') || '—' } }))}
+          outcome: c.outcome ?? '', missing: c.missing_facts.join(', ') || '—',
+          errors: (c.fact_errors ?? []).map((e) => `${e.fact}: ${e.error}`).join('; ') || '—' } }))}
         columns={[{ id: 'case_id', label: 'Case', searchable: true }, { id: 'kind', label: 'Case kind' },
-          { id: 'outcome', label: 'Right answer (from the rules)' }, { id: 'missing', label: 'Not provided: the agent must ask for' }]} />
+          { id: 'outcome', label: 'Right answer (from the rules)' }, { id: 'missing', label: 'Not provided: the agent must ask for' },
+          { id: 'errors', label: 'Facts that could not be worked out' }]} />
     </>}
     <h4>Describe a scenario</h4>
     <p>Write the situation in your own words. The in-app model turns it into facts from the case model, using only the
