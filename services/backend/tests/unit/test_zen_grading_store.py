@@ -65,6 +65,7 @@ def scratch():
 
 
 from anvil.rlgym.common import Actor, Ctx, GymError, system_scope  # noqa: E402
+from anvil.rlgym.judge.providers import marker  # noqa: E402
 from anvil.rlgym.zen_grading import service  # noqa: E402
 
 ADMIN = Actor(str(uuid4()), "person", "Scratch RL Admin", "admin")
@@ -195,7 +196,7 @@ def test_full_flow(project):
         part = service.suite_part(c, project["ws"], project["pid"], project["dataset"])
     assert part["ready"] is False and "share one decision" in part["work"][0]["gap"]
     diverse = [case("d1"), case("d2", tax_id=None), case("d3", proof="2026-01-01")]
-    receipt = act(project, "checks", {"dataset_version_id": project["dataset"], "constant_answer_limit": 0.5},
+    receipt = act(project, "checks", {"dataset_version_id": project["dataset"]},
                   load_cases=lambda ctx, pid, ds: diverse)
     assert receipt["blocked"] is False
     with system_scope(project["ws"]) as c:
@@ -234,11 +235,16 @@ def test_full_flow(project):
     records = {"1": {"finding": "Incomplete", "rules": {"R-ID-NUMBER": "missing_information",
                                                         "R-PROOF-AGE": "satisfied"},
                      "asked_for": ["R-ID-NUMBER"]},
-               "2": {"finding": "Ask", "flagged": True, "asked_for": ["id_number"]}}
+               "2": {"finding": "Ask", "flagged": True, "asked_for": ["id_number"],
+                     "rationale": marker("whether the reason fits") + " the ID number is missing."}}
     graded = act(project, "grade", {"case": case("g1", tax_id=None), "records": records,
                                     "agent_family": "anthropic", "efficiency": {"cost_usd": 1.0}})
     assert graded["outcome"]["passed"] is True
     assert graded["judge_family"] != "anthropic", "no model judges its own family"
+    # Review fix 2: the judged part went through the LLM-judge path, scored by the other family's (mock) judge.
+    request = graded["judge_requests"][0]
+    assert request["credit"] == 1 and request["scored_by"]["judge_family"] == "google"
+    assert graded["pending_judge"] == []
     with system_scope(project["ws"]) as c:
         rows = c.execute("SELECT count(*) AS n FROM catalog.zen_gradings WHERE workspace_id=%s",
                          (project["ws"],)).fetchone()["n"]
@@ -433,3 +439,100 @@ def test_finding_values_from_the_brief_and_send_back_to_setup(project):
     # The same revision arriving again answers nothing new.
     again = _arrive(project, mine["pid"], {"setup_brief": corrected, "tasks": [], "x": 2})
     assert "answered" not in again
+
+
+# --- review fixes 2, 3, 9 and the run's official result -----------------------------------------------------------
+
+RECORDS = {"1": {"finding": "Incomplete", "rules": {"R-ID-NUMBER": "missing_information", "R-PROOF-AGE": "satisfied"},
+                 "asked_for": ["R-ID-NUMBER"]},
+           "2": {"finding": "Ask", "flagged": True, "asked_for": ["id_number"],
+                 "rationale": marker("whether the reason fits") + " the ID number is missing."}}
+
+
+def _run_fixture(project, monkeypatch):
+    with system_scope(project["ws"]) as c:
+        state = service._state(c, project["ws"], project["pid"])
+    pin = {"plan_id": str(state["plan"]["id"]), "fact_map_id": str(state["fact_map"]["id"])}
+    monkeypatch.setattr(service, "library_pin", lambda c, ws, suite: pin)
+    run = {"suite_version_id": str(uuid4()), "project_id": project["pid"],
+           "pins": {"cases": [], "bank": {"release_id": "r"}}}
+    return pin, run
+
+
+def _run_result(project, run, episode, base, records=RECORDS, family="anthropic", clients=None, version=1):
+    from anvil.rlgym.suite_runs import service as suite_runs
+
+    with system_scope(project["ws"]) as c:
+        return service.run_result(Ctx(c, {"id": project["ws"]}, None), run, episode, {"outputs": records}, base, family,
+                                  clients or suite_runs.judge_clients(), suite_runs.MOCK_JUDGES, version=version,
+                                  load_case=lambda pinned: case(pinned["case_id"], tax_id=None))
+
+
+def test_library_grading_is_the_runs_official_result(project, monkeypatch):
+    """The run's result is the library grading: steps by name, outcome and process from the same step rows, efficiency
+    beside them; the eval set's critical failures stand; it is kept once per episode and version (fix 9)."""
+    pin, run = _run_fixture(project, monkeypatch)
+    episode = {"id": uuid4(), "case_id": "r1", "case_kind": "adult"}
+    base = {"outcome": {"critical_failures": [], "finished": True}, "checks": {"end_state": {"ok": True}},
+            "judge_efficiency": {}}
+    got = _run_result(project, run, episode, base)
+    assert [r["step"] for r in got["rows"]] == ["Collect", "Decide"]
+    assert all(r["evaluators"] == ["library_rules"] for r in got["rows"])
+    assert got["outcome"]["passed"] is True and got["outcome"]["score"] == pytest.approx(
+        sum(r["credit"] for r in got["rows"]) / sum(r["available"] for r in got["rows"])), "outcome and process tally"
+    assert got["checks"]["library"]["plan_id"] == pin["plan_id"] and got["checks"]["end_state"] == {"ok": True}
+    assert next(r for r in got["rows"] if r["step"] == "Decide")["scored_by"]["judge_family"] == "google"
+    again = _run_result(project, run, episode, base)  # a second writer (the page, or a retry) finds the first row
+    assert again["outcome"] == got["outcome"]
+    with system_scope(project["ws"]) as c:
+        n = c.execute("SELECT count(*) AS n FROM catalog.zen_gradings WHERE episode_ref=%s",
+                      (str(episode["id"]),)).fetchone()["n"]
+    assert n == 1
+    critical = _run_result(project, run, {**episode, "id": uuid4()},
+                           {**base, "outcome": {"critical_failures": [3], "finished": True}})
+    assert critical["outcome"]["passed"] is False and critical["outcome"]["score"] == 0
+    assert _run_result(project, run, episode, {**base, "error": {"cause": "x"}}) is None, "an errored case is kept as is"
+
+
+def test_undecided_judge_leaves_the_step_pending_then_completes(project, monkeypatch):
+    """Fix 2: while the judge has not answered (here: it fails), the step is pending the judge with its other parts
+    scored; a later grading version completes it. A judge whose runs disagree also leaves it pending (the SME decides)."""
+    from anvil.rlgym.judge.providers import MockJudge
+    from anvil.rlgym.suite_runs import service as suite_runs
+
+    class Down(MockJudge):
+        def complete(self, system, user):
+            raise RuntimeError("the judge is not reachable")
+
+    _, run = _run_fixture(project, monkeypatch)
+    episode = {"id": uuid4(), "case_id": "p1", "case_kind": "adult"}
+    base = {"outcome": {"critical_failures": [], "finished": True}, "checks": {}}
+    records = {**RECORDS, "2": {**RECORDS["2"], "rationale": RECORDS["2"]["rationale"] + " Second attempt."}}
+    down = {family: Down(family) for family in suite_runs.MOCK_JUDGES}
+    pending = _run_result(project, run, episode, base, records=records, clients=down)
+    assert pending["outcome"]["pending_judge"] == ["2"]
+    assert pending["checks"]["library"]["pending_judge"] == ["2"]
+    done = _run_result(project, run, episode, base, records=records, version=2)
+    assert "pending_judge" not in done["outcome"] and done["outcome"]["passed"] is True
+    with system_scope(project["ws"]) as c:
+        versions = [r["grading_version"] for r in c.execute(
+            "SELECT grading_version FROM catalog.zen_gradings WHERE episode_ref=%s ORDER BY grading_version",
+            (str(episode["id"]),)).fetchall()]
+    assert versions == [1, 2]
+    unstable = {family: MockJudge(family, unstable=True) for family in suite_runs.MOCK_JUDGES}
+    other = {**RECORDS, "2": {**RECORDS["2"], "rationale": RECORDS["2"]["rationale"] + " Third."}}
+    disagree = _run_result(project, run, {**episode, "id": uuid4()}, base, records=other, clients=unstable)
+    assert disagree["outcome"]["pending_judge"] == ["2"], "the judge's runs disagree: pending, the SME decides"
+
+
+def test_constant_answer_limit_comes_from_the_scoring_profile(project):
+    """Fix 3: the limit is the suite's scoring profile's (50%), never typed per run of the checks."""
+    from anvil.rlgym.suite_runs import profile
+
+    assert profile.DEFAULT["constant_answer_limit"] == 0.5
+    assert service.constant_answer_limit() == ({"id": "default", "version": 1}, 0.5)
+    with pytest.raises(GymError) as refused:
+        act(project, "checks", {"dataset_version_id": project["dataset"], "constant_answer_limit": 0.9},
+            load_cases=lambda *a: [])
+    assert "scoring profile" in refused.value.message
+    assert status(project)["constant_answer_limit"] == 0.5

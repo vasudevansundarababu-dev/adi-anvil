@@ -485,7 +485,6 @@ function ValueControl({ id, fact, value, onChange }: { id: string; fact?: Scenar
 
 function SolvabilityView({ s, admin, busy, act }: ViewProps) {
   const [dataset, setDataset] = useState('');
-  const [limit, setLimit] = useState(String(Math.round((s.constant_answer_limit ?? 0.5) * 100)));
   const [text, setText] = useState('');
   const [proposal, setProposal] = useState<{ facts: Proposed[]; outside: { quote: string; why: string }[]; model?: { model?: string; route?: string } } | null>(null);
   const [judged, setJudged] = useState<Record<number, Judgement>>({});
@@ -506,10 +505,9 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
       <PickList id="dataset" label="Dataset version" value={dataset} onChange={setDataset}
         help="A saved dataset version (Data Studio) to run every rule on."
         choices={(s.datasets ?? []).map((d) => ({ value: d.id, label: `Version ${d.version} · ${d.cases} cases` }))} />
-      <NumberBox id="limit" label="Constant-answer limit (%)" value={limit} onChange={setLimit} min={0} max={100}
-        help={`A dummy agent that gives one answer on every case may pass at most this share of cases. ${s.constant_answer_limit_note ?? ''}`} />
+      <p>Constant-answer limit: {Math.round((s.constant_answer_limit ?? 0.5) * 100)}%. {s.constant_answer_limit_note ?? ''}</p>
       <div className="actions"><Button look="main" disabled={busy || !dataset}
-        onClick={() => act('checks', { dataset_version_id: dataset, constant_answer_limit: Number(limit) / 100 })}>
+        onClick={() => act('checks', { dataset_version_id: dataset })}>
         Run solvability and the constant-answer check</Button></div>
     </>}
     {check && <>
@@ -544,7 +542,7 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
       facts and values the model allows. You judge each fact; only what you accept is kept. You never give the answer.</p>
     {admin && <>
       <LongTextBox id="scenario" label="Scenario" value={text} onChange={setText} limit={2000}
-        example="A Mexican citizen living in Fresno applies online with only an AB 60 licence and an ITIN." />
+        example="An applicant applies online and gives only one of the identity documents the bank accepts." />
       <div className="actions"><Button disabled={busy || !text.trim()} onClick={async () => {
         const out = await act('describe-scenario', { text }) as typeof proposal;
         if (out) { setProposal(out); setJudged({}); setValues({}); }

@@ -272,11 +272,15 @@ def asked_match(missing, asked_items):
             "passed": len(named) == len(missing) and not extra}
 
 
-def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_kind=None):
-    """Step results (grade_v4_case shape) and the roll-up for one case."""
+def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_kind=None, critical_failures=()):
+    """Step results (grade_v4_case shape) and the roll-up for one case.
+
+    judge(step key, record, points) scores a step's judged parts: a share (0..1), {"credit", "scored_by", ...}, or None
+    while the judge has not decided. A step whose judged part is undecided is "pending judge": its other parts are
+    scored now, and the grading is completed when the judge returns (pending_judge lists the steps)."""
     from anvil.rlgym.v3.grade import grade_v4_case
 
-    steps, results, judge_requests = [], {}, []
+    steps, results, judge_requests, pending = [], {}, [], []
     for step in plan["steps"]:
         key = str(step["key"])
         record = (records or {}).get(key)
@@ -296,7 +300,7 @@ def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_k
                 continue
             items.append({"rule": k, "expected": v["status"], "agent": got, "match": got == v["status"],
                           "facts": v["facts"]})
-        parts, reason = {}, []
+        parts, reason, scored_by = {}, [], None
         if items:
             parts["rule"] = sum(i["match"] for i in items) / len(items)
             if parts["rule"] < 1:
@@ -317,10 +321,18 @@ def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_k
         judged = [k for k in mine if rules[k].judged and mine[k]["status"] != "not_applicable"]
         if judged and record is not None:
             points = [{"rule": k, "point": rules[k].judged, "text": rules[k].text} for k in judged]
-            credit = judge(key, record, points) if judge else None
-            judge_requests.append({"step": key, "points": points, "credit": credit})
+            got = judge(key, record, points) if judge else None
+            credit = got.get("credit") if isinstance(got, dict) else got
+            judge_requests.append({"step": key, "points": points, "credit": credit,
+                                   **({"verdicts": got.get("verdicts"), "scored_by": got.get("scored_by")}
+                                      if isinstance(got, dict) else {})})
             if credit is not None:
                 parts["evidence"] = credit
+                if isinstance(got, dict) and got.get("scored_by"):
+                    scored_by = got["scored_by"]
+            else:
+                pending.append(key)
+                reason.append("judged part pending the judge")
         finding_ok = record is not None and record.get("finding") == exp_step["finding"]
         if not finding_ok:
             reason.append(f"finding should be {exp_step['finding']}"
@@ -333,9 +345,12 @@ def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_k
                         "actual": {"finding": (record or {}).get("finding"),
                                    "asked_for": (record or {}).get("asked_for")},
                         "reason": "; ".join(reason) or "matches the rules", "items": items, "performed": done,
-                        "asked": asked}
+                        "asked": asked, "scored_by": scored_by, "pending_judge": key in pending,
+                        "name": step.get("name") or key}
     outcome_key = next(str(s["key"]) for s in plan["steps"] if s.get("outcome"))
     solved = results[outcome_key]["answer_credit"] == 1
-    rolled = grade_v4_case(steps, results, solved, [], efficiency=efficiency or {}, case_kind=case_kind)
+    rolled = grade_v4_case(steps, results, solved, list(critical_failures), efficiency=efficiency or {},
+                           case_kind=case_kind)
     rolled["judge_requests"] = judge_requests
+    rolled["pending_judge"] = pending
     return rolled

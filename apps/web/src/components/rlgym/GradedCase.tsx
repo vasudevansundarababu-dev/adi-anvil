@@ -12,7 +12,7 @@ import { Loading, useData, useGym } from './ui';
  * from the bank's rules run in ZEN on the case's facts. */
 
 type Item = { rule: string; expected: string; agent: string; match: boolean; facts: string[] };
-type StepRow = { step: string; passed: boolean; reason: string; credit: number; available: number; items?: Item[];
+type StepRow = { step: string; passed: boolean; reason: string; pending_judge?: boolean; credit: number; available: number; items?: Item[];
   performed?: { rule: string; status: string }[];
   expected: { finding: string; missing: Record<string, string[]> };
   actual: { finding: string | null; asked_for?: unknown } };
@@ -21,7 +21,8 @@ type Graded = {
   plan: { steps: { key: string; name?: string; outcome?: boolean }[] };
   result: { outcome: { solved: boolean; passed: boolean }; score: number; process: { credit: number; available: number };
     efficiency: Record<string, unknown>; judge_family: string | null; steps: StepRow[];
-    judge_requests: { step: string; points: { rule: string; point: string }[] }[] };
+    judge_requests: { step: string; points: { rule: string; point: string }[]; credit: number | null }[];
+    pending_judge?: string[] };
 };
 const LOOK: Record<string, StatusLook> = { satisfied: 'good', not_satisfied: 'problem', missing_information: 'attention',
   not_applicable: 'neutral' };
@@ -73,14 +74,17 @@ export function GradedCase({ run, episode }: { run: string; episode: string }) {
           <p>Agent's decision: <b>{decision?.actual.finding ?? 'not recorded'}</b></p>
           <p>Record and actions: {done.filter((d) => d.status === 'satisfied').length} of {done.length} applicable rules met.</p>
           <p>Efficiency (beside the score, never changing it): {efficiencyText(g.result.efficiency)}.</p>
-          {g.result.judge_requests.length > 0 && <p>Judged parts go to the {g.result.judge_family ?? 'other-family'} judge:
-            {' '}{g.result.judge_requests.flatMap((r) => r.points.map((p) => `${p.rule}: ${p.point}`)).join('; ')}.</p>}
+          {g.result.judge_requests.length > 0 && <p>Judged parts, scored by the {g.result.judge_family ?? 'other-family'} judge (never
+            the agent's own family): {g.result.judge_requests.map((r) => `step ${r.step} ${r.credit === null ? 'pending the judge'
+              : `${Math.round(r.credit * 100)}%`}`).join('; ')}.</p>}
+          {(g.result.pending_judge?.length ?? 0) > 0 && <p>Pending the judge: step {g.result.pending_judge?.join(', ')}. The other
+            parts are scored; the grading is completed when the judge decides.</p>}
         </Message>
         {missing.length > 0 && <Table title="Items the agent must ask for" emptyText="Nothing is missing."
           rows={missing.map(([rule, facts]) => ({ id: rule, values: { rule, facts: facts.join(', ') || 'the item' } }))}
           columns={[{ id: 'rule', label: 'Rule that requires it', searchable: true }, { id: 'facts', label: 'Not in the case', searchable: true }]} />}
         {g.result.steps.map((s) => <section key={s.step} aria-label={`Step ${s.step}`}>
-          <h4>{s.step}. {names[s.step]} · {s.passed ? 'passed' : 'failed'}</h4>
+          <h4>{s.step}. {names[s.step]} · {s.pending_judge ? 'pending the judge' : s.passed ? 'passed' : 'failed'}</h4>
           <p>Finding: expected {s.expected.finding}, agent {s.actual.finding ?? 'not recorded'}.
             {!s.passed && s.reason ? ` Why it failed: ${s.reason.charAt(0).toUpperCase()}${s.reason.slice(1)}.` : ''}</p>
           {(s.items?.length ?? 0) + (s.performed?.length ?? 0) > 0 && <Table title={`Rules on step ${s.step}`} emptyText="No rules apply."

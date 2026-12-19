@@ -11,6 +11,7 @@ different family from the agent (principle 10).
 
 import collections
 import copy
+import json
 
 from psycopg.types.json import Jsonb
 
@@ -159,6 +160,15 @@ def blockers(c, ws, project):
     return work
 
 
+def constant_answer_limit():
+    """The suite's scoring profile ({id, version}) and its constant-answer limit (default 50%)."""
+    from anvil.rlgym.suite_runs import profile
+    from anvil.rlgym.suites.dataset_suite import DEFAULT_SCORING_PROFILE
+
+    document = profile.resolve(DEFAULT_SCORING_PROFILE)
+    return dict(DEFAULT_SCORING_PROFILE), document.get("constant_answer_limit", checks.DEFAULT_CONSTANT_LIMIT)
+
+
 def suite_part(c, ws, project, dataset_version_id):
     """The constant-answer part of a suite (None when the project grades no library rules). Its pin (the checks
     receipt) fixes the eval-plan version and fact map the suite is graded with."""
@@ -169,6 +179,10 @@ def suite_part(c, ws, project, dataset_version_id):
         return {"ready": False, "work": [{"gap": "Run the solvability and constant-answer checks on this dataset."}]}
     if row["blocked"]:
         return {"ready": False, "work": [{"gap": row["receipt"]["constant_answer"]["reason"]}]}
+    scoring, limit = constant_answer_limit()
+    if row["receipt"].get("scoring_profile") != scoring or row["receipt"]["constant_answer"].get("limit") != limit:
+        return {"ready": False, "work": [{"gap": "The scoring profile's constant-answer limit changed since the checks "
+                                                 "ran. Run them again."}]}
     state = _state(c, ws, project)
     if state["plan"] is None or str(state["plan"]["id"]) != str(row["plan_id"]):
         return {"ready": False, "work": [{"gap": "The eval plan changed since the checks ran. Run them again."}]}
@@ -287,8 +301,8 @@ def status(ctx, project):
         "send_backs": send_backs(ctx.c, ctx.ws, project),
         "finding_problems": finding_problems(plan, (arrived or {}).get("brief")) if plan else [],
         "export_requests": _export_requests(ctx.c, ctx.ws, project, arrived, intake, set(keys)),
-        "constant_answer_limit": checks.DEFAULT_CONSTANT_LIMIT,
-        "constant_answer_limit_note": "The owner's limit (19 Dec): 50%. It is the scoring-profile default and is set per suite.",
+        "constant_answer_limit": constant_answer_limit()[1],
+        "constant_answer_limit_note": "From the suite's scoring profile (default v1); not set per run of the checks.",
     }
 
 
@@ -604,14 +618,15 @@ def _run_checks(ctx, project, body, run_zen, load_cases):
     state = _ready_state(ctx, project)
     dataset = body.get("dataset_version_id")
     require(isinstance(dataset, str), "VALIDATION_FAILED", "Choose a dataset version.")
-    limit = body.get("constant_answer_limit", checks.DEFAULT_CONSTANT_LIMIT)
-    require(isinstance(limit, (int, float)) and 0 <= limit <= 1, "VALIDATION_FAILED",
-            "The constant-answer limit is a share between 0 and 1.")
+    require("constant_answer_limit" not in body, "VALIDATION_FAILED",
+            "The constant-answer limit comes from the suite's scoring profile; it is not set per run of the checks.")
+    scoring, limit = constant_answer_limit()
     intake = _intake(state["library"])
     receipt = evaluate_dataset(intake, state["plan"]["plan"], state["fact_map"]["fact_map"],
                                load_cases(ctx, project, dataset), run_zen, limit)
     receipt["dataset_version_id"] = dataset
     receipt["plan_version"] = state["plan"]["version"]
+    receipt["scoring_profile"] = scoring
     row = ctx.c.execute(
         """INSERT INTO catalog.zen_check_receipts (workspace_id,project_id,dataset_version_id,plan_id,fact_map_id,
              receipt,sha256,blocked,actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
@@ -1152,7 +1167,8 @@ def pending_send_backs(c, ws, after=None):
 
 # --- grading ----------------------------------------------------------------------------------------------
 
-def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, judge=None, efficiency=None):
+def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, judge=None, efficiency=None,
+                  critical_failures=()):
     """Grade one finished episode: expected from the tables on the case facts (plus the run's own evidence),
     then the agent's records item by item, rolled up by grade_v4_case. A rule whose facts have no source in the
     fact map is not scored."""
@@ -1168,7 +1184,7 @@ def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, 
     exp = grader.expected(plan, rules, intake.catalog, [item], run_zen, many=intake.many,
                           unmapped=set(_unmapped(intake, plan, fmap)))[case["case_id"]]
     rolled = grader.grade_case(plan, rules, exp, records_by_step, judge=judge, efficiency=efficiency,
-                               case_kind=case["case_kind"])
+                               case_kind=case["case_kind"], critical_failures=critical_failures)
     rolled["expected"] = exp
     return rolled
 
@@ -1181,24 +1197,135 @@ def _grade(ctx, project, body, run_zen):
     case = body.get("case")
     require(isinstance(case, dict) and isinstance(case.get("records"), dict), "VALIDATION_FAILED",
             "Send the case and its bank records.")
+    from anvil.rlgym.suite_runs.service import MOCK_JUDGES, judge_clients
+
     intake = _intake(state["library"])
     agent_family = body.get("agent_family")
+    # Judged parts go through the LLM-judge path to the judge of the other family (the mock judge: no live call).
+    judge = library_judge(ctx.c, ctx.ws, agent_family, judge_clients(), MOCK_JUDGES) if agent_family else None
     rolled = grade_episode(intake, state["plan"]["plan"], state["fact_map"]["fact_map"], case,
                            body.get("records") or {}, body.get("trace") or {}, run_zen,
-                           efficiency=body.get("efficiency"))
-    # Judged parts are queued for the LLM judge of another family; no live call is made here.
+                           efficiency=body.get("efficiency"), judge=judge)
     rolled["judge_family"] = families.judge_family_for(agent_family) if agent_family else None
     return {"id": _store_grading(ctx, project, state["plan"]["id"], state["fact_map"]["id"], case["case_id"],
                                  body.get("episode_ref"), rolled), **rolled}
 
 
-def _store_grading(ctx, project, plan_id, fact_map_id, case_id, episode_ref, rolled):
+def _store_grading(ctx, project, plan_id, fact_map_id, case_id, episode_ref, rolled, version=1):
+    """Kept once per episode, pinned plan, fact map and grading version: a second writer finds the first row."""
     row = ctx.c.execute(
         """INSERT INTO catalog.zen_gradings (workspace_id,project_id,plan_id,fact_map_id,case_id,episode_ref,result,
-             sha256) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-        (ctx.ws, project, plan_id, fact_map_id, case_id, episode_ref, Jsonb(rolled), jcs_sha256(rolled)),
+             sha256,grading_version) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+           ON CONFLICT (workspace_id, episode_ref, plan_id, fact_map_id, grading_version)
+             WHERE episode_ref IS NOT NULL DO NOTHING RETURNING id""",
+        (ctx.ws, project, plan_id, fact_map_id, case_id, episode_ref, Jsonb(rolled), jcs_sha256(rolled), version),
     ).fetchone()
+    if row is None:
+        row = ctx.c.execute(
+            """SELECT id FROM catalog.zen_gradings WHERE workspace_id=%s AND episode_ref=%s AND plan_id=%s
+                 AND fact_map_id=%s AND grading_version=%s""",
+            (ctx.ws, episode_ref, plan_id, fact_map_id, version)).fetchone()
     return str(row["id"])
+
+
+# --- the run's official result (review, 20 Dec) ------------------------------------------------------------------
+
+LIBRARY_EVALUATOR = "library_rules"
+
+
+def library_pin(c, ws, suite_version_id):
+    """The suite's pin of the library grading (check receipt, eval plan, fact map), or None."""
+    from anvil.rlgym.suites.dataset_suite import dataset_pin
+
+    return ((dataset_pin(c, ws, suite_version_id) or {}).get("suite") or {}).get("constant answer")
+
+
+def _record_text(record):
+    for key in ("rationale", "reason", "note", "narrative", "text"):
+        if isinstance((record or {}).get(key), str) and record[key].strip():
+            return record[key]
+    return json.dumps(record or {}, sort_keys=True, default=str)
+
+
+def library_judge(c, ws, agent_family, clients, configured):
+    """A rule's judged part, scored by the LLM judge of the other family (principle 10), through the judge's own
+    saving path (a verdict already given is reused, never paid for twice). Returns None (the whole judge) when no
+    eligible judge is configured; a step's score is None while the judge has not answered (it failed or is not
+    reachable) or its runs disagree (the SME decides). Such a step is pending the judge."""
+    from anvil.rlgym.judge.families import choose_judge
+    from anvil.rlgym.judge.service import judge as run_judge
+
+    try:
+        family, _ = choose_judge(agent_family, configured)
+    except GymError:
+        return None
+    client = clients.get(family)
+    if client is None:
+        return None
+
+    def score(step, record, points):
+        listed = [{"id": p["rule"], "text": p["point"]} for p in points]
+        try:
+            with c.transaction():
+                out = run_judge(c, ws, _record_text(record), listed, client)
+        except Exception:  # noqa: BLE001 - the judge did not answer: the step waits for it, nothing is guessed
+            return None
+        verdicts = out["verdicts"]
+        if out["to_sme"] or any(v["met"] is None for v in verdicts.values()):
+            return None  # the judge's runs disagree: the SME decides; the step stays pending until then
+        return {"credit": sum(bool(v["met"]) for v in verdicts.values()) / len(verdicts), "verdicts": verdicts,
+                "scored_by": {**out["judge"], "judge_family": family}}
+
+    return score
+
+
+def official(rolled, base, pin, plan_row):
+    """The run's result in the shape the run report and SME review read: outcome, process and skills from the same
+    step results, efficiency beside them and never changing them (principle 19)."""
+    names = {str(s["key"]): s.get("name") or str(s["key"]) for s in plan_row["plan"]["steps"]}
+    rows = []
+    for row in rolled["steps"]:
+        rows.append({**{k: v for k, v in row.items() if k not in ("items", "performed", "asked", "name")},
+                     "step": names.get(row["step"], row["step"]), "key": row["step"],
+                     "evaluators": [LIBRARY_EVALUATOR], "scored_by": row.get("scored_by")})
+    outcome = {**rolled["outcome"], "score": rolled["score"], "finished": base["outcome"].get("finished", True),
+               "counted": True}
+    if rolled.get("pending_judge"):
+        outcome["pending_judge"] = rolled["pending_judge"]
+    return {"outcome": outcome, "process": rolled["process"], "skills": rolled["skills"],
+            "checks": {**(base.get("checks") or {}),
+                       "library": {"plan_id": pin["plan_id"], "fact_map_id": pin["fact_map_id"],
+                                   "plan_version": plan_row["version"],
+                                   "pending_judge": rolled.get("pending_judge") or []}},
+            "rows": rows, "judge_efficiency": base.get("judge_efficiency", {})}
+
+
+def run_result(ctx, run, episode, transcript, base, agent_family, clients, configured, *, version=1, run_zen=None,
+               load_case=None):
+    """Grade a played episode from the bank's library with the eval plan and fact map the run's suite pinned, keep it,
+    and return the run's official result. `base` is the eval set's own result: its critical failures stand (a case
+    with one scores zero); an errored episode keeps `base`. None when the suite is not graded from the library."""
+    pin = library_pin(ctx.c, ctx.ws, run["suite_version_id"])
+    if pin is None or base.get("error"):
+        return None
+    plan_row = _by_id(ctx.c, ctx.ws, "zen_plans", pin["plan_id"])
+    lib = _by_id(ctx.c, ctx.ws, "zen_libraries", plan_row["library_id"])
+    fmap = _by_id(ctx.c, ctx.ws, "zen_fact_maps", pin["fact_map_id"])
+    pinned_case = next((c for c in (run["pins"].get("cases") or []) if c.get("case_id") == episode["case_id"]),
+                       {"case_id": episode["case_id"], "case_kind": episode["case_kind"]})
+    case = (load_case or (lambda c: _bank_case(run["pins"]["bank"]["release_id"], c)))(
+        {**pinned_case, "case_kind": episode["case_kind"]})
+    judge = library_judge(ctx.c, ctx.ws, agent_family, clients, configured)
+    rolled = grade_episode(_intake(lib), plan_row["plan"], fmap["fact_map"], case, step_records(transcript),
+                           transcript or {}, run_zen or zen_runner(), judge=judge,
+                           efficiency=(transcript or {}).get("efficiency") or {},
+                           critical_failures=(base.get("outcome") or {}).get("critical_failures") or [])
+    rolled["judge_family"] = None
+    for request in rolled.get("judge_requests") or []:
+        rolled["judge_family"] = ((request.get("scored_by") or {}).get("judge_family")) or rolled["judge_family"]
+    _store_grading(ctx, run["project_id"], pin["plan_id"], pin["fact_map_id"], episode["case_id"],
+                   str(episode["id"]), rolled, version)
+    return official(rolled, base, pin, plan_row)
 
 
 def step_records(observation):
@@ -1209,9 +1336,9 @@ def step_records(observation):
 
 def episode_grading(ctx, run_id, episode_id, *, run_zen=None, load_case=None):
     """Runs -> run -> case: the grader's result per step and rule against the agent's record, graded with the eval
-    plan and fact map the run's suite pinned. SME review opens this page. Computed once and kept."""
-    from anvil.rlgym.judge import families
-    from anvil.rlgym.suites.dataset_suite import dataset_pin
+    plan and fact map the run's suite pinned. SME review opens this page. The grading is written when the run is
+    graded (the run's official result); a case of a run graded before that is graded once, never twice."""
+    from anvil.rlgym.suite_runs import service as suite_runs
 
     ctx.actor.require_person()  # read-only: any member may open it, as SME review does
     run = ctx.c.execute("SELECT * FROM results.v4_runs WHERE workspace_id=%s AND id=%s", (ctx.ws, run_id)).fetchone()
@@ -1219,35 +1346,26 @@ def episode_grading(ctx, run_id, episode_id, *, run_zen=None, load_case=None):
     episode = ctx.c.execute("SELECT * FROM results.v4_episodes WHERE run_id=%s AND id=%s AND kind='case'",
                             (run["id"], episode_id)).fetchone()
     require(episode, "NOT_FOUND", "No such case in this run")
-    pin = (dataset_pin(ctx.c, ctx.ws, run["suite_version_id"]) or {}).get("suite", {}).get("constant answer")
+    pin = library_pin(ctx.c, ctx.ws, run["suite_version_id"])
     require(pin, "NOT_FOUND", "This run's suite is not graded from the bank's library.")
-    kept = ctx.c.execute(
-        """SELECT * FROM catalog.zen_gradings WHERE workspace_id=%s AND episode_ref=%s AND plan_id=%s
-           ORDER BY created_at DESC LIMIT 1""",
-        (ctx.ws, str(episode["id"]), pin["plan_id"]),
-    ).fetchone()
     plan_row = _by_id(ctx.c, ctx.ws, "zen_plans", pin["plan_id"])
-    if kept is None:
+
+    def kept():
+        return ctx.c.execute(
+            """SELECT * FROM catalog.zen_gradings WHERE workspace_id=%s AND episode_ref=%s AND plan_id=%s
+                 AND fact_map_id=%s ORDER BY grading_version DESC LIMIT 1""",
+            (ctx.ws, str(episode["id"]), pin["plan_id"], pin["fact_map_id"])).fetchone()
+
+    row = kept()
+    if row is None:
         require(episode["state"] == "played", "CONFLICT", "This case has not been played yet.")
-        lib = _by_id(ctx.c, ctx.ws, "zen_libraries", plan_row["library_id"])
-        fmap = _by_id(ctx.c, ctx.ws, "zen_fact_maps", pin["fact_map_id"])
-        intake = _intake(lib)
-        pinned_case = next((c for c in run["pins"].get("cases", []) if c.get("case_id") == episode["case_id"]),
-                           {"case_id": episode["case_id"], "case_kind": episode["case_kind"]})
-        case = (load_case or (lambda c: _bank_case(run["pins"]["bank"]["release_id"], c)))(
-            {**pinned_case, "case_kind": episode["case_kind"]})
-        rolled = grade_episode(intake, plan_row["plan"], fmap["fact_map"], case,
-                               step_records(episode["observation"]), episode["observation"] or {},
-                               run_zen or zen_runner(), efficiency=episode["efficiency"])
-        agent_family = (run["judge"] or {}).get("agent_family")
-        rolled["judge_family"] = families.judge_family_for(agent_family) if agent_family else None
-        _store_grading(ctx, run["project_id"], pin["plan_id"], pin["fact_map_id"], episode["case_id"],
-                       str(episode["id"]), rolled)
-    else:
-        rolled = kept["result"]
+        family = suite_runs.MockAgent((run["agent"] or {}).get("config") or {}).family
+        run_result(ctx, run, episode, episode["observation"] or {}, {"outcome": {}}, family,
+                   suite_runs.judge_clients(), suite_runs.MOCK_JUDGES, run_zen=run_zen, load_case=load_case)
+        row = kept()
     return {"run": {"id": str(run["id"]), "number": run["number"]}, "case_id": episode["case_id"],
             "case_kind": episode["case_kind"], "plan_version": plan_row["version"], "plan": plan_row["plan"],
-            "result": rolled}
+            "result": row["result"], "grading_version": row["grading_version"]}
 
 
 def run_cases(ctx, run_id):

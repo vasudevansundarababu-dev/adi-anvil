@@ -15,6 +15,9 @@ DEFAULT = {
     "errored_runs": "Left out if not the model's doing; counted if the model did not finish",
     "headline_reliability": "Passed on every attempt of a case; solved on every attempt beside it",
     "weights": {},
+    # Deterministic grading from the bank's library: a suite is blocked when one decision is right on more than this
+    # share of its cases (the owner's limit, 19-20 Dec). Set here only, never per checks run (principle 10).
+    "constant_answer_limit": 0.5,
     # The enterprise scorecard: each metric defined once, by kind. `source` says which step-result figure it reads.
     "metrics": [
         {

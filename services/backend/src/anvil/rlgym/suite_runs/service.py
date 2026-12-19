@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import (
+    Ctx,
     GymError,
     all_workspaces,
     audit,
@@ -520,6 +521,46 @@ def _grade_stored(c, ws, run, pins, row, transcript, judge_fn, weights):
         )
 
 
+def _library_result(c, ws, run, row, transcript, base, agent_family, clients, version):
+    """For a suite graded from the bank's library, its deterministic grading is the run's official result (the score
+    the run report and SME review show); efficiency stays beside it. Otherwise the eval set's own result."""
+    from anvil.rlgym.zen_grading import service as zen_grading
+
+    got = zen_grading.run_result(Ctx(c, {"id": ws}, None), run, row, transcript, base, agent_family, clients,
+                                 MOCK_JUDGES, version=version)
+    return got or base
+
+
+def complete_pending_judges(c, ws, run, clients=None):
+    """A judged part the judge had not decided is completed later: each case still pending the judge is graded again
+    (as the next grading version) once the judge decides. Returns the number of cases completed."""
+    from anvil.rlgym.zen_grading import service as zen_grading
+
+    if zen_grading.library_pin(c, ws, run["suite_version_id"]) is None:
+        return 0
+    rows = c.execute(
+        """SELECT DISTINCT ON (g.episode_id) g.*, e.observation, e.case_id, e.case_kind, e.id AS eid
+           FROM results.v4_gradings g JOIN results.v4_episodes e ON e.id=g.episode_id
+           WHERE g.run_id=%s ORDER BY g.episode_id, g.grading_version DESC""", (run["id"],)).fetchall()
+    family = MockAgent(run["agent"]["config"]).family
+    done = 0
+    for row in rows:
+        if not (row["outcome"] or {}).get("pending_judge"):
+            continue
+        version = row["grading_version"] + 1
+        episode = {"id": row["eid"], "case_id": row["case_id"], "case_kind": row["case_kind"]}
+        base = {"outcome": {k: v for k, v in row["outcome"].items() if k != "pending_judge"},
+                "checks": row["checks"]}
+        result = _library_result(c, ws, run, episode, row["observation"] or {}, base, family,
+                                 clients or judge_clients(), version)
+        if result is base or result["outcome"].get("pending_judge"):
+            continue
+        _store(c, ws, run, {"id": row["eid"]}, version, result,
+               {**(row["graded_with"] or {}), "completed": "judged part decided"}, run["started_by"])
+        done += 1
+    return done
+
+
 def play_run(run, bridge_factory=None, clients=None):
     """Play and grade every queued episode of one run, then mark it graded."""
     from anvil.rlgym.catalog import dataset_proof
@@ -566,6 +607,9 @@ def play_run(run, bridge_factory=None, clients=None):
                         body["collections"], body["subject"]
                     )
                     result = _grade_stored(c, ws, run, pins, row, transcript, judge_fn, weights)
+                    if not result.get("error"):
+                        result = _library_result(c, ws, run, row, transcript, result, agent.family,
+                                                 clients or judge_clients(), 1)
                 except EpisodeError as failure:
                     state, error = (
                         "errored",
@@ -606,6 +650,7 @@ def play_run(run, bridge_factory=None, clients=None):
                         run["id"],
                     ),
                 )
+            complete_pending_judges(c, ws, run, clients)
             c.execute(
                 "UPDATE results.v4_runs SET state='graded',finished_at=clock_timestamp(),progress=%s "
                 "WHERE id=%s",
@@ -897,6 +942,10 @@ def rescore(ctx, run_id, body, clients=None):
             result = _grade_stored(
                 ctx.c, ctx.ws, run, pins, row, row["observation"], judge_fn, weights
             )
+            if not result.get("error"):
+                result = _library_result(ctx.c, ctx.ws, run, row, row["observation"], result,
+                                         MockAgent(run["agent"]["config"]).family, clients or judge_clients(),
+                                         version)
         else:
             error = row["error"] or {
                 "cause": "harness_error",
