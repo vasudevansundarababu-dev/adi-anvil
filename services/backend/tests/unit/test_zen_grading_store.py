@@ -160,9 +160,13 @@ def test_full_flow(project):
     uniform = [case(f"u{n}") for n in range(4)]
     clean = act(project, "checks", {"dataset_version_id": project["dataset"]},
                 load_cases=lambda ctx, pid, ds: uniform)
-    # Uniform clean cases: Approve is always right, but the dummy still fails the record rule it never does, so
-    # it does not pass; the blocking path itself is covered in test_zen_grading_unit.
-    assert clean["scorable"] == 4 and clean["blocked"] is False
+    # Uniform clean cases: a dummy that always answers Approve gets the decision right on every case, so the
+    # suite is blocked (owner, 20 Dec), even though the dummy passes no case in full.
+    assert clean["scorable"] == 4 and clean["blocked"] is True
+    assert clean["reason"] == "4 of 4 cases share one decision ('Approve'); add other outcomes through a data request."
+    with system_scope(project["ws"]) as c:
+        part = service.suite_part(c, project["ws"], project["pid"], project["dataset"])
+    assert part["ready"] is False and "share one decision" in part["work"][0]["gap"]
     diverse = [case("d1"), case("d2", tax_id=None), case("d3", proof="2026-01-01")]
     receipt = act(project, "checks", {"dataset_version_id": project["dataset"], "constant_answer_limit": 0.5},
                   load_cases=lambda ctx, pid, ds: diverse)

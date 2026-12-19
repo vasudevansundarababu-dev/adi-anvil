@@ -240,7 +240,8 @@ def test_constant_answer_blocks_uniform_data_and_passes_diverse_data():
     # flag the record rule as done so the constant agent is otherwise perfect
     result = checks.constant_answer(PLAN, rules, exp)
     approve = next(a for a in result["answers"] if a["answer"] == "Approve")
-    assert approve["decision_right"] == 6
+    assert approve["decision_right"] == 6 and approve["passed"] == 0, "right decision, but it names nothing"
+    assert result["blocked"] is True, "the owner's rule: same decision right on more than half the cases blocks"
     diverse = [case("d1"), case("d2", tax_id=None), case("d3", proof="2026-01-01"), case("d4", proof=None),
                case("d5", born="2012-01-01", guardian=True), case("d6", born="2012-01-01")]
     report = service.evaluate_dataset(item, PLAN, FACT_MAP, diverse, run_zen())
@@ -260,7 +261,9 @@ def test_constant_answer_blocks_when_the_dummy_passes_too_often():
              "steps": {"1": {"finding": "Complete", "missing": {}}, "2": {"finding": "Approve", "missing": {}}}}
     exp = {f"c{n}": clean for n in range(4)}
     result = checks.constant_answer(PLAN, rules, exp, limit=0.5)
-    assert result["blocked"] is True and '"Approve"' in result["reason"]
+    assert result["blocked"] is True and result["reason"] == (
+        "4 of 4 cases share one decision ('Approve'); add other outcomes through a data request.")
+    assert result["answers"][-1]["passed"] == 4, "cases passed stays as information beside the decision share"
     assert checks.constant_answer(PLAN, rules, exp, limit=1.0)["blocked"] is False
 
 

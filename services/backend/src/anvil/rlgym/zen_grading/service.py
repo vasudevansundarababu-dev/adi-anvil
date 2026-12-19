@@ -17,7 +17,7 @@ from psycopg.types.json import Jsonb
 from anvil.rlgym.catalog import rule_studio_zen
 from anvil.rlgym.common import GymError, audit, require
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.zen_grading import checks, compiler, facts, grader, library, scenario
+from anvil.rlgym.zen_grading import checks, compiler, expressions, facts, grader, library, scenario
 
 ADMIN_ACTIONS = ("intake", "plan", "plan-from-export", "associate", "disassociate", "move", "approve-plan", "approve-sort", "fact-map",
                  "checks", "describe-scenario", "send-data-request", "grade")
@@ -39,6 +39,7 @@ def zen_runner(invoke=None, batch=400):
         return out
 
     run.image = manifest["image"]
+    run.expressions = expressions.zen_expressions(invoke)  # derived facts written as ZEN expressions (data)
     return run
 
 
@@ -84,18 +85,44 @@ def plan_keys(plan):
     return list(dict.fromkeys(k for step in (plan or {}).get("steps", []) for k in step.get("rules", [])))
 
 
-def needed_facts(intake, plan):
+def needed_facts(intake, plan, fmap=None):
+    """Facts the plan's rules read, and facts its finding conditions read. A fact the library defines needs the
+    facts its definition reads, unless the project's fact map gives it a source of its own."""
+    from anvil.rlgym.zen_grading import predicate as P
+
     keys = set(plan_keys(plan)) if plan else None
     needed = collections.defaultdict(list)
     for rule in intake.rules:
         if keys is None or rule.key in keys:
             for fact in rule.facts:
                 needed[fact].append(rule.key)
+    for step in (plan or {}).get("steps", []):
+        for finding in (step.get("finding") or {}).get("rules", []):
+            for cond in finding.get("when", []):
+                for fact in P.facts_of(cond) if isinstance(cond, dict) and "fact" in cond else []:
+                    needed[fact].append(f"step {step.get('key')} finding")
+    # A derived fact the library works out needs the facts it reads.
+    mapped = set(((fmap or {}).get("facts") or {}))
+    for fact in [f for f in list(needed) if f not in mapped]:
+        for dep in _derived_deps(intake, fact, mapped=mapped):
+            needed[dep].append(f"derived fact {fact}")
     return needed
 
 
+def _derived_deps(intake, fact, seen=None, mapped=frozenset()):
+    from anvil.rlgym.zen_grading import predicate as P
+
+    seen = seen or set()
+    item = intake.derived.get(fact)
+    if not item or fact in seen or fact in mapped:
+        return []
+    seen.add(fact)
+    deps = P.facts_of(item["definition"])
+    return deps + [d for dep in deps for d in _derived_deps(intake, dep, seen, mapped)]
+
+
 def _unmapped(intake, plan, fmap):
-    return facts.unmapped(fmap or {"facts": {}}, sorted(needed_facts(intake, plan)))
+    return facts.unmapped(fmap or {"facts": {}}, sorted(needed_facts(intake, plan, fmap)), intake.derived)
 
 
 def blockers(c, ws, project):
@@ -115,16 +142,16 @@ def blockers(c, ws, project):
                          "gap": f"The RL Admin has not approved {words} for the current version."})
     intake = _intake(state["library"])
     plan = state["plan"]["plan"] if state["plan"] else None
-    needed = needed_facts(intake, plan)
     fmap = state["fact_map"]["fact_map"] if state["fact_map"] else {"facts": {}}
-    for fact in facts.unmapped(fmap, sorted(needed)):
+    needed = needed_facts(intake, plan, fmap)
+    for fact in facts.unmapped(fmap, sorted(needed), intake.derived):
         if intake.catalog[fact]["availability"] != "case_data":
             continue  # read from the run: a rule whose run fact has no source is not scored, and is listed
         rules = needed[fact]
         work.append({"name": "Fact map", "field": fact, "status": "Blocked",
                      "gap": f"Case fact {fact} has no source in the fact map (needs a canonical-model field); "
                             f"{len(rules)} rule(s) need it, e.g. {', '.join(rules[:3])}."})
-    for item in facts.check_map(fmap, intake.catalog):
+    for item in facts.check_map(fmap, intake.catalog, intake.derived):
         work.append({"name": "Fact map", "field": item["fact"], "status": "Blocked", "gap": item["problem"]})
     return work
 
@@ -181,7 +208,7 @@ def status(ctx, project):
     compiled = lib["compiled"]
     plan = state["plan"]["plan"] if state["plan"] else None
     fmap = state["fact_map"]["fact_map"] if state["fact_map"] else {"facts": {}}
-    needed = needed_facts(intake, plan)
+    needed = needed_facts(intake, plan, fmap)
     graded = {r.key: r for r in intake.rules}
     keys = plan_keys(plan)
     used = _used_by(ctx.c, ctx.ws, project, set(keys))
@@ -208,7 +235,9 @@ def status(ctx, project):
                       "no_rules": not mine})
     fact_lines = []
     for f in sorted(needed):
-        source = fmap.get("facts", {}).get(f)
+        source = fmap.get("facts", {}).get(f) or (
+            {"from": "library definition", "rule": intake.derived[f]["defined_by"].get("rule_id")}
+            if f in intake.derived else None)
         evidence = intake.catalog[f]["availability"] == "episode_evidence"
         fact_lines.append({
             "fact": f, "label": intake.catalog[f].get("label") or f, "availability": intake.catalog[f]["availability"],
@@ -330,7 +359,8 @@ def _save_plan(ctx, project, body):
     require(state, "CONFLICT", "Read the rule library first.")
     plan = body.get("plan")
     require(isinstance(plan, dict), "VALIDATION_FAILED", "Send the eval plan.")
-    problems = grader.check_plan(plan, set(_intake(state["library"]).all_keys))
+    intake = _intake(state["library"])
+    problems = grader.check_plan(plan, set(intake.all_keys), intake.catalog)
     require(not problems, "VALIDATION_FAILED", "; ".join(problems[:5]))
     source = "authoring" if body.get("source") == "authoring" else "uploaded"
     row = _insert_plan(ctx, project, state["library"]["id"], plan, source)
@@ -458,7 +488,7 @@ def _save_fact_map(ctx, project, body):
     fmap = body.get("fact_map")
     require(isinstance(fmap, dict) and isinstance(fmap.get("facts"), dict), "VALIDATION_FAILED",
             "Send the fact map.")
-    problems = facts.check_map(fmap, _intake(state["library"]).catalog)
+    problems = facts.check_map(fmap, _intake(state["library"]).catalog, _intake(state["library"]).derived)
     require(not problems, "VALIDATION_FAILED", "; ".join(f"{p['fact']}: {p['problem']}" for p in problems[:5]))
     row = ctx.c.execute(
         """INSERT INTO catalog.zen_fact_maps (workspace_id,project_id,fact_map,sha256,actor_id,actor_name)
@@ -501,17 +531,26 @@ def _bank_case(release, case):
     return {"case_id": case["case_id"], "case_kind": kind, "records": records}
 
 
-def _case_inputs(intake, fmap, cases):
-    out = []
+def _case_inputs(intake, fmap, cases, evaluate=None):
+    """Each case's facts: the map's fields, derivations and Setup values, then its derived facts in dependency order
+    (expressions and the library's own definitions). With a party collection named in the map, also once per party."""
+    out, resolving = [], []
+    collection = fmap.get("party_collection")
     for case in cases:
         records = case["records"]
-        parties = records.get("parties") or []
         item = {"case_id": case["case_id"], "case_kind": case["case_kind"],
                 "facts": facts.case_facts(fmap, intake.catalog, records)}
+        resolving.append({"facts": item["facts"], "context": {"records": records}})
+        parties = (records.get(collection) or []) if collection else []
         if len(parties) > 1:
-            item["parties"] = [facts.case_facts(fmap, intake.catalog, records, party={"parties": [p]})
-                               for p in parties]
+            item["parties"] = []
+            for person in parties:
+                narrowed = {**records, collection: [person]}
+                party_facts = facts.case_facts(fmap, intake.catalog, narrowed)
+                item["parties"].append(party_facts)
+                resolving.append({"facts": party_facts, "context": {"records": narrowed}})
         out.append(item)
+    facts.resolve(fmap, intake.catalog, resolving, derived=intake.derived, evaluate=evaluate)
     return out
 
 
@@ -519,7 +558,7 @@ def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CO
     """Solvability, row coverage and the constant-answer check for a list of cases (pure but for ZEN)."""
     rules = {r.key: r for r in intake.rules}
     unmapped = _unmapped(intake, plan, fmap)
-    items = _case_inputs(intake, fmap, cases)
+    items = _case_inputs(intake, fmap, cases, getattr(run_zen, "expressions", None))
     exp = grader.expected(plan, rules, intake.catalog, items, run_zen, many=intake.many, unmapped=set(unmapped))
     used = {k for k in plan_keys(plan) if k in rules}
     rows = {k: compiler.rows_for(rules[k]) for k in sorted(used)}
@@ -615,8 +654,14 @@ def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, 
     then the agent's records item by item, rolled up by grade_v4_case. A rule whose facts have no source in the
     fact map is not scored."""
     rules = {r.key: r for r in intake.rules}
-    item = _case_inputs(intake, fmap, [case])[0]
-    item["episode"] = facts.episode_facts(fmap, intake.catalog, records_by_step, trace)
+    item = _case_inputs(intake, fmap, [case], getattr(run_zen, "expressions", None))[0]
+    episode = facts.episode_facts(fmap, intake.catalog, records_by_step, trace)
+    # Run facts written as expressions (e.g. hours between two trace events) see the run and the case's facts.
+    run_item = {"facts": {**item["facts"], **episode}, "context": {"trace": trace or {}, "steps": records_by_step or {}}}
+    facts.resolve({**fmap, "facts": {k: v for k, v in (fmap.get("facts") or {}).items()
+                                     if (intake.catalog.get(k) or {}).get("availability") == "episode_evidence"}},
+                  intake.catalog, [run_item], evaluate=getattr(run_zen, "expressions", None))
+    item["episode"] = {k: v for k, v in run_item["facts"].items() if k not in item["facts"] or k in episode}
     exp = grader.expected(plan, rules, intake.catalog, [item], run_zen, many=intake.many,
                           unmapped=set(_unmapped(intake, plan, fmap)))[case["case_id"]]
     rolled = grader.grade_case(plan, rules, exp, records_by_step, judge=judge, efficiency=efficiency,

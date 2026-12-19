@@ -21,7 +21,8 @@ import { Failure, Loading, useData, useGym } from './ui';
  * RL Admin judges each one. Rules come only from the library (Authoring); nothing here creates or edits a rule. */
 
 type Predicate = Record<string, unknown> | null;
-type Finding = { rules: { when: { status: string; scope?: string }[]; value: string }[]; otherwise: string };
+type FindingCondition = { status?: string; scope?: string; fact?: string; op?: string; value?: unknown };
+type Finding = { rules: { when: FindingCondition[]; value: string }[]; otherwise: string };
 type Step = { key: string; name?: string; rules: string[]; finding: Finding; outcome?: boolean; asks?: string | null;
   graded: number; judged: number; no_rules: boolean };
 type RuleLine = {
@@ -42,7 +43,7 @@ type CheckReceipt = {
   coverage: CoverageLine[]; rule_coverage: { rule: string; kind: string; cases: number; rows_reached: number; rows: number }[];
   data_request: { rule: string; row: number; need: string }[];
   constant_answer: { limit: number; blocked: boolean; reason: string | null;
-    answers: { answer: string; passed: number; decision_right: number; mean_score: number; cases: number }[] };
+    answers: { answer: string; passed: number; decision_right: number; share?: number; mean_score: number; cases: number }[] };
 };
 type Status = {
   library: null | { library_id: string; schema_version: string; fact_catalog: string; graded: number; ungraded: number;
@@ -141,7 +142,8 @@ export function LibraryGrading({ project }: { project: string }) {
 }
 
 function findingText(step: Step) {
-  const parts = step.finding.rules.map((r) => `${r.value} when ${r.when.map((w) => w.status.replace(/_/g, ' ')).join(' and ')}`);
+  const parts = step.finding.rules.map((r) => `${r.value} when ${r.when.map((w) => (w.fact
+    ? words(w as Predicate) : (w.status ?? '').replace(/_/g, ' '))).join(' and ')}`);
   return [...parts, `otherwise ${step.finding.otherwise}`].join(' · ');
 }
 
@@ -359,12 +361,14 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
       {s.checks_stale && <Message kind="warning" title={`These results ran on eval plan v${check.plan_version}; the plan is now v${s.plan_version}. Run the checks again before making a suite.`} />}
       <Message kind={check.constant_answer.blocked ? 'error' : 'information'}
         title={check.constant_answer.blocked ? `Suite blocked: ${check.constant_answer.reason}`
-          : `Constant-answer check passed (limit ${Math.round(check.constant_answer.limit * 100)}%). ${check.solvability.scorable} of ${check.solvability.cases.length} cases fully scorable. Eval plan v${check.plan_version}.`} />
+          : `Constant-answer check passed: no single decision is right on more than ${Math.round(check.constant_answer.limit * 100)}% of cases. ${check.solvability.scorable} of ${check.solvability.cases.length} cases fully scorable. Eval plan v${check.plan_version}.`} />
       <Table title="Constant answers" emptyText="No outcome values."
         rows={check.constant_answer.answers.map((a) => ({ id: a.answer, values: { answer: a.answer,
-          right: `${a.decision_right} / ${a.cases}`, passed: `${a.passed} / ${a.cases}`, score: a.mean_score.toFixed(2) } }))}
-        columns={[{ id: 'answer', label: 'Always answers' }, { id: 'right', label: 'Decision right' },
-          { id: 'passed', label: 'Cases passed' }, { id: 'score', label: 'Mean score', number: true }]} />
+          right: `${a.decision_right} / ${a.cases} (${Math.round((a.share ?? a.decision_right / (a.cases || 1)) * 100)}%)`,
+          passed: `${a.passed} / ${a.cases}`, score: a.mean_score.toFixed(2) } }))}
+        columns={[{ id: 'answer', label: 'Always decides' }, { id: 'right', label: 'Decision right (the check)' },
+          { id: 'passed', label: 'Cases passed in full (information)' }, { id: 'score', label: 'Mean score (information)', number: true }]}
+        note="A suite is blocked when one decision is right on more than the limit of its cases: the data is too uniform." />
       <Table title="Rule coverage from cases" emptyText="No graded rules."
         rows={check.rule_coverage.map((r) => ({ id: r.rule, values: { rule: r.rule, kind: r.kind, cases: r.cases,
           rows: `${r.rows_reached} / ${r.rows}`, reached: r.cases ? 'Reached' : 'No case' } }))}

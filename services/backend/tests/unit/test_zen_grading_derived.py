@@ -1,0 +1,172 @@
+"""Derived facts as data (ZEN expressions over the case), chained facts, findings on fact values, the party
+collection and the business-day calendar: what lets a new use case need screens and data only, no code.
+
+The ZEN tests run the RL Gym's own pinned offline verifier image (no network) and skip without it.
+"""
+
+import copy
+import json
+import pathlib
+
+import pytest
+from zen_grading_fixture import CATALOG, FACT_MAP, LIBRARY, PLAN, REQUIREMENTS, case, zen_available
+
+from anvil.rlgym.zen_grading import expressions, facts, grader, library
+
+needs_zen = pytest.mark.skipif(not zen_available(), reason="The offline ZEN verifier image is not built here")
+FIXTURE = json.loads((pathlib.Path(__file__).parent / "fixtures/zen_grading_aggregate_facts.json").read_text())
+
+
+def _catalog(ids, availability="case_data"):
+    expected = FIXTURE["expected"]
+    kind = {bool: "boolean", int: "number", float: "number"}
+    return {f: {"id": f, "type": kind.get(type(expected[f]), "string"), "availability": availability} for f in ids}
+
+
+@needs_zen
+def test_aggregate_facts_from_the_canonical_map_are_data_not_code():
+    """At least 16 of the derived facts the library session mapped to aml@5 and kyc@3/4 fields (sums, ratios, groups per
+    person and business day, periods, business days) are worked out from ZEN expressions in the fact map."""
+    case_ids = list(FIXTURE["facts"])
+    assert len(case_ids) >= 16
+    catalog = _catalog(case_ids)
+    fmap = {"calendar": FIXTURE["calendar"],
+            "facts": {f: {"from": "expression", "expression": e} for f, e in FIXTURE["facts"].items()}}
+    assert facts.check_map(fmap, catalog) == []
+    item = {"facts": {}, "context": {"records": FIXTURE["records"]}}
+    errors = facts.resolve(fmap, catalog, [item], evaluate=expressions.zen_expressions())
+    assert errors == []
+    for fact in case_ids:
+        want, got = FIXTURE["expected"][fact], item["facts"].get(fact)
+        assert got == pytest.approx(want, rel=1e-4) if isinstance(want, (int, float)) and not isinstance(want, bool) \
+            else got == want, fact
+
+
+@needs_zen
+def test_time_between_trace_events_is_a_run_fact_expression():
+    catalog = _catalog(FIXTURE["run_facts"], "episode_evidence")
+    fmap = {"facts": {f: {"from": "expression", "expression": e} for f, e in FIXTURE["run_facts"].items()}}
+    item = {"facts": {}, "context": {"trace": FIXTURE["trace"], "steps": FIXTURE["steps"]}}
+    facts.resolve(fmap, catalog, [item], evaluate=expressions.zen_expressions())
+    assert item["facts"]["agent_hours_to_aml_referral"] == 24
+
+
+@needs_zen
+def test_a_failing_expression_leaves_only_its_fact_unknown():
+    catalog = {"a": {"type": "number", "availability": "case_data"}, "b": {"type": "number", "availability": "case_data"}}
+    fmap = {"facts": {"a": {"from": "expression", "expression": "records.nothing[0].x / 0"},
+                      "b": {"from": "expression", "expression": "len(records.rows)"}}}
+    item = {"facts": {}, "context": {"records": {"rows": [1, 2]}}}
+    facts.resolve(fmap, catalog, [item], evaluate=expressions.zen_expressions())
+    assert item["facts"] == {"b": 2}
+
+
+def _fake_evaluate(jobs):
+    """Stand-in for ZEN in the pure tests: expressions here are 'facts.<x> + n' only."""
+    out = []
+    for job in jobs:
+        values = {}
+        for key, expression in job["expressions"].items():
+            name, _, n = expression.removeprefix("facts.").partition(" + ")
+            if name in job["context"]["facts"]:
+                values[key] = job["context"]["facts"][name] + int(n)
+        out.append({"values": values, "errors": {}})
+    return out
+
+
+def test_chained_facts_run_in_dependency_order_and_cycles_are_refused():
+    catalog = {k: {"type": "number", "availability": "case_data"} for k in ("base", "one", "two", "three")}
+    fmap = {"facts": {"base": {"from": "setup", "value": 1},
+                      "three": {"from": "expression", "expression": "facts.two + 1"},
+                      "one": {"from": "expression", "expression": "facts.base + 1"},
+                      "two": {"from": "expression", "expression": "facts.one + 1"}}}
+    layers, cycle = facts.chain_order(fmap, catalog)
+    assert layers == [["one"], ["two"], ["three"]] and cycle is None
+    item = {"facts": facts.case_facts(fmap, catalog, {}), "context": {}}
+    facts.resolve(fmap, catalog, [item], evaluate=_fake_evaluate)
+    assert item["facts"] == {"base": 1, "one": 2, "two": 3, "three": 4}
+    loop = copy.deepcopy(fmap)
+    loop["facts"]["one"]["expression"] = "facts.three + 1"
+    problems = facts.check_map(loop, catalog)
+    assert any("cycle" in p["problem"] and "one" in p["problem"] for p in problems)
+    with pytest.raises(facts.FactMapError):
+        facts.resolve(loop, catalog, [item], evaluate=_fake_evaluate)
+
+
+def test_library_derived_facts_are_worked_out_without_a_map_entry():
+    lib = copy.deepcopy(LIBRARY)
+    cat = copy.deepcopy(CATALOG)
+    cat["facts"].append({"id": "minor_without_guardian", "type": "boolean", "availability": "case_data"})
+    lib["derived_facts"] = [{"id": "minor_without_guardian", "type": "boolean", "defined_by": {"rule_id": "R-GUARDIAN",
+                             "version": 1}, "definition": {"all": [{"fact": "applicant_age", "op": "lt", "value": 18},
+                                                                   {"fact": "guardian_present", "op": "eq", "value": False}]}}]
+    intake = library.read(lib, cat, REQUIREMENTS)
+    assert set(intake.derived) == {"minor_without_guardian"}
+    assert facts.unmapped(FACT_MAP, ["minor_without_guardian"], intake.derived) == []
+    known = {"facts": facts.case_facts(FACT_MAP, intake.catalog, case("c", born="2012-01-01", guardian=True)["records"]),
+             "context": {}}
+    unknown = {"facts": facts.case_facts(FACT_MAP, intake.catalog, case("d", born="2012-01-01")["records"]),
+               "context": {}}
+    facts.resolve(FACT_MAP, intake.catalog, [known, unknown], derived=intake.derived)
+    assert known["facts"]["minor_without_guardian"] is False
+    assert "minor_without_guardian" not in unknown["facts"], "a definition that can't be decided gives no value"
+
+
+def test_calendar_and_party_collection_are_checked_settings():
+    catalog = {f["id"]: f for f in CATALOG["facts"]}
+    bad = {**FACT_MAP, "calendar": {"holidays": ["not a date"], "weekend": [8]}, "party_collection": ""}
+    problems = {p["problem"] for p in facts.check_map(bad, catalog)}
+    assert any("Holiday" in p for p in problems) and any("Weekend" in p for p in problems)
+    assert any("collection" in p for p in problems)
+    days = expressions.calendar_context({"from": "2026-11-23", "to": "2026-11-29", "holidays": ["2026-11-26"]})
+    assert len(days["business_days"]) == 4, "Mon to Fri less the holiday"
+
+
+def test_party_collection_comes_from_the_map():
+    from anvil.rlgym.zen_grading import service
+
+    intake = library.read(LIBRARY, CATALOG, REQUIREMENTS)
+    records = case("c")["records"]
+    records["people"] = [{"tax_id": "1", "born_on": "1990-01-01"}, {"tax_id": None, "born_on": "2012-01-01"}]
+    without = service._case_inputs(intake, FACT_MAP, [{"case_id": "c", "case_kind": "adult", "records": records}])[0]
+    assert "parties" not in without, "no party collection named: rules are checked once per case"
+    named = service._case_inputs(intake, {**FACT_MAP, "party_collection": "people"},
+                                 [{"case_id": "c", "case_kind": "adult", "records": records}])[0]
+    assert [p.get("applicant_age") for p in named["parties"]] == [36, 14]
+
+
+@needs_zen
+def test_a_finding_can_read_a_fact_value():
+    from anvil.rlgym.zen_grading import service
+
+    intake = library.read(LIBRARY, CATALOG, REQUIREMENTS)
+    plan = copy.deepcopy(PLAN)
+    plan["steps"][1]["finding"]["rules"].insert(0, {"when": [{"fact": "applicant_age", "op": "lt", "value": 18}],
+                                                    "value": "Refer a minor"})
+    assert grader.check_plan(plan, set(intake.all_keys), intake.catalog) == []
+    bad = copy.deepcopy(plan)
+    bad["steps"][1]["finding"]["rules"][0]["when"][0]["fact"] = "nope"
+    assert grader.check_plan(bad, set(intake.all_keys), intake.catalog)
+    rules = {r.key: r for r in intake.rules}
+    items = service._case_inputs(intake, FACT_MAP, [case("minor", born="2012-01-01", guardian=True), case("adult")])
+    exp = grader.expected(plan, rules, intake.catalog, items, service.zen_runner(), many=intake.many)
+    assert exp["minor"]["steps"]["2"]["finding"] == "Refer a minor"
+    assert exp["adult"]["steps"]["2"]["finding"] == "Approve"
+    assert "applicant_age" in service.needed_facts(intake, plan)
+
+
+def test_a_mapped_derived_fact_does_not_need_its_definition_inputs():
+    from anvil.rlgym.zen_grading import service
+
+    lib = copy.deepcopy(LIBRARY)
+    cat = copy.deepcopy(CATALOG)
+    cat["facts"] += [{"id": "flag", "type": "boolean", "availability": "case_data"},
+                     {"id": "hidden_input", "type": "boolean", "availability": "case_data"}]
+    lib["derived_facts"] = [{"id": "flag", "type": "boolean", "defined_by": {"rule_id": "R-FLAG", "version": 1},
+                             "definition": {"fact": "hidden_input", "op": "eq", "value": True}}]
+    plan = copy.deepcopy(PLAN)
+    plan["steps"][1]["finding"]["rules"].insert(0, {"when": [{"fact": "flag", "op": "eq", "value": True}], "value": "X"})
+    intake = library.read(lib, cat, REQUIREMENTS)
+    assert "hidden_input" in service.needed_facts(intake, plan), "the library's definition is used: its input is needed"
+    mapped = {**FACT_MAP, "facts": {**FACT_MAP["facts"], "flag": {"from": "setup", "value": False}}}
+    assert "hidden_input" not in service.needed_facts(intake, plan, mapped), "the map gives it a source of its own"

@@ -13,8 +13,9 @@ Rule statuses (final): satisfied, not_satisfied, not_applicable, missing_informa
 rule needs is not in the case: the agent must ask for it, naming it). A record or action rule whose
 missing fact is the agent's own evidence is not_satisfied: the agent did not record or do it.
 
-Findings are ZEN tables too: inputs are the counts of each status in the step (or the whole case),
-rows are the plan's finding rules in order, first match wins.
+Findings are ZEN tables too: inputs are the counts of each status in the step (or the whole case) and, where a
+finding rule says so, the value of a case fact ({"fact": "computed_rating", "op": "eq", "value": "high"}); rows are the
+plan's finding rules in order, first match wins. A condition on a fact with no value does not hold.
 
 The agent's step record (its output for the step): {"finding": "...", "rules": {rule_id: status},
 "asked_for": [{"rule_id": ..., "fact": ...} or "<rule id or fact id>"], "facts": {...}}.
@@ -37,7 +38,11 @@ class PlanError(ValueError):
     pass
 
 
-def check_plan(plan, rule_keys):
+def _is_fact_cond(cond):
+    return isinstance(cond, dict) and "fact" in cond
+
+
+def check_plan(plan, rule_keys, catalog=None):
     problems = []
     steps = plan.get("steps") or []
     if not steps:
@@ -53,8 +58,14 @@ def check_plan(plan, rule_keys):
             problems.append(f"Step {step.get('key')}: the finding needs an 'otherwise' value.")
         for rule in finding.get("rules", []):
             for cond in rule.get("when", []):
-                if cond.get("status") not in FINAL or cond.get("scope", "step") not in SCOPES:
-                    problems.append(f"Step {step.get('key')}: a finding condition is not a status and scope.")
+                if _is_fact_cond(cond):
+                    try:
+                        P.check(cond, catalog)
+                    except P.PredicateError as error:
+                        problems.append(f"Step {step.get('key')}: a finding condition on a fact: {error}")
+                elif cond.get("status") not in FINAL or cond.get("scope", "step") not in SCOPES:
+                    problems.append(f"Step {step.get('key')}: a finding condition is not a status and scope, "
+                                    "or a fact comparison.")
         if step.get("asks") not in (None, "step", "case"):
             problems.append(f"Step {step.get('key')}: asks must be step, case or empty.")
     return problems
@@ -84,20 +95,32 @@ def counts(statuses, conds_fields, step_rules):
     return out
 
 
-def finding_table(step):
+def finding_table(step, many=frozenset()):
     nid = "f_" + re.sub(r"[^A-Za-z0-9]", "_", str(step["key"]))
     finding = step.get("finding") or {}
     fields = {}
+    columns = []  # (name, field)
     for rule in finding.get("rules", []):
-        for cond in rule.get("when", []):
-            fields[_count_field(cond)] = cond
-    names = list(fields)
-    inputs = [{"id": f"{nid}_i{j}", "name": name, "field": f"{nid}.{name}"} for j, name in enumerate(names)]
+        for n, cond in enumerate(rule.get("when", [])):
+            if _is_fact_cond(cond):
+                column = (f"fact {cond['fact']}", f"facts.{cond['fact']}")
+            else:
+                fields[_count_field(cond)] = cond
+                column = (_count_field(cond), f"{nid}.{_count_field(cond)}")
+            if column not in columns:
+                columns.append(column)
+    names = [c[0] for c in columns]
+    inputs = [{"id": f"{nid}_i{j}", "name": name, "field": path} for j, (name, path) in enumerate(columns)]
     rows = []
     for k, rule in enumerate(finding.get("rules", [])):
         cells = {f"{nid}_i{j}": "" for j in range(len(names))}
         for cond in rule.get("when", []):
-            cells[f"{nid}_i{names.index(_count_field(cond))}"] = f">= {int(cond.get('min', 1))}"
+            if _is_fact_cond(cond):
+                cell = f"{nid}_i{names.index('fact ' + cond['fact'])}"
+                text = P.cell(cond, many)
+                cells[cell] = f"({cells[cell]}) and ({text})" if cells[cell] else text
+            else:
+                cells[f"{nid}_i{names.index(_count_field(cond))}"] = f">= {int(cond.get('min', 1))}"
         rows.append({"_id": f"{nid}_{k}", **cells, f"{nid}_o": json.dumps(rule["value"])})
     rows.append({"_id": f"{nid}_d", **{f"{nid}_i{j}": "" for j in range(len(names))},
                  f"{nid}_o": json.dumps(finding.get("otherwise"))})
@@ -196,14 +219,14 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
             statuses[key] = {"status": worst["status"], "row": worst["row"], "facts": sorted(
                 {f for p in per if p["status"] == "missing_information" for f in p["facts"]} or set(worst["facts"])),
                 "kind": rule.kind, "rows_hit": sorted({p["row"] for p in per if p["row"]})}
-        out[c["case_id"]] = {"case_kind": c.get("case_kind"), "rules": statuses}
+        out[c["case_id"]] = {"case_kind": c.get("case_kind"), "rules": statuses, "facts": c.get("facts", {})}
     # finding tables: one ZEN run over all cases
-    tables = [finding_table(step) for step in plan["steps"]]
+    tables = [finding_table(step, many) for step in plan["steps"]]
     fmodel = compiler.jdm([t[0] for t in tables])
     finputs = []
     for c in cases:
         statuses = out[c["case_id"]]["rules"]
-        row = {}
+        row = {"facts": {k: v for k, v in out[c["case_id"]]["facts"].items()}}
         for step, (node, fields) in zip(plan["steps"], tables):
             row[node["id"]] = counts(statuses, fields, set(step.get("rules", [])))
         finputs.append(row)

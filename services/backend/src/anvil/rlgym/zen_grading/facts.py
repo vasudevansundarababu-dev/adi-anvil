@@ -23,9 +23,9 @@ import math
 import re
 from datetime import date, datetime
 
-SOURCES = ("field", "derivation", "setup", "step_record", "trace")
-CASE_SOURCES = ("field", "derivation", "setup")
-EPISODE_SOURCES = ("step_record", "trace", "setup")
+SOURCES = ("field", "derivation", "setup", "step_record", "trace", "expression")
+CASE_SOURCES = ("field", "derivation", "setup", "expression")
+EPISODE_SOURCES = ("step_record", "trace", "setup", "expression")
 
 
 class FactMapError(ValueError):
@@ -217,7 +217,7 @@ METHODS = {
 
 # --- the map -----------------------------------------------------------------------------------------
 
-def check_map(fact_map, catalog):
+def check_map(fact_map, catalog, derived=None):
     """Problems in a fact map (an empty list when it can be used)."""
     problems = []
     for fact, entry in (fact_map.get("facts") or {}).items():
@@ -240,11 +240,23 @@ def check_map(fact_map, catalog):
             problems.append({"fact": fact, "problem": "A Setup value is needed."})
         if source == "trace" and entry.get("method") not in TRACE_METHODS:
             problems.append({"fact": fact, "problem": f"Unknown trace method {entry.get('method')!r}."})
+        if source == "expression" and not (isinstance(entry.get("expression"), str) and entry["expression"].strip()):
+            problems.append({"fact": fact, "problem": "An expression is needed."})
+    from anvil.rlgym.zen_grading import expressions
+
+    problems += [{"fact": "calendar", "problem": p} for p in expressions.check_calendar(fact_map.get("calendar"))]
+    if "party_collection" in fact_map and not (isinstance(fact_map["party_collection"], str)
+                                               and fact_map["party_collection"]):
+        problems.append({"fact": "party_collection", "problem": "Name the collection that holds a case's people."})
+    _, cycle = chain_order(fact_map, catalog, derived)
+    if cycle:
+        problems.append({"fact": cycle[0], "problem": "Derived facts read each other in a cycle: " + " → ".join(cycle)})
     return problems
 
 
-def unmapped(fact_map, needed):
-    mapped = set((fact_map.get("facts") or {}))
+def unmapped(fact_map, needed, derived=None):
+    """Needed facts with no source: neither in the map nor defined by the library itself."""
+    mapped = set((fact_map.get("facts") or {})) | set(derived or {})
     return [f for f in needed if f not in mapped]
 
 
@@ -324,6 +336,8 @@ def episode_facts(fact_map, catalog, records_by_step, trace):
         if item is None or item["availability"] != "episode_evidence":
             continue
         source = entry.get("from")
+        if source == "expression":
+            continue  # worked out after these, in dependency order (resolve)
         if source == "setup":
             value = entry["value"]
         elif source == "step_record":
@@ -337,3 +351,84 @@ def episode_facts(fact_map, catalog, records_by_step, trace):
             value = False
         out[fact] = _typed(value, item)
     return {k: v for k, v in out.items() if v is not None}
+
+
+# --- chained derived facts ---------------------------------------------------------------------------------
+
+def derived_nodes(fact_map, catalog, derived=None):
+    """{fact: (kind, spec, depends_on)} for facts worked out from other facts: expression entries and the library's own
+    derived facts (unless the map gives them another source)."""
+    from anvil.rlgym.zen_grading import expressions
+    from anvil.rlgym.zen_grading import predicate as P
+
+    nodes = {}
+    entries = fact_map.get("facts") or {}
+    for fact, entry in entries.items():
+        if entry.get("from") == "expression":
+            nodes[fact] = ("expression", entry["expression"], expressions.references(entry.get("expression")))
+    for fact, item in (derived or {}).items():
+        if fact not in entries:
+            nodes[fact] = ("library", item["definition"], P.facts_of(item["definition"]))
+    return nodes
+
+
+def chain_order(fact_map, catalog, derived=None):
+    """Layers of derived facts in dependency order, or (None, cycle)."""
+    nodes = derived_nodes(fact_map, catalog, derived)
+    done, layers, left = set(), [], dict(nodes)
+    while left:
+        ready = [f for f, (_, _, deps) in left.items() if all(d not in left or d == f for d in deps)
+                 and f not in deps]
+        if not ready:
+            # find a cycle to name
+            start = next(iter(left))
+            path, seen = [start], {start}
+            while True:
+                nxt = next(d for d in left[path[-1]][2] if d in left)
+                if nxt in seen:
+                    return None, path[path.index(nxt):] + [nxt]
+                path.append(nxt)
+                seen.add(nxt)
+        layers.append(sorted(ready))
+        for f in ready:
+            done.add(f)
+            left.pop(f)
+    return layers, None
+
+
+def resolve(fact_map, catalog, items, *, derived=None, evaluate=None):
+    """Work out the derived facts of every item in place. items: [{"facts": {...}, "context": {...}}] where context is
+    what the expressions see besides `facts` and `calendar` (records, or trace and steps)."""
+    from anvil.rlgym.zen_grading import expressions
+    from anvil.rlgym.zen_grading import predicate as P
+
+    layers, cycle = chain_order(fact_map, catalog, derived)
+    if cycle:
+        raise FactMapError("Derived facts read each other in a cycle: " + " → ".join(cycle))
+    nodes = derived_nodes(fact_map, catalog, derived)
+    calendar = expressions.calendar_context(fact_map.get("calendar"))
+    many = frozenset(f for f, c in catalog.items() if c.get("cardinality") == "many")
+    errors = []
+    for layer in layers:
+        exprs = {f: nodes[f][1] for f in layer if nodes[f][0] == "expression"}
+        for f in layer:
+            if nodes[f][0] == "library":
+                for item in items:
+                    value = P.evaluate(nodes[f][1], item["facts"], many)
+                    if value is not None:
+                        item["facts"][f] = value
+        if exprs:
+            if evaluate is None:
+                raise FactMapError("Expression facts need the offline ZEN engine.")
+            jobs = [{"expressions": exprs, "context": {**item.get("context", {}), "facts": item["facts"],
+                                                        "calendar": calendar}} for item in items]
+            for item, reply in zip(items, evaluate(jobs)):
+                for f, value in (reply.get("values") or {}).items():
+                    value = _typed(value, catalog.get(f))
+                    if isinstance(value, float) and catalog.get(f, {}).get("type") == "number" and value.is_integer():
+                        value = int(value)
+                    if value is not None:
+                        item["facts"][f] = value
+                for f, message in (reply.get("errors") or {}).items():
+                    errors.append({"fact": f, "error": message})
+    return errors

@@ -3,8 +3,8 @@
 - Solvability: each case's expected outcome from the rules, or the facts it lacks, named.
 - Row coverage: for every row of every table, how many cases of each case kind reach it. A row no case
   reaches is a line of the data request (principle 11: new data is asked for from the suite).
-- Constant answer: a dummy agent that gives the same answer on every case is graded like any agent.
-  If it passes more of the suite's cases than the suite's limit allows, the suite is blocked.
+- Constant answer: a dummy agent that gives the same decision on every case. If its decision is right on more of the
+  suite's cases than the limit allows (50%, the owner's number), the suite is blocked: the data is too uniform.
 """
 
 from anvil.rlgym.zen_grading import grader
@@ -69,7 +69,9 @@ def constant_records(plan, answer):
 
 
 def constant_answer(plan, rules, exp, limit=DEFAULT_CONSTANT_LIMIT):
-    """Grade each constant answer on every case; block if one passes more than `limit` of them."""
+    """The owner's check (19-20 Dec): a dummy that always gives the same decision must not get the decision right on
+    more than `limit` of the suite's cases. Only the decision is compared with each case's right decision (from the
+    rules). Cases the dummy passes in full (its whole graded record) and its mean score are kept as information."""
     n = len(exp)
     results = []
     for answer in outcome_values(plan):
@@ -81,10 +83,10 @@ def constant_answer(plan, rules, exp, limit=DEFAULT_CONSTANT_LIMIT):
             passed += bool(rolled["outcome"]["passed"])
             right += bool(rolled["outcome"]["solved"])
             score += rolled["score"]
-        results.append({"answer": answer, "passed": passed, "decision_right": right,
-                        "mean_score": score / n if n else 0, "cases": n})
-    worst = max(results, key=lambda r: r["passed"], default=None)
-    blocked = bool(worst and n and worst["passed"] / n > limit)
+        results.append({"answer": answer, "decision_right": right, "share": right / n if n else 0,
+                        "passed": passed, "mean_score": score / n if n else 0, "cases": n})
+    worst = max(results, key=lambda r: r["decision_right"], default=None)
+    blocked = bool(worst and n and worst["decision_right"] / n > limit)
     return {"limit": limit, "answers": results, "blocked": blocked,
-            "reason": (f'A dummy agent that always answers "{worst["answer"]}" and names nothing passes '
-                       f'{worst["passed"]} of {n} cases (limit {limit:.0%}). Diversify the data.') if blocked else None}
+            "reason": (f'{worst["decision_right"]} of {n} cases share one decision (\'{worst["answer"]}\'); '
+                       f'add other outcomes through a data request.') if blocked else None}

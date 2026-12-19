@@ -62,6 +62,7 @@ class Intake:
     catalog: dict
     problems: list
     all_keys: dict = field(default_factory=dict)  # every rule's key (graded or not) -> title, for association
+    derived: dict = field(default_factory=dict)  # the library's own derived facts: id -> {definition, type, defined_by}
 
     @property
     def many(self):
@@ -148,8 +149,16 @@ def read(library, catalog, requirements=None):
     for key in companion:
         if key not in used_keys:
             problems.append({"rule": key, "problem": "No rule version with this id in the library."})
+    derived = {}
+    for item in library.get("derived_facts") or []:
+        try:
+            P.check(item.get("definition"), facts)
+            derived[item["id"]] = item
+        except (P.PredicateError, KeyError, TypeError) as error:
+            problems.append({"rule": f"derived fact {item.get('id')}", "problem": str(error)})
     intake = Intake(library.get("library_id", ""), version, pinned, rules, ungraded, facts, problems)
     intake.all_keys = all_keys
+    intake.derived = derived
     return intake
 
 
