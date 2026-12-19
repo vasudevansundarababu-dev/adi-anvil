@@ -56,6 +56,7 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
       projects: 'Projects',
       runs: 'Runs',
       admin: 'Admin',
+      'suite-runs': 'Graded case',
     };
     const first = parts[0] ?? 'home';
     const page = [names[first] ?? 'Not found', parts[1] && first !== 'admin' ? parts[1] : '']

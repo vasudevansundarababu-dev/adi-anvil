@@ -242,6 +242,11 @@ def status(ctx, project):
         "scenario_facts": scenario.allowed_facts(intake, set(keys)),
         "blockers": blockers(ctx.c, ctx.ws, project),
         "checks": check["receipt"] if check else None,
+        "checks_stale": bool(check and state["plan"] and str(check["plan_id"]) != str(state["plan"]["id"])),
+        "datasets": [{"id": str(r["id"]), "version": r["version"], "cases": len(r["document"].get("cases", []))}
+                     for r in ctx.c.execute(
+                         """SELECT id, version, document FROM catalog.dataset_versions WHERE workspace_id=%s
+                            AND project_id=%s ORDER BY version DESC""", (ctx.ws, project)).fetchall()],
         "constant_answer_limit": checks.DEFAULT_CONSTANT_LIMIT,
         "constant_answer_limit_note": "The owner's limit (19 Dec): 50%. It is the scoring-profile default and is set per suite.",
     }
@@ -474,14 +479,17 @@ def _ready_state(ctx, project):
 
 def _dataset_cases(ctx, project, dataset_version_id):
     """[{case_id, case_kind, records}] for a saved dataset version, read from the bank like Data Studio does."""
-    from anvil.rlgym.catalog import datasets
-
     row = ctx.c.execute(
-        "SELECT document FROM catalog.dataset_versions WHERE workspace_id=%s AND project_id=%s AND id=%s",
+        "SELECT document, sha256 FROM catalog.dataset_versions WHERE workspace_id=%s AND project_id=%s AND id=%s",
         (ctx.ws, project, dataset_version_id),
     ).fetchone()
     require(row, "NOT_FOUND", "No such dataset version")
-    release, _ = datasets.project_scope(ctx, project)
+    require(jcs_sha256(row["document"]) == row["sha256"].strip(), "HASH_MISMATCH",
+            "The dataset version failed verification")
+    # The dataset version pins the bank release its cases come from (as a suite's pin does); each case is read there
+    # and checked against the bank's own fingerprint.
+    release = (row["document"].get("bank") or {}).get("release_id")
+    require(release, "CONFLICT", "This dataset version names no bank release.")
     return [_bank_case(release, case) for case in row["document"]["cases"]]
 
 
@@ -657,7 +665,7 @@ def episode_grading(ctx, run_id, episode_id, *, run_zen=None, load_case=None):
     from anvil.rlgym.judge import families
     from anvil.rlgym.suites.dataset_suite import dataset_pin
 
-    require(ctx.actor.profile in ("admin", "rl_engineer", "sme"), "FORBIDDEN", "RL Admin, RL Engineer or SME only")
+    ctx.actor.require_person()  # read-only: any member may open it, as SME review does
     run = ctx.c.execute("SELECT * FROM results.v4_runs WHERE workspace_id=%s AND id=%s", (ctx.ws, run_id)).fetchone()
     require(run, "NOT_FOUND", "No such run")
     episode = ctx.c.execute("SELECT * FROM results.v4_episodes WHERE run_id=%s AND id=%s AND kind='case'",
@@ -698,7 +706,7 @@ def run_cases(ctx, run_id):
     """The cases of a run whose suite is graded from the bank's library (empty when it is not)."""
     from anvil.rlgym.suites.dataset_suite import dataset_pin
 
-    require(ctx.actor.profile in ("admin", "rl_engineer", "sme"), "FORBIDDEN", "RL Admin, RL Engineer or SME only")
+    ctx.actor.require_person()  # read-only: any member may open it, as SME review does
     run = ctx.c.execute("SELECT * FROM results.v4_runs WHERE workspace_id=%s AND id=%s", (ctx.ws, run_id)).fetchone()
     require(run, "NOT_FOUND", "No such run")
     pin = (dataset_pin(ctx.c, ctx.ws, run["suite_version_id"]) or {}).get("suite", {}).get("constant answer")

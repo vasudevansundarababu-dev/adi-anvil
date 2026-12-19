@@ -54,7 +54,8 @@ type Status = {
   changes?: { action: string; rule_key: string; from_step: string | null; to_step: string | null; actor_name: string;
     created_at: string; version: number }[];
   facts?: FactLine[]; scenario_facts?: ScenarioFact[];
-  blockers?: { name: string; field?: string; gap: string }[] | null; checks?: CheckReceipt | null;
+  blockers?: { name: string; field?: string; gap: string }[] | null; checks?: CheckReceipt | null; checks_stale?: boolean;
+  datasets?: { id: string; version: number; cases: number }[];
   constant_answer_limit?: number; constant_answer_limit_note?: string;
 };
 type ViewProps = { s: Status; admin: boolean; busy: boolean; act: (action: string, body: unknown) => Promise<unknown> };
@@ -114,7 +115,7 @@ export function LibraryGrading({ project }: { project: string }) {
   }
 
   const current = VIEWS.find((v) => v.id === view) ?? VIEWS[0];
-  return <section aria-label="Evals from the rule library">
+  return <section aria-label="Evals from the rule library" style={{ minWidth: 0, maxWidth: '100%' }}>
     <Failure error={failure} />
     <Loading data={status.data} error={status.error}>{() => {
       const s = status.data as Status;
@@ -124,6 +125,8 @@ export function LibraryGrading({ project }: { project: string }) {
         tabs={VIEWS.map((v) => ({ id: v.id, label: v.label, mark: v.id === 'run' ? 'read_only' as const
           : done(v.id) ? 'complete' as const : 'untouched' as const }))}
         onSelect={setView}>
+        {/* Keep each view inside the panel: a wide table scrolls in its own box instead of widening the page. */}
+        <div style={{ minWidth: 0, maxWidth: '100%', overflowX: 'auto' }}>
         {s.library && <p>{s.library.library_id} ({s.library.schema_version}) · {s.library.graded} graded rules ·
           eval plan v{s.plan_version ?? '—'}{s.plan_changed ? ' (changed since v1; suites already made stay pinned to their version)' : ''}</p>}
         {view === 'plan' && <PlanView s={s} admin={admin} busy={busy} act={act} />}
@@ -131,6 +134,7 @@ export function LibraryGrading({ project }: { project: string }) {
         {view === 'facts' && <FactsView s={s} admin={admin} busy={busy} act={act} />}
         {view === 'solvability' && <SolvabilityView s={s} admin={admin} busy={busy} act={act} />}
         {view === 'run' && <Message kind="information" title="Open a graded run from Runs: choose a run, then a case. SME review opens the same page." />}
+        </div>
       </Tabs>;
     }}</Loading>
   </section>;
@@ -326,7 +330,7 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
   const [dataset, setDataset] = useState('');
   const [limit, setLimit] = useState(String(Math.round((s.constant_answer_limit ?? 0.5) * 100)));
   const [text, setText] = useState('');
-  const [proposal, setProposal] = useState<{ facts: Proposed[]; outside: { quote: string; why: string }[] } | null>(null);
+  const [proposal, setProposal] = useState<{ facts: Proposed[]; outside: { quote: string; why: string }[]; model?: { model?: string; route?: string } } | null>(null);
   const [judged, setJudged] = useState<Record<number, Judgement>>({});
   const [values, setValues] = useState<Record<number, string | number | boolean>>({});
   const [situations, setSituations] = useState<Situation[]>([]);
@@ -342,7 +346,9 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
     {s.blockers?.length ? <Message kind="error" title={`Make evals ready is blocked (${s.blockers.length})`}>
       <ul>{s.blockers.slice(0, 12).map((b, k) => <li key={k}>{b.name}: {b.gap}</li>)}</ul></Message> : null}
     {admin && <>
-      <TextBox id="dataset" label="Dataset version" value={dataset} onChange={setDataset} help="The saved dataset version (Data Studio) to check." />
+      <PickList id="dataset" label="Dataset version" value={dataset} onChange={setDataset}
+        help="A saved dataset version (Data Studio) to run every rule on."
+        choices={(s.datasets ?? []).map((d) => ({ value: d.id, label: `Version ${d.version} · ${d.cases} cases` }))} />
       <NumberBox id="limit" label="Constant-answer limit (%)" value={limit} onChange={setLimit} min={0} max={100}
         help={`A dummy agent that gives one answer on every case may pass at most this share of cases. ${s.constant_answer_limit_note ?? ''}`} />
       <div className="actions"><Button look="main" disabled={busy || !dataset}
@@ -350,6 +356,7 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
         Run solvability and the constant-answer check</Button></div>
     </>}
     {check && <>
+      {s.checks_stale && <Message kind="warning" title={`These results ran on eval plan v${check.plan_version}; the plan is now v${s.plan_version}. Run the checks again before making a suite.`} />}
       <Message kind={check.constant_answer.blocked ? 'error' : 'information'}
         title={check.constant_answer.blocked ? `Suite blocked: ${check.constant_answer.reason}`
           : `Constant-answer check passed (limit ${Math.round(check.constant_answer.limit * 100)}%). ${check.solvability.scorable} of ${check.solvability.cases.length} cases fully scorable. Eval plan v${check.plan_version}.`} />
@@ -383,6 +390,7 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
       }}>Convert to facts</Button></div>
     </>}
     {proposal && <>
+      <p>Proposed by {proposal.model?.model ?? 'the in-app model'}{proposal.model?.route === 'mock' ? ' (a local mock, not a real model)' : ''}. Judge each fact.</p>
       {proposal.facts.length === 0 && <Message kind="information" title="No case-model facts recognised. Name documents, the account type or the channel, or build the situation by hand." />}
       {proposal.facts.map((p, i) => <JudgementControl key={`${p.fact}-${i}`} id={`scenario-${i}`} what={p.label}
         value={String(values[i] ?? p.value)} source={`From your words: “${p.quote}”`} proposed
@@ -423,6 +431,7 @@ function SituationEditor({ n, situation, facts, onChange, onRemove }: { n: numbe
   onChange: (s: Situation) => void; onRemove: () => void }) {
   const byId = Object.fromEntries(facts.map((f) => [f.id, f]));
   const [pick, setPick] = useState('');
+  const [draft, setDraft] = useState<string | number | boolean | null>(null);
   return <section aria-label={`Situation ${n}`}>
     <h5>Situation {n} · {situation.case_kind} · {situation.cases} cases</h5>
     <Table title={`Facts of situation ${n}`} emptyText="Add at least one fact."
@@ -430,10 +439,14 @@ function SituationEditor({ n, situation, facts, onChange, onRemove }: { n: numbe
         value: f.value === true ? 'yes' : f.value === false ? 'no' : String(f.value) } }))}
       columns={[{ id: 'fact', label: 'Fact' }, { id: 'value', label: 'Value' }]}
       rowActions={[{ label: 'Remove', onAction: (row) => onChange({ ...situation, facts: situation.facts.filter((_, k) => String(k) !== row.id) }) }]} />
-    <PickList id={`fact-${n}`} label="Add a fact" value={pick} onChange={setPick}
+    <PickList id={`fact-${n}`} label="Add a fact" value={pick} onChange={(v) => { setPick(v); setDraft(null); }}
       choices={facts.filter((f) => !situation.facts.some((x) => x.fact === f.id)).map((f) => ({ value: f.id, label: f.label ?? f.id }))} />
-    {pick && <ValueControl id={`fact-value-${n}`} fact={byId[pick]} value=""
-      onChange={(v) => { onChange({ ...situation, facts: [...situation.facts, { fact: pick, value: v }] }); setPick(''); }} />}
+    {pick && <>
+      <ValueControl id={`fact-value-${n}`} fact={byId[pick]} value={draft ?? ''} onChange={setDraft} />
+      <div className="actions"><Button disabled={draft === null || draft === ''}
+        onClick={() => { onChange({ ...situation, facts: [...situation.facts, { fact: pick, value: draft as string | number | boolean }] }); setPick(''); setDraft(null); }}>
+        Add fact</Button></div>
+    </>}
     <div className="actions"><Button onClick={onRemove}>Remove situation {n}</Button></div>
   </section>;
 }

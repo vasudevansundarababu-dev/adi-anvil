@@ -27,6 +27,19 @@ const VERBS: [RegExp, string][] = [
   [/\/comparisons$/, 'Comparison'],
   [/\/inbox-items$/, 'Send to inbox'],
   [/\/verification[^/]*$/, 'Verification'],
+  [/\/zen-grading\/intake$/, 'Read library and compile'],
+  [/\/zen-grading\/plan$/, 'Save eval plan'],
+  [/\/zen-grading\/plan-from-export$/, 'Add step associations from the export'],
+  [/\/zen-grading\/associate$/, 'Associate rule with step'],
+  [/\/zen-grading\/disassociate$/, 'Disassociate rule from step'],
+  [/\/zen-grading\/move$/, 'Move rule to another step'],
+  [/\/zen-grading\/approve-plan$/, 'Approve eval plan'],
+  [/\/zen-grading\/approve-sort$/, 'Approve sort'],
+  [/\/zen-grading\/fact-map$/, 'Save fact map'],
+  [/\/zen-grading\/checks$/, 'Solvability and constant-answer check'],
+  [/\/zen-grading\/describe-scenario$/, 'Convert scenario to facts'],
+  [/\/zen-grading\/send-data-request$/, 'Send data request'],
+  [/\/zen-grading\/grade$/, 'Grade a case'],
 ];
 
 export function labelFor(path: string) {

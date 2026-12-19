@@ -27,6 +27,18 @@ const LOOK: Record<string, StatusLook> = { satisfied: 'good', not_satisfied: 'pr
   not_applicable: 'neutral' };
 const pill = (status: string) => <StatusPill look={LOOK[status] ?? 'neutral'}>{status.replace(/_/g, ' ')}</StatusPill>;
 
+function efficiencyText(e: Record<string, unknown> | undefined) {
+  if (!e) return 'not reported';
+  const n = (k: string) => (typeof e[k] === 'number' ? (e[k] as number) : null);
+  const parts = [
+    n('tool_calls') !== null ? `${n('tool_calls')} tool calls` : null,
+    n('tokens_in') !== null ? `${n('tokens_in')!.toLocaleString()} tokens in, ${(n('tokens_out') ?? 0).toLocaleString()} out` : null,
+    n('time_ms') !== null ? `${Math.round(n('time_ms')! / 1000)} s` : null,
+    n('cost_usd') !== null ? `$${n('cost_usd')!.toFixed(2)}` : null,
+  ].filter(Boolean);
+  return parts.length ? parts.join(' · ') : 'not reported';
+}
+
 export function GradedCases({ run }: { run: string }) {
   const { ws } = useGym();
   const data = useData<{ library_graded: boolean; cases: { id: string; case_id: string; case_kind: string; attempt: number; state: string }[] }>(
@@ -57,19 +69,23 @@ export function GradedCase({ run, episode }: { run: string; episode: string }) {
         <Message kind={g.result.outcome.passed ? 'information' : 'error'}
           title={`${g.result.outcome.passed ? 'Passes' : 'Fails'} · decision ${g.result.outcome.solved ? 'right' : 'wrong'} · score ${g.result.score.toFixed(2)}`}>
           <p>Expected decision: <b>{decision?.expected.finding ?? '—'}</b>
-            {missing.length ? <> · items to ask for: {missing.map(([rule, facts]) => `${rule} (${facts.join(', ') || 'item'})`).join('; ')}</> : null}</p>
+            {missing.length ? <> · {missing.length} items to ask for (listed below)</> : null}</p>
           <p>Agent's decision: <b>{decision?.actual.finding ?? 'not recorded'}</b></p>
-          <p>Record and actions: {done.filter((d) => d.status === 'satisfied').length} of {done.length} applicable rules met.
-            Efficiency (beside the score, never changing it): {JSON.stringify(g.result.efficiency ?? {})}.</p>
+          <p>Record and actions: {done.filter((d) => d.status === 'satisfied').length} of {done.length} applicable rules met.</p>
+          <p>Efficiency (beside the score, never changing it): {efficiencyText(g.result.efficiency)}.</p>
           {g.result.judge_requests.length > 0 && <p>Judged parts go to the {g.result.judge_family ?? 'other-family'} judge:
             {' '}{g.result.judge_requests.flatMap((r) => r.points.map((p) => `${p.rule}: ${p.point}`)).join('; ')}.</p>}
         </Message>
+        {missing.length > 0 && <Table title="Items the agent must ask for" emptyText="Nothing is missing."
+          rows={missing.map(([rule, facts]) => ({ id: rule, values: { rule, facts: facts.join(', ') || 'the item' } }))}
+          columns={[{ id: 'rule', label: 'Rule that requires it', searchable: true }, { id: 'facts', label: 'Not in the case', searchable: true }]} />}
         {g.result.steps.map((s) => <section key={s.step} aria-label={`Step ${s.step}`}>
           <h4>{s.step}. {names[s.step]} · {s.passed ? 'passed' : 'failed'}</h4>
-          <p>Finding: expected {s.expected.finding}, agent {s.actual.finding ?? 'not recorded'}. {s.reason}</p>
+          <p>Finding: expected {s.expected.finding}, agent {s.actual.finding ?? 'not recorded'}.
+            {!s.passed && s.reason ? ` Why it failed: ${s.reason.charAt(0).toUpperCase()}${s.reason.slice(1)}.` : ''}</p>
           {(s.items?.length ?? 0) + (s.performed?.length ?? 0) > 0 && <Table title={`Rules on step ${s.step}`} emptyText="No rules apply."
             rows={[...(s.items ?? []).map((i) => ({ id: i.rule, values: { rule: i.rule, on: 'case data', grader: i.expected,
-              agent: i.agent, match: i.match ? 'Match' : 'Miss' } })),
+              agent: i.agent.replace(/_/g, ' '), match: i.match ? 'Match' : 'Miss' } })),
             ...(s.performed ?? []).map((p) => ({ id: `${p.rule}-done`, values: { rule: p.rule, on: "agent's record or actions",
               grader: p.status, agent: p.status === 'satisfied' ? 'done' : 'not done', match: p.status === 'satisfied' ? 'Match' : 'Miss' } }))]}
             columns={[{ id: 'rule', label: 'Rule', searchable: true }, { id: 'on', label: 'Graded on' },

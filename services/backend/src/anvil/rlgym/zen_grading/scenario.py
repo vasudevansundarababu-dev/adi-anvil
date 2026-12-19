@@ -155,13 +155,46 @@ def describe(situation, catalog):
     return text[:2000]
 
 
+class MockScenarioModel:
+    """Local only (ANVIL_ENV=local and RLGYM_SCENARIO_MODEL=mock): a stand-in that proposes a fact when the text names
+    its label or one of its allowed values. Its proposals go through the same checks and the same judgement, and the
+    screen shows that the mock proposed them. Never used when a real in-app model is set up."""
+
+    def complete(self, system, user):
+        facts_part, _, text = user.partition("\n\nDESCRIPTION\n")
+        lowered = text.lower()
+        out = []
+        for line in facts_part.splitlines()[1:]:
+            match = re.match(r"- (\w+) \((\w+)\)(?:: one of (.*?))?(?: — (.*))?$", line)
+            if not match:
+                continue
+            fact, kind, options, label = match.groups()
+            for value in [json.loads(v) for v in re.findall(r'"[^"]*"|true|false|-?\d+(?:\.\d+)?', options or "")]:
+                word = str(value).replace("_", " ").lower()
+                if isinstance(value, str) and len(word) > 2 and word in lowered:
+                    out.append({"fact": fact, "value": value, "quote": word})
+                    break
+            else:
+                name = (label or fact).replace("_", " ").lower()
+                if kind == "boolean" and name in lowered:
+                    out.append({"fact": fact, "value": "no" if f"no {name}" in lowered else "yes", "quote": name})
+        return json.dumps({"facts": out, "outside": []})
+
+    def record(self):
+        return {"family": "mock", "provider": "mock", "model": "mock-scenario-1", "route": "mock"}
+
+
 def client_for_scenarios():
     """The in-app model (the configured judge model with a key set). Model calls in the application are always on."""
+    import os
+
     from anvil.rlgym.common import GymError
     from anvil.rlgym.judge import providers
 
     for family, item in providers.configured_judges().items():
         if item["key_set"]:
             return providers.live_judge(family)
+    if os.environ.get("ANVIL_ENV") == "local" and os.environ.get("RLGYM_SCENARIO_MODEL") == "mock":
+        return MockScenarioModel()
     raise GymError("KEY_MISSING", "No in-app model is set up yet. Build the situation by hand below.")
 
