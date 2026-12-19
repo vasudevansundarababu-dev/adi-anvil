@@ -41,3 +41,26 @@ def test_size_limit_precedes_parser(headers, chunks, status):
     )
     assert sent[0]["status"] == status
     assert bool(invoked) == (status == 200)
+
+
+@pytest.mark.parametrize("path,length,status", [
+    ("/api/v1/workspaces/w/projects/p/zen-grading/intake", 2 * 1024 * 1024, 200),
+    ("/api/v1/workspaces/w/projects/p/zen-grading/intake", 8 * 1024 * 1024 + 1, 413),
+    ("/api/v1/workspaces/w/projects/p/zen-grading/plan", 2 * 1024 * 1024, 413),
+])
+def test_library_intake_has_a_larger_limit(path, length, status):
+    sent = []
+
+    async def app(scope, receive, send):
+        await receive()
+        await send({"type": "http.response.start", "status": 200})
+
+    async def receive():
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(RequestLimits(app)({"type": "http", "method": "POST", "path": path,
+                                    "headers": [(b"content-length", str(length).encode())]}, receive, send))
+    assert sent[0]["status"] == status

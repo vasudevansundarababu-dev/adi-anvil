@@ -14,7 +14,10 @@ class RequestLimits:
         upload = scope["method"] == "POST" and scope["path"].endswith("/artifacts")
         manifest = scope["path"].endswith("/imports/validate")
         praxis = scope["method"] == "POST" and scope["path"].endswith("/praxis-sources")
-        limit = (26 if upload else 3 if praxis else 2 if manifest else 1) * 1024 * 1024
+        # A bank's policy library with its fact catalog (and requirements) is read in one request; libraries of a few
+        # hundred rules are already over 1 MB.
+        library = scope["method"] == "POST" and scope["path"].endswith("/zen-grading/intake")
+        limit = (26 if upload else 8 if library else 3 if praxis else 2 if manifest else 1) * 1024 * 1024
         request_id = scope.get("state", {}).get("request_id", str(uuid4()))
         lengths = [v for k, v in scope.get("headers", []) if k.lower() == b"content-length"]
         try:
