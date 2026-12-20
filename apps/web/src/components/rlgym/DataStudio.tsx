@@ -35,12 +35,18 @@ type CaseCheck = {
 type RequestEntry = { id: string; summary: string; sent_at: string;
   state?: 'queued' | 'running' | 'succeeded' | 'failed';
   progress?: { stage: string; total: number; completed: number };
-  receipt?: { added?: { case_ids: string[] }; refused?: Record<string, string | Record<string, string>> };
+  receipt?: { added?: { case_ids: string[] }; refused?: Record<string, string | Record<string, string>>;
+    cases?: SituationCase[] };
   evidence: {
-    description?: string; requested_by?: string; records?: Record<string, number>;
+    description?: string; requested_by?: string; records?: Record<string, number> | null;
     preview_id?: string; estimated_seconds?: number; rule?: string; expected?: unknown;
+    situation?: { model: string; catalog_sha256: string;
+      situations: { facts: { fact: string; value: unknown }[]; cases: number }[] };
   };
 };
+type SituationCase = { case_id: string; situation: number;
+  checks?: { fact: string; asked: unknown; read_back: unknown; ok: boolean }[]; rows?: Record<string, number> };
+const shown = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value);
 type Refinement = { model: string; proposal: {
   case_kind: string; count: number; rule: string; expected: Record<string, unknown>;
   required_records: string[]; required_tools: string[];
@@ -204,6 +210,13 @@ export function DataStudio({ project }: { project: string }) {
             <small>{entry.evidence.requested_by} · {new Date(entry.sent_at).toLocaleString()}</small>
             {entry.evidence.records && <ul>{Object.entries(entry.evidence.records).map(([kind, count]) =>
               <li key={kind}>{kind} · {count}</li>)}</ul>}
+            {entry.evidence.situation && <section>
+              <p>Studio makes these cases on {entry.evidence.situation.model} from the situation's facts.</p>
+              <ul>{entry.evidence.situation.situations.map((item, index) => <li key={index}>
+                {item.cases} {item.cases === 1 ? 'case' : 'cases'}: {item.facts.map((fact) =>
+                  `${fact.fact} = ${shown(fact.value)}`).join(' · ')}
+              </li>)}</ul>
+            </section>}
             {entry.evidence.estimated_seconds && <p>Estimated time about {entry.evidence.estimated_seconds} seconds</p>}
             {entry.evidence.rule && <p>{entry.evidence.rule} · {JSON.stringify(entry.evidence.expected)}</p>}
             {!entry.state && entry.evidence.estimated_seconds &&
@@ -215,6 +228,15 @@ export function DataStudio({ project }: { project: string }) {
               <progress aria-label="Case generation progress" max={entry.progress.total} value={entry.progress.completed} />
             </div>}
             {entry.receipt?.added && <p>Added {entry.receipt.added.case_ids.join(', ')}</p>}
+            {!!entry.receipt?.cases?.length && <table>
+              <thead><tr><th>Case</th><th>Facts as asked and as read back from the bank</th><th>Rows added</th></tr></thead>
+              <tbody>{entry.receipt.cases.map((made) => <tr key={made.case_id}>
+                <td>{made.case_id}</td>
+                <td>{(made.checks ?? []).map((check) =>
+                  `${check.fact}: ${shown(check.asked)} → ${shown(check.read_back)} ${check.ok ? '✓' : '✗'}`).join(' · ')}</td>
+                <td>{Object.entries(made.rows ?? {}).map(([kind, count]) => `${kind} ${count}`).join(' · ')}</td>
+              </tr>)}</tbody>
+            </table>}
             {Object.entries(entry.receipt?.refused ?? {}).map(([caseId, reason]) =>
               <p key={caseId}>{caseId} · {typeof reason === 'string' ? reason : Object.entries(reason)
                 .map(([rule, detail]) => `${rule} · ${detail}`).join(' · ')}</p>)}

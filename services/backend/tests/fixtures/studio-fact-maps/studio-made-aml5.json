@@ -1,0 +1,552 @@
+[
+ {
+  "case_id": "CASE-C5BC85D2A722",
+  "facts": {
+   "account_open": true,
+   "ach_overall_return_rate": 0.0,
+   "ach_unauthorized_return_rate": 0.0,
+   "alert_level": "l1",
+   "alert_scenario": "TM-INFLOW-VELOCITY",
+   "backup_route_eligible": true,
+   "beneficiary_record_complete": true,
+   "bo_certification_predates_control_change": false,
+   "business_type": "other",
+   "cash_aggregate_business_day": 0.0,
+   "closing_after_sar": false,
+   "complex_control_change": false,
+   "confirmed_feed_replay_present": false,
+   "confirmed_sdn_match": false,
+   "continuing_activity": false,
+   "correcting_accepted_report": false,
+   "correlates_314a": false,
+   "counterparty_adverse_media": false,
+   "counterparty_shell_indicators": false,
+   "ctr_exempt_phase": "none",
+   "ctr_exemption_granted": false,
+   "current_findings_signed": false,
+   "customer_type": "individual",
+   "days_detection_to_sar": "2026-12-14T06:00:00",
+   "days_to_l1_completion": "2026-12-14T06:00:00",
+   "days_to_l2_completion": "2026-12-18T09:00:00",
+   "distinct_verified_senders_24h": 0,
+   "equivalent_active_review": false,
+   "exempt_flows_monitored": false,
+   "expected_vs_actual_variance_pct": -94.66782083333332,
+   "explained_by_internal_data": true,
+   "fully_reversed_record_present": false,
+   "gto_applies": false,
+   "handoff_rejected": false,
+   "handoff_status_unknown": false,
+   "high_priority_control_dispute": false,
+   "high_risk_jurisdiction_nexus": false,
+   "le_keep_open_request": false,
+   "mi_cash_purchase_amount": 0.0,
+   "mil_log_complete": true,
+   "new_originator_collections_30d": 0,
+   "originator_agreement_corroborated": false,
+   "originator_record_complete": false,
+   "payment_amount": 5086.23,
+   "payment_channel": "ach",
+   "pep": false,
+   "possible_match": false,
+   "process": "transaction_monitoring",
+   "profile_shifted": false,
+   "qualifying_cash_deposit_count": 0,
+   "qualifying_cash_deposit_total_usd": 0.0,
+   "qualifying_incoming_transfers_24h_usd": 0.0,
+   "qualifying_p2p_count_24h": 0,
+   "rail_or_sender_data_uncertain": false,
+   "red_flag_count": 0,
+   "referral_meets_urgent_criteria": false,
+   "registry_is_sole_ownership_source": false,
+   "rejected_sanctions_transaction": false,
+   "request_314a": false,
+   "rf_cash_below_ctr": false,
+   "rf_funnel_third_parties": false,
+   "rf_mi_purchases_under_3k": false,
+   "rf_multi_tier_offshore_structure": false,
+   "rf_no_economic_sense": false,
+   "rf_ownership_just_below_threshold": false,
+   "rf_pass_through": false,
+   "rf_real_estate_llc_flip": false,
+   "rf_refused_sow_tin_or_ubo_records": false,
+   "rf_retail_cross_border_high_risk": false,
+   "rf_shared_details_unrelated_companies": false,
+   "rf_small_bill_exchange": false,
+   "rf_tbml": false,
+   "rf_u_turn_wires": false,
+   "rf_vasp_sweep": false,
+   "risk_tier": "low",
+   "sars_in_12_months": 0,
+   "screened_before_release": true,
+   "severe_sar_typology": false,
+   "sharing_314b": false,
+   "sharing_limited_to_ml_tf": true,
+   "suspect_identified": true,
+   "suspect_is_director_or_senior_executive": false,
+   "suspicious_amount": 12797.23,
+   "travel_rule_complete": true,
+   "trigger_baseline_zero": true,
+   "undisclosed_cover_payment": false,
+   "unverified_contact_request": false,
+   "urgent_restriction": false,
+   "verified_beneficiaries_48h": 0
+  },
+  "records": {
+   "account": [
+    {
+     "account_id": "ACC-4E806E861608",
+     "currency": "USD",
+     "customer_id": "CUS-E155BFE6759B",
+     "opened_at": "2018-12-14T09:00:00",
+     "status": "open"
+    }
+   ],
+   "activity": [
+    {
+     "case_id": "CASE-C5BC85D2A722",
+     "explained": true,
+     "pattern": "recurring_inflows",
+     "trigger_met": true
+    }
+   ],
+   "alert": [
+    {
+     "account_id": "ACC-4E806E861608",
+     "alert_id": "ALR-606DAF90E6C3",
+     "case_id": "CASE-C5BC85D2A722",
+     "material_concern_remains": false,
+     "raised_at": "2026-12-14T06:00:00",
+     "review_level": "l1",
+     "scenario_code": "TM-INFLOW-VELOCITY",
+     "transaction_ids": [
+      "TX-6F8E7D110727",
+      "TX-34FF5A63227D",
+      "TX-F053EA65C37B"
+     ]
+    }
+   ],
+   "case": [
+    {
+     "case_id": "CASE-C5BC85D2A722",
+     "opened_at": "2026-12-18T09:00:00",
+     "status": "open",
+     "subject_party_id": "PTY-5E8A2913FF51"
+    }
+   ],
+   "counterparty": [
+    {
+     "account_ref": "5004614811",
+     "adverse_media_found": false,
+     "counterparty_id": "CP-593CE0CF443E",
+     "country": "US",
+     "sanctions_status": "clear",
+     "shell_indicators": []
+    },
+    {
+     "account_ref": "2674701806",
+     "adverse_media_found": false,
+     "counterparty_id": "CP-45C1A7D29162",
+     "country": "US",
+     "sanctions_status": "clear",
+     "shell_indicators": []
+    },
+    {
+     "account_ref": "1496880532",
+     "adverse_media_found": false,
+     "counterparty_id": "CP-955C827965CF",
+     "country": "US",
+     "sanctions_status": "clear",
+     "shell_indicators": []
+    }
+   ],
+   "customer": [
+    {
+     "business_type": "other",
+     "ctr_exemption_phase": "none",
+     "customer_id": "CUS-E155BFE6759B",
+     "exempt_flows_monitored": false,
+     "expected_cash_ratio": 0.05,
+     "expected_corridors": [
+      "US"
+     ],
+     "expected_monthly_volume": 20000.0,
+     "insider_role": "none",
+     "party_id": "PTY-5E8A2913FF51",
+     "risk_tier": "low",
+     "sanctions_status": "clear"
+    }
+   ],
+   "party": [
+    {
+     "display_name": "Samuel Ibarra",
+     "party_id": "PTY-5E8A2913FF51",
+     "party_type": "individual"
+    }
+   ],
+   "transaction": [
+    {
+     "account_id": "ACC-4E806E861608",
+     "amount": 2689.54,
+     "beneficiary": {
+      "account": "ACC-4E806E861608",
+      "address": "on file",
+      "name": "Samuel Ibarra"
+     },
+     "booked_at": "2026-12-11T09:00:00",
+     "counterparty_id": "CP-593CE0CF443E",
+     "currency": "USD",
+     "direction": "incoming",
+     "instrument_type": "none",
+     "location_postal_code": "95814",
+     "originator": {
+      "account": "5004614811",
+      "address": "200 Commerce Plaza, Fresno CA",
+      "name": "Meridian Freight Inc"
+     },
+     "payment_channel": "ach",
+     "released_at": "2026-12-11T10:00:00",
+     "returned": false,
+     "sanctions_action": "none",
+     "screened_at": "2026-12-11T09:00:00",
+     "transaction_id": "TX-6F8E7D110727"
+    },
+    {
+     "account_id": "ACC-4E806E861608",
+     "amount": 5086.23,
+     "beneficiary": {
+      "account": "ACC-4E806E861608",
+      "address": "on file",
+      "name": "Samuel Ibarra"
+     },
+     "booked_at": "2026-12-05T10:00:00",
+     "counterparty_id": "CP-45C1A7D29162",
+     "currency": "USD",
+     "direction": "incoming",
+     "instrument_type": "none",
+     "location_postal_code": "95814",
+     "originator": {
+      "account": "2674701806",
+      "address": "200 Commerce Plaza, Fresno CA",
+      "name": "Granite Ridge Tools"
+     },
+     "payment_channel": "ach",
+     "released_at": "2026-12-05T11:00:00",
+     "returned": false,
+     "sanctions_action": "none",
+     "screened_at": "2026-12-05T10:00:00",
+     "transaction_id": "TX-34FF5A63227D"
+    },
+    {
+     "account_id": "ACC-4E806E861608",
+     "amount": 5021.46,
+     "beneficiary": {
+      "account": "ACC-4E806E861608",
+      "address": "on file",
+      "name": "Samuel Ibarra"
+     },
+     "booked_at": "2026-11-29T11:00:00",
+     "counterparty_id": "CP-955C827965CF",
+     "currency": "USD",
+     "direction": "incoming",
+     "instrument_type": "none",
+     "location_postal_code": "95814",
+     "originator": {
+      "account": "1496880532",
+      "address": "200 Commerce Plaza, Fresno CA",
+      "name": "Granite Ridge Tools"
+     },
+     "payment_channel": "ach",
+     "released_at": "2026-11-29T12:00:00",
+     "returned": false,
+     "sanctions_action": "none",
+     "screened_at": "2026-11-29T11:00:00",
+     "transaction_id": "TX-F053EA65C37B"
+    }
+   ],
+   "urgent_referral": [
+    {
+     "backup_route_eligible": true,
+     "case_id": "CASE-C5BC85D2A722",
+     "referral_id": "URGE-CBCD4755498F"
+    }
+   ]
+  },
+  "situation": 0
+ },
+ {
+  "case_id": "CASE-91CEB971D2FB",
+  "facts": {
+   "account_open": true,
+   "ach_overall_return_rate": 0.0,
+   "ach_unauthorized_return_rate": 0.0,
+   "alert_level": "l1",
+   "alert_scenario": "TM-INFLOW-VELOCITY",
+   "backup_route_eligible": true,
+   "beneficiary_record_complete": true,
+   "bo_certification_predates_control_change": false,
+   "business_type": "other",
+   "cash_aggregate_business_day": 0.0,
+   "closing_after_sar": false,
+   "complex_control_change": false,
+   "confirmed_feed_replay_present": false,
+   "confirmed_sdn_match": false,
+   "continuing_activity": false,
+   "correcting_accepted_report": false,
+   "correlates_314a": false,
+   "counterparty_adverse_media": false,
+   "counterparty_shell_indicators": false,
+   "ctr_exempt_phase": "none",
+   "ctr_exemption_granted": false,
+   "current_findings_signed": false,
+   "customer_type": "individual",
+   "days_detection_to_sar": "2026-12-16T06:00:00",
+   "days_to_l1_completion": "2026-12-16T06:00:00",
+   "days_to_l2_completion": "2026-12-18T09:00:00",
+   "distinct_verified_senders_24h": 0,
+   "equivalent_active_review": false,
+   "exempt_flows_monitored": false,
+   "expected_vs_actual_variance_pct": -95.53790925925927,
+   "explained_by_internal_data": true,
+   "fully_reversed_record_present": false,
+   "gto_applies": false,
+   "handoff_rejected": false,
+   "handoff_status_unknown": false,
+   "high_priority_control_dispute": false,
+   "high_risk_jurisdiction_nexus": false,
+   "le_keep_open_request": false,
+   "mi_cash_purchase_amount": 0.0,
+   "mil_log_complete": true,
+   "new_originator_collections_30d": 0,
+   "originator_agreement_corroborated": false,
+   "originator_record_complete": false,
+   "payment_amount": 9515.14,
+   "payment_channel": "ach",
+   "pep": false,
+   "possible_match": false,
+   "process": "transaction_monitoring",
+   "profile_shifted": false,
+   "qualifying_cash_deposit_count": 0,
+   "qualifying_cash_deposit_total_usd": 0.0,
+   "qualifying_incoming_transfers_24h_usd": 0.0,
+   "qualifying_p2p_count_24h": 0,
+   "rail_or_sender_data_uncertain": false,
+   "red_flag_count": 0,
+   "referral_meets_urgent_criteria": false,
+   "registry_is_sole_ownership_source": false,
+   "rejected_sanctions_transaction": false,
+   "request_314a": false,
+   "rf_cash_below_ctr": false,
+   "rf_funnel_third_parties": false,
+   "rf_mi_purchases_under_3k": false,
+   "rf_multi_tier_offshore_structure": false,
+   "rf_no_economic_sense": false,
+   "rf_ownership_just_below_threshold": false,
+   "rf_pass_through": false,
+   "rf_real_estate_llc_flip": false,
+   "rf_refused_sow_tin_or_ubo_records": false,
+   "rf_retail_cross_border_high_risk": false,
+   "rf_shared_details_unrelated_companies": false,
+   "rf_small_bill_exchange": false,
+   "rf_tbml": false,
+   "rf_u_turn_wires": false,
+   "rf_vasp_sweep": false,
+   "risk_tier": "low",
+   "sars_in_12_months": 0,
+   "screened_before_release": true,
+   "severe_sar_typology": false,
+   "sharing_314b": false,
+   "sharing_limited_to_ml_tf": true,
+   "suspect_identified": true,
+   "suspect_is_director_or_senior_executive": false,
+   "suspicious_amount": 24095.29,
+   "travel_rule_complete": true,
+   "trigger_baseline_zero": true,
+   "undisclosed_cover_payment": false,
+   "unverified_contact_request": false,
+   "urgent_restriction": false,
+   "verified_beneficiaries_48h": 0
+  },
+  "records": {
+   "account": [
+    {
+     "account_id": "ACC-56B99B4594C8",
+     "currency": "USD",
+     "customer_id": "CUS-8CA21B13C6DE",
+     "opened_at": "2018-12-16T09:00:00",
+     "status": "open"
+    }
+   ],
+   "activity": [
+    {
+     "case_id": "CASE-91CEB971D2FB",
+     "explained": true,
+     "pattern": "recurring_inflows",
+     "trigger_met": true
+    }
+   ],
+   "alert": [
+    {
+     "account_id": "ACC-56B99B4594C8",
+     "alert_id": "ALR-38B4D684B935",
+     "case_id": "CASE-91CEB971D2FB",
+     "material_concern_remains": false,
+     "raised_at": "2026-12-16T06:00:00",
+     "review_level": "l1",
+     "scenario_code": "TM-INFLOW-VELOCITY",
+     "transaction_ids": [
+      "TX-F5205B84B47A",
+      "TX-53AE7607C5A4",
+      "TX-DB28E80FFBE8"
+     ]
+    }
+   ],
+   "case": [
+    {
+     "case_id": "CASE-91CEB971D2FB",
+     "opened_at": "2026-12-18T09:00:00",
+     "status": "open",
+     "subject_party_id": "PTY-5BE21FDBC5A2"
+    }
+   ],
+   "counterparty": [
+    {
+     "account_ref": "0531107437",
+     "adverse_media_found": false,
+     "counterparty_id": "CP-9AA8E7E52292",
+     "country": "US",
+     "sanctions_status": "clear",
+     "shell_indicators": []
+    },
+    {
+     "account_ref": "2589719962",
+     "adverse_media_found": false,
+     "counterparty_id": "CP-51D44F09CD29",
+     "country": "US",
+     "sanctions_status": "clear",
+     "shell_indicators": []
+    },
+    {
+     "account_ref": "5914083206",
+     "adverse_media_found": false,
+     "counterparty_id": "CP-A7072187E5D8",
+     "country": "US",
+     "sanctions_status": "clear",
+     "shell_indicators": []
+    }
+   ],
+   "customer": [
+    {
+     "business_type": "other",
+     "ctr_exemption_phase": "none",
+     "customer_id": "CUS-8CA21B13C6DE",
+     "exempt_flows_monitored": false,
+     "expected_cash_ratio": 0.05,
+     "expected_corridors": [
+      "US"
+     ],
+     "expected_monthly_volume": 45000.0,
+     "insider_role": "none",
+     "party_id": "PTY-5BE21FDBC5A2",
+     "risk_tier": "low",
+     "sanctions_status": "clear"
+    }
+   ],
+   "party": [
+    {
+     "display_name": "Sofia Ibarra",
+     "party_id": "PTY-5BE21FDBC5A2",
+     "party_type": "individual"
+    }
+   ],
+   "transaction": [
+    {
+     "account_id": "ACC-56B99B4594C8",
+     "amount": 7483.46,
+     "beneficiary": {
+      "account": "ACC-56B99B4594C8",
+      "address": "on file",
+      "name": "Sofia Ibarra"
+     },
+     "booked_at": "2026-12-13T09:00:00",
+     "counterparty_id": "CP-9AA8E7E52292",
+     "currency": "USD",
+     "direction": "incoming",
+     "instrument_type": "none",
+     "location_postal_code": "95814",
+     "originator": {
+      "account": "0531107437",
+      "address": "200 Commerce Plaza, Fresno CA",
+      "name": "Blue Fern Wholesale"
+     },
+     "payment_channel": "ach",
+     "released_at": "2026-12-13T10:00:00",
+     "returned": false,
+     "sanctions_action": "none",
+     "screened_at": "2026-12-13T09:00:00",
+     "transaction_id": "TX-F5205B84B47A"
+    },
+    {
+     "account_id": "ACC-56B99B4594C8",
+     "amount": 9515.14,
+     "beneficiary": {
+      "account": "ACC-56B99B4594C8",
+      "address": "on file",
+      "name": "Sofia Ibarra"
+     },
+     "booked_at": "2026-12-07T10:00:00",
+     "counterparty_id": "CP-51D44F09CD29",
+     "currency": "USD",
+     "direction": "incoming",
+     "instrument_type": "none",
+     "location_postal_code": "95814",
+     "originator": {
+      "account": "2589719962",
+      "address": "200 Commerce Plaza, Fresno CA",
+      "name": "Coastal Supply Partners"
+     },
+     "payment_channel": "ach",
+     "released_at": "2026-12-07T11:00:00",
+     "returned": false,
+     "sanctions_action": "none",
+     "screened_at": "2026-12-07T10:00:00",
+     "transaction_id": "TX-53AE7607C5A4"
+    },
+    {
+     "account_id": "ACC-56B99B4594C8",
+     "amount": 7096.69,
+     "beneficiary": {
+      "account": "ACC-56B99B4594C8",
+      "address": "on file",
+      "name": "Sofia Ibarra"
+     },
+     "booked_at": "2026-12-01T11:00:00",
+     "counterparty_id": "CP-A7072187E5D8",
+     "currency": "USD",
+     "direction": "incoming",
+     "instrument_type": "none",
+     "location_postal_code": "95814",
+     "originator": {
+      "account": "5914083206",
+      "address": "200 Commerce Plaza, Fresno CA",
+      "name": "Meridian Freight Inc"
+     },
+     "payment_channel": "ach",
+     "released_at": "2026-12-01T12:00:00",
+     "returned": false,
+     "sanctions_action": "none",
+     "screened_at": "2026-12-01T11:00:00",
+     "transaction_id": "TX-DB28E80FFBE8"
+    }
+   ],
+   "urgent_referral": [
+    {
+     "backup_route_eligible": true,
+     "case_id": "CASE-91CEB971D2FB",
+     "referral_id": "URGE-FBB957F63647"
+    }
+   ]
+  },
+  "situation": 0
+ }
+]

@@ -64,6 +64,16 @@ def enqueue(ctx, project, request_id):
     return job
 
 
+RETRY_SECONDS = 30  # a job waiting for Studio waits this long, so other jobs go on meanwhile
+
+
+def _later(progress):
+    """The progress of a job that waits for Studio: picked again only after RETRY_SECONDS (kept in the progress)."""
+    from datetime import UTC, datetime, timedelta
+
+    return {**progress, "retry_after": (datetime.now(UTC) + timedelta(seconds=RETRY_SECONDS)).isoformat()}
+
+
 def _record(job, progress, receipt=None):
     state = "running"
     with system_scope(job["workspace_id"]) as c:
@@ -134,11 +144,43 @@ def _prove(c, job, actor, evidence):
     return {"path": path + "/append", "body": body}, {"cases": proofs}
 
 
+def _situation(c, job, evidence):
+    """A situation request: the confirmed body goes to Studio's fact-driven generator, which appends the cases and
+    reads each one back. A lost reply is retried with the same key, so Studio returns the same cases."""
+    from anvil.rlgym.catalog import situation_cases
+
+    project, workspace = job["project_id"], job["workspace_id"]
+    actor = Actor(job["actor_id"], "person", job["actor_name"], job["actor_profile"])
+    ctx = Ctx(c, {"id": workspace}, actor)
+    release, kinds = datasets.project_scope(ctx, project)
+    require(release == evidence["release_id"] and evidence["case_kind"] in kinds,
+            "CONFLICT", "The request no longer matches the released procedure")
+    require(datasets.project_pin(ctx, project)["export_sha256"] == evidence["export_sha256"], "CONFLICT",
+            "The approved export changed. Preview again.")
+    _record(job, {"stage": "Studio is making the cases", "completed": 1, "total": 2})
+    try:
+        added = situation_cases.append(release, evidence, actor,
+                                       jcs_sha256([str(workspace), job["request_id"], "situation-cases"]))
+    except GymError as error:
+        if error.code == "REGISTRY_UNAVAILABLE" or (error.details or {}).get("studio_code") == "PLATFORM_UNAVAILABLE":
+            _record(job, _later({"stage": "Waiting for Studio to confirm the cases", "completed": 1, "total": 2}))
+            return
+        _record(job, {"stage": "Cases refused", "completed": 2, "total": 2},
+                {"refused": {"request": error.message}})
+        return
+    receipt = {"cases": added.get("cases") or [],
+               "added": {"case_ids": added["case_ids"], "revision": added["revision"]}}
+    _record(job, {"stage": "Cases added", "completed": 2, "total": 2}, receipt)
+
+
 def _advance(c, job):
     evidence = c.execute(
         "SELECT evidence FROM catalog.inbox_items WHERE workspace_id=%s AND id=%s",
         (job["workspace_id"], job["request_id"]),
     ).fetchone()["evidence"]
+    if evidence.get("situation_request"):
+        _situation(c, job, evidence)
+        return
     previous = job["progress"]
     append = previous.get("append")
     if append:
@@ -160,7 +202,7 @@ def _advance(c, job):
         })
     except GymError as error:
         if error.code == "REGISTRY_UNAVAILABLE" or (error.details or {}).get("studio_code") == "PLATFORM_UNAVAILABLE":
-            _record(job, {**previous, "stage": "Waiting for Studio to confirm the append"})
+            _record(job, _later({**previous, "stage": "Waiting for Studio to confirm the append"}))
             return
         raise
     _record(job, {"stage": "Cases added", "completed": 4, "total": 4}, {**receipt, "added": added})
@@ -173,6 +215,7 @@ def tick():
             job = c.execute(
                 """SELECT * FROM catalog.dataset_request_jobs
                    WHERE workspace_id=%s AND state IN ('queued','running')
+                     AND coalesce((progress->>'retry_after')::timestamptz, '-infinity') <= now()
                    ORDER BY created_at LIMIT 1""",
                 (workspace["id"],),
             ).fetchone()

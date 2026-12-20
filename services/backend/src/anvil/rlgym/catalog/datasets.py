@@ -206,7 +206,7 @@ def case_checks(ctx, project_id, revision):
 def request_history(ctx, project_id):
     project_scope(ctx, project_id)
     requests = ctx.c.execute(
-        """SELECT i.id,i.summary,i.evidence,i.sent_at,j.state,
+        """SELECT i.id,i.summary,i.evidence - 'situation_request' AS evidence,i.sent_at,j.state,
                   j.progress - 'append' - 'cases' AS progress,r.receipt
            FROM catalog.inbox_items i LEFT JOIN catalog.dataset_request_jobs j ON j.request_id=i.id
            LEFT JOIN catalog.dataset_request_receipts r ON r.request_id=i.id
@@ -276,15 +276,28 @@ def preview_request(ctx, project_id, body):
         require(requested_rule in approved and kind in scopes[requested_rule], "CONTENT_BLOCKED",
                 gaps.get(requested_rule) or "The project does not cite this rule")
     preview_id = str(uuid4())
-    preview = integrations.registry_get(
-        f"/v4/publications/{release}/case-previews/{preview_id}",
-        params={"case_kind": kind, "count": count},
-    )
-    require(
-        jcs_sha256(preview["records"]) == preview["sha256"],
-        "HASH_MISMATCH",
-        "The bank preview failed verification",
-    )
+    situation = body.get("situation")
+    if situation is not None:
+        # A situation (facts with values): Studio's fact-driven generator makes these cases on "Make the cases".
+        # Nothing is asked of Studio here; the exact request is checked and kept for the person to confirm.
+        from anvil.rlgym.catalog import situation_cases
+
+        require(requested_rule is None, "VALIDATION_FAILED",
+                "A situation names facts only; the rules work out each case's answer")
+        situation_cases.check_situation(situation, count)
+        fact_map, fact_catalog = situation_cases.project_map(ctx, project_id)
+        studio_body, studio_sha = situation_cases.preview(fact_map, fact_catalog, situation)
+        preview = {"sha256": studio_sha, "records": None}
+    else:
+        preview = integrations.registry_get(
+            f"/v4/publications/{release}/case-previews/{preview_id}",
+            params={"case_kind": kind, "count": count},
+        )
+        require(
+            jcs_sha256(preview["records"]) == preview["sha256"],
+            "HASH_MISMATCH",
+            "The bank preview failed verification",
+        )
     project = ctx.c.execute(
         "SELECT template_id,template_version FROM projects.projects WHERE workspace_id=%s AND project_id=%s",
         (ctx.ws, project_id),
@@ -295,7 +308,8 @@ def preview_request(ctx, project_id, body):
         "count": count,
         "preview_id": preview_id,
         "preview_sha256": preview["sha256"],
-        "records": {name: len(rows) for name, rows in preview["records"].items()},
+        "records": ({name: len(rows) for name, rows in preview["records"].items()}
+                    if preview["records"] is not None else None),
         "requested_by": ctx.actor.name,
         "requested_role": ctx.actor.profile,
         "environment_id": environment["id"],
@@ -312,6 +326,10 @@ def preview_request(ctx, project_id, body):
         ),
         "estimated_seconds": 10 + 5 * count,
     }
+    if situation is not None:
+        evidence.update(situation_request=studio_body, situation_request_sha256=studio_sha,
+                        situation=situation_cases.summary(studio_body),
+                        source="authoring" if body.get("source") == "authoring" else "rl_gym")
     item = inbox.create(
         ctx.c,
         ctx.ws,

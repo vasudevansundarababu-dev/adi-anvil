@@ -201,6 +201,8 @@ def routes():
     def preview_data_request(ws: str, pid: str, request: Request, body: dict = Body(...)):
         with scope(request, ws) as ctx:
             ctx.c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"dataset:{ctx.ws}:{pid}",))
+            # Where a request came from is the server's to say (zen_grading's send-data-request), never the client's.
+            body = {k: v for k, v in body.items() if k != "source"}
             return ok(idempotent(ctx, request, body, lambda: datasets.preview_request(ctx, pid, body)), request, 201)
 
     @r.get(W + "/projects/{pid}/data-studio/cases/{case_id}")

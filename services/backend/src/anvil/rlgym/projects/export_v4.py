@@ -61,12 +61,40 @@ class SetupBrief(export_v3.Document):
     addresses_send_backs: list[Annotated[str, Field(min_length=1)]] = []
 
 
+class ExportCatalog(export_v3.Document):
+    """The fact catalog the library is written over (agreed with Authoring, 20 Dec 2026): its pin, the whole catalog
+    document and its canonical SHA-256. Checked when the export is read (zen_grading.service.export_catalog)."""
+
+    name: Annotated[str, Field(min_length=1)]
+    sha256: export_v3.Digest
+    document: dict | None = None
+    facts: dict | None = None  # the same document under the name first proposed
+
+
+class ExportFactMap(export_v3.Document):
+    """The project's fact map, as Authoring holds it, and its canonical SHA-256 (agreed with Authoring, 20 Dec 2026)."""
+
+    sha256: export_v3.Digest
+    map: dict
+
+
 class RuleLibrary(export_v3.Document):
     source_project_id: Annotated[str, Field(min_length=1)]
     revision: Annotated[int, Field(ge=1, strict=True)]
     export_id: Annotated[str, Field(min_length=1)]
     sha256: export_v3.Digest
     library: dict
+    catalog: ExportCatalog | None = None
+    fact_map: ExportFactMap | None = None
+
+
+class Exporter(export_v3.Document):
+    """The person who pressed Export in Authoring (agreed with Authoring, 20 Dec 2026). The RL Gym reads the export on
+    arrival under them, with their Authoring role as sent."""
+
+    id: Annotated[str, Field(min_length=1)]
+    name: str
+    role: Annotated[str, Field(min_length=1)] | None = None
 
 
 class DateRange(export_v3.Document):
@@ -133,6 +161,8 @@ class Package(export_v3.Document):
     setup_brief: SetupBrief | None = None
     rule_library: RuleLibrary | None = None
     data_requests: list[DataRequest] | None = None
+    exported_by: Exporter | None = None
+    exported_at: datetime | None = None
 
 
 def verify(ctx, project_id, command, document, *, delivery=False):

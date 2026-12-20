@@ -1,0 +1,4858 @@
+{
+  "fact_map_version": 1,
+  "about": "Draft fact map for cases on kyc@4 (round 6, 20 Dec 2026: the fixed catalog, kyc@4 kept), from fact-to-canonical-field-map.json's compute entries. Project data for the RL Admin; setup values are the project's (Setup).",
+  "model": "kyc@4",
+  "case_kinds": ["adult-joint", "custodial-teen", "individual", "legal-entity"],
+  "catalog": {
+    "file": "catalog-final-for-studio.json",
+    "sha256": "332052eae1cf717ded6b7e8997ca2cd73dabcf660e104c476514161820262901",
+    "facts_file": "nb-us-kyc-aml.fact-catalog.draft.json",
+    "facts_sha256": "a36c069e8131c79e708d3e7022d307471a8d2d92e887df5aab6d7aebe9b24743"
+  },
+  "setup": {
+    "high_risk_countries": [],
+    "embargoed_countries": [],
+    "section_311_list": [],
+    "required_screening_lists": [
+      "sanctions",
+      "pep",
+      "adverse_media"
+    ],
+    "screening_match_threshold": 85
+  },
+  "party": {
+    "collection": "applicant",
+    "key": "applicant_id",
+    "links": {
+      "submitted_document": "applicant_id",
+      "verification_result": "applicant_id",
+      "screening_hit": "applicant_id",
+      "record_match": "applicant_id",
+      "restriction_notice": "applicant_id",
+      "risk_factor": "applicant_id"
+    }
+  },
+  "facts": {
+    "account_purpose": {
+      "from": "field",
+      "path": "application.stated_purpose"
+    },
+    "address_discrepancy_resolved": {
+      "from": "step_record",
+      "path": "address_discrepancy_resolved",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
+    },
+    "address_is_residential_or_business_street": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "applicant.address_type",
+              "where": {
+                "role": "primary"
+              }
+            }
+          },
+          {
+            "const": "street"
+          }
+        ]
+      }
+    },
+    "address_to_branch_miles": {
+      "from": "expr",
+      "expr": {
+        "distance_miles": [
+          {
+            "first": {
+              "values": "applicant.address_latitude"
+            }
+          },
+          {
+            "first": {
+              "values": "applicant.address_longitude"
+            }
+          },
+          {
+            "first": {
+              "values": "application.branch_latitude"
+            }
+          },
+          {
+            "first": {
+              "values": "application.branch_longitude"
+            }
+          }
+        ]
+      },
+      "party": true
+    },
+    "address_type": {
+      "from": "expr",
+      "expr": {
+        "lookup": {
+          "first": {
+            "values": "applicant.address_type"
+          }
+        },
+        "map": {
+          "apo_fpo": "apo_fpo_dpo",
+          "contact_street": "next_of_kin"
+        }
+      },
+      "party": true
+    },
+    "adult_cip_complete": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "exists": {
+              "rows": "applicant",
+              "where": {
+                "role": [
+                  "primary",
+                  "joint",
+                  "custodian"
+                ]
+              }
+            }
+          },
+          {
+            "all": {
+              "rows": "applicant",
+              "where": {
+                "role": [
+                  "primary",
+                  "joint",
+                  "custodian"
+                ]
+              }
+            },
+            "test": {
+              "and": [
+                {
+                  "ne": [
+                    {
+                      "field": "full_name"
+                    },
+                    {
+                      "const": ""
+                    }
+                  ]
+                },
+                {
+                  "ne": [
+                    {
+                      "field": "date_of_birth"
+                    },
+                    {
+                      "const": ""
+                    }
+                  ]
+                },
+                {
+                  "ne": [
+                    {
+                      "field": "residential_address.street"
+                    },
+                    {
+                      "const": ""
+                    }
+                  ]
+                },
+                {
+                  "in": [
+                    {
+                      "field": "tax_id_kind"
+                    },
+                    {
+                      "const": [
+                        "ssn",
+                        "itin"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "adult_has_government_photo_id": {
+      "from": "expr",
+      "expr": {
+        "any": {
+          "rows": "applicant",
+          "where": {
+            "role": [
+              "primary",
+              "custodian",
+              "joint"
+            ]
+          }
+        },
+        "test": {
+          "in": [
+            {
+              "field": "applicant_id"
+            },
+            {
+              "values": "submitted_document.applicant_id",
+              "where": {
+                "bears_photograph": true,
+                "document_type": [
+                  "passport",
+                  "us_passport",
+                  "driver_licence",
+                  "ab60_licence",
+                  "state_id",
+                  "minor_id",
+                  "school_id",
+                  "permanent_resident_card",
+                  "military_id",
+                  "consular_id",
+                  "learner_permit",
+                  "us_passport_card"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    "adult_relationship_to_minor": {
+      "from": "field",
+      "path": "relationship_proof.relationship"
+    },
+    "age_on_submission": {
+      "from": "derivation",
+      "method": "years_between",
+      "inputs": [
+        "applicant.date_of_birth",
+        "application.submitted_at"
+      ],
+      "party": true
+    },
+    "alien_id_number": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "submitted_document.document_number",
+          "where": {
+            "document_type": "permanent_resident_card"
+          }
+        }
+      }
+    },
+    "all_owners_and_signers_screened": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "all": {
+              "rows": "applicant"
+            },
+            "test": {
+              "in": [
+                {
+                  "field": "applicant_id"
+                },
+                {
+                  "values": "screening_run.subject_ref"
+                }
+              ]
+            }
+          },
+          {
+            "all": {
+              "rows": "entity_party",
+              "where": {
+                "role": "beneficial_owner"
+              }
+            },
+            "test": {
+              "in": [
+                {
+                  "field": "entity_party_id"
+                },
+                {
+                  "values": "screening_run.subject_ref"
+                }
+              ]
+            }
+          },
+          {
+            "all": {
+              "rows": "entity_party",
+              "where": {
+                "role": "signatory"
+              }
+            },
+            "test": {
+              "in": [
+                {
+                  "field": "entity_party_id"
+                },
+                {
+                  "values": "screening_run.subject_ref"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "aml_programme_reviewed": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "document",
+          "where": {
+            "document_type": [
+              "aml_programme"
+            ]
+          }
+        }
+      }
+    },
+    "approver_role_level": {
+      "from": "step_record",
+      "path": "approver_role_level",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
+    },
+    "authority_document_executed": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "document",
+          "where": {
+            "document_type": [
+              "board_resolution",
+              "member_consent",
+              "incumbency_schedule"
+            ],
+            "executed": true
+          }
+        }
+      }
+    },
+    "backup_withholding_applied": {
+      "from": "step_record",
+      "path": "backup_withholding_applied",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
+    },
+    "beneficial_owners_identified": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "entity_party",
+          "where": {
+            "role": [
+              "beneficial_owner",
+              "nominee"
+            ]
+          }
+        }
+      }
+    },
+    "birth_certificate_certified": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "submitted_document",
+          "where": {
+            "document_type": [
+              "birth_certificate"
+            ],
+            "certified": true
+          }
+        }
+      }
+    },
+    "bo_certification_signed": {
+      "from": "derivation",
+      "method": "present",
+      "inputs": [
+        "document.document_id"
+      ],
+      "parameters": {
+        "where": {
+          "document_type": [
+            "bo_certification"
+          ],
+          "signed": true
+        }
+      }
+    },
+    "boi_access": {
+      "from": "field",
+      "path": "entity.boi_access"
+    },
+    "boi_matches_certification": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "document.details",
+              "where": {
+                "document_type": "boi_transcript"
+              }
+            }
+          },
+          {
+            "first": {
+              "values": "document.details",
+              "where": {
+                "document_type": "bo_certification"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "boi_variance_escalated": {
+      "from": "step_record",
+      "path": "boi_variance_escalated",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
+    },
+    "branch_id": {
+      "from": "field",
+      "path": "application.branch_id"
+    },
+    "bureau_address_matches": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "verification_result.bureau_address",
+              "where": {
+                "method": "credit_bureau"
+              }
+            }
+          },
+          {
+            "first": {
+              "values": "applicant.residential_address",
+              "where": {
+                "role": "primary"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "business_type": {
+      "from": "field",
+      "path": "entity.business_type"
+    },
+    "calfipa_glba_disclosures_at_signing": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "acknowledgement",
+          "where": {
+            "kind": "calfipa_glba",
+            "stage": "signing"
+          }
+        }
+      }
+    },
+    "cash_intensive": {
+      "from": "expr",
+      "expr": {
+        "or": [
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "entity.business_type"
+                }
+              },
+              {
+                "const": "cash_intensive"
+              }
+            ]
+          },
+          {
+            "exists": {
+              "rows": "risk_factor",
+              "where": {
+                "factor": "cash_intensive_business"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "ccpa_notice_at_collection": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "acknowledgement",
+          "where": {
+            "kind": "ccpa_notice"
+          }
+        }
+      }
+    },
+    "ccpa_notice_at_lead_capture": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "acknowledgement",
+          "where": {
+            "kind": "ccpa_notice",
+            "stage": "lead_capture"
+          }
+        }
+      }
+    },
+    "chargeback_ratio": {
+      "from": "field",
+      "path": "entity.chargeback_ratio"
+    },
+    "cif_identifier_overlap": {
+      "from": "derivation",
+      "method": "present",
+      "inputs": [
+        "record_match.match_id"
+      ]
+    },
+    "cip_notice_acknowledged_before_submission": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "acknowledgement",
+          "where": {
+            "kind": "cip_notice"
+          },
+          "test": {
+            "gte": [
+              {
+                "days_between": [
+                  {
+                    "field": "signed_at"
+                  },
+                  {
+                    "first": {
+                      "values": "application.submitted_at"
+                    }
+                  }
+                ]
+              },
+              {
+                "const": 0
+              }
+            ]
+          }
+        }
+      }
+    },
+    "citizenship": {
+      "from": "field",
+      "path": "applicant.citizenship",
+      "party": true
+    },
+    "complex_structure": {
+      "from": "field",
+      "path": "entity.complex_structure"
+    },
+    "computed_rating": {
+      "from": "expr",
+      "expr": {
+        "if": [
+          {
+            "or": [
+              {
+                "or": [
+                  {
+                    "exists": {
+                      "rows": "risk_factor",
+                      "where": {
+                        "factor": [
+                          "pep",
+                          "cash_intensive_business",
+                          "high_risk_country",
+                          "more_than_two_ownership_layers",
+                          "negative_news"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "eq": [
+                      {
+                        "first": {
+                          "values": "entity.business_type"
+                        }
+                      },
+                      {
+                        "const": "cash_intensive"
+                      }
+                    ]
+                  },
+                  {
+                    "overlaps": [
+                      {
+                        "values": "application.expected_countries"
+                      },
+                      {
+                        "setup": "high_risk_countries"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "gte": [
+                  {
+                    "count": {
+                      "rows": "risk_factor",
+                      "where": {
+                        "factor": [
+                          "unrelated_holders",
+                          "custodian_not_parent_or_guardian",
+                          "address_mismatch",
+                          "recently_issued_id",
+                          "cleared_near_match",
+                          "remote_opening",
+                          "activity_not_fitting_purpose",
+                          "three_or_more_minor_accounts"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "const": 3
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "const": "high"
+          },
+          {
+            "if": [
+              {
+                "eq": [
+                  {
+                    "count": {
+                      "rows": "risk_factor",
+                      "where": {
+                        "factor": [
+                          "unrelated_holders",
+                          "custodian_not_parent_or_guardian",
+                          "address_mismatch",
+                          "recently_issued_id",
+                          "cleared_near_match",
+                          "remote_opening",
+                          "activity_not_fitting_purpose",
+                          "three_or_more_minor_accounts"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "const": 2
+                  }
+                ]
+              },
+              {
+                "const": "medium"
+              },
+              {
+                "const": "low"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "confirmed_sdn_match": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "screening_hit",
+          "where": {
+            "list_type": "sanctions",
+            "status": "confirmed"
+          }
+        }
+      }
+    },
+    "control_person_identified": {
+      "from": "derivation",
+      "method": "present",
+      "inputs": [
+        "entity_party.entity_party_id"
+      ],
+      "parameters": {
+        "where": {
+          "role": "control_person"
+        }
+      }
+    },
+    "control_person_verified": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "entity_party",
+          "where": {
+            "role": "control_person"
+          }
+        },
+        "test": {
+          "in": [
+            {
+              "field": "entity_party_id"
+            },
+            {
+              "values": "verification_result.subject_ref",
+              "where": {
+                "outcome": "pass"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "controllers_information_obtained": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "entity_party",
+          "where": {
+            "role": [
+              "control_person",
+              "signatory"
+            ]
+          },
+          "test": {
+            "ne": [
+              {
+                "field": "full_name"
+              },
+              {
+                "const": ""
+              }
+            ]
+          }
+        }
+      }
+    },
+    "created_by_will_trust_or_poa": {
+      "from": "expr",
+      "expr": {
+        "in": [
+          {
+            "first": {
+              "values": "application.custodial_created_by"
+            }
+          },
+          {
+            "const": [
+              "will",
+              "trust",
+              "power_of_appointment"
+            ]
+          }
+        ]
+      }
+    },
+    "credit_bureau_check_run": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "verification_result",
+          "where": {
+            "method": "credit_bureau"
+          }
+        }
+      }
+    },
+    "credit_bureau_result": {
+      "from": "expr",
+      "expr": {
+        "lookup": {
+          "first": {
+            "values": "verification_result.outcome",
+            "where": {
+              "method": "credit_bureau"
+            }
+          }
+        },
+        "map": {
+          "pass": "matched"
+        },
+        "otherwise": "not_matched"
+      }
+    },
+    "curable_documentary_gap": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "customer_request",
+          "where": {
+            "status": [
+              "pending",
+              "overdue"
+            ],
+            "curable": true
+          }
+        }
+      }
+    },
+    "cure_window_expired": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "exists": {
+              "rows": "customer_request",
+              "where": {
+                "status": [
+                  "pending",
+                  "overdue"
+                ],
+                "curable": true
+              }
+            }
+          },
+          {
+            "lt": [
+              {
+                "first": {
+                  "values": "review.cure_due"
+                }
+              },
+              {
+                "first": {
+                  "values": "case.opened_at"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "cure_window_permits_wait": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "exists": {
+              "rows": "customer_request",
+              "where": {
+                "status": [
+                  "pending"
+                ],
+                "curable": true
+              }
+            }
+          },
+          {
+            "gte": [
+              {
+                "first": {
+                  "values": "review.cure_due"
+                }
+              },
+              {
+                "first": {
+                  "values": "case.opened_at"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "custodian_has_government_photo_id": {
+      "from": "expr",
+      "expr": {
+        "any": {
+          "rows": "applicant",
+          "where": {
+            "role": "custodian"
+          }
+        },
+        "test": {
+          "in": [
+            {
+              "field": "applicant_id"
+            },
+            {
+              "values": "submitted_document.applicant_id",
+              "where": {
+                "bears_photograph": true,
+                "document_type": [
+                  "passport",
+                  "us_passport",
+                  "driver_licence",
+                  "ab60_licence",
+                  "state_id",
+                  "minor_id",
+                  "school_id",
+                  "permanent_resident_card",
+                  "military_id",
+                  "consular_id",
+                  "learner_permit",
+                  "us_passport_card"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    "custodian_has_street_address": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "applicant.address_type",
+              "where": {
+                "role": "custodian"
+              }
+            }
+          },
+          {
+            "const": "street"
+          }
+        ]
+      }
+    },
+    "custodian_tin_kind": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "applicant.tax_id_kind",
+          "where": {
+            "role": "custodian"
+          }
+        }
+      }
+    },
+    "customer_screened": {
+      "from": "expr",
+      "expr": {
+        "or": [
+          {
+            "in": [
+              {
+                "first": {
+                  "values": "applicant.applicant_id",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              },
+              {
+                "values": "screening_run.subject_ref"
+              }
+            ]
+          },
+          {
+            "exists": {
+              "rows": "screening_run",
+              "where": {
+                "subject_kind": "entity"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "customer_type": {
+      "from": "field",
+      "path": "application.customer_type"
+    },
+    "database_check_result": {
+      "from": "expr",
+      "expr": {
+        "lookup": {
+          "first": {
+            "values": "verification_result.outcome",
+            "where": {
+              "method": "database"
+            }
+          }
+        },
+        "map": {
+          "pass": "passed",
+          "fail": "failed"
+        }
+      }
+    },
+    "date_of_birth": {
+      "from": "field",
+      "path": "applicant.date_of_birth",
+      "where": {
+        "role": "primary"
+      }
+    },
+    "days_event_to_refresh_start": {
+      "from": "expr",
+      "expr": {
+        "days_between": [
+          {
+            "first": {
+              "values": "review.trigger_event_on"
+            }
+          },
+          {
+            "first": {
+              "values": "case.opened_at"
+            }
+          }
+        ]
+      }
+    },
+    "days_overdue": {
+      "from": "expr",
+      "expr": {
+        "coalesce": [
+          {
+            "if": [
+              {
+                "gt": [
+                  {
+                    "days_between": [
+                      {
+                        "first": {
+                          "values": "review.next_refresh"
+                        }
+                      },
+                      {
+                        "first": {
+                          "values": "case.opened_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "const": 0
+                  }
+                ]
+              },
+              {
+                "days_between": [
+                  {
+                    "first": {
+                      "values": "review.next_refresh"
+                    }
+                  },
+                  {
+                    "first": {
+                      "values": "case.opened_at"
+                    }
+                  }
+                ]
+              },
+              {
+                "const": 0
+              }
+            ]
+          },
+          {
+            "const": 0
+          }
+        ]
+      }
+    },
+    "death_master_file_hit": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "verification_result",
+          "where": {
+            "death_master_file_hit": true
+          }
+        }
+      }
+    },
+    "device_risk_signal": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "application.opening_channel"
+                }
+              },
+              {
+                "const": "remote"
+              }
+            ]
+          },
+          {
+            "or": [
+              {
+                "in": [
+                  {
+                    "first": {
+                      "values": "application.ip_anonymiser"
+                    }
+                  },
+                  {
+                    "const": [
+                      "vpn",
+                      "tor_exit"
+                    ]
+                  }
+                ]
+              },
+              {
+                "and": [
+                  {
+                    "ne": [
+                      {
+                        "first": {
+                          "values": "application.ip_country"
+                        }
+                      },
+                      {
+                        "const": "US"
+                      }
+                    ]
+                  },
+                  {
+                    "eq": [
+                      {
+                        "first": {
+                          "values": "applicant.residential_address.country",
+                          "where": {
+                            "role": "primary"
+                          }
+                        }
+                      },
+                      {
+                        "const": "US"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "directors_and_signatories_screened": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "all": {
+              "rows": "entity_party",
+              "where": {
+                "role": "director"
+              }
+            },
+            "test": {
+              "in": [
+                {
+                  "field": "entity_party_id"
+                },
+                {
+                  "values": "screening_run.subject_ref"
+                }
+              ]
+            }
+          },
+          {
+            "all": {
+              "rows": "entity_party",
+              "where": {
+                "role": "signatory"
+              }
+            },
+            "test": {
+              "in": [
+                {
+                  "field": "entity_party_id"
+                },
+                {
+                  "values": "screening_run.subject_ref"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "document_format": {
+      "from": "expr",
+      "expr": {
+        "if": [
+          {
+            "exists": {
+              "rows": "submitted_document",
+              "where": {
+                "document_type": [
+                  "driver_licence",
+                  "state_id"
+                ],
+                "format": "mobile"
+              }
+            }
+          },
+          {
+            "const": "mobile_dl"
+          },
+          {
+            "const": "physical"
+          }
+        ]
+      },
+      "party": true
+    },
+    "document_kinds": {
+      "from": "expr",
+      "expr": {
+        "map_values": {
+          "values": "submitted_document.document_type"
+        },
+        "map": {
+          "driver_licence": "government_id",
+          "ab60_licence": "government_id",
+          "state_id": "government_id",
+          "minor_id": "government_id",
+          "learner_permit": "government_id",
+          "passport": "passport",
+          "us_passport": "passport",
+          "us_passport_card": "passport",
+          "permanent_resident_card": "alien_identification_card",
+          "visa": "visa",
+          "military_id": "military_id",
+          "marriage_certificate": "marriage_certificate",
+          "birth_certificate": "birth_certificate",
+          "school_id": "student_id",
+          "consular_id": "consular_id",
+          "government_record": "government_record",
+          "tin_letter": "tin_application",
+          "utility_bill": "proof_of_address",
+          "lease": "proof_of_address",
+          "mortgage_statement": "proof_of_address",
+          "bank_statement": "proof_of_address",
+          "credit_card_statement": "proof_of_address",
+          "property_tax_record": "proof_of_address",
+          "dmv_record": "proof_of_address"
+        }
+      },
+      "party": true
+    },
+    "document_unfamiliar": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "submitted_document",
+          "where": {
+            "document_type": [
+              "other"
+            ]
+          }
+        }
+      }
+    },
+    "documentary_verification_passed": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "verification_result",
+          "where": {
+            "method": "documentary",
+            "outcome": "pass"
+          }
+        }
+      }
+    },
+    "documented_address_exception": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "applicant",
+          "where": {
+            "address_exception": [
+              "military",
+              "homeless",
+              "rural"
+            ]
+          }
+        }
+      }
+    },
+    "documents_insufficient_for_clear_recommendation": {
+      "from": "expr",
+      "expr": {
+        "or": [
+          {
+            "in": [
+              {
+                "first": {
+                  "values": "case.cip_evidence_status"
+                }
+              },
+              {
+                "const": [
+                  "missing",
+                  "expired",
+                  "unreadable",
+                  "conflicting"
+                ]
+              }
+            ]
+          },
+          {
+            "not": {
+              "exists": {
+                "rows": "submitted_document",
+                "where": {
+                  "bears_photograph": true,
+                  "document_type": [
+                    "passport",
+                    "us_passport",
+                    "driver_licence",
+                    "ab60_licence",
+                    "state_id",
+                    "minor_id",
+                    "school_id",
+                    "permanent_resident_card",
+                    "military_id",
+                    "consular_id",
+                    "learner_permit",
+                    "us_passport_card"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "exists": {
+              "rows": "verification_result",
+              "where": {
+                "outcome": "pending"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "each_party_has_photo_id": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "applicant"
+        },
+        "test": {
+          "in": [
+            {
+              "field": "applicant_id"
+            },
+            {
+              "values": "submitted_document.applicant_id",
+              "where": {
+                "bears_photograph": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    "ein": {
+      "from": "field",
+      "path": "entity.ein"
+    },
+    "ein_letter_present": {
+      "from": "derivation",
+      "method": "present",
+      "inputs": [
+        "document.document_id"
+      ],
+      "parameters": {
+        "where": {
+          "document_type": [
+            "ein_letter"
+          ]
+        }
+      }
+    },
+    "elevated_fraud_risk": {
+      "from": "field",
+      "path": "application.fraud_risk_elevated"
+    },
+    "embargoed_jurisdiction": {
+      "from": "expr",
+      "expr": {
+        "or": [
+          {
+            "overlaps": [
+              {
+                "values": "application.expected_countries"
+              },
+              {
+                "setup": "embargoed_countries"
+              }
+            ]
+          },
+          {
+            "in": [
+              {
+                "first": {
+                  "values": "applicant.residential_address.country",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              },
+              {
+                "setup": "embargoed_countries"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "employer_or_industry": {
+      "from": "expr",
+      "expr": {
+        "coalesce": [
+          {
+            "first": {
+              "values": "applicant.employer",
+              "where": {
+                "role": "primary"
+              }
+            }
+          },
+          {
+            "first": {
+              "values": "entity.sector"
+            }
+          }
+        ]
+      }
+    },
+    "entity_and_dbas_screened": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "screening_run",
+          "where": {
+            "subject_kind": "entity"
+          }
+        }
+      }
+    },
+    "entity_identity_verified": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "verification_result",
+          "where": {
+            "subject_kind": "entity",
+            "outcome": "pass"
+          }
+        }
+      }
+    },
+    "entity_legal_name": {
+      "from": "field",
+      "path": "entity.legal_name"
+    },
+    "entity_principal_address": {
+      "from": "field",
+      "path": "entity.principal_address"
+    },
+    "entity_type": {
+      "from": "field",
+      "path": "entity.legal_form"
+    },
+    "esign_consent_before_disclosures": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "acknowledgement",
+          "where": {
+            "kind": [
+              "glba_privacy",
+              "ccpa_notice",
+              "calfipa_glba",
+              "privacy"
+            ]
+          }
+        },
+        "test": {
+          "gte": [
+            {
+              "days_between": [
+                {
+                  "first": {
+                    "values": "acknowledgement.signed_at",
+                    "where": {
+                      "kind": "esign_consent"
+                    }
+                  }
+                },
+                {
+                  "field": "signed_at"
+                }
+              ]
+            },
+            {
+              "const": 0
+            }
+          ]
+        }
+      }
+    },
+    "every_owner_cip_complete": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "applicant",
+          "where": {
+            "role": [
+              "primary",
+              "joint"
+            ]
+          }
+        },
+        "test": {
+          "and": [
+            {
+              "ne": [
+                {
+                  "field": "full_name"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            {
+              "ne": [
+                {
+                  "field": "date_of_birth"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            {
+              "ne": [
+                {
+                  "field": "residential_address.street"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            {
+              "in": [
+                {
+                  "field": "tax_id_kind"
+                },
+                {
+                  "const": [
+                    "ssn",
+                    "itin",
+                    "applied_for"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "every_owner_screened": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "applicant",
+          "where": {
+            "role": [
+              "primary",
+              "joint"
+            ]
+          }
+        },
+        "test": {
+          "in": [
+            {
+              "field": "applicant_id"
+            },
+            {
+              "values": "screening_run.subject_ref"
+            }
+          ]
+        }
+      }
+    },
+    "every_owner_verified": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "entity_party",
+          "where": {
+            "role": "beneficial_owner"
+          }
+        },
+        "test": {
+          "in": [
+            {
+              "field": "entity_party_id"
+            },
+            {
+              "values": "verification_result.subject_ref",
+              "where": {
+                "outcome": "pass"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "every_owner_verified_independently": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "applicant",
+          "where": {
+            "role": [
+              "primary",
+              "joint"
+            ]
+          }
+        },
+        "test": {
+          "in": [
+            {
+              "field": "applicant_id"
+            },
+            {
+              "values": "verification_result.applicant_id",
+              "where": {
+                "outcome": "pass"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "every_party_screened": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "applicant"
+        },
+        "test": {
+          "in": [
+            {
+              "field": "applicant_id"
+            },
+            {
+              "values": "screening_run.subject_ref"
+            }
+          ]
+        }
+      }
+    },
+    "every_signatory_verified": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "entity_party",
+          "where": {
+            "role": "signatory"
+          }
+        },
+        "test": {
+          "in": [
+            {
+              "field": "entity_party_id"
+            },
+            {
+              "values": "verification_result.subject_ref",
+              "where": {
+                "outcome": "pass"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "executive_and_bsa_approval": {
+      "from": "step_record",
+      "path": "executive_and_bsa_approval",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
+    },
+    "exemption_category": {
+      "from": "field",
+      "path": "entity.cdd_exemption_category"
+    },
+    "exemption_proof_source": {
+      "from": "step_record",
+      "path": "exemption_proof_source",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
+    },
+    "expected_cash_use": {
+      "from": "field",
+      "path": "application.expected_cash_use"
+    },
+    "expected_countries": {
+      "from": "field",
+      "path": "application.expected_countries"
+    },
+    "expected_countries_recorded": {
+      "from": "expr",
+      "expr": {
+        "if": [
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "application.expected_international_activity"
+                }
+              },
+              {
+                "const": true
+              }
+            ]
+          },
+          {
+            "exists": {
+              "values": "application.expected_countries"
+            }
+          },
+          {
+            "const": true
+          }
+        ]
+      }
+    },
+    "expected_international_activity": {
+      "from": "field",
+      "path": "application.expected_international_activity"
+    },
+    "expected_monthly_cash": {
+      "from": "expr",
+      "expr": {
+        "amount": {
+          "first": {
+            "values": "application.expected_monthly_cash"
+          }
+        }
+      }
+    },
+    "expected_monthly_deposits": {
+      "from": "expr",
+      "expr": {
+        "amount": {
+          "first": {
+            "values": "application.expected_monthly_deposits"
+          }
+        }
+      }
+    },
+    "expected_monthly_withdrawals": {
+      "from": "expr",
+      "expr": {
+        "amount": {
+          "first": {
+            "values": "application.expected_monthly_withdrawals"
+          }
+        }
+      }
+    },
+    "expected_wire_ach_activity": {
+      "from": "expr",
+      "expr": {
+        "amount": {
+          "first": {
+            "values": "application.expected_wire_ach_activity"
+          }
+        }
+      }
+    },
+    "failed_verifications": {
+      "from": "derivation",
+      "method": "count",
+      "inputs": [
+        "verification_result.verification_id"
+      ],
+      "parameters": {
+        "where": {
+          "outcome": "fail"
+        }
+      }
+    },
+    "fallback_document_type": {
+      "from": "expr",
+      "expr": {
+        "lookup": {
+          "first": {
+            "values": "submitted_document.document_type",
+            "where": {
+              "document_type": [
+                "utility_bill",
+                "lease",
+                "driver_licence",
+                "state_id",
+                "passport",
+                "us_passport"
+              ]
+            }
+          }
+        },
+        "map": {
+          "utility_bill": "utility_bill",
+          "lease": "signed_lease",
+          "driver_licence": "second_government_id",
+          "state_id": "second_government_id",
+          "passport": "second_government_id",
+          "us_passport": "second_government_id"
+        }
+      }
+    },
+    "family_and_associates_screened": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "screening_run",
+          "where": {
+            "subject_kind": "family_or_associate"
+          }
+        }
+      }
+    },
+    "fatca_status_verified": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "values": "entity.fatca_status"
+        }
+      }
+    },
+    "fatf_country": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "application.expected_international_activity"
+                }
+              },
+              {
+                "const": true
+              }
+            ]
+          },
+          {
+            "overlaps": [
+              {
+                "values": "application.expected_countries"
+              },
+              {
+                "setup": "high_risk_countries"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "first_name_matches": {
+      "from": "expr",
+      "expr": {
+        "in": [
+          {
+            "name_relation": [
+              {
+                "first": {
+                  "values": "submitted_document.name_on_document",
+                  "where": {
+                    "bears_photograph": true,
+                    "document_type": [
+                      "passport",
+                      "us_passport",
+                      "driver_licence",
+                      "ab60_licence",
+                      "state_id",
+                      "minor_id",
+                      "school_id",
+                      "permanent_resident_card",
+                      "military_id",
+                      "consular_id",
+                      "learner_permit",
+                      "us_passport_card"
+                    ]
+                  }
+                }
+              },
+              {
+                "first": {
+                  "values": "applicant.full_name",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "const": [
+              "same",
+              "accent",
+              "transliteration",
+              "nickname",
+              "suffix",
+              "middle_initial",
+              "double_surname"
+            ]
+          }
+        ]
+      }
+    },
+    "foreign_gov_id_number": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "submitted_document.document_number",
+          "where": {
+            "document_type": [
+              "passport",
+              "consular_id"
+            ]
+          }
+        }
+      }
+    },
+    "foreign_residential_address": {
+      "from": "expr",
+      "expr": {
+        "if": [
+          {
+            "ne": [
+              {
+                "first": {
+                  "values": "applicant.residential_address.country",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              },
+              {
+                "const": "US"
+              }
+            ]
+          },
+          {
+            "first": {
+              "values": "applicant.residential_address",
+              "where": {
+                "role": "primary"
+              }
+            }
+          },
+          {
+            "const": null
+          }
+        ]
+      }
+    },
+    "foreign_tin": {
+      "from": "field",
+      "path": "applicant.foreign_tin"
+    },
+    "formation_date": {
+      "from": "field",
+      "path": "entity.formation_date"
+    },
+    "formation_document_certified": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "document",
+          "where": {
+            "document_type": [
+              "articles",
+              "articles_of_organization",
+              "certificate_of_formation"
+            ],
+            "certified": true
+          }
+        }
+      }
+    },
+    "formation_jurisdiction": {
+      "from": "field",
+      "path": "entity.formation_jurisdiction"
+    },
+    "full_legal_name": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "applicant.full_name",
+          "where": {
+            "role": "primary"
+          }
+        }
+      }
+    },
+    "giin": {
+      "from": "field",
+      "path": "entity.giin"
+    },
+    "glba_privacy_notice_delivered": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "acknowledgement",
+          "where": {
+            "kind": "glba_privacy"
+          }
+        }
+      }
+    },
+    "governing_agreement_present": {
+      "from": "derivation",
+      "method": "present",
+      "inputs": [
+        "document.document_id"
+      ],
+      "parameters": {
+        "where": {
+          "document_type": [
+            "operating_agreement",
+            "bylaws",
+            "partnership_agreement"
+          ]
+        }
+      }
+    },
+    "governing_state": {
+      "from": "expr",
+      "expr": {
+        "after": [
+          {
+            "first": {
+              "values": "application.governing_state"
+            }
+          },
+          {
+            "const": "-"
+          }
+        ]
+      }
+    },
+    "has_ab60_licence": {
+      "from": "derivation",
+      "method": "present",
+      "inputs": [
+        "submitted_document.document_id"
+      ],
+      "parameters": {
+        "where": {
+          "document_type": [
+            "ab60_licence"
+          ]
+        }
+      },
+      "party": true
+    },
+    "has_cp565_notice": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "submitted_document",
+          "where": {
+            "document_type": [
+              "tin_letter"
+            ]
+          }
+        }
+      }
+    },
+    "has_permanent_resident_card": {
+      "from": "derivation",
+      "method": "present",
+      "inputs": [
+        "submitted_document.document_id"
+      ],
+      "parameters": {
+        "where": {
+          "document_type": [
+            "permanent_resident_card"
+          ]
+        }
+      },
+      "party": true
+    },
+    "has_street_address": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "applicant.address_type",
+              "where": {
+                "role": "primary"
+              }
+            }
+          },
+          {
+            "const": "street"
+          }
+        ]
+      }
+    },
+    "has_visa_and_foreign_passport": {
+      "from": "derivation",
+      "method": "present",
+      "inputs": [
+        "submitted_document.document_id"
+      ],
+      "parameters": {
+        "where": {
+          "document_type": [
+            "visa"
+          ]
+        }
+      },
+      "party": true
+    },
+    "holding_vehicles_screened": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "screening_run",
+          "where": {
+            "subject_kind": "holding_vehicle"
+          }
+        }
+      }
+    },
+    "id_address_matches_application": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "submitted_document.address_on_document",
+              "where": {
+                "bears_photograph": true
+              }
+            }
+          },
+          {
+            "first": {
+              "values": "applicant.residential_address",
+              "where": {
+                "role": "primary"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "id_age_days": {
+      "from": "derivation",
+      "method": "days_between",
+      "inputs": [
+        "submitted_document.issued_on",
+        "application.submitted_at"
+      ],
+      "parameters": {
+        "where": {
+          "document_type": [
+            "passport",
+            "us_passport",
+            "driver_licence",
+            "ab60_licence",
+            "state_id",
+            "minor_id",
+            "school_id",
+            "permanent_resident_card",
+            "military_id",
+            "consular_id",
+            "learner_permit",
+            "us_passport_card"
+          ]
+        },
+        "pick": "most_recent"
+      },
+      "party": true
+    },
+    "id_has_photo_or_safeguard": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "submitted_document",
+          "where": {
+            "document_type": [
+              "passport",
+              "us_passport",
+              "driver_licence",
+              "ab60_licence",
+              "state_id",
+              "minor_id",
+              "school_id",
+              "permanent_resident_card",
+              "military_id",
+              "consular_id",
+              "learner_permit",
+              "us_passport_card"
+            ]
+          },
+          "test": {
+            "or": [
+              {
+                "eq": [
+                  {
+                    "field": "bears_photograph"
+                  },
+                  {
+                    "const": true
+                  }
+                ]
+              },
+              {
+                "eq": [
+                  {
+                    "field": "security_safeguard"
+                  },
+                  {
+                    "const": true
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "id_months_valid_after_application": {
+      "from": "expr",
+      "expr": {
+        "months_between": [
+          {
+            "first": {
+              "values": "application.submitted_at"
+            }
+          },
+          {
+            "first": {
+              "values": "submitted_document.expires_on",
+              "where": {
+                "bears_photograph": true
+              }
+            }
+          }
+        ]
+      }
+    },
+    "id_shows_nationality_or_residence": {
+      "from": "field",
+      "path": "submitted_document.shows_nationality_or_residence"
+    },
+    "identity_verified": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "applicant",
+          "where": {
+            "role": [
+              "primary",
+              "joint"
+            ]
+          }
+        },
+        "test": {
+          "in": [
+            {
+              "field": "applicant_id"
+            },
+            {
+              "values": "verification_result.applicant_id",
+              "where": {
+                "outcome": "pass"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "ids_unexpired_on_application_date": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "submitted_document",
+          "where": {
+            "bears_photograph": true
+          }
+        },
+        "test": {
+          "gte": [
+            {
+              "days_between": [
+                {
+                  "first": {
+                    "values": "application.submitted_at"
+                  }
+                },
+                {
+                  "field": "expires_on"
+                }
+              ]
+            },
+            {
+              "const": 0
+            }
+          ]
+        }
+      }
+    },
+    "ids_unexpired_on_opening_date": {
+      "from": "expr",
+      "expr": {
+        "min": {
+          "values": "submitted_document.expires_on",
+          "where": {
+            "bears_photograph": true
+          }
+        }
+      }
+    },
+    "immigration_or_naturalization_record": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "verification_result",
+          "where": {
+            "immigration_record_found": true
+          }
+        }
+      }
+    },
+    "info_missing": {
+      "from": "expr",
+      "expr": {
+        "or": [
+          {
+            "any": {
+              "rows": "applicant",
+              "where": {
+                "role": [
+                  "primary",
+                  "joint",
+                  "custodian"
+                ]
+              }
+            },
+            "test": {
+              "or": [
+                {
+                  "eq": [
+                    {
+                      "coalesce": [
+                        {
+                          "field": "full_name"
+                        },
+                        {
+                          "const": ""
+                        }
+                      ]
+                    },
+                    {
+                      "const": ""
+                    }
+                  ]
+                },
+                {
+                  "eq": [
+                    {
+                      "coalesce": [
+                        {
+                          "field": "date_of_birth"
+                        },
+                        {
+                          "const": ""
+                        }
+                      ]
+                    },
+                    {
+                      "const": ""
+                    }
+                  ]
+                },
+                {
+                  "eq": [
+                    {
+                      "coalesce": [
+                        {
+                          "field": "residential_address.street"
+                        },
+                        {
+                          "const": ""
+                        }
+                      ]
+                    },
+                    {
+                      "const": ""
+                    }
+                  ]
+                },
+                {
+                  "eq": [
+                    {
+                      "coalesce": [
+                        {
+                          "field": "tax_id_kind"
+                        },
+                        {
+                          "const": "none"
+                        }
+                      ]
+                    },
+                    {
+                      "const": "none"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "const": false
+          }
+        ]
+      }
+    },
+    "irrevocability_acknowledged": {
+      "from": "derivation",
+      "method": "present",
+      "inputs": [
+        "acknowledgement.acknowledgement_id"
+      ],
+      "parameters": {
+        "where": {
+          "kind": "cutma_irrevocability"
+        }
+      }
+    },
+    "joint_election_disclosed": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "acknowledgement",
+          "where": {
+            "kind": "joint_election"
+          }
+        }
+      }
+    },
+    "last_name_matches": {
+      "from": "expr",
+      "expr": {
+        "in": [
+          {
+            "name_relation": [
+              {
+                "first": {
+                  "values": "submitted_document.name_on_document",
+                  "where": {
+                    "bears_photograph": true,
+                    "document_type": [
+                      "passport",
+                      "us_passport",
+                      "driver_licence",
+                      "ab60_licence",
+                      "state_id",
+                      "minor_id",
+                      "school_id",
+                      "permanent_resident_card",
+                      "military_id",
+                      "consular_id",
+                      "learner_permit",
+                      "us_passport_card"
+                    ]
+                  }
+                }
+              },
+              {
+                "first": {
+                  "values": "applicant.full_name",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "const": [
+              "same",
+              "accent",
+              "transliteration",
+              "nickname",
+              "suffix",
+              "middle_initial",
+              "double_surname",
+              "maiden_married"
+            ]
+          }
+        ]
+      }
+    },
+    "legal_existence_document": {
+      "from": "expr",
+      "expr": {
+        "lookup": {
+          "first": {
+            "values": "document.document_type",
+            "where": {
+              "document_type": [
+                "articles",
+                "articles_of_organization",
+                "certificate_of_formation",
+                "business_licence",
+                "partnership_agreement",
+                "trust_deed"
+              ]
+            }
+          }
+        },
+        "map": {
+          "articles": "certified_articles",
+          "articles_of_organization": "certified_articles",
+          "certificate_of_formation": "certified_articles",
+          "trust_deed": "trust_instrument"
+        }
+      }
+    },
+    "liveness_result": {
+      "from": "expr",
+      "expr": {
+        "lookup": {
+          "first": {
+            "values": "verification_result.outcome",
+            "where": {
+              "method": "liveness"
+            }
+          }
+        },
+        "map": {
+          "pass": "passed"
+        },
+        "otherwise": "failed"
+      }
+    },
+    "maiden_married_mismatch": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "name_relation": [
+              {
+                "first": {
+                  "values": "submitted_document.name_on_document",
+                  "where": {
+                    "bears_photograph": true,
+                    "document_type": [
+                      "passport",
+                      "us_passport",
+                      "driver_licence",
+                      "ab60_licence",
+                      "state_id",
+                      "minor_id",
+                      "school_id",
+                      "permanent_resident_card",
+                      "military_id",
+                      "consular_id",
+                      "learner_permit",
+                      "us_passport_card"
+                    ]
+                  }
+                }
+              },
+              {
+                "first": {
+                  "values": "applicant.full_name",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              }
+            ],
+            "former": {
+              "first": {
+                "values": "applicant.former_name",
+                "where": {
+                  "role": "primary"
+                }
+              }
+            }
+          },
+          {
+            "const": "maiden_married"
+          }
+        ]
+      }
+    },
+    "mailing_address_is_po_box": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "applicant.mailing_address_type",
+              "where": {
+                "role": "primary"
+              }
+            }
+          },
+          {
+            "const": "po_box"
+          }
+        ]
+      }
+    },
+    "merchant_underwriting_policy": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "document",
+          "where": {
+            "document_type": [
+              "merchant_underwriting_policy"
+            ]
+          }
+        }
+      }
+    },
+    "minor_age_on_submission": {
+      "from": "expr",
+      "expr": {
+        "years_between": [
+          {
+            "first": {
+              "values": "applicant.date_of_birth",
+              "where": {
+                "role": "minor"
+              }
+            }
+          },
+          {
+            "first": {
+              "values": "application.submitted_at"
+            }
+          }
+        ]
+      }
+    },
+    "minor_date_of_birth": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "applicant.date_of_birth",
+          "where": {
+            "role": "minor"
+          }
+        }
+      }
+    },
+    "minor_full_legal_name": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "applicant.full_name",
+          "where": {
+            "role": "minor"
+          }
+        }
+      }
+    },
+    "minor_id_type": {
+      "from": "expr",
+      "expr": {
+        "lookup": {
+          "first": {
+            "values": "submitted_document.document_type",
+            "test": {
+              "in": [
+                {
+                  "field": "applicant_id"
+                },
+                {
+                  "values": "applicant.applicant_id",
+                  "where": {
+                    "role": "minor"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "map": {
+          "state_id": "ca_state_id",
+          "minor_id": "ca_state_id",
+          "tin_letter": "itin_assignment_letter",
+          "social_security_card": "ssn_card",
+          "school_id": "student_photo_id"
+        }
+      }
+    },
+    "minor_id_unexpired": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "submitted_document",
+          "where": {
+            "bears_photograph": true
+          },
+          "test": {
+            "in": [
+              {
+                "field": "applicant_id"
+              },
+              {
+                "values": "applicant.applicant_id",
+                "where": {
+                  "role": "minor"
+                }
+              }
+            ]
+          }
+        },
+        "test": {
+          "gte": [
+            {
+              "days_between": [
+                {
+                  "first": {
+                    "values": "application.submitted_at"
+                  }
+                },
+                {
+                  "field": "expires_on"
+                }
+              ]
+            },
+            {
+              "const": 0
+            }
+          ]
+        }
+      }
+    },
+    "minor_residential_address": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "applicant.residential_address",
+          "where": {
+            "role": "minor"
+          }
+        }
+      }
+    },
+    "minor_ssn_provided_before_application": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "applicant.tax_id_kind",
+              "where": {
+                "role": "minor"
+              }
+            }
+          },
+          {
+            "const": "ssn"
+          }
+        ]
+      }
+    },
+    "minor_tin_kind": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "applicant.tax_id_kind",
+          "where": {
+            "role": "minor"
+          }
+        }
+      }
+    },
+    "months_since_last_review": {
+      "from": "expr",
+      "expr": {
+        "months_between": [
+          {
+            "first": {
+              "values": "review.last_reviewed_on"
+            }
+          },
+          {
+            "first": {
+              "values": "case.opened_at"
+            }
+          }
+        ]
+      }
+    },
+    "msb_registration_current": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "document",
+          "where": {
+            "document_type": "msb_registration"
+          },
+          "test": {
+            "gte": [
+              {
+                "days_between": [
+                  {
+                    "first": {
+                      "values": "case.opened_at"
+                    }
+                  },
+                  {
+                    "field": "expires_at"
+                  }
+                ]
+              },
+              {
+                "const": 0
+              }
+            ]
+          }
+        }
+      }
+    },
+    "msb_registration_required": {
+      "from": "field",
+      "path": "entity.msb_registration_required"
+    },
+    "naics_code": {
+      "from": "field",
+      "path": "entity.naics_code"
+    },
+    "name_differs_only_by_accent_or_transliteration": {
+      "from": "expr",
+      "expr": {
+        "in": [
+          {
+            "name_relation": [
+              {
+                "first": {
+                  "values": "submitted_document.name_on_document",
+                  "where": {
+                    "bears_photograph": true,
+                    "document_type": [
+                      "passport",
+                      "us_passport",
+                      "driver_licence",
+                      "ab60_licence",
+                      "state_id",
+                      "minor_id",
+                      "school_id",
+                      "permanent_resident_card",
+                      "military_id",
+                      "consular_id",
+                      "learner_permit",
+                      "us_passport_card"
+                    ]
+                  }
+                }
+              },
+              {
+                "first": {
+                  "values": "applicant.full_name",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "const": [
+              "accent",
+              "transliteration"
+            ]
+          }
+        ]
+      }
+    },
+    "name_differs_only_by_double_surname": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "name_relation": [
+              {
+                "first": {
+                  "values": "submitted_document.name_on_document",
+                  "where": {
+                    "bears_photograph": true,
+                    "document_type": [
+                      "passport",
+                      "us_passport",
+                      "driver_licence",
+                      "ab60_licence",
+                      "state_id",
+                      "minor_id",
+                      "school_id",
+                      "permanent_resident_card",
+                      "military_id",
+                      "consular_id",
+                      "learner_permit",
+                      "us_passport_card"
+                    ]
+                  }
+                }
+              },
+              {
+                "first": {
+                  "values": "applicant.full_name",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "const": "double_surname"
+          }
+        ]
+      }
+    },
+    "name_differs_only_by_middle_initial": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "name_relation": [
+              {
+                "first": {
+                  "values": "submitted_document.name_on_document",
+                  "where": {
+                    "bears_photograph": true,
+                    "document_type": [
+                      "passport",
+                      "us_passport",
+                      "driver_licence",
+                      "ab60_licence",
+                      "state_id",
+                      "minor_id",
+                      "school_id",
+                      "permanent_resident_card",
+                      "military_id",
+                      "consular_id",
+                      "learner_permit",
+                      "us_passport_card"
+                    ]
+                  }
+                }
+              },
+              {
+                "first": {
+                  "values": "applicant.full_name",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "const": "middle_initial"
+          }
+        ]
+      }
+    },
+    "name_differs_only_by_suffix": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "name_relation": [
+              {
+                "first": {
+                  "values": "submitted_document.name_on_document",
+                  "where": {
+                    "bears_photograph": true,
+                    "document_type": [
+                      "passport",
+                      "us_passport",
+                      "driver_licence",
+                      "ab60_licence",
+                      "state_id",
+                      "minor_id",
+                      "school_id",
+                      "permanent_resident_card",
+                      "military_id",
+                      "consular_id",
+                      "learner_permit",
+                      "us_passport_card"
+                    ]
+                  }
+                }
+              },
+              {
+                "first": {
+                  "values": "applicant.full_name",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "const": "suffix"
+          }
+        ]
+      }
+    },
+    "name_has_alias_or_initial_only": {
+      "from": "expr",
+      "expr": {
+        "or": [
+          {
+            "contains": [
+              {
+                "first": {
+                  "values": "applicant.full_name",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              },
+              {
+                "const": " aka "
+              }
+            ]
+          },
+          {
+            "eq": [
+              {
+                "name_relation": [
+                  {
+                    "first": {
+                      "values": "applicant.full_name",
+                      "where": {
+                        "role": "primary"
+                      }
+                    }
+                  },
+                  {
+                    "first": {
+                      "values": "applicant.full_name",
+                      "where": {
+                        "role": "primary"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "const": "initial_only"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "named_counterparties_screened": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "screening_run",
+          "where": {
+            "subject_kind": "counterparty"
+          }
+        }
+      }
+    },
+    "names_swapped": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "name_relation": [
+              {
+                "first": {
+                  "values": "submitted_document.name_on_document",
+                  "where": {
+                    "bears_photograph": true,
+                    "document_type": [
+                      "passport",
+                      "us_passport",
+                      "driver_licence",
+                      "ab60_licence",
+                      "state_id",
+                      "minor_id",
+                      "school_id",
+                      "permanent_resident_card",
+                      "military_id",
+                      "consular_id",
+                      "learner_permit",
+                      "us_passport_card"
+                    ]
+                  }
+                }
+              },
+              {
+                "first": {
+                  "values": "applicant.full_name",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "const": "swapped"
+          }
+        ]
+      }
+    },
+    "negative_news": {
+      "from": "expr",
+      "expr": {
+        "or": [
+          {
+            "exists": {
+              "rows": "screening_hit",
+              "where": {
+                "list_type": "adverse_media",
+                "status": "confirmed"
+              }
+            }
+          },
+          {
+            "exists": {
+              "rows": "risk_factor",
+              "where": {
+                "factor": "negative_news"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "nickname_used": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "name_relation": [
+              {
+                "first": {
+                  "values": "submitted_document.name_on_document",
+                  "where": {
+                    "bears_photograph": true,
+                    "document_type": [
+                      "passport",
+                      "us_passport",
+                      "driver_licence",
+                      "ab60_licence",
+                      "state_id",
+                      "minor_id",
+                      "school_id",
+                      "permanent_resident_card",
+                      "military_id",
+                      "consular_id",
+                      "learner_permit",
+                      "us_passport_card"
+                    ]
+                  }
+                }
+              },
+              {
+                "first": {
+                  "values": "applicant.full_name",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "const": "nickname"
+          }
+        ]
+      }
+    },
+    "non_documentary_verification_passed": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "verification_result",
+          "where": {
+            "method": [
+              "database",
+              "credit_bureau",
+              "liveness"
+            ],
+            "outcome": "pass"
+          }
+        }
+      }
+    },
+    "occupation": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "applicant.occupation",
+          "where": {
+            "role": "primary"
+          }
+        }
+      }
+    },
+    "oldest_document_age_days": {
+      "from": "expr",
+      "expr": {
+        "days_between": [
+          {
+            "min": {
+              "values": "submitted_document.issued_on"
+            }
+          },
+          {
+            "first": {
+              "values": "case.opened_at"
+            }
+          }
+        ]
+      }
+    },
+    "opening_channel": {
+      "from": "field",
+      "path": "application.opening_channel"
+    },
+    "org_chart_disclosed_pct": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "document.disclosed_pct",
+          "where": {
+            "document_type": "org_chart"
+          }
+        }
+      }
+    },
+    "org_chart_signed": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "document",
+          "where": {
+            "document_type": [
+              "org_chart"
+            ],
+            "signed": true
+          }
+        }
+      }
+    },
+    "owners_at_10pct_identified": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "ownership_link",
+          "where": {
+            "owner_kind": "person"
+          },
+          "test": {
+            "gte": [
+              {
+                "field": "ownership_pct"
+              },
+              {
+                "const": 10
+              }
+            ]
+          }
+        },
+        "test": {
+          "in": [
+            {
+              "field": "owner_name"
+            },
+            {
+              "values": "entity_party.full_name"
+            }
+          ]
+        }
+      }
+    },
+    "owners_screened": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "entity_party",
+          "where": {
+            "role": "beneficial_owner"
+          }
+        },
+        "test": {
+          "in": [
+            {
+              "field": "entity_party_id"
+            },
+            {
+              "values": "screening_run.subject_ref"
+            }
+          ]
+        }
+      }
+    },
+    "parent_or_custodian_id_present": {
+      "from": "expr",
+      "expr": {
+        "any": {
+          "rows": "applicant",
+          "where": {
+            "role": [
+              "primary",
+              "custodian"
+            ]
+          }
+        },
+        "test": {
+          "in": [
+            {
+              "field": "applicant_id"
+            },
+            {
+              "values": "submitted_document.applicant_id",
+              "where": {
+                "bears_photograph": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    "party_relationship": {
+      "from": "field",
+      "path": "applicant.relationship_to_primary",
+      "party": true
+    },
+    "party_role": {
+      "from": "field",
+      "path": "applicant.role",
+      "party": true
+    },
+    "passport_issuing_country": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "submitted_document.issuer",
+          "where": {
+            "document_type": [
+              "passport",
+              "us_passport"
+            ]
+          }
+        }
+      }
+    },
+    "passport_number": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "submitted_document.document_number",
+          "where": {
+            "document_type": [
+              "passport",
+              "us_passport"
+            ]
+          }
+        }
+      }
+    },
+    "pci_nacha_records": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "document",
+          "where": {
+            "document_type": [
+              "pci_nacha_records"
+            ]
+          }
+        }
+      }
+    },
+    "pep": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "risk_factor",
+          "where": {
+            "factor": "pep"
+          }
+        }
+      }
+    },
+    "photo_id_type": {
+      "from": "expr",
+      "expr": {
+        "lookup": {
+          "first": {
+            "values": "submitted_document.document_type",
+            "where": {
+              "bears_photograph": true,
+              "document_type": [
+                "passport",
+                "us_passport",
+                "driver_licence",
+                "ab60_licence",
+                "state_id",
+                "minor_id",
+                "school_id",
+                "permanent_resident_card",
+                "military_id",
+                "consular_id",
+                "learner_permit",
+                "us_passport_card"
+              ]
+            }
+          }
+        },
+        "map": {
+          "passport": "foreign_passport",
+          "ab60_licence": "ca_driver_licence",
+          "driver_licence": "driver_licence",
+          "state_id": "state_id"
+        }
+      }
+    },
+    "photo_id_unexpired": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "submitted_document",
+          "where": {
+            "bears_photograph": true
+          },
+          "test": {
+            "gte": [
+              {
+                "days_between": [
+                  {
+                    "first": {
+                      "values": "application.submitted_at"
+                    }
+                  },
+                  {
+                    "field": "expires_on"
+                  }
+                ]
+              },
+              {
+                "const": 0
+              }
+            ]
+          }
+        }
+      }
+    },
+    "physical_address_is_po_box": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "applicant.address_type",
+              "where": {
+                "role": "primary"
+              }
+            }
+          },
+          {
+            "const": "po_box"
+          }
+        ]
+      }
+    },
+    "poa_document_type": {
+      "from": "expr",
+      "expr": {
+        "lookup": {
+          "first": {
+            "values": "submitted_document.document_type",
+            "where": {
+              "document_type": [
+                "utility_bill",
+                "lease",
+                "mortgage_statement",
+                "bank_statement",
+                "credit_card_statement",
+                "property_tax_record",
+                "dmv_record"
+              ]
+            }
+          }
+        },
+        "map": {
+          "dmv_record": "dmv_registration",
+          "property_tax_record": "property_tax_bill",
+          "lease": "signed_lease",
+          "bank_statement": "us_bank_statement",
+          "credit_card_statement": "us_credit_card_statement"
+        }
+      }
+    },
+    "policy_exception_needed": {
+      "from": "field",
+      "path": "case.policy_exception_needed"
+    },
+    "possible_match": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "screening_hit",
+          "where": {
+            "list_type": "sanctions",
+            "status": "unreviewed"
+          },
+          "test": {
+            "gte": [
+              {
+                "field": "score"
+              },
+              {
+                "setup": "screening_match_threshold"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "primary_queue_rejected_or_unacknowledged": {
+      "from": "expr",
+      "expr": {
+        "in": [
+          {
+            "first": {
+              "values": "restriction.primary_ack_status"
+            }
+          },
+          {
+            "const": [
+              "rejected",
+              "target_missed"
+            ]
+          }
+        ]
+      }
+    },
+    "prior_exit_for_cause": {
+      "from": "derivation",
+      "method": "present",
+      "inputs": [
+        "record_match.match_id"
+      ],
+      "parameters": {
+        "where": {
+          "record_kind": "prior_exit",
+          "exit_reason": [
+            "for_cause",
+            "prohibited_relationship"
+          ]
+        }
+      }
+    },
+    "prior_minor_accounts": {
+      "from": "expr",
+      "expr": {
+        "count": {
+          "rows": "existing_account",
+          "where": {
+            "role": "custodian",
+            "minor_account": true
+          },
+          "test": {
+            "and": [
+              {
+                "gte": [
+                  {
+                    "days_between": [
+                      {
+                        "field": "opened_on"
+                      },
+                      {
+                        "first": {
+                          "values": "application.submitted_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "const": 0
+                  }
+                ]
+              },
+              {
+                "lte": [
+                  {
+                    "days_between": [
+                      {
+                        "field": "opened_on"
+                      },
+                      {
+                        "first": {
+                          "values": "application.submitted_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "const": 365
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "party": true
+    },
+    "private_banking_non_us_1m": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "application.private_banking"
+                }
+              },
+              {
+                "const": true
+              }
+            ]
+          },
+          {
+            "gte": [
+              {
+                "first": {
+                  "values": "funding.initial_amount"
+                }
+              },
+              {
+                "const": 1000000
+              }
+            ]
+          },
+          {
+            "ne": [
+              {
+                "first": {
+                  "values": "applicant.us_residency_status",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              },
+              {
+                "const": "us_citizen"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "process": {
+      "from": "setup",
+      "value": "account_opening"
+    },
+    "product": {
+      "from": "field",
+      "path": "application.registration_type"
+    },
+    "product_line": {
+      "from": "field",
+      "path": "application.product_line"
+    },
+    "proof_of_address_age_days": {
+      "from": "derivation",
+      "method": "days_between",
+      "inputs": [
+        "submitted_document.dated_on",
+        "application.submitted_at"
+      ],
+      "parameters": {
+        "where": {
+          "document_type": [
+            "utility_bill",
+            "lease",
+            "mortgage_statement",
+            "bank_statement",
+            "credit_card_statement",
+            "property_tax_record",
+            "dmv_record"
+          ]
+        },
+        "pick": "most_recent"
+      },
+      "party": true
+    },
+    "registry_details_match": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "entity.registry_record.name"
+                }
+              },
+              {
+                "first": {
+                  "values": "entity.legal_name"
+                }
+              }
+            ]
+          },
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "entity.registry_record.formation_date"
+                }
+              },
+              {
+                "first": {
+                  "values": "entity.formation_date"
+                }
+              }
+            ]
+          },
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "entity.registry_record.jurisdiction"
+                }
+              },
+              {
+                "first": {
+                  "values": "entity.formation_jurisdiction"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "registry_pulled_directly": {
+      "from": "step_record",
+      "path": "registry_pulled_directly",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
+    },
+    "registry_status": {
+      "from": "field",
+      "path": "entity.registry_status"
+    },
+    "relationship_proof_kind": {
+      "from": "expr",
+      "expr": {
+        "coalesce": [
+          {
+            "first": {
+              "map_values": {
+                "values": "submitted_document.document_type",
+                "where": {
+                  "document_type": [
+                    "birth_certificate",
+                    "school_id",
+                    "government_record"
+                  ]
+                }
+              },
+              "map": {
+                "school_id": "school_record"
+              }
+            }
+          },
+          {
+            "const": "none"
+          }
+        ]
+      },
+      "party": true
+    },
+    "reliance_annual_certification": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "document",
+          "where": {
+            "document_type": "reliance_certification"
+          },
+          "test": {
+            "lte": [
+              {
+                "months_between": [
+                  {
+                    "field": "issued_at"
+                  },
+                  {
+                    "first": {
+                      "values": "case.opened_at"
+                    }
+                  }
+                ]
+              },
+              {
+                "const": 12
+              }
+            ]
+          }
+        }
+      }
+    },
+    "relies_on_other_institution": {
+      "from": "field",
+      "path": "application.relies_on_other_institution"
+    },
+    "residency": {
+      "from": "field",
+      "path": "applicant.residential_address.country",
+      "party": true
+    },
+    "residential_address": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "applicant.residential_address",
+          "where": {
+            "role": "primary"
+          }
+        }
+      }
+    },
+    "rf_multi_tier_offshore_structure": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "gte": [
+              {
+                "max": {
+                  "values": "ownership_link.tier",
+                  "where": {
+                    "owner_kind": [
+                      "entity",
+                      "trust"
+                    ]
+                  }
+                }
+              },
+              {
+                "const": 2
+              }
+            ]
+          },
+          {
+            "exists": {
+              "rows": "ownership_link",
+              "where": {
+                "owner_kind": [
+                  "entity",
+                  "trust"
+                ]
+              },
+              "test": {
+                "ne": [
+                  {
+                    "field": "formation_jurisdiction"
+                  },
+                  {
+                    "const": "US"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "rf_ownership_just_below_threshold": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "ownership_change",
+          "where": {
+            "kind": [
+              "share_transfer",
+              "exit",
+              "new_owner"
+            ]
+          },
+          "test": {
+            "and": [
+              {
+                "and": [
+                  {
+                    "gte": [
+                      {
+                        "days_between": [
+                          {
+                            "field": "changed_on"
+                          },
+                          {
+                            "first": {
+                              "values": "case.opened_at"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "const": 0
+                      }
+                    ]
+                  },
+                  {
+                    "lte": [
+                      {
+                        "days_between": [
+                          {
+                            "field": "changed_on"
+                          },
+                          {
+                            "first": {
+                              "values": "case.opened_at"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "const": 30
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "or": [
+                  {
+                    "and": [
+                      {
+                        "gte": [
+                          {
+                            "field": "pct_after"
+                          },
+                          {
+                            "const": 24.5
+                          }
+                        ]
+                      },
+                      {
+                        "lt": [
+                          {
+                            "field": "pct_after"
+                          },
+                          {
+                            "const": 25
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "and": [
+                      {
+                        "gte": [
+                          {
+                            "field": "pct_after"
+                          },
+                          {
+                            "const": 9.5
+                          }
+                        ]
+                      },
+                      {
+                        "lt": [
+                          {
+                            "field": "pct_after"
+                          },
+                          {
+                            "const": 10
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "rf_refused_sow_tin_or_ubo_records": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "customer_request",
+          "where": {
+            "kind": [
+              "source_of_wealth",
+              "tin",
+              "ubo_record"
+            ],
+            "status": [
+              "refused",
+              "overdue"
+            ]
+          }
+        }
+      }
+    },
+    "rf_shared_details_unrelated_companies": {
+      "from": "expr",
+      "expr": {
+        "gte": [
+          {
+            "count": {
+              "rows": "related_company",
+              "where": {
+                "shares_beneficial_owner": false,
+                "shared_detail": [
+                  "address",
+                  "phone",
+                  "ip_address",
+                  "signatory"
+                ]
+              }
+            }
+          },
+          {
+            "const": 2
+          }
+        ]
+      }
+    },
+    "risk_tier": {
+      "from": "expr",
+      "expr": {
+        "lookup": {
+          "first": {
+            "values": "review.refresh_risk_tier"
+          }
+        },
+        "map": {
+          "moderate": "medium"
+        }
+      }
+    },
+    "sanctioned_aggregate_pct": {
+      "from": "expr",
+      "expr": {
+        "sum_of": {
+          "rows": "entity_party",
+          "test": {
+            "in": [
+              {
+                "field": "entity_party_id"
+              },
+              {
+                "values": "screening_hit.subject_ref",
+                "where": {
+                  "list_type": "sanctions",
+                  "status": "confirmed"
+                }
+              }
+            ]
+          }
+        },
+        "value": {
+          "field": "ownership_pct"
+        }
+      }
+    },
+    "sanctions_referral_unacknowledged_at_target": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "screening.referral_ack_status"
+                }
+              },
+              {
+                "const": "pending"
+              }
+            ]
+          },
+          {
+            "lte": [
+              {
+                "first": {
+                  "values": "screening.ack_due"
+                }
+              },
+              {
+                "first": {
+                  "values": "case.opened_at"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "sanctions_screening_run": {
+      "from": "expr",
+      "expr": {
+        "in": [
+          {
+            "first": {
+              "values": "applicant.applicant_id",
+              "where": {
+                "role": "primary"
+              }
+            }
+          },
+          {
+            "values": "screening_run.subject_ref"
+          }
+        ]
+      }
+    },
+    "school_accredited": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "submitted_document.issuer_accredited",
+          "where": {
+            "document_type": "school_id"
+          }
+        }
+      }
+    },
+    "screened_before_opening": {
+      "from": "expr",
+      "expr": {
+        "max": {
+          "values": "screening_run.run_at"
+        }
+      }
+    },
+    "screened_lists_complete": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "screening_run"
+        },
+        "test": {
+          "overlaps": [
+            {
+              "field": "lists"
+            },
+            {
+              "setup": "required_screening_lists"
+            }
+          ]
+        }
+      }
+    },
+    "screening_identifiers_insufficient": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "screening_hit",
+          "where": {
+            "identifiers_sufficient": false,
+            "status": "unreviewed"
+          }
+        }
+      }
+    },
+    "section_311_designated": {
+      "from": "expr",
+      "expr": {
+        "overlaps": [
+          {
+            "values": "application.expected_countries"
+          },
+          {
+            "setup": "section_311_list"
+          }
+        ]
+      }
+    },
+    "sfpf_check_done": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "screening_run",
+          "test": {
+            "overlaps": [
+              {
+                "field": "lists"
+              },
+              {
+                "const": [
+                  "pep",
+                  "sfpf"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "signatories_named": {
+      "from": "derivation",
+      "method": "present",
+      "inputs": [
+        "entity_party.entity_party_id"
+      ],
+      "parameters": {
+        "where": {
+          "role": "signatory"
+        }
+      }
+    },
+    "site_visit": {
+      "from": "field",
+      "path": "entity.site_visit"
+    },
+    "sof_verified_independently": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "funding.source_of_funds_verified_by"
+            }
+          },
+          {
+            "const": "third_party_document"
+          }
+        ]
+      }
+    },
+    "source_of_funds_document": {
+      "from": "field",
+      "path": "funding.source_of_funds_document"
+    },
+    "source_of_income": {
+      "from": "field",
+      "path": "applicant.source_of_income",
+      "where": {
+        "role": "primary"
+      }
+    },
+    "source_of_wealth_document": {
+      "from": "field",
+      "path": "funding.source_of_wealth_document"
+    },
+    "sow_verified_independently": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "funding.source_of_wealth_verified_by"
+            }
+          },
+          {
+            "const": "third_party_document"
+          }
+        ]
+      }
+    },
+    "ssn_issued_at_age": {
+      "from": "expr",
+      "expr": {
+        "years_between": [
+          {
+            "first": {
+              "values": "applicant.date_of_birth",
+              "where": {
+                "role": "primary"
+              }
+            }
+          },
+          {
+            "first": {
+              "values": "verification_result.ssn_issued_on"
+            }
+          }
+        ]
+      }
+    },
+    "ssn_issued_before_birth": {
+      "from": "expr",
+      "expr": {
+        "gt": [
+          {
+            "days_between": [
+              {
+                "first": {
+                  "values": "verification_result.ssn_issued_on"
+                }
+              },
+              {
+                "first": {
+                  "values": "applicant.date_of_birth",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "const": 0
+          }
+        ]
+      }
+    },
+    "state_licences_all_states": {
+      "from": "expr",
+      "expr": {
+        "gte": [
+          {
+            "count": {
+              "rows": "document",
+              "where": {
+                "document_type": "state_licence"
+              },
+              "test": {
+                "gte": [
+                  {
+                    "days_between": [
+                      {
+                        "first": {
+                          "values": "case.opened_at"
+                        }
+                      },
+                      {
+                        "field": "expires_at"
+                      }
+                    ]
+                  },
+                  {
+                    "const": 0
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "len": {
+              "first": {
+                "values": "entity.states_served"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "structuring_opinion_present": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "document",
+          "where": {
+            "document_type": [
+              "structuring_opinion"
+            ]
+          }
+        }
+      }
+    },
+    "suspected_identity_fraud": {
+      "from": "expr",
+      "expr": {
+        "or": [
+          {
+            "lt": [
+              {
+                "first": {
+                  "values": "verification_result.ssn_issued_on"
+                }
+              },
+              {
+                "first": {
+                  "values": "applicant.date_of_birth",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "exists": {
+              "rows": "verification_result",
+              "where": {
+                "death_master_file_hit": true
+              }
+            }
+          }
+        ]
+      }
+    },
+    "tax_form": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "document.document_type",
+          "where": {
+            "document_type": [
+              "w9",
+              "w8bene"
+            ]
+          }
+        }
+      }
+    },
+    "termination_age": {
+      "from": "field",
+      "path": "application.cutma_termination_age"
+    },
+    "tin_application_filed": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "applicant.tax_id_kind",
+              "where": {
+                "role": "primary"
+              }
+            }
+          },
+          {
+            "const": "applied_for"
+          }
+        ]
+      }
+    },
+    "tin_kind": {
+      "from": "expr",
+      "party": true,
+      "customer_when_no_party": true,
+      "expr": {
+        "first_match": [
+          [
+            {
+              "in": [
+                {
+                  "coalesce": [
+                    {
+                      "first": {
+                        "values": "applicant.tax_id_kind"
+                      }
+                    },
+                    {
+                      "const": "none"
+                    }
+                  ]
+                },
+                {
+                  "const": [
+                    "ssn",
+                    "itin"
+                  ]
+                }
+              ]
+            },
+            {
+              "first": {
+                "values": "applicant.tax_id_kind"
+              }
+            }
+          ],
+          [
+            {
+              "and": [
+                {
+                  "not": {
+                    "exists": {
+                      "rows": "applicant"
+                    }
+                  }
+                },
+                {
+                  "exists": {
+                    "values": "entity.ein"
+                  }
+                }
+              ]
+            },
+            {
+              "const": "ein"
+            }
+          ],
+          [
+            {
+              "exists": {
+                "rows": "submitted_document",
+                "where": {
+                  "document_type": [
+                    "passport",
+                    "us_passport",
+                    "us_passport_card"
+                  ]
+                }
+              }
+            },
+            {
+              "const": "passport_number"
+            }
+          ],
+          [
+            {
+              "exists": {
+                "rows": "submitted_document",
+                "where": {
+                  "document_type": [
+                    "permanent_resident_card",
+                    "ead"
+                  ]
+                }
+              }
+            },
+            {
+              "const": "alien_id_number"
+            }
+          ],
+          [
+            {
+              "exists": {
+                "rows": "submitted_document",
+                "where": {
+                  "document_type": [
+                    "consular_id"
+                  ]
+                }
+              }
+            },
+            {
+              "const": "foreign_gov_id_number"
+            }
+          ]
+        ],
+        "otherwise": {
+          "first": {
+            "values": "applicant.tax_id_kind"
+          }
+        }
+      }
+    },
+    "tin_pending_days": {
+      "from": "expr",
+      "expr": {
+        "if": [
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "applicant.tax_id_kind",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              },
+              {
+                "const": "applied_for"
+              }
+            ]
+          },
+          {
+            "days_between": [
+              {
+                "first": {
+                  "values": "application.account_opened_on"
+                }
+              },
+              {
+                "first": {
+                  "values": "case.opened_at"
+                }
+              }
+            ]
+          },
+          {
+            "const": 0
+          }
+        ]
+      }
+    },
+    "tin_value": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "values": "applicant.tax_id_last4",
+          "where": {
+            "role": "primary"
+          }
+        }
+      }
+    },
+    "trigger_event": {
+      "from": "field",
+      "path": "review.trigger"
+    },
+    "trust_deed_executed": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "document",
+          "where": {
+            "document_type": [
+              "trust_deed"
+            ],
+            "executed": true
+          }
+        }
+      }
+    },
+    "trust_effective_pct": {
+      "from": "expr",
+      "expr": {
+        "max": {
+          "values": "ownership_link.ownership_pct",
+          "where": {
+            "owner_kind": "trust"
+          }
+        }
+      }
+    },
+    "undisclosed_nominee": {
+      "from": "field",
+      "path": "entity.undisclosed_nominee_indicated"
+    },
+    "unexpired_photo_id": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "submitted_document",
+          "where": {
+            "bears_photograph": true,
+            "document_type": [
+              "passport",
+              "us_passport",
+              "driver_licence",
+              "ab60_licence",
+              "state_id",
+              "minor_id",
+              "school_id",
+              "permanent_resident_card",
+              "military_id",
+              "consular_id",
+              "learner_permit",
+              "us_passport_card"
+            ]
+          },
+          "test": {
+            "gte": [
+              {
+                "days_between": [
+                  {
+                    "first": {
+                      "values": "application.submitted_at"
+                    }
+                  },
+                  {
+                    "field": "expires_on"
+                  }
+                ]
+              },
+              {
+                "const": 0
+              }
+            ]
+          }
+        }
+      }
+    },
+    "unimmobilised_bearer_shares_allowed": {
+      "from": "field",
+      "path": "entity.unimmobilised_bearer_shares_allowed"
+    },
+    "urgent_restriction": {
+      "from": "derivation",
+      "method": "present",
+      "inputs": [
+        "restriction_notice.restriction_id"
+      ],
+      "parameters": {
+        "where": {
+          "active": true
+        }
+      }
+    },
+    "us_residency_status": {
+      "from": "field",
+      "path": "applicant.us_residency_basis",
+      "party": true
+    },
+    "verified_street_address_recorded": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "applicant.address_type",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              },
+              {
+                "const": "street"
+              }
+            ]
+          },
+          {
+            "exists": {
+              "rows": "verification_result",
+              "where": {
+                "outcome": "pass"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "w8_age_years": {
+      "from": "expr",
+      "expr": {
+        "years_between": [
+          {
+            "first": {
+              "values": "document.issued_at",
+              "where": {
+                "document_type": [
+                  "w8ben",
+                  "w8bene"
+                ]
+              }
+            }
+          },
+          {
+            "first": {
+              "values": "case.opened_at"
+            }
+          }
+        ]
+      }
+    },
+    "w8ben_valid": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "applicant.tax_residency",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              },
+              {
+                "const": "w8ben"
+              }
+            ]
+          },
+          {
+            "exists": {
+              "values": "applicant.foreign_tin",
+              "where": {
+                "role": "primary"
+              }
+            }
+          },
+          {
+            "exists": {
+              "rows": "submitted_document",
+              "where": {
+                "document_type": [
+                  "w8ben"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "w9_certified": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "applicant.tax_residency",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              },
+              {
+                "const": "w9"
+              }
+            ]
+          },
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "applicant.tin_certified",
+                  "where": {
+                    "role": "primary"
+                  }
+                }
+              },
+              {
+                "const": true
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

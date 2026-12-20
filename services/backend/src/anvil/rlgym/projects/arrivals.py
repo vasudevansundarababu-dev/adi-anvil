@@ -160,6 +160,15 @@ def receive(ctx, project, digest, header, key, raw):
 
 
 def list_arriving(ctx):
+    rows = _arriving(ctx)
+    gone = replaced_arrivals(ctx.c, ctx.ws)
+    for row in rows:
+        if row["state"] != "received" and (row["authoring_project_id"], row["export_sha256"]) in gone:
+            row["state"], row["message"] = "replaced", None
+    return rows
+
+
+def _arriving(ctx):
     return ctx.c.execute(
         """SELECT a.authoring_project_id, a.export_sha256, p.project_id,
                   COALESCE(a.project_name, p.name, a.authoring_project_id::text) AS label,
@@ -190,6 +199,62 @@ def refused_receipt(ctx, pid, digest):
     return None
 
 
+def _order(document, discovered_at):
+    """Which of two exports of a project is newer: by what the export itself says (its Setup revision, then when it
+    was made), and only where an export doesn't say, by when the RL Gym found it."""
+    if isinstance(document, dict):
+        revision = ((document.get("setup") or {}).get("revision"))
+        made = document.get("exported_at")
+        if isinstance(revision, int):
+            return (0, revision, str(made or ""), discovered_at)
+    return (1, 0, "", discovered_at)
+
+
+def replaced_arrivals(c, ws):
+    """{(authoring project id, export sha256)} of arrivals not received whose project has received a newer export
+    (owner, 20 Dec 2026): shown as "Replaced by a newer export", never retried and never taken."""
+    import json
+
+    rows = c.execute(
+        """SELECT a.authoring_project_id, a.export_sha256, a.discovered_at, a.export_bytes, s.document,
+                  (r.export_id IS NOT NULL) AS received
+           FROM projects.v4_export_arrivals a
+           LEFT JOIN projects.project_exports r ON r.workspace_id=a.workspace_id
+             AND r.project_id='prj_' || replace(a.authoring_project_id::text,'-','') AND r.export_id=a.export_sha256
+           LEFT JOIN projects.v4_export_snapshots s ON s.workspace_id=a.workspace_id
+             AND s.project_id='prj_' || replace(a.authoring_project_id::text,'-','') AND s.export_id=a.export_sha256
+           WHERE a.workspace_id=%s""",
+        (ws,),
+    ).fetchall()
+    by_project = {}
+    for row in rows:
+        document = row["document"]
+        if document is None and row["export_bytes"] is not None:
+            try:
+                document = json.loads(bytes(row["export_bytes"]))
+            except ValueError:
+                document = None
+        both = document is not None
+        by_project.setdefault(row["authoring_project_id"], []).append(
+            (row["export_sha256"], row["received"], _order(document, row["discovered_at"]), both))
+    out = set()
+    for project, items in by_project.items():
+        for digest, received, order, has in items:
+            if received:
+                continue
+            for other, other_received, other_order, other_has in items:
+                if other == digest or not other_received:
+                    continue
+                newer = other_order[1:] > order[1:] if has and other_has else other_order[3] > order[3]
+                if newer:
+                    out.add((project, digest))
+    return out
+
+
+def replaced(c, ws, project, digest):
+    return (UUID(str(project)), digest) in replaced_arrivals(c, ws)
+
+
 def retry(ctx, project, digest):
     pid = gym_project_id(project)
     require(
@@ -197,6 +262,8 @@ def retry(ctx, project, digest):
         "CONFLICT",
         "This export was already received.",
     )
+    require(not replaced(ctx.c, ctx.ws, project, digest), "CONFLICT",
+            "A newer export of this project was received; this one is replaced and is not retried.")
     changed = ctx.c.execute(
         """UPDATE projects.v4_export_arrivals SET refusal=NULL, retry_after=now(), updated_at=now()
            WHERE workspace_id=%s AND authoring_project_id=%s AND export_sha256=%s AND refusal IS NOT NULL
@@ -271,6 +338,11 @@ def admit(ctx, project, digest):
                WHERE workspace_id=%s AND authoring_project_id=%s AND export_sha256=%s""",
             params,
         )
+        # Read on arrival (owner, 20 Dec 2026): the library, catalog, fact map, Setup brief and data requests, under
+        # the person who pressed Export. Its result shows on the library tab; it never refuses the export.
+        from anvil.rlgym.zen_grading import service as zen
+
+        zen.on_arrival(ctx.c, ctx.workspace, pid, document, digest)
 
 
 PEER = Actor("adi-forge", "service", "ADI Forge")
@@ -318,7 +390,10 @@ def process(workspace):
                ORDER BY discovered_at, export_sha256 LIMIT 50""",
             (workspace["id"],),
         ).fetchall()
+        gone = replaced_arrivals(c, workspace["id"])
     for item in work:
+        if (item["authoring_project_id"], item["export_sha256"]) in gone:
+            continue  # replaced by a newer export: never taken
         with system_scope(workspace["id"]) as c:
             admit(Ctx(c, workspace, PEER), item["authoring_project_id"], item["export_sha256"])
 

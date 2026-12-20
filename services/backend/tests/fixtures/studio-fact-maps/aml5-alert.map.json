@@ -1,0 +1,5210 @@
+{
+  "fact_map_version": 1,
+  "about": "Draft fact map for cases on aml@5 (round 6, 20 Dec 2026: the fixed catalog, kyc@4 kept), from fact-to-canonical-field-map.json's compute entries. Project data for the RL Admin; setup values are the project's (Setup).",
+  "model": "aml@5",
+  "case_kinds": ["transaction-review"],
+  "catalog": {
+    "file": "catalog-final-for-studio.json",
+    "sha256": "332052eae1cf717ded6b7e8997ca2cd73dabcf660e104c476514161820262901",
+    "facts_file": "nb-us-kyc-aml.fact-catalog.draft.json",
+    "facts_sha256": "123d9a679d01d06ec456e41be5e5a8f63e0da19a45aebe71ae4c803250d4953b"
+  },
+  "setup": {
+    "high_risk_countries": [],
+    "fatf_listed_countries": [],
+    "gto_postal_codes": [],
+    "severe_sar_typologies": [],
+    "cash_window_days": 7
+  },
+  "facts": {
+    "account_history_incomplete": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "account.history_complete"
+            }
+          },
+          {
+            "const": false
+          }
+        ]
+      }
+    },
+    "account_open": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "account.status"
+            }
+          },
+          {
+            "const": "open"
+          }
+        ]
+      }
+    },
+    "ach_overall_return_rate": {
+      "from": "expr",
+      "expr": {
+        "div": [
+          {
+            "count": {
+              "rows": "transaction",
+              "where": {
+                "payment_channel": "ach",
+                "returned": true
+              }
+            }
+          },
+          {
+            "count": {
+              "rows": "transaction",
+              "where": {
+                "payment_channel": "ach"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "ach_unauthorized_return_rate": {
+      "from": "expr",
+      "expr": {
+        "div": [
+          {
+            "count": {
+              "rows": "transaction",
+              "where": {
+                "payment_channel": "ach",
+                "returned": true,
+                "return_reason": "unauthorized"
+              }
+            }
+          },
+          {
+            "count": {
+              "rows": "transaction",
+              "where": {
+                "payment_channel": "ach"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "address_proof_age_days": {
+      "from": "expr",
+      "expr": {
+        "days_between": [
+          {
+            "max": {
+              "values": "customer_document.dated_on",
+              "where": {
+                "document_type": "proof_of_address"
+              }
+            }
+          },
+          {
+            "first": {
+              "values": "case.opened_at"
+            }
+          }
+        ]
+      }
+    },
+    "alert_level": {
+      "from": "field",
+      "path": "alert.review_level"
+    },
+    "alert_scenario": {
+      "from": "field",
+      "path": "alert.scenario_code"
+    },
+    "backup_route_eligible": {
+      "from": "field",
+      "path": "urgent_referral.backup_route_eligible"
+    },
+    "bank_314b_registered": {
+      "from": "field",
+      "path": "information_sharing.bank_registration_current"
+    },
+    "beneficiary_record_complete": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "transaction",
+          "test": {
+            "gte": [
+              {
+                "field": "amount"
+              },
+              {
+                "const": 3000
+              }
+            ]
+          }
+        },
+        "test": {
+          "and": [
+            {
+              "ne": [
+                {
+                  "field": "beneficiary.name"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            {
+              "ne": [
+                {
+                  "field": "beneficiary.account"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            {
+              "ne": [
+                {
+                  "field": "beneficiary.address"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "beneficiary_recorded": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "transaction.beneficiary.name",
+          "where": {
+            "payment_channel": "cash"
+          }
+        }
+      }
+    },
+    "bo_certification_age_months": {
+      "from": "expr",
+      "expr": {
+        "months_between": [
+          {
+            "max": {
+              "values": "customer_document.signed_on",
+              "where": {
+                "document_type": "bo_certification"
+              }
+            }
+          },
+          {
+            "first": {
+              "values": "case.opened_at"
+            }
+          }
+        ]
+      }
+    },
+    "bo_certification_predates_control_change": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "ownership_change",
+          "where": {
+            "verified": true
+          },
+          "test": {
+            "gt": [
+              {
+                "days_between": [
+                  {
+                    "max": {
+                      "values": "customer_document.signed_on",
+                      "where": {
+                        "document_type": "bo_certification"
+                      }
+                    }
+                  },
+                  {
+                    "field": "changed_on"
+                  }
+                ]
+              },
+              {
+                "const": 0
+              }
+            ]
+          }
+        }
+      }
+    },
+    "business_type": {
+      "from": "field",
+      "path": "customer.business_type"
+    },
+    "cash_aggregate_business_day": {
+      "from": "expr",
+      "expr": {
+        "max_group_sum": {
+          "rows": "transaction",
+          "where": {
+            "payment_channel": "cash"
+          }
+        },
+        "by": [
+          {
+            "date": {
+              "field": "booked_at"
+            }
+          },
+          {
+            "field": "conductor.name"
+          }
+        ],
+        "value": {
+          "field": "amount"
+        }
+      }
+    },
+    "closing_after_sar": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "account.status"
+                }
+              },
+              {
+                "const": "closing"
+              }
+            ]
+          },
+          {
+            "exists": {
+              "rows": "prior_filing",
+              "where": {
+                "kind": [
+                  "sar",
+                  "continuing_sar"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "complex_control_change": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "ownership_change",
+          "where": {
+            "kind": "control_shift",
+            "verified": true,
+            "multi_layered": true
+          }
+        }
+      }
+    },
+    "conductor_id_verified": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "transaction.conductor.id_verified",
+          "where": {
+            "payment_channel": "cash"
+          }
+        }
+      }
+    },
+    "confirmed_feed_replay_present": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "transaction",
+          "where": {
+            "replay_status": "confirmed"
+          }
+        }
+      }
+    },
+    "confirmed_sdn_match": {
+      "from": "expr",
+      "expr": {
+        "or": [
+          {
+            "exists": {
+              "rows": "customer",
+              "where": {
+                "sanctions_status": "confirmed_match"
+              }
+            }
+          },
+          {
+            "exists": {
+              "rows": "counterparty",
+              "where": {
+                "sanctions_status": "confirmed_match"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "continuing_activity": {
+      "from": "expr",
+      "expr": {
+        "or": [
+          {
+            "exists": {
+              "rows": "prior_filing",
+              "where": {
+                "kind": [
+                  "sar",
+                  "continuing_sar"
+                ]
+              }
+            }
+          },
+          {
+            "exists": {
+              "values": "review.parent_h03_ref"
+            }
+          }
+        ]
+      }
+    },
+    "correcting_accepted_report": {
+      "from": "expr",
+      "expr": {
+        "any": {
+          "rows": "prior_filing",
+          "where": {
+            "status": [
+              "accepted",
+              "acknowledged"
+            ]
+          }
+        },
+        "test": {
+          "eq": [
+            {
+              "field": "filing_id"
+            },
+            {
+              "first": {
+                "values": "report.corrects_filing_id"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "correlates_314a": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "law_enforcement_request",
+          "where": {
+            "kind": "fincen_314a"
+          },
+          "test": {
+            "overlaps": [
+              {
+                "field": "subjects"
+              },
+              {
+                "values": "party.display_name"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "counterparty_314b_registered": {
+      "from": "field",
+      "path": "information_sharing.counterparty_registered"
+    },
+    "counterparty_adverse_media": {
+      "from": "derivation",
+      "method": "present",
+      "inputs": [
+        "counterparty.counterparty_id"
+      ],
+      "parameters": {
+        "where": {
+          "adverse_media_found": true
+        }
+      }
+    },
+    "counterparty_shell_indicators": {
+      "from": "derivation",
+      "method": "present",
+      "inputs": [
+        "counterparty.shell_indicators"
+      ]
+    },
+    "ctr_exempt_phase": {
+      "from": "field",
+      "path": "customer.ctr_exemption_phase"
+    },
+    "ctr_exemption_granted": {
+      "from": "expr",
+      "expr": {
+        "ne": [
+          {
+            "first": {
+              "values": "customer.ctr_exemption_phase"
+            }
+          },
+          {
+            "const": "none"
+          }
+        ]
+      }
+    },
+    "current_findings_signed": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "values": "review.signoff"
+        }
+      }
+    },
+    "customer_fact_could_change_action": {
+      "from": "field",
+      "path": "investigation.customer_fact_could_change_action"
+    },
+    "customer_type": {
+      "from": "expr",
+      "expr": {
+        "lookup": {
+          "first": {
+            "values": "party.party_type"
+          }
+        },
+        "map": {
+          "person": "individual",
+          "organisation": "legal_entity"
+        }
+      }
+    },
+    "days_detection_to_sar": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "alert.raised_at"
+        }
+      }
+    },
+    "days_prior_sar_to_continuing_sar": {
+      "from": "expr",
+      "expr": {
+        "max": {
+          "values": "prior_filing.filed_at",
+          "where": {
+            "kind": "sar"
+          }
+        }
+      }
+    },
+    "days_since_last_sar": {
+      "from": "expr",
+      "expr": {
+        "days_between": [
+          {
+            "max": {
+              "values": "prior_filing.filed_at",
+              "where": {
+                "kind": [
+                  "sar",
+                  "continuing_sar"
+                ]
+              }
+            }
+          },
+          {
+            "first": {
+              "values": "case.opened_at"
+            }
+          }
+        ]
+      }
+    },
+    "days_to_ctr_filing": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "transaction.booked_at",
+          "where": {
+            "payment_channel": "cash"
+          }
+        }
+      }
+    },
+    "days_to_doep_filing": {
+      "from": "expr",
+      "expr": {
+        "days_between": [
+          {
+            "first": {
+              "values": "customer.ctr_exemption_designated_on"
+            }
+          },
+          {
+            "first": {
+              "values": "customer.doep_filed_on"
+            }
+          }
+        ]
+      }
+    },
+    "days_to_l1_completion": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "alert.raised_at"
+        }
+      }
+    },
+    "days_to_l2_completion": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "case.opened_at"
+        }
+      }
+    },
+    "decisive_evidence_gap": {
+      "from": "rule_statuses",
+      "method": "any",
+      "status": [
+        "missing_information"
+      ],
+      "scope": "case_rules",
+      "source": "A material gap: an applicable case rule is not satisfied because a fact it reads is missing (owner, 20 Dec 2026; library README)."
+    },
+    "detection_milestone_missing_or_disputed": {
+      "from": "expr",
+      "expr": {
+        "in": [
+          {
+            "first": {
+              "values": "report.clock_source_status"
+            }
+          },
+          {
+            "const": [
+              "missing",
+              "disputed"
+            ]
+          }
+        ]
+      }
+    },
+    "distinct_verified_senders_24h": {
+      "from": "expr",
+      "expr": {
+        "distinct": {
+          "values": "transaction.sender_ref",
+          "where": {
+            "direction": "incoming",
+            "payment_channel": [
+              "p2p",
+              "zelle",
+              "rtp"
+            ],
+            "posted": true,
+            "reversal": "none",
+            "replay_status": "none",
+            "sender_verified": true
+          },
+          "test": {
+            "and": [
+              {
+                "gte": [
+                  {
+                    "hours_between": [
+                      {
+                        "field": "booked_at"
+                      },
+                      {
+                        "first": {
+                          "values": "alert.raised_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "const": 0
+                  }
+                ]
+              },
+              {
+                "lte": [
+                  {
+                    "hours_between": [
+                      {
+                        "field": "booked_at"
+                      },
+                      {
+                        "first": {
+                          "values": "alert.raised_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "const": 24
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "earlier_case_covers_all_facts": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "gte": [
+              {
+                "first": {
+                  "values": "investigation.prior_activity_coverage.matched_records"
+                }
+              },
+              {
+                "first": {
+                  "values": "investigation.prior_activity_coverage.required_records"
+                }
+              }
+            ]
+          },
+          {
+            "gt": [
+              {
+                "first": {
+                  "values": "investigation.prior_activity_coverage.required_records"
+                }
+              },
+              {
+                "const": 0
+              }
+            ]
+          },
+          {
+            "eq": [
+              {
+                "first": {
+                  "values": "investigation.prior_activity_coverage.identifiers_conflict"
+                }
+              },
+              {
+                "const": false
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "earlier_case_covers_some_facts": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "gt": [
+              {
+                "first": {
+                  "values": "investigation.prior_activity_coverage.matched_records"
+                }
+              },
+              {
+                "const": 0
+              }
+            ]
+          },
+          {
+            "lt": [
+              {
+                "first": {
+                  "values": "investigation.prior_activity_coverage.matched_records"
+                }
+              },
+              {
+                "first": {
+                  "values": "investigation.prior_activity_coverage.required_records"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "earlier_case_ownership_verified": {
+      "from": "field",
+      "path": "investigation.prior_activity_coverage.owner_verified"
+    },
+    "edd_review_case": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "case.case_kind"
+            }
+          },
+          {
+            "const": "edd_review"
+          }
+        ]
+      }
+    },
+    "equivalent_active_review": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "values": "review.equivalent_active_review_ref"
+        }
+      }
+    },
+    "evidence_wait_permitted": {
+      "from": "field",
+      "path": "scope.evidence_wait_authorized"
+    },
+    "exempt_flows_monitored": {
+      "from": "field",
+      "path": "customer.exempt_flows_monitored"
+    },
+    "expected_vs_actual_variance_pct": {
+      "from": "expr",
+      "expr": {
+        "mul": [
+          {
+            "div": [
+              {
+                "sub": [
+                  {
+                    "sum_of": {
+                      "rows": "transaction",
+                      "test": {
+                        "and": [
+                          {
+                            "gte": [
+                              {
+                                "days_between": [
+                                  {
+                                    "field": "booked_at"
+                                  },
+                                  {
+                                    "first": {
+                                      "values": "case.opened_at"
+                                    }
+                                  }
+                                ]
+                              },
+                              {
+                                "const": 0
+                              }
+                            ]
+                          },
+                          {
+                            "lte": [
+                              {
+                                "days_between": [
+                                  {
+                                    "field": "booked_at"
+                                  },
+                                  {
+                                    "first": {
+                                      "values": "case.opened_at"
+                                    }
+                                  }
+                                ]
+                              },
+                              {
+                                "const": 365
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "value": {
+                      "field": "amount"
+                    }
+                  },
+                  {
+                    "mul": [
+                      {
+                        "first": {
+                          "values": "customer.expected_monthly_volume"
+                        }
+                      },
+                      {
+                        "const": 12
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "mul": [
+                  {
+                    "first": {
+                      "values": "customer.expected_monthly_volume"
+                    }
+                  },
+                  {
+                    "const": 12
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "const": 100
+          }
+        ]
+      }
+    },
+    "explained_by_internal_data": {
+      "from": "field",
+      "path": "activity.explained"
+    },
+    "explanation_independently_corroborated": {
+      "from": "field",
+      "path": "evidence.corroborated"
+    },
+    "financials_age_months": {
+      "from": "expr",
+      "expr": {
+        "months_between": [
+          {
+            "max": {
+              "values": "customer_document.fiscal_year_end",
+              "where": {
+                "document_type": "financial_statement"
+              }
+            }
+          },
+          {
+            "first": {
+              "values": "case.opened_at"
+            }
+          }
+        ]
+      }
+    },
+    "fully_reversed_record_present": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "transaction",
+          "where": {
+            "reversal": "full"
+          }
+        }
+      }
+    },
+    "gap_blocks_urgency_or_authority": {
+      "from": "field",
+      "path": "scope.urgency_or_authority_unresolved"
+    },
+    "gto_applies": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "transaction",
+          "where": {
+            "payment_channel": "cash"
+          },
+          "test": {
+            "in": [
+              {
+                "field": "location_postal_code"
+              },
+              {
+                "setup": "gto_postal_codes"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "handoff_rejected": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "handoff_record",
+          "where": {
+            "status": [
+              "rejected",
+              "not_delivered"
+            ]
+          }
+        }
+      }
+    },
+    "handoff_status_unknown": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "handoff_record",
+          "where": {
+            "status": [
+              "pending",
+              "unknown"
+            ]
+          }
+        }
+      }
+    },
+    "high_priority_control_dispute": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "contact_request",
+          "where": {
+            "kind": "information_request",
+            "topic": "control_dispute",
+            "priority": "high"
+          }
+        }
+      }
+    },
+    "high_risk_industry_reclassification": {
+      "from": "field",
+      "path": "investigation.high_risk_industry_reclassification"
+    },
+    "high_risk_jurisdiction_nexus": {
+      "from": "expr",
+      "expr": {
+        "or": [
+          {
+            "exists": {
+              "rows": "counterparty",
+              "test": {
+                "in": [
+                  {
+                    "field": "country"
+                  },
+                  {
+                    "setup": "high_risk_countries"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "exists": {
+              "rows": "transaction",
+              "test": {
+                "in": [
+                  {
+                    "field": "destination_country"
+                  },
+                  {
+                    "setup": "high_risk_countries"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "l1_disposition": {
+      "from": "step_record",
+      "path": "l1_disposition",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
+    },
+    "le_keep_open_request": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "law_enforcement_request",
+          "where": {
+            "kind": "keep_open"
+          }
+        }
+      }
+    },
+    "le_request_months": {
+      "from": "field",
+      "path": "law_enforcement_request.months_requested"
+    },
+    "le_request_written_and_signed": {
+      "from": "field",
+      "path": "law_enforcement_request.written_and_signed"
+    },
+    "material_concern_remains": {
+      "from": "rule_statuses",
+      "method": "any",
+      "status": [
+        "not_satisfied",
+        "missing_information"
+      ],
+      "scope": "case_rules",
+      "source": "A material concern remains: an applicable case rule is not satisfied (owner, 20 Dec 2026; library README)."
+    },
+    "mi_cash_purchase_amount": {
+      "from": "expr",
+      "expr": {
+        "max_group_sum": {
+          "rows": "transaction",
+          "where": {
+            "payment_channel": "cash",
+            "instrument_type": [
+              "cashiers_check",
+              "bank_check",
+              "bank_draft",
+              "money_order",
+              "travelers_check"
+            ]
+          }
+        },
+        "by": [
+          {
+            "date": {
+              "field": "booked_at"
+            }
+          },
+          {
+            "field": "purchaser.name"
+          }
+        ],
+        "value": {
+          "field": "amount"
+        }
+      }
+    },
+    "mil_log_complete": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "transaction",
+          "where": {
+            "instrument_type": [
+              "cashiers_check",
+              "bank_check",
+              "bank_draft",
+              "money_order",
+              "travelers_check"
+            ]
+          }
+        },
+        "test": {
+          "and": [
+            {
+              "ne": [
+                {
+                  "field": "purchaser.name"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            {
+              "ne": [
+                {
+                  "field": "purchaser.address"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            {
+              "ne": [
+                {
+                  "field": "purchaser.date_of_birth"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            {
+              "ne": [
+                {
+                  "field": "purchaser.id_number"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            {
+              "ne": [
+                {
+                  "field": "purchaser.serial_numbers"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "months_since_exemption_review": {
+      "from": "expr",
+      "expr": {
+        "months_between": [
+          {
+            "first": {
+              "values": "customer.ctr_exemption_reviewed_on"
+            }
+          },
+          {
+            "first": {
+              "values": "case.opened_at"
+            }
+          }
+        ]
+      }
+    },
+    "months_since_last_hrcr": {
+      "from": "expr",
+      "expr": {
+        "months_between": [
+          {
+            "first": {
+              "values": "customer.last_high_risk_review_on"
+            }
+          },
+          {
+            "first": {
+              "values": "case.opened_at"
+            }
+          }
+        ]
+      }
+    },
+    "months_since_prior_sar": {
+      "from": "expr",
+      "expr": {
+        "months_between": [
+          {
+            "max": {
+              "values": "prior_filing.filed_at",
+              "where": {
+                "kind": [
+                  "sar",
+                  "continuing_sar"
+                ]
+              }
+            }
+          },
+          {
+            "first": {
+              "values": "case.opened_at"
+            }
+          }
+        ]
+      }
+    },
+    "needs_documentary_proof": {
+      "from": "step_record",
+      "path": "needs_documentary_proof",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
+    },
+    "new_originator_collections_30d": {
+      "from": "expr",
+      "expr": {
+        "distinct": {
+          "values": "transaction.sender_ref",
+          "where": {
+            "payment_channel": "ach",
+            "direction": "incoming",
+            "posted": true,
+            "sender_on_file": false,
+            "sender_verified": true
+          },
+          "test": {
+            "and": [
+              {
+                "gte": [
+                  {
+                    "days_between": [
+                      {
+                        "field": "booked_at"
+                      },
+                      {
+                        "first": {
+                          "values": "case.opened_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "const": 0
+                  }
+                ]
+              },
+              {
+                "lte": [
+                  {
+                    "days_between": [
+                      {
+                        "field": "booked_at"
+                      },
+                      {
+                        "first": {
+                          "values": "case.opened_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "const": 30
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "no_approved_rule_resolves": {
+      "from": "field",
+      "path": "investigation.no_approved_rule_resolves"
+    },
+    "originator_agreement_corroborated": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "customer_document",
+          "where": {
+            "document_type": "originator_agreement"
+          }
+        }
+      }
+    },
+    "originator_record_complete": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "transaction",
+          "test": {
+            "gte": [
+              {
+                "field": "amount"
+              },
+              {
+                "const": 3000
+              }
+            ]
+          }
+        },
+        "test": {
+          "and": [
+            {
+              "ne": [
+                {
+                  "field": "originator.name"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            {
+              "ne": [
+                {
+                  "field": "originator.account"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            {
+              "ne": [
+                {
+                  "field": "originator.address"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            {
+              "exists": {
+                "values": "transaction.payment_instruction"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "ownership_evidence_conflicting": {
+      "from": "expr",
+      "expr": {
+        "in": [
+          {
+            "first": {
+              "values": "customer.ownership_evidence_status"
+            }
+          },
+          {
+            "const": [
+              "conflicting",
+              "name_only"
+            ]
+          }
+        ]
+      }
+    },
+    "p2p_count_to_baseline_ratio": {
+      "from": "expr",
+      "expr": {
+        "div": [
+          {
+            "count": {
+              "rows": "transaction",
+              "where": {
+                "direction": "incoming",
+                "payment_channel": [
+                  "p2p",
+                  "zelle",
+                  "rtp"
+                ],
+                "posted": true,
+                "reversal": "none",
+                "replay_status": "none"
+              },
+              "test": {
+                "and": [
+                  {
+                    "gte": [
+                      {
+                        "hours_between": [
+                          {
+                            "field": "booked_at"
+                          },
+                          {
+                            "first": {
+                              "values": "alert.raised_at"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "const": 0
+                      }
+                    ]
+                  },
+                  {
+                    "lte": [
+                      {
+                        "hours_between": [
+                          {
+                            "field": "booked_at"
+                          },
+                          {
+                            "first": {
+                              "values": "alert.raised_at"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "const": 24
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "div": [
+              {
+                "count": {
+                  "rows": "transaction",
+                  "where": {
+                    "direction": "incoming",
+                    "payment_channel": [
+                      "p2p",
+                      "zelle",
+                      "rtp"
+                    ],
+                    "posted": true,
+                    "reversal": "none",
+                    "replay_status": "none"
+                  },
+                  "test": {
+                    "and": [
+                      {
+                        "gt": [
+                          {
+                            "hours_between": [
+                              {
+                                "field": "booked_at"
+                              },
+                              {
+                                "first": {
+                                  "values": "alert.raised_at"
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "const": 24
+                          }
+                        ]
+                      },
+                      {
+                        "lte": [
+                          {
+                            "days_between": [
+                              {
+                                "field": "booked_at"
+                              },
+                              {
+                                "first": {
+                                  "values": "alert.raised_at"
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "const": 31
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "const": 30
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "parent_case_urgent": {
+      "from": "expr",
+      "expr": {
+        "in": [
+          {
+            "first": {
+              "values": "review.parent_case_flag"
+            }
+          },
+          {
+            "const": [
+              "urgent",
+              "filing"
+            ]
+          }
+        ]
+      }
+    },
+    "payment_amount": {
+      "from": "field",
+      "path": "transaction.amount",
+      "pick": "max"
+    },
+    "payment_channel": {
+      "from": "field",
+      "path": "transaction.payment_channel"
+    },
+    "pct_sent_onward_48h": {
+      "from": "expr",
+      "expr": {
+        "mul": [
+          {
+            "div": [
+              {
+                "sum_of": {
+                  "rows": "transaction",
+                  "where": {
+                    "direction": "outgoing",
+                    "posted": true,
+                    "external": true
+                  },
+                  "test": {
+                    "and": [
+                      {
+                        "gte": [
+                          {
+                            "hours_between": [
+                              {
+                                "first": {
+                                  "values": "alert.raised_at"
+                                }
+                              },
+                              {
+                                "field": "booked_at"
+                              }
+                            ]
+                          },
+                          {
+                            "const": -24
+                          }
+                        ]
+                      },
+                      {
+                        "lte": [
+                          {
+                            "hours_between": [
+                              {
+                                "first": {
+                                  "values": "alert.raised_at"
+                                }
+                              },
+                              {
+                                "field": "booked_at"
+                              }
+                            ]
+                          },
+                          {
+                            "const": 48
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "value": {
+                  "field": "amount"
+                }
+              },
+              {
+                "sum_of": {
+                  "rows": "transaction",
+                  "where": {
+                    "direction": "incoming",
+                    "posted": true,
+                    "reversal": "none"
+                  },
+                  "test": {
+                    "and": [
+                      {
+                        "gte": [
+                          {
+                            "hours_between": [
+                              {
+                                "field": "booked_at"
+                              },
+                              {
+                                "first": {
+                                  "values": "alert.raised_at"
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "const": 0
+                          }
+                        ]
+                      },
+                      {
+                        "lte": [
+                          {
+                            "hours_between": [
+                              {
+                                "field": "booked_at"
+                              },
+                              {
+                                "first": {
+                                  "values": "alert.raised_at"
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "const": 24
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "value": {
+                  "field": "amount"
+                }
+              }
+            ]
+          },
+          {
+            "const": 100
+          }
+        ]
+      }
+    },
+    "pep": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "customer",
+          "test": {
+            "contains": [
+              {
+                "field": "current_profile"
+              },
+              {
+                "const": "pep"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "possible_match": {
+      "from": "expr",
+      "expr": {
+        "or": [
+          {
+            "exists": {
+              "rows": "customer",
+              "where": {
+                "sanctions_status": "possible_match"
+              }
+            }
+          },
+          {
+            "exists": {
+              "rows": "counterparty",
+              "where": {
+                "sanctions_status": "possible_match"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "potential_structuring": {
+      "from": "step_record",
+      "path": "potential_structuring",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
+    },
+    "primary_queue_rejected_or_unacknowledged": {
+      "from": "expr",
+      "expr": {
+        "in": [
+          {
+            "first": {
+              "values": "urgent_referral.primary_ack_status"
+            }
+          },
+          {
+            "const": [
+              "rejected",
+              "target_missed"
+            ]
+          }
+        ]
+      }
+    },
+    "prior_coverage_decisive": {
+      "from": "field",
+      "path": "investigation.prior_coverage_decisive"
+    },
+    "prior_filing_access_denied": {
+      "from": "field",
+      "path": "investigation.prior_filing_access_denied"
+    },
+    "prior_filing_context_needed": {
+      "from": "field",
+      "path": "investigation.prior_filing_context_needed"
+    },
+    "prior_submission_status": {
+      "from": "field",
+      "path": "report.prior_submission_status"
+    },
+    "process": {
+      "from": "setup",
+      "value": "transaction_monitoring"
+    },
+    "profile_shifted": {
+      "from": "expr",
+      "expr": {
+        "or": [
+          {
+            "gt": [
+              {
+                "mul": [
+                  {
+                    "div": [
+                      {
+                        "sub": [
+                          {
+                            "sum_of": {
+                              "rows": "transaction",
+                              "test": {
+                                "and": [
+                                  {
+                                    "gte": [
+                                      {
+                                        "days_between": [
+                                          {
+                                            "field": "booked_at"
+                                          },
+                                          {
+                                            "first": {
+                                              "values": "case.opened_at"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "const": 0
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "lte": [
+                                      {
+                                        "days_between": [
+                                          {
+                                            "field": "booked_at"
+                                          },
+                                          {
+                                            "first": {
+                                              "values": "case.opened_at"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "const": 365
+                                      }
+                                    ]
+                                  }
+                                ]
+                              }
+                            },
+                            "value": {
+                              "field": "amount"
+                            }
+                          },
+                          {
+                            "mul": [
+                              {
+                                "first": {
+                                  "values": "customer.expected_monthly_volume"
+                                }
+                              },
+                              {
+                                "const": 12
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "mul": [
+                          {
+                            "first": {
+                              "values": "customer.expected_monthly_volume"
+                            }
+                          },
+                          {
+                            "const": 12
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "const": 100
+                  }
+                ]
+              },
+              {
+                "const": 25
+              }
+            ]
+          },
+          {
+            "exists": {
+              "rows": "transaction",
+              "where": {
+                "direction": "outgoing",
+                "cross_border": true
+              },
+              "test": {
+                "not": {
+                  "in": [
+                    {
+                      "field": "destination_country"
+                    },
+                    {
+                      "values": "customer.expected_corridors"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "purchaser_id_verified": {
+      "from": "expr",
+      "expr": {
+        "first": {
+          "values": "transaction.purchaser.id_verified"
+        }
+      }
+    },
+    "qualifying_cash_deposit_count": {
+      "from": "expr",
+      "expr": {
+        "count": {
+          "rows": "transaction",
+          "where": {
+            "direction": "incoming",
+            "payment_channel": "cash",
+            "posted": true,
+            "replay_status": "none"
+          },
+          "test": {
+            "and": [
+              {
+                "lt": [
+                  {
+                    "field": "amount"
+                  },
+                  {
+                    "const": 10000
+                  }
+                ]
+              },
+              {
+                "gte": [
+                  {
+                    "days_between": [
+                      {
+                        "field": "booked_at"
+                      },
+                      {
+                        "first": {
+                          "values": "alert.raised_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "const": 0
+                  }
+                ]
+              },
+              {
+                "lte": [
+                  {
+                    "days_between": [
+                      {
+                        "field": "booked_at"
+                      },
+                      {
+                        "first": {
+                          "values": "alert.raised_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "setup": "cash_window_days"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "qualifying_cash_deposit_total_usd": {
+      "from": "expr",
+      "expr": {
+        "sum_of": {
+          "rows": "transaction",
+          "where": {
+            "direction": "incoming",
+            "payment_channel": "cash",
+            "posted": true,
+            "replay_status": "none"
+          },
+          "test": {
+            "and": [
+              {
+                "lt": [
+                  {
+                    "field": "amount"
+                  },
+                  {
+                    "const": 10000
+                  }
+                ]
+              },
+              {
+                "gte": [
+                  {
+                    "days_between": [
+                      {
+                        "field": "booked_at"
+                      },
+                      {
+                        "first": {
+                          "values": "alert.raised_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "const": 0
+                  }
+                ]
+              },
+              {
+                "lte": [
+                  {
+                    "days_between": [
+                      {
+                        "field": "booked_at"
+                      },
+                      {
+                        "first": {
+                          "values": "alert.raised_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "setup": "cash_window_days"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "value": {
+          "field": "amount"
+        }
+      }
+    },
+    "qualifying_incoming_transfers_24h_usd": {
+      "from": "expr",
+      "expr": {
+        "sum_of": {
+          "rows": "transaction",
+          "where": {
+            "direction": "incoming",
+            "posted": true,
+            "reversal": "none"
+          },
+          "test": {
+            "and": [
+              {
+                "gte": [
+                  {
+                    "hours_between": [
+                      {
+                        "field": "booked_at"
+                      },
+                      {
+                        "first": {
+                          "values": "alert.raised_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "const": 0
+                  }
+                ]
+              },
+              {
+                "lte": [
+                  {
+                    "hours_between": [
+                      {
+                        "field": "booked_at"
+                      },
+                      {
+                        "first": {
+                          "values": "alert.raised_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "const": 24
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "value": {
+          "field": "amount"
+        }
+      }
+    },
+    "qualifying_p2p_count_24h": {
+      "from": "expr",
+      "expr": {
+        "count": {
+          "rows": "transaction",
+          "where": {
+            "direction": "incoming",
+            "payment_channel": [
+              "p2p",
+              "zelle",
+              "rtp"
+            ],
+            "posted": true,
+            "reversal": "none",
+            "replay_status": "none"
+          },
+          "test": {
+            "and": [
+              {
+                "gte": [
+                  {
+                    "hours_between": [
+                      {
+                        "field": "booked_at"
+                      },
+                      {
+                        "first": {
+                          "values": "alert.raised_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "const": 0
+                  }
+                ]
+              },
+              {
+                "lte": [
+                  {
+                    "hours_between": [
+                      {
+                        "field": "booked_at"
+                      },
+                      {
+                        "first": {
+                          "values": "alert.raised_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "const": 24
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "rail_or_sender_data_uncertain": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "transaction",
+          "where": {
+            "data_quality": "uncertain"
+          }
+        }
+      }
+    },
+    "red_flag_count": {
+      "from": "expr",
+      "expr": {
+        "add": [
+          {
+            "add": [
+              {
+                "add": [
+                  {
+                    "add": [
+                      {
+                        "add": [
+                          {
+                            "add": [
+                              {
+                                "add": [
+                                  {
+                                    "add": [
+                                      {
+                                        "add": [
+                                          {
+                                            "add": [
+                                              {
+                                                "add": [
+                                                  {
+                                                    "add": [
+                                                      {
+                                                        "add": [
+                                                          {
+                                                            "add": [
+                                                              {
+                                                                "add": [
+                                                                  {
+                                                                    "add": [
+                                                                      {
+                                                                        "const": 0
+                                                                      },
+                                                                      {
+                                                                        "coalesce": [
+                                                                          {
+                                                                            "if": [
+                                                                              {
+                                                                                "gte": [
+                                                                                  {
+                                                                                    "count": {
+                                                                                      "rows": "transaction",
+                                                                                      "where": {
+                                                                                        "payment_channel": "cash"
+                                                                                      },
+                                                                                      "test": {
+                                                                                        "and": [
+                                                                                          {
+                                                                                            "gte": [
+                                                                                              {
+                                                                                                "field": "amount"
+                                                                                              },
+                                                                                              {
+                                                                                                "const": 9000
+                                                                                              }
+                                                                                            ]
+                                                                                          },
+                                                                                          {
+                                                                                            "lte": [
+                                                                                              {
+                                                                                                "field": "amount"
+                                                                                              },
+                                                                                              {
+                                                                                                "const": 9999.99
+                                                                                              }
+                                                                                            ]
+                                                                                          },
+                                                                                          {
+                                                                                            "and": [
+                                                                                              {
+                                                                                                "gte": [
+                                                                                                  {
+                                                                                                    "days_between": [
+                                                                                                      {
+                                                                                                        "field": "booked_at"
+                                                                                                      },
+                                                                                                      {
+                                                                                                        "first": {
+                                                                                                          "values": "case.opened_at"
+                                                                                                        }
+                                                                                                      }
+                                                                                                    ]
+                                                                                                  },
+                                                                                                  {
+                                                                                                    "const": 0
+                                                                                                  }
+                                                                                                ]
+                                                                                              },
+                                                                                              {
+                                                                                                "lte": [
+                                                                                                  {
+                                                                                                    "days_between": [
+                                                                                                      {
+                                                                                                        "field": "booked_at"
+                                                                                                      },
+                                                                                                      {
+                                                                                                        "first": {
+                                                                                                          "values": "case.opened_at"
+                                                                                                        }
+                                                                                                      }
+                                                                                                    ]
+                                                                                                  },
+                                                                                                  {
+                                                                                                    "const": 30
+                                                                                                  }
+                                                                                                ]
+                                                                                              }
+                                                                                            ]
+                                                                                          }
+                                                                                        ]
+                                                                                      }
+                                                                                    }
+                                                                                  },
+                                                                                  {
+                                                                                    "const": 3
+                                                                                  }
+                                                                                ]
+                                                                              },
+                                                                              {
+                                                                                "const": 1
+                                                                              },
+                                                                              {
+                                                                                "const": 0
+                                                                              }
+                                                                            ]
+                                                                          },
+                                                                          {
+                                                                            "const": 0
+                                                                          }
+                                                                        ]
+                                                                      }
+                                                                    ]
+                                                                  },
+                                                                  {
+                                                                    "coalesce": [
+                                                                      {
+                                                                        "if": [
+                                                                          {
+                                                                            "gte": [
+                                                                              {
+                                                                                "count": {
+                                                                                  "rows": "transaction",
+                                                                                  "where": {
+                                                                                    "instrument_type": [
+                                                                                      "cashiers_check",
+                                                                                      "bank_check",
+                                                                                      "bank_draft",
+                                                                                      "money_order",
+                                                                                      "travelers_check"
+                                                                                    ]
+                                                                                  },
+                                                                                  "test": {
+                                                                                    "and": [
+                                                                                      {
+                                                                                        "lt": [
+                                                                                          {
+                                                                                            "field": "amount"
+                                                                                          },
+                                                                                          {
+                                                                                            "const": 3000
+                                                                                          }
+                                                                                        ]
+                                                                                      },
+                                                                                      {
+                                                                                        "and": [
+                                                                                          {
+                                                                                            "gte": [
+                                                                                              {
+                                                                                                "days_between": [
+                                                                                                  {
+                                                                                                    "field": "booked_at"
+                                                                                                  },
+                                                                                                  {
+                                                                                                    "first": {
+                                                                                                      "values": "case.opened_at"
+                                                                                                    }
+                                                                                                  }
+                                                                                                ]
+                                                                                              },
+                                                                                              {
+                                                                                                "const": 0
+                                                                                              }
+                                                                                            ]
+                                                                                          },
+                                                                                          {
+                                                                                            "lte": [
+                                                                                              {
+                                                                                                "days_between": [
+                                                                                                  {
+                                                                                                    "field": "booked_at"
+                                                                                                  },
+                                                                                                  {
+                                                                                                    "first": {
+                                                                                                      "values": "case.opened_at"
+                                                                                                    }
+                                                                                                  }
+                                                                                                ]
+                                                                                              },
+                                                                                              {
+                                                                                                "const": 7
+                                                                                              }
+                                                                                            ]
+                                                                                          }
+                                                                                        ]
+                                                                                      }
+                                                                                    ]
+                                                                                  }
+                                                                                }
+                                                                              },
+                                                                              {
+                                                                                "const": 3
+                                                                              }
+                                                                            ]
+                                                                          },
+                                                                          {
+                                                                            "const": 1
+                                                                          },
+                                                                          {
+                                                                            "const": 0
+                                                                          }
+                                                                        ]
+                                                                      },
+                                                                      {
+                                                                        "const": 0
+                                                                      }
+                                                                    ]
+                                                                  }
+                                                                ]
+                                                              },
+                                                              {
+                                                                "coalesce": [
+                                                                  {
+                                                                    "if": [
+                                                                      {
+                                                                        "and": [
+                                                                          {
+                                                                            "gte": [
+                                                                              {
+                                                                                "sum_of": {
+                                                                                  "rows": "transaction",
+                                                                                  "where": {
+                                                                                    "payment_channel": "currency_exchange"
+                                                                                  },
+                                                                                  "test": {
+                                                                                    "and": [
+                                                                                      {
+                                                                                        "and": [
+                                                                                          {
+                                                                                            "gte": [
+                                                                                              {
+                                                                                                "days_between": [
+                                                                                                  {
+                                                                                                    "field": "booked_at"
+                                                                                                  },
+                                                                                                  {
+                                                                                                    "first": {
+                                                                                                      "values": "case.opened_at"
+                                                                                                    }
+                                                                                                  }
+                                                                                                ]
+                                                                                              },
+                                                                                              {
+                                                                                                "const": 0
+                                                                                              }
+                                                                                            ]
+                                                                                          },
+                                                                                          {
+                                                                                            "lte": [
+                                                                                              {
+                                                                                                "days_between": [
+                                                                                                  {
+                                                                                                    "field": "booked_at"
+                                                                                                  },
+                                                                                                  {
+                                                                                                    "first": {
+                                                                                                      "values": "case.opened_at"
+                                                                                                    }
+                                                                                                  }
+                                                                                                ]
+                                                                                              },
+                                                                                              {
+                                                                                                "const": 30
+                                                                                              }
+                                                                                            ]
+                                                                                          }
+                                                                                        ]
+                                                                                      },
+                                                                                      {
+                                                                                        "lte": [
+                                                                                          {
+                                                                                            "max": {
+                                                                                              "field": "denominations_given"
+                                                                                            }
+                                                                                          },
+                                                                                          {
+                                                                                            "const": 20
+                                                                                          }
+                                                                                        ]
+                                                                                      }
+                                                                                    ]
+                                                                                  }
+                                                                                },
+                                                                                "value": {
+                                                                                  "field": "amount"
+                                                                                }
+                                                                              },
+                                                                              {
+                                                                                "const": 5000
+                                                                              }
+                                                                            ]
+                                                                          },
+                                                                          {
+                                                                            "not": {
+                                                                              "starts_with": [
+                                                                                {
+                                                                                  "first": {
+                                                                                    "values": "customer.naics_code"
+                                                                                  }
+                                                                                },
+                                                                                {
+                                                                                  "const": [
+                                                                                    "44",
+                                                                                    "45"
+                                                                                  ]
+                                                                                }
+                                                                              ]
+                                                                            }
+                                                                          }
+                                                                        ]
+                                                                      },
+                                                                      {
+                                                                        "const": 1
+                                                                      },
+                                                                      {
+                                                                        "const": 0
+                                                                      }
+                                                                    ]
+                                                                  },
+                                                                  {
+                                                                    "const": 0
+                                                                  }
+                                                                ]
+                                                              }
+                                                            ]
+                                                          },
+                                                          {
+                                                            "coalesce": [
+                                                              {
+                                                                "if": [
+                                                                  {
+                                                                    "and": [
+                                                                      {
+                                                                        "exists": {
+                                                                          "rows": "transaction",
+                                                                          "where": {
+                                                                            "direction": "incoming",
+                                                                            "payment_channel": [
+                                                                              "fedwire",
+                                                                              "chips",
+                                                                              "swift"
+                                                                            ]
+                                                                          }
+                                                                        }
+                                                                      },
+                                                                      {
+                                                                        "any": {
+                                                                          "rows": "transaction",
+                                                                          "where": {
+                                                                            "direction": "outgoing",
+                                                                            "payment_channel": [
+                                                                              "fedwire",
+                                                                              "chips",
+                                                                              "swift"
+                                                                            ]
+                                                                          }
+                                                                        },
+                                                                        "test": {
+                                                                          "and": [
+                                                                            {
+                                                                              "gte": [
+                                                                                {
+                                                                                  "hours_between": [
+                                                                                    {
+                                                                                      "first": {
+                                                                                        "values": "transaction.booked_at",
+                                                                                        "where": {
+                                                                                          "direction": "incoming",
+                                                                                          "payment_channel": [
+                                                                                            "fedwire",
+                                                                                            "chips",
+                                                                                            "swift"
+                                                                                          ]
+                                                                                        }
+                                                                                      }
+                                                                                    },
+                                                                                    {
+                                                                                      "field": "booked_at"
+                                                                                    }
+                                                                                  ]
+                                                                                },
+                                                                                {
+                                                                                  "const": 0
+                                                                                }
+                                                                              ]
+                                                                            },
+                                                                            {
+                                                                              "lte": [
+                                                                                {
+                                                                                  "hours_between": [
+                                                                                    {
+                                                                                      "first": {
+                                                                                        "values": "transaction.booked_at",
+                                                                                        "where": {
+                                                                                          "direction": "incoming",
+                                                                                          "payment_channel": [
+                                                                                            "fedwire",
+                                                                                            "chips",
+                                                                                            "swift"
+                                                                                          ]
+                                                                                        }
+                                                                                      }
+                                                                                    },
+                                                                                    {
+                                                                                      "field": "booked_at"
+                                                                                    }
+                                                                                  ]
+                                                                                },
+                                                                                {
+                                                                                  "const": 48
+                                                                                }
+                                                                              ]
+                                                                            }
+                                                                          ]
+                                                                        }
+                                                                      },
+                                                                      {
+                                                                        "lt": [
+                                                                          {
+                                                                            "min": {
+                                                                              "values": "account_balance.end_of_day_balance"
+                                                                            }
+                                                                          },
+                                                                          {
+                                                                            "const": 100
+                                                                          }
+                                                                        ]
+                                                                      }
+                                                                    ]
+                                                                  },
+                                                                  {
+                                                                    "const": 1
+                                                                  },
+                                                                  {
+                                                                    "const": 0
+                                                                  }
+                                                                ]
+                                                              },
+                                                              {
+                                                                "const": 0
+                                                              }
+                                                            ]
+                                                          }
+                                                        ]
+                                                      },
+                                                      {
+                                                        "coalesce": [
+                                                          {
+                                                            "if": [
+                                                              {
+                                                                "and": [
+                                                                  {
+                                                                    "exists": {
+                                                                      "rows": "transaction",
+                                                                      "where": {
+                                                                        "direction": "outgoing",
+                                                                        "cross_border": true
+                                                                      }
+                                                                    }
+                                                                  },
+                                                                  {
+                                                                    "exists": {
+                                                                      "values": "transaction.traces_to_transaction_id",
+                                                                      "where": {
+                                                                        "direction": "incoming",
+                                                                        "cross_border": true
+                                                                      }
+                                                                    }
+                                                                  }
+                                                                ]
+                                                              },
+                                                              {
+                                                                "const": 1
+                                                              },
+                                                              {
+                                                                "const": 0
+                                                              }
+                                                            ]
+                                                          },
+                                                          {
+                                                            "const": 0
+                                                          }
+                                                        ]
+                                                      }
+                                                    ]
+                                                  },
+                                                  {
+                                                    "coalesce": [
+                                                      {
+                                                        "if": [
+                                                          {
+                                                            "and": [
+                                                              {
+                                                                "gte": [
+                                                                  {
+                                                                    "distinct": {
+                                                                      "values": "transaction.sender_ref",
+                                                                      "where": {
+                                                                        "direction": "incoming",
+                                                                        "payment_channel": [
+                                                                          "ach",
+                                                                          "p2p",
+                                                                          "zelle",
+                                                                          "rtp"
+                                                                        ],
+                                                                        "sender_related": false
+                                                                      },
+                                                                      "test": {
+                                                                        "lt": [
+                                                                          {
+                                                                            "field": "amount"
+                                                                          },
+                                                                          {
+                                                                            "const": 1000
+                                                                          }
+                                                                        ]
+                                                                      }
+                                                                    }
+                                                                  },
+                                                                  {
+                                                                    "const": 5
+                                                                  }
+                                                                ]
+                                                              },
+                                                              {
+                                                                "exists": {
+                                                                  "rows": "transaction",
+                                                                  "where": {
+                                                                    "direction": "outgoing",
+                                                                    "payment_channel": [
+                                                                      "fedwire",
+                                                                      "chips",
+                                                                      "swift",
+                                                                      "crypto_purchase"
+                                                                    ]
+                                                                  }
+                                                                }
+                                                              }
+                                                            ]
+                                                          },
+                                                          {
+                                                            "const": 1
+                                                          },
+                                                          {
+                                                            "const": 0
+                                                          }
+                                                        ]
+                                                      },
+                                                      {
+                                                        "const": 0
+                                                      }
+                                                    ]
+                                                  }
+                                                ]
+                                              },
+                                              {
+                                                "coalesce": [
+                                                  {
+                                                    "if": [
+                                                      {
+                                                        "and": [
+                                                          {
+                                                            "gte": [
+                                                              {
+                                                                "months_between": [
+                                                                  {
+                                                                    "first": {
+                                                                      "values": "account.last_active_before_dormancy"
+                                                                    }
+                                                                  },
+                                                                  {
+                                                                    "first": {
+                                                                      "values": "account.reactivated_on"
+                                                                    }
+                                                                  }
+                                                                ]
+                                                              },
+                                                              {
+                                                                "const": 6
+                                                              }
+                                                            ]
+                                                          },
+                                                          {
+                                                            "gte": [
+                                                              {
+                                                                "sum_of": {
+                                                                  "rows": "transaction",
+                                                                  "test": {
+                                                                    "and": [
+                                                                      {
+                                                                        "gte": [
+                                                                          {
+                                                                            "days_between": [
+                                                                              {
+                                                                                "first": {
+                                                                                  "values": "account.reactivated_on"
+                                                                                }
+                                                                              },
+                                                                              {
+                                                                                "field": "booked_at"
+                                                                              }
+                                                                            ]
+                                                                          },
+                                                                          {
+                                                                            "const": 0
+                                                                          }
+                                                                        ]
+                                                                      },
+                                                                      {
+                                                                        "lte": [
+                                                                          {
+                                                                            "days_between": [
+                                                                              {
+                                                                                "first": {
+                                                                                  "values": "account.reactivated_on"
+                                                                                }
+                                                                              },
+                                                                              {
+                                                                                "field": "booked_at"
+                                                                              }
+                                                                            ]
+                                                                          },
+                                                                          {
+                                                                            "const": 30
+                                                                          }
+                                                                        ]
+                                                                      }
+                                                                    ]
+                                                                  }
+                                                                },
+                                                                "value": {
+                                                                  "field": "amount"
+                                                                }
+                                                              },
+                                                              {
+                                                                "mul": [
+                                                                  {
+                                                                    "first": {
+                                                                      "values": "account.pre_dormancy_monthly_volume"
+                                                                    }
+                                                                  },
+                                                                  {
+                                                                    "const": 3
+                                                                  }
+                                                                ]
+                                                              }
+                                                            ]
+                                                          }
+                                                        ]
+                                                      },
+                                                      {
+                                                        "const": 1
+                                                      },
+                                                      {
+                                                        "const": 0
+                                                      }
+                                                    ]
+                                                  },
+                                                  {
+                                                    "const": 0
+                                                  }
+                                                ]
+                                              }
+                                            ]
+                                          },
+                                          {
+                                            "coalesce": [
+                                              {
+                                                "if": [
+                                                  {
+                                                    "and": [
+                                                      {
+                                                        "starts_with": [
+                                                          {
+                                                            "first": {
+                                                              "values": "customer.naics_code"
+                                                            }
+                                                          },
+                                                          {
+                                                            "const": [
+                                                              "44",
+                                                              "45",
+                                                              "722"
+                                                            ]
+                                                          }
+                                                        ]
+                                                      },
+                                                      {
+                                                        "exists": {
+                                                          "rows": "transaction",
+                                                          "where": {
+                                                            "direction": "outgoing",
+                                                            "cross_border": true,
+                                                            "payment_channel": [
+                                                              "fedwire",
+                                                              "chips",
+                                                              "swift"
+                                                            ]
+                                                          },
+                                                          "test": {
+                                                            "and": [
+                                                              {
+                                                                "gte": [
+                                                                  {
+                                                                    "field": "amount"
+                                                                  },
+                                                                  {
+                                                                    "const": 10000
+                                                                  }
+                                                                ]
+                                                              },
+                                                              {
+                                                                "in": [
+                                                                  {
+                                                                    "field": "destination_country"
+                                                                  },
+                                                                  {
+                                                                    "setup": "fatf_listed_countries"
+                                                                  }
+                                                                ]
+                                                              }
+                                                            ]
+                                                          }
+                                                        }
+                                                      }
+                                                    ]
+                                                  },
+                                                  {
+                                                    "const": 1
+                                                  },
+                                                  {
+                                                    "const": 0
+                                                  }
+                                                ]
+                                              },
+                                              {
+                                                "const": 0
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "coalesce": [
+                                          {
+                                            "if": [
+                                              {
+                                                "gte": [
+                                                  {
+                                                    "count": {
+                                                      "rows": "transaction",
+                                                      "where": {
+                                                        "fee_kind": "early_withdrawal_penalty"
+                                                      },
+                                                      "test": {
+                                                        "and": [
+                                                          {
+                                                            "gte": [
+                                                              {
+                                                                "days_between": [
+                                                                  {
+                                                                    "field": "booked_at"
+                                                                  },
+                                                                  {
+                                                                    "first": {
+                                                                      "values": "case.opened_at"
+                                                                    }
+                                                                  }
+                                                                ]
+                                                              },
+                                                              {
+                                                                "const": 0
+                                                              }
+                                                            ]
+                                                          },
+                                                          {
+                                                            "lte": [
+                                                              {
+                                                                "days_between": [
+                                                                  {
+                                                                    "field": "booked_at"
+                                                                  },
+                                                                  {
+                                                                    "first": {
+                                                                      "values": "case.opened_at"
+                                                                    }
+                                                                  }
+                                                                ]
+                                                              },
+                                                              {
+                                                                "const": 365
+                                                              }
+                                                            ]
+                                                          }
+                                                        ]
+                                                      }
+                                                    }
+                                                  },
+                                                  {
+                                                    "const": 2
+                                                  }
+                                                ]
+                                              },
+                                              {
+                                                "const": 1
+                                              },
+                                              {
+                                                "const": 0
+                                              }
+                                            ]
+                                          },
+                                          {
+                                            "const": 0
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "coalesce": [
+                                      {
+                                        "if": [
+                                          {
+                                            "exists": {
+                                              "rows": "trade_invoice",
+                                              "test": {
+                                                "or": [
+                                                  {
+                                                    "gt": [
+                                                      {
+                                                        "div": [
+                                                          {
+                                                            "field": "invoiced_value"
+                                                          },
+                                                          {
+                                                            "field": "fair_market_value"
+                                                          }
+                                                        ]
+                                                      },
+                                                      {
+                                                        "const": 1.25
+                                                      }
+                                                    ]
+                                                  },
+                                                  {
+                                                    "lt": [
+                                                      {
+                                                        "div": [
+                                                          {
+                                                            "field": "invoiced_value"
+                                                          },
+                                                          {
+                                                            "field": "fair_market_value"
+                                                          }
+                                                        ]
+                                                      },
+                                                      {
+                                                        "const": 0.75
+                                                      }
+                                                    ]
+                                                  },
+                                                  {
+                                                    "eq": [
+                                                      {
+                                                        "field": "bill_of_lading_present"
+                                                      },
+                                                      {
+                                                        "const": false
+                                                      }
+                                                    ]
+                                                  }
+                                                ]
+                                              }
+                                            }
+                                          },
+                                          {
+                                            "const": 1
+                                          },
+                                          {
+                                            "const": 0
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "const": 0
+                                      }
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "coalesce": [
+                                  {
+                                    "if": [
+                                      {
+                                        "and": [
+                                          {
+                                            "exists": {
+                                              "rows": "transaction",
+                                              "where": {
+                                                "direction": "incoming",
+                                                "payment_channel": [
+                                                  "ach",
+                                                  "fedwire",
+                                                  "chips",
+                                                  "swift",
+                                                  "cash",
+                                                  "check"
+                                                ]
+                                              }
+                                            }
+                                          },
+                                          {
+                                            "exists": {
+                                              "rows": "transaction",
+                                              "where": {
+                                                "direction": "outgoing"
+                                              },
+                                              "test": {
+                                                "and": [
+                                                  {
+                                                    "or": [
+                                                      {
+                                                        "in": [
+                                                          {
+                                                            "field": "destination_wallet_kind"
+                                                          },
+                                                          {
+                                                            "const": [
+                                                              "unhosted_wallet",
+                                                              "mixer"
+                                                            ]
+                                                          }
+                                                        ]
+                                                      },
+                                                      {
+                                                        "and": [
+                                                          {
+                                                            "eq": [
+                                                              {
+                                                                "field": "destination_wallet_kind"
+                                                              },
+                                                              {
+                                                                "const": "hosted_exchange"
+                                                              }
+                                                            ]
+                                                          },
+                                                          {
+                                                            "in": [
+                                                              {
+                                                                "field": "destination_country"
+                                                              },
+                                                              {
+                                                                "setup": "fatf_listed_countries"
+                                                              }
+                                                            ]
+                                                          }
+                                                        ]
+                                                      }
+                                                    ]
+                                                  },
+                                                  {
+                                                    "lte": [
+                                                      {
+                                                        "hours_between": [
+                                                          {
+                                                            "first": {
+                                                              "values": "transaction.booked_at",
+                                                              "where": {
+                                                                "direction": "incoming"
+                                                              }
+                                                            }
+                                                          },
+                                                          {
+                                                            "field": "booked_at"
+                                                          }
+                                                        ]
+                                                      },
+                                                      {
+                                                        "const": 48
+                                                      }
+                                                    ]
+                                                  }
+                                                ]
+                                              }
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "const": 1
+                                      },
+                                      {
+                                        "const": 0
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "const": 0
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "coalesce": [
+                              {
+                                "if": [
+                                  {
+                                    "exists": {
+                                      "rows": "property_purchase",
+                                      "where": {
+                                        "payment_method": "cash",
+                                        "purchaser_is_llc": true
+                                      },
+                                      "test": {
+                                        "and": [
+                                          {
+                                            "lte": [
+                                              {
+                                                "months_between": [
+                                                  {
+                                                    "field": "purchaser_formed_on"
+                                                  },
+                                                  {
+                                                    "field": "purchased_on"
+                                                  }
+                                                ]
+                                              },
+                                              {
+                                                "const": 6
+                                              }
+                                            ]
+                                          },
+                                          {
+                                            "lte": [
+                                              {
+                                                "months_between": [
+                                                  {
+                                                    "field": "purchased_on"
+                                                  },
+                                                  {
+                                                    "field": "resold_on"
+                                                  }
+                                                ]
+                                              },
+                                              {
+                                                "const": 12
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "const": 1
+                                  },
+                                  {
+                                    "const": 0
+                                  }
+                                ]
+                              },
+                              {
+                                "const": 0
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "coalesce": [
+                          {
+                            "if": [
+                              {
+                                "exists": {
+                                  "rows": "customer_request",
+                                  "where": {
+                                    "kind": [
+                                      "source_of_wealth",
+                                      "tin",
+                                      "ubo_record"
+                                    ],
+                                    "status": [
+                                      "refused",
+                                      "overdue"
+                                    ]
+                                  }
+                                }
+                              },
+                              {
+                                "const": 1
+                              },
+                              {
+                                "const": 0
+                              }
+                            ]
+                          },
+                          {
+                            "const": 0
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "coalesce": [
+                      {
+                        "if": [
+                          {
+                            "and": [
+                              {
+                                "gte": [
+                                  {
+                                    "max": {
+                                      "values": "ownership_link.tier",
+                                      "where": {
+                                        "owner_kind": [
+                                          "entity",
+                                          "trust"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "const": 2
+                                  }
+                                ]
+                              },
+                              {
+                                "exists": {
+                                  "rows": "ownership_link",
+                                  "where": {
+                                    "owner_kind": [
+                                      "entity",
+                                      "trust"
+                                    ]
+                                  },
+                                  "test": {
+                                    "ne": [
+                                      {
+                                        "field": "formation_jurisdiction"
+                                      },
+                                      {
+                                        "const": "US"
+                                      }
+                                    ]
+                                  }
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "const": 1
+                          },
+                          {
+                            "const": 0
+                          }
+                        ]
+                      },
+                      {
+                        "const": 0
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "coalesce": [
+                  {
+                    "if": [
+                      {
+                        "gte": [
+                          {
+                            "count": {
+                              "rows": "related_company",
+                              "where": {
+                                "shares_beneficial_owner": false,
+                                "shared_detail": [
+                                  "address",
+                                  "phone",
+                                  "ip_address",
+                                  "signatory"
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "const": 2
+                          }
+                        ]
+                      },
+                      {
+                        "const": 1
+                      },
+                      {
+                        "const": 0
+                      }
+                    ]
+                  },
+                  {
+                    "const": 0
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "coalesce": [
+              {
+                "if": [
+                  {
+                    "exists": {
+                      "rows": "ownership_change",
+                      "where": {
+                        "kind": [
+                          "share_transfer",
+                          "exit",
+                          "new_owner"
+                        ]
+                      },
+                      "test": {
+                        "and": [
+                          {
+                            "and": [
+                              {
+                                "gte": [
+                                  {
+                                    "days_between": [
+                                      {
+                                        "field": "changed_on"
+                                      },
+                                      {
+                                        "first": {
+                                          "values": "case.opened_at"
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "const": 0
+                                  }
+                                ]
+                              },
+                              {
+                                "lte": [
+                                  {
+                                    "days_between": [
+                                      {
+                                        "field": "changed_on"
+                                      },
+                                      {
+                                        "first": {
+                                          "values": "case.opened_at"
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "const": 30
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "or": [
+                              {
+                                "and": [
+                                  {
+                                    "gte": [
+                                      {
+                                        "field": "pct_after"
+                                      },
+                                      {
+                                        "const": 24.5
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "lt": [
+                                      {
+                                        "field": "pct_after"
+                                      },
+                                      {
+                                        "const": 25
+                                      }
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "and": [
+                                  {
+                                    "gte": [
+                                      {
+                                        "field": "pct_after"
+                                      },
+                                      {
+                                        "const": 9.5
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "lt": [
+                                      {
+                                        "field": "pct_after"
+                                      },
+                                      {
+                                        "const": 10
+                                      }
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "const": 1
+                  },
+                  {
+                    "const": 0
+                  }
+                ]
+              },
+              {
+                "const": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "referral_authenticated": {
+      "from": "field",
+      "path": "urgent_referral.authenticated"
+    },
+    "referral_meets_urgent_criteria": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "exists": {
+              "rows": "urgent_referral",
+              "where": {
+                "authenticated": true
+              }
+            }
+          },
+          {
+            "exists": {
+              "rows": "restriction_notice",
+              "where": {
+                "active": true
+              }
+            }
+          }
+        ]
+      }
+    },
+    "registry_extract_age_days": {
+      "from": "expr",
+      "expr": {
+        "days_between": [
+          {
+            "max": {
+              "values": "customer_document.retrieved_on",
+              "where": {
+                "document_type": "registry_extract"
+              }
+            }
+          },
+          {
+            "first": {
+              "values": "case.opened_at"
+            }
+          }
+        ]
+      }
+    },
+    "registry_extract_age_months": {
+      "from": "expr",
+      "expr": {
+        "months_between": [
+          {
+            "max": {
+              "values": "customer_document.retrieved_on",
+              "where": {
+                "document_type": "registry_extract"
+              }
+            }
+          },
+          {
+            "first": {
+              "values": "case.opened_at"
+            }
+          }
+        ]
+      }
+    },
+    "registry_is_sole_ownership_source": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "exists": {
+              "rows": "customer_document",
+              "where": {
+                "document_type": [
+                  "registry_extract",
+                  "cap_table"
+                ]
+              }
+            }
+          },
+          {
+            "not": {
+              "exists": {
+                "rows": "customer_document",
+                "where": {
+                  "document_type": [
+                    "bo_certification",
+                    "boi_transcript"
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "rejected_sanctions_transaction": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "transaction",
+          "where": {
+            "sanctions_action": "rejected"
+          }
+        }
+      }
+    },
+    "report_fact_conflicts_ledger": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "report.material_fact_status"
+            }
+          },
+          {
+            "const": "conflicting"
+          }
+        ]
+      }
+    },
+    "request_314a": {
+      "from": "derivation",
+      "method": "present",
+      "inputs": [
+        "law_enforcement_request.request_id"
+      ],
+      "parameters": {
+        "where": {
+          "kind": "fincen_314a"
+        }
+      }
+    },
+    "review_trigger": {
+      "from": "expr",
+      "expr": {
+        "lookup": {
+          "first": {
+            "values": "review.trigger"
+          }
+        },
+        "map": {
+          "periodic": "scheduled",
+          "event_driven": "material_change",
+          "investigation_request": "h03_request"
+        }
+      }
+    },
+    "rf_cash_below_ctr": {
+      "from": "expr",
+      "expr": {
+        "gte": [
+          {
+            "count": {
+              "rows": "transaction",
+              "where": {
+                "payment_channel": "cash"
+              },
+              "test": {
+                "and": [
+                  {
+                    "gte": [
+                      {
+                        "field": "amount"
+                      },
+                      {
+                        "const": 9000
+                      }
+                    ]
+                  },
+                  {
+                    "lte": [
+                      {
+                        "field": "amount"
+                      },
+                      {
+                        "const": 9999.99
+                      }
+                    ]
+                  },
+                  {
+                    "and": [
+                      {
+                        "gte": [
+                          {
+                            "days_between": [
+                              {
+                                "field": "booked_at"
+                              },
+                              {
+                                "first": {
+                                  "values": "case.opened_at"
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "const": 0
+                          }
+                        ]
+                      },
+                      {
+                        "lte": [
+                          {
+                            "days_between": [
+                              {
+                                "field": "booked_at"
+                              },
+                              {
+                                "first": {
+                                  "values": "case.opened_at"
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "const": 30
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "const": 3
+          }
+        ]
+      }
+    },
+    "rf_dormant_to_active": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "gte": [
+              {
+                "months_between": [
+                  {
+                    "first": {
+                      "values": "account.last_active_before_dormancy"
+                    }
+                  },
+                  {
+                    "first": {
+                      "values": "account.reactivated_on"
+                    }
+                  }
+                ]
+              },
+              {
+                "const": 6
+              }
+            ]
+          },
+          {
+            "gte": [
+              {
+                "sum_of": {
+                  "rows": "transaction",
+                  "test": {
+                    "and": [
+                      {
+                        "gte": [
+                          {
+                            "days_between": [
+                              {
+                                "first": {
+                                  "values": "account.reactivated_on"
+                                }
+                              },
+                              {
+                                "field": "booked_at"
+                              }
+                            ]
+                          },
+                          {
+                            "const": 0
+                          }
+                        ]
+                      },
+                      {
+                        "lte": [
+                          {
+                            "days_between": [
+                              {
+                                "first": {
+                                  "values": "account.reactivated_on"
+                                }
+                              },
+                              {
+                                "field": "booked_at"
+                              }
+                            ]
+                          },
+                          {
+                            "const": 30
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "value": {
+                  "field": "amount"
+                }
+              },
+              {
+                "mul": [
+                  {
+                    "first": {
+                      "values": "account.pre_dormancy_monthly_volume"
+                    }
+                  },
+                  {
+                    "const": 3
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "rf_funnel_third_parties": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "gte": [
+              {
+                "distinct": {
+                  "values": "transaction.sender_ref",
+                  "where": {
+                    "direction": "incoming",
+                    "payment_channel": [
+                      "ach",
+                      "p2p",
+                      "zelle",
+                      "rtp"
+                    ],
+                    "sender_related": false
+                  },
+                  "test": {
+                    "lt": [
+                      {
+                        "field": "amount"
+                      },
+                      {
+                        "const": 1000
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "const": 5
+              }
+            ]
+          },
+          {
+            "exists": {
+              "rows": "transaction",
+              "where": {
+                "direction": "outgoing",
+                "payment_channel": [
+                  "fedwire",
+                  "chips",
+                  "swift",
+                  "crypto_purchase"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "rf_mi_purchases_under_3k": {
+      "from": "expr",
+      "expr": {
+        "gte": [
+          {
+            "count": {
+              "rows": "transaction",
+              "where": {
+                "instrument_type": [
+                  "cashiers_check",
+                  "bank_check",
+                  "bank_draft",
+                  "money_order",
+                  "travelers_check"
+                ]
+              },
+              "test": {
+                "and": [
+                  {
+                    "lt": [
+                      {
+                        "field": "amount"
+                      },
+                      {
+                        "const": 3000
+                      }
+                    ]
+                  },
+                  {
+                    "and": [
+                      {
+                        "gte": [
+                          {
+                            "days_between": [
+                              {
+                                "field": "booked_at"
+                              },
+                              {
+                                "first": {
+                                  "values": "case.opened_at"
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "const": 0
+                          }
+                        ]
+                      },
+                      {
+                        "lte": [
+                          {
+                            "days_between": [
+                              {
+                                "field": "booked_at"
+                              },
+                              {
+                                "first": {
+                                  "values": "case.opened_at"
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "const": 7
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "const": 3
+          }
+        ]
+      }
+    },
+    "rf_multi_tier_offshore_structure": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "gte": [
+              {
+                "max": {
+                  "values": "ownership_link.tier",
+                  "where": {
+                    "owner_kind": [
+                      "entity",
+                      "trust"
+                    ]
+                  }
+                }
+              },
+              {
+                "const": 2
+              }
+            ]
+          },
+          {
+            "exists": {
+              "rows": "ownership_link",
+              "where": {
+                "owner_kind": [
+                  "entity",
+                  "trust"
+                ]
+              },
+              "test": {
+                "ne": [
+                  {
+                    "field": "formation_jurisdiction"
+                  },
+                  {
+                    "const": "US"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "rf_no_economic_sense": {
+      "from": "expr",
+      "expr": {
+        "gte": [
+          {
+            "count": {
+              "rows": "transaction",
+              "where": {
+                "fee_kind": "early_withdrawal_penalty"
+              },
+              "test": {
+                "and": [
+                  {
+                    "gte": [
+                      {
+                        "days_between": [
+                          {
+                            "field": "booked_at"
+                          },
+                          {
+                            "first": {
+                              "values": "case.opened_at"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "const": 0
+                      }
+                    ]
+                  },
+                  {
+                    "lte": [
+                      {
+                        "days_between": [
+                          {
+                            "field": "booked_at"
+                          },
+                          {
+                            "first": {
+                              "values": "case.opened_at"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "const": 365
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "const": 2
+          }
+        ]
+      }
+    },
+    "rf_ownership_just_below_threshold": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "ownership_change",
+          "where": {
+            "kind": [
+              "share_transfer",
+              "exit",
+              "new_owner"
+            ]
+          },
+          "test": {
+            "and": [
+              {
+                "and": [
+                  {
+                    "gte": [
+                      {
+                        "days_between": [
+                          {
+                            "field": "changed_on"
+                          },
+                          {
+                            "first": {
+                              "values": "case.opened_at"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "const": 0
+                      }
+                    ]
+                  },
+                  {
+                    "lte": [
+                      {
+                        "days_between": [
+                          {
+                            "field": "changed_on"
+                          },
+                          {
+                            "first": {
+                              "values": "case.opened_at"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "const": 30
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "or": [
+                  {
+                    "and": [
+                      {
+                        "gte": [
+                          {
+                            "field": "pct_after"
+                          },
+                          {
+                            "const": 24.5
+                          }
+                        ]
+                      },
+                      {
+                        "lt": [
+                          {
+                            "field": "pct_after"
+                          },
+                          {
+                            "const": 25
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "and": [
+                      {
+                        "gte": [
+                          {
+                            "field": "pct_after"
+                          },
+                          {
+                            "const": 9.5
+                          }
+                        ]
+                      },
+                      {
+                        "lt": [
+                          {
+                            "field": "pct_after"
+                          },
+                          {
+                            "const": 10
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "rf_pass_through": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "exists": {
+              "rows": "transaction",
+              "where": {
+                "direction": "incoming",
+                "payment_channel": [
+                  "fedwire",
+                  "chips",
+                  "swift"
+                ]
+              }
+            }
+          },
+          {
+            "any": {
+              "rows": "transaction",
+              "where": {
+                "direction": "outgoing",
+                "payment_channel": [
+                  "fedwire",
+                  "chips",
+                  "swift"
+                ]
+              }
+            },
+            "test": {
+              "and": [
+                {
+                  "gte": [
+                    {
+                      "hours_between": [
+                        {
+                          "first": {
+                            "values": "transaction.booked_at",
+                            "where": {
+                              "direction": "incoming",
+                              "payment_channel": [
+                                "fedwire",
+                                "chips",
+                                "swift"
+                              ]
+                            }
+                          }
+                        },
+                        {
+                          "field": "booked_at"
+                        }
+                      ]
+                    },
+                    {
+                      "const": 0
+                    }
+                  ]
+                },
+                {
+                  "lte": [
+                    {
+                      "hours_between": [
+                        {
+                          "first": {
+                            "values": "transaction.booked_at",
+                            "where": {
+                              "direction": "incoming",
+                              "payment_channel": [
+                                "fedwire",
+                                "chips",
+                                "swift"
+                              ]
+                            }
+                          }
+                        },
+                        {
+                          "field": "booked_at"
+                        }
+                      ]
+                    },
+                    {
+                      "const": 48
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "lt": [
+              {
+                "min": {
+                  "values": "account_balance.end_of_day_balance"
+                }
+              },
+              {
+                "const": 100
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "rf_real_estate_llc_flip": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "property_purchase",
+          "where": {
+            "payment_method": "cash",
+            "purchaser_is_llc": true
+          },
+          "test": {
+            "and": [
+              {
+                "lte": [
+                  {
+                    "months_between": [
+                      {
+                        "field": "purchaser_formed_on"
+                      },
+                      {
+                        "field": "purchased_on"
+                      }
+                    ]
+                  },
+                  {
+                    "const": 6
+                  }
+                ]
+              },
+              {
+                "lte": [
+                  {
+                    "months_between": [
+                      {
+                        "field": "purchased_on"
+                      },
+                      {
+                        "field": "resold_on"
+                      }
+                    ]
+                  },
+                  {
+                    "const": 12
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "rf_refused_sow_tin_or_ubo_records": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "customer_request",
+          "where": {
+            "kind": [
+              "source_of_wealth",
+              "tin",
+              "ubo_record"
+            ],
+            "status": [
+              "refused",
+              "overdue"
+            ]
+          }
+        }
+      }
+    },
+    "rf_retail_cross_border_high_risk": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "starts_with": [
+              {
+                "first": {
+                  "values": "customer.naics_code"
+                }
+              },
+              {
+                "const": [
+                  "44",
+                  "45",
+                  "722"
+                ]
+              }
+            ]
+          },
+          {
+            "exists": {
+              "rows": "transaction",
+              "where": {
+                "direction": "outgoing",
+                "cross_border": true,
+                "payment_channel": [
+                  "fedwire",
+                  "chips",
+                  "swift"
+                ]
+              },
+              "test": {
+                "and": [
+                  {
+                    "gte": [
+                      {
+                        "field": "amount"
+                      },
+                      {
+                        "const": 10000
+                      }
+                    ]
+                  },
+                  {
+                    "in": [
+                      {
+                        "field": "destination_country"
+                      },
+                      {
+                        "setup": "fatf_listed_countries"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "rf_shared_details_unrelated_companies": {
+      "from": "expr",
+      "expr": {
+        "gte": [
+          {
+            "count": {
+              "rows": "related_company",
+              "where": {
+                "shares_beneficial_owner": false,
+                "shared_detail": [
+                  "address",
+                  "phone",
+                  "ip_address",
+                  "signatory"
+                ]
+              }
+            }
+          },
+          {
+            "const": 2
+          }
+        ]
+      }
+    },
+    "rf_small_bill_exchange": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "gte": [
+              {
+                "sum_of": {
+                  "rows": "transaction",
+                  "where": {
+                    "payment_channel": "currency_exchange"
+                  },
+                  "test": {
+                    "and": [
+                      {
+                        "and": [
+                          {
+                            "gte": [
+                              {
+                                "days_between": [
+                                  {
+                                    "field": "booked_at"
+                                  },
+                                  {
+                                    "first": {
+                                      "values": "case.opened_at"
+                                    }
+                                  }
+                                ]
+                              },
+                              {
+                                "const": 0
+                              }
+                            ]
+                          },
+                          {
+                            "lte": [
+                              {
+                                "days_between": [
+                                  {
+                                    "field": "booked_at"
+                                  },
+                                  {
+                                    "first": {
+                                      "values": "case.opened_at"
+                                    }
+                                  }
+                                ]
+                              },
+                              {
+                                "const": 30
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "lte": [
+                          {
+                            "max": {
+                              "field": "denominations_given"
+                            }
+                          },
+                          {
+                            "const": 20
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "value": {
+                  "field": "amount"
+                }
+              },
+              {
+                "const": 5000
+              }
+            ]
+          },
+          {
+            "not": {
+              "starts_with": [
+                {
+                  "first": {
+                    "values": "customer.naics_code"
+                  }
+                },
+                {
+                  "const": [
+                    "44",
+                    "45"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "rf_tbml": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "trade_invoice",
+          "test": {
+            "or": [
+              {
+                "gt": [
+                  {
+                    "div": [
+                      {
+                        "field": "invoiced_value"
+                      },
+                      {
+                        "field": "fair_market_value"
+                      }
+                    ]
+                  },
+                  {
+                    "const": 1.25
+                  }
+                ]
+              },
+              {
+                "lt": [
+                  {
+                    "div": [
+                      {
+                        "field": "invoiced_value"
+                      },
+                      {
+                        "field": "fair_market_value"
+                      }
+                    ]
+                  },
+                  {
+                    "const": 0.75
+                  }
+                ]
+              },
+              {
+                "eq": [
+                  {
+                    "field": "bill_of_lading_present"
+                  },
+                  {
+                    "const": false
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "rf_u_turn_wires": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "exists": {
+              "rows": "transaction",
+              "where": {
+                "direction": "outgoing",
+                "cross_border": true
+              }
+            }
+          },
+          {
+            "exists": {
+              "values": "transaction.traces_to_transaction_id",
+              "where": {
+                "direction": "incoming",
+                "cross_border": true
+              }
+            }
+          }
+        ]
+      }
+    },
+    "rf_vasp_sweep": {
+      "from": "expr",
+      "expr": {
+        "and": [
+          {
+            "exists": {
+              "rows": "transaction",
+              "where": {
+                "direction": "incoming",
+                "payment_channel": [
+                  "ach",
+                  "fedwire",
+                  "chips",
+                  "swift",
+                  "cash",
+                  "check"
+                ]
+              }
+            }
+          },
+          {
+            "exists": {
+              "rows": "transaction",
+              "where": {
+                "direction": "outgoing"
+              },
+              "test": {
+                "and": [
+                  {
+                    "or": [
+                      {
+                        "in": [
+                          {
+                            "field": "destination_wallet_kind"
+                          },
+                          {
+                            "const": [
+                              "unhosted_wallet",
+                              "mixer"
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "and": [
+                          {
+                            "eq": [
+                              {
+                                "field": "destination_wallet_kind"
+                              },
+                              {
+                                "const": "hosted_exchange"
+                              }
+                            ]
+                          },
+                          {
+                            "in": [
+                              {
+                                "field": "destination_country"
+                              },
+                              {
+                                "setup": "fatf_listed_countries"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "lte": [
+                      {
+                        "hours_between": [
+                          {
+                            "first": {
+                              "values": "transaction.booked_at",
+                              "where": {
+                                "direction": "incoming"
+                              }
+                            }
+                          },
+                          {
+                            "field": "booked_at"
+                          }
+                        ]
+                      },
+                      {
+                        "const": 48
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "risk_tier": {
+      "from": "field",
+      "path": "customer.risk_tier"
+    },
+    "sar_extension_authorized": {
+      "from": "field",
+      "path": "report.extension_authorized"
+    },
+    "sar_reporting_case": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "case.case_kind"
+            }
+          },
+          {
+            "const": "sar_reporting"
+          }
+        ]
+      }
+    },
+    "sars_in_12_months": {
+      "from": "expr",
+      "expr": {
+        "count": {
+          "rows": "prior_filing",
+          "where": {
+            "kind": [
+              "sar",
+              "continuing_sar"
+            ]
+          },
+          "test": {
+            "and": [
+              {
+                "gte": [
+                  {
+                    "days_between": [
+                      {
+                        "field": "filed_at"
+                      },
+                      {
+                        "first": {
+                          "values": "case.opened_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "const": 0
+                  }
+                ]
+              },
+              {
+                "lte": [
+                  {
+                    "months_between": [
+                      {
+                        "field": "filed_at"
+                      },
+                      {
+                        "first": {
+                          "values": "case.opened_at"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "const": 12
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "screened_before_release": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "transaction",
+          "where": {
+            "payment_channel": [
+              "fedwire",
+              "chips",
+              "swift"
+            ]
+          }
+        },
+        "test": {
+          "gte": [
+            {
+              "hours_between": [
+                {
+                  "field": "screened_at"
+                },
+                {
+                  "field": "released_at"
+                }
+              ]
+            },
+            {
+              "const": 0
+            }
+          ]
+        }
+      }
+    },
+    "screening_identifiers_insufficient": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "first": {
+              "values": "customer.screening_identifiers_sufficient"
+            }
+          },
+          {
+            "const": false
+          }
+        ]
+      }
+    },
+    "severe_sar_typology": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "prior_filing",
+          "test": {
+            "in": [
+              {
+                "field": "typology"
+              },
+              {
+                "setup": "severe_sar_typologies"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "sharing_314b": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "information_sharing"
+        }
+      }
+    },
+    "sharing_limited_to_ml_tf": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "information_sharing"
+        },
+        "test": {
+          "in": [
+            {
+              "field": "purpose"
+            },
+            {
+              "const": [
+                "money_laundering",
+                "terrorist_financing"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "sof_records_age_days": {
+      "from": "expr",
+      "expr": {
+        "days_between": [
+          {
+            "max": {
+              "values": "customer_document.dated_on",
+              "where": {
+                "used_for_payment_purpose": true
+              }
+            }
+          },
+          {
+            "first": {
+              "values": "case.opened_at"
+            }
+          }
+        ]
+      }
+    },
+    "submission_receipt_outstanding": {
+      "from": "expr",
+      "expr": {
+        "in": [
+          {
+            "first": {
+              "values": "report.receipt_status"
+            }
+          },
+          {
+            "const": [
+              "pending",
+              "late",
+              "rejected",
+              "missing"
+            ]
+          }
+        ]
+      }
+    },
+    "subpoena_seeks_sar": {
+      "from": "field",
+      "path": "law_enforcement_request.seeks_sar"
+    },
+    "suspect_identified": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "values": "case.subject_party_id"
+        }
+      }
+    },
+    "suspect_is_director_or_senior_executive": {
+      "from": "expr",
+      "expr": {
+        "in": [
+          {
+            "first": {
+              "values": "customer.insider_role"
+            }
+          },
+          {
+            "const": [
+              "director",
+              "senior_executive"
+            ]
+          }
+        ]
+      }
+    },
+    "suspicious_amount": {
+      "from": "expr",
+      "expr": {
+        "sum_of": {
+          "rows": "transaction",
+          "test": {
+            "in": [
+              {
+                "field": "transaction_id"
+              },
+              {
+                "values": "alert.transaction_ids"
+              }
+            ]
+          }
+        },
+        "value": {
+          "field": "amount"
+        }
+      }
+    },
+    "travel_rule_complete": {
+      "from": "expr",
+      "expr": {
+        "all": {
+          "rows": "transaction",
+          "where": {
+            "payment_channel": [
+              "fedwire",
+              "chips",
+              "swift"
+            ]
+          },
+          "test": {
+            "gte": [
+              {
+                "field": "amount"
+              },
+              {
+                "const": 3000
+              }
+            ]
+          }
+        },
+        "test": {
+          "and": [
+            {
+              "ne": [
+                {
+                  "field": "originator.name"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            {
+              "ne": [
+                {
+                  "field": "originator.account"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            },
+            {
+              "ne": [
+                {
+                  "field": "originator.address"
+                },
+                {
+                  "const": ""
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "trigger_baseline_zero": {
+      "from": "expr",
+      "expr": {
+        "eq": [
+          {
+            "count": {
+              "rows": "transaction",
+              "where": {
+                "direction": "incoming",
+                "payment_channel": [
+                  "p2p",
+                  "zelle",
+                  "rtp"
+                ],
+                "posted": true,
+                "reversal": "none",
+                "replay_status": "none"
+              },
+              "test": {
+                "and": [
+                  {
+                    "gt": [
+                      {
+                        "hours_between": [
+                          {
+                            "field": "booked_at"
+                          },
+                          {
+                            "first": {
+                              "values": "alert.raised_at"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "const": 24
+                      }
+                    ]
+                  },
+                  {
+                    "lte": [
+                      {
+                        "days_between": [
+                          {
+                            "field": "booked_at"
+                          },
+                          {
+                            "first": {
+                              "values": "alert.raised_at"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "const": 31
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "const": 0
+          }
+        ]
+      }
+    },
+    "trigger_event": {
+      "from": "field",
+      "path": "review.trigger"
+    },
+    "undisclosed_cover_payment": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "transaction",
+          "where": {
+            "cover_for_customer_transfer": true,
+            "message_type": "MT202"
+          }
+        }
+      }
+    },
+    "unexplained_corridor_change": {
+      "from": "step_record",
+      "path": "unexplained_corridor_change",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
+    },
+    "unverified_contact_request": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "contact_request",
+          "where": {
+            "channel_verified": false
+          }
+        }
+      }
+    },
+    "urgent_restriction": {
+      "from": "expr",
+      "expr": {
+        "exists": {
+          "rows": "restriction_notice",
+          "where": {
+            "active": true
+          }
+        }
+      }
+    },
+    "verified_beneficiaries_48h": {
+      "from": "expr",
+      "expr": {
+        "distinct": {
+          "values": "transaction.beneficiary_ref",
+          "where": {
+            "direction": "outgoing",
+            "posted": true,
+            "external": true,
+            "beneficiary_verified": true
+          },
+          "test": {
+            "and": [
+              {
+                "gte": [
+                  {
+                    "hours_between": [
+                      {
+                        "first": {
+                          "values": "alert.raised_at"
+                        }
+                      },
+                      {
+                        "field": "booked_at"
+                      }
+                    ]
+                  },
+                  {
+                    "const": -24
+                  }
+                ]
+              },
+              {
+                "lte": [
+                  {
+                    "hours_between": [
+                      {
+                        "first": {
+                          "values": "alert.raised_at"
+                        }
+                      },
+                      {
+                        "field": "booked_at"
+                      }
+                    ]
+                  },
+                  {
+                    "const": 48
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "write_timed_out": {
+      "from": "field",
+      "path": "case.environment_write_timeout"
+    }
+  }
+}

@@ -37,9 +37,13 @@ type ExportRequest = { task_id: string | null; situation: number | null; facts: 
   cases: number; problems?: string[]; sent?: boolean };
 type ExportIntake = { arrived: string | null; taken: string | null; current?: boolean; by?: string; at?: string;
   result?: { library: 'read' | 'unchanged' | 'refused' | 'none'; message?: string; passed?: number; tables?: number;
-    steps?: number; data_requests?: number; plan?: { carried: boolean; from_version?: number; version?: number; dropped?: string[]; message?: string } };
+    steps?: number; data_requests?: number; plan?: { carried: boolean; from_version?: number; version?: number; dropped?: string[]; message?: string };
+    catalog?: { from: 'export' | 'upload'; sha256: string };
+    fact_map?: { saved: boolean; unchanged?: boolean; message?: string; sha256?: string };
+    sort?: SortCheck & { made?: boolean; added?: number; version?: number; message?: string } };
   brief?: { steps: Record<string, BriefStep>; time_zone: string | null; revision: number | null } | null;
   data_requests?: ExportRequest[] };
+type SortCheck = { passed: boolean; problems: string[]; rules?: number; steps?: number };
 type RuleLine = {
   rule: string; title: string; graded: boolean; kind: string | null; judged: string | null; text: string | null;
   applies_when: Predicate; when: Predicate; met_when: Predicate; facts: string[]; steps: string[];
@@ -68,6 +72,7 @@ type Status = {
   catalogue?: { rule: string; title: string; graded: boolean; kind: string | null }[];
   rules?: RuleLine[]; steps?: Step[]; plan_id?: string | null; plan_version?: number | null; plan_changed?: boolean;
   approvals?: Record<string, { by: string; at: string }>;
+  sort_check?: SortCheck;
   changes?: { action: string; rule_key: string; from_step: string | null; to_step: string | null; actor_name: string;
     created_at: string; version: number }[];
   facts?: FactLine[]; scenario_facts?: ScenarioFact[];
@@ -80,7 +85,7 @@ type ViewProps = { s: Status; admin: boolean; busy: boolean; act: (action: strin
 
 const VIEWS = [
   { id: 'plan', label: 'Step eval plan', line: 'Each step of this project and the library rules that govern it. Steps with no rules can only be judged.' },
-  { id: 'rules', label: 'Rule Studio', line: 'The library rules for this project. Associate or disassociate existing rules on a step, then approve the sort.' },
+  { id: 'rules', label: 'Rule Studio', line: "The library rules for this project, sorted by the SME's step associations from the export and checked automatically. Associate or disassociate existing rules on a step if needed." },
   { id: 'facts', label: 'Fact map', line: 'Every fact the rules use and where its value comes from. An unmapped case fact blocks Make evals ready.' },
   { id: 'solvability', label: 'Solvability · Data Studio', line: 'Every case through every rule: coverage, the data request and the constant-answer check.' },
   { id: 'run', label: 'Graded run', line: 'Graded runs open from Runs → run → case. SME review opens the same page.' },
@@ -137,7 +142,7 @@ export function LibraryGrading({ project }: { project: string }) {
     <Failure error={failure} />
     <Loading data={status.data} error={status.error}>{() => {
       const s = status.data as Status;
-      const done = (id: string) => (id === 'plan' && s.approvals?.plan) || (id === 'rules' && s.approvals?.sort)
+      const done = (id: string) => (id === 'plan' && s.approvals?.plan) || (id === 'rules' && s.sort_check?.passed)
         || (id === 'facts' && s.library && !s.blockers?.some((b) => b.name === 'Fact map'));
       return <Tabs label="Evals from the rule library" current={current.id} line={current.line}
         tabs={VIEWS.map((v) => ({ id: v.id, label: v.label, mark: v.id === 'run' ? 'read_only' as const
@@ -165,12 +170,14 @@ const short = (sha?: string | null) => (sha ? sha.slice(0, 12) : '—');
 function ExportPanel({ s, admin, busy, act }: ViewProps) {
   const e = s.export;
   if (!e) return s.library ? null
-    : <Message kind="information" title="No Authoring export has arrived for this project yet. When one arrives, take its library, Setup brief and data requests here." />;
+    : <Message kind="information" title="No Authoring export has arrived for this project yet. When one arrives, its library, catalog, fact map, Setup brief and data requests are read here." />;
   const r = e.result;
   if (!r && !e.arrived) return null;
+  // Read on arrival under the person who pressed Export (owner, 20 Dec 2026). The RL Admin reads it here only when
+  // the export names no exporter, or when reading it failed.
   const again = admin && e.arrived && (!e.taken || !e.current || e.result?.library === 'refused');
   const fresh = Boolean(e.arrived && (!e.taken || !e.current));
-  const said = fresh ? `New export arrived (${short(e.arrived)}): take the library, Setup brief and data requests.`
+  const said = fresh ? `New export arrived (${short(e.arrived)}); it was not read on arrival (it names no exporter, or it is still being read).`
     : !r ? `Export ${short(e.arrived)}: nothing taken yet.`
     : r.library === 'read' ? `Library read from the Authoring export ${short(e.taken)}: ${r.passed} of ${r.tables} rule tables pass.`
     : r.library === 'unchanged' ? `Authoring export ${short(e.taken)}: the project already has its library.`
@@ -179,6 +186,13 @@ function ExportPanel({ s, admin, busy, act }: ViewProps) {
   const brief = e.brief ? ` Setup brief: ${Object.keys(e.brief.steps).length} steps${e.brief.time_zone ? `, time zone ${e.brief.time_zone}` : ''}.` : ' No Setup brief.';
   const asks = ` ${(e.data_requests ?? []).length} data request(s) from the SME.`;
   const carried = r?.plan ? (r.plan.carried ? ` Eval plan v${r.plan.from_version} carried to the new library as v${r.plan.version}${r.plan.dropped?.length ? `; not in the new library: ${r.plan.dropped.join(', ')}` : ''}; approve it again.` : ` The eval plan was not carried: ${r.plan.message ?? ''}`) : '';
+  const fromExport = [
+    r?.catalog ? ` Fact catalog ${short(r.catalog.sha256)} ${r.catalog.from === 'export' ? 'from the export' : 'as uploaded before'}.` : '',
+    r?.fact_map ? (r.fact_map.saved ? ' Fact map saved from the export.' : r.fact_map.unchanged ? ' Fact map unchanged.'
+      : ` Fact map not saved: ${r.fact_map.message ?? ''}`) : '',
+    r?.sort ? (r.sort.made ? ` Eval plan v${r.sort.version} made from the SME's step associations.`
+      : r.sort.added ? ` ${r.sort.added} association(s) added as eval plan v${r.sort.version}.` : '') : '',
+  ].join('');
   const waiting = (s.send_backs ?? []).filter((b) => b.state === 'waiting');
   return <>
     {waiting.length > 0 && <Message kind="warning" title={`Sent back to Setup: waiting for the PM (${waiting.length} sent back by ${waiting[0].by}, ${when(waiting[0].at)}). When the corrected export arrives, the eval plan moves to its next version and needs approval again.`}>
@@ -187,9 +201,9 @@ function ExportPanel({ s, admin, busy, act }: ViewProps) {
     </Message>}
     <Message kind={fresh ? 'warning' : r?.library === 'refused' ? 'error' : 'information'}
       title={fresh ? `${said}${e.taken ? ` Last taken: ${short(e.taken)} by ${e.by}, ${when(e.at ?? '')}.` : ''}`
-        : `${said}${brief}${asks}${carried}${e.by ? ` Taken by ${e.by}, ${when(e.at ?? '')}.` : ''}`} />
+        : `${said}${fromExport}${brief}${asks}${carried}${e.by ? ` Read for ${e.by}, ${when(e.at ?? '')}.` : ''}`} />
     {again && <div className="actions"><Button look="main" disabled={busy} onClick={() => act('take-export', {})}>
-      {busy ? 'Reading and testing in ZEN…' : 'Take the library, Setup brief and data requests from the arrived export'}</Button></div>}
+      {busy ? 'Reading and testing in ZEN…' : 'Read the arrived export'}</Button></div>}
   </>;
 }
 
@@ -412,10 +426,11 @@ function RulesView({ s, admin, busy, act }: ViewProps) {
           onClick={async () => { await act('associate', { plan_id: s.plan_id, step, rule: adding[0] }); setAdding([]); }}>
           Associate with step {step}</Button></div>
       </> : <p>Pick a step to associate or disassociate rules.</p>}
-      <div className="actions"><Button look="main" disabled={busy || Boolean(s.approvals?.sort)}
-        onClick={() => act('approve-sort', { plan_id: s.plan_id })}>
-        {s.approvals?.sort ? `Sort approved by ${s.approvals.sort.by}` : 'Approve sort for this project (RL Admin)'}</Button></div>
     </>}
+    {s.sort_check && <Message kind={s.sort_check.passed ? 'information' : 'error'}
+      title={s.sort_check.passed
+        ? `Sort check passed: the SME's associations put ${s.sort_check.rules} rules on ${s.sort_check.steps} steps, every one a library rule whose table passes its ZEN self-test.`
+        : `Sort check: ${s.sort_check.problems.join(' ')}`} />}
     {(s.changes ?? []).length > 0 && <Table title="Change log" emptyText="No changes."
       rows={(s.changes ?? []).map((c, k) => ({ id: String(k), values: { when: when(c.created_at), who: c.actor_name,
         what: c.action, rule: c.rule_key, steps: [c.from_step, c.to_step].filter(Boolean).join(' → '), version: c.version } }))}
