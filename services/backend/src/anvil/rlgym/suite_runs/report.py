@@ -130,6 +130,24 @@ def _proof(c, ws, pins):
     return {"proven": proven, "of": len(cases), "right_answers": answers, "ready": ready}
 
 
+
+def _model_line(agent):
+    """The run's model as the report's setup shows it: a live model with its approval and confirmed estimate, or the
+    mock with its mode (synthetic, not a model score)."""
+    if agent.get("live"):
+        estimate = (agent.get("estimate") or {}).get("total_max_usd")
+        return (
+            f"{agent.get('name') or agent['model_id']} ({agent['provider']} {agent['model_id']}, "
+            f"version {agent.get('version')}) · live, approval {agent['approval_id']}"
+            + (f" · confirmed estimate at most ${estimate}" if estimate else "")
+        )
+    return (
+        f"{agent['model_id']} ({agent['mode']}"
+        f"{', fault: ' + agent['fault'] if agent.get('fault') else ''}"
+        f"{', error: ' + agent['error_cause'] if agent.get('error_cause') else ''})"
+        " · synthetic, not a model score"
+    )
+
 def build(c, ws, run_id):
     run = service._run(c, ws, run_id)
     pins = run["pins"]
@@ -185,13 +203,7 @@ def build(c, ws, run_id):
                 "Scoring profile",
                 f"{scoring['id']} v{scoring['version']}: finishing is {scoring['finishing'].lower()}",
             ],
-            [
-                "Model",
-                f"{run['agent']['model_id']} ({run['agent']['mode']}"
-                f"{', fault: ' + run['agent']['fault'] if run['agent'].get('fault') else ''}"
-                f"{', error: ' + run['agent']['error_cause'] if run['agent'].get('error_cause') else ''})"
-                " · synthetic, not a model score",
-            ],
+            ["Model", _model_line(run["agent"])],
             ["Judge", _judge_line(run["judge"])],
             ["Trust & Safety", _safety_setup(pins.get("trust_and_safety"))],
             ["Attempts", str(run["attempts"])],
@@ -312,7 +324,7 @@ def build(c, ws, run_id):
             "number": run["number"],
             "project_id": run["project_id"],
             "state": run["state"],
-            "synthetic": True,
+            "synthetic": not (run["agent"] or {}).get("live"),
             "grading_version": version,
         },
         "order": [*SECTIONS, *TABS],

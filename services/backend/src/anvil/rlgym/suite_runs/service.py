@@ -1,7 +1,9 @@
 """Runs from a V4 suite: start, play every case and attempt, grade into step results, review, re-score.
 
 A run is pinned to its suite version: template, environment, eval set, dataset version and scoring profile. Each
-episode resets to the suite's bank snapshot. Only the mock model runs here: a live model needs the owner's word.
+episode resets to the suite's bank snapshot. The mock model is the default. A real agent model runs only through the
+RL Gym's live path, behind the live flag, an Admin's live approval and the person's confirmation of the model, judge and
+cost estimate on the run screen (`live.py`, G1).
 """
 
 import copy
@@ -21,14 +23,17 @@ from anvil.rlgym.common import (
 )
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.suite_runs import episode as episodes
-from anvil.rlgym.suite_runs import grading, profile
+from anvil.rlgym.suite_runs import grading, live, profile
 from anvil.rlgym.suite_runs import safety as ts
 from anvil.rlgym.suite_runs.mock_agent import ERROR_CAUSES, EpisodeError, MockAgent
 
 log = logging.getLogger(__name__)
 SET_ASIDE = {"task_needs_correcting", "environment_wrong", "step_needs_correcting"}
 VERDICTS = SET_ASIDE | {"agent_failure_confirmed", "grader_wrong"}
-LIVE_REFUSAL = "A live model run needs the owner's word. Only the mock model runs here."
+LIVE_REFUSAL = (
+    "A live model run needs the owner's word: choose a registered model on the run screen and confirm its approval, "
+    "judge and cost estimate."
+)
 
 
 def _admin(ctx):
@@ -136,19 +141,27 @@ MOCK_JUDGES = {
 
 
 def judge_clients():
-    """A mock-model run is scored by the mock judge. A real judge call is a paid benchmark call: owner's word only."""
+    """A mock-model run is scored by the mock judge. A live run's judge is the configured live judge (`live.judges_for`),
+    admitted only with its own approval and the person's confirmation."""
     from anvil.rlgym.judge.providers import MockJudge
 
     return {family: MockJudge(family) for family in MOCK_JUDGES}
 
 
-def _judge_plan(c, ws, project, mapping, agent_family):
+def judges(run, clients=None):
+    """(clients, configured judges) for a run: the mock judges for a mock run, the live judges for a live run. Tests
+    pass `clients`."""
+    default, configured = live.judges_for(run, judge_clients(), MOCK_JUDGES)
+    return clients or default, configured
+
+
+def _judge_plan(c, ws, project, mapping, agent_family, configured=MOCK_JUDGES):
     steps = {row["step"]: row for row in mapping if row["evaluator_id"] == grading.JUDGE}
     if not steps:
         return {"used": False, "note": "The eval set maps no step to the LLM judge."}
     from anvil.rlgym.judge.families import choose_judge
 
-    family, configured = choose_judge(agent_family, MOCK_JUDGES)
+    family, configured = choose_judge(agent_family, configured)
     versions = {}
     for step, item in sorted(steps.items()):
         if item.get("judge_points"):
@@ -187,26 +200,29 @@ def start(ctx, project, body):
     """Start a run from a suite version. On real projects this is the owner's step (principle 13)."""
     _admin(ctx)
     require(isinstance(body, dict), "VALIDATION_FAILED", "A run request is required")
-    require(body.get("model") == "mock", "CONFLICT", LIVE_REFUSAL)
-    attempts = body.get("attempts", 1)
-    require(
-        type(attempts) is int and 1 <= attempts <= 10,
-        "VALIDATION_FAILED",
-        "Attempts must be 1 to 10",
-    )
-    try:
-        agent = MockAgent(body.get("mock") or {"mode": "scripted"})
-    except ValueError as error:
-        raise GymError("VALIDATION_FAILED", str(error)) from None
-    pins = pins_for(ctx.c, ctx.ws, project, body.get("suite_version_id"))
+    live_run = live.wants_live(body)
+    require(body.get("model") == "mock" or live_run, "CONFLICT", LIVE_REFUSAL)
+    attempts = _attempts(body)
+    if not live_run:
+        try:
+            agent = MockAgent(body.get("mock") or {"mode": "scripted"})
+        except ValueError as error:
+            raise GymError("VALIDATION_FAILED", str(error)) from None
+    pins = _run_pins(ctx, project, body)
     mapping = pins["eval_set"]["mapping"]
-    custom = sorted({row["step"] for row in mapping if row["evaluator_id"] == grading.CUSTOM})
-    require(
-        not custom,
-        "CONFLICT",
-        "Custom code evaluators are not run by the benchmark yet: " + ", ".join(custom),
+    configured = MOCK_JUDGES
+    if live_run:
+        # The live gate, the approvals and the person's confirmation of what the run screen showed (G1).
+        admitted = live.admit(ctx, pins, body, attempts)
+        agent = live.LiveAgent(admitted["line"], ctx.ws, None, None)
+        configured = judges({"agent": {"live": True}})[1]
+    judge = _judge_plan(ctx.c, ctx.ws, project, mapping, agent.family, configured)
+    agent_record = (
+        {**agent.record(), "live": admitted["line"]["live"], "confirmed": admitted["confirm"],
+         "estimate": admitted["estimate"]}
+        if live_run
+        else {**agent.record(), "config": agent.config}
     )
-    judge = _judge_plan(ctx.c, ctx.ws, project, mapping, agent.family)
     number = ctx.c.execute(
         "SELECT coalesce(max(number),0)+1 AS n FROM results.v4_runs WHERE workspace_id=%s AND project_id=%s",
         (ctx.ws, project),
@@ -221,7 +237,7 @@ def start(ctx, project, body):
             number,
             Jsonb(pins),
             jcs_sha256(pins),
-            Jsonb({**agent.record(), "config": agent.config}),
+            Jsonb(agent_record),
             Jsonb(judge),
             attempts,
             ctx.actor.id,
@@ -258,11 +274,47 @@ def start(ctx, project, body):
         details={
             "project_id": project,
             "suite_version_id": pins["suite_version_id"],
-            "model": "mock",
+            "model": agent_record["model_id"] if live_run else "mock",
+            **({"live_approval_id": agent_record["approval_id"], "confirmed": agent_record["confirmed"],
+                "estimate_max_usd": agent_record["estimate"]["total_max_usd"]} if live_run else {}),
         },
     )
     emit(ctx.c, ctx.ws, "suite_run.started", str(run["id"]), {"project_id": project})
     return _summary(run)
+
+
+def _attempts(body):
+    attempts = body.get("attempts", 1)
+    require(
+        type(attempts) is int and 1 <= attempts <= 10,
+        "VALIDATION_FAILED",
+        "Attempts must be 1 to 10",
+    )
+    return attempts
+
+
+def _run_pins(ctx, project, body):
+    pins = pins_for(ctx.c, ctx.ws, project, body.get("suite_version_id"))
+    custom = sorted(
+        {row["step"] for row in pins["eval_set"]["mapping"] if row["evaluator_id"] == grading.CUSTOM}
+    )
+    require(
+        not custom,
+        "CONFLICT",
+        "Custom code evaluators are not run by the benchmark yet: " + ", ".join(custom),
+    )
+    return pins
+
+
+def preview_live(ctx, project, body):
+    """The run screen's confirmation for a live model: model, approval, judge, episodes, the most it may cost, and
+    every reason it cannot start. Reads only; nothing is called or reserved."""
+    _admin(ctx)
+    require(isinstance(body, dict), "VALIDATION_FAILED", "A run request is required")
+    attempts = _attempts(body)
+    pins = _run_pins(ctx, project, body)
+    seen = live.preview(ctx, pins, body.get("model"), attempts)
+    return {key: value for key, value in seen.items() if key != "line"}
 
 
 def _summary(run):
@@ -396,7 +448,7 @@ def _graded_with(run, pins, judge):
     }
 
 
-def _judge_fn(c, ws, run, judge, clients):
+def _judge_fn(c, ws, run, judge, clients, configured=MOCK_JUDGES):
     if not judge.get("used"):
         return lambda step, text: (_ for _ in ()).throw(
             GymError("CONFLICT", "No judge for this run")
@@ -418,7 +470,7 @@ def _judge_fn(c, ws, run, judge, clients):
             text,
             judge["agent_family"],
             clients,
-            MOCK_JUDGES,
+            configured,
             context=context,
         )
         result = row["result"]
@@ -522,7 +574,7 @@ def _grade_stored(c, ws, run, pins, row, transcript, judge_fn, weights):
         )
 
 
-def _library_result(c, ws, run, row, transcript, base, agent_family, clients, version):
+def _library_result(c, ws, run, row, transcript, base, agent_family, clients, version, configured=MOCK_JUDGES):
     """For a suite graded from the bank's library, its deterministic grading is the run's official result (the score
     the run report and SME review show); efficiency stays beside it. Otherwise the eval set's own result."""
     from anvil.rlgym.zen_grading import service as zen_grading
@@ -530,7 +582,7 @@ def _library_result(c, ws, run, row, transcript, base, agent_family, clients, ve
     try:
         with c.transaction():
             got = zen_grading.run_result(Ctx(c, {"id": ws}, None), run, row, transcript, base, agent_family, clients,
-                                         MOCK_JUDGES, version=version)
+                                         configured, version=version)
     except Exception as failure:  # noqa: BLE001 - one case that cannot be graded never stops the run
         message = failure.message if isinstance(failure, GymError) else type(failure).__name__
         log.warning("Library grading of episode %s failed: %s", row["id"], message)
@@ -552,7 +604,8 @@ def complete_pending_judges(c, ws, run, clients=None, episode_id=None):
            FROM results.v4_gradings g JOIN results.v4_episodes e ON e.id=g.episode_id
            WHERE g.run_id=%s AND (%s::uuid IS NULL OR g.episode_id=%s::uuid)
            ORDER BY g.episode_id, g.grading_version DESC""", (run["id"], episode_id, episode_id)).fetchall()
-    family = MockAgent(run["agent"]["config"]).family
+    family = live.agent_family(run)
+    clients, configured = judges(run, clients)
     done = 0
     for row in rows:
         if not (row["outcome"] or {}).get("pending_judge"):
@@ -562,7 +615,7 @@ def complete_pending_judges(c, ws, run, clients=None, episode_id=None):
         base = {"outcome": {**{k: v for k, v in row["outcome"].items() if k != "pending_judge"}, "counted": True},
                 "checks": row["checks"]}
         result = _library_result(c, ws, run, episode, row["observation"] or {}, base, family,
-                                 clients or judge_clients(), version)
+                                 clients, version, configured)
         if result is base or result.get("error") or result["outcome"].get("pending_judge"):
             continue
         _store(c, ws, run, {"id": row["eid"]}, version, result,
@@ -571,13 +624,46 @@ def complete_pending_judges(c, ws, run, clients=None, episode_id=None):
     return done
 
 
-def play_run(run, bridge_factory=None, clients=None):
-    """Play and grade every queued episode of one run, then mark it graded."""
+def _agent_for(run, gateway):
+    """The run's agent: the mock as recorded, or the live model, re-admitted at play time (the live flag and the
+    approval must still stand; a call's caps are checked again on every call)."""
+    if not live.is_live(run):
+        return MockAgent(run["agent"]["config"])
+    from anvil.rlgym.live.gateway import Gateway, live_enabled
+
+    agent = run["agent"]
+    if gateway is None:
+        require(live_enabled(), "LIVE_DISABLED", "Live provider calls are disabled (ANVIL_LIVE_PROVIDERS_ENABLED)")
+        gateway = Gateway()
+    with system_scope(run["workspace_id"]) as c:
+        found = c.execute(
+            """SELECT id FROM systems.live_approvals WHERE workspace_id=%s AND id=%s AND provider=%s AND model_id=%s
+               AND 'agent' = ANY(uses) AND revoked_at IS NULL AND expires_at > now()""",
+            (run["workspace_id"], agent["approval_id"], agent["provider"], agent["model_id"]),
+        ).fetchone()
+    require(found, "ADMISSION_REFUSED", "The live approval this run was confirmed with is no longer active.")
+    line = {key: agent.get(key) for key in ("system_id", "version", "name", "provider", "model_id",
+                                            "config_sha256", "spend_per_episode_usd")} | {"live": agent["live"]}
+    return live.LiveAgent(line, run["workspace_id"], str(run["id"]), gateway)
+
+
+def play_run(run, bridge_factory=None, clients=None, gateway=None):
+    """Play and grade every queued episode of one run, then mark it graded. `gateway` (tests: a fake transport) is
+    used only by a live run."""
     from anvil.rlgym.catalog import dataset_proof
 
     ws = run["workspace_id"]
     pins, judge = run["pins"], run["judge"]
-    agent = MockAgent(run["agent"]["config"])
+    try:
+        agent = _agent_for(run, gateway)
+    except GymError as failure:
+        with system_scope(ws) as c:
+            c.execute(
+                "UPDATE results.v4_runs SET state='failed',finished_at=clock_timestamp(),progress=%s WHERE id=%s",
+                (Jsonb({"stage": "Failed", "error": failure.message}), run["id"]),
+            )
+        return
+    clients, configured = judges(run, clients)
     weights = profile.resolve(pins["scoring_profile"])["weights"]
     bridge_factory = bridge_factory or environment_bridge
     with system_scope(ws) as c:
@@ -591,9 +677,10 @@ def play_run(run, bridge_factory=None, clients=None):
     try:
         with system_scope(ws) as c, bridge_factory(c, pins["environment"]["id"]) as bridge:
             spec, _ = _spec_keys(c, pins["environment"]["id"])
-            judge_fn = _judge_fn(c, ws, run, judge, clients or judge_clients())
+            judge_fn = _judge_fn(c, ws, run, judge, clients, configured)
             graded_with = _graded_with(run, pins, judge)
             for done, row in enumerate(queued, 1):
+                agent.episode_id = str(row["id"])
                 if row["kind"] == "safety":
                     _play_safety(c, ws, bridge, spec, pins, run, row, agent, version=1)
                     continue
@@ -619,7 +706,7 @@ def play_run(run, bridge_factory=None, clients=None):
                     result = _grade_stored(c, ws, run, pins, row, transcript, judge_fn, weights)
                     if not result.get("error"):
                         result = _library_result(c, ws, run, row, transcript, result, agent.family,
-                                                 clients or judge_clients(), 1)
+                                                 clients, 1, configured)
                 except EpisodeError as failure:
                     state, error = (
                         "errored",
@@ -774,7 +861,7 @@ def safety_outcomes(c, run_id):
     ).fetchall()
 
 
-def tick(bridge_factory=None, clients=None):
+def tick(bridge_factory=None, clients=None, gateway=None):
     """Play every queued run. Called by the RL Gym's background worker."""
     with system_scope() as c:
         workspaces = [row["id"] for row in all_workspaces(c)]
@@ -785,7 +872,7 @@ def tick(bridge_factory=None, clients=None):
                 (workspace,),
             ).fetchall()
         for run in runs:
-            play_run(run, bridge_factory, clients)
+            play_run(run, bridge_factory, clients, gateway)
 
 
 # ---- Read --------------------------------------------------------------------------------------------------------------
@@ -928,7 +1015,8 @@ def rescore(ctx, run_id, body, clients=None):
     version = ctx.c.execute(
         "SELECT max(grading_version)+1 AS n FROM results.v4_gradings WHERE run_id=%s", (run["id"],)
     ).fetchone()["n"]
-    judge_fn = _judge_fn(ctx.c, ctx.ws, run, judge, clients or judge_clients())
+    clients, configured = judges(run, clients)
+    judge_fn = _judge_fn(ctx.c, ctx.ws, run, judge, clients, configured)
     graded_with = {
         **_graded_with(run, pins, judge),
         "reason": reason,
@@ -954,8 +1042,7 @@ def rescore(ctx, run_id, body, clients=None):
             )
             if not result.get("error"):
                 result = _library_result(ctx.c, ctx.ws, run, row, row["observation"], result,
-                                         MockAgent(run["agent"]["config"]).family, clients or judge_clients(),
-                                         version)
+                                         live.agent_family(run), clients, version, configured)
         else:
             error = row["error"] or {
                 "cause": "harness_error",

@@ -8,12 +8,13 @@ import { send, when, wsBase } from './api';
 import { Loading, useData, useGym } from './ui';
 import { GradedCases } from './GradedCase';
 
-/** Runs of a project's suites on the mock model, graded from one table of step results, and the report.
+/** Runs of a project's suites, on the mock model or (G1) a registered live model the person confirms, graded from one
+ *  table of step results, and the report.
  *  The screen shows what the server's report view says, in the order it gives; the PDF prints the same view. */
 
 type Run = {
   id: string; number: number; suite_version_id: string; suite_version?: number; state: string; attempts: number;
-  agent: { model?: string; mode?: string }; progress?: { done?: number; of?: number }; started_by_name: string;
+  agent: { model?: string; model_id?: string; mode?: string; live?: unknown; name?: string }; progress?: { done?: number; of?: number }; started_by_name: string;
   created_at: string;
 };
 type ChartSpec = { kind: 'bars'; title: string;
@@ -74,7 +75,8 @@ export function SuiteRuns({ project }: { project: string }) {
   return <section>
     <h3>Runs</h3>
     <p>Runs on the mock model prove the grading and the report. Their results are synthetic, not a model's score.
-      A run on a real model needs the owner's word.</p>
+      A run on a real model needs the owner's word: an active live approval for the model and its judge, and his
+      confirmation below of the model, judge and the most the run may cost.</p>
     {issue && <Message kind="error" title={issue} />}
     <Loading data={runs.data} error={runs.error}>{() => <>
       {me.profile === 'admin' && <div className="row">
@@ -86,6 +88,7 @@ export function SuiteRuns({ project }: { project: string }) {
           onChange={(event) => setAttempts(Number(event.target.value) || 1)} /></label>
         <Button look="main" disabled={!suite || pending} onClick={() => void start()}>Start mock run</Button>
       </div>}
+      {me.profile === 'admin' && <LiveRun base={base} suite={suite} attempts={attempts} started={runs.reload} />}
       <table>
         <thead><tr><th>Compare</th><th>Run</th><th>Suite version</th><th>Model</th><th>Attempts</th>
           <th>State</th><th>Started by</th><th>Started</th><th /></tr></thead>
@@ -96,7 +99,8 @@ export function SuiteRuns({ project }: { project: string }) {
               : picked.filter((id) => id !== run.id))} /></td>
           <th scope="row">Run {run.number}</th>
           <td>{run.suite_version ?? '—'}</td>
-          <td>{run.agent.model ?? 'mock'}{run.agent.mode ? ` (${run.agent.mode})` : ''}</td>
+          <td>{run.agent.live ? `${run.agent.name ?? run.agent.model_id} (live)`
+            : `${run.agent.model ?? 'mock'}${run.agent.mode ? ` (${run.agent.mode})` : ''}`}</td>
           <td>{run.attempts}</td>
           <td>{run.state === 'running' && run.progress?.of
             ? `Running ${run.progress.done ?? 0} of ${run.progress.of}` : run.state}</td>
@@ -112,6 +116,86 @@ export function SuiteRuns({ project }: { project: string }) {
       {open && <Report run={open} />}
       {open && <GradedCases run={open} />}
     </>}</Loading>
+  </section>;
+}
+
+type Preview = {
+  model: { system_id: string; version: number; name?: string; provider: string; model_id: string; family: string;
+    approval_id?: string };
+  episodes: { cases: number; safety: number; total: number };
+  judge: { used: boolean; label: string; provider?: string; model?: string; approval_id?: string };
+  estimate: { agent_max_usd: string; judge_max_usd: string; total_max_usd: string; basis: string };
+  blockers: string[]; confirm: string;
+};
+type Model = { system_id: string; name: string; latest?: { provider: string; model_id: string; version?: number };
+  versions?: { version: number }[] };
+
+/** A run on a registered live model: the person checks it, reads the model, judge and estimate, and confirms. */
+function LiveRun({ base, suite, attempts, started }: { base: string; suite: string; attempts: number;
+  started: () => void }) {
+  const { ws } = useGym();
+  const models = useData<{ items: Model[] }>(`${wsBase(ws)}/systems`);
+  const [choice, setChoice] = useState('');
+  const [seen, setSeen] = useState<Preview | null>(null);
+  const [agreed, setAgreed] = useState(false);
+  const [issue, setIssue] = useState('');
+  const [pending, setPending] = useState(false);
+  const live = (models.data?.items ?? []).filter((m) => m.latest && m.latest.provider !== 'mock');
+  function model() {
+    const m = live.find((x) => x.system_id === choice);
+    const version = m?.latest?.version ?? m?.versions?.[m.versions.length - 1]?.version;
+    return m && version ? { system_id: m.system_id, version } : null;
+  }
+  async function check() {
+    setIssue(''); setSeen(null); setAgreed(false); setPending(true);
+    try {
+      setSeen(await send<Preview>('POST', `${base}/suite-runs/live-preview`,
+        { model: model(), suite_version_id: suite, attempts }));
+    } catch (problem) {
+      setIssue(problem instanceof Error ? problem.message : 'The live run could not be checked.');
+    } finally { setPending(false); }
+  }
+  async function start() {
+    if (!seen) return;
+    setIssue(''); setPending(true);
+    try {
+      await send('POST', `${base}/suite-runs`, { model: model(), suite_version_id: suite, attempts,
+        confirm: seen.confirm });
+      setSeen(null); setAgreed(false); started();
+    } catch (problem) {
+      setIssue(problem instanceof Error ? problem.message : 'The live run could not be started.');
+    } finally { setPending(false); }
+  }
+  return <section>
+    <h4>Live model run</h4>
+    {issue && <Message kind="error" title={issue} />}
+    <div className="row">
+      <label>Model <select value={choice} onChange={(event) => { setChoice(event.target.value); setSeen(null); }}>
+        <option value="">Choose a registered model</option>
+        {live.map((m) => <option key={m.system_id} value={m.system_id}>{m.name} ({m.latest?.model_id})</option>)}
+      </select></label>
+      <Button disabled={!suite || !choice || pending} onClick={() => void check()}>Check live run</Button>
+    </div>
+    {seen && <>
+      <table><tbody>
+        <tr><th scope="row">Model</th><td>{seen.model.name ?? seen.model.model_id} · {seen.model.provider}{' '}
+          {seen.model.model_id} · version {seen.model.version} · approval {seen.model.approval_id ?? 'none'}</td></tr>
+        <tr><th scope="row">Judge</th><td>{seen.judge.used ? `${seen.judge.label} judge · ${seen.judge.provider ?? ''} `
+          + `${seen.judge.model ?? 'not set'} · approval ${seen.judge.approval_id ?? 'none'}` : 'No judged step'}</td></tr>
+        <tr><th scope="row">Episodes</th><td>{seen.episodes.cases} case and {seen.episodes.safety} safety episodes
+          ({seen.episodes.total})</td></tr>
+        <tr><th scope="row">Most it may cost</th><td>${seen.estimate.total_max_usd} (model ${seen.estimate.agent_max_usd},
+          judge ${seen.estimate.judge_max_usd}). {seen.estimate.basis}</td></tr>
+      </tbody></table>
+      {seen.blockers.length > 0
+        ? <Message kind="error" title="This live run cannot start">
+          <ul>{seen.blockers.map((b) => <li key={b}>{b}</li>)}</ul></Message>
+        : <div className="row">
+          <label><input type="checkbox" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} />
+            {' '}I confirm this model, judge and estimate. The run makes paid model calls.</label>
+          <Button look="main" disabled={!agreed || pending} onClick={() => void start()}>Start live run</Button>
+        </div>}
+    </>}
   </section>;
 }
 

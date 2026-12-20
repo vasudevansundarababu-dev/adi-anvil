@@ -309,6 +309,12 @@ def routes():
             ctx.c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"suite-run:{ctx.ws}:{pid}",))
             return ok(idempotent(ctx, request, body, lambda: suite_runs.start(ctx, pid, body)), request, 201)
 
+    @r.post(W + "/projects/{pid}/suite-runs/live-preview")
+    def suite_runs_live_preview(ws: str, pid: str, request: Request, body: dict = Body(...)):
+        """What a live model run would be and cost, for the person to confirm (G1). Reads only."""
+        with scope(request, ws) as ctx:
+            return ok(suite_runs.preview_live(ctx, pid, body), request)
+
     @r.get(W + "/projects/{pid}/suite-runs/compare")
     def suite_runs_compare(ws: str, pid: str, request: Request, runs: str = Query(...)):
         with scope(request, ws) as ctx:
