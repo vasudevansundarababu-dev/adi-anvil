@@ -2,6 +2,7 @@
   "fact_map_version": 1,
   "about": "Draft fact map for cases on aml@5 (round 6, 20 Dec 2026: the fixed catalog, kyc@4 kept), from fact-to-canonical-field-map.json's compute entries. Project data for the RL Admin; setup values are the project's (Setup).",
   "model": "aml@5",
+  "case_kinds": ["transaction-review"],
   "catalog": {
     "file": "catalog-final-for-studio.json",
     "sha256": "332052eae1cf717ded6b7e8997ca2cd73dabcf660e104c476514161820262901",
