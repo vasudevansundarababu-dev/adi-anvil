@@ -175,7 +175,7 @@ def preview(ctx, pins, model, attempts):
         "Choose a registered model and its version",
     )
     blockers = []
-    line = runs._model_line(ctx, model["system_id"], model["version"])
+    line = runs._model_line(ctx, model["system_id"], model["version"], store_keys=True)
     if not line["ok"]:
         blockers.append(f"Model: {line['problem']}")
     if line.get("provider") == "mock":

@@ -102,7 +102,7 @@ def _members(ctx, body):
     }, members
 
 
-def _model_line(ctx, system_id, version):
+def _model_line(ctx, system_id, version, store_keys=False):
     system = ctx.c.execute(
         "SELECT * FROM systems.systems WHERE workspace_id=%s AND system_id=%s", (ctx.ws, system_id)
     ).fetchone()
@@ -122,7 +122,7 @@ def _model_line(ctx, system_id, version):
     if not system["enabled"]:
         problem = f"disabled ({system['disabled_reason']})"
     elif v["provider"] != "mock":
-        live, problem = _live_line(ctx, v)
+        live, problem = _live_line(ctx, v, store_keys)
     elif status not in ("Ready", "Not tested in 24 h"):
         problem = status
     if v["provider"] == "mock":
@@ -148,9 +148,10 @@ def _model_line(ctx, system_id, version):
     }
 
 
-def _live_line(ctx, v):
+def _live_line(ctx, v, store_keys=False):
     """A live model can run only with the live flag on, its key present through the allowlist (or ADC for Vertex),
-    and an active Admin approval for exactly this provider and model.
+    and an active Admin approval for exactly this provider and model. With `store_keys` (a V4 suite run, whose gateway
+    takes keys from Admin → Keys), a usable key in the store is enough, and a revoked model key is refused.
     Returns (live settings frozen into the manifest, problem)."""
     from anvil.rlgym.live import approvals, gateway
 
@@ -160,9 +161,19 @@ def _live_line(ctx, v):
             "live provider calls are disabled locally (ANVIL_LIVE_PROVIDERS_ENABLED is not true)",
         )
     name = gateway.KEY_NAMES.get(v["provider"])
-    if name:
+    in_store = False
+    if name and store_keys:
+        from anvil.rlgym.systems import service as systems_service
+
+        try:
+            in_store = systems_service.store_key(ctx.c, ctx.ws, v["provider"], v.get("key_id")) is not None
+        except GymError as error:
+            return None, f"{error.code}: {error.message}"
+    if name and not in_store:
         present, why = gateway.key_source(name)
         if not present:
+            if store_keys:
+                return None, f"KEY_MISSING: no {v['provider']} key in Admin → Keys (and no start-up fallback {name})"
             return None, f"KEY_MISSING: {name} ({why}); keys are read only from the allowlist"
     a = approvals.find(ctx.c, ctx.ws, v["provider"], v["model_id"], "agent", v.get("hf_revision"))
     if not a:
@@ -182,6 +193,8 @@ def _live_line(ctx, v):
         "params": v["params"] or {},
         "serving": v["serving"] or {},
         "hf_revision": v.get("hf_revision"),
+        # A V4 suite run's gateway takes this model's own key from Admin → Keys (owner, 20 Dec 2026).
+        **({"key_id": v.get("key_id")} if store_keys else {}),
         # E-017: the model version's requests per minute, for provider pacing across lanes (absent when not stated).
         **(
             {"rpm": (v.get("limits") or {})["rpm"]}

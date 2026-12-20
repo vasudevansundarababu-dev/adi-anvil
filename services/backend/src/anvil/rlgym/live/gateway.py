@@ -5,9 +5,11 @@ One `complete()` call per model turn, for five providers: anthropic (Messages), 
 Credentials) and huggingface (a hosted Inference Endpoint, its revision checked against the pinned one first).
 
 Rules:
-- **Keys:** read only through the allowlist: a named environment variable, or `.secrets/<name>` named by
+- **Keys:** with a workspace (`use_store`), from Admin → Keys first: the model's own key, else the workspace default
+  for the provider, never a revoked one (`systems.service.store_key`; owner, 20 Dec 2026). Otherwise, and as a fallback
+  when the store has no key, only through the allowlist: a named environment variable, or `.secrets/<name>` named by
   `<NAME>_FILE` (owner-only file, no symlink), never both. A key never leaves this module: it is not logged, stored,
-  returned or passed to a runner, a container or a model.
+  returned or passed to a runner, a container or a model. Vertex uses Application Default Credentials (no key).
 - **Gates:** a real request needs `ANVIL_LIVE_PROVIDERS_ENABLED=true` and an approval checked by the caller
   (`approvals.require`). Without the flag the gateway refuses before reading a key. Tests pass a fake transport.
 - **No retries:** SDK-style retries are off. A request that was sent but not answered (timeout after sending, dropped
@@ -286,6 +288,7 @@ class Gateway:
         self.transport = transport
         self.credentials = credentials or {}
         self.vertex = vertex  # tests: (project, region)
+        self.workspace, self.key_ids = None, {}
         if transport is None and not live_enabled():
             raise GymError(
                 "LIVE_DISABLED",
@@ -294,10 +297,32 @@ class Gateway:
         if transport is not None and not isinstance(transport, httpx.MockTransport):
             raise GymError("VALIDATION_FAILED", "Only a fake transport may replace the network")
 
+    def use_store(self, workspace, key_ids=None):
+        """Take keys from the workspace's key store (Admin → Keys): `key_ids` maps provider → the model's own key id."""
+        self.workspace, self.key_ids = workspace, dict(key_ids or {})
+        return self
+
     def _key(self, provider):
         if provider in self.credentials:
             return self.credentials[provider]
-        return vertex_token() if provider == "vertex" else read_key(provider)
+        if provider == "vertex":
+            return vertex_token()
+        if self.workspace is not None:
+            from anvil.rlgym.common import system_scope
+            from anvil.rlgym.systems import service as systems
+
+            with system_scope(self.workspace) as c:
+                secret, _ = systems.load_store_key(c, self.workspace, provider, self.key_ids.get(provider))
+            if secret is not None:
+                return secret
+            name = KEY_NAMES[provider]
+            if not key_source(name)[0]:
+                raise GymError(
+                    "KEY_MISSING",
+                    f"No {provider} key: add one in Admin → Keys. No call was sent.",
+                    {"provider": provider},
+                )
+        return read_key(provider)
 
     def _client(self, timeout):
         return httpx.Client(

@@ -635,6 +635,9 @@ def _agent_for(run, gateway):
     if gateway is None:
         require(live_enabled(), "LIVE_DISABLED", "Live provider calls are disabled (ANVIL_LIVE_PROVIDERS_ENABLED)")
         gateway = Gateway()
+    if isinstance(gateway, Gateway):
+        # Keys come from Admin → Keys: the model's own key, else the workspace default (start-up keys as a fallback).
+        gateway.use_store(run["workspace_id"], {agent["provider"]: agent["live"].get("key_id")})
     with system_scope(run["workspace_id"]) as c:
         found = c.execute(
             """SELECT id FROM systems.live_approvals WHERE workspace_id=%s AND id=%s AND provider=%s AND model_id=%s
