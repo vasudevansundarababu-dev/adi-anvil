@@ -1008,13 +1008,15 @@ def take_export(ctx, project, run_zen, *, document=None, digest=None):
 
 
 def export_catalog(part, lib):
-    """(catalog, problem) from the export's rule_library.catalog {name, sha256, document} (owner, 20 Dec 2026): the
-    catalog is used only when its canonical hash is the one named and it is the catalog the library is written over.
-    (None, None) when the export carries no catalog."""
+    """(catalog, problem) from the export's rule_library.catalog {name, sha256, facts} (owner, 20 Dec 2026; agreed with
+    Authoring: `facts` is the whole fact-catalog document, `document` is read too): the catalog is used only when its
+    canonical hash is the one named and it is the catalog the library is written over. (None, None) when the export
+    carries no catalog."""
     item = part.get("catalog")
     if item is None:
         return None, None
-    document = item.get("document") if isinstance(item, dict) else None
+    document = (item.get("facts") if isinstance(item.get("facts"), dict) else item.get("document")) \
+        if isinstance(item, dict) else None
     if not isinstance(document, dict) or not isinstance(document.get("facts"), list):
         return None, "The export's fact catalog has no facts."
     if jcs_sha256(document) != item.get("sha256"):

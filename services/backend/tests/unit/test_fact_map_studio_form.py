@@ -251,3 +251,16 @@ def test_a_concern_or_gap_is_worked_out_from_the_case_rules_then_graded():
     assert got["no-id"]["rules"]["R-CLOSE@1"]["status"] == "not_satisfied"
     assert got["old-proof"]["facts"]["evidence_gap"] is False and got["old-proof"]["facts"]["concern_remains"] is True
     assert got["old-proof"]["rules"]["R-CLOSE@1"]["status"] == "not_satisfied"
+
+
+def test_the_exports_catalog_is_used_only_when_its_hash_and_name_hold():
+    document = {"schema_version": "adi.utility.fact-catalog.v1", "catalog_id": "nb-us-kyc-aml.facts", "version": 1,
+                "owner": {"kind": "project_scope", "id": "x"}, "facts": list(CATALOG.values())}
+    lib = {"fact_catalog": "nb-us-kyc-aml.facts@1"}
+    item = {"name": "nb-us-kyc-aml.facts@1", "sha256": jcs_sha256(document), "facts": document}  # Authoring's names
+    assert service.export_catalog({"catalog": item}, lib) == (document, None)
+    assert service.export_catalog({"catalog": {**{k: v for k, v in item.items() if k != "facts"},
+                                               "document": document}}, lib) == (document, None)
+    assert "SHA-256" in service.export_catalog({"catalog": {**item, "sha256": "0" * 64}}, lib)[1]
+    assert "written over" in service.export_catalog({"catalog": item}, {"fact_catalog": "other.facts@1"})[1]
+    assert service.export_catalog({}, lib) == (None, None)
