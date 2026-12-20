@@ -1,7 +1,12 @@
 """Bound request bytes before multipart/JSON parsing, including chunked requests."""
 
 import json
+import re
 from uuid import uuid4
+
+# Authoring's push of a V4 project export (POST .../v4-export-arrivals/{authoring_id}/{digest}): an export now carries
+# the bank's rule library catalog and fact map, which can take it over 1 MB. Not its .../retry (a small body).
+EXPORT_ARRIVAL = re.compile(r"/v4-export-arrivals/[^/]+/[^/]+$")
 
 
 class RequestLimits:
@@ -16,7 +21,9 @@ class RequestLimits:
         praxis = scope["method"] == "POST" and scope["path"].endswith("/praxis-sources")
         # A bank's policy library with its fact catalog (and requirements) is read in one request; libraries of a few
         # hundred rules are already over 1 MB.
-        library = scope["method"] == "POST" and scope["path"].endswith("/zen-grading/intake")
+        library = scope["method"] == "POST" and (
+            scope["path"].endswith("/zen-grading/intake") or bool(EXPORT_ARRIVAL.search(scope["path"]))
+        )
         limit = (26 if upload else 8 if library else 3 if praxis else 2 if manifest else 1) * 1024 * 1024
         request_id = scope.get("state", {}).get("request_id", str(uuid4()))
         lengths = [v for k, v in scope.get("headers", []) if k.lower() == b"content-length"]
