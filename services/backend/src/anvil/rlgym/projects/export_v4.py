@@ -1,11 +1,11 @@
 """Verify a published V4 procedure and record the exact approved Authoring export."""
 
-from datetime import datetime
-from typing import Annotated, Literal
+from datetime import date, datetime
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
-from pydantic import Field, ValidationError
+from pydantic import ConfigDict, Field, ValidationError
 
 from anvil.rlgym import integrations
 from anvil.rlgym.catalog import registry
@@ -38,9 +38,72 @@ class Confirmation(export_v3.Document):
 class Setup(export_v3.Document):
     revision: Annotated[int, Field(ge=0, strict=True)]
     declaration_sha256: export_v3.Digest
-    confirmed: Confirmation
+    # Null for a project on the new Setup: it is confirmed in setup_brief.confirmed instead (see verify).
+    confirmed: Confirmation | None = None
     entries_sha256: export_v3.Digest
     entries: dict
+
+
+# --- the parts of the agreed adi.forge.project-export.v4 read by library grading (all optional) -------------------
+
+class BriefConfirmation(export_v3.Document):
+    by: Annotated[str, Field(min_length=1)]
+    at: datetime
+
+
+class SetupBrief(export_v3.Document):
+    """The new Setup: step meanings, finding values, named values, calendar (content), confirmed by the PM or Admin."""
+
+    revision: Annotated[int, Field(ge=0, strict=True)]
+    confirmed: BriefConfirmation | None = None
+    content_sha256: export_v3.Digest
+    content: dict
+    addresses_send_backs: list[Annotated[str, Field(min_length=1)]] = []
+
+
+class RuleLibrary(export_v3.Document):
+    source_project_id: Annotated[str, Field(min_length=1)]
+    revision: Annotated[int, Field(ge=1, strict=True)]
+    export_id: Annotated[str, Field(min_length=1)]
+    sha256: export_v3.Digest
+    library: dict
+
+
+class DateRange(export_v3.Document):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    starts: date = Field(alias="from")
+    to: date
+
+
+class SituationFact(export_v3.Document):
+    fact: Annotated[str, Field(min_length=1)]
+    value: Annotated[str | bool | int | float | DateRange, Field(union_mode="left_to_right")]
+
+
+class DataRequest(export_v3.Document):
+    """An SME's coverage situation (adi.forge.coverage-situation.v1): structured only, no free text."""
+
+    schema_version: Literal["adi.forge.coverage-situation.v1"]
+    task_id: UUID
+    situation: Annotated[int, Field(ge=1, strict=True)]
+    facts: Annotated[list[SituationFact], Field(min_length=1)]
+    cases: Annotated[int, Field(ge=1, strict=True)]
+
+
+class StepRule(export_v3.Document):
+    rule_id: Annotated[str, Field(min_length=1)]
+    version: Annotated[int, Field(ge=1, strict=True)]
+    applies_to: Any = None
+    rationale: Any = None
+    exception: Any = None
+
+
+class Step(export_v3.Document):
+    """An SME task's step (key: the step's 1-based position in the template) and the library rules it associates."""
+
+    key: Annotated[str, Field(min_length=1)]
+    name: Annotated[str, Field(min_length=1)]
+    rules: list[StepRule] = []
 
 
 class Approval(export_v3.Document):
@@ -55,6 +118,7 @@ class Task(export_v3.Document):
     submission_sha256: export_v3.Digest
     submission: dict
     approval: Approval
+    steps: list[Step] | None = None
 
 
 class Package(export_v3.Document):
@@ -66,6 +130,9 @@ class Package(export_v3.Document):
     setup: Setup
     tasks: Annotated[list[Task], Field(min_length=1)]
     workspace: str
+    setup_brief: SetupBrief | None = None
+    rule_library: RuleLibrary | None = None
+    data_requests: list[DataRequest] | None = None
 
 
 def verify(ctx, project_id, command, document, *, delivery=False):
@@ -82,12 +149,32 @@ def verify(ctx, project_id, command, document, *, delivery=False):
         "HASH_MISMATCH",
         "The V4 export belongs to a different project or workspace",
     )
+    # Setup is confirmed either the older way (setup.confirmed, naming the template version) or on the new Setup
+    # (setup_brief.confirmed, whose content's own hash must match). The check runs on whichever applies.
+    brief = package.setup_brief
+    confirmed = package.setup.confirmed or (brief.confirmed if brief else None)
+    require(confirmed is not None, "VALIDATION_FAILED", "The V4 export's Project Setup is not confirmed")
     require(
-        package.setup.confirmed.at.utcoffset() is not None
-        and package.setup.confirmed.template_version == package.template.version
-        and package.setup.entries_sha256 == jcs_sha256(document["setup"]["entries"]),
+        confirmed.at.utcoffset() is not None
+        and package.setup.entries_sha256 == jcs_sha256(document["setup"]["entries"])
+        and (
+            package.setup.confirmed.template_version == package.template.version
+            if package.setup.confirmed
+            else brief.content_sha256 == jcs_sha256(document["setup_brief"]["content"])
+        ),
         "HASH_MISMATCH",
         "The confirmed Project Setup does not match the V4 export",
+    )
+    require(
+        package.rule_library is None or package.rule_library.sha256 == jcs_sha256(document["rule_library"]["library"]),
+        "HASH_MISMATCH",
+        "The V4 export's rule library does not match its digest",
+    )
+    task_ids = {task.task_id for task in package.tasks}
+    require(
+        all(item.task_id in task_ids for item in package.data_requests or []),
+        "VALIDATION_FAILED",
+        "A data request names a task that is not in the V4 export",
     )
     require(
         len({task.task_id for task in package.tasks}) == len(package.tasks),
@@ -156,6 +243,13 @@ def pull(ctx, project_id, command, document, *, delivery=False):
         (ws, project_id),
     ).fetchone()
     prior_pin = previous["config"].get("v4_arrival") if previous else None
+    # The Setup that confirmed this export: the older setup, or the new Setup's brief (verify checked one is there).
+    if package.setup.confirmed is not None:
+        setup_revision, setup_sha256 = package.setup.revision, jcs_sha256(document["setup"])
+        confirmed = document["setup"]["confirmed"]
+    else:
+        setup_revision, setup_sha256 = package.setup_brief.revision, jcs_sha256(document["setup_brief"])
+        confirmed = document["setup_brief"]["confirmed"]
     if previous:
         require(
             prior_pin
@@ -168,8 +262,8 @@ def pull(ctx, project_id, command, document, *, delivery=False):
             "Rebind requires the current V4 project and the same procedure lineage",
         )
         require(
-            prior_pin["setup_revision"] < package.setup.revision
-            or prior_pin["setup_sha256"] == jcs_sha256(document["setup"]),
+            prior_pin["setup_revision"] < setup_revision
+            or prior_pin["setup_sha256"] == setup_sha256,
             "CONFLICT",
             "Project Setup cannot change at the same revision or roll back",
         )
@@ -184,9 +278,9 @@ def pull(ctx, project_id, command, document, *, delivery=False):
         "export_sha256": command.export_sha256,
         "template": document["template"],
         "publication": document["publication"],
-        "setup_revision": package.setup.revision,
-        "setup_sha256": jcs_sha256(document["setup"]),
-        "confirmed": document["setup"]["confirmed"],
+        "setup_revision": setup_revision,
+        "setup_sha256": setup_sha256,
+        "confirmed": confirmed,
         "tasks": [
             {"task_id": str(task.task_id), "revision": task.submission_version}
             for task in package.tasks
