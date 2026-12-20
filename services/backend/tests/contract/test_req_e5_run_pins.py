@@ -7,10 +7,10 @@ import httpx
 import pytest
 
 from anvil.config import ROOT
-from anvil.rlgym.catalog.evaluators import execution_capabilities
 from anvil.rlgym.common import GymError
 from anvil.rlgym.plugins.contract import jcs, jcs_sha256
 from anvil.rlgym.runs import openenv
+from anvil.rlgym.scoring.kinds import execution_capabilities
 from anvil.rlgym.v3 import environment_actions, episode_records, plan_gate, plan_validate, run_pins
 from anvil.rlgym.v3.case_manifest import CaseManifest
 from anvil.rlgym.v3.run_pins import check_conformance, preload_truth, resolve_reviewer_truth

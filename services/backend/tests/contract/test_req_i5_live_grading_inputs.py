@@ -14,10 +14,10 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import SecretStr
 
-from anvil.rlgym.catalog.evaluators import execution_capabilities
 from anvil.rlgym.common import GymError
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.runs.content import content_sha256
+from anvil.rlgym.scoring.kinds import execution_capabilities
 from anvil.rlgym.v3 import compiled_bundle, governed_worker, ordinary_worker_inputs
 
 
