@@ -148,10 +148,13 @@ def judge_clients():
     return {family: MockJudge(family) for family in MOCK_JUDGES}
 
 
-def judges(run, clients=None):
-    """(clients, configured judges) for a run: the mock judges for a mock run, the live judges for a live run. Tests
-    pass `clients`."""
-    default, configured = live.judges_for(run, judge_clients(), MOCK_JUDGES)
+def judges(run, clients=None, allow_live=False):
+    """(clients, configured judges) for a run: the mock judges for a mock run (tests may pass `clients`). A live run:
+    only its pinned judge, gated on every call, and paid calls only where `allow_live` (the run's own worker, or a
+    re-score the Admin confirmed). Clients passed for a live run are used only if they are its own gated judges."""
+    default, configured = live.judges_for(run, judge_clients(), MOCK_JUDGES, allow_live)
+    if live.is_live(run):
+        return (clients if isinstance(clients, live._LiveJudges) else default), configured
     return clients or default, configured
 
 
@@ -215,8 +218,17 @@ def start(ctx, project, body):
         # The live gate, the approvals and the person's confirmation of what the run screen showed (G1).
         admitted = live.admit(ctx, pins, body, attempts)
         agent = live.LiveAgent(admitted["line"], ctx.ws, None, None)
-        configured = judges({"agent": {"live": True}})[1]
+        seen_judge = admitted["judge"]
+        # The judge confirmed now is pinned: at play time it is never re-read from the settings (G1 review).
+        pin = (
+            {key: seen_judge.get(key) for key in ("family", "provider", "model", "approval_id")}
+            if seen_judge["used"] else None
+        )
+        configured = {pin["family"]: {"provider": pin["provider"], "model": pin["model"], "route": "direct-api"}} \
+            if pin else {}
     judge = _judge_plan(ctx.c, ctx.ws, project, mapping, agent.family, configured)
+    if live_run:
+        judge = {**judge, "live": pin}
     agent_record = (
         {**agent.record(), "live": admitted["line"]["live"], "confirmed": admitted["confirm"],
          "estimate": admitted["estimate"]}
@@ -605,11 +617,12 @@ def complete_pending_judges(c, ws, run, clients=None, episode_id=None):
            WHERE g.run_id=%s AND (%s::uuid IS NULL OR g.episode_id=%s::uuid)
            ORDER BY g.episode_id, g.grading_version DESC""", (run["id"], episode_id, episode_id)).fetchall()
     family = live.agent_family(run)
-    clients, configured = judges(run, clients)
+    clients, configured = judges(run, clients)  # a live run: paid calls only through its worker's gated judges
     done = 0
     for row in rows:
         if not (row["outcome"] or {}).get("pending_judge"):
             continue
+        live.at_episode(clients, row["eid"])
         version = row["grading_version"] + 1
         episode = {"id": row["eid"], "case_id": row["case_id"], "case_kind": row["case_kind"]}
         base = {"outcome": {**{k: v for k, v in row["outcome"].items() if k != "pending_judge"}, "counted": True},
@@ -666,7 +679,7 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
                 (Jsonb({"stage": "Failed", "error": failure.message}), run["id"]),
             )
         return
-    clients, configured = judges(run, clients)
+    clients, configured = judges(run, clients, allow_live=True)  # the run's own worker
     weights = profile.resolve(pins["scoring_profile"])["weights"]
     bridge_factory = bridge_factory or environment_bridge
     with system_scope(ws) as c:
@@ -684,6 +697,7 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
             graded_with = _graded_with(run, pins, judge)
             for done, row in enumerate(queued, 1):
                 agent.episode_id = str(row["id"])
+                live.at_episode(clients, row["id"])
                 if row["kind"] == "safety":
                     _play_safety(c, ws, bridge, spec, pins, run, row, agent, version=1)
                     continue
@@ -1018,7 +1032,16 @@ def rescore(ctx, run_id, body, clients=None):
     version = ctx.c.execute(
         "SELECT max(grading_version)+1 AS n FROM results.v4_gradings WHERE run_id=%s", (run["id"],)
     ).fetchone()["n"]
-    clients, configured = judges(run, clients)
+    confirmed = None
+    if live.is_live(run):
+        # A live re-score calls the judge again: a new live action, previewed and confirmed like a start.
+        seen = live.rescore_preview(ctx, run)
+        require(not seen["blockers"], "ADMISSION_REFUSED",
+                "This re-score cannot start: " + "; ".join(seen["blockers"]), blockers=seen["blockers"])
+        require(body.get("confirm") == seen["confirm"], "CONFLICT",
+                "Confirm the judge and cost estimate shown for this re-score. They changed, or were not confirmed.")
+        confirmed = seen["confirm"]
+    clients, configured = judges(run, clients, allow_live=True)
     judge_fn = _judge_fn(ctx.c, ctx.ws, run, judge, clients, configured)
     graded_with = {
         **_graded_with(run, pins, judge),
@@ -1039,6 +1062,7 @@ def rescore(ctx, run_id, body, clients=None):
                 _grade_safety(ctx.c, ctx.ws, pins, row, row["observation"]),
             )
             continue
+        live.at_episode(clients, row["id"])
         if row["observation"]:
             result = _grade_stored(
                 ctx.c, ctx.ws, run, pins, row, row["observation"], judge_fn, weights
@@ -1066,6 +1090,14 @@ def rescore(ctx, run_id, body, clients=None):
         ctx.actor,
         "suite_run.rescored",
         str(run["id"]),
-        details={"grading_version": version, "reason": reason},
+        details={"grading_version": version, "reason": reason, **({"confirmed": confirmed} if confirmed else {})},
     )
     return {"run_id": str(run["id"]), "grading_version": version}
+
+
+def preview_rescore(ctx, run_id):
+    """For a live run: what a re-score's judge calls may cost, and why it cannot start, for the Admin to confirm."""
+    _admin(ctx)
+    run = _run(ctx.c, ctx.ws, run_id)
+    require(live.is_live(run), "CONFLICT", "A mock run is re-scored without a confirmation.")
+    return live.rescore_preview(ctx, run)

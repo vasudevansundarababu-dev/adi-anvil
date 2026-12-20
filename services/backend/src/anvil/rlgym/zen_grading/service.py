@@ -1876,6 +1876,8 @@ def episode_grading(ctx, run_id, episode_id, *, run_zen=None, load_case=None):
     row = kept()
     if row is None:
         require(episode["state"] == "played", "CONFLICT", "This case has not been played yet.")
+        # A read never makes a paid call: a live run's case is graded only by its worker or a confirmed re-score.
+        require(not suite_runs.live.is_live(run), "CONFLICT", "This case is not graded yet.")
         clients, configured = suite_runs.judges(run)
         run_result(ctx, run, episode, episode["observation"] or {}, {"outcome": {}}, suite_runs.live.agent_family(run),
                    clients, configured, run_zen=run_zen, load_case=load_case)

@@ -51,7 +51,7 @@ def gate_open(monkeypatch):
     monkeypatch.setattr(providers, "configured_judges", lambda: JUDGES)
 
 
-def _register(project, provider, model_id, spend=0.5):
+def _register(project, provider, model_id, spend=0.5, params=None):
     """A registered model version, as Models → New model saves it (a scratch key row with no secret)."""
     system_id = f"fx-{provider}-{uuid4().hex[:6]}"
     with fx.ctx_for(project["workspace"]) as ctx:
@@ -70,7 +70,7 @@ def _register(project, provider, model_id, spend=0.5):
             """INSERT INTO systems.system_versions(workspace_id,system_id,version,kind,provider,model_id,key_id,serving,
                params,limits,config_sha256,created_by) VALUES (%s,%s,1,'frontier',%s,%s,%s,%s,%s,%s,%s,'fixture')""",
             (ctx.ws, system_id, provider, model_id, f"key-fx-{provider}", Jsonb({"mode": "provider_api"}),
-             Jsonb({"max_output_tokens": 512, "temperature": 0}),
+             Jsonb({"max_output_tokens": 512, "temperature": 0, **(params or {})}),
              Jsonb({"rpm": 60000, "spend_per_episode_usd": spend}), uuid4().hex + uuid4().hex),
         )
     return {"system_id": system_id, "version": 1}
@@ -330,9 +330,10 @@ def test_req_g1_judge_differs_by_agent_family(monkeypatch):
     # The live judge of the other family scores the judged step (a mock judge stands in; no call leaves the test).
     made = []
 
-    def stand_in(family):
+    def stand_in(family, model=None):
         made.append(family)
-        return MockJudge(family, model=JUDGES[family]["model"])
+        assert model == JUDGES[family]["model"]  # the judge model pinned when the run was confirmed
+        return MockJudge(family, model=model)
 
     monkeypatch.setattr(providers, "live_judge", stand_in)
     fake = FakeModel(procedure)
@@ -343,6 +344,15 @@ def test_req_g1_judge_differs_by_agent_family(monkeypatch):
         written = [r for r in rows if r["step"] == "Write the summary"]
         assert written and all(r["scored_by"]["family"] == family for r in written)
         assert all(r["scored_by"]["family"] != run["agent"]["family"] for r in written)
+        # Every judge call went through the gate: reserved and written to the call ledger with the run and episode.
+        with fx.ctx_for(project["workspace"]) as ctx:
+            judged = ctx.c.execute(
+                "SELECT * FROM systems.live_calls WHERE run_id=%s AND use='judge'", (str(run["id"]),)).fetchall()
+            open_holds = ctx.c.execute(
+                "SELECT count(*) n FROM systems.live_reservations WHERE run_id=%s AND settled_at IS NULL",
+                (str(run["id"]),)).fetchone()["n"]
+        assert judged and all(j["episode_id"] and j["model_id"] == JUDGES[family]["model"] for j in judged)
+        assert all(j["approval_id"] == run["judge"]["live"]["approval_id"] for j in judged) and open_holds == 0
 
 
 @pytest.mark.usefixtures("scratch")
@@ -362,3 +372,156 @@ def test_req_g1_mock_stays_the_default_and_tests_never_reach_a_provider(monkeypa
         gateway.Gateway()
     with pytest.raises(GymError, match="fake transport"):
         gateway.Gateway(transport=httpx.HTTPTransport())
+
+
+def _judged_project(monkeypatch):
+    """A project whose write-up step is judged, with a judge version calibrated as both configured judge models."""
+    procedure = fx.generic_procedure()
+    project = fx.build_project(monkeypatch, procedure, fx.mapping_for(procedure))
+    fx.use_fixture_runtime(monkeypatch, procedure)
+    judged = fx.mapping_for(procedure, judge=True)
+    real = suite_runs._eval_set
+    monkeypatch.setattr(suite_runs, "_eval_set", lambda *a: {**real(*a), "mapping": judged})
+    with fx.ctx_for(project["workspace"]) as ctx:
+        version = ctx.c.execute(
+            """INSERT INTO catalog.judge_versions(workspace_id,project_id,step,version,document,sha256,created_by)
+               VALUES (%s,%s,'Write the summary',1,%s,%s,'fixture') RETURNING id""",
+            (ctx.ws, project["project"], Jsonb({"points": fx.JUDGE_POINTS}), "d" * 64),
+        ).fetchone()["id"]
+        ctx.c.execute("""INSERT INTO catalog.judge_approvals(judge_version_id,workspace_id,actor_id,actor_name,receipt)
+                         VALUES (%s,%s,'fixture','Fixture approver','{}')""", (version, ctx.ws))
+        for family, judge in JUDGES.items():
+            set_id = ctx.c.execute(
+                """INSERT INTO catalog.judge_sets(workspace_id,judge_version_id,judge_family,set_version,document,
+                   sha256) VALUES (%s,%s,%s,1,'{}',%s) RETURNING id""", (ctx.ws, version, family, family[0] * 64),
+            ).fetchone()["id"]
+            ctx.c.execute(
+                """INSERT INTO catalog.judge_calibrations(workspace_id,judge_version_id,set_id,judge_family,passed,
+                   receipt,sha256) VALUES (%s,%s,%s,%s,true,%s,%s)""",
+                (ctx.ws, version, set_id, family, Jsonb({"judge": {"family": family, "provider": judge["provider"],
+                                                                   "model": judge["model"]}}), family[0] * 64))
+    approvals = {f: _approve(project, j["provider"], j["model"], use="judge") for f, j in JUDGES.items()}
+    model = _register(project, "anthropic", CLAUDE)
+    _approve(project, "anthropic", CLAUDE)
+    return procedure, project, model, approvals
+
+
+def _stand_in_judges(monkeypatch):
+    made = []
+
+    def stand_in(family, model=None):
+        made.append(family)
+        return MockJudge(family, model=model)
+
+    monkeypatch.setattr(providers, "live_judge", stand_in)
+    return made
+
+
+def _judge_calls(project, run):
+    with fx.ctx_for(project["workspace"]) as ctx:
+        return ctx.c.execute("SELECT * FROM systems.live_calls WHERE run_id=%s AND use='judge'",
+                             (str(run["id"]),)).fetchall()
+
+
+@pytest.mark.usefixtures("scratch", "gate_open")
+@pytest.mark.parametrize("stop", ["flag_off", "approval_revoked", "judge_model_changed"])
+def test_req_g1_every_judge_call_is_gated_at_play_time(monkeypatch, stop):
+    """The judge is re-admitted on every call, not only at start: with the flag off, the approval revoked or the
+    configured judge model changed, nothing is judged or paid for, and the cases are left out, never scored."""
+    procedure, project, model, judge_approvals = _judged_project(monkeypatch)
+    run = _start(project, model, confirm=_preview(project, model)["confirm"])
+    assert run["judge"]["live"]["model"] == JUDGES["google"]["model"]  # a Claude run: the Gemini judge, pinned
+    made = _stand_in_judges(monkeypatch)
+    if stop == "flag_off":
+        monkeypatch.setenv("ANVIL_LIVE_PROVIDERS_ENABLED", "false")  # the agent plays on the test's fake transport
+    elif stop == "approval_revoked":
+        with fx.ctx_for(project["workspace"]) as ctx:
+            approvals.revoke(ctx, judge_approvals["google"]["id"], {"reason": "test: stop judging"})
+    else:
+        changed = {**JUDGES, "google": {**JUDGES["google"], "model": "gemini-another-judge"}}
+        monkeypatch.setattr(providers, "configured_judges", lambda: changed)
+    suite_runs.tick(gateway=_gateway(FakeModel(procedure)))
+    assert made == [] and _judge_calls(project, run) == []
+    gradings, _ = _gradings(project, run)
+    assert gradings and all(g["error"] and g["error"]["cause"] == "harness_error" for g in gradings)
+    assert all(g["outcome"]["counted"] is False for g in gradings)
+
+
+@pytest.mark.usefixtures("scratch", "gate_open")
+def test_req_g1_no_paid_judging_from_a_read_or_an_sme_decision(monkeypatch):
+    from anvil.rlgym.zen_grading import service as zen_grading
+
+    procedure, project, model, _ = _judged_project(monkeypatch)
+    run = _start(project, model, confirm=_preview(project, model)["confirm"])
+    made = _stand_in_judges(monkeypatch)
+    suite_runs.tick(gateway=_gateway(FakeModel(procedure)))
+    paid = len(_judge_calls(project, run))
+    made.clear()
+    with fx.ctx_for(project["workspace"]) as ctx:
+        stored = ctx.c.execute("SELECT * FROM results.v4_runs WHERE id=%s", (run["id"],)).fetchone()
+        episode = ctx.c.execute("SELECT id FROM results.v4_episodes WHERE run_id=%s AND kind='case' LIMIT 1",
+                                (run["id"],)).fetchone()["id"]
+        # An SME's decision completes pending cases without a client of its own: no live judge is called.
+        suite_runs.complete_pending_judges(ctx.c, ctx.ws, stored)
+        clients, _ = suite_runs.judges(stored)
+        with pytest.raises(GymError, match="paid calls"):
+            clients["google"].complete("system", "user")
+        # Clients handed in for a live run are not used: only its own gated judges are.
+        ignored, _ = suite_runs.judges(stored, {"google": MockJudge("google")})
+        assert isinstance(ignored, live._LiveJudges)
+    # A read of a case not graded yet says so, and calls nothing.
+    monkeypatch.setattr(zen_grading, "library_pin", lambda *_a: {"plan_id": uuid4(), "fact_map_id": uuid4()})
+    monkeypatch.setattr(zen_grading, "_by_id", lambda *_a: {"version": 1, "plan": {"steps": []}})
+    with fx.ctx_for(project["workspace"], fx.SME) as ctx, pytest.raises(GymError, match="not graded yet"):
+        zen_grading.episode_grading(ctx, run["id"], episode)
+    assert made == [] and len(_judge_calls(project, run)) == paid
+
+
+@pytest.mark.usefixtures("scratch", "gate_open")
+def test_req_g1_a_live_rescore_is_a_new_confirmed_action(monkeypatch):
+    procedure, project, model, _ = _judged_project(monkeypatch)
+    run = _start(project, model, confirm=_preview(project, model)["confirm"])
+    _stand_in_judges(monkeypatch)
+    suite_runs.tick(gateway=_gateway(FakeModel(procedure)))
+    with fx.ctx_for(project["workspace"]) as ctx:
+        seen = suite_runs.preview_rescore(ctx, run["id"])
+    assert seen["blockers"] == [] and seen["judge"]["model"] == JUDGES["google"]["model"]
+    assert float(seen["estimate"]["judge_max_usd"]) > 0 and seen["judged_texts"] == 10
+    with fx.ctx_for(project["workspace"]) as ctx, pytest.raises(GymError, match="Confirm the judge"):
+        suite_runs.rescore(ctx, run["id"], {"reason": "grader fix"})
+    with fx.ctx_for(project["workspace"]) as ctx:
+        done = suite_runs.rescore(ctx, run["id"], {"reason": "grader fix", "confirm": seen["confirm"]})
+    assert done["grading_version"] == 2
+    with fx.ctx_for(project["workspace"], fx.SME) as ctx, pytest.raises(GymError, match="Admin only"):
+        suite_runs.preview_rescore(ctx, run["id"])
+
+
+@pytest.mark.usefixtures("scratch", "gate_open")
+def test_req_g1_zero_spend_and_router_models_are_refused(monkeypatch):
+    procedure = fx.generic_procedure()
+    project = fx.build_project(monkeypatch, procedure, fx.mapping_for(procedure))
+    free = _register(project, "anthropic", CLAUDE, spend=0)
+    _approve(project, "anthropic", CLAUDE)
+    assert any("not above $0" in b for b in _preview(project, free)["blockers"])
+    router = _register(project, "openrouter", "auto")
+    _approve(project, "openrouter", "auto")
+    seen = _preview(project, router)
+    assert any("maker is not known" in b for b in seen["blockers"])
+    with pytest.raises(GymError, match="cannot start"):
+        _start(project, router, confirm=seen["confirm"])
+
+
+@pytest.mark.usefixtures("scratch", "gate_open")
+def test_req_g1_an_episode_has_a_time_limit(monkeypatch):
+    procedure = fx.generic_procedure()
+    project = fx.build_project(monkeypatch, procedure, fx.mapping_for(procedure))
+    fx.use_fixture_runtime(monkeypatch, procedure)
+    model = _register(project, "anthropic", CLAUDE, params={"episode_timeout_s": 0.5})
+    _approve(project, "anthropic", CLAUDE)
+    run = _start(project, model, confirm=_preview(project, model)["confirm"])
+    fake = FakeModel(procedure)
+    suite_runs.tick(gateway=_gateway(fake))
+    gradings, _ = _gradings(project, run)
+    assert fake.requests == []  # the deadline is checked before any call is sent
+    assert gradings and all(g["error"]["cause"] == "timeout" for g in gradings)
+    assert all(g["outcome"]["counted"] is True for g in gradings)  # the model's own limit: counted

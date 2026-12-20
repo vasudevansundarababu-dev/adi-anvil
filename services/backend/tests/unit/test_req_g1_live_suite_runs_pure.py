@@ -37,15 +37,37 @@ def test_req_g1_mock_run_family_unchanged():
     assert not live.wants_live({"model": "mock"})
 
 
-def test_req_g1_mock_judges_for_mock_runs_live_judges_only_when_asked(monkeypatch):
+def test_req_g1_live_runs_use_only_their_pinned_judge(monkeypatch):
     mock = object()
     assert live.judges_for({"agent": {"config": {}}}, mock, {"m": 1}) == (mock, {"m": 1})
-    made = []
-    monkeypatch.setattr("anvil.rlgym.judge.providers.configured_judges", lambda: JUDGES)
-    monkeypatch.setattr("anvil.rlgym.judge.providers.live_judge", lambda f: made.append(f) or f)
-    clients, configured = live.judges_for({"agent": {"live": {"approval_id": "la-x"}}}, mock, {})
-    assert configured == JUDGES and made == []  # no judge (and no key) until a family is asked for
-    assert clients["google"] == "google" and made == ["google"]
+    pin = {"family": "google", "provider": "google", "model": "gemini-judge", "approval_id": "la-j"}
+    run = {"id": "r-1", "workspace_id": "w-1", "agent": {"live": {"approval_id": "la-x"}}, "judge": {"live": pin}}
+    monkeypatch.setattr("anvil.rlgym.judge.providers.configured_judges", lambda: {"google": {"model": "other"}})
+    clients, configured = live.judges_for(run, mock, {}, allow_live=True)
+    assert configured == {"google": {"provider": "google", "model": "gemini-judge", "route": "direct-api"}}
+    assert isinstance(clients["google"], live.JudgeGate) and clients["google"].model == "gemini-judge"
+    assert isinstance(clients["anthropic"], live._Refused)  # no confirmed judge for that family
+    refused, _ = live.judges_for(run, mock, {}, allow_live=False)
+    assert isinstance(refused["google"], live._Refused)
+    assert refused["google"].record() == clients["google"].record()  # saved verdicts are still reused
+    with pytest.raises(GymError, match="paid calls"):
+        refused["google"].complete("s", "u")
+
+
+def test_req_g1_the_gate_refuses_a_changed_judge_model_before_any_call(monkeypatch):
+    monkeypatch.setenv("ANVIL_LIVE_PROVIDERS_ENABLED", "true")
+    monkeypatch.setattr("anvil.rlgym.judge.providers.configured_judges",
+                        lambda: {"google": {"model": "gemini-newer", "key_set": True}})
+    called = []
+    monkeypatch.setattr("anvil.rlgym.judge.providers.live_judge", lambda *a: called.append(a))
+    gate = live.JudgeGate({"family": "google", "provider": "google", "model": "gemini-judge", "approval_id": "la-j"},
+                          "w-1", "r-1", {})
+    with pytest.raises(GymError, match="not the judge model this run was confirmed with"):
+        gate.complete("s", "u")
+    monkeypatch.setenv("ANVIL_LIVE_PROVIDERS_ENABLED", "false")
+    with pytest.raises(GymError, match="disabled"):
+        gate.complete("s", "u")
+    assert called == []
 
 
 def test_req_g1_gateway_refuses_without_the_live_flag(monkeypatch):

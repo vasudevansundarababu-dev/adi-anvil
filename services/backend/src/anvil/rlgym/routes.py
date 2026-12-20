@@ -361,6 +361,12 @@ def routes():
             return ok(idempotent(ctx, request, body, lambda: suite_runs.resolve_review(ctx, review_id, body)),
                       request)
 
+    @r.post(W + "/suite-runs/{run_id}/rescore-preview")
+    def suite_run_rescore_preview(ws: str, run_id: UUID, request: Request):
+        """A live run's re-score: the judge and the most it may cost, for the Admin to confirm (G1). Reads only."""
+        with scope(request, ws) as ctx:
+            return ok(suite_runs.preview_rescore(ctx, run_id), request)
+
     @r.post(W + "/suite-runs/{run_id}/rescore")
     def suite_run_rescore(ws: str, run_id: UUID, request: Request, body: dict = Body(...)):
         with scope(request, ws) as ctx:

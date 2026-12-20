@@ -188,8 +188,9 @@ class GeminiJudge(JudgeClient):
         return reply.text or ""
 
 
-def live_judge(family):
-    return AnthropicJudge() if family == ANTHROPIC else GeminiJudge()
+def live_judge(family, model=None):
+    """The live judge of a family; `model` pins the judge model a run was confirmed with."""
+    return AnthropicJudge(model) if family == ANTHROPIC else GeminiJudge(model)
 
 
 # ---- Calibration writers -------------------------------------------------------------------------------------------

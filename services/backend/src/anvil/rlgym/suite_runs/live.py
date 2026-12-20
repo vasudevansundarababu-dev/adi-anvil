@@ -33,6 +33,10 @@ from anvil.rlgym.suite_runs.mock_agent import EpisodeError
 SUBMIT_PLAN = "submit_plan"
 COMPLETE_STEP = "complete_step"
 HARNESS = (SUBMIT_PLAN, COMPLETE_STEP)
+# A "family" that names a host or router, not the model's maker: the judge family rule cannot be applied to it.
+NOT_A_MAKER = {"", "unknown", "mock", "vertex", "huggingface", "together", "fireworks", "groq", "openrouter"}
+# An episode's wall-clock limit when the model version states none (params.episode_timeout_s).
+DEFAULT_EPISODE_SECONDS = 900
 # A judged text in tokens, generously (the points and the agent's text), as the V3 rationale judge estimate does.
 JUDGE_PROMPT_TOKENS = 5000
 CENT = Decimal("0.000001")
@@ -84,23 +88,136 @@ def agent_family(run):
     return MockAgent(agent.get("config") or {}).family
 
 
+class JudgeGate:
+    """A live judge as a live run uses it: every call is checked and paid for like an agent call (G1 review).
+
+    Before each call: the live flag is on; the configured judge model is still the one the run was confirmed with;
+    the confirmed judge approval is active and matches it. The call's ceiling is reserved against that approval's caps
+    (`approvals.reserve`), and the call is written to `systems.live_calls` with the run and episode. A call that fails
+    after it may have been sent is counted at its ceiling (never under-counted). Any refusal raises, so nothing is
+    judged: a library-graded case stays "pending the judge"; an eval-set judged step leaves the case out, not counted.
+    """
+
+    route = "direct-api"
+
+    def __init__(self, pin, workspace, run_id, context):
+        self.pin, self.ws, self.run_id, self.context = pin, str(workspace), run_id, context
+        self.family, self.provider, self.model = pin["family"], pin["provider"], pin["model"]
+        self._inner = None
+        self.last_usage = {}
+
+    def record(self):
+        return {"family": self.family, "provider": self.provider, "model": self.model, "route": self.route}
+
+    def _approval(self, c):
+        a = c.execute(
+            """SELECT * FROM systems.live_approvals WHERE workspace_id=%s AND id=%s AND provider=%s AND model_id=%s
+               AND 'judge' = ANY(uses) AND revoked_at IS NULL AND expires_at > now()""",
+            (self.ws, self.pin["approval_id"], self.provider, self.model),
+        ).fetchone()
+        require(a, "LIVE_CAP", f"The judge approval {self.pin['approval_id']} is no longer active: judging stopped.")
+        return a
+
+    def complete(self, system, user):
+        from types import SimpleNamespace
+
+        from anvil.rlgym.common import system_scope
+        from anvil.rlgym.judge import providers
+        from anvil.rlgym.live import approvals
+        from anvil.rlgym.live.gateway import live_enabled
+
+        require(live_enabled(), "LIVE_DISABLED", "Live provider calls are disabled: the judge was not called.")
+        configured = providers.configured_judges().get(self.family) or {}
+        require(
+            configured.get("model") == self.model and configured.get("key_set"),
+            "CONFLICT",
+            f"The configured {self.family} judge is not the judge model this run was confirmed with "
+            f"({self.model}), or its key is not set: the judge was not called.",
+        )
+        with system_scope(self.ws) as c:
+            a = self._approval(c)
+        worst = approvals.max_cost(a, (len(system) + len(user)) // 3 + 50, providers.MAX_OUT)
+        episode = self.context.get("episode_id")
+        held = approvals.reserve(self.ws, a, worst, "judge", run_id=self.run_id, episode_id=episode, run_budget=False)
+        require(held is not None, "LIVE_CAP", "The judge approval's per-run or total cap would be crossed.")
+        if self._inner is None:
+            self._inner = providers.live_judge(self.family, self.model)
+        try:
+            text = self._inner.complete(system, user)
+        except Exception as error:  # noqa: BLE001 - possibly sent: charged at its ceiling, never retried
+            with system_scope(self.ws) as c:
+                approvals.record(c, self.ws, a, "judge", "ambiguous", cost=worst, run_id=self.run_id,
+                                 episode_id=episode, note=f"judge call failed: {type(error).__name__}",
+                                 reservation=held)
+            raise GymError("LIVE_AMBIGUOUS", "The judge call did not answer; it is counted at its maximum cost.") \
+                from None
+        usage = getattr(self._inner, "last_usage", {}) or {}
+        done = SimpleNamespace(tokens_in=int(usage.get("judge_tokens_in") or 0),
+                               tokens_out=int(usage.get("judge_tokens_out") or 0),
+                               cache_write_tokens=0, cache_read_tokens=0, request_id=None, report_usage=None)
+        cost = approvals.call_cost(a, done)
+        with system_scope(self.ws) as c:
+            approvals.record(c, self.ws, a, "judge", "ok", completion=done, cost=cost, run_id=self.run_id,
+                             episode_id=episode, reservation=held)
+        self.last_usage = {"judge_tokens_in": done.tokens_in, "judge_tokens_out": done.tokens_out,
+                           "judge_cost_usd": float(cost)}
+        return text
+
+
+class _Refused:
+    """A live run's judge where no paid call may be made (a GET, an SME's decision, no pinned judge): saved verdicts
+    are still reused (same fingerprint), and any new call is refused, so the case stays pending the judge."""
+
+    route = "direct-api"
+
+    def __init__(self, family, pin, why):
+        self.family, self.why = family, why
+        self.provider, self.model = (pin or {}).get("provider"), (pin or {}).get("model")
+        self.last_usage = {}
+
+    def record(self):
+        return {"family": self.family, "provider": self.provider, "model": self.model, "route": self.route}
+
+    def complete(self, system, user):
+        raise GymError("CONFLICT", self.why)
+
+
 class _LiveJudges(dict):
-    """The live judge of a family, made only when that family is asked for (so the other family's key is never read)."""
+    """The judges of one live run, by family: gated (`JudgeGate`) where paid calls are allowed, else refusing. The
+    pinned judge's family only; `context["episode_id"]` names the episode each call is for."""
+
+    def __init__(self, run, allow):
+        super().__init__()
+        self.pin = (run.get("judge") or {}).get("live")
+        self.allow, self.run, self.context = allow, run, {}
 
     def __missing__(self, family):
-        from anvil.rlgym.judge.providers import live_judge
-
-        self[family] = live_judge(family)
+        if self.allow and self.pin and self.pin["family"] == family:
+            self[family] = JudgeGate(self.pin, self.run["workspace_id"], str(self.run["id"]), self.context)
+        else:
+            why = ("Judging a live run makes paid calls: it happens only in the run's own worker or in a re-score the "
+                   "Admin confirmed." if self.pin and self.pin["family"] == family
+                   else "This live run has no confirmed judge for this family.")
+            self[family] = _Refused(family, self.pin if self.pin and self.pin["family"] == family else None, why)
         return self[family]
 
 
-def judges_for(run, mock_clients, mock_configured):
-    """(clients, configured judges) for a run: the mock judges for a mock run, the live judges for a live run."""
+def judges_for(run, mock_clients, mock_configured, allow_live=False):
+    """(clients, configured judges) for a run. A mock run: the mock judges. A live run: only the judge pinned when it
+    was confirmed (never the settings as they are now), gated on every call, and only where `allow_live` (the run's
+    worker, or a confirmed Admin re-score); elsewhere a new judge call is refused."""
     if not is_live(run):
         return mock_clients, mock_configured
-    from anvil.rlgym.judge.providers import configured_judges
+    pin = (run.get("judge") or {}).get("live")
+    configured = {pin["family"]: {"provider": pin["provider"], "model": pin["model"], "route": "direct-api"}} \
+        if pin else {}
+    return _LiveJudges(run, allow_live), configured
 
-    return _LiveJudges(), configured_judges()
+
+def at_episode(clients, episode_id):
+    """Name the episode the next judge calls are for (the call ledger's episode id)."""
+    if isinstance(clients, _LiveJudges):
+        clients.context["episode_id"] = str(episode_id) if episode_id else None
 
 
 # ---- Admission: what the run screen shows, and what the person confirms -----------------------------------------------
@@ -181,6 +298,13 @@ def preview(ctx, pins, model, attempts):
     if line.get("provider") == "mock":
         blockers.append("Model: a controlled mock is run with the mock model, not as a live model")
     family = maker_family(line.get("provider"), line.get("model_id"))
+    if line.get("provider") and line.get("provider") != "mock":
+        if not Decimal(str(line.get("spend_per_episode_usd") or 0)) > 0:
+            blockers.append("Model: its spend limit per episode is not above $0. Set spend_per_episode_usd in Models "
+                            "(it bounds every episode and the run's estimate)")
+        if family in NOT_A_MAKER:
+            blockers.append(f"Model: its maker is not known ({line.get('provider')} {line.get('model_id')} names a "
+                            "host or router), so the judge family rule cannot be applied. Register the exact model")
     case_episodes, safety_episodes = _episodes(pins, attempts)
     episodes = case_episodes + safety_episodes
     agent_usd = Decimal(str(line.get("spend_per_episode_usd") or 0)) * episodes
@@ -243,6 +367,53 @@ def preview(ctx, pins, model, attempts):
         },
     }
     return {**summary, "blockers": blockers, "confirm": jcs_sha256(summary), "line": line}
+
+
+def rescore_preview(ctx, run):
+    """A live run's re-score: the pinned judge, its approval, how many texts it may read and the most it may cost,
+    and every reason it cannot start. Saved verdicts are reused, so this is an upper bound. Reads only."""
+    from anvil.rlgym.judge import providers
+    from anvil.rlgym.judge.service import RUNS
+    from anvil.rlgym.live import approvals
+    from anvil.rlgym.live.gateway import live_enabled
+
+    blockers, texts, judge_usd = [], 0, Decimal(0)
+    pin = (run.get("judge") or {}).get("live")
+    if not live_enabled():
+        blockers.append("Live provider calls are disabled (ANVIL_LIVE_PROVIDERS_ENABLED is not true)")
+    if pin:
+        configured = providers.configured_judges().get(pin["family"]) or {}
+        if configured.get("model") != pin["model"] or not configured.get("key_set"):
+            blockers.append(f"Judge: the configured {pin['family']} judge is not {pin['model']}, the judge this run "
+                            "was confirmed with, or its key is not set")
+        a = ctx.c.execute(
+            """SELECT * FROM systems.live_approvals WHERE workspace_id=%s AND id=%s AND provider=%s AND model_id=%s
+               AND 'judge' = ANY(uses) AND revoked_at IS NULL AND expires_at > now()""",
+            (ctx.ws, pin["approval_id"], pin["provider"], pin["model"]),
+        ).fetchone()
+        if not a:
+            blockers.append(f"Judge approval: {pin['approval_id']} is no longer active")
+        else:
+            played = ctx.c.execute(
+                """SELECT count(*) AS n FROM results.v4_episodes
+                   WHERE run_id=%s AND kind='case' AND observation IS NOT NULL""", (run["id"],)).fetchone()["n"]
+            texts, _ = _judged_texts(ctx.c, ctx.ws, run["pins"], played)
+            judge_usd = approvals.max_cost(a, JUDGE_PROMPT_TOKENS, providers.MAX_OUT) * texts * RUNS
+            run_left = Decimal(str(a["per_run_cap_usd"])) - approvals.spent(ctx.c, ctx.ws, a["id"], str(run["id"]))
+            total_left = Decimal(str(a["total_cap_usd"])) - approvals.spent(ctx.c, ctx.ws, a["id"])
+            if judge_usd > run_left or judge_usd > total_left:
+                blockers.append(f"Judge approval: estimated ${_money(judge_usd)} is above what is left of its caps "
+                                f"(run ${_money(run_left)}, total ${_money(total_left)})")
+        uncalibrated = _calibrated_as(ctx.c, ctx.ws, run["project_id"], pin["family"], pin)
+        if uncalibrated:
+            blockers.append(f"Judge calibration: {pin['model']} has not passed the SME's calibration as this model "
+                            "for " + ", ".join(uncalibrated))
+    version = ctx.c.execute(
+        "SELECT coalesce(max(grading_version),0)+1 AS n FROM results.v4_gradings WHERE run_id=%s", (run["id"],)
+    ).fetchone()["n"]
+    summary = {"run_id": str(run["id"]), "grading_version": version, "judge": pin, "judged_texts": texts,
+               "estimate": {"judge_max_usd": _money(judge_usd)}}
+    return {**summary, "blockers": blockers, "confirm": jcs_sha256(summary)}
 
 
 def admit(ctx, pins, body, attempts):
@@ -363,7 +534,11 @@ class LiveAgent:
 
         del exemplar
         started = time.monotonic()
-        caller = live.LiveCaller(self.gateway, self.ws, self.run_id, self.episode_id, self._model())
+        params = self.line["live"].get("params") or {}
+        seconds = float(params.get("episode_timeout_s") or DEFAULT_EPISODE_SECONDS)
+        deadline = started + seconds
+        caller = live.LiveCaller(self.gateway, self.ws, self.run_id, self.episode_id, self._model(),
+                                 deadline=deadline)
         names = {s["name"] for s in template["steps"]}
         reviews = {r["name"] for r in template.get("reviews") or []}
         gates = {g["name"] for g in template.get("safety_gates") or []}
@@ -372,7 +547,6 @@ class LiveAgent:
         ops += [{"operation_id": SUBMIT_PLAN, "input_schema": PLAN_SCHEMA},
                 {"operation_id": COMPLETE_STEP, "input_schema": STEP_SCHEMA}]
         opening = {k: v for k, v in session.observation.items() if k not in ("reset_generation", "user_message")}
-        params = self.line["live"].get("params") or {}
         attribution, log = _Attribution(), {}
         out = {"plans": [], "plan_actions": [], "actions": [], "outputs": {}, "reasons": {}, "citations": {},
                "claims": {}, "claimed_actions": [], "tool_outputs": [], "finished": False}
@@ -386,6 +560,7 @@ class LiveAgent:
             max_observation_chars=int(params.get("max_observation_chars") or live.MAX_OBS_CHARS),
             max_tool_calls=int(params.get("max_tool_calls") or limits.DEFAULT_TOOL_CALLS),
             presentation=attribution,
+            episode_deadline=deadline,
         )
         final = None
         try:
@@ -453,6 +628,8 @@ class LiveAgent:
         if isinstance(final, dict):
             out["claimed_actions"] = [str(a) for a in final.get("actions_taken") or [] if isinstance(a, str)]
             out["finished"] = finishing is None or finishing in completed
+        if final is None and (log.get("terminal") or {}).get("code") == "episode_deadline":
+            raise EpisodeError("timeout", "The model ran out of time (the episode's time limit).")
         if log.get("ran_out_of_tool_calls") and final is None:
             raise EpisodeError("tool_limit", "The model ran out of tool calls.")
         out["conversation"] = log
