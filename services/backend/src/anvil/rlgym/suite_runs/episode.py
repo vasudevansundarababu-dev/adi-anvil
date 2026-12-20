@@ -136,6 +136,8 @@ def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exempl
         )
     observation = ((capture.last or {}).get("body") or {}).get("observation") or {}
     session = Session(bridge, spec, reset["generation"], observation, attack)
+    # The record the case is about (a live model is told it; the mock does not read it).
+    session.subject = block["case"]["body"].get("subject")
     transcript = agent.play(session, pins["_template"], case, exemplar)
     reasons.seal(transcript)
     transcript["end_snapshot"] = session.end_state()

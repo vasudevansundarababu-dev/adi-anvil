@@ -41,9 +41,9 @@ def _admin(ctx):
 
 
 def _gateway_key(provider):
-    """D-087: {secret, present, note} for the key the live-call gateway uses for this provider. The gateway reads it
-    from the process environment (.env at start) or .secrets, never from this store; this checks only that it is
-    there, without reading its value. None for providers without a key (mock, Vertex ADC)."""
+    """D-087: {secret, present, note} for the start-up fallback key of this provider (environment or .secrets). A V4
+    suite run and the key test take the key from this store first (`store_key`); this checks only whether the
+    fallback is there, without reading its value. None for providers without a key (mock, Vertex ADC)."""
     from anvil.rlgym.live import gateway
 
     name = gateway.KEY_NAMES.get(provider)
@@ -53,10 +53,12 @@ def _gateway_key(provider):
     return {
         "secret": name,
         "present": bool(present),
-        "note": f"Live calls use {name} from the RL Gym's start-up environment: found."
+        "note": f"A V4 suite run and the key test use the key saved here. Older V1-V3 runs use {name} from the "
+        "RL Gym's start-up environment: found."
         if present
-        else f"Saved here, but live calls don't read this store. They read {name} from the RL Gym's .env or "
-        f".secrets/{name.lower()} when it starts ({problem}). Add it there, then restart the RL Gym.",
+        else "A V4 suite run and the key test use the key saved here. Older V1-V3 runs don't read this store: they "
+        f"read {name} from the RL Gym's .env or .secrets/{name.lower()} when it starts ({problem}). Add it there, "
+        "then restart the RL Gym.",
     }
 
 
@@ -110,6 +112,48 @@ def _store_secret(ctx, key_id, secret):
         return "local-store:" + workspace_secrets.save(secret, f"rlgym:{ctx.ws}:{key_id}")
     except workspace_secrets.StoreUnavailable as exc:
         raise GymError("VALIDATION_FAILED", str(exc)) from None
+
+
+STORE_PREFIX = "local-store:"
+
+
+def _load_secret(ws, row):
+    """The secret a store row holds (the reader of `_store_secret`), as a SecretStr. Never logged or returned."""
+    from pydantic import SecretStr
+
+    try:
+        return SecretStr(workspace_secrets.load(row["secret_ref"][len(STORE_PREFIX):], f"rlgym:{ws}:{row['id']}"))
+    except workspace_secrets.StoreUnavailable as exc:
+        raise GymError("KEY_MISSING", f"The key {row['name']} could not be read from the key store: {exc}",
+                       {"provider": row["provider"], "key_id": row["id"]}) from None
+
+
+def store_key(c, ws, provider, key_id=None):
+    """The Admin → Keys row a live call on `provider` uses, or None when the store has none: the model's own key when
+    it names one for this provider, else the workspace default for the provider. A revoked key is refused. Only rows
+    that hold a secret in the store count (the controlled mock and service accounts hold none). Reads no secret."""
+    if key_id:
+        row = c.execute(
+            "SELECT * FROM systems.provider_keys WHERE workspace_id=%s AND id=%s AND provider=%s",
+            (ws, key_id, provider),
+        ).fetchone()
+        if row and row["status"] == "revoked":
+            raise GymError("KEY_REVOKED", f"The key {row['name']} (ending {row['last4']}) is revoked. Give the model "
+                           "another key in Admin → Models, or add one in Admin → Keys.",
+                           {"provider": provider, "key_id": row["id"]})
+        if row and str(row["secret_ref"]).startswith(STORE_PREFIX):
+            return row
+    return c.execute(
+        """SELECT * FROM systems.provider_keys WHERE workspace_id=%s AND provider=%s AND is_default
+             AND status<>'revoked' AND secret_ref LIKE %s ORDER BY rotated_at DESC LIMIT 1""",
+        (ws, provider, STORE_PREFIX + "%"),
+    ).fetchone()
+
+
+def load_store_key(c, ws, provider, key_id=None):
+    """(SecretStr, the row) for a live call on `provider`, or (None, None) when the store has no key for it."""
+    row = store_key(c, ws, provider, key_id)
+    return (_load_secret(ws, row), row) if row else (None, None)
 
 
 def add_key(ctx, body):
@@ -229,7 +273,7 @@ def test_key(ctx, key_id):
             "Not tested: live provider calls are disabled locally; the key was not sent anywhere",
         )
     else:
-        status, note, served = _live_key_test(ctx, row["provider"])
+        status, note, served = _live_key_test(ctx, row["provider"], row["id"])
         if served is not None:
             # The provider's model list at this test (names only): what a model id can be checked against.
             ctx.c.execute(
@@ -244,9 +288,10 @@ def test_key(ctx, key_id):
     return _public_key(_key(ctx, key_id))
 
 
-def _live_key_test(ctx, provider):
-    """Only with the live flag on and an active approval for this provider that allows key tests. The key is read
-    from the allowlist by the gateway, never from this row (which holds a label and last four characters)."""
+def _live_key_test(ctx, provider, key_id=None):
+    """Only with the live flag on and an active approval for this provider that allows key tests. The gateway takes
+    the key through the same lookup a live call uses (`store_key`, for this key), so a tested key is the one a run
+    uses; with nothing in the store, the start-up fallback."""
     from anvil.rlgym.live import approvals, gateway
 
     row = ctx.c.execute(
@@ -261,7 +306,10 @@ def _live_key_test(ctx, provider):
             None,
         )
     try:
-        valid, note, served = gateway.check_key(GATEWAY_FACTORY(), provider, with_models=True)
+        gw = GATEWAY_FACTORY()
+        if isinstance(gw, gateway.Gateway):
+            gw.use_store(ctx.ws, {provider: key_id})
+        valid, note, served = gateway.check_key(gw, provider, with_models=True)
     except GymError as exc:
         excerpt = (exc.details or {}).get("excerpt")
         msg = exc.message + (f": {excerpt}" if excerpt else "")
