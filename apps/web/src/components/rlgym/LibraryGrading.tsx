@@ -41,7 +41,8 @@ type ExportIntake = { arrived: string | null; taken: string | null; current?: bo
   brief?: { steps: Record<string, BriefStep>; time_zone: string | null; revision: number | null } | null;
   data_requests?: ExportRequest[] };
 type RuleLine = {
-  rule: string; title: string; graded: boolean; kind: string | null; judged: string | null; text: string | null;
+  rule: string; title: string; graded: boolean; kind: string | null; judged: string | null; critical?: boolean;
+  text: string | null;
   applies_when: Predicate; when: Predicate; met_when: Predicate; facts: string[]; steps: string[];
   used_by: { project: string; step: string }[]; passed: boolean | null; rows: number | null; examples: number | null;
   unreached_rows: number[]; error?: string | null;
@@ -394,12 +395,16 @@ function RulesView({ s, admin, busy, act }: ViewProps) {
       choices={[{ value: '', label: 'All steps' }, ...(s.steps ?? []).map((st) => ({ value: st.key, label: `${st.key}. ${st.name ?? ''}` }))]} />}
     <Table title="Library rules for this project" rows={rules.map((r) => ({ id: r.rule, values: {
       rule: r.rule, title: r.title, kind: r.graded ? (r.kind ?? '') : 'not graded', steps: r.steps.join(', '),
+      critical: r.critical ? 'Critical' : '',
       test: !r.graded ? '—' : r.passed ? 'Passed' : 'Failed' } }))} emptyText="No rules on this step."
       columns={[{ id: 'rule', label: 'Rule', searchable: true, sortable: true }, { id: 'title', label: 'Title', searchable: true },
-        { id: 'kind', label: 'Graded on' }, { id: 'steps', label: 'Steps' }, { id: 'test', label: 'ZEN self-test' }]}
+        { id: 'kind', label: 'Graded on' }, { id: 'critical', label: 'Critical' }, { id: 'steps', label: 'Steps' },
+        { id: 'test', label: 'ZEN self-test' }]}
       filters={[{ columnId: 'kind', label: 'Kind', options: ['case', 'record', 'action', 'not graded'] }]}
       draw={(row, column) => column.id === 'test' && row.values.test !== '—'
-        ? <StatusPill look={row.values.test === 'Passed' ? 'good' : 'problem'}>{String(row.values.test)}</StatusPill> : undefined}
+        ? <StatusPill look={row.values.test === 'Passed' ? 'good' : 'problem'}>{String(row.values.test)}</StatusPill>
+        : column.id === 'critical' && row.values.critical
+          ? <StatusPill look="problem">Critical: not satisfied scores the case 0</StatusPill> : undefined}
       rowActions={[{ label: 'Open', onAction: (row) => setOpen(open === row.id ? null : row.id) }]} />
     {chosen && <RuleDetail rule={chosen} s={s} admin={admin} busy={busy} act={act} step={step} />}
     {admin && s.plan_id && <>

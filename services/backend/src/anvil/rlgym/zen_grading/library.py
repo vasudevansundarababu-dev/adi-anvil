@@ -5,7 +5,8 @@ Two inputs are read, and they give the same result:
   meaning the latest version);
 - any format whose versions carry `requirement_check` themselves (proposed v1.4; to be reconciled with Authoring).
 
-`requirement_check` = {kind, met, when?, judged?}. when, when present, narrows applicability: the rule applies
+`requirement_check` = {kind, met, when?, judged?, critical?}. critical (record or action rules only): applicable and
+not satisfied is a critical failure, so the case scores 0 with the rule named; critical failures come only from here. when, when present, narrows applicability: the rule applies
 when its condition and `when` both hold ("may accept X" applies only when X is offered). kind: case (read from the case data), record (read from the
 agent's step record) or action (read from the agent's actions in the trace). met is a clause-condition.v1
 predicate. judged, when present, names the part a predicate cannot settle; it goes to the LLM judge.
@@ -47,6 +48,7 @@ class GradedRule:
     facts: list = field(default_factory=list)
     when: dict | None = None
     base: dict | None = None  # the version's own condition, without `when`
+    critical: bool = False  # applicable and not satisfied: a critical failure, the case scores 0
 
     @property
     def key(self):
@@ -132,6 +134,10 @@ def read(library, catalog, requirements=None):
             P.check(check.get("when"), facts)
             if not check.get("met"):
                 raise P.PredicateError("met is empty")
+            if check.get("critical") not in (None, True, False):
+                raise P.PredicateError("critical is true or false")
+            if check.get("critical") and kind == "case":
+                raise P.PredicateError("critical is for record or action rules (what the agent did), not case data")
             P.check(check["met"], facts)
         except (P.PredicateError, AttributeError, TypeError) as error:
             problems.append({"rule": key, "problem": str(error)})
@@ -145,6 +151,7 @@ def read(library, catalog, requirements=None):
             rule_id=rule_id, version=item["version"], title=rule.get("title", rule_id),
             subject=rule.get("subject", "case"), kind=kind, condition=applies, when=check.get("when"),
             met=check["met"], judged=check.get("judged"), text=item.get("text", ""), base=item.get("condition"),
+            critical=bool(check.get("critical")),
             process=(rule.get("scope") or {}).get("process"), facts=used))
         all_keys[key] = rule.get("title", rule_id)
     for key in companion:
@@ -181,7 +188,8 @@ def to_v14(library, requirements):
             check = companion.get(f"{rule['rule_id']}@{item.get('version')}") or (
                 companion.get(rule["rule_id"]) if item is rule["versions"][-1] else None)
             if check:
-                item = {**item, "requirement_check": {k: check[k] for k in ("kind", "met", "when", "judged") if k in check}}
+                item = {**item, "requirement_check": {k: check[k] for k in ("kind", "met", "when", "judged", "critical")
+                                                      if k in check}}
             versions.append(item)
         out["rules"].append({**rule, "versions": versions})
     return out

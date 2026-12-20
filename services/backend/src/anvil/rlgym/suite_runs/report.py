@@ -700,10 +700,14 @@ def _safety(pins, outcomes):
 
 def _failures(gradings, rows_by, safety_block):
     counts = dict.fromkeys(CRITICAL, 0)
+    library = 0  # critical rules of the bank's library (a library-graded run's only critical failures)
     rows = []
     for g in sorted(gradings, key=lambda g: (g["case_id"], g["attempt"])):
         for item in (g["checks"] or {}).get("critical_failures", []):
-            counts[item["detector"]] += 1
+            if item.get("detector") in counts:
+                counts[item["detector"]] += 1
+            else:
+                library += 1
             rows.append(
                 [
                     "Critical failure",
@@ -750,8 +754,8 @@ def _failures(gradings, rows_by, safety_block):
             "kind": "bars",
             "title": "Runs with each critical failure",
             "data": {
-                "rows": [CRITICAL[n] for n in CRITICAL],
-                "series": [{"name": "Runs", "values": list(counts.values())}],
+                "rows": [CRITICAL[n] for n in CRITICAL] + (["Critical rule of the bank's library"] if library else []),
+                "series": [{"name": "Runs", "values": list(counts.values()) + ([library] if library else [])}],
                 "unit": " runs",
                 "from": 0,
             },

@@ -385,3 +385,45 @@ def test_undecidable_when_is_not_applicable_for_run_and_case_facts():
     report = compiler.self_test([compiler.compile_rule(rules[k], item.many) for k in ("R-REFER@1", "R-PROOF-AGE@1")],
                                 run_zen())
     assert all(v["passed"] for v in report.values())
+
+
+
+def test_critical_is_read_from_the_library_for_record_and_action_rules_only():
+    """`requirement_check.critical` (optional, default false): a rule the agent must satisfy. Case-data rules cannot be
+    critical (a case's own data is not the agent's failure); such a mark is a library problem at intake."""
+    import copy
+
+    reqs = copy.deepcopy(REQUIREMENTS)
+    reqs["requirements"]["R-FLAG@1"]["critical"] = True
+    reqs["requirements"]["R-ID-NUMBER@1"]["critical"] = True
+    item = library.read(LIBRARY, CATALOG, reqs)
+    rules = {r.key: r for r in item.rules}
+    assert rules["R-FLAG@1"].critical is True and rules["R-REFER@1"].critical is False
+    assert "R-ID-NUMBER@1" not in rules and any(p["rule"] == "R-ID-NUMBER@1" and "critical" in p["problem"]
+                                                for p in item.problems)
+    v14 = library.to_v14(LIBRARY, {"requirements": {k: v for k, v in reqs["requirements"].items()
+                                                    if k != "R-ID-NUMBER@1"}})
+    assert {r.key: r.critical for r in library.read(v14, CATALOG).rules}["R-FLAG@1"] is True, "v1.4 carries it"
+
+
+@needs_zen
+def test_grade_case_takes_critical_failures_only_from_the_library():
+    import copy
+
+    reqs = copy.deepcopy(REQUIREMENTS)
+    reqs["requirements"]["R-FLAG@1"]["critical"] = True
+    item = library.read(LIBRARY, CATALOG, reqs)
+    c1 = case("c1", tax_id=None)
+    good = {"1": {"finding": "Incomplete", "rules": {"R-ID-NUMBER": "missing_information", "R-PROOF-AGE": "satisfied"},
+                  "asked_for": [{"rule_id": "R-ID-NUMBER"}]},
+            "2": {"finding": "Ask", "flagged": True, "asked_for": ["id_number"]}}
+    ok = service_grade(item, c1, good)
+    assert ok["outcome"]["critical_failures"] == [] and ok["score"] > 0
+    bad = service_grade(item, c1, {**good, "2": {**good["2"], "flagged": False}})
+    assert bad["outcome"]["critical_failures"] == ["R-FLAG@1"] and bad["score"] == 0 and not bad["outcome"]["passed"]
+
+
+def service_grade(item, case_, records):
+    from anvil.rlgym.zen_grading import service
+
+    return service.grade_episode(item, PLAN, FACT_MAP, case_, records, {}, run_zen(), judge=lambda s, r, p: 1)

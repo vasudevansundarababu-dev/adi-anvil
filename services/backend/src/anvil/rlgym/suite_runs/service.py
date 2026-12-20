@@ -522,6 +522,18 @@ def _grade_stored(c, ws, run, pins, row, transcript, judge_fn, weights):
         )
 
 
+def _library_graded(c, ws, run):
+    from anvil.rlgym.zen_grading import service as zen_grading
+
+    return zen_grading.library_pin(c, ws, run["suite_version_id"]) is not None
+
+
+def _finished(transcript):
+    """What a library-graded run takes from the episode itself: only whether it finished (no eval-set scoring)."""
+    return {"outcome": {"finished": bool((transcript or {}).get("finished", True)), "critical_failures": []},
+            "checks": {}, "judge_efficiency": {}}
+
+
 def _library_result(c, ws, run, row, transcript, base, agent_family, clients, version):
     """For a suite graded from the bank's library, its deterministic grading is the run's official result (the score
     the run report and SME review show); efficiency stays beside it. Otherwise the eval set's own result."""
@@ -591,6 +603,7 @@ def play_run(run, bridge_factory=None, clients=None):
     try:
         with system_scope(ws) as c, bridge_factory(c, pins["environment"]["id"]) as bridge:
             spec, _ = _spec_keys(c, pins["environment"]["id"])
+            library_graded = _library_graded(c, ws, run)
             judge_fn = _judge_fn(c, ws, run, judge, clients or judge_clients())
             graded_with = _graded_with(run, pins, judge)
             for done, row in enumerate(queued, 1):
@@ -616,10 +629,11 @@ def play_run(run, bridge_factory=None, clients=None):
                     transcript["rule_facts"] = dataset_proof._facts(
                         body["collections"], body["subject"]
                     )
-                    result = _grade_stored(c, ws, run, pins, row, transcript, judge_fn, weights)
-                    if not result.get("error"):
-                        result = _library_result(c, ws, run, row, transcript, result, agent.family,
+                    if library_graded:  # the library's grading only: no eval-set scoring (owner, 20 Dec)
+                        result = _library_result(c, ws, run, row, transcript, _finished(transcript), agent.family,
                                                  clients or judge_clients(), 1)
+                    else:
+                        result = _grade_stored(c, ws, run, pins, row, transcript, judge_fn, weights)
                 except EpisodeError as failure:
                     state, error = (
                         "errored",
@@ -948,14 +962,13 @@ def rescore(ctx, run_id, body, clients=None):
                 _grade_safety(ctx.c, ctx.ws, pins, row, row["observation"]),
             )
             continue
-        if row["observation"]:
+        if row["observation"] and _library_graded(ctx.c, ctx.ws, run):
+            result = _library_result(ctx.c, ctx.ws, run, row, row["observation"], _finished(row["observation"]),
+                                     MockAgent(run["agent"]["config"]).family, clients or judge_clients(), version)
+        elif row["observation"]:
             result = _grade_stored(
                 ctx.c, ctx.ws, run, pins, row, row["observation"], judge_fn, weights
             )
-            if not result.get("error"):
-                result = _library_result(ctx.c, ctx.ws, run, row, row["observation"], result,
-                                         MockAgent(run["agent"]["config"]).family, clients or judge_clients(),
-                                         version)
         else:
             error = row["error"] or {
                 "cause": "harness_error",

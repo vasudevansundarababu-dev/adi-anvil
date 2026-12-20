@@ -272,7 +272,7 @@ def asked_match(missing, asked_items):
             "passed": len(named) == len(missing) and not extra}
 
 
-def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_kind=None, critical_failures=()):
+def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_kind=None):
     """Step results (grade_v4_case shape) and the roll-up for one case.
 
     judge(step key, record, points) scores a step's judged parts: a share (0..1), {"credit", "scored_by", ...}, or None
@@ -280,7 +280,7 @@ def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_k
     scored now, and the grading is completed when the judge returns (pending_judge lists the steps)."""
     from anvil.rlgym.v3.grade import grade_v4_case
 
-    steps, results, judge_requests, pending = [], {}, [], []
+    steps, results, judge_requests, pending, critical = [], {}, [], [], []
     for step in plan["steps"]:
         key = str(step["key"])
         record = (records or {}).get(key)
@@ -305,7 +305,10 @@ def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_k
             parts["rule"] = sum(i["match"] for i in items) / len(items)
             if parts["rule"] < 1:
                 reason.append("rules missed: " + ", ".join(i["rule"] for i in items if not i["match"]))
-        done = [{"rule": k, "status": v["status"]} for k, v in did_rules.items()]
+        done = [{"rule": k, "status": v["status"], "critical": rules[k].critical} for k, v in did_rules.items()]
+        # Critical failures come only from the library: an applicable critical rule the agent did not satisfy.
+        critical += [k for k, v in did_rules.items() if rules[k].critical and v["status"] == "not_satisfied"
+                     and k not in critical]
         if done:
             parts["performed"] = sum(d["status"] == "satisfied" for d in done) / len(done)
             if parts["performed"] < 1:
@@ -351,8 +354,7 @@ def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_k
                         "name": step.get("name") or key}
     outcome_key = next(str(s["key"]) for s in plan["steps"] if s.get("outcome"))
     solved = results[outcome_key]["answer_credit"] == 1
-    rolled = grade_v4_case(steps, results, solved, list(critical_failures), efficiency=efficiency or {},
-                           case_kind=case_kind)
+    rolled = grade_v4_case(steps, results, solved, critical, efficiency=efficiency or {}, case_kind=case_kind)
     rolled["judge_requests"] = judge_requests
     rolled["pending_judge"] = pending
     if pending:  # waiting for the judge: no score and not passed until it is complete

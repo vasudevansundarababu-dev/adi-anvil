@@ -713,6 +713,11 @@
           "description": "The part a predicate cannot settle, for the LLM judge (a different family from the agent). The deterministic part still grades.",
           "type": "string",
           "minLength": 1
+        },
+        "critical": {
+          "description": "A critical failure when the rule applies and is not satisfied: the case scores 0, with the rule named. Optional; default false. Only for record or action rules (what the agent did). Critical failures come only from the library (owner, 20 Dec).",
+          "type": "boolean",
+          "default": false
         }
       }
     }

@@ -509,7 +509,8 @@ def _run_result(project, run, episode, base, records=RECORDS, family="anthropic"
 
 def test_library_grading_is_the_runs_official_result(project, monkeypatch):
     """The run's result is the library grading: steps by name, outcome and process from the same step rows, efficiency
-    beside them; the eval set's critical failures stand; it is kept once per episode and version (fix 9)."""
+    beside them; critical failures come only from the library (the eval set's are ignored); it is kept once per
+    episode and version (fix 9)."""
     _calibrate(project)
     pin, run = _run_fixture(project, monkeypatch)
     episode = {"id": uuid4(), "case_id": "r1", "case_kind": "adult"}
@@ -520,7 +521,8 @@ def test_library_grading_is_the_runs_official_result(project, monkeypatch):
     assert all(r["evaluators"] == ["library_rules"] for r in got["rows"])
     assert got["outcome"]["passed"] is True and got["outcome"]["score"] == pytest.approx(
         sum(r["credit"] for r in got["rows"]) / sum(r["available"] for r in got["rows"])), "outcome and process tally"
-    assert got["checks"]["library"]["plan_id"] == pin["plan_id"] and got["checks"]["end_state"] == {"ok": True}
+    assert got["checks"]["library"]["plan_id"] == pin["plan_id"] and "end_state" not in got["checks"], \
+        "nothing from the eval set's own scoring"
     assert next(r for r in got["rows"] if r["step"] == "Decide")["scored_by"]["judge_family"] == "google"
     again = _run_result(project, run, episode, base)  # a second writer (the page, or a retry) finds the first row
     assert again["outcome"] == got["outcome"]
@@ -528,9 +530,10 @@ def test_library_grading_is_the_runs_official_result(project, monkeypatch):
         n = c.execute("SELECT count(*) AS n FROM catalog.zen_gradings WHERE episode_ref=%s",
                       (str(episode["id"]),)).fetchone()["n"]
     assert n == 1
-    critical = _run_result(project, run, {**episode, "id": uuid4()},
-                           {**base, "outcome": {"critical_failures": [3], "finished": True}})
-    assert critical["outcome"]["passed"] is False and critical["outcome"]["score"] == 0
+    ignored = _run_result(project, run, {**episode, "id": uuid4()},
+                          {**base, "outcome": {"critical_failures": [3], "finished": True}})
+    assert ignored["outcome"]["passed"] is True and ignored["outcome"]["critical_failures"] == [], \
+        "an eval-set critical failure no longer counts: critical failures come only from the library"
     assert _run_result(project, run, episode, {**base, "error": {"cause": "x"}}) is None, "an errored case is kept as is"
 
 
@@ -768,3 +771,32 @@ def test_judged_parts_join_make_ready_as_judge_items(project):
     document = readiness._document(project["pid"], {"name": "Decide", "rule_refs": []}, [], {}, items[0])
     assert document["rule_only"] is True and [p["id"] for p in document["points"]] == ["R-FLAG@1"]
     assert readiness.rule_refs(items[0]["judge_points"]) == {"R-FLAG@1"}
+
+
+
+def test_a_critical_library_rule_not_satisfied_scores_the_case_zero(project, monkeypatch):
+    """Owner, 20 Dec: critical failures come only from the library. A library-graded run's score comes only from the
+    library: with an applicable critical rule not satisfied the case scores 0, the rule named; without one, the
+    normal score."""
+    _calibrate(project)
+    _run_fixture(project, monkeypatch)
+    real_read = service._intake
+
+    def with_critical(row):
+        intake = real_read(row)
+        for rule in intake.rules:
+            if rule.key == "R-FLAG@1":
+                rule.critical = True
+        return intake
+
+    monkeypatch.setattr(service, "_intake", with_critical)
+    _, run = _run_fixture(project, monkeypatch)
+    base = {"outcome": {"finished": True, "critical_failures": []}, "checks": {}}
+    fine = _run_result(project, run, {"id": uuid4(), "case_id": "k1", "case_kind": "adult"}, base)
+    assert fine["outcome"]["critical_failures"] == [] and fine["outcome"]["score"] > 0
+    unflagged = {**RECORDS, "2": {**RECORDS["2"], "flagged": False}}
+    zero = _run_result(project, run, {"id": uuid4(), "case_id": "k2", "case_kind": "adult"}, base, records=unflagged)
+    assert zero["outcome"]["critical_failures"] == ["R-FLAG@1"] and zero["outcome"]["score"] == 0
+    assert zero["outcome"]["passed"] is False
+    assert zero["checks"]["critical_failures"] == [{"rule": "R-FLAG@1", "label": "Critical rule not satisfied: R-FLAG@1",
+                                                    "evidence": [{"rule": "R-FLAG@1"}]}]

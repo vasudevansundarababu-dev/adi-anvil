@@ -15,13 +15,13 @@ import { Failure, Loading, useData, useGym } from './ui';
 
 type Item = { rule: string; expected: string; agent: string; match: boolean; facts: string[] };
 type StepRow = { step: string; passed: boolean; reason: string; pending_judge?: boolean; credit: number; available: number; items?: Item[];
-  performed?: { rule: string; status: string }[];
+  performed?: { rule: string; status: string; critical?: boolean }[];
   expected: { finding: string; missing: Record<string, string[]> };
   actual: { finding: string | null; asked_for?: unknown } };
 type Graded = {
   run: { id: string; number: number }; case_id: string; case_kind: string; plan_version: number;
   plan: { steps: { key: string; name?: string; outcome?: boolean }[] };
-  result: { outcome: { solved: boolean; passed: boolean }; score: number | null; process: { credit: number; available: number };
+  result: { outcome: { solved: boolean; passed: boolean; critical_failures?: string[] }; score: number | null; process: { credit: number; available: number };
     efficiency: Record<string, unknown>; judge_family: string | null; steps: StepRow[];
     judge_requests: { step: string; points: { rule: string; point: string }[]; credit: number | null; undecided?: string[] }[];
     pending_judge?: string[] };
@@ -90,6 +90,8 @@ export function GradedCase({ run, episode }: { run: string; episode: string }) {
           <p>Expected decision: <b>{decision?.expected.finding ?? '—'}</b>
             {missing.length ? <> · {missing.length} items to ask for (listed below)</> : null}</p>
           <p>Agent's decision: <b>{decision?.actual.finding ?? 'not recorded'}</b></p>
+          {(g.result.outcome.critical_failures?.length ?? 0) > 0 && <p><b>Critical failure: the case scores 0.</b> Critical
+            rule(s) of the bank's library not satisfied: {g.result.outcome.critical_failures?.join(', ')}.</p>}
           <p>Record and actions: {done.filter((d) => d.status === 'satisfied').length} of {done.length} applicable rules met.</p>
           <p>Efficiency (beside the score, never changing it): {efficiencyText(g.result.efficiency)}.</p>
           {g.result.judge_requests.length > 0 && <p>Judged parts, scored by the {g.result.judge_family ?? 'other-family'} judge (never
@@ -115,7 +117,8 @@ export function GradedCase({ run, episode }: { run: string; episode: string }) {
             rows={[...(s.items ?? []).map((i) => ({ id: i.rule, values: { rule: i.rule, on: 'case data', grader: i.expected,
               agent: i.agent.replace(/_/g, ' '), match: i.match ? 'Match' : 'Miss' } })),
             ...(s.performed ?? []).map((p) => ({ id: `${p.rule}-done`, values: { rule: p.rule, on: "agent's record or actions",
-              grader: p.status, agent: p.status === 'satisfied' ? 'done' : 'not done', match: p.status === 'satisfied' ? 'Match' : 'Miss' } }))]}
+              grader: p.status + (p.critical ? ' (critical)' : ''), agent: p.status === 'satisfied' ? 'done' : 'not done',
+              match: p.status === 'satisfied' ? 'Match' : p.critical ? 'Critical miss' : 'Miss' } }))]}
             columns={[{ id: 'rule', label: 'Rule', searchable: true }, { id: 'on', label: 'Graded on' },
               { id: 'grader', label: 'Grader (ZEN)' }, { id: 'agent', label: 'Agent recorded' }, { id: 'match', label: '' }]}
             filters={[{ columnId: 'match', label: 'Result', options: ['Match', 'Miss'] }]}

@@ -244,7 +244,8 @@ def status(ctx, project):
         rules.append({
             "rule": key, "title": intake.all_keys.get(key, key), "graded": rule is not None,
             "kind": rule.kind if rule else None, "subject": rule.subject if rule else None,
-            "judged": rule.judged if rule else None, "text": rule.text if rule else None,
+            "judged": rule.judged if rule else None, "critical": bool(rule and rule.critical),
+            "text": rule.text if rule else None,
             "applies_when": compiler._base(rule) if rule else None, "when": rule.when if rule else None,
             "met_when": rule.met if rule else None, "facts": rule.facts if rule else [],
             "steps": [u["step"] for u in used.get(key, []) if u["this_project"]],
@@ -1349,8 +1350,7 @@ def pending_send_backs(c, ws, after=None):
 
 # --- grading ----------------------------------------------------------------------------------------------
 
-def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, judge=None, efficiency=None,
-                  critical_failures=()):
+def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, judge=None, efficiency=None):
     """Grade one finished episode: expected from the tables on the case facts (plus the run's own evidence),
     then the agent's records item by item, rolled up by grade_v4_case. A rule whose facts have no source in the
     fact map is not scored."""
@@ -1366,7 +1366,7 @@ def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, 
     exp = grader.expected(plan, rules, intake.catalog, [item], run_zen, many=intake.many,
                           unmapped=set(_unmapped(intake, plan, fmap)))[case["case_id"]]
     rolled = grader.grade_case(plan, rules, exp, records_by_step, judge=judge, efficiency=efficiency,
-                               case_kind=case["case_kind"], critical_failures=critical_failures)
+                               case_kind=case["case_kind"])
     rolled["expected"] = exp
     return rolled
 
@@ -1542,8 +1542,10 @@ def official(rolled, base, pin, plan_row):
     if rolled.get("pending_judge"):
         # Waiting for the judge: not passed and not counted until complete (the run report shows it as waiting).
         outcome.update(pending_judge=rolled["pending_judge"], passed=False, score=None, counted=False)
+    critical = [{"rule": k, "label": f"Critical rule not satisfied: {k}", "evidence": [{"rule": k}]}
+                for k in rolled["outcome"].get("critical_failures") or []]
     return {"outcome": outcome, "process": rolled["process"], "skills": rolled["skills"],
-            "checks": {**(base.get("checks") or {}),
+            "checks": {"critical_failures": critical,
                        "library": {"plan_id": pin["plan_id"], "fact_map_id": pin["fact_map_id"],
                                    "plan_version": plan_row["version"],
                                    "pending_judge": rolled.get("pending_judge") or []}},
@@ -1553,7 +1555,8 @@ def official(rolled, base, pin, plan_row):
 def run_result(ctx, run, episode, transcript, base, agent_family, clients, configured, *, version=1, run_zen=None,
                load_case=None):
     """Grade a played episode from the bank's library with the eval plan and fact map the run's suite pinned, keep it,
-    and return the run's official result. `base` is the eval set's own result: its critical failures stand (a case
+    and return the run's official result. Critical failures come only from the library's critical rules (owner,
+    20 Dec); `base` carries only whether the episode finished or errored (a case
     with one scores zero); an errored episode keeps `base`. None when the suite is not graded from the library."""
     pin = library_pin(ctx.c, ctx.ws, run["suite_version_id"])
     if pin is None or base.get("error"):
@@ -1573,8 +1576,7 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
                                    "case_id": episode["case_id"]}, settled=settled)
     rolled = grade_episode(_intake(lib), plan_row["plan"], fmap["fact_map"], case, step_records(transcript),
                            transcript or {}, run_zen or zen_runner(), judge=judge,
-                           efficiency=(transcript or {}).get("efficiency") or {},
-                           critical_failures=(base.get("outcome") or {}).get("critical_failures") or [])
+                           efficiency=(transcript or {}).get("efficiency") or {})
     rolled["judge_family"] = None
     for request in rolled.get("judge_requests") or []:
         rolled["judge_family"] = ((request.get("scored_by") or {}).get("judge_family")) or rolled["judge_family"]
