@@ -164,8 +164,20 @@ def list_arriving(ctx):
         """SELECT a.authoring_project_id, a.export_sha256, p.project_id,
                   COALESCE(a.project_name, p.name, a.authoring_project_id::text) AS label,
                   CASE WHEN e.receipt IS NOT NULL THEN 'received'
+                       WHEN EXISTS (SELECT 1 FROM projects.v4_export_arrivals n JOIN projects.project_exports r
+                                           ON r.workspace_id=n.workspace_id
+                                          AND r.project_id='prj_' || replace(n.authoring_project_id::text,'-','')
+                                          AND r.export_id=n.export_sha256
+                                        WHERE n.workspace_id=a.workspace_id AND n.authoring_project_id=a.authoring_project_id
+                                          AND n.export_sha256<>a.export_sha256 AND n.discovered_at>a.discovered_at) THEN 'replaced'
                        WHEN a.refusal IS NOT NULL THEN 'refused' ELSE 'receiving' END AS state,
-                  CASE WHEN e.receipt IS NULL THEN a.refusal->>'message' END AS message
+                  CASE WHEN e.receipt IS NULL AND NOT EXISTS (SELECT 1 FROM projects.v4_export_arrivals n JOIN projects.project_exports r
+                                           ON r.workspace_id=n.workspace_id
+                                          AND r.project_id='prj_' || replace(n.authoring_project_id::text,'-','')
+                                          AND r.export_id=n.export_sha256
+                                        WHERE n.workspace_id=a.workspace_id AND n.authoring_project_id=a.authoring_project_id
+                                          AND n.export_sha256<>a.export_sha256 AND n.discovered_at>a.discovered_at)
+                       THEN a.refusal->>'message' END AS message
            FROM projects.v4_export_arrivals a
            LEFT JOIN projects.projects p ON p.workspace_id=a.workspace_id
              AND p.project_id='prj_' || replace(a.authoring_project_id::text,'-','')
@@ -190,6 +202,25 @@ def refused_receipt(ctx, pid, digest):
     return None
 
 
+REPLACED = """EXISTS (SELECT 1 FROM projects.v4_export_arrivals n JOIN projects.project_exports r
+                    ON r.workspace_id=n.workspace_id
+                   AND r.project_id='prj_' || replace(n.authoring_project_id::text,'-','')
+                   AND r.export_id=n.export_sha256
+                 WHERE n.workspace_id=a.workspace_id AND n.authoring_project_id=a.authoring_project_id
+                   AND n.export_sha256<>a.export_sha256 AND n.discovered_at>a.discovered_at)"""
+
+
+def replaced(c, ws, project, digest):
+    """A newer export of the same project was received after this one arrived: this one is replaced (owner, 20 Dec
+    2026), shown as such and never retried."""
+    row = c.execute(
+        "SELECT " + REPLACED + """ AS replaced FROM projects.v4_export_arrivals a
+           WHERE a.workspace_id=%s AND a.authoring_project_id=%s AND a.export_sha256=%s""",
+        (ws, project, digest),
+    ).fetchone()
+    return bool(row and row["replaced"])
+
+
 def retry(ctx, project, digest):
     pid = gym_project_id(project)
     require(
@@ -197,6 +228,8 @@ def retry(ctx, project, digest):
         "CONFLICT",
         "This export was already received.",
     )
+    require(not replaced(ctx.c, ctx.ws, project, digest), "CONFLICT",
+            "A newer export of this project was received; this one is replaced and is not retried.")
     changed = ctx.c.execute(
         """UPDATE projects.v4_export_arrivals SET refusal=NULL, retry_after=now(), updated_at=now()
            WHERE workspace_id=%s AND authoring_project_id=%s AND export_sha256=%s AND refusal IS NOT NULL
@@ -315,6 +348,12 @@ def process(workspace):
                  AND NOT EXISTS (SELECT 1 FROM projects.project_exports e WHERE e.workspace_id=a.workspace_id
                     AND e.project_id='prj_' || replace(a.authoring_project_id::text,'-','')
                     AND e.export_id=a.export_sha256)
+                 AND NOT EXISTS (SELECT 1 FROM projects.v4_export_arrivals n JOIN projects.project_exports r
+                        ON r.workspace_id=n.workspace_id
+                       AND r.project_id='prj_' || replace(n.authoring_project_id::text,'-','')
+                       AND r.export_id=n.export_sha256
+                     WHERE n.workspace_id=a.workspace_id AND n.authoring_project_id=a.authoring_project_id
+                       AND n.export_sha256<>a.export_sha256 AND n.discovered_at>a.discovered_at)  -- replaced: never taken after a newer one
                ORDER BY discovered_at, export_sha256 LIMIT 50""",
             (workspace["id"],),
         ).fetchall()

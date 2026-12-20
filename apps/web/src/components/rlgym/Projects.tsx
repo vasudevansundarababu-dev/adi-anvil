@@ -215,7 +215,7 @@ type Arrival = {
   export_sha256: string;
   project_id: string | null;
   label: string;
-  state: 'received' | 'receiving' | 'refused';
+  state: 'received' | 'receiving' | 'refused' | 'replaced';
   message: string | null;
 };
 
@@ -261,8 +261,9 @@ function Arriving({ refreshProjects }: { refreshProjects: () => void }) {
                   ? <Link className="link" href={`/gym/projects/${item.project_id}`}>{item.label}</Link>
                   : <span>{item.label}</span>}
                 <Badge
-                  state={{ received: 'ready', receiving: 'progress', refused: 'blocked' }[item.state]}
-                  label={{ received: 'Received', receiving: 'Receiving', refused: 'Refused' }[item.state]}
+                  state={{ received: 'ready', receiving: 'progress', refused: 'blocked', replaced: 'superseded' }[item.state]}
+                  label={{ received: 'Received', receiving: 'Receiving', refused: 'Refused',
+                    replaced: 'Replaced by a newer export' }[item.state]}
                 />
                 {item.message && <span>{item.message}</span>}
                 {item.state === 'refused' && me.profile === 'admin' &&

@@ -475,3 +475,40 @@ def test_req_a06_d77_missing_links_are_explicit(export_pair, d77_routes, monkeyp
     monkeypatch.setenv("RLGYM_FORGE_CLIENT_KEY", "fixture-forge")
     monkeypatch.delenv("RLGYM_ANVIL_KEY")
     assert "RLGYM_ANVIL_KEY" in client.get(path).json()["data"]["link_error"]
+
+
+def test_req_a06_an_older_export_is_replaced_by_a_newer_one_and_not_retried(export_pair, d77_routes, monkeypatch):
+    # Owner, 20 Dec 2026: once a newer export of the same project is received, an older one still waiting or
+    # refused shows "Replaced by a newer export", with no message and no Retry.
+    client, workspace, path = d77_routes
+    document, publication = export_pair
+    document["workspace"] = workspace["slug"]
+    older = deepcopy(document)
+    older["project_name"] = "Fixture project (first export)"
+    newer = deepcopy(document)
+    newer["project_name"] = "Fixture project (second export)"
+
+    def push(doc):
+        digest = jcs_sha256(doc)
+        headers = {"Authorization": "Bearer fixture-forge", "Idempotency-Key": digest,
+                   "X-ADI-Content-SHA256": digest}
+        assert client.post(f"{path}/{doc['project_id']}/{digest}", content=jcs(doc).encode(),
+                           headers=headers).status_code in (200, 201, 202)
+        return digest
+
+    first = push(older)
+    invalid = deepcopy(publication)
+    invalid["receipt"]["authoring"]["template_version_id"] = str(uuid4())
+    monkeypatch.setattr(integrations, "studio_v4_publication", lambda _, **_kwargs: invalid)
+    arrivals.process(workspace)
+    states = {i["export_sha256"]: i for i in client.get(path).json()["data"]["items"]}
+    assert states[first]["state"] == "refused"
+    second = push(newer)
+    monkeypatch.setattr(integrations, "studio_v4_publication", lambda _, **_kwargs: publication)
+    arrivals.process(workspace)
+    states = {i["export_sha256"]: i for i in client.get(path).json()["data"]["items"]}
+    assert states[second]["state"] == "received"
+    assert states[first]["state"] == "replaced" and states[first]["message"] is None
+    retried = client.post(f"{path}/{older['project_id']}/{first}/retry", json={},
+                          headers={"Idempotency-Key": "replaced-retry"})
+    assert retried.status_code == 409 and "replaced" in retried.json()["error"]["message"]
