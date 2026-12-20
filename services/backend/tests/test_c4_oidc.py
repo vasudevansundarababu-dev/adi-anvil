@@ -239,6 +239,26 @@ def test_req_a08_c4_rejects_outside_database_issuer_and_pilot_flags(mode, monkey
                 config.environment()
 
 
+def test_req_c4_live_provider_calls_allowed_other_pilot_flags_still_refused(mode, monkeypatch):
+    """Owner, 20 Dec 2026: the build may make live model calls. The other three flags stay refused, and the isolated
+    database is still required."""
+    monkeypatch.setenv("ANVIL_LIVE_PROVIDERS_ENABLED", "true")
+    assert config.environment() == "local"
+    for flag in ("RLGYM_PILOT_OIDC_ENABLED", "RLGYM_SINGLE_OPERATOR_LIVE", "ANVIL_REAL_EMAIL_ENABLED"):
+        with monkeypatch.context() as local:
+            local.setenv(flag, "true")
+            with pytest.raises(RuntimeError, match=f"{flag} must be false in the isolated C4 build"):
+                config.environment()
+    with monkeypatch.context() as local:
+        local.setenv("DATABASE_URL", DB.replace("55443", "49403"))
+        with pytest.raises(RuntimeError, match="isolated build database"):
+            config.environment()
+    with monkeypatch.context() as local:
+        local.setenv("ANVIL_LIVE_PROVIDERS_ENABLED", "yes")
+        with pytest.raises(RuntimeError, match="true or false"):
+            config.environment()
+
+
 def test_req_b05_c4_workspace_scope_excludes_viewer_and_does_not_use_service_for_people(
     mode, monkeypatch
 ):

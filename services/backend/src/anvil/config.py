@@ -104,14 +104,18 @@ def validate_c4(env):
             or target.fragment
         ):
             raise RuntimeError(f"RL Gym C4 requires the isolated build database for {name}")
+    # Owner, 20 Dec 2026: live model calls are allowed on the build (ANVIL_LIVE_PROVIDERS_ENABLED may be true). Each
+    # live call still needs its Admin's live approval and, for a V4 run, the person's confirmation. The pilot sign-in,
+    # single-operator approval and real email stay off here.
     for name in (
         "RLGYM_PILOT_OIDC_ENABLED",
         "RLGYM_SINGLE_OPERATOR_LIVE",
-        "ANVIL_LIVE_PROVIDERS_ENABLED",
         "ANVIL_REAL_EMAIL_ENABLED",
     ):
         if os.environ.get(name, "false") != "false":
             raise RuntimeError(f"{name} must be false in the isolated C4 build")
+    if os.environ.get("ANVIL_LIVE_PROVIDERS_ENABLED", "false") not in {"true", "false"}:
+        raise RuntimeError("ANVIL_LIVE_PROVIDERS_ENABLED must be true or false in the isolated C4 build")
 
 
 ENV = environment()
