@@ -587,16 +587,21 @@ def _dataset_cases(ctx, project, dataset_version_id):
             "The dataset version failed verification")
     # The dataset version pins the bank release its cases come from (as a suite's pin does); each case is read there
     # and checked against the bank's own fingerprint.
-    release = (row["document"].get("bank") or {}).get("release_id")
+    bank = row["document"].get("bank") or {}
+    release = bank.get("release_id")
     require(release, "CONFLICT", "This dataset version names no bank release.")
-    return [_bank_case(release, case) for case in row["document"]["cases"]]
+    return [_bank_case(release, case, bank.get("revision")) for case in row["document"]["cases"]]
 
 
-def _bank_case(release, case):
+def _bank_case(release, case, revision=None):
+    """A case's records at the bank revision it is pinned to: its own, else the dataset version's (a saved
+    dataset version pins one revision for the whole bank, not one per case)."""
     from anvil.rlgym.catalog import datasets
 
     kind = case.get("case_kind") or case.get("kind")
-    records = datasets.records(release, kind, case["case_id"], case.get("revision"))["records"]
+    at = case.get("revision", revision)
+    require(at is not None, "CONFLICT", "The case names no bank revision.")
+    records = datasets.records(release, kind, case["case_id"], at)["records"]
     return {"case_id": case["case_id"], "case_kind": kind, "records": records}
 
 
@@ -1825,7 +1830,8 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
     fmap = _by_id(ctx.c, ctx.ws, "zen_fact_maps", pin["fact_map_id"])
     pinned_case = next((c for c in (run["pins"].get("cases") or []) if c.get("case_id") == episode["case_id"]),
                        {"case_id": episode["case_id"], "case_kind": episode["case_kind"]})
-    case = (load_case or (lambda c: _bank_case(run["pins"]["bank"]["release_id"], c)))(
+    case = (load_case or (lambda c: _bank_case(run["pins"]["bank"]["release_id"], c,
+                                               run["pins"]["bank"].get("revision"))))(
         {**pinned_case, "case_kind": episode["case_kind"]})
     settled = {(r["step"], r["rule_key"]): r["met"] for r in ctx.c.execute(
         "SELECT step, rule_key, met FROM catalog.zen_judge_settlements WHERE workspace_id=%s AND episode_id=%s",
