@@ -1283,8 +1283,8 @@
    "allowed_values": [
     "close"
    ],
-   "availability": "case_data",
-   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record. The agent's own action or conclusion, not case data (owner, 20 Dec 2026)."
   },
   {
    "id": "le_keep_open_request",
@@ -1311,8 +1311,8 @@
    "id": "needs_documentary_proof",
    "label": "Needs documentary proof",
    "type": "boolean",
-   "availability": "case_data",
-   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record. The agent's own action or conclusion, not case data (owner, 20 Dec 2026)."
   },
   {
    "id": "no_apparent_lawful_purpose",
@@ -1360,8 +1360,8 @@
    "id": "potential_structuring",
    "label": "Potential structuring",
    "type": "boolean",
-   "availability": "case_data",
-   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record. The agent's own action or conclusion, not case data (owner, 20 Dec 2026)."
   },
   {
    "id": "private_banking_non_us_1m",
@@ -1571,8 +1571,8 @@
    "id": "unexplained_corridor_change",
    "label": "Unexplained corridor change",
    "type": "boolean",
-   "availability": "case_data",
-   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record. The agent's own action or conclusion, not case data (owner, 20 Dec 2026)."
   },
   {
    "id": "w8_age_years",
@@ -1585,8 +1585,8 @@
    "id": "address_discrepancy_resolved",
    "label": "Address discrepancy resolved",
    "type": "boolean",
-   "availability": "case_data",
-   "description": "What the case data shows; the canonical-model field is still to be mapped."
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record. The agent's own action or conclusion, not case data (owner, 20 Dec 2026)."
   },
   {
    "id": "address_is_residential_or_business_street",
@@ -2370,8 +2370,8 @@
    "allowed_values": [
     "vp_or_above"
    ],
-   "availability": "case_data",
-   "description": "What the case data shows; the canonical-model field is still to be mapped."
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record. The agent's own action or conclusion, not case data (owner, 20 Dec 2026)."
   },
   {
    "id": "authority_document_executed",
@@ -2384,8 +2384,8 @@
    "id": "backup_withholding_applied",
    "label": "Backup withholding applied",
    "type": "boolean",
-   "availability": "case_data",
-   "description": "What the case data shows; the canonical-model field is still to be mapped."
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record. The agent's own action or conclusion, not case data (owner, 20 Dec 2026)."
   },
   {
    "id": "bank_314b_registered",
@@ -2440,8 +2440,8 @@
    "id": "boi_variance_escalated",
    "label": "Boi variance escalated",
    "type": "boolean",
-   "availability": "case_data",
-   "description": "What the case data shows; the canonical-model field is still to be mapped."
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record. The agent's own action or conclusion, not case data (owner, 20 Dec 2026)."
   },
   {
    "id": "bsa_officer_authorised",
@@ -2840,8 +2840,8 @@
    "id": "executive_and_bsa_approval",
    "label": "Executive and bsa approval",
    "type": "boolean",
-   "availability": "case_data",
-   "description": "What the case data shows; the canonical-model field is still to be mapped."
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record. The agent's own action or conclusion, not case data (owner, 20 Dec 2026)."
   },
   {
    "id": "exempt_flows_monitored",
@@ -2861,8 +2861,8 @@
     "irs_teos",
     "sec_iapd"
    ],
-   "availability": "case_data",
-   "description": "What the case data shows; the canonical-model field is still to be mapped."
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record. The agent's own action or conclusion, not case data (owner, 20 Dec 2026)."
   },
   {
    "id": "expected_cash_use",
@@ -4107,8 +4107,8 @@
    "id": "registry_pulled_directly",
    "label": "Registry pulled directly",
    "type": "boolean",
-   "availability": "case_data",
-   "description": "What the case data shows; the canonical-model field is still to be mapped."
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record. The agent's own action or conclusion, not case data (owner, 20 Dec 2026)."
   },
   {
    "id": "registry_status",

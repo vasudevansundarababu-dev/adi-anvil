@@ -575,9 +575,62 @@ def _bank_case(release, case):
     return {"case_id": case["case_id"], "case_kind": kind, "records": records}
 
 
-def _case_inputs(intake, fmap, cases, evaluate=None):
+def _status_scope(intake, plan, fmap):
+    """The case-data rules a rule-status fact is worked out over: the plan's case rules that read no rule-status fact,
+    directly or through a derived fact (so none depends on itself)."""
+    computed = set(facts.rule_status_entries(fmap))
+    rules = {r.key: r for r in intake.rules}
+    keys = [k for k in dict.fromkeys(plan_keys(plan)) if k in rules and rules[k].kind == "case"]
+    return [k for k in keys if not computed & set(_reads(intake, rules[k]))]
+
+
+def _reads(intake, rule):
+    from anvil.rlgym.zen_grading import predicate as P
+
+    seen, todo = set(), list(rule.facts)
+    while todo:
+        fact = todo.pop()
+        if fact in seen:
+            continue
+        seen.add(fact)
+        item = (intake.derived or {}).get(fact)
+        if item:
+            todo += P.facts_of(item["definition"])
+    return seen
+
+
+def rule_status_facts(intake, plan, fmap, run_zen, unmapped=frozenset()):
+    """A step for _case_inputs: sets each rule-status fact from the case rules' expected statuses (one ZEN run)."""
+    entries = facts.rule_status_entries(fmap)
+    if not entries or plan is None or run_zen is None:
+        return None
+    scope = _status_scope(intake, plan, fmap)
+    rules = {r.key: r for r in intake.rules}
+    only = {"steps": [{"key": "rule-statuses", "rules": scope, "finding": {"rules": [], "otherwise": None},
+                       "outcome": True}]}
+
+    def apply(items):
+        exp = grader.expected(only, rules, intake.catalog, items, run_zen, many=intake.many, with_episode=False,
+                              unmapped=set(unmapped))
+        for item in items:
+            statuses = {k: v["status"] for k, v in exp[item["case_id"]]["rules"].items()}
+            for fact, entry in entries.items():
+                value = facts.rule_status_value(entry, statuses)
+                for target in [item["facts"], *(item.get("parties") or [])]:
+                    if value is None:
+                        target.pop(fact, None)
+                    else:
+                        target[fact] = value
+        return True
+
+    return apply
+
+
+def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None):
     """Each case's facts: the map's fields, derivations and Setup values, then its derived facts in dependency order
-    (expressions and the library's own definitions). With a party collection named in the map, also once per party."""
+    (expressions and the library's own definitions). With a party collection named in the map, also once per party.
+    `statuses` (rule_status_facts) then sets the facts worked out over the case rules' results, and the derived facts
+    are worked out again so those that read them see them."""
     out, resolving = [], []
     collection = fmap.get("party_collection")
     for case in cases:
@@ -607,6 +660,8 @@ def _case_inputs(intake, fmap, cases, evaluate=None):
                 resolving.append({"facts": party_facts, "context": {"records": narrowed}})
         out.append(item)
     facts.resolve(fmap, intake.catalog, resolving, derived=intake.derived, evaluate=evaluate)
+    if statuses is not None and statuses(out):
+        facts.resolve(fmap, intake.catalog, resolving, derived=intake.derived, evaluate=evaluate)
     return out
 
 
@@ -614,7 +669,8 @@ def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CO
     """Solvability, row coverage and the constant-answer check for a list of cases (pure but for ZEN)."""
     rules = {r.key: r for r in intake.rules}
     unmapped = _unmapped(intake, plan, fmap)
-    items = _case_inputs(intake, fmap, cases, getattr(run_zen, "expressions", None))
+    items = _case_inputs(intake, fmap, cases, getattr(run_zen, "expressions", None),
+                         rule_status_facts(intake, plan, fmap, run_zen, unmapped))
     exp = grader.expected(plan, rules, intake.catalog, items, run_zen, many=intake.many, unmapped=set(unmapped))
     for item in items:
         exp[item["case_id"]]["fact_errors"] = item.get("fact_errors") or []
@@ -1371,7 +1427,8 @@ def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, 
     then the agent's records item by item, rolled up by grade_v4_case. A rule whose facts have no source in the
     fact map is not scored."""
     rules = {r.key: r for r in intake.rules}
-    item = _case_inputs(intake, fmap, [case], getattr(run_zen, "expressions", None))[0]
+    item = _case_inputs(intake, fmap, [case], getattr(run_zen, "expressions", None),
+                        rule_status_facts(intake, plan, fmap, run_zen, _unmapped(intake, plan, fmap)))[0]
     episode = facts.episode_facts(fmap, intake.catalog, records_by_step, trace)
     # Run facts written as expressions (e.g. hours between two trace events) see the run and the case's facts.
     run_item = {"facts": {**item["facts"], **episode}, "context": {"trace": trace or {}, "steps": records_by_step or {}}}

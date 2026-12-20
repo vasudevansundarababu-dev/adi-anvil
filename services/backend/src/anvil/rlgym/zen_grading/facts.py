@@ -25,6 +25,12 @@ is read once per party, on the party's own rows, as the top-level `party` block 
 A fact the map cannot source may be listed under `not_mapped` with its reason: it is still unmapped (and still
 blocks), and the reason is shown with the gap.
 
+`{"from": "rule_statuses", "method": "any", "status": [<status>, ...], "scope": "case_rules"}` is a fact the grader
+works out over the case's own rule results, as the library defines it (e.g. "a material concern remains: any
+applicable rule is not satisfied"): true when any of the plan's case-data rules has one of the statuses. Rules that
+read such a fact, directly or through a derived fact, are left out of the scope, so it never depends on itself, and
+it never reads the agent's run.
+
 A fact with no entry is unmapped. An unmapped fact that a graded rule needs blocks Make evals ready.
 """
 
@@ -32,8 +38,9 @@ import math
 import re
 from datetime import date, datetime
 
-SOURCES = ("field", "derivation", "setup", "step_record", "trace", "expression", "path", "expr")
-CASE_SOURCES = ("field", "derivation", "setup", "expression", "path", "expr")
+SOURCES = ("field", "derivation", "setup", "step_record", "trace", "expression", "path", "expr", "rule_statuses")
+CASE_SOURCES = ("field", "derivation", "setup", "expression", "path", "expr", "rule_statuses")
+RULE_STATUSES = ("satisfied", "not_satisfied", "not_applicable", "missing_information")
 EPISODE_SOURCES = ("step_record", "trace", "setup", "expression")
 
 
@@ -255,6 +262,12 @@ def check_map(fact_map, catalog, derived=None):
             problems += [{"fact": fact, "problem": p} for p in check_path(entry)]
         if source == "expr":
             problems += [{"fact": fact, "problem": p} for p in _check_expr(entry.get("expr"))]
+        if source == "rule_statuses":
+            wanted = entry.get("status")
+            if (entry.get("method") != "any" or entry.get("scope") != "case_rules" or not isinstance(wanted, list)
+                    or not wanted or not set(wanted) <= set(RULE_STATUSES)):
+                problems.append({"fact": fact, "problem": "A rule-status fact is {method: any, scope: case_rules, "
+                                                          "status: [" + ", ".join(RULE_STATUSES) + "]}."})
         if entry.get("party") and source in CASE_SOURCES and party_shape(fact_map) is None:
             problems.append({"fact": fact, "problem": "A party fact needs the map's party block: the collection that "
                                                       "holds a case's parties, its key and the rows linked to it."})
@@ -345,6 +358,20 @@ def by_party(fact_map, catalog, records, *, errors=None):
         own = case_facts(fact_map, catalog, view, errors=errors, entries=lambda e: e.get("party"))
         parties.append(({**case, **own}, view))  # a party's facts with the case's, so derived facts see both
     return dict(parties[0][0]), parties
+
+
+def rule_status_entries(fact_map):
+    return {f: e for f, e in (fact_map.get("facts") or {}).items()
+            if isinstance(e, dict) and e.get("from") == "rule_statuses"}
+
+
+def rule_status_value(entry, statuses):
+    """The fact over the case rules' statuses ({rule: status}): true when any has a wanted status; unknown (None) when
+    none has and a rule the fact map cannot feed yet might."""
+    found = set(statuses.values())
+    if found & set(entry["status"]):
+        return True
+    return None if "unmapped" in found else False
 
 
 def unmapped(fact_map, needed, derived=None):

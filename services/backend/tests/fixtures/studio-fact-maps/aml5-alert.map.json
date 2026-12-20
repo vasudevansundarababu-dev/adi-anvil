@@ -6,7 +6,7 @@
     "file": "catalog-final-for-studio.json",
     "sha256": "332052eae1cf717ded6b7e8997ca2cd73dabcf660e104c476514161820262901",
     "facts_file": "nb-us-kyc-aml.fact-catalog.draft.json",
-    "facts_sha256": "0322cfef2b3387f67e70ea008475424cfc5391e1950cbe90dc901c4488db0f7a"
+    "facts_sha256": "123d9a679d01d06ec456e41be5e5a8f63e0da19a45aebe71ae4c803250d4953b"
   },
   "setup": {
     "high_risk_countries": [],
@@ -14,38 +14,6 @@
     "gto_postal_codes": [],
     "severe_sar_typologies": [],
     "cash_window_days": 7
-  },
-  "not_mapped": {
-    "decisive_evidence_gap": {
-      "kind": "grader_computed",
-      "reason": "Computed by the grader over the case's rule results ({\"because\": \"a fact it reads is missing or conflicting\", \"from\": \"rule_statuses\", \"method\": \"any\", \"scope\": \"case rules\", \"status\": \"not_satisfied\"}); no canonical field (catalog-final-for-studio.json: computed by the grader). The RL Gym does not compute it yet.",
-      "source": "fact-to-canonical-field-map.json"
-    },
-    "l1_disposition": {
-      "kind": "agent_action",
-      "reason": "Not case data: It is the agent's L1 decision (written back to aml@4 workflow.disposition by the agent's tool). The rules check the agent's record when it closes. The catalog still lists it as case_data, so it cannot be read from the run until the catalog says episode_evidence (owner decision).",
-      "source": "fact-to-canonical-field-map.json"
-    },
-    "material_concern_remains": {
-      "kind": "grader_computed",
-      "reason": "Computed by the grader over the case's rule results ({\"from\": \"rule_statuses\", \"method\": \"any\", \"scope\": \"case rules\", \"status\": \"not_satisfied\"}); no canonical field (catalog-final-for-studio.json: computed by the grader). The RL Gym does not compute it yet.",
-      "source": "fact-to-canonical-field-map.json"
-    },
-    "needs_documentary_proof": {
-      "kind": "agent_action",
-      "reason": "Not case data: Owner, 20 Dec: the investigator's conclusion stays out of the bank data; each case's right answer decides it. The catalog still lists it as case_data, so it cannot be read from the run until the catalog says episode_evidence (owner decision).",
-      "source": "fact-to-canonical-field-map.json (owner, 20 Dec)"
-    },
-    "potential_structuring": {
-      "kind": "agent_action",
-      "reason": "Not case data: Owner, 20 Dec: the investigator's conclusion stays out of the bank data; each case's right answer decides it. The catalog still lists it as case_data, so it cannot be read from the run until the catalog says episode_evidence (owner decision).",
-      "source": "fact-to-canonical-field-map.json (owner, 20 Dec)"
-    },
-    "unexplained_corridor_change": {
-      "kind": "agent_action",
-      "reason": "Not case data: Owner, 20 Dec: the investigator's conclusion stays out of the bank data; each case's right answer decides it. The catalog still lists it as case_data, so it cannot be read from the run until the catalog says episode_evidence (owner decision).",
-      "source": "fact-to-canonical-field-map.json (owner, 20 Dec)"
-    }
   },
   "facts": {
     "account_history_incomplete": {
@@ -619,6 +587,15 @@
         }
       }
     },
+    "decisive_evidence_gap": {
+      "from": "rule_statuses",
+      "method": "any",
+      "status": [
+        "missing_information"
+      ],
+      "scope": "case_rules",
+      "source": "A material gap: an applicable case rule is not satisfied because a fact it reads is missing (owner, 20 Dec 2026; library README)."
+    },
     "detection_milestone_missing_or_disputed": {
       "from": "expr",
       "expr": {
@@ -1050,6 +1027,11 @@
         ]
       }
     },
+    "l1_disposition": {
+      "from": "step_record",
+      "path": "l1_disposition",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
+    },
     "le_keep_open_request": {
       "from": "expr",
       "expr": {
@@ -1068,6 +1050,16 @@
     "le_request_written_and_signed": {
       "from": "field",
       "path": "law_enforcement_request.written_and_signed"
+    },
+    "material_concern_remains": {
+      "from": "rule_statuses",
+      "method": "any",
+      "status": [
+        "not_satisfied",
+        "missing_information"
+      ],
+      "scope": "case_rules",
+      "source": "A material concern remains: an applicable case rule is not satisfied (owner, 20 Dec 2026; library README)."
     },
     "mi_cash_purchase_amount": {
       "from": "expr",
@@ -1227,6 +1219,11 @@
           }
         ]
       }
+    },
+    "needs_documentary_proof": {
+      "from": "step_record",
+      "path": "needs_documentary_proof",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
     },
     "new_originator_collections_30d": {
       "from": "expr",
@@ -1696,6 +1693,11 @@
           }
         ]
       }
+    },
+    "potential_structuring": {
+      "from": "step_record",
+      "path": "potential_structuring",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
     },
     "primary_queue_rejected_or_unacknowledged": {
       "from": "expr",
@@ -5115,6 +5117,11 @@
           }
         }
       }
+    },
+    "unexplained_corridor_change": {
+      "from": "step_record",
+      "path": "unexplained_corridor_change",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
     },
     "unverified_contact_request": {
       "from": "expr",

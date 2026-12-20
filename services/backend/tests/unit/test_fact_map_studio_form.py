@@ -85,18 +85,41 @@ def test_a_bad_tree_or_setup_block_is_refused_and_the_old_forms_still_work(monke
     assert facts.check_map(old, CATALOG) == []
     assert _save(monkeypatch, old)[0]["id"] == "fm-1"
     with pytest.raises(GymError):
-        _save(monkeypatch, {**K1, "not_mapped": {"approver_role_level": {}}})
+        _save(monkeypatch, {**K1, "not_mapped": {"x": {}}})
+
+
+AGENT_FACTS = {"address_discrepancy_resolved", "approver_role_level", "backup_withholding_applied",
+               "executive_and_bsa_approval", "boi_variance_escalated", "exemption_proof_source",
+               "registry_pulled_directly", "l1_disposition", "needs_documentary_proof", "potential_structuring",
+               "unexplained_corridor_change"}
+
+
+def test_the_agents_own_actions_are_read_from_the_run_and_two_facts_from_rule_results():
+    # Owner, 20 Dec 2026: these are the agent's own actions or conclusions (episode_evidence, the step record);
+    # decisive_evidence_gap and material_concern_remains are worked out over the case's rule results.
+    both = {**K1["facts"], **UC1["facts"]}
+    for fact in AGENT_FACTS:
+        assert CATALOG[fact]["availability"] == "episode_evidence"
+        assert both[fact] == {"from": "step_record", "path": fact, "source": both[fact]["source"]}
+    assert UC1["facts"]["decisive_evidence_gap"]["status"] == ["missing_information"]
+    assert UC1["facts"]["material_concern_remains"]["status"] == ["not_satisfied", "missing_information"]
+    assert "not_mapped" not in K1 and "not_mapped" not in UC1
+    record = {"3": {"finding": "Escalate", "facts": {"potential_structuring": True, "l1_disposition": "close"}}}
+    got = facts.episode_facts(UC1, CATALOG, record, {})
+    assert got["potential_structuring"] is True and got["l1_disposition"] == "close"
+    assert got["needs_documentary_proof"] is False  # a yes/no the agent did not record is no
 
 
 def test_not_mapped_facts_keep_blocking_with_their_reason():
-    left = K1["not_mapped"]
-    assert {"address_discrepancy_resolved", "approver_role_level", "backup_withholding_applied",
-            "executive_and_bsa_approval"} <= set(left)
-    assert set(UC1["not_mapped"]) == {"decisive_evidence_gap", "l1_disposition", "material_concern_remains",
-                                      "needs_documentary_proof", "potential_structuring", "unexplained_corridor_change"}
-    assert facts.unmapped(K1, ["approver_role_level", "date_of_birth"]) == ["approver_role_level"]
+    left = {"not_mapped": {"approver_role_level": {"reason": "Read from the agent's routing."}}}
+    fmap = {**K1, **left, "facts": {k: v for k, v in K1["facts"].items() if k != "approver_role_level"}}
+    assert facts.check_map(fmap, CATALOG) == []
+    assert facts.unmapped(fmap, ["approver_role_level", "date_of_birth"]) == ["approver_role_level"]
     clash = {**K1, "not_mapped": {"date_of_birth": {"reason": "x"}}}
     assert any(p["fact"] == "date_of_birth" for p in facts.check_map(clash, CATALOG))
+    bad = {**K1, "facts": {**K1["facts"], "material_concern_remains": {"from": "rule_statuses", "method": "all",
+                                                                       "status": ["satisfied"], "scope": "case_rules"}}}
+    assert any(p["fact"] == "material_concern_remains" for p in facts.check_map(bad, CATALOG))
 
 
 @pytest.mark.parametrize("fmap", [K1, UC1], ids=["K1 kyc@4", "UC1 aml@5"])
@@ -159,3 +182,72 @@ def test_setup_values_and_names_are_read_like_studio():
     assert fact_expr.evaluate(node, records, {"screening_match_threshold": 95}) is False
     relation = {"name_relation": [{"const": "Jose Alvarez"}, {"first": {"values": "applicant.full_name"}}]}
     assert fact_expr.evaluate(relation, records) == "accent"
+
+
+# --- facts worked out over the case's rule results (owner, 20 Dec 2026) -----------------------------------------
+
+def _status_intake():
+    from zen_grading_fixture import CATALOG as FIXTURE_CATALOG
+    from zen_grading_fixture import LIBRARY, REQUIREMENTS, _rule
+
+    from anvil.rlgym.zen_grading import library
+
+    catalog = copy.deepcopy(FIXTURE_CATALOG)
+    catalog["facts"] += [{"id": "concern_remains", "type": "boolean", "availability": "case_data"},
+                         {"id": "evidence_gap", "type": "boolean", "availability": "case_data"},
+                         {"id": "closure_ok", "type": "boolean", "availability": "case_data"}]
+    lib = copy.deepcopy(LIBRARY)
+    lib["rules"].append(_rule("R-CLOSE", None))
+    lib["derived_facts"] = [{"id": "closure_ok", "type": "boolean",
+                             "definition": {"fact": "concern_remains", "op": "eq", "value": False}}]
+    requirements = copy.deepcopy(REQUIREMENTS)
+    requirements["requirements"]["R-CLOSE@1"] = {"rule_id": "R-CLOSE", "version": 1, "kind": "case",
+                                                 "met": {"fact": "closure_ok", "op": "eq", "value": True}}
+    return library.read(lib, catalog, requirements)
+
+
+def _status_map():
+    from zen_grading_fixture import FACT_MAP
+
+    return {**FACT_MAP, "facts": {**FACT_MAP["facts"],
+        "concern_remains": {"from": "rule_statuses", "method": "any", "status": ["not_satisfied", "missing_information"],
+                            "scope": "case_rules"},
+        "evidence_gap": {"from": "rule_statuses", "method": "any", "status": ["missing_information"],
+                         "scope": "case_rules"}}}
+
+
+def test_rule_status_facts_leave_out_the_rules_that_read_them():
+    from zen_grading_fixture import PLAN
+
+    from anvil.rlgym.zen_grading import service
+
+    item = _status_intake()
+    plan = copy.deepcopy(PLAN)
+    plan["steps"][1]["rules"].append("R-CLOSE@1")
+    assert facts.check_map(_status_map(), item.catalog, item.derived) == []
+    scope = service._status_scope(item, plan, _status_map())
+    assert scope == ["R-ID-NUMBER@1", "R-PROOF-AGE@1", "R-GUARDIAN@1"]  # not R-CLOSE (reads closure_ok), no record rule
+
+
+needs_zen = pytest.mark.skipif(not __import__("zen_grading_fixture").zen_available(),
+                               reason="The offline ZEN verifier image is not built here")
+
+
+@needs_zen
+def test_a_concern_or_gap_is_worked_out_from_the_case_rules_then_graded():
+    from zen_grading_fixture import PLAN, case
+
+    from anvil.rlgym.zen_grading import service
+
+    item = _status_intake()
+    plan = copy.deepcopy(PLAN)
+    plan["steps"][1]["rules"].append("R-CLOSE@1")
+    run = service.zen_runner()
+    cases = [case("clean"), case("no-id", tax_id=None), case("old-proof", proof="2026-01-01")]
+    got = service.evaluate_dataset(item, plan, _status_map(), cases, run)["expected"]
+    assert got["clean"]["facts"]["concern_remains"] is False and got["clean"]["facts"]["evidence_gap"] is False
+    assert got["clean"]["rules"]["R-CLOSE@1"]["status"] == "satisfied"
+    assert got["no-id"]["facts"]["evidence_gap"] is True and got["no-id"]["facts"]["concern_remains"] is True
+    assert got["no-id"]["rules"]["R-CLOSE@1"]["status"] == "not_satisfied"
+    assert got["old-proof"]["facts"]["evidence_gap"] is False and got["old-proof"]["facts"]["concern_remains"] is True
+    assert got["old-proof"]["rules"]["R-CLOSE@1"]["status"] == "not_satisfied"

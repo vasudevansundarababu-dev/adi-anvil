@@ -6,7 +6,7 @@
     "file": "catalog-final-for-studio.json",
     "sha256": "332052eae1cf717ded6b7e8997ca2cd73dabcf660e104c476514161820262901",
     "facts_file": "nb-us-kyc-aml.fact-catalog.draft.json",
-    "facts_sha256": "442cb47202edd9aac4f7ac21c2b88e5dd0285cd1f8d698d18826d61704e0273e"
+    "facts_sha256": "a36c069e8131c79e708d3e7022d307471a8d2d92e887df5aab6d7aebe9b24743"
   },
   "setup": {
     "high_risk_countries": [],
@@ -31,47 +31,15 @@
       "risk_factor": "applicant_id"
     }
   },
-  "not_mapped": {
-    "address_discrepancy_resolved": {
-      "kind": "agent_action",
-      "reason": "Not case data: It records what the agent (or the person it hands to) does in the case, so it is read from the agent's actions or step record, not stored as case data. The case data is the bureau address and the application address (see bureau_address_matches). The catalog still lists it as case_data, so it cannot be read from the run until the catalog says episode_evidence (owner decision).",
-      "source": "fact-to-canonical-field-map.json"
-    },
-    "approver_role_level": {
-      "kind": "agent_action",
-      "reason": "Not case data: It is the level of the person who approves after the agent's recommendation; it is read from the agent's routing, not case data. The catalog still lists it as case_data, so it cannot be read from the run until the catalog says episode_evidence (owner decision).",
-      "source": "fact-to-canonical-field-map.json"
-    },
-    "backup_withholding_applied": {
-      "kind": "agent_action",
-      "reason": "Not case data: It records what the agent (or the person it hands to) does in the case, so it is read from the agent's actions or step record, not stored as case data. The catalog still lists it as case_data, so it cannot be read from the run until the catalog says episode_evidence (owner decision).",
-      "source": "fact-to-canonical-field-map.json"
-    },
-    "executive_and_bsa_approval": {
-      "kind": "agent_action",
-      "reason": "Not case data: It is the approval that follows the agent's recommendation; it is read from the agent's routing, not case data. The catalog still lists it as case_data, so it cannot be read from the run until the catalog says episode_evidence (owner decision).",
-      "source": "fact-to-canonical-field-map.json"
-    },
-    "boi_variance_escalated": {
-      "kind": "agent_action",
-      "reason": "Not case data: It records what the agent (or the person it hands to) does in the case, so it is read from the agent's actions or step record, not stored as case data. The catalog still lists it as case_data, so it cannot be read from the run until the catalog says episode_evidence (owner decision).",
-      "source": "fact-to-canonical-field-map.json"
-    },
-    "exemption_proof_source": {
-      "kind": "agent_action",
-      "reason": "Not case data: It records what the agent (or the person it hands to) does in the case, so it is read from the agent's actions or step record, not stored as case data. The analyst logs where the exemption was proven. The catalog still lists it as case_data, so it cannot be read from the run until the catalog says episode_evidence (owner decision).",
-      "source": "fact-to-canonical-field-map.json"
-    },
-    "registry_pulled_directly": {
-      "kind": "agent_action",
-      "reason": "Not case data: It records what the agent (or the person it hands to) does in the case, so it is read from the agent's actions or step record, not stored as case data. The catalog still lists it as case_data, so it cannot be read from the run until the catalog says episode_evidence (owner decision).",
-      "source": "fact-to-canonical-field-map.json"
-    }
-  },
   "facts": {
     "account_purpose": {
       "from": "field",
       "path": "application.stated_purpose"
+    },
+    "address_discrepancy_resolved": {
+      "from": "step_record",
+      "path": "address_discrepancy_resolved",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
     },
     "address_is_residential_or_business_street": {
       "from": "expr",
@@ -349,6 +317,11 @@
         }
       }
     },
+    "approver_role_level": {
+      "from": "step_record",
+      "path": "approver_role_level",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
+    },
     "authority_document_executed": {
       "from": "expr",
       "expr": {
@@ -364,6 +337,11 @@
           }
         }
       }
+    },
+    "backup_withholding_applied": {
+      "from": "step_record",
+      "path": "backup_withholding_applied",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
     },
     "beneficial_owners_identified": {
       "from": "expr",
@@ -434,6 +412,11 @@
           }
         ]
       }
+    },
+    "boi_variance_escalated": {
+      "from": "step_record",
+      "path": "boi_variance_escalated",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
     },
     "branch_id": {
       "from": "field",
@@ -1710,9 +1693,19 @@
         }
       }
     },
+    "executive_and_bsa_approval": {
+      "from": "step_record",
+      "path": "executive_and_bsa_approval",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
+    },
     "exemption_category": {
       "from": "field",
       "path": "entity.cdd_exemption_category"
+    },
+    "exemption_proof_source": {
+      "from": "step_record",
+      "path": "exemption_proof_source",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
     },
     "expected_cash_use": {
       "from": "field",
@@ -3778,6 +3771,11 @@
           }
         ]
       }
+    },
+    "registry_pulled_directly": {
+      "from": "step_record",
+      "path": "registry_pulled_directly",
+      "source": "The agent's step record (owner, 20 Dec 2026: the agent's own action or conclusion)."
     },
     "registry_status": {
       "from": "field",
