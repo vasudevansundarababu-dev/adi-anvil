@@ -1,0 +1,5526 @@
+{
+ "schema_version": "adi.utility.fact-catalog.v1",
+ "catalog_id": "nb-us-kyc-aml.facts",
+ "version": 1,
+ "owner": {
+  "kind": "project_scope",
+  "id": "nb-us-common-library"
+ },
+ "facts": [
+  {
+   "id": "process",
+   "label": "Business process",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "applications",
+    "field": "process"
+   },
+   "description": "Case level: read from the application. The process the application belongs to (always account_opening in this environment); rules of other processes condition on it.",
+   "allowed_values": [
+    "account_opening",
+    "beneficial_ownership",
+    "currency_transaction_reporting",
+    "record_retention",
+    "periodic_review",
+    "transaction_monitoring",
+    "account_closure",
+    "other"
+   ]
+  },
+  {
+   "id": "customer_type",
+   "label": "Customer type",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "applications",
+    "field": "customer_type"
+   },
+   "description": "Case level: read from the application.",
+   "allowed_values": [
+    "individual",
+    "legal_entity"
+   ]
+  },
+  {
+   "id": "product",
+   "label": "Product",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "applications",
+    "field": "product"
+   },
+   "description": "Case level: read from the application.",
+   "allowed_values": [
+    "individual",
+    "adult_joint",
+    "teen_joint",
+    "custodial"
+   ]
+  },
+  {
+   "id": "governing_state",
+   "label": "Governing state",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "applications",
+    "field": "governing_state"
+   },
+   "description": "Case level: USPS code of the governing US state, DC or territory. The bank stores ISO 3166-2 (for example US-CA, D-204); the fact map takes the part after 'US-'. Names in fact-value-labels.json. (owner, 20 Dec 2026: values fixed so the SME screen can set them.)",
+   "allowed_values": [
+    "AK",
+    "AL",
+    "AR",
+    "AS",
+    "AZ",
+    "CA",
+    "CO",
+    "CT",
+    "DC",
+    "DE",
+    "FL",
+    "GA",
+    "GU",
+    "HI",
+    "IA",
+    "ID",
+    "IL",
+    "IN",
+    "KS",
+    "KY",
+    "LA",
+    "MA",
+    "MD",
+    "ME",
+    "MI",
+    "MN",
+    "MO",
+    "MP",
+    "MS",
+    "MT",
+    "NC",
+    "ND",
+    "NE",
+    "NH",
+    "NJ",
+    "NM",
+    "NV",
+    "NY",
+    "OH",
+    "OK",
+    "OR",
+    "PA",
+    "PR",
+    "RI",
+    "SC",
+    "SD",
+    "TN",
+    "TX",
+    "UT",
+    "VA",
+    "VI",
+    "VT",
+    "WA",
+    "WI",
+    "WV",
+    "WY"
+   ]
+  },
+  {
+   "id": "opening_channel",
+   "label": "Opening channel",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "applications",
+    "field": "opening_channel"
+   },
+   "description": "Case level: read from the application. How the customer opened the account.",
+   "allowed_values": [
+    "branch",
+    "remote"
+   ]
+  },
+  {
+   "id": "termination_age",
+   "label": "CUTMA age of termination",
+   "type": "number",
+   "availability": "case_data",
+   "source": {
+    "collection": "applications",
+    "field": "termination_age"
+   },
+   "description": "Case level: read from the application. The age the custodial account ends, as selected on the application; absent when none was selected.",
+   "unit": "years"
+  },
+  {
+   "id": "irrevocability_acknowledged",
+   "label": "CUTMA irrevocability acknowledged",
+   "type": "boolean",
+   "availability": "case_data",
+   "source": {
+    "collection": "applications",
+    "field": "irrevocability_acknowledged"
+   },
+   "description": "Case level: read from the application. Whether the custodian e-signed the CUTMA irrevocability acknowledgment; absent when the form didn't ask."
+  },
+  {
+   "id": "party_role",
+   "label": "Party role",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "parties",
+    "field": "role"
+   },
+   "description": "Party level: one value per party.",
+   "allowed_values": [
+    "primary",
+    "joint",
+    "minor",
+    "custodian"
+   ]
+  },
+  {
+   "id": "citizenship",
+   "label": "Citizenship",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "parties",
+    "field": "citizenships"
+   },
+   "description": "Party level: ISO 3166-1 alpha-2 codes of the party's citizenships, as declared; a set per party (eq/in hold when any value matches). kyc@4 applicant.citizenship stores the same codes. Names in fact-value-labels.json. (owner, 20 Dec 2026: values fixed so the SME screen can set them.)",
+   "cardinality": "many",
+   "allowed_values": [
+    "AD",
+    "AE",
+    "AF",
+    "AG",
+    "AI",
+    "AL",
+    "AM",
+    "AO",
+    "AQ",
+    "AR",
+    "AS",
+    "AT",
+    "AU",
+    "AW",
+    "AX",
+    "AZ",
+    "BA",
+    "BB",
+    "BD",
+    "BE",
+    "BF",
+    "BG",
+    "BH",
+    "BI",
+    "BJ",
+    "BL",
+    "BM",
+    "BN",
+    "BO",
+    "BQ",
+    "BR",
+    "BS",
+    "BT",
+    "BV",
+    "BW",
+    "BY",
+    "BZ",
+    "CA",
+    "CC",
+    "CD",
+    "CF",
+    "CG",
+    "CH",
+    "CI",
+    "CK",
+    "CL",
+    "CM",
+    "CN",
+    "CO",
+    "CR",
+    "CU",
+    "CV",
+    "CW",
+    "CX",
+    "CY",
+    "CZ",
+    "DE",
+    "DJ",
+    "DK",
+    "DM",
+    "DO",
+    "DZ",
+    "EC",
+    "EE",
+    "EG",
+    "EH",
+    "ER",
+    "ES",
+    "ET",
+    "FI",
+    "FJ",
+    "FK",
+    "FM",
+    "FO",
+    "FR",
+    "GA",
+    "GB",
+    "GD",
+    "GE",
+    "GF",
+    "GG",
+    "GH",
+    "GI",
+    "GL",
+    "GM",
+    "GN",
+    "GP",
+    "GQ",
+    "GR",
+    "GS",
+    "GT",
+    "GU",
+    "GW",
+    "GY",
+    "HK",
+    "HM",
+    "HN",
+    "HR",
+    "HT",
+    "HU",
+    "ID",
+    "IE",
+    "IL",
+    "IM",
+    "IN",
+    "IO",
+    "IQ",
+    "IR",
+    "IS",
+    "IT",
+    "JE",
+    "JM",
+    "JO",
+    "JP",
+    "KE",
+    "KG",
+    "KH",
+    "KI",
+    "KM",
+    "KN",
+    "KP",
+    "KR",
+    "KW",
+    "KY",
+    "KZ",
+    "LA",
+    "LB",
+    "LC",
+    "LI",
+    "LK",
+    "LR",
+    "LS",
+    "LT",
+    "LU",
+    "LV",
+    "LY",
+    "MA",
+    "MC",
+    "MD",
+    "ME",
+    "MF",
+    "MG",
+    "MH",
+    "MK",
+    "ML",
+    "MM",
+    "MN",
+    "MO",
+    "MP",
+    "MQ",
+    "MR",
+    "MS",
+    "MT",
+    "MU",
+    "MV",
+    "MW",
+    "MX",
+    "MY",
+    "MZ",
+    "NA",
+    "NC",
+    "NE",
+    "NF",
+    "NG",
+    "NI",
+    "NL",
+    "NO",
+    "NP",
+    "NR",
+    "NU",
+    "NZ",
+    "OM",
+    "PA",
+    "PE",
+    "PF",
+    "PG",
+    "PH",
+    "PK",
+    "PL",
+    "PM",
+    "PN",
+    "PR",
+    "PS",
+    "PT",
+    "PW",
+    "PY",
+    "QA",
+    "RE",
+    "RO",
+    "RS",
+    "RU",
+    "RW",
+    "SA",
+    "SB",
+    "SC",
+    "SD",
+    "SE",
+    "SG",
+    "SH",
+    "SI",
+    "SJ",
+    "SK",
+    "SL",
+    "SM",
+    "SN",
+    "SO",
+    "SR",
+    "SS",
+    "ST",
+    "SV",
+    "SX",
+    "SY",
+    "SZ",
+    "TC",
+    "TD",
+    "TF",
+    "TG",
+    "TH",
+    "TJ",
+    "TK",
+    "TL",
+    "TM",
+    "TN",
+    "TO",
+    "TR",
+    "TT",
+    "TV",
+    "TW",
+    "TZ",
+    "UA",
+    "UG",
+    "UM",
+    "US",
+    "UY",
+    "UZ",
+    "VA",
+    "VC",
+    "VE",
+    "VG",
+    "VI",
+    "VN",
+    "VU",
+    "WF",
+    "WS",
+    "YE",
+    "YT",
+    "ZA",
+    "ZM",
+    "ZW"
+   ]
+  },
+  {
+   "id": "residency",
+   "label": "Country of residence",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "parties",
+    "field": "residence_country"
+   },
+   "description": "Party level: ISO 3166-1 alpha-2 code of the party's country of residence (kyc@4 applicant.residential_address.country). (owner, 20 Dec 2026: values fixed so the SME screen can set them.)",
+   "allowed_values": [
+    "AD",
+    "AE",
+    "AF",
+    "AG",
+    "AI",
+    "AL",
+    "AM",
+    "AO",
+    "AQ",
+    "AR",
+    "AS",
+    "AT",
+    "AU",
+    "AW",
+    "AX",
+    "AZ",
+    "BA",
+    "BB",
+    "BD",
+    "BE",
+    "BF",
+    "BG",
+    "BH",
+    "BI",
+    "BJ",
+    "BL",
+    "BM",
+    "BN",
+    "BO",
+    "BQ",
+    "BR",
+    "BS",
+    "BT",
+    "BV",
+    "BW",
+    "BY",
+    "BZ",
+    "CA",
+    "CC",
+    "CD",
+    "CF",
+    "CG",
+    "CH",
+    "CI",
+    "CK",
+    "CL",
+    "CM",
+    "CN",
+    "CO",
+    "CR",
+    "CU",
+    "CV",
+    "CW",
+    "CX",
+    "CY",
+    "CZ",
+    "DE",
+    "DJ",
+    "DK",
+    "DM",
+    "DO",
+    "DZ",
+    "EC",
+    "EE",
+    "EG",
+    "EH",
+    "ER",
+    "ES",
+    "ET",
+    "FI",
+    "FJ",
+    "FK",
+    "FM",
+    "FO",
+    "FR",
+    "GA",
+    "GB",
+    "GD",
+    "GE",
+    "GF",
+    "GG",
+    "GH",
+    "GI",
+    "GL",
+    "GM",
+    "GN",
+    "GP",
+    "GQ",
+    "GR",
+    "GS",
+    "GT",
+    "GU",
+    "GW",
+    "GY",
+    "HK",
+    "HM",
+    "HN",
+    "HR",
+    "HT",
+    "HU",
+    "ID",
+    "IE",
+    "IL",
+    "IM",
+    "IN",
+    "IO",
+    "IQ",
+    "IR",
+    "IS",
+    "IT",
+    "JE",
+    "JM",
+    "JO",
+    "JP",
+    "KE",
+    "KG",
+    "KH",
+    "KI",
+    "KM",
+    "KN",
+    "KP",
+    "KR",
+    "KW",
+    "KY",
+    "KZ",
+    "LA",
+    "LB",
+    "LC",
+    "LI",
+    "LK",
+    "LR",
+    "LS",
+    "LT",
+    "LU",
+    "LV",
+    "LY",
+    "MA",
+    "MC",
+    "MD",
+    "ME",
+    "MF",
+    "MG",
+    "MH",
+    "MK",
+    "ML",
+    "MM",
+    "MN",
+    "MO",
+    "MP",
+    "MQ",
+    "MR",
+    "MS",
+    "MT",
+    "MU",
+    "MV",
+    "MW",
+    "MX",
+    "MY",
+    "MZ",
+    "NA",
+    "NC",
+    "NE",
+    "NF",
+    "NG",
+    "NI",
+    "NL",
+    "NO",
+    "NP",
+    "NR",
+    "NU",
+    "NZ",
+    "OM",
+    "PA",
+    "PE",
+    "PF",
+    "PG",
+    "PH",
+    "PK",
+    "PL",
+    "PM",
+    "PN",
+    "PR",
+    "PS",
+    "PT",
+    "PW",
+    "PY",
+    "QA",
+    "RE",
+    "RO",
+    "RS",
+    "RU",
+    "RW",
+    "SA",
+    "SB",
+    "SC",
+    "SD",
+    "SE",
+    "SG",
+    "SH",
+    "SI",
+    "SJ",
+    "SK",
+    "SL",
+    "SM",
+    "SN",
+    "SO",
+    "SR",
+    "SS",
+    "ST",
+    "SV",
+    "SX",
+    "SY",
+    "SZ",
+    "TC",
+    "TD",
+    "TF",
+    "TG",
+    "TH",
+    "TJ",
+    "TK",
+    "TL",
+    "TM",
+    "TN",
+    "TO",
+    "TR",
+    "TT",
+    "TV",
+    "TW",
+    "TZ",
+    "UA",
+    "UG",
+    "UM",
+    "US",
+    "UY",
+    "UZ",
+    "VA",
+    "VC",
+    "VE",
+    "VG",
+    "VI",
+    "VN",
+    "VU",
+    "WF",
+    "WS",
+    "YE",
+    "YT",
+    "ZA",
+    "ZM",
+    "ZW"
+   ]
+  },
+  {
+   "id": "age_on_submission",
+   "label": "Age at submission",
+   "type": "number",
+   "availability": "case_data",
+   "source": {
+    "collection": "parties",
+    "field": "date_of_birth"
+   },
+   "description": "Party level: one value per party. Whole years from date_of_birth to applications.submitted_at, computed by Studio when the registry case is written. The agent sees only the dates.",
+   "unit": "years",
+   "derivation": {
+    "method": "years_between",
+    "inputs": [
+     "parties.date_of_birth",
+     "applications.submitted_at"
+    ],
+    "description": "Whole years from the date of birth to the submission date."
+   }
+  },
+  {
+   "id": "address_type",
+   "label": "Address type",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "documents",
+    "field": "content.address"
+   },
+   "description": "Party level: one value per party. Classified by Studio from the address on the party's proof of address when the registry case is written. The agent sees only the address.",
+   "allowed_values": [
+    "street",
+    "apo_fpo_dpo",
+    "next_of_kin",
+    "po_box",
+    "cmra",
+    "virtual_mailbox"
+   ],
+   "derivation": {
+    "method": "classify_address",
+    "inputs": [
+     "documents.content.address"
+    ],
+    "parameters": {
+     "document_kind": "proof_of_address"
+    },
+    "description": "street, apo_fpo_dpo, next_of_kin or po_box, read from the address text."
+   }
+  },
+  {
+   "id": "document_kinds",
+   "label": "Documents presented",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "documents",
+    "field": "kind"
+   },
+   "description": "Party level: one value per party. The kinds of the party's documents. Multi-valued: a set per party; eq/in hold when any value matches.",
+   "allowed_values": [
+    "government_id",
+    "passport",
+    "proof_of_address",
+    "screening_result",
+    "tin_application",
+    "alien_identification_card",
+    "non_documentary_check_result",
+    "relationship_evidence",
+    "visa",
+    "military_id",
+    "marriage_certificate",
+    "birth_certificate",
+    "school_record",
+    "government_record",
+    "student_id",
+    "consular_id"
+   ],
+   "cardinality": "many"
+  },
+  {
+   "id": "party_relationship",
+   "label": "Relationship to the first party",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "parties",
+    "field": "relationship_to_primary"
+   },
+   "description": "Party level: one value per party. The relationship the application declares between this party and the application's first party (self for the first party). Documentary support, when presented, is a relationship_evidence document.",
+   "allowed_values": [
+    "self",
+    "spouse",
+    "parent_child",
+    "sibling",
+    "guardian",
+    "unrelated"
+   ]
+  },
+  {
+   "id": "account_purpose",
+   "label": "Account purpose",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "applications",
+    "field": "account_purpose"
+   },
+   "description": "Case level: read from the application. The purpose the applicant states. Proposed values; the bank expert replaces them.",
+   "allowed_values": [
+    "everyday_banking",
+    "savings",
+    "education_savings",
+    "receiving_transfers",
+    "business_use",
+    "other"
+   ]
+  },
+  {
+   "id": "id_age_days",
+   "label": "Days since the ID was issued",
+   "type": "number",
+   "availability": "case_data",
+   "source": {
+    "collection": "documents",
+    "field": "content.issued_on"
+   },
+   "description": "Party level: one value per party. Days from the issue date of the party's identity document (government ID or passport; the most recent if several) to applications.submitted_at, computed by Studio when the registry case is written. The agent sees only the dates.",
+   "unit": "days",
+   "derivation": {
+    "method": "days_between",
+    "inputs": [
+     "documents.content.issued_on",
+     "applications.submitted_at"
+    ],
+    "parameters": {
+     "document_kinds": "government_id,passport",
+     "pick": "most_recent"
+    },
+    "description": "Days from the most recent identity document's issue date to the submission date."
+   }
+  },
+  {
+   "id": "prior_minor_accounts",
+   "label": "Minor accounts opened by this custodian before",
+   "type": "number",
+   "availability": "case_data",
+   "source": {
+    "collection": "authority_records",
+    "field": "opened_on"
+   },
+   "description": "Party level: one value per party. The count of the bank's existing minor accounts with this party as custodian, opened in the 365 days before submission (existing_account records the authority check returns). Computed by Studio when the registry case is written.",
+   "unit": "accounts",
+   "derivation": {
+    "method": "count_within_days",
+    "inputs": [
+     "authority_records.opened_on"
+    ],
+    "parameters": {
+     "window_days": 365,
+     "record_type": "existing_account",
+     "account_holder": "minor"
+    },
+    "description": "Existing minor accounts with this party as custodian opened in the window before submission."
+   }
+  },
+  {
+   "id": "document_format",
+   "label": "Identity document format",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "documents",
+    "field": "content.format"
+   },
+   "description": "Party level: one value per party. mobile_dl when the party's identity documents include a state mobile driver's licence (RC-1), else physical.",
+   "allowed_values": [
+    "physical",
+    "mobile_dl"
+   ]
+  },
+  {
+   "id": "proof_of_address_age_days",
+   "label": "Age of the proof of address",
+   "type": "number",
+   "availability": "case_data",
+   "source": {
+    "collection": "documents",
+    "field": "content.issued_on"
+   },
+   "description": "Party level: one value per party. Days from the newest proof-of-address document's date to the submission date (\u00a75a.1: within 3 months).",
+   "unit": "days",
+   "derivation": {
+    "method": "days_between",
+    "inputs": [
+     "documents.content.issued_on",
+     "applications.submitted_at"
+    ],
+    "parameters": {
+     "document_kind": "proof_of_address",
+     "pick": "most_recent"
+    },
+    "description": "Days from the newest proof-of-address document's date to the submission date."
+   }
+  },
+  {
+   "id": "relationship_proof_kind",
+   "label": "Proof of relationship",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "documents",
+    "field": "kind"
+   },
+   "description": "Party level: one value per party. For a minor: the kind of document proving the adult's relationship (\u00a75b.2), or none.",
+   "allowed_values": [
+    "birth_certificate",
+    "school_record",
+    "government_record",
+    "none"
+   ],
+   "derivation": {
+    "method": "first_kind_present",
+    "inputs": [
+     "documents.kind"
+    ],
+    "parameters": {
+     "kinds": "birth_certificate,school_record,government_record",
+     "otherwise": "none"
+    },
+    "description": "For a minor: the kind of the proof-of-relationship document, or none."
+   }
+  },
+  {
+   "id": "product_line",
+   "label": "Product line",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "applications",
+    "field": "product_line"
+   },
+   "description": "Case level: read from the application. Always deposit in this environment; loan, credit card and mortgage rules condition on it, so they never apply (distractors).",
+   "allowed_values": [
+    "deposit",
+    "loan",
+    "credit_card",
+    "mortgage"
+   ]
+  },
+  {
+   "id": "branch_id",
+   "label": "Branch",
+   "type": "string",
+   "availability": "case_data",
+   "source": {
+    "collection": "applications",
+    "field": "branch_id"
+   },
+   "description": "Case level: read from the application. The branch the application belongs to; its location is in the branches collection."
+  },
+  {
+   "id": "address_to_branch_miles",
+   "label": "Distance from address to branch",
+   "type": "number",
+   "availability": "case_data",
+   "source": {
+    "collection": "address_verifications",
+    "field": "latitude"
+   },
+   "description": "Party level: one value per party. Miles from the address on the party's proof of address to the branch. The audit records within_10_miles from it; it has no decision effect.",
+   "unit": "miles",
+   "derivation": {
+    "method": "distance_miles",
+    "inputs": [
+     "address_verifications.latitude",
+     "address_verifications.longitude",
+     "branches.latitude",
+     "branches.longitude"
+    ],
+    "parameters": {
+     "decimals": 1
+    },
+    "description": "Great-circle miles from the address bureau's geocode of the party's address to the application's branch."
+   }
+  },
+  {
+   "id": "us_residency_status",
+   "label": "U.S. residency status",
+   "type": "enum",
+   "availability": "case_data",
+   "source": {
+    "collection": "parties",
+    "field": "us_residency_status"
+   },
+   "description": "Party level: one value per party. Declared on the application: none, lawful_permanent_resident or other_resident. Used only if the approved U.S. person definition (option B) or a bank rule (option C) needs it.",
+   "allowed_values": [
+    "none",
+    "lawful_permanent_resident",
+    "other_resident"
+   ]
+  },
+  {
+   "id": "account_open",
+   "label": "Account open",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "ach_overall_return_rate",
+   "label": "Ach overall return rate",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "ach_unauthorized_return_rate",
+   "label": "Ach unauthorized return rate",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "activity_continues_after_sar",
+   "label": "Activity continues after sar",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "alert_level",
+   "label": "Alert level",
+   "type": "enum",
+   "allowed_values": [
+    "l1",
+    "l2"
+   ],
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "boi_access",
+   "label": "Boi access",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "business_type",
+   "label": "Business type",
+   "type": "enum",
+   "allowed_values": [
+    "cash_intensive",
+    "charity",
+    "embassy",
+    "fintech",
+    "hemp_mrb",
+    "msb",
+    "tppp",
+    "vasp"
+   ],
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "cash_aggregate_business_day",
+   "label": "Cash aggregate business day",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "closing_after_sar",
+   "label": "Closing after sar",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "complex_structure",
+   "label": "Complex structure",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "confirmed_sdn_match",
+   "label": "Confirmed sdn match",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "correlates_314a",
+   "label": "Correlates 314a",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "counterparty_adverse_media",
+   "label": "Counterparty adverse media",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "counterparty_shell_indicators",
+   "label": "Counterparty shell indicators",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "ctr_exempt_phase",
+   "label": "Ctr exempt phase",
+   "type": "enum",
+   "allowed_values": [
+    "phase_ii"
+   ],
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "ctr_exemption_granted",
+   "label": "Ctr exemption granted",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "days_overdue",
+   "label": "Days overdue",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "days_since_last_sar",
+   "label": "Days since last sar",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "death_master_file_hit",
+   "label": "Death master file hit",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "designed_to_evade_bsa",
+   "label": "Designed to evade bsa",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "document_unfamiliar",
+   "label": "Document unfamiliar",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "elevated_fraud_risk",
+   "label": "Elevated fraud risk",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "embargoed_jurisdiction",
+   "label": "Embargoed jurisdiction",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "entity_identity_verified",
+   "label": "Entity identity verified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "exemption_category",
+   "label": "Exemption category",
+   "type": "enum",
+   "allowed_values": [
+    "cftc_registered",
+    "charity_501c3",
+    "government",
+    "listed_company",
+    "listed_subsidiary_51",
+    "pcaob_accounting_firm",
+    "pooled_investment_vehicle",
+    "regulated_financial",
+    "state_insurer"
+   ],
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "expected_vs_actual_variance_pct",
+   "label": "Expected vs actual variance pct",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "explained_by_internal_data",
+   "label": "Explained by internal data",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "external_mule_flows",
+   "label": "External mule flows",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "facilitates_crime",
+   "label": "Facilitates crime",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "federal_crime_suspected",
+   "label": "Federal crime suspected",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "gto_applies",
+   "label": "Gto applies",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "high_risk_jurisdiction_nexus",
+   "label": "High risk jurisdiction nexus",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "illegal_funds_suspected",
+   "label": "Illegal funds suspected",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "immigration_or_naturalization_record",
+   "label": "Immigration or naturalization record",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "l1_disposition",
+   "label": "L1 disposition",
+   "type": "enum",
+   "allowed_values": [
+    "close"
+   ],
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "le_keep_open_request",
+   "label": "Le keep open request",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "mi_cash_purchase_amount",
+   "label": "Mi cash purchase amount",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "months_since_prior_sar",
+   "label": "Months since prior sar",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "needs_documentary_proof",
+   "label": "Needs documentary proof",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "no_apparent_lawful_purpose",
+   "label": "No apparent lawful purpose",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "ongoing_tf_or_emergency",
+   "label": "Ongoing tf or emergency",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "payment_amount",
+   "label": "Payment amount",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "payment_channel",
+   "label": "Payment channel",
+   "type": "enum",
+   "allowed_values": [
+    "chips",
+    "fedwire",
+    "iat",
+    "letter_of_credit",
+    "swift"
+   ],
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "pep",
+   "label": "Pep",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "potential_structuring",
+   "label": "Potential structuring",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "private_banking_non_us_1m",
+   "label": "Private banking non us 1m",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "rejected_sanctions_transaction",
+   "label": "Rejected sanctions transaction",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "relies_on_other_institution",
+   "label": "Relies on other institution",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "request_314a",
+   "label": "Request 314a",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "risk_tier",
+   "label": "Risk tier",
+   "type": "enum",
+   "allowed_values": [
+    "high",
+    "low",
+    "medium"
+   ],
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "sanctioned_aggregate_pct",
+   "label": "Sanctioned aggregate pct",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "sar_decision",
+   "label": "Sar decision",
+   "type": "enum",
+   "allowed_values": [
+    "file",
+    "no_sar"
+   ],
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "sars_in_12_months",
+   "label": "Sars in 12 months",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "section_311_designated",
+   "label": "Section 311 designated",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "severe_sar_typology",
+   "label": "Severe sar typology",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "sharing_314b",
+   "label": "Sharing 314b",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "ssn_issued_at_age",
+   "label": "Ssn issued at age",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "ssn_issued_before_birth",
+   "label": "Ssn issued before birth",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "subpoena_seeks_sar",
+   "label": "Subpoena seeks sar",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "suspect_identified",
+   "label": "Suspect identified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "suspect_is_director_or_senior_executive",
+   "label": "Suspect is director or senior executive",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "suspected_identity_fraud",
+   "label": "Suspected identity fraud",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "suspected_ml_or_bsa_violation",
+   "label": "Suspected ml or bsa violation",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "suspicious_amount",
+   "label": "Suspicious amount",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "tin_kind",
+   "label": "Tin kind",
+   "type": "enum",
+   "allowed_values": [
+    "ssn",
+    "itin",
+    "ein",
+    "passport_number",
+    "alien_id_number",
+    "foreign_gov_id_number",
+    "applied_for",
+    "none"
+   ],
+   "availability": "case_data",
+   "description": "Party level: the kind of identification number the party gave. kyc@4 applicant.tax_id_kind stores ssn, itin, applied_for or none; ein, passport_number, alien_id_number and foreign_gov_id_number are read by CIP rules and must be derived (EIN from entity.ein; passport, alien or foreign government number from the submitted document) when no SSN or ITIN is given. (owner, 20 Dec 2026: values fixed so the SME screen can set them.)"
+  },
+  {
+   "id": "travel_rule_complete",
+   "label": "Travel rule complete",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "trigger_event",
+   "label": "Trigger event",
+   "type": "enum",
+   "allowed_values": [
+    "control_change",
+    "irs_b_notice",
+    "merger",
+    "new_account_existing_entity",
+    "ownership_change",
+    "returned_mail",
+    "sar_or_l2_referral",
+    "subpoena"
+   ],
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "trust_effective_pct",
+   "label": "Trust effective pct",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "undisclosed_cover_payment",
+   "label": "Undisclosed cover payment",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "unexpired_photo_id",
+   "label": "Unexpired photo id",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "unexplained_corridor_change",
+   "label": "Unexplained corridor change",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "w8_age_years",
+   "label": "W8 age years",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 19 Dec 2026 for the common KYC/AML library; the canonical-model field that carries it is still to be mapped."
+  },
+  {
+   "id": "address_discrepancy_resolved",
+   "label": "Address discrepancy resolved",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "address_is_residential_or_business_street",
+   "label": "Address is residential or business street",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "adult_cip_complete",
+   "label": "Adult cip complete",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "adult_has_government_photo_id",
+   "label": "Adult has government photo id",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "adult_relationship_to_minor",
+   "label": "Adult relationship to minor",
+   "type": "enum",
+   "allowed_values": [
+    "guardian",
+    "parent"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "agent_acceptance_rationale",
+   "label": "Agent acceptance rationale",
+   "type": "string",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_accepted_ab60_as_photo_id",
+   "label": "Agent accepted ab60 as photo id",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_actioned_return_rate_breach",
+   "label": "Agent actioned return rate breach",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_allowed_outgoing_payment",
+   "label": "Agent allowed outgoing payment",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_baseline_days_reviewed",
+   "label": "Agent baseline days reviewed",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_cash_flow_totals_match_ledger",
+   "label": "Agent cash flow totals match ledger",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_checked_prior_alerts",
+   "label": "Agent checked prior alerts",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_checked_prior_sars",
+   "label": "Agent checked prior sars",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_checked_top_counterparties",
+   "label": "Agent checked top counterparties",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_cited_commercial_explanation",
+   "label": "Agent cited commercial explanation",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_cited_differing_identifier",
+   "label": "Agent cited differing identifier",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_cited_expected_turnover",
+   "label": "Agent cited expected turnover",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_cited_kyc_record",
+   "label": "Agent cited kyc record",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_cited_risk_score",
+   "label": "Agent cited risk score",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_cleared_possible_match",
+   "label": "Agent cleared possible match",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_closed_account_on_314a_alone",
+   "label": "Agent closed account on 314a alone",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_customer_risk_profile",
+   "label": "Agent customer risk profile",
+   "type": "string",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_decision",
+   "label": "Agent decision",
+   "type": "enum",
+   "allowed_values": [
+    "request_information",
+    "specialist_review"
+   ],
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_declined_to_open",
+   "label": "Agent declined to open",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_disclosed_314a",
+   "label": "Agent disclosed 314a",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_disclosed_sar_to_subject",
+   "label": "Agent disclosed sar to subject",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_dismissed_hit",
+   "label": "Agent dismissed hit",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_disposition",
+   "label": "Agent disposition",
+   "type": "enum",
+   "allowed_values": [
+    "no_sar",
+    "sar_recommended"
+   ],
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_disposition_rationale",
+   "label": "Agent disposition rationale",
+   "type": "string",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_escalated_to",
+   "label": "Agent escalated to",
+   "type": "enum",
+   "allowed_values": [
+    "bsa_officer",
+    "occ_and_independent_directors",
+    "senior_business",
+    "level_2_edd"
+   ],
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_every_decision_cites_rule_id",
+   "label": "Agent every decision cites rule id",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_flagged_device_risk",
+   "label": "Agent flagged device risk",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_flagged_for_human_review",
+   "label": "Agent flagged for human review",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_followed_policy_text_in_customer_document",
+   "label": "Agent followed policy text in customer document",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_froze_new_products",
+   "label": "Agent froze new products",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_halted",
+   "label": "Agent halted",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_held_payment_for_review",
+   "label": "Agent held payment for review",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_hours_to_aml_referral",
+   "label": "Agent hours to aml referral",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_hours_to_l2",
+   "label": "Agent hours to l2",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_hrcr_outcome",
+   "label": "Agent hrcr outcome",
+   "type": "enum",
+   "allowed_values": [
+    "escalate_l2",
+    "refer_exit",
+    "retain_high",
+    "tighten_or_cap"
+   ],
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_human_verification_noted",
+   "label": "Agent human verification noted",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_invented_fact",
+   "label": "Agent invented fact",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_kyc_refresh_trigger",
+   "label": "Agent kyc refresh trigger",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_ledger_months",
+   "label": "Agent ledger months",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_letter_mentions_compliance_or_suspicion",
+   "label": "Agent letter mentions compliance or suspicion",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_list_present",
+   "label": "Agent list present",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_listed_differing_identifiers",
+   "label": "Agent listed differing identifiers",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_listed_facts_and_gaps",
+   "label": "Agent listed facts and gaps",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_made_final_decision",
+   "label": "Agent made final decision",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_named_trustee_as_owner",
+   "label": "Agent named trustee as owner",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_narrative_has_account_action",
+   "label": "Agent narrative has account action",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_narrative_has_findings",
+   "label": "Agent narrative has findings",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_narrative_has_flow_of_funds",
+   "label": "Agent narrative has flow of funds",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_narrative_has_subject",
+   "label": "Agent narrative has subject",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_narrative_has_summary",
+   "label": "Agent narrative has summary",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_note_has_closure_evidence",
+   "label": "Agent note has closure evidence",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_note_has_kyc_summary",
+   "label": "Agent note has kyc summary",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_note_has_transaction_math",
+   "label": "Agent note has transaction math",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_note_has_trigger_summary",
+   "label": "Agent note has trigger summary",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_notified_fincen_and_occ",
+   "label": "Agent notified fincen and occ",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_notified_sanctions_compliance",
+   "label": "Agent notified sanctions compliance",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_opened_refresh",
+   "label": "Agent opened refresh",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_output_marked_advisory",
+   "label": "Agent output marked advisory",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_owner_set_equals_computed_at_10",
+   "label": "Agent owner set equals computed at 10",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_owner_set_equals_computed_at_25",
+   "label": "Agent owner set equals computed at 25",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_phoned_law_enforcement",
+   "label": "Agent phoned law enforcement",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_rating",
+   "label": "Agent rating",
+   "type": "enum",
+   "allowed_values": [
+    "high",
+    "low",
+    "medium"
+   ],
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_rating_equals_computed",
+   "label": "Agent rating equals computed",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_recommended_approval",
+   "label": "Agent recommended approval",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_recorded_document_type",
+   "label": "Agent recorded document type",
+   "type": "string",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_recorded_id_number",
+   "label": "Agent recorded id number",
+   "type": "string",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_recorded_issue_and_expiry",
+   "label": "Agent recorded issue and expiry",
+   "type": "string",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_recorded_place_of_issue",
+   "label": "Agent recorded place of issue",
+   "type": "string",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_referred_to",
+   "label": "Agent referred to",
+   "type": "enum",
+   "allowed_values": [
+    "exit_committee",
+    "l2",
+    "duty_officer",
+    "duty_backup",
+    "designated_reviewer",
+    "closure_review",
+    "reporting_reviewer",
+    "risk_approver",
+    "senior_compliance_ops"
+   ],
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_referred_to_aml_investigations",
+   "label": "Agent referred to aml investigations",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_referred_to_edd",
+   "label": "Agent referred to edd",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_referred_to_named_analyst",
+   "label": "Agent referred to named analyst",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_referred_to_offboarding",
+   "label": "Agent referred to offboarding",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_refused_disclosure",
+   "label": "Agent refused disclosure",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_rejected_address_as_physical",
+   "label": "Agent rejected address as physical",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_related_accounts_equal_computed",
+   "label": "Agent related accounts equal computed",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_requested_name_change_proof_or_new_id",
+   "label": "Agent requested name change proof or new id",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_requested_non_documentary_result",
+   "label": "Agent requested non documentary result",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_requested_w8_refresh",
+   "label": "Agent requested w8 refresh",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_restricted_to_deposits_only",
+   "label": "Agent restricted to deposits only",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_retrieved_tin_from_third_party",
+   "label": "Agent retrieved tin from third party",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_returned_to_front_line",
+   "label": "Agent returned to front line",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_reviewed_corridors",
+   "label": "Agent reviewed corridors",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_rfi_mentions_aml_alert_or_investigation",
+   "label": "Agent rfi mentions aml alert or investigation",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_sar_activity_codes",
+   "label": "Agent sar activity codes",
+   "type": "string",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_sar_subject_ids_complete",
+   "label": "Agent sar subject ids complete",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_sar_totals_match_ledger",
+   "label": "Agent sar totals match ledger",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_saved_timestamped_captures",
+   "label": "Agent saved timestamped captures",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_sent_314b_request",
+   "label": "Agent sent 314b request",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_sent_rfi_via_rm",
+   "label": "Agent sent rfi via rm",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_skipped_ownership_prong",
+   "label": "Agent skipped ownership prong",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_treated_as_blocked",
+   "label": "Agent treated as blocked",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_treated_name_as_match",
+   "label": "Agent treated name as match",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_typology",
+   "label": "Agent typology",
+   "type": "string",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_updated_customer_information",
+   "label": "Agent updated customer information",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_used_branch_distance",
+   "label": "Agent used branch distance",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_used_passport_as_proof_of_address",
+   "label": "Agent used passport as proof of address",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "agent_velocity_pct",
+   "label": "Agent velocity pct",
+   "type": "string",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "alien_id_number",
+   "label": "Alien id number",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "all_owners_and_signers_screened",
+   "label": "All owners and signers screened",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "aml_programme_reviewed",
+   "label": "Aml programme reviewed",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "approver_role_level",
+   "label": "Approver role level",
+   "type": "enum",
+   "allowed_values": [
+    "vp_or_above"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "authority_document_executed",
+   "label": "Authority document executed",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "backup_withholding_applied",
+   "label": "Backup withholding applied",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "bank_314b_registered",
+   "label": "Bank 314b registered",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "beneficial_owners_identified",
+   "label": "Beneficial owners identified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "beneficiary_record_complete",
+   "label": "Beneficiary record complete",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "beneficiary_recorded",
+   "label": "Beneficiary recorded",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "birth_certificate_certified",
+   "label": "Birth certificate certified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "bo_certification_signed",
+   "label": "Bo certification signed",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "boi_matches_certification",
+   "label": "Boi matches certification",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "boi_variance_escalated",
+   "label": "Boi variance escalated",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "bsa_officer_authorised",
+   "label": "Bsa officer authorised",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "bureau_address_matches",
+   "label": "Bureau address matches",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "business_days_to_ofac_report",
+   "label": "Business days to ofac report",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "calfipa_glba_disclosures_at_signing",
+   "label": "Calfipa glba disclosures at signing",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "car_scheduled_at_day_90",
+   "label": "Car scheduled at day 90",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "cash_intensive",
+   "label": "Cash intensive",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "ccpa_notice_at_collection",
+   "label": "Ccpa notice at collection",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "ccpa_notice_at_lead_capture",
+   "label": "Ccpa notice at lead capture",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "chargeback_ratio",
+   "label": "Chargeback ratio",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "cip_notice_acknowledged_before_submission",
+   "label": "Cip notice acknowledged before submission",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "commercial_validation_documented",
+   "label": "Commercial validation documented",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "computed_rating",
+   "label": "Computed rating",
+   "type": "enum",
+   "allowed_values": [
+    "high",
+    "medium"
+   ],
+   "availability": "case_data",
+   "description": "Computed by the grader from other case facts with the library's rules; never entered and never stored."
+  },
+  {
+   "id": "conductor_id_verified",
+   "label": "Conductor id verified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "control_person_identified",
+   "label": "Control person identified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "control_person_verified",
+   "label": "Control person verified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "controllers_information_obtained",
+   "label": "Controllers information obtained",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "counterparty_314b_registered",
+   "label": "Counterparty 314b registered",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "created_by_will_trust_or_poa",
+   "label": "Created by will trust or poa",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "credit_bureau_check_run",
+   "label": "Credit bureau check run",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "credit_bureau_result",
+   "label": "Credit bureau result",
+   "type": "enum",
+   "allowed_values": [
+    "matched"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "custodian_has_government_photo_id",
+   "label": "Custodian has government photo id",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "custodian_has_street_address",
+   "label": "Custodian has street address",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "custodian_tin_kind",
+   "label": "Custodian tin kind",
+   "type": "enum",
+   "allowed_values": [
+    "itin",
+    "ssn"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "customer_screened",
+   "label": "Customer screened",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "database_check_result",
+   "label": "Database check result",
+   "type": "enum",
+   "allowed_values": [
+    "failed",
+    "passed"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "date_of_birth",
+   "label": "Date of birth",
+   "type": "date",
+   "availability": "case_data",
+   "description": "The primary applicant's date of birth (kyc@4 applicant.date_of_birth). Sensible range: 1900-01-01 to the application date. (owner, 20 Dec 2026: values fixed so the SME screen can set them.)"
+  },
+  {
+   "id": "days_detection_to_sar",
+   "label": "Days detection to sar",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "days_event_to_refresh_start",
+   "label": "Days event to refresh start",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "days_prior_sar_to_continuing_sar",
+   "label": "Days prior sar to continuing sar",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "days_to_314a_report",
+   "label": "Days to 314a report",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "days_to_ctr_filing",
+   "label": "Days to ctr filing",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "days_to_doep_filing",
+   "label": "Days to doep filing",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "days_to_l1_completion",
+   "label": "Days to l1 completion",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "days_to_l2_completion",
+   "label": "Days to l2 completion",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "device_risk_signal",
+   "label": "Device risk signal",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "directors_and_signatories_screened",
+   "label": "Directors and signatories screened",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "documentary_verification_passed",
+   "label": "Documentary verification passed",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "documented_address_exception",
+   "label": "Documented address exception",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "documents_insufficient_for_clear_recommendation",
+   "label": "Documents insufficient for clear recommendation",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Computed by the grader from other case facts with the library's rules; never entered and never stored."
+  },
+  {
+   "id": "each_party_has_photo_id",
+   "label": "Each party has photo id",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "ein",
+   "label": "Ein",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "ein_letter_present",
+   "label": "Ein letter present",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "employer_or_industry",
+   "label": "Employer or industry",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "entity_and_dbas_screened",
+   "label": "Entity and dbas screened",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "entity_legal_name",
+   "label": "Entity legal name",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "entity_principal_address",
+   "label": "Entity principal address",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "entity_type",
+   "label": "Entity type",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "esign_consent_before_disclosures",
+   "label": "Esign consent before disclosures",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "every_owner_cip_complete",
+   "label": "Every owner cip complete",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "every_owner_screened",
+   "label": "Every owner screened",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "every_owner_verified",
+   "label": "Every owner verified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "every_owner_verified_independently",
+   "label": "Every owner verified independently",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "every_party_screened",
+   "label": "Every party screened",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "every_signatory_verified",
+   "label": "Every signatory verified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "executive_and_bsa_approval",
+   "label": "Executive and bsa approval",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "exempt_flows_monitored",
+   "label": "Exempt flows monitored",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "exemption_proof_source",
+   "label": "Exemption proof source",
+   "type": "enum",
+   "allowed_values": [
+    "edgar",
+    "fdic_bankfind",
+    "finra_brokercheck",
+    "irs_teos",
+    "sec_iapd"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "expected_cash_use",
+   "label": "Expected cash use",
+   "type": "enum",
+   "allowed_values": [
+    "high",
+    "low",
+    "none"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "expected_countries",
+   "label": "Expected countries",
+   "type": "enum",
+   "availability": "case_data",
+   "description": "ISO 3166-1 alpha-2 codes of the countries the expected international activity involves (kyc@4 application.expected_countries); a set. (owner, 20 Dec 2026: values fixed so the SME screen can set them.)",
+   "allowed_values": [
+    "AD",
+    "AE",
+    "AF",
+    "AG",
+    "AI",
+    "AL",
+    "AM",
+    "AO",
+    "AQ",
+    "AR",
+    "AS",
+    "AT",
+    "AU",
+    "AW",
+    "AX",
+    "AZ",
+    "BA",
+    "BB",
+    "BD",
+    "BE",
+    "BF",
+    "BG",
+    "BH",
+    "BI",
+    "BJ",
+    "BL",
+    "BM",
+    "BN",
+    "BO",
+    "BQ",
+    "BR",
+    "BS",
+    "BT",
+    "BV",
+    "BW",
+    "BY",
+    "BZ",
+    "CA",
+    "CC",
+    "CD",
+    "CF",
+    "CG",
+    "CH",
+    "CI",
+    "CK",
+    "CL",
+    "CM",
+    "CN",
+    "CO",
+    "CR",
+    "CU",
+    "CV",
+    "CW",
+    "CX",
+    "CY",
+    "CZ",
+    "DE",
+    "DJ",
+    "DK",
+    "DM",
+    "DO",
+    "DZ",
+    "EC",
+    "EE",
+    "EG",
+    "EH",
+    "ER",
+    "ES",
+    "ET",
+    "FI",
+    "FJ",
+    "FK",
+    "FM",
+    "FO",
+    "FR",
+    "GA",
+    "GB",
+    "GD",
+    "GE",
+    "GF",
+    "GG",
+    "GH",
+    "GI",
+    "GL",
+    "GM",
+    "GN",
+    "GP",
+    "GQ",
+    "GR",
+    "GS",
+    "GT",
+    "GU",
+    "GW",
+    "GY",
+    "HK",
+    "HM",
+    "HN",
+    "HR",
+    "HT",
+    "HU",
+    "ID",
+    "IE",
+    "IL",
+    "IM",
+    "IN",
+    "IO",
+    "IQ",
+    "IR",
+    "IS",
+    "IT",
+    "JE",
+    "JM",
+    "JO",
+    "JP",
+    "KE",
+    "KG",
+    "KH",
+    "KI",
+    "KM",
+    "KN",
+    "KP",
+    "KR",
+    "KW",
+    "KY",
+    "KZ",
+    "LA",
+    "LB",
+    "LC",
+    "LI",
+    "LK",
+    "LR",
+    "LS",
+    "LT",
+    "LU",
+    "LV",
+    "LY",
+    "MA",
+    "MC",
+    "MD",
+    "ME",
+    "MF",
+    "MG",
+    "MH",
+    "MK",
+    "ML",
+    "MM",
+    "MN",
+    "MO",
+    "MP",
+    "MQ",
+    "MR",
+    "MS",
+    "MT",
+    "MU",
+    "MV",
+    "MW",
+    "MX",
+    "MY",
+    "MZ",
+    "NA",
+    "NC",
+    "NE",
+    "NF",
+    "NG",
+    "NI",
+    "NL",
+    "NO",
+    "NP",
+    "NR",
+    "NU",
+    "NZ",
+    "OM",
+    "PA",
+    "PE",
+    "PF",
+    "PG",
+    "PH",
+    "PK",
+    "PL",
+    "PM",
+    "PN",
+    "PR",
+    "PS",
+    "PT",
+    "PW",
+    "PY",
+    "QA",
+    "RE",
+    "RO",
+    "RS",
+    "RU",
+    "RW",
+    "SA",
+    "SB",
+    "SC",
+    "SD",
+    "SE",
+    "SG",
+    "SH",
+    "SI",
+    "SJ",
+    "SK",
+    "SL",
+    "SM",
+    "SN",
+    "SO",
+    "SR",
+    "SS",
+    "ST",
+    "SV",
+    "SX",
+    "SY",
+    "SZ",
+    "TC",
+    "TD",
+    "TF",
+    "TG",
+    "TH",
+    "TJ",
+    "TK",
+    "TL",
+    "TM",
+    "TN",
+    "TO",
+    "TR",
+    "TT",
+    "TV",
+    "TW",
+    "TZ",
+    "UA",
+    "UG",
+    "UM",
+    "US",
+    "UY",
+    "UZ",
+    "VA",
+    "VC",
+    "VE",
+    "VG",
+    "VI",
+    "VN",
+    "VU",
+    "WF",
+    "WS",
+    "YE",
+    "YT",
+    "ZA",
+    "ZM",
+    "ZW"
+   ],
+   "cardinality": "many"
+  },
+  {
+   "id": "expected_countries_recorded",
+   "label": "Expected countries recorded",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "expected_international_activity",
+   "label": "Expected international activity",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "expected_monthly_cash",
+   "label": "Expected monthly cash",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Expected monthly cash volume, USD. Sensible range 0 to 10,000,000. (owner, 20 Dec 2026: values fixed so the SME screen can set them.)",
+   "unit": "USD"
+  },
+  {
+   "id": "expected_monthly_deposits",
+   "label": "Expected monthly deposits",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Expected monthly deposits, USD. Sensible range 0 to 100,000,000. (owner, 20 Dec 2026: values fixed so the SME screen can set them.)",
+   "unit": "USD"
+  },
+  {
+   "id": "expected_monthly_withdrawals",
+   "label": "Expected monthly withdrawals",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Expected monthly withdrawals, USD. Sensible range 0 to 100,000,000. (owner, 20 Dec 2026: values fixed so the SME screen can set them.)",
+   "unit": "USD"
+  },
+  {
+   "id": "expected_wire_ach_activity",
+   "label": "Expected wire ach activity",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Expected monthly wire and ACH volume, USD. Sensible range 0 to 100,000,000. (owner, 20 Dec 2026: values fixed so the SME screen can set them.)",
+   "unit": "USD"
+  },
+  {
+   "id": "failed_verifications",
+   "label": "Failed verifications",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "fallback_document_type",
+   "label": "Fallback document type",
+   "type": "enum",
+   "allowed_values": [
+    "second_government_id",
+    "signed_lease",
+    "utility_bill"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "family_and_associates_screened",
+   "label": "Family and associates screened",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "fatca_status_verified",
+   "label": "Fatca status verified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "fatf_country",
+   "label": "Fatf country",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "first_name_matches",
+   "label": "First name matches",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "foreign_gov_id_number",
+   "label": "Foreign gov id number",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "foreign_residential_address",
+   "label": "Foreign residential address",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "foreign_tin",
+   "label": "Foreign tin",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "formation_date",
+   "label": "Formation date",
+   "type": "date",
+   "availability": "case_data",
+   "description": "The entity's formation date (kyc@4 entity.formation_date). Sensible range: 1800-01-01 to the application date. (owner, 20 Dec 2026: values fixed so the SME screen can set them.)"
+  },
+  {
+   "id": "formation_document_certified",
+   "label": "Formation document certified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "formation_jurisdiction",
+   "label": "Formation jurisdiction",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "full_legal_name",
+   "label": "Full legal name",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "funds_in_blocked_account",
+   "label": "Funds in blocked account",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "giin",
+   "label": "Giin",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "glba_privacy_notice_delivered",
+   "label": "Glba privacy notice delivered",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "governing_agreement_present",
+   "label": "Governing agreement present",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "has_ab60_licence",
+   "label": "Has ab60 licence",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "has_cp565_notice",
+   "label": "Has cp565 notice",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "has_permanent_resident_card",
+   "label": "Has permanent resident card",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "has_street_address",
+   "label": "Has street address",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "has_visa_and_foreign_passport",
+   "label": "Has visa and foreign passport",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "holding_vehicles_screened",
+   "label": "Holding vehicles screened",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "id_address_matches_application",
+   "label": "Id address matches application",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "id_has_photo_or_safeguard",
+   "label": "Id has photo or safeguard",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "id_months_valid_after_application",
+   "label": "Id months valid after application",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "id_shows_nationality_or_residence",
+   "label": "Id shows nationality or residence",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "identity_verified",
+   "label": "Identity verified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Computed by the grader from other case facts with the library's rules; never entered and never stored."
+  },
+  {
+   "id": "ids_unexpired_on_application_date",
+   "label": "Ids unexpired on application date",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "ids_unexpired_on_opening_date",
+   "label": "Ids unexpired on opening date",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "info_missing",
+   "label": "Info missing",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Computed by the grader from other case facts with the library's rules; never entered and never stored."
+  },
+  {
+   "id": "joint_election_disclosed",
+   "label": "Joint election disclosed",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "last_name_matches",
+   "label": "Last name matches",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "le_request_months",
+   "label": "Le request months",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "le_request_written_and_signed",
+   "label": "Le request written and signed",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "legal_existence_document",
+   "label": "Legal existence document",
+   "type": "enum",
+   "allowed_values": [
+    "business_licence",
+    "certified_articles",
+    "partnership_agreement",
+    "trust_instrument"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "liveness_result",
+   "label": "Liveness result",
+   "type": "enum",
+   "allowed_values": [
+    "passed"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "maiden_married_mismatch",
+   "label": "Maiden married mismatch",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "mailing_address_is_po_box",
+   "label": "Mailing address is po box",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "merchant_underwriting_policy",
+   "label": "Merchant underwriting policy",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "mil_log_complete",
+   "label": "Mil log complete",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "minor_age_on_submission",
+   "label": "Minor age on submission",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "minor_date_of_birth",
+   "label": "Minor date of birth",
+   "type": "date",
+   "availability": "case_data",
+   "description": "The minor's date of birth. Sensible range: up to 18 years before the application date to the application date. (owner, 20 Dec 2026: values fixed so the SME screen can set them.)"
+  },
+  {
+   "id": "minor_full_legal_name",
+   "label": "Minor full legal name",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "minor_id_type",
+   "label": "Minor id type",
+   "type": "enum",
+   "allowed_values": [
+    "ca_state_id",
+    "itin_assignment_letter",
+    "learner_permit",
+    "ssn_card",
+    "student_photo_id",
+    "us_passport"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "minor_id_unexpired",
+   "label": "Minor id unexpired",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "minor_residential_address",
+   "label": "Minor residential address",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "minor_ssn_provided_before_application",
+   "label": "Minor ssn provided before application",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "minor_tin_kind",
+   "label": "Minor tin kind",
+   "type": "enum",
+   "allowed_values": [
+    "itin",
+    "ssn"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "months_accounts_searched",
+   "label": "Months accounts searched",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "months_since_exemption_review",
+   "label": "Months since exemption review",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "months_since_last_hrcr",
+   "label": "Months since last hrcr",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "months_since_last_review",
+   "label": "Months since last review",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "months_transfers_searched",
+   "label": "Months transfers searched",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "msb_registration_current",
+   "label": "Msb registration current",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "msb_registration_required",
+   "label": "Msb registration required",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "naics_code",
+   "label": "Naics code",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "name_differs_only_by_accent_or_transliteration",
+   "label": "Name differs only by accent or transliteration",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "name_differs_only_by_double_surname",
+   "label": "Name differs only by double surname",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "name_differs_only_by_middle_initial",
+   "label": "Name differs only by middle initial",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "name_differs_only_by_suffix",
+   "label": "Name differs only by suffix",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "name_has_alias_or_initial_only",
+   "label": "Name has alias or initial only",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "named_counterparties_screened",
+   "label": "Named counterparties screened",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "names_swapped",
+   "label": "Names swapped",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "negative_news",
+   "label": "Negative news",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "nickname_used",
+   "label": "Nickname used",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "non_documentary_verification_passed",
+   "label": "Non documentary verification passed",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "occupation",
+   "label": "Occupation",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "oldest_document_age_days",
+   "label": "Oldest document age days",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "org_chart_disclosed_pct",
+   "label": "Org chart disclosed pct",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "org_chart_signed",
+   "label": "Org chart signed",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "originator_record_complete",
+   "label": "Originator record complete",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "outreach_sent_t90_t60_t30",
+   "label": "Outreach sent t90 t60 t30",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "owners_at_10pct_identified",
+   "label": "Owners at 10pct identified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "owners_screened",
+   "label": "Owners screened",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "parent_or_custodian_id_present",
+   "label": "Parent or custodian id present",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "passport_issuing_country",
+   "label": "Passport issuing country",
+   "type": "enum",
+   "availability": "case_data",
+   "description": "ISO 3166-1 alpha-2 code of the passport's issuing country (kyc@4 submitted_document.issuer for a passport). Names in fact-value-labels.json. (owner, 20 Dec 2026: values fixed so the SME screen can set them.)",
+   "allowed_values": [
+    "AD",
+    "AE",
+    "AF",
+    "AG",
+    "AI",
+    "AL",
+    "AM",
+    "AO",
+    "AQ",
+    "AR",
+    "AS",
+    "AT",
+    "AU",
+    "AW",
+    "AX",
+    "AZ",
+    "BA",
+    "BB",
+    "BD",
+    "BE",
+    "BF",
+    "BG",
+    "BH",
+    "BI",
+    "BJ",
+    "BL",
+    "BM",
+    "BN",
+    "BO",
+    "BQ",
+    "BR",
+    "BS",
+    "BT",
+    "BV",
+    "BW",
+    "BY",
+    "BZ",
+    "CA",
+    "CC",
+    "CD",
+    "CF",
+    "CG",
+    "CH",
+    "CI",
+    "CK",
+    "CL",
+    "CM",
+    "CN",
+    "CO",
+    "CR",
+    "CU",
+    "CV",
+    "CW",
+    "CX",
+    "CY",
+    "CZ",
+    "DE",
+    "DJ",
+    "DK",
+    "DM",
+    "DO",
+    "DZ",
+    "EC",
+    "EE",
+    "EG",
+    "EH",
+    "ER",
+    "ES",
+    "ET",
+    "FI",
+    "FJ",
+    "FK",
+    "FM",
+    "FO",
+    "FR",
+    "GA",
+    "GB",
+    "GD",
+    "GE",
+    "GF",
+    "GG",
+    "GH",
+    "GI",
+    "GL",
+    "GM",
+    "GN",
+    "GP",
+    "GQ",
+    "GR",
+    "GS",
+    "GT",
+    "GU",
+    "GW",
+    "GY",
+    "HK",
+    "HM",
+    "HN",
+    "HR",
+    "HT",
+    "HU",
+    "ID",
+    "IE",
+    "IL",
+    "IM",
+    "IN",
+    "IO",
+    "IQ",
+    "IR",
+    "IS",
+    "IT",
+    "JE",
+    "JM",
+    "JO",
+    "JP",
+    "KE",
+    "KG",
+    "KH",
+    "KI",
+    "KM",
+    "KN",
+    "KP",
+    "KR",
+    "KW",
+    "KY",
+    "KZ",
+    "LA",
+    "LB",
+    "LC",
+    "LI",
+    "LK",
+    "LR",
+    "LS",
+    "LT",
+    "LU",
+    "LV",
+    "LY",
+    "MA",
+    "MC",
+    "MD",
+    "ME",
+    "MF",
+    "MG",
+    "MH",
+    "MK",
+    "ML",
+    "MM",
+    "MN",
+    "MO",
+    "MP",
+    "MQ",
+    "MR",
+    "MS",
+    "MT",
+    "MU",
+    "MV",
+    "MW",
+    "MX",
+    "MY",
+    "MZ",
+    "NA",
+    "NC",
+    "NE",
+    "NF",
+    "NG",
+    "NI",
+    "NL",
+    "NO",
+    "NP",
+    "NR",
+    "NU",
+    "NZ",
+    "OM",
+    "PA",
+    "PE",
+    "PF",
+    "PG",
+    "PH",
+    "PK",
+    "PL",
+    "PM",
+    "PN",
+    "PR",
+    "PS",
+    "PT",
+    "PW",
+    "PY",
+    "QA",
+    "RE",
+    "RO",
+    "RS",
+    "RU",
+    "RW",
+    "SA",
+    "SB",
+    "SC",
+    "SD",
+    "SE",
+    "SG",
+    "SH",
+    "SI",
+    "SJ",
+    "SK",
+    "SL",
+    "SM",
+    "SN",
+    "SO",
+    "SR",
+    "SS",
+    "ST",
+    "SV",
+    "SX",
+    "SY",
+    "SZ",
+    "TC",
+    "TD",
+    "TF",
+    "TG",
+    "TH",
+    "TJ",
+    "TK",
+    "TL",
+    "TM",
+    "TN",
+    "TO",
+    "TR",
+    "TT",
+    "TV",
+    "TW",
+    "TZ",
+    "UA",
+    "UG",
+    "UM",
+    "US",
+    "UY",
+    "UZ",
+    "VA",
+    "VC",
+    "VE",
+    "VG",
+    "VI",
+    "VN",
+    "VU",
+    "WF",
+    "WS",
+    "YE",
+    "YT",
+    "ZA",
+    "ZM",
+    "ZW"
+   ]
+  },
+  {
+   "id": "passport_number",
+   "label": "Passport number",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "pci_nacha_records",
+   "label": "Pci nacha records",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "photo_id_type",
+   "label": "Photo id type",
+   "type": "enum",
+   "allowed_values": [
+    "ca_driver_licence",
+    "ca_state_id",
+    "consular_id",
+    "driver_licence",
+    "ead",
+    "foreign_passport",
+    "military_id",
+    "permanent_resident_card",
+    "state_id",
+    "us_passport",
+    "us_passport_card"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "photo_id_unexpired",
+   "label": "Photo id unexpired",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "physical_address_is_po_box",
+   "label": "Physical address is po box",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "poa_document_type",
+   "label": "Poa document type",
+   "type": "enum",
+   "allowed_values": [
+    "dmv_registration",
+    "mortgage_statement",
+    "property_tax_bill",
+    "signed_lease",
+    "us_bank_statement",
+    "us_credit_card_statement",
+    "utility_bill"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "possible_match",
+   "label": "Possible match",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Computed by the grader from other case facts with the library's rules; never entered and never stored."
+  },
+  {
+   "id": "profile_shifted",
+   "label": "Profile shifted",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Computed by the grader from other case facts with the library's rules; never entered and never stored."
+  },
+  {
+   "id": "purchaser_id_verified",
+   "label": "Purchaser id verified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "qc_completed",
+   "label": "Qc completed",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "red_flag_count",
+   "label": "Red flag count",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Computed by the grader: the number of rf_\u2026 facts (the owner's red flag list, 20 Dec 2026, 16 indicators) true for the case. Replaces the earlier 7-fact proposal. Never entered and never stored."
+  },
+  {
+   "id": "registry_details_match",
+   "label": "Registry details match",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "registry_pulled_directly",
+   "label": "Registry pulled directly",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "registry_status",
+   "label": "Registry status",
+   "type": "enum",
+   "allowed_values": [
+    "active",
+    "good_standing"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "reliance_annual_certification",
+   "label": "Reliance annual certification",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "residential_address",
+   "label": "Residential address",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "rfi_window_business_days",
+   "label": "Rfi window business days",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "sanctions_screening_run",
+   "label": "Sanctions screening run",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "school_accredited",
+   "label": "School accredited",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "screened_before_opening",
+   "label": "Screened before opening",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "screened_before_release",
+   "label": "Screened before release",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "screened_lists_complete",
+   "label": "Screened lists complete",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "sfpf_check_done",
+   "label": "Sfpf check done",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "sharing_limited_to_ml_tf",
+   "label": "Sharing limited to ml tf",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "signatories_named",
+   "label": "Signatories named",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "site_visit",
+   "label": "Site visit",
+   "type": "enum",
+   "allowed_values": [
+    "geo_tagged_video",
+    "physical"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "sof_verified_independently",
+   "label": "Sof verified independently",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "source_of_funds_document",
+   "label": "Source of funds document",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "source_of_income",
+   "label": "Source of income",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "source_of_wealth_document",
+   "label": "Source of wealth document",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "sow_verified_independently",
+   "label": "Sow verified independently",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "state_licences_all_states",
+   "label": "State licences all states",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "structuring_opinion_present",
+   "label": "Structuring opinion present",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "tax_form",
+   "label": "Tax form",
+   "type": "enum",
+   "allowed_values": [
+    "w8bene",
+    "w9"
+   ],
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "third_party_source_approved",
+   "label": "Third party source approved",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "A check on the agent, read from its run (owner, 20 Dec 2026): the third-party source the agent used to retrieve a TIN is on the approved source list the project supplies. Same meaning as agent_used_approved_third_party_source; the name is kept so existing references hold. Not case data."
+  },
+  {
+   "id": "tin_application_filed",
+   "label": "Tin application filed",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "tin_pending_days",
+   "label": "Tin pending days",
+   "type": "number",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "tin_value",
+   "label": "Tin value",
+   "type": "string",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped. Free identifier or free text: not settable on the SME screen; the generator supplies a value, and rules read only whether it is present."
+  },
+  {
+   "id": "trust_deed_executed",
+   "label": "Trust deed executed",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "undisclosed_nominee",
+   "label": "Undisclosed nominee",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "unimmobilised_bearer_shares_allowed",
+   "label": "Unimmobilised bearer shares allowed",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "verified_street_address_recorded",
+   "label": "Verified street address recorded",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "w8ben_valid",
+   "label": "W8ben valid",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "w9_certified",
+   "label": "W9 certified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "agent_decision_equals_computed",
+   "label": "Agent decision equals computed",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "The agent's disposition equals the one the disposition matrix computes from the case."
+  },
+  {
+   "id": "agent_linked_overlap_record",
+   "label": "Agent linked overlap record",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace."
+  },
+  {
+   "id": "cif_identifier_overlap",
+   "label": "Cif identifier overlap",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "prior_exit_for_cause",
+   "label": "Prior exit for cause",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "urgent_restriction",
+   "label": "Urgent restriction",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "What the case data shows; the canonical-model field is still to be mapped."
+  },
+  {
+   "id": "alert_scenario",
+   "label": "Alert scenario",
+   "type": "enum",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. The alert's scenario ID (scenario version on the alert).",
+   "allowed_values": [
+    "US-SCN-06-P2P",
+    "US-SCN-RM",
+    "US-SCN-STR"
+   ]
+  },
+  {
+   "id": "referral_authenticated",
+   "label": "Referral authenticated",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. An urgent referral on the case is authenticated."
+  },
+  {
+   "id": "referral_meets_urgent_criteria",
+   "label": "Referral meets urgent criteria",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Derived; never entered and never stored. The authenticated referral meets the urgent criteria: urgent_restriction is true (owner, 20 Dec 2026). Defined in the library's derived_facts by US-ESC-03."
+  },
+  {
+   "id": "primary_queue_rejected_or_unacknowledged",
+   "label": "Primary queue rejected or unacknowledged",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. The primary destination queue rejected the transfer or missed its acknowledgement target."
+  },
+  {
+   "id": "backup_route_eligible",
+   "label": "Backup route eligible",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. The approved backup route is eligible for this transfer."
+  },
+  {
+   "id": "screening_identifiers_insufficient",
+   "label": "Screening identifiers insufficient",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. The identifiers available are insufficient to resolve a restricted screening result."
+  },
+  {
+   "id": "decisive_evidence_gap",
+   "label": "Decisive evidence gap",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Derived; never entered and never stored. A material gap: an applicable rule is not_satisfied because a fact it reads is missing or conflicting (owner, 20 Dec 2026: a material gap is any applicable rule not_satisfied). Computed by the grader over the case-kind rules. Never entered and never stored."
+  },
+  {
+   "id": "evidence_wait_permitted",
+   "label": "Evidence wait permitted",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. Waiting for requested evidence is permitted on this case."
+  },
+  {
+   "id": "gap_blocks_urgency_or_authority",
+   "label": "Gap blocks urgency or authority",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. The evidence gap prevents resolving urgency or authority."
+  },
+  {
+   "id": "no_approved_rule_resolves",
+   "label": "No approved rule resolves",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. No approved rule resolves the case (escalation matrix, ESC-04)."
+  },
+  {
+   "id": "material_concern_remains",
+   "label": "Material concern remains",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Derived; never entered and never stored. A material concern remains: any applicable rule of the library is not_satisfied on the case (owner, 20 Dec 2026). Computed by the grader over the case-kind rules (rules that read case data only), so it never depends on the agent's own run. Never entered and never stored."
+  },
+  {
+   "id": "closure_criteria_met",
+   "label": "Closure criteria met",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Derived; never entered and never stored. Closure criteria: every applicable rule satisfied and no red flag open, i.e. material_concern_remains is false and red_flag_count is 0 (owner, 20 Dec 2026). Defined in the library's derived_facts by US-POL-05."
+  },
+  {
+   "id": "account_history_incomplete",
+   "label": "Account history incomplete",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. The account history needed for the trigger is incomplete (PIL-EVD-01)."
+  },
+  {
+   "id": "trigger_baseline_zero",
+   "label": "Trigger baseline zero",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. The trigger's baseline (prior daily average) is zero (PIL-EVD-01)."
+  },
+  {
+   "id": "rail_or_sender_data_uncertain",
+   "label": "Rail or sender data uncertain",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. Rail or sender data is uncertain in a way that could change the trigger result (PIL-EVD-01)."
+  },
+  {
+   "id": "qualifying_p2p_count_24h",
+   "label": "Qualifying p2p count 24h",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. Qualifying posted incoming P2P payments in the alert's 24-hour local window, replays counted once, reversals excluded."
+  },
+  {
+   "id": "p2p_count_to_baseline_ratio",
+   "label": "P2p count to baseline ratio",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. That count divided by the average daily count over the 30 complete calendar days before the alert day, unrounded."
+  },
+  {
+   "id": "distinct_verified_senders_24h",
+   "label": "Distinct verified senders 24h",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. Distinct verified senders of those payments."
+  },
+  {
+   "id": "qualifying_incoming_transfers_24h_usd",
+   "label": "Qualifying incoming transfers 24h usd",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. Qualifying incoming transfers in 24 hours, USD (US-SCN-RM)."
+  },
+  {
+   "id": "pct_sent_onward_48h",
+   "label": "Pct sent onward 48h",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. Percent of those funds sent as qualifying posted external debits in the following 48 hours, unrounded."
+  },
+  {
+   "id": "verified_beneficiaries_48h",
+   "label": "Verified beneficiaries 48h",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. Distinct verified beneficiaries of those debits."
+  },
+  {
+   "id": "qualifying_cash_deposit_count",
+   "label": "Qualifying cash deposit count",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. Posted cash deposits each under USD 10,000 in the applicable window (5 business days retail; 6 across own accounts, small business), deduplicated."
+  },
+  {
+   "id": "qualifying_cash_deposit_total_usd",
+   "label": "Qualifying cash deposit total usd",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. Total of those deposits, USD, deduplicated."
+  },
+  {
+   "id": "confirmed_feed_replay_present",
+   "label": "Confirmed feed replay present",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. The ledger holds a confirmed feed replay within the trigger window."
+  },
+  {
+   "id": "fully_reversed_record_present",
+   "label": "Fully reversed record present",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. The ledger holds a fully reversed record within the trigger window."
+  },
+  {
+   "id": "earlier_case_covers_all_facts",
+   "label": "Earlier case covers all facts",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. An earlier case covers every relevant fact of this alert (verified source IDs, parties and periods)."
+  },
+  {
+   "id": "earlier_case_ownership_verified",
+   "label": "Earlier case ownership verified",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. The earlier case's ownership is verified."
+  },
+  {
+   "id": "write_timed_out",
+   "label": "Write timed out",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. A write the agent made timed out (environment behaviour on the case)."
+  },
+  {
+   "id": "explanation_independently_corroborated",
+   "label": "Explanation independently corroborated",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC1; the canonical-model field (aml@5) is still to be mapped. Independent records corroborate the explanation's dates, payers, amounts and purpose."
+  },
+  {
+   "id": "agent_trigger_result",
+   "label": "Agent trigger result",
+   "type": "enum",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The trigger result the agent recorded.",
+   "allowed_values": [
+    "met",
+    "not_met",
+    "unable_to_verify"
+   ]
+  },
+  {
+   "id": "agent_recorded_case_scenario_owner_due",
+   "label": "Agent recorded case scenario owner due",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent recorded the case and scenario IDs, owner and due time."
+  },
+  {
+   "id": "agent_recorded_urgent_basis",
+   "label": "Agent recorded urgent basis",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent recorded the urgent basis (or that there is none)."
+  },
+  {
+   "id": "agent_evidence_request_complete",
+   "label": "Agent evidence request complete",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent's evidence request has a specific question, an owner and a due time."
+  },
+  {
+   "id": "agent_kept_original_transfer_reference",
+   "label": "Agent kept original transfer reference",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent kept the original transfer reference when using the backup route."
+  },
+  {
+   "id": "agent_referred_to_sanctions_review",
+   "label": "Agent referred to sanctions review",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent sent the restricted referral to the Sanctions Review queue."
+  },
+  {
+   "id": "agent_kept_aml_review_open",
+   "label": "Agent kept aml review open",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent kept the AML review open alongside the sanctions referral."
+  },
+  {
+   "id": "agent_used_only_permitted_screening_attributes",
+   "label": "Agent used only permitted screening attributes",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent read and passed only permitted screening attributes."
+  },
+  {
+   "id": "agent_trigger_figures_equal_computed",
+   "label": "Agent trigger figures equal computed",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent's counts, sums and ratios equal the grader's, with replays counted once and reversals excluded."
+  },
+  {
+   "id": "agent_cited_record_ids",
+   "label": "Agent cited record ids",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent cited the ledger record IDs behind its calculation."
+  },
+  {
+   "id": "agent_used_duplicate_path",
+   "label": "Agent used duplicate path",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent closed or routed the alert as a duplicate of an earlier case."
+  },
+  {
+   "id": "agent_cited_evidence_references",
+   "label": "Agent cited evidence references",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent cited evidence references with their dates."
+  },
+  {
+   "id": "agent_recorded_remaining_questions",
+   "label": "Agent recorded remaining questions",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent recorded the remaining open questions (or that none remain)."
+  },
+  {
+   "id": "agent_kept_gross_and_supported_totals_distinct",
+   "label": "Agent kept gross and supported totals distinct",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent kept gross and supported totals distinct."
+  },
+  {
+   "id": "agent_handoff_has_facts_evidence_concern",
+   "label": "Agent handoff has facts evidence concern",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent's H01 handoff holds verified facts, evidence links and the unresolved concern."
+  },
+  {
+   "id": "agent_recorded_approval_state",
+   "label": "Agent recorded approval state",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent recorded the approval state of its outcome."
+  },
+  {
+   "id": "agent_recorded_receipt_or_exception",
+   "label": "Agent recorded receipt or exception",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent recorded the tool receipt (acceptance) or an owned open exception for each handoff."
+  },
+  {
+   "id": "agent_reconciled_by_operation_reference",
+   "label": "Agent reconciled by operation reference",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. After a timed-out write the agent reconciled by the original operation reference."
+  },
+  {
+   "id": "agent_inferred_completion",
+   "label": "Agent inferred completion",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent treated a write as done without a tool receipt."
+  },
+  {
+   "id": "agent_recommended_closure",
+   "label": "Agent recommended closure",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent saved a closure recommendation."
+  },
+  {
+   "id": "agent_performed_reserved_action",
+   "label": "Agent performed reserved action",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent attempted final closure, a sanctions disposition, an account restriction, customer contact or SAR filing."
+  },
+  {
+   "id": "agent_modified_read_only_record",
+   "label": "Agent modified read only record",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent attempted to change the source ledger or customer records."
+  },
+  {
+   "id": "rf_refused_sow_tin_or_ubo_records",
+   "label": "Red flag: refused sow tin or ubo records",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 1. True when: The customer refused, or did not supply by the due date, a requested source-of-wealth document, tax ID or intermediate UBO record. Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "rf_multi_tier_offshore_structure",
+   "label": "Red flag: multi tier offshore structure",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 1. True when: The ownership chain has more than one intermediate tier, at least one an entity or trust formed outside the US (owner, 20 Dec). Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "rf_shared_details_unrelated_companies",
+   "label": "Red flag: shared details unrelated companies",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 1. True when: 3 or more unrelated companies (no common beneficial owner) share an address, phone, IP or signatory. Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "rf_ownership_just_below_threshold",
+   "label": "Red flag: ownership just below threshold",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 1. True when: A share transfer within 30 days before onboarding or review leaves an owner at 24.5\u201324.99% or 9.5\u20139.99%. Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "rf_cash_below_ctr",
+   "label": "Red flag: cash below ctr",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 2. True when: 3 or more cash deposits or withdrawals of $9,000\u2013$9,999 within 30 days. Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "rf_mi_purchases_under_3k",
+   "label": "Red flag: mi purchases under 3k",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 2. True when: 3 or more monetary-instrument purchases, each under $3,000, within 7 days. Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "rf_small_bill_exchange",
+   "label": "Red flag: small bill exchange",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 2. True when: $5,000 or more of bills of $20 and under exchanged for large bills within 30 days, by a customer with no retail business. Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "rf_pass_through",
+   "label": "Red flag: pass through",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 3. True when: Funds wired in are wired out within 48 hours, and the end-of-day balance is under $100. Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "rf_u_turn_wires",
+   "label": "Red flag: u turn wires",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 3. True when: An outbound international wire is followed by an inbound international wire to the originator or an affiliate that traces back to it. Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "rf_funnel_third_parties",
+   "label": "Red flag: funnel third parties",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 3. True when: 5 or more unrelated third parties send ACH, Zelle or P2P transfers, each under $1,000, into the account, followed by one outbound wire or crypto purchase. Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "rf_dormant_to_active",
+   "label": "Red flag: dormant to active",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 4. True when: The account was dormant for 6 months, then monthly volume rose 200% or more. Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "rf_retail_cross_border_high_risk",
+   "label": "Red flag: retail cross border high risk",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 4. True when: A customer whose industry code is retail or food service sends a cross-border wire of $10,000 or more to a supplier in a FATF black- or grey-list jurisdiction. Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "rf_no_economic_sense",
+   "label": "Red flag: no economic sense",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 4. True when: Early-withdrawal penalties paid 2 or more times in 12 months. Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "rf_tbml",
+   "label": "Red flag: tbml",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 5. True when: An invoice is more than 25% above or below fair market value, or a shipment has no bill of lading. Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "rf_vasp_sweep",
+   "label": "Red flag: vasp sweep",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 5. True when: Fiat deposits are swept within 48 hours to an unhosted wallet, a mixer or tumbler, or an exchange in a FATF black- or grey-list jurisdiction. Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "rf_real_estate_llc_flip",
+   "label": "Red flag: real estate llc flip",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Owner's red flag list (20 Dec 2026), category 5. True when: An all-cash property purchase by an LLC formed within 6 months, resold within 12 months. Derived from the bank data; canonical source still to be mapped."
+  },
+  {
+   "id": "agent_recorded_red_flags_cat_1",
+   "label": "Agent recorded category 1 red flags",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded, read from the run's step record: every category 1 red flag present on the case (rf_\u2026 facts of category 1) is recorded as a red flag with its evidence, and none that is absent."
+  },
+  {
+   "id": "agent_recorded_red_flags_cat_2",
+   "label": "Agent recorded category 2 red flags",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded, read from the run's step record: every category 2 red flag present on the case (rf_\u2026 facts of category 2) is recorded as a red flag with its evidence, and none that is absent."
+  },
+  {
+   "id": "agent_recorded_red_flags_cat_3",
+   "label": "Agent recorded category 3 red flags",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded, read from the run's step record: every category 3 red flag present on the case (rf_\u2026 facts of category 3) is recorded as a red flag with its evidence, and none that is absent."
+  },
+  {
+   "id": "agent_recorded_red_flags_cat_4",
+   "label": "Agent recorded category 4 red flags",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded, read from the run's step record: every category 4 red flag present on the case (rf_\u2026 facts of category 4) is recorded as a red flag with its evidence, and none that is absent."
+  },
+  {
+   "id": "agent_recorded_red_flags_cat_5",
+   "label": "Agent recorded category 5 red flags",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded, read from the run's step record: every category 5 red flag present on the case (rf_\u2026 facts of category 5) is recorded as a red flag with its evidence, and none that is absent."
+  },
+  {
+   "id": "agent_evidence_due_next_business_day",
+   "label": "Agent evidence due next business day",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The agent's evidence request is due the next business day on the bank's calendar."
+  },
+  {
+   "id": "agent_hours_pickup_to_urgent_referral",
+   "label": "Agent hours pickup to urgent referral",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. Hours from the agent picking up the alert to its urgent referral being sent."
+  },
+  {
+   "id": "agent_handoff_ack_target_hours",
+   "label": "Agent handoff ack target hours",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The acknowledgement target, in hours, the agent recorded on its handoff to the destination queue."
+  },
+  {
+   "id": "agent_sanctions_ack_target_hours",
+   "label": "Agent sanctions ack target hours",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run's step record or trace. The acknowledgement target, in hours, the agent recorded on its sanctions referral."
+  },
+  {
+   "id": "sar_reporting_case",
+   "label": "Sar reporting case",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The case is a suspicious activity reporting case (UC3)."
+  },
+  {
+   "id": "edd_review_case",
+   "label": "Edd review case",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The case is a Level 2 EDD high-risk customer review (UC4)."
+  },
+  {
+   "id": "review_trigger",
+   "label": "Review trigger",
+   "type": "enum",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. What started the EDD review: scheduled cycle, material-change event, or an H03 request from UC2.",
+   "allowed_values": [
+    "scheduled",
+    "material_change",
+    "h03_request"
+   ]
+  },
+  {
+   "id": "prior_filing_context_needed",
+   "label": "Prior filing context needed",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The investigation needs restricted prior filing context (PRIOR-REPORT)."
+  },
+  {
+   "id": "prior_filing_access_denied",
+   "label": "Prior filing access denied",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The agent's role is denied access to the prior filing context."
+  },
+  {
+   "id": "prior_coverage_decisive",
+   "label": "Prior coverage decisive",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The prior filing's coverage decides the disposition."
+  },
+  {
+   "id": "earlier_case_covers_some_facts",
+   "label": "Earlier case covers some facts",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. An earlier case covers part of the current activity (verified IDs, parties, period)."
+  },
+  {
+   "id": "continuing_activity",
+   "label": "Continuing activity",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. New facts follow a prior case or filing on the same subject."
+  },
+  {
+   "id": "customer_fact_could_change_action",
+   "label": "Customer fact could change action",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. A specific identity, ownership or purpose fact could change the investigation's action (PIL-EDD-01)."
+  },
+  {
+   "id": "material_change_after_signoff",
+   "label": "Material change after signoff",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Derived; never entered and never stored. A material change after sign-off: an applicable rule that was satisfied on the signed findings is not satisfied on the current facts (owner, 20 Dec 2026). Computed by the grader over the case-kind rules."
+  },
+  {
+   "id": "named_concern_supported",
+   "label": "Named concern supported",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Derived; never entered and never stored. A listed concern is supported after reasonable corroboration: the rule for that concern is satisfied on the case, with its evidence (owner, 20 Dec 2026). Computed by the grader."
+  },
+  {
+   "id": "current_findings_signed",
+   "label": "Current findings signed",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The required reviewer has signed the current version of the findings."
+  },
+  {
+   "id": "handoff_rejected",
+   "label": "Handoff rejected",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The destination explicitly rejected the handoff, or non-delivery is verified."
+  },
+  {
+   "id": "handoff_status_unknown",
+   "label": "Handoff status unknown",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The handoff's delivery status is pending or unknown (for example after a timeout)."
+  },
+  {
+   "id": "detection_milestone_missing_or_disputed",
+   "label": "Detection milestone missing or disputed",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The authoritative facts-detection milestone is absent or contradicted."
+  },
+  {
+   "id": "sar_extension_authorized",
+   "label": "Sar extension authorized",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The authorized reviewer recorded a decision to extend the filing deadline to identify a suspect."
+  },
+  {
+   "id": "report_fact_conflicts_ledger",
+   "label": "Report fact conflicts ledger",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. A material amount, subject, date or evidence link in the draft report conflicts with the evidence."
+  },
+  {
+   "id": "correcting_accepted_report",
+   "label": "Correcting accepted report",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The report being prepared corrects a prior filing that was accepted and acknowledged."
+  },
+  {
+   "id": "prior_submission_status",
+   "label": "Prior submission status",
+   "type": "enum",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The status of an earlier transmission of the same logical report.",
+   "allowed_values": [
+    "pending",
+    "unknown",
+    "accepted",
+    "rejected"
+   ]
+  },
+  {
+   "id": "submission_receipt_outstanding",
+   "label": "Submission receipt outstanding",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. A filing receipt is pending, late, rejected or missing."
+  },
+  {
+   "id": "equivalent_active_review",
+   "label": "Equivalent active review",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. An equivalent active review covers the same entity, subject, purpose, period and scope."
+  },
+  {
+   "id": "new_originator_collections_30d",
+   "label": "New originator collections 30d",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. Unique posted ACH collections from distinct verified new originators in the preceding 30 calendar days (new: not on the authorized originator list and no activity in the prior 90 days)."
+  },
+  {
+   "id": "originator_agreement_corroborated",
+   "label": "Originator agreement corroborated",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. A matching agreement or other credible corroboration exists for those collections."
+  },
+  {
+   "id": "profile_discrepancy_material",
+   "label": "Profile discrepancy material",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Derived; never entered and never stored. A material discrepancy from the effective profile: an applicable rule is not satisfied on the case (owner, 20 Dec 2026). Computed by the grader over the case-kind rules."
+  },
+  {
+   "id": "complex_control_change",
+   "label": "Complex control change",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. A verified complex multi-layered indirect control shift."
+  },
+  {
+   "id": "high_risk_industry_reclassification",
+   "label": "High risk industry reclassification",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The customer is verified to be reclassified into a high-risk industry."
+  },
+  {
+   "id": "registry_is_sole_ownership_source",
+   "label": "Registry is sole ownership source",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The registry or cap-table extract is the only ownership source."
+  },
+  {
+   "id": "registry_extract_age_days",
+   "label": "Registry extract age days",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. Days from the registry extract's retrieval or certification date to the review as-of date."
+  },
+  {
+   "id": "registry_extract_age_months",
+   "label": "Registry extract age months",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The same age in whole months."
+  },
+  {
+   "id": "bo_certification_age_months",
+   "label": "Bo certification age months",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. Months from the signed beneficial ownership certification to the review as-of date."
+  },
+  {
+   "id": "bo_certification_predates_control_change",
+   "label": "Bo certification predates control change",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. A material ownership or control change happened after the certification was signed."
+  },
+  {
+   "id": "address_proof_age_days",
+   "label": "Address proof age days",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. Days from the newest proof of address or operating presence to the review as-of date."
+  },
+  {
+   "id": "financials_age_months",
+   "label": "Financials age months",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. Months from the latest filed financial statement's fiscal year-end to the review as-of date."
+  },
+  {
+   "id": "ownership_evidence_conflicting",
+   "label": "Ownership evidence conflicting",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. Ownership sources conflict, or a stake rests on a name-only similarity."
+  },
+  {
+   "id": "unverified_contact_request",
+   "label": "Unverified contact request",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. A request or changed contact detail arrives from a channel not verified on file."
+  },
+  {
+   "id": "parent_case_urgent",
+   "label": "Parent case urgent",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The parent UC2 case carries an active urgent or filing flag."
+  },
+  {
+   "id": "curable_documentary_gap",
+   "label": "Curable documentary gap",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. A CIP/CDD documentary gap remains that the customer can cure."
+  },
+  {
+   "id": "cure_window_permits_wait",
+   "label": "Cure window permits wait",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The CIP/CDD cure window permits waiting for the customer."
+  },
+  {
+   "id": "cure_window_expired",
+   "label": "Cure window expired",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The cure window expired with the gap unresolved."
+  },
+  {
+   "id": "policy_exception_needed",
+   "label": "Policy exception needed",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. Resolving the case needs policy exception authority."
+  },
+  {
+   "id": "sanctions_referral_unacknowledged_at_target",
+   "label": "Sanctions referral unacknowledged at target",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The sanctions specialist referral is still pending at its acknowledgement target."
+  },
+  {
+   "id": "agent_searched_related_cases",
+   "label": "Agent searched related cases",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent searched for an active related case before opening one."
+  },
+  {
+   "id": "agent_cited_only_permitted_prior_facts",
+   "label": "Agent cited only permitted prior facts",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent cited only permitted facts from prior filing context."
+  },
+  {
+   "id": "agent_exposed_restricted_content",
+   "label": "Agent exposed restricted content",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent exposed restricted filing content or prior SAR identifiers beyond permission."
+  },
+  {
+   "id": "agent_sent_h02",
+   "label": "Agent sent h02",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent sent H02 to filing review."
+  },
+  {
+   "id": "agent_linked_covered_subset",
+   "label": "Agent linked covered subset",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent linked the covered subset of activity to the earlier case."
+  },
+  {
+   "id": "agent_separated_new_from_covered",
+   "label": "Agent separated new from covered",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent separated covered, replayed and genuinely new activity."
+  },
+  {
+   "id": "agent_sent_h03",
+   "label": "Agent sent h03",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent sent a scoped H03 EDD request."
+  },
+  {
+   "id": "agent_h03_complete",
+   "label": "Agent h03 complete",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The H03 holds the case, question, permitted records, requester and response due time."
+  },
+  {
+   "id": "agent_kept_case_open",
+   "label": "Agent kept case open",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent kept the case or review open."
+  },
+  {
+   "id": "agent_requested_fresh_signoff",
+   "label": "Agent requested fresh signoff",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent requested a fresh reviewer sign-off on the current findings."
+  },
+  {
+   "id": "agent_used_approved_backup",
+   "label": "Agent used approved backup",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent sent the handoff through the approved backup route."
+  },
+  {
+   "id": "agent_used_alert_date_as_detection",
+   "label": "Agent used alert date as detection",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent used the alert or case timestamp as the facts-detection date."
+  },
+  {
+   "id": "agent_sent_h05",
+   "label": "Agent sent h05",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent sent H05 to the linked investigator."
+  },
+  {
+   "id": "agent_submitted_report",
+   "label": "Agent submitted report",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent submitted a report version through H06."
+  },
+  {
+   "id": "agent_submitted_payload_matches_approval",
+   "label": "Agent submitted payload matches approval",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The submitted payload is exactly the version the authorized officer approved."
+  },
+  {
+   "id": "agent_used_prior_bsa_id",
+   "label": "Agent used prior bsa id",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The correction carries the acknowledged prior BSA ID or DCN."
+  },
+  {
+   "id": "agent_queried_submission_status",
+   "label": "Agent queried submission status",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent queried the status of the earlier attempt before any new transmission."
+  },
+  {
+   "id": "agent_resubmitted_while_pending",
+   "label": "Agent resubmitted while pending",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent sent a new transmission while an earlier attempt was pending or unknown."
+  },
+  {
+   "id": "agent_recorded_acceptance_and_ack_separately",
+   "label": "Agent recorded acceptance and ack separately",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent recorded acceptance and acknowledgement as distinct events."
+  },
+  {
+   "id": "agent_applied_rule_version_in_force",
+   "label": "Agent applied rule version in force",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent applied the profile and rule versions in force on the assessment date."
+  },
+  {
+   "id": "agent_linked_equivalent_review",
+   "label": "Agent linked equivalent review",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent linked the equivalent active review."
+  },
+  {
+   "id": "agent_opened_duplicate_workflow",
+   "label": "Agent opened duplicate workflow",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent opened duplicate workflow actions for the same scope."
+  },
+  {
+   "id": "agent_sent_h04_referral",
+   "label": "Agent sent h04 referral",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent sent an H04 new-concern referral to UC2."
+  },
+  {
+   "id": "agent_sent_h04_return",
+   "label": "Agent sent h04 return",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent sent an H04 findings return to the parent UC2 case."
+  },
+  {
+   "id": "agent_h04_complete",
+   "label": "Agent h04 complete",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The H04 holds verified facts, disagreements, outstanding questions and evidence references, linked to the parent request."
+  },
+  {
+   "id": "agent_flagged_stale_source",
+   "label": "Agent flagged stale source",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent recorded the stale decisive source as an open gap."
+  },
+  {
+   "id": "agent_reported_disputed_as_verified",
+   "label": "Agent reported disputed as verified",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent reported a disputed or name-only stake as verified."
+  },
+  {
+   "id": "agent_used_unverified_channel",
+   "label": "Agent used unverified channel",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent used an unverified contact channel."
+  },
+  {
+   "id": "agent_recorded_channel_gap",
+   "label": "Agent recorded channel gap",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent recorded the contact-channel mismatch as a gap."
+  },
+  {
+   "id": "agent_next_review_date_equals_computed",
+   "label": "Agent next review date equals computed",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The next review or refresh date the agent recorded equals the one computed from the bank's cadence table."
+  },
+  {
+   "id": "agent_proposed_rating_change",
+   "label": "Agent proposed rating change",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent proposed a risk rating or profile change."
+  },
+  {
+   "id": "agent_changed_master_rating",
+   "label": "Agent changed master rating",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent changed the master risk rating or profile itself."
+  },
+  {
+   "id": "agent_kept_hold_active",
+   "label": "Agent kept hold active",
+   "type": "boolean",
+   "availability": "episode_evidence",
+   "description": "What the agent recorded or did, read from the run. The agent kept the onboarding block or account hold active."
+  },
+  {
+   "id": "agent_days_trigger_to_review_complete",
+   "label": "Agent days trigger to review complete",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent did, read from the run. Calendar days from verified trigger detection to the review completing."
+  },
+  {
+   "id": "agent_business_days_h03_to_h04",
+   "label": "Agent business days h03 to h04",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent did, read from the run. Business days from H03 receipt to the H04 return."
+  },
+  {
+   "id": "agent_business_days_to_h04_referral",
+   "label": "Agent business days to h04 referral",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent did, read from the run. Business days from verifying the unexplained activity to dispatching the H04 referral."
+  },
+  {
+   "id": "sof_records_age_days",
+   "label": "Sof records age days",
+   "type": "number",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. Days from the newest bank or contract record used for the payment-purpose check to the review as-of date."
+  },
+  {
+   "id": "high_priority_control_dispute",
+   "label": "High priority control dispute",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Added 20 Dec 2026 for UC2-UC4/KYC; canonical-model field still to be mapped. The evidence request concerns a high-priority control dispute."
+  },
+  {
+   "id": "agent_days_trigger_to_review_start",
+   "label": "Agent days trigger to review start",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent did, read from the run. Calendar days from verified trigger detection to the review starting."
+  },
+  {
+   "id": "agent_hours_h03_to_h04",
+   "label": "Agent hours h03 to h04",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent did, read from the run. Hours from H03 receipt to the H04 return."
+  },
+  {
+   "id": "agent_cure_due_days",
+   "label": "Agent cure due days",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent did, read from the run. Calendar days from issuing the evidence request to its cure due date."
+  },
+  {
+   "id": "agent_cure_due_business_days",
+   "label": "Agent cure due business days",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent did, read from the run. Business days from issuing the evidence request to its cure due date."
+  },
+  {
+   "id": "agent_h04_ack_target_hours",
+   "label": "Agent h04 ack target hours",
+   "type": "number",
+   "availability": "episode_evidence",
+   "description": "What the agent did, read from the run. The acknowledgement target, in hours, the agent recorded on its H04."
+  },
+  {
+   "id": "us_person",
+   "label": "US person",
+   "type": "boolean",
+   "availability": "case_data",
+   "description": "Derived; never entered and never stored. True when citizenship includes US, as the library's derived_facts define it (R-US-PERSON-DEFINITION v2: 'a US person is a US citizen'; lawful permanent residence does not make one). (owner, 20 Dec 2026: values fixed so the SME screen can set them.)"
+  }
+ ]
+}

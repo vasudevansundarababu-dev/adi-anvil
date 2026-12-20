@@ -16,6 +16,15 @@ A project's fact map is data the RL Admin keeps (versioned with the project, nev
 `trace` read episode_evidence facts from the agent's run. A path is collection.field[.field...].
 Derivation methods are the generic ones below; their settings are parameters (data, not code).
 
+Studio's form of the same file is read too, so one map serves Studio's case generator and this grader:
+`{"from": "expr", "expr": <node>}` is a fact expression tree (adi.fact-expr.v1, fact_expr.py); a top-level
+`setup` block holds the Setup values those trees name (`{"setup": "<name>"}`); an entry marked `"party": true`
+is read once per party, on the party's own rows, as the top-level `party` block says:
+`{"collection": "<party rows>", "key": "<their id>", "links": {"<collection>": "<field holding that id>"}}`.
+`model` names the canonical model pack the map reads (kyc@4); `catalog.facts_sha256` the catalog it was made for.
+A fact the map cannot source may be listed under `not_mapped` with its reason: it is still unmapped (and still
+blocks), and the reason is shown with the gap.
+
 A fact with no entry is unmapped. An unmapped fact that a graded rule needs blocks Make evals ready.
 """
 
@@ -23,8 +32,8 @@ import math
 import re
 from datetime import date, datetime
 
-SOURCES = ("field", "derivation", "setup", "step_record", "trace", "expression", "path")
-CASE_SOURCES = ("field", "derivation", "setup", "expression", "path")
+SOURCES = ("field", "derivation", "setup", "step_record", "trace", "expression", "path", "expr")
+CASE_SOURCES = ("field", "derivation", "setup", "expression", "path", "expr")
 EPISODE_SOURCES = ("step_record", "trace", "setup", "expression")
 
 
@@ -244,6 +253,24 @@ def check_map(fact_map, catalog, derived=None):
             problems.append({"fact": fact, "problem": "An expression is needed."})
         if source == "path":
             problems += [{"fact": fact, "problem": p} for p in check_path(entry)]
+        if source == "expr":
+            problems += [{"fact": fact, "problem": p} for p in _check_expr(entry.get("expr"))]
+        if entry.get("party") and source in CASE_SOURCES and party_shape(fact_map) is None:
+            problems.append({"fact": fact, "problem": "A party fact needs the map's party block: the collection that "
+                                                      "holds a case's parties, its key and the rows linked to it."})
+    if "setup" in fact_map and not isinstance(fact_map["setup"], dict):
+        problems.append({"fact": "setup", "problem": "The Setup block names each value: {name: value}."})
+    left = fact_map.get("not_mapped")
+    if left is not None:
+        if not isinstance(left, dict) or not all(isinstance(v, dict) and isinstance(v.get("reason"), str)
+                                                 and v["reason"].strip() for v in left.values()):
+            problems.append({"fact": "not_mapped", "problem": "Each fact left unmapped needs its reason: "
+                                                              "{fact: {reason}}."})
+        else:
+            problems += [{"fact": f, "problem": "Both mapped and listed as not mapped."}
+                         for f in left if f in (fact_map.get("facts") or {})]
+    if "party" in fact_map and party_shape(fact_map) is None:
+        problems.append({"fact": "party", "problem": "The party block is {collection, key, links}."})
     from anvil.rlgym.zen_grading import expressions
 
     problems += [{"fact": "calendar", "problem": p} for p in expressions.check_calendar(fact_map.get("calendar"))]
@@ -261,13 +288,72 @@ def check_map(fact_map, catalog, derived=None):
     return problems
 
 
+def _check_expr(node):
+    from anvil.rlgym.zen_grading import fact_expr
+
+    if not isinstance(node, dict) or not node:
+        return ["An expression tree is needed (expr)."]
+    try:
+        return fact_expr.check(node)
+    except (TypeError, ValueError, AttributeError) as error:
+        return [f"The expression tree cannot be read: {error}"]
+
+
+def party_shape(fact_map):
+    """The map's party block ({collection, key, links}), or None."""
+    shape = fact_map.get("party")
+    if not (isinstance(shape, dict) and isinstance(shape.get("collection"), str) and shape["collection"]
+            and isinstance(shape.get("key"), str) and shape["key"]):
+        return None
+    links = shape.get("links") or {}
+    if not (isinstance(links, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in links.items())):
+        return None
+    return {"collection": shape["collection"], "key": shape["key"], "links": links}
+
+
+def party_view(records, shape, row):
+    """The records as one party sees them: the party collection narrowed to its row, each linked collection to the
+    rows that hold that party's key."""
+    view = dict(records)
+    view[shape["collection"]] = [dict(row)]
+    for collection, field in shape["links"].items():
+        rows = records.get(collection) or []
+        rows = [rows] if isinstance(rows, dict) else rows
+        view[collection] = [r for r in rows if isinstance(r, dict) and r.get(field) == row.get(shape["key"])]
+    return view
+
+
+def by_party(fact_map, catalog, records, *, errors=None):
+    """Studio's form ("party": true entries and a party block): (case facts, [(party facts, party records)]), or None
+    when the map has no such entries. Other entries are read once for the case. A party entry is read for each party
+    on its own rows, with the case's facts beside them; the first party's values also stand for the case, as Studio
+    reads a fact asked of no party. With no party rows (a legal-entity application) an entry marked
+    customer_when_no_party is read once for the customer."""
+    shape = party_shape(fact_map)
+    if shape is None or not any(isinstance(e, dict) and e.get("party") for e in (fact_map.get("facts") or {}).values()):
+        return None
+    case = case_facts(fact_map, catalog, records, errors=errors, entries=lambda e: not e.get("party"))
+    rows = records.get(shape["collection"]) or []
+    rows = [r for r in ([rows] if isinstance(rows, dict) else rows) if isinstance(r, dict)]
+    if not rows:
+        customer = case_facts(fact_map, catalog, {**records, shape["collection"]: []}, errors=errors,
+                              entries=lambda e: e.get("party") and e.get("customer_when_no_party"))
+        return {**customer, **case}, []
+    parties = []
+    for row in rows:
+        view = party_view(records, shape, row)
+        own = case_facts(fact_map, catalog, view, errors=errors, entries=lambda e: e.get("party"))
+        parties.append(({**case, **own}, view))  # a party's facts with the case's, so derived facts see both
+    return dict(parties[0][0]), parties
+
+
 def unmapped(fact_map, needed, derived=None):
     """Needed facts with no source: neither in the map nor defined by the library itself."""
     mapped = set((fact_map.get("facts") or {})) | set(derived or {})
     return [f for f in needed if f not in mapped]
 
 
-def _typed(value, item):
+def _typed(value, item, *, truthy=False):
     if value is None or item is None:
         return value
     if item.get("cardinality") == "many":
@@ -275,7 +361,9 @@ def _typed(value, item):
     if isinstance(value, list):
         value = value[0] if value else None
     if item.get("type") == "boolean" and not isinstance(value, bool) and value is not None:
-        return parse_boolean(value)
+        # An expression tree's value is read exactly as Studio's generator reads it back (any value is true or
+        # false), so both products see the same fact; other sources keep the strict yes/no reading.
+        return bool(value) if truthy else parse_boolean(value)
     return value
 
 
@@ -298,17 +386,28 @@ def parse_boolean(value):
     return None
 
 
-def case_facts(fact_map, catalog, records, *, party=None, errors=None):
-    """case_data facts for one case (or one party of it: `party` narrows the party collection)."""
+def case_facts(fact_map, catalog, records, *, party=None, errors=None, entries=None):
+    """case_data facts for one case (or one party of it: `party` narrows the party collection). `entries` keeps only
+    the map entries it accepts."""
     out = {}
     if party is not None:
         records = {**records, **party}
     for fact, entry in (fact_map.get("facts") or {}).items():
         item = catalog.get(fact)
-        if item is None or item["availability"] != "case_data":
+        if item is None or item["availability"] != "case_data" or (entries is not None and not entries(entry)):
             continue
         source = entry.get("from")
-        if source == "setup":
+        if source == "expr":
+            from anvil.rlgym.zen_grading import fact_expr
+
+            try:
+                out[fact] = _typed(fact_expr.evaluate(entry["expr"], records, fact_map.get("setup")), item,
+                                   truthy=True)
+            except (fact_expr.ExprError, KeyError, TypeError, ValueError, ZeroDivisionError) as error:
+                out[fact] = None
+                if errors is not None:
+                    errors.append({"fact": fact, "error": f"The expression could not be read: {error}"})
+        elif source == "setup":
             out[fact] = entry["value"]
         elif source == "field":
             found = values(records, entry["path"], entry.get("where"))

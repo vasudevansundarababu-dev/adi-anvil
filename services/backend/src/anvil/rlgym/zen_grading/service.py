@@ -159,9 +159,11 @@ def blockers(c, ws, project, with_judge=True):
         if intake.catalog[fact]["availability"] != "case_data":
             continue  # read from the run: a rule whose run fact has no source is not scored, and is listed
         rules = needed[fact]
+        why = ((fmap.get("not_mapped") or {}).get(fact) or {}).get("reason")
         work.append({"name": "Fact map", "field": fact, "status": "Blocked",
                      "gap": f"Case fact {fact} has no source in the fact map (needs a canonical-model field); "
-                            f"{len(rules)} rule(s) need it, e.g. {', '.join(rules[:3])}."})
+                            f"{len(rules)} rule(s) need it, e.g. {', '.join(rules[:3])}."
+                            + (f" The map says: {why}" if why else "")})
     for item in facts.check_map(fmap, intake.catalog, intake.derived):
         work.append({"name": "Fact map", "field": item["fact"], "status": "Blocked", "gap": item["problem"]})
     return work
@@ -581,6 +583,17 @@ def _case_inputs(intake, fmap, cases, evaluate=None):
     for case in cases:
         records = case["records"]
         errors = []
+        split = facts.by_party(fmap, intake.catalog, records, errors=errors)
+        if split is not None:  # Studio's form: entries marked party, read on each party's own rows
+            case_level, parties = split
+            item = {"case_id": case["case_id"], "case_kind": case["case_kind"], "facts": case_level,
+                    "fact_errors": errors}
+            resolving.append({"facts": item["facts"], "context": {"records": records}})
+            if len(parties) > 1:
+                item["parties"] = [party_facts for party_facts, _ in parties]
+                resolving += [{"facts": party_facts, "context": {"records": view}} for party_facts, view in parties]
+            out.append(item)
+            continue
         item = {"case_id": case["case_id"], "case_kind": case["case_kind"],
                 "facts": facts.case_facts(fmap, intake.catalog, records, errors=errors), "fact_errors": errors}
         resolving.append({"facts": item["facts"], "context": {"records": records}})
@@ -689,7 +702,10 @@ def _send_data_request(ctx, project, body, send_request, kinds=None):
         words = scenario.describe(item, intake.catalog)
         if item.get("source") == "authoring":
             words = "From Authoring (an SME's data request). " + words
-        made = send(ctx, project, {"case_kind": item["case_kind"], "count": item["cases"], "description": words})
+        # The facts travel as they are: Studio's fact-driven generator makes the cases from them (owner, 20 Dec).
+        made = send(ctx, project, {"case_kind": item["case_kind"], "count": item["cases"], "description": words,
+                                   "situation": {"facts": item["facts"], "cases": item["cases"]},
+                                   "source": item.get("source", "rl_gym")})
         requests.append({"inbox_id": str(made["id"]), "cases": item["cases"], "case_kind": item["case_kind"],
                          "source": item.get("source", "rl_gym")})
     row = ctx.c.execute(
