@@ -304,6 +304,11 @@ def admit(ctx, project, digest):
                WHERE workspace_id=%s AND authoring_project_id=%s AND export_sha256=%s""",
             params,
         )
+        # Read on arrival (owner, 20 Dec 2026): the library, catalog, fact map, Setup brief and data requests, under
+        # the person who pressed Export. Its result shows on the library tab; it never refuses the export.
+        from anvil.rlgym.zen_grading import service as zen
+
+        zen.on_arrival(ctx.c, ctx.workspace, pid, document, digest)
 
 
 PEER = Actor("adi-forge", "service", "ADI Forge")

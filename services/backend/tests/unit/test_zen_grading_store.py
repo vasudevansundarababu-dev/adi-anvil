@@ -147,15 +147,14 @@ def test_full_flow(project):
 
     with system_scope(project["ws"]) as c:
         gaps = [w["name"] for w in service.blockers(c, project["ws"], project["pid"])]
-    assert "Sort" in gaps and gaps.count("Fact map") == 6, "no sort approved; every needed case fact unmapped (run facts are listed, not blocking)"
+    assert "Sort" in gaps and gaps.count("Fact map") == 6, "no eval plan to check; every needed case fact unmapped (run facts are listed, not blocking)"
 
     saved = act(project, "plan", {"plan": PLAN})
     assert saved["version"] == 1
-    with pytest.raises(GymError):
-        act(project, "approve-sort", {"plan_id": str(uuid4())})
+    with pytest.raises(GymError):  # the sort is checked automatically (owner, 20 Dec 2026): no approval click
+        act(project, "approve-sort", {"plan_id": saved["id"]})
     act(project, "approve-plan", {"plan_id": saved["id"]})
-    act(project, "approve-sort", {"plan_id": saved["id"]})
-    assert set(status(project)["approvals"]) == {"plan", "sort"}
+    assert set(status(project)["approvals"]) == {"plan"} and status(project)["sort_check"]["passed"]
 
     # Associations: an existing library rule on a step, never a new or edited rule; each makes the next version
     # and needs both approvals again.
@@ -172,9 +171,9 @@ def test_full_flow(project):
     assert [c["action"] for c in seen["changes"]] == ["disassociate", "move", "associate"]
     assert all(c["actor_name"] == "Scratch RL Admin" for c in seen["changes"])
     with system_scope(project["ws"]) as c:
-        assert {w["name"] for w in service.blockers(c, project["ws"], project["pid"])} >= {"Eval plan", "Sort"}
+        names = {w["name"] for w in service.blockers(c, project["ws"], project["pid"])}
+    assert "Eval plan" in names and "Sort" not in names
     act(project, "approve-plan", {"plan_id": moved["id"]})
-    act(project, "approve-sort", {"plan_id": moved["id"]})
 
     partial = copy.deepcopy(FACT_MAP)
     partial["facts"].pop("guardian_present")
@@ -275,8 +274,9 @@ def test_full_flow(project):
             c.execute("UPDATE catalog.zen_gradings SET case_id='x' WHERE workspace_id=%s", (project["ws"],))
 
 
-def _arrive(project, pid, document):
-    """An export arrives (record, snapshot, the project's pin), then the RL Admin presses Take."""
+def _arrive(project, pid, document, take=True):
+    """An export arrives (record, snapshot, the project's pin), then the RL Admin presses Take, or (take=False) it
+    is read on arrival as the arrival worker does (service.on_arrival)."""
     from anvil.rlgym.plugins.contract import jcs_sha256
 
     sha = jcs_sha256(document)
@@ -294,9 +294,12 @@ def _arrive(project, pid, document):
                   (project["ws"], pid, sha, Jsonb(document)))
         c.execute("UPDATE projects.projects SET config=%s WHERE workspace_id=%s AND project_id=%s",
                   (Jsonb({"v4_arrival": {"export_sha256": sha}}), project["ws"], pid))
+    if not take:
+        with system_scope(project["ws"]) as c:
+            return service.on_arrival(c, {"id": project["ws"]}, pid, document, sha)
     with system_scope(project["ws"]) as c:
         before = service.export_summary(c, project["ws"], pid)
-    assert before["arrived"] == sha and before.get("taken") != sha, "arrival alone takes nothing"
+    assert before["arrived"] == sha and before.get("taken") != sha, "an export naming no exporter is not read alone"
     return act({"ws": project["ws"], "pid": pid}, "take-export", {})
 
 
@@ -768,3 +771,53 @@ def test_judged_parts_join_make_ready_as_judge_items(project):
     document = readiness._document(project["pid"], {"name": "Decide", "rule_refs": []}, [], {}, items[0])
     assert document["rule_only"] is True and [p["id"] for p in document["points"]] == ["R-FLAG@1"]
     assert readiness.rule_refs(items[0]["judge_points"]) == {"R-FLAG@1"}
+
+
+def test_the_export_is_read_on_arrival_under_the_exporter_with_its_catalog_map_and_sort(project, monkeypatch):
+    """Owner, 20 Dec 2026: no Take button. On arrival the export's library, its fact catalog and fact map, the eval plan
+    from the SME's step associations, the Setup brief and the data requests are read, under the person who pressed
+    Export in Authoring. The sort is checked automatically; approving the eval plan stays the RL Admin's."""
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    pid = "prj_zenarrival"
+    catalog = copy.deepcopy(CATALOG)
+    catalog["owner"] = {"kind": "project_scope", "id": "arrival"}  # not the catalog uploaded before
+    fmap = copy.deepcopy(FACT_MAP)
+    fmap["catalog"] = {"facts_sha256": jcs_sha256({f["id"]: f for f in catalog["facts"] if f["id"] in fmap["facts"]})}
+    steps = [{"key": "1", "name": "Collect", "rules": [{"rule_id": "R-ID-NUMBER", "version": 1},
+                                                        {"rule_id": "R-PROOF-AGE", "version": 1},
+                                                        {"rule_id": "R-GUARDIAN", "version": 1}]},
+             {"key": "2", "name": "Decide", "rules": [{"rule_id": "R-FLAG", "version": 1},
+                                                       {"rule_id": "R-REFER", "version": 1}]}]
+    document = {"rule_library": {"library": library_v14(), "sha256": "x",
+                                 "catalog": {"name": "fixture.facts@1", "sha256": jcs_sha256(catalog), "document": catalog},
+                                 "fact_map": {"sha256": jcs_sha256(fmap), "map": fmap}},
+                "setup_brief": BRIEF, "data_requests": ASKS, "tasks": [{"task_id": "t-1", "steps": steps}],
+                "exported_by": {"id": "authoring-user-7", "name": "Fixture PM"}}
+    monkeypatch.setattr(service, "_outcome_step", lambda ctx, project: "Decide")
+    got = _arrive(project, pid, document, take=False)
+    assert got["library"] == "read" and got["catalog"] == {"from": "export", "sha256": jcs_sha256(catalog)}
+    assert got["fact_map"]["saved"] and got["sort"]["made"] and got["sort"]["passed"]
+    seen = status({"ws": project["ws"], "pid": pid})
+    assert seen["export"]["by"] == "Fixture PM" and seen["library"]["added_by"] == "Fixture PM"
+    assert [s["rules"] for s in seen["steps"]] == [["R-ID-NUMBER@1", "R-PROOF-AGE@1", "R-GUARDIAN@1"],
+                                                   ["R-FLAG@1", "R-REFER@1"]]
+    assert seen["sort_check"]["passed"] and seen["approvals"] == {}, "the eval plan still waits for the RL Admin"
+    with system_scope(project["ws"]) as c:
+        names = {w["name"] for w in service.blockers(c, project["ws"], pid, with_judge=False)}
+        stored = service._state(c, project["ws"], pid)
+    assert "Sort" not in names and "Eval plan" in names
+    assert stored["fact_map"]["fact_map"]["facts"]["id_number"] == FACT_MAP["facts"]["id_number"]
+    assert stored["fact_map"]["actor_name"] == "Fixture PM"
+
+    # A catalog that does not match its hash is never used; nothing is read from that export.
+    bad = copy.deepcopy(document)
+    bad["rule_library"]["catalog"]["sha256"] = "0" * 64
+    bad["setup_brief"] = {**BRIEF, "revision": 3}
+    got = _arrive(project, pid, bad, take=False)
+    assert got["library"] == "refused" and "does not match its SHA-256" in got["message"]
+
+    # An export that names no exporter is not read on arrival: the RL Admin reads it.
+    anonymous = {k: v for k, v in document.items() if k != "exported_by"}
+    anonymous["setup_brief"] = {**BRIEF, "revision": 4}
+    assert _arrive(project, pid, anonymous, take=False) is None
