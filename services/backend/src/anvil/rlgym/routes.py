@@ -915,21 +915,8 @@ def routes():
             return ok({"items": inbox.list_items(ctx.c, ctx.ws, kind, state, template_id)}, request)
 
     # --- evaluators (A-06 and Admin → Evaluators) -------------------------------------------------------------------
-    @r.post(W + "/evaluators", status_code=201)
-    def evaluator_create(ws: str, request: Request, body: dict = Body(default_factory=dict)):
-        with scope(request, ws, services=STUDIO, people=False) as ctx:
-
-            def run():
-                row, created = evaluators.create_from_studio(ctx.c, ctx.ws, ctx.actor, body)
-                return {
-                    "id": row["id"],
-                    "version": row["version"],
-                    "state": row["state"],
-                    "config_sha256": row["config_sha256"],
-                    "created": created,
-                }
-
-            return ok(idempotent(ctx, request, body, run), request, 201)
+    # A-06 POST /evaluators is removed (owner, 20 Dec): Studio's S7 bindings no longer make evaluator configurations.
+    # Existing configurations stay readable and usable for old V1-V3 runs (the routes below).
 
     # --- D-082: actions that make live calls run as background jobs -----------------------------------------------
     @r.post(W + "/actions", status_code=202)
@@ -1057,7 +1044,16 @@ def routes():
         sha256: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None,
     ):
         with scope(request, ws, services=STUDIO):
-            return ok(evaluators.execution_capabilities(sha256), request)
+            from anvil.rlgym.scoring.kinds import execution_capabilities as kinds_registry
+
+            return ok(kinds_registry(sha256), request)
+
+    @r.get(W + "/catalog/standard-evaluators")
+    def standard_evaluator_list(ws: str, request: Request):
+        """The V4 standard evaluators (basic registry), apart from the older S7 configurations."""
+        with scope(request, ws, services=STUDIO) as ctx:
+            return ok({"items": standard_evaluators.cards(ctx) if ctx.actor.kind == "person" else version_registry()},
+                      request)
 
     @r.get(W + "/catalog/evaluators")
     def evaluator_list(
@@ -1070,6 +1066,7 @@ def routes():
         with scope(request, ws, services=STUDIO) as ctx:
             # B: one page (searched by list_configurations), "used by" read for that page only.
             out = paginate(evaluators.list_configurations(ctx.c, ctx.ws, q, state), page)
+            # Kept here for Studio until it reads /catalog/standard-evaluators (owner, 20 Dec: split).
             out["standard_evaluators"] = (
                 standard_evaluators.cards(ctx) if ctx.actor.kind == "person" else version_registry()
             )

@@ -16,6 +16,7 @@ from anvil.rlgym.runs import images, worker
 
 sys.path.insert(0, str(ROOT / "services/stubs"))
 import golden_kyc as g  # noqa: E402
+from seed_evaluators import seed_configuration  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not images.docker_status()[0], reason="Docker is required for runs")
 PROJECT = "prj_b10c4e21"
@@ -25,14 +26,14 @@ PROJECT = "prj_b10c4e21"
 def v10(ws):
     studio = service("studio")
     for binding in g.evaluator_bindings():
-        created = post(studio, ws["base"] + "/evaluators", binding).json()["data"]
+        created = seed_configuration(ws, binding)
         post(
             studio,
             ws["base"] + f"/evaluators/{binding['id']}/test",
             {"version": created["version"]},
         )
     for binding in g.block_evaluator_bindings():
-        created = post(studio, ws["base"] + "/evaluators", binding).json()["data"]
+        created = seed_configuration(ws, binding)
         tested = post(
             studio,
             ws["base"] + f"/evaluators/{binding['id']}/test",

@@ -621,9 +621,9 @@ def require_owner_reference(ctx, project, body, suite, scope, provenance, *, pro
 
 def release_inputs(ctx, project, body, activation, tables, provenance, *, provider_free=False):
     """Resolve the normal run exclusively from the signed release and the saved Gym suite."""
-    from anvil.rlgym.catalog.evaluators import execution_capabilities
     from anvil.rlgym.plugins.contract import jcs_sha256
     from anvil.rlgym.runs import service as legacy_settings
+    from anvil.rlgym.scoring.kinds import execution_capabilities
     from anvil.rlgym.suites.service import _sv, _verified_protocol_activation
     from anvil.rlgym.v3 import case_manifest, run_pins, suite_plan
 

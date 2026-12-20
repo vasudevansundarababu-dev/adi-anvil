@@ -27,6 +27,7 @@ from anvil.rlgym.common import sign
 
 sys.path.insert(0, str(ROOT / "services/stubs"))
 import golden_kyc as g  # noqa: E402
+from seed_evaluators import seed_configuration  # noqa: E402
 
 USERS = json.loads((ROOT / ".local/demo-identities.json").read_text())
 STUDIO = "http://127.0.0.1:8211"
@@ -90,8 +91,8 @@ def post(client, path, body, expected=(200, 201), key=None):
 def activated(ws):
     studio = service("studio")
     for binding in g.evaluator_bindings():
-        created = post(studio, ws["base"] + "/evaluators", binding).json()["data"]
-        again = post(studio, ws["base"] + "/evaluators", binding).json()["data"]
+        created = seed_configuration(ws, binding)
+        again = seed_configuration(ws, binding)
         assert (
             again["version"] == created["version"]
         )  # the same S7 binding twice is the same version
@@ -188,8 +189,8 @@ def test_people_cannot_push_exports_and_services_stay_on_their_routes(exported):
         expected=None,
     )
     assert r.status_code == 401  # export is a service route (adi-forge) only
-    r = post(service("forge"), ws["base"] + "/evaluators", g.evaluator_bindings()[0], expected=None)
-    assert r.status_code == 403 and r.json()["error"]["code"] == "FORBIDDEN"
+    r = post(service("studio"), ws["base"] + "/evaluators", g.evaluator_bindings()[0], expected=None)
+    assert r.status_code in (404, 405), "Studio's S7 bindings no longer make evaluator configurations (owner, 20 Dec)"
     r = TestClient(app).get(ws["base"] + "/projects", headers={"Authorization": "Bearer not-a-key"})
     assert r.status_code == 401
 

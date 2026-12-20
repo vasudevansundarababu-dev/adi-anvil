@@ -958,9 +958,11 @@ function ConfigurationsTab() {
   const lq = useListQuery(['state']);
   const state = lq.get('state');
   const configs = useData<any>(`${wsBase(ws)}/catalog/evaluators?${lq.params}`);
+  // The V4 standard evaluators have their own list, apart from the older S7 configurations (owner, 20 Dec).
+  const standard = useData<any>(`${wsBase(ws)}/catalog/standard-evaluators`);
   return (
     <>
-      <StandardEvaluators items={configs.data?.standard_evaluators ?? []} />
+      <StandardEvaluators items={standard.data?.items ?? []} />
       <div className="toolbar">
         <Search value={lq.q} onChange={(v) => lq.set('q', v)} placeholder="Search configurations" />
         <StateFilter

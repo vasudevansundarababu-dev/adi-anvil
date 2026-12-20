@@ -13,7 +13,6 @@ from psycopg.types.json import Jsonb
 
 from anvil.rlgym.catalog import verifier
 from anvil.rlgym.common import GymError, audit, emit, require, sha
-from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.scoring import kinds, sandbox
 
 KNOWN_CASE_EXPECT = {"allowed": "pass", "disallowed": "fail", "missing_evidence": "blocked"}
@@ -27,23 +26,6 @@ GRADER_KIND_RUNNER = (
 JUDGE_GATEWAY = (
     None  # tests: a fake gateway factory for the rationale v3 judge (never the real network)
 )
-
-
-def execution_capabilities(expected_digest=None):
-    """The exact evaluator kind registry used by this Gym runtime."""
-    registry = {
-        "registry_version": kinds.KINDS_VERSION,
-        "evaluator_kinds": [
-            {"kind": name, "major_version": kinds.KINDS_VERSION} for name in sorted(kinds.KINDS)
-        ],
-    }
-    digest = jcs_sha256(registry)
-    require(
-        expected_digest is None or expected_digest == digest,
-        "NOT_FOUND",
-        "The pinned evaluator registry is not installed",
-    )
-    return {**registry, "registry_sha256": digest}
 
 
 def _framework(c, runtime_id, version):
@@ -103,7 +85,6 @@ def _require_runnable_grader_kind(cfg, known_cases):
     """E-022 §4 / contracts-e022 addendum A1, for every new version (Studio's, or an RL Gym fix): the params are valid
     for the kind (a control's check: a known mode, valid for it), and a check with a condition carries its not-exercised
     known case."""
-    from anvil.rlgym.scoring import kinds
 
     problems = kinds.problems({"kind": cfg.get("kind"), "config": cfg.get("params") or {}})
     require(not problems, "VALIDATION_FAILED", "; ".join(problems), field="config")
@@ -196,30 +177,14 @@ def _event(c, ws, kind, row, extra=None):
         "template_version": row["source_template_version"],
         **(extra or {}),
     }
+    # Local only: Studio is no longer told (owner, 20 Dec: the S7 evaluator path is cut at its entry points).
     emit(c, ws, f"evaluator.{kind}", f"{row['id']}@{row['version']}", payload)
-    _to_studio(c, ws, f"{row['id']}@{row['version']}", f"evaluator.{kind}", payload)
-
-
-def _to_studio(c, ws, key, kind, payload):
-    """Queue an evaluator or framework event for Studio's /rlgym-events, naming the workspace it happened in (so
-    Studio can tell workspaces apart, for example disposable test workspaces)."""
-    slug = c.execute("SELECT slug FROM admin.workspaces WHERE id=%s", (ws,)).fetchone()
-    emit(
-        c,
-        ws,
-        "evaluator.event",
-        key,
-        {
-            "_path": "/api/v1/rlgym-events",
-            "type": kind,
-            **payload,
-            "workspace": {"id": str(ws), "slug": slug["slug"] if slug else None},
-        },
-        destination="studio",
-    )
 
 
 def create_from_studio(c, ws, actor, body):
+    """Build an evaluator configuration from an S7 binding body. Studio can no longer call this (owner, 20 Dec: the A-06
+    POST /evaluators route is removed, so Studio's bindings make no new configurations); it stays as the builder the
+    older V1-V3 flows' fixtures use, and existing configurations stay readable for old runs."""
     """A-06 POST /evaluators."""
     require(
         body.get("schema") == "rlgym.evaluator-create.v1",
@@ -537,7 +502,7 @@ def run_known_case_tests(c, ws, actor, cid, version, blocks=None, expected_value
 
     graded = judgment_configs.grader_of(row["config"])
     shared = {k: v for k, v in (row["known_cases"] or {}).items() if not isinstance(v, dict)}
-    from anvil.rlgym.scoring import kinds, rationale_judge
+    from anvil.rlgym.scoring import rationale_judge
 
     # Rationale v3: qualification runs the real judge (E-007), under the judge approval's caps; never a mock.
     judged = graded == "rationale" and rationale_judge.is_judged(row["config"])
@@ -1056,8 +1021,7 @@ def framework_state(c, ws, actor, fid, target, reason):
         "reason": reason,
         "configurations": [f"{x['id']}@{x['version']}" for x in report["configurations"]],
     }
-    emit(c, ws, f"framework.{target}", fid, payload)
-    _to_studio(c, ws, fid, f"framework.{target}", payload)
+    emit(c, ws, f"framework.{target}", fid, payload)  # local only; Studio is no longer told
     return {
         "framework": c.execute(
             "SELECT * FROM catalog.framework_versions WHERE id=%s", (fid,)

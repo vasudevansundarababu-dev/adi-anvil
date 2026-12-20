@@ -3204,3 +3204,23 @@ def problems(grader):
             ):
                 out.append(f"pattern_match {key} needs a path under {source}")
     return out
+
+
+def execution_capabilities(expected_digest=None):
+    """The exact grader-kind registry used by this Gym runtime (V3 run pins, dry runs, governed runs; served to Studio
+    at /catalog/execution-capabilities). It reads no evaluator configuration: it is only KINDS, hashed. Moved here from
+    catalog/evaluators.py (owner, 20 Dec: the S7 evaluator path is cut at its entry points)."""
+    from anvil.rlgym.common import require
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    registry = {
+        "registry_version": KINDS_VERSION,
+        "evaluator_kinds": [{"kind": name, "major_version": KINDS_VERSION} for name in sorted(KINDS)],
+    }
+    digest = jcs_sha256(registry)
+    require(
+        expected_digest is None or expected_digest == digest,
+        "NOT_FOUND",
+        "The pinned evaluator registry is not installed",
+    )
+    return {**registry, "registry_sha256": digest}

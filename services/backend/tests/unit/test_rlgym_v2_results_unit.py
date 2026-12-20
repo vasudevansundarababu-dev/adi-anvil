@@ -123,33 +123,19 @@ def test_forge_qualification_record_matches_p03_only_for_forge_published_templat
     assert "detail" not in wire["receipt"]["checks"]
 
 
-def test_evaluator_events_for_studio_name_their_workspace(monkeypatch):
+def test_evaluator_events_stay_local_and_never_go_to_studio(monkeypatch):
+    """Owner, 20 Dec: the S7 evaluator path is cut at its entry points; evaluator and framework events are kept
+    locally (to-do items) and no longer sent to Studio's /rlgym-events."""
     from anvil.rlgym.catalog import evaluators
 
     sent = []
-
-    class Conn:
-        def execute(self, sql, params):
-            class Row:
-                def fetchone(self):
-                    return {"slug": "it-1234abcd"}
-
-            return Row()
-
-    monkeypatch.setattr(
-        evaluators,
-        "emit",
-        lambda c, ws, topic, key, payload, **kw: sent.append((topic, payload, kw)),
-    )
-    evaluators._to_studio(
-        Conn(), "ws-1", "golden-kyc:profile@2", "evaluator.failed", {"id": "golden-kyc:profile"}
-    )
-    topic, payload, kw = sent[0]
-    assert topic == "evaluator.event" and kw == {"destination": "studio"}
-    assert payload["type"] == "evaluator.failed"
-    assert payload["workspace"] == {"id": "ws-1", "slug": "it-1234abcd"}
-
-
+    monkeypatch.setattr(evaluators, "emit",
+                        lambda c, ws, topic, key, payload, **kw: sent.append((topic, payload, kw)))
+    row = {"id": "golden-kyc:profile", "version": 2, "state": "failed", "criterion_id": "c",
+           "source_template_id": "t", "source_template_version": 1}
+    evaluators._event(None, "ws-1", "failed", row)
+    assert [(topic, kw) for topic, _, kw in sent] == [("evaluator.failed", {})]
+    assert not hasattr(evaluators, "_to_studio")
 def test_while_following_the_stub_another_registrys_event_is_refused_not_a_duplicate(monkeypatch):
     from anvil.rlgym import integrations
     from anvil.rlgym.catalog import registry

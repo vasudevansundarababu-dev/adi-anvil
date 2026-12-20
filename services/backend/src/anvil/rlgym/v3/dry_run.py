@@ -285,9 +285,9 @@ def fixture_approval(tables, bundle_digest, reference):
     from uuid import UUID
 
     from anvil.rlgym import integrations
-    from anvil.rlgym.catalog.evaluators import execution_capabilities
     from anvil.rlgym.common import GymError
     from anvil.rlgym.plugins.contract import jcs_sha256
+    from anvil.rlgym.scoring.kinds import execution_capabilities
 
     require(
         isinstance(reference, dict) and set(reference) == {"project_id", "approval_sha256"},

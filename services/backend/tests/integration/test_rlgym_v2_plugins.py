@@ -17,6 +17,7 @@ from anvil.rlgym.runs import images, worker
 
 sys.path.insert(0, str(ROOT / "services/stubs"))
 import golden_kyc as g  # noqa: E402
+from seed_evaluators import seed_configuration  # noqa: E402
 
 MANIFEST_FILE = ROOT / ".local/plugins/gorules-zen-1.0.0.json"
 pytestmark = pytest.mark.skipif(
@@ -83,14 +84,14 @@ def test_the_plugin_sandbox_has_no_network(zen):
 def v12(zen):
     studio = service("studio")
     for binding in g.evaluator_bindings():
-        created = post(studio, zen["base"] + "/evaluators", binding).json()["data"]
+        created = seed_configuration(zen, binding)
         post(
             studio,
             zen["base"] + f"/evaluators/{binding['id']}/test",
             {"version": created["version"]},
         )
     for binding in g.block_evaluator_bindings():
-        created = post(studio, zen["base"] + "/evaluators", binding).json()["data"]
+        created = seed_configuration(zen, binding)
         post(
             studio,
             zen["base"] + f"/evaluators/{binding['id']}/test",

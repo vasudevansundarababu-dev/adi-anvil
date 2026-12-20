@@ -13,9 +13,9 @@ from jsonschema import Draft202012Validator
 
 from anvil.config import ROOT
 from anvil.rlgym import integrations
-from anvil.rlgym.catalog.evaluators import execution_capabilities
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.plugins.contract import jcs
+from anvil.rlgym.scoring.kinds import execution_capabilities
 
 
 @lru_cache(maxsize=5)

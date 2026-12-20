@@ -521,7 +521,6 @@ DESTINATIONS = {
     "inbox_item.send": ("studio", "/api/v1/inbox-items"),
     "registry.receipt": ("studio", "/api/v1/registry/receipts"),
     "registry.usage": ("studio", "/api/v1/registry/usage"),
-    "evaluator.event": ("studio", "/api/v1/rlgym-events"),
     "forge.template_qualification": (
         "forge",
         "/api/v1/integrations/anvil/templates/qualifications",
@@ -569,7 +568,7 @@ def deliver(row):
     payload = wire_payload(row["topic"], {k: v for k, v in body.items() if not k.startswith("_")})
     raw = (
         json.dumps({**row["payload"], "data": payload}, sort_keys=True).encode()
-        if row["topic"] == "evaluator.event"
+        if row["topic"] == "evaluator.event"  # only rows queued before 20 Dec: no new evaluator events go to Studio
         else json.dumps(payload).encode()
     )
     ts = str(int(time.time()))

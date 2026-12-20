@@ -6,11 +6,11 @@ from functools import lru_cache
 from pydantic import ValidationError
 
 from anvil.rlgym import integrations
-from anvil.rlgym.catalog.evaluators import execution_capabilities
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.runs import content
 from anvil.rlgym.scoring import kinds
+from anvil.rlgym.scoring.kinds import execution_capabilities
 from anvil.rlgym.v3 import (
     case_manifest,
     compiled_bundle,

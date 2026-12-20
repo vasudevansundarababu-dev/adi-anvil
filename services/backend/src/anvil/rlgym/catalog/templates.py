@@ -599,7 +599,8 @@ def activate(c, ws, actor, doc):
         "known_case_tests": f"{sum(r['result'] == 'qualified' for r in kct['criteria'])} of {len(kct['criteria'])}",
         "detail": result["checks"],
     }
-    state = "active" if result["valid"] and kct["passed"] else "blocked"
+    # Known-case tests are reported but no longer block a release (owner, 20 Dec: the S7 path is cut at its entry).
+    state = "active" if result["valid"] else "blocked"
     row = c.execute(
         """INSERT INTO catalog.template_activations(workspace_id,template_id,version,template_key,name,mode,spec_sha256,template_sha256,
              forge_template_id,forge_version,studio_release,default_bindings,workflow,case_dimensions,pass_mark,checks,state,state_reason,

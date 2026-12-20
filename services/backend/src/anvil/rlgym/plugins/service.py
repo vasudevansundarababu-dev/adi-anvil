@@ -51,26 +51,12 @@ def run_known_cases(manifest, invoke=None):
 
 
 def _event(ctx, row, kind, extra=None):
-    from anvil.rlgym.catalog.evaluators import _to_studio
+    """A framework's known-case result, kept locally (Studio is no longer told: owner, 20 Dec)."""
+    from anvil.rlgym.common import emit
 
     m = row["manifest"]
-    _to_studio(
-        ctx.c,
-        ctx.ws,
-        row["id"],
-        f"framework.{kind}",
-        {
-            "id": m["id"],
-            "version": m["version"],
-            "name": m.get("name"),
-            "settings_schema": m["settings_schema"],
-            "reads": m["reads"],
-            "calls_model": m["calls_model"],
-            "image": m["image"],
-            "upstream": m.get("upstream"),
-            **(extra or {}),
-        },
-    )
+    emit(ctx.c, ctx.ws, f"framework.{kind}", row["id"],
+         {"id": m["id"], "version": m["version"], "name": m.get("name"), **(extra or {})})
 
 
 def _qualify(ctx, row, invoke=None):
