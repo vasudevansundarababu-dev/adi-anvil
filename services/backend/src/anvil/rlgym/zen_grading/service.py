@@ -171,14 +171,18 @@ def blockers(c, ws, project, with_judge=True):
 
 def sort_check(state):
     """The sort is the SME's step-rule associations from the export (owner, 20 Dec 2026): checked automatically, no
-    approval click. It passes when the project has an eval plan, every rule on a step is a rule of the library, and
-    every graded rule on a step passes its ZEN self-test."""
+    approval click. It passes when the project has an eval plan with steps and at least one rule on them, every rule on
+    a step is a rule of the library, and every graded rule on a step passes its ZEN self-test."""
     if not state or state["plan"] is None:
         return {"passed": False, "problems": ["No eval plan yet: it is made from the export's step associations."]}
     compiled = state["library"]["compiled"]["rules"]
     intake = _intake(state["library"])
     used = list(dict.fromkeys(plan_keys(state["plan"]["plan"])))
     problems = []
+    if not state["plan"]["plan"].get("steps"):
+        problems.append("The eval plan has no steps.")
+    elif not used:
+        problems.append("No library rule is on any step: the export's step associations are empty.")
     unknown = [k for k in used if k not in intake.all_keys]
     if unknown:
         problems.append("Rules on a step that the library does not have: " + ", ".join(unknown[:5]))
@@ -770,9 +774,21 @@ def _send_data_request(ctx, project, body, send_request, kinds=None):
                                                set(plan_keys(state["plan"]["plan"])), kinds)
     except scenario.ScenarioError as error:
         raise GymError("VALIDATION_FAILED", str(error)) from error
+    # A situation is from Authoring only when it is one of the SME's data requests in the arrived export (the same task
+    # and the same facts): decided here, never taken from the request.
+    from_export = set()
+    arrived = _arrived(ctx.c, ctx.ws, project)
+    for request in export_data_requests(arrived["document"] if arrived else None):
+        try:
+            typed = [{"fact": f["fact"], "value": scenario._typed(f["value"], intake.catalog[f["fact"]])}
+                     for f in request["facts"]]
+        except (scenario.ScenarioError, KeyError, TypeError):
+            continue
+        from_export.add((str(request.get("task_id") or ""), jcs_sha256(typed)))
     for item, sent in zip(situations, body["situations"], strict=True):
-        if sent.get("source") == "authoring":  # an SME's data request from the arrived export, sent on as it came
-            item.update(source="authoring", task_id=str(sent.get("task_id") or ""))
+        task = str(sent.get("task_id") or "")
+        if (task, jcs_sha256(item["facts"])) in from_export:  # an SME's data request from the export, as it came
+            item.update(source="authoring", task_id=task)
     send = send_request or datasets.preview_request
     requests = []
     for item in situations:
@@ -1127,7 +1143,9 @@ def on_arrival(c, workspace, project, document, digest, run_zen=None):
         return None
     from anvil.rlgym.common import Actor, Ctx
 
-    ctx = Ctx(c, workspace, Actor(person["id"], "person", person["name"].strip(), "admin"))
+    # Recorded with the exporter's Authoring role as the export sends it, never assumed.
+    role = person.get("role") if isinstance(person.get("role"), str) and person["role"] else None
+    ctx = Ctx(c, workspace, Actor(person["id"], "person", person["name"].strip(), role))
     try:
         with c.transaction():
             return take_export(ctx, project, run_zen or zen_runner(), document=document, digest=digest)

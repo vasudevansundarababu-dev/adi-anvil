@@ -264,3 +264,12 @@ def test_the_exports_catalog_is_used_only_when_its_hash_and_name_hold():
     assert "SHA-256" in service.export_catalog({"catalog": {**item, "sha256": "0" * 64}}, lib)[1]
     assert "written over" in service.export_catalog({"catalog": item}, {"fact_catalog": "other.facts@1"})[1]
     assert service.export_catalog({}, lib) == (None, None)
+
+
+def test_the_sort_check_fails_a_plan_with_no_steps_or_no_rules(monkeypatch):
+    lib = {"compiled": {"rules": {}}}
+    monkeypatch.setattr(service, "_intake", lambda row: SimpleNamespace(catalog=CATALOG, derived={}, all_keys={}))
+    for plan, words in (({"steps": []}, "no steps"), ({"steps": [{"key": "1", "rules": []}]}, "No library rule")):
+        got = service.sort_check({"library": lib, "plan": {"plan": plan}})
+        assert not got["passed"] and words in got["problems"][0]
+    assert not service.sort_check({"library": lib, "plan": None})["passed"]

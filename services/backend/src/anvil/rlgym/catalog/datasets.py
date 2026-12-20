@@ -284,9 +284,7 @@ def preview_request(ctx, project_id, body):
 
         require(requested_rule is None, "VALIDATION_FAILED",
                 "A situation names facts only; the rules work out each case's answer")
-        require(isinstance(situation, dict) and isinstance(situation.get("facts"), list) and situation["facts"]
-                and situation.get("cases") == count, "VALIDATION_FAILED",
-                "Send the situation's facts and the same number of cases")
+        situation_cases.check_situation(situation, count)
         fact_map, fact_catalog = situation_cases.project_map(ctx, project_id)
         studio_body, studio_sha = situation_cases.preview(fact_map, fact_catalog, situation)
         preview = {"sha256": studio_sha, "records": None}

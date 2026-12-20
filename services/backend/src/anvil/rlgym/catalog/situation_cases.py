@@ -46,6 +46,25 @@ def _spread(value, n, i):
     return (start + timedelta(days=round(i * (end - start).days / (n - 1)))).isoformat()
 
 
+def check_situation(situation, count):
+    """A situation as sent: facts [{fact, value}] (a date fact may be a range {from, to}) and its number of cases.
+    Anything else is a clear refusal, never a server error."""
+    require(isinstance(situation, dict) and isinstance(situation.get("facts"), list) and situation["facts"]
+            and situation.get("cases") == count, "VALIDATION_FAILED",
+            "Send the situation's facts and the same number of cases")
+    for item in situation["facts"]:
+        require(isinstance(item, dict) and isinstance(item.get("fact"), str) and item["fact"] and "value" in item,
+                "VALIDATION_FAILED", "Each fact of a situation is {fact, value}")
+        value = item["value"]
+        if isinstance(value, dict):
+            try:
+                start, end = date.fromisoformat(value["from"]), date.fromisoformat(value["to"])
+            except (KeyError, TypeError, ValueError):
+                start = end = None
+            require(set(value) == {"from", "to"} and start is not None and start <= end, "VALIDATION_FAILED",
+                    f"{item['fact']}: a date range is {{from, to}}, two dates (YYYY-MM-DD), from not after to")
+
+
 def studio_situations(facts, cases):
     """The situation as Studio takes it: one situation, or one per case when a date fact is a range."""
     ranged = any(isinstance(item["value"], dict) for item in facts)
@@ -84,6 +103,7 @@ def problems(fact_map, catalog, facts):
 
 def preview(fact_map, catalog, situation):
     """The exact body Studio will get (without the person, who is the one who confirms), and its SHA-256."""
+    check_situation(situation, situation.get("cases") if isinstance(situation, dict) else None)
     found = problems(fact_map, catalog, situation["facts"])
     require(not found, "CONFLICT", " ".join(found[:3]))
     sent = studio_catalog(fact_map, catalog)

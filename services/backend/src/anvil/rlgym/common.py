@@ -268,7 +268,8 @@ def audit(c, ws, actor, action, subject, reason=None, details=None):
         details = {
             **details,
             "actor_name": actor.name,
-            "actor_role": {"admin": "rl_admin", "rl_engineer": "rl_engineer"}[actor.profile],
+            # A person from another product (the exporter of an Authoring export) keeps their role as sent.
+            "actor_role": {"admin": "rl_admin", "rl_engineer": "rl_engineer"}.get(actor.profile, actor.profile),
             "skill_name": None,
             "skill_invocation_ref": None,
         }

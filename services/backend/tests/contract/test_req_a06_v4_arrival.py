@@ -485,8 +485,10 @@ def test_req_a06_an_older_export_is_replaced_by_a_newer_one_and_not_retried(expo
     document["workspace"] = workspace["slug"]
     older = deepcopy(document)
     older["project_name"] = "Fixture project (first export)"
+    older["exported_at"] = "2026-12-20T08:00:00.000Z"
     newer = deepcopy(document)
     newer["project_name"] = "Fixture project (second export)"
+    newer["exported_at"] = "2026-12-20T09:00:00.000Z"
 
     def push(doc):
         digest = jcs_sha256(doc)
@@ -512,3 +514,79 @@ def test_req_a06_an_older_export_is_replaced_by_a_newer_one_and_not_retried(expo
     retried = client.post(f"{path}/{older['project_id']}/{first}/retry", json={},
                           headers={"Idempotency-Key": "replaced-retry"})
     assert retried.status_code == 409 and "replaced" in retried.json()["error"]["message"]
+
+    # Newer is what the exports say (Setup revision, then export time), not which one the RL Gym found last: a later
+    # export of an earlier Setup revision does not replace one of a later revision.
+    later_setup = deepcopy(document)
+    later_setup["project_name"] = "Fixture project (Setup revision 2)"
+    later_setup["setup"]["revision"] = 2
+    later_setup["exported_at"] = "2026-12-20T07:00:00.000Z"
+    third = push(later_setup)
+    monkeypatch.setattr(integrations, "studio_v4_publication", lambda _, **_kwargs: invalid)
+    arrivals.process(workspace)
+    states = {i["export_sha256"]: i for i in client.get(path).json()["data"]["items"]}
+    assert states[third]["state"] == "refused", "a newer Setup revision is never replaced by an older one"
+
+
+def _zen_fixture():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "unit" / "zen_grading_fixture.py"
+    spec = importlib.util.spec_from_file_location("zen_grading_fixture_a06", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_req_a06_a_full_export_with_its_catalog_map_and_exporter_is_read_on_arrival(export_pair, d77_routes,
+                                                                                     monkeypatch):
+    """The export as Authoring's builder makes it (adi-praxis#170, v4ExportBody): rule_library with its catalog
+    {name, sha256, document} and fact_map {sha256, map}, and exported_by {id, name, role}. It passes the wire format,
+    is received, and is read on arrival under the exporter (admit -> pull -> on_arrival), with no Take."""
+    from anvil.rlgym.zen_grading import service as zen
+
+    fixture = _zen_fixture()
+    if not fixture.zen_available():
+        pytest.skip("The offline ZEN verifier image is not built here")
+    client, workspace, path = d77_routes
+    document, publication = export_pair
+    document["workspace"] = workspace["slug"]
+    library = fixture.library_v14()
+    catalog = fixture.CATALOG
+    fmap = deepcopy(fixture.FACT_MAP)
+    fmap["catalog"] = {"facts_sha256": jcs_sha256({f["id"]: f for f in catalog["facts"] if f["id"] in fmap["facts"]})}
+    document["rule_library"] = {
+        "source_project_id": str(uuid4()), "revision": 2, "export_id": str(uuid4()), "sha256": jcs_sha256(library),
+        "library": library,
+        "catalog": {"name": "fixture.facts@1", "sha256": jcs_sha256(catalog), "document": catalog},
+        "fact_map": {"sha256": jcs_sha256(fmap), "map": fmap},
+    }
+    document["exported_by"] = {"id": str(uuid4()), "name": "Fixture PM", "role": "PM"}
+    document["exported_at"] = "2026-12-20T09:00:00.000Z"
+    document["tasks"][0]["steps"] = [
+        {"key": "1", "name": "Collect", "rules": [{"rule_id": "R-ID-NUMBER", "version": 1}]},
+        {"key": "2", "name": "Decide", "rules": [{"rule_id": "R-FLAG", "version": 1}]}]
+    export_v4.Package.model_validate(document)  # the wire format takes every agreed field
+    digest = jcs_sha256(document)
+    headers = {"Authorization": "Bearer fixture-forge", "Idempotency-Key": digest, "X-ADI-Content-SHA256": digest}
+    assert client.post(f"{path}/{document['project_id']}/{digest}", content=jcs(document).encode(),
+                       headers=headers).status_code in (200, 201, 202)
+    monkeypatch.setattr(integrations, "studio_v4_publication", lambda _, **_kwargs: publication)
+    monkeypatch.setattr(zen, "_outcome_step", lambda ctx, project: "Decide")
+    arrivals.process(workspace)
+    states = {i["export_sha256"]: i for i in client.get(path).json()["data"]["items"]}
+    assert states[digest]["state"] == "received", states[digest]
+    pid = f"prj_{UUID(document['project_id']).hex}"
+    with common.system_scope(workspace["id"]) as c:
+        intake = c.execute("SELECT * FROM catalog.zen_export_intakes WHERE workspace_id=%s AND project_id=%s",
+                           (workspace["id"], pid)).fetchone()
+        state = zen._state(c, workspace["id"], pid)
+        event = c.execute("""SELECT actor, actor_kind FROM admin.audit_events
+                             WHERE workspace_id=%s AND action='zen_export.take'""", (workspace["id"],)).fetchone()
+    result = intake["result"]
+    assert intake["actor_name"] == "Fixture PM" and intake["export_sha256"] == digest
+    assert result["library"] == "read" and result["catalog"]["from"] == "export"
+    assert result["fact_map"]["saved"] and result["sort"]["made"] and result["sort"]["passed"]
+    assert state["fact_map"]["actor_name"] == "Fixture PM" and state["library"]["actor_name"] == "Fixture PM"
+    assert event["actor"] == document["exported_by"]["id"] and event["actor_kind"] == "person"  # never a service

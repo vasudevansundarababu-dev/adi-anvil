@@ -64,6 +64,16 @@ def enqueue(ctx, project, request_id):
     return job
 
 
+RETRY_SECONDS = 30  # a job waiting for Studio waits this long, so other jobs go on meanwhile
+
+
+def _later(progress):
+    """The progress of a job that waits for Studio: picked again only after RETRY_SECONDS (kept in the progress)."""
+    from datetime import UTC, datetime, timedelta
+
+    return {**progress, "retry_after": (datetime.now(UTC) + timedelta(seconds=RETRY_SECONDS)).isoformat()}
+
+
 def _record(job, progress, receipt=None):
     state = "running"
     with system_scope(job["workspace_id"]) as c:
@@ -153,7 +163,7 @@ def _situation(c, job, evidence):
                                        jcs_sha256([str(workspace), job["request_id"], "situation-cases"]))
     except GymError as error:
         if error.code == "REGISTRY_UNAVAILABLE" or (error.details or {}).get("studio_code") == "PLATFORM_UNAVAILABLE":
-            _record(job, {"stage": "Waiting for Studio to confirm the cases", "completed": 1, "total": 2})
+            _record(job, _later({"stage": "Waiting for Studio to confirm the cases", "completed": 1, "total": 2}))
             return
         _record(job, {"stage": "Cases refused", "completed": 2, "total": 2},
                 {"refused": {"request": error.message}})
@@ -192,7 +202,7 @@ def _advance(c, job):
         })
     except GymError as error:
         if error.code == "REGISTRY_UNAVAILABLE" or (error.details or {}).get("studio_code") == "PLATFORM_UNAVAILABLE":
-            _record(job, {**previous, "stage": "Waiting for Studio to confirm the append"})
+            _record(job, _later({**previous, "stage": "Waiting for Studio to confirm the append"}))
             return
         raise
     _record(job, {"stage": "Cases added", "completed": 4, "total": 4}, {**receipt, "added": added})
@@ -205,6 +215,7 @@ def tick():
             job = c.execute(
                 """SELECT * FROM catalog.dataset_request_jobs
                    WHERE workspace_id=%s AND state IN ('queued','running')
+                     AND coalesce((progress->>'retry_after')::timestamptz, '-infinity') <= now()
                    ORDER BY created_at LIMIT 1""",
                 (workspace["id"],),
             ).fetchone()

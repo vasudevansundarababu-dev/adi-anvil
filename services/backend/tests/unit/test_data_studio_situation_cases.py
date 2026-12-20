@@ -107,6 +107,7 @@ def _send(situations):
     service_patch.setattr(service, "_state", lambda c, ws, project: state)
     service_patch.setattr(service, "_intake", lambda row: intake)
     service_patch.setattr(service, "audit", lambda *a, **k: None)
+    service_patch.setattr(service, "_arrived", lambda c, ws, project: None)
     try:
         ctx = Ctx(Cursor(), {"id": "ws-1"}, ADMIN)
         return service.act(ctx, "prj_k1", "send-data-request", {"situations": situations},
@@ -194,3 +195,35 @@ def test_studios_refusal_is_kept_on_the_request_and_nothing_is_appended(gym, mon
 def test_the_case_kind_is_still_the_rl_admins_pick_from_the_project(gym):
     with pytest.raises(GymError, match="case kind"):
         _send([{"facts": SSN, "cases": 5, "case_kind": "not-a-kind"}])
+
+
+@pytest.mark.parametrize("facts", [
+    ["ssn_issued_before_birth"],
+    [{"fact": "date_of_birth", "value": {"from": "2009-02-01", "to": "2009-01-01"}}],
+    [{"fact": "date_of_birth", "value": {"from": "not a date", "to": "2009-01-01"}}],
+    [{"fact": "date_of_birth", "value": {"from": "2009-01-01"}}],
+    [{"value": True}],
+])
+def test_a_bad_situation_is_a_clear_refusal_not_a_server_error(facts):
+    with pytest.raises(GymError) as refused:
+        SC.preview(K1, CATALOG, {"facts": facts, "cases": 2})
+    assert refused.value.code == "VALIDATION_FAILED"
+
+
+def test_source_authoring_is_set_by_the_server_not_taken_from_the_request(gym):
+    made = _send([{"facts": SSN, "cases": 5, "case_kind": "individual", "source": "authoring", "task_id": "t-9"}])
+    assert made["requests"][0]["source"] == "rl_gym", "no SME's data request in the export matches it"
+    assert gym.inboxed[0]["evidence"]["source"] == "rl_gym"
+
+
+def test_a_job_waiting_for_studio_waits_before_it_is_picked_again(gym, monkeypatch):
+    _send([{"facts": SSN, "cases": 5, "case_kind": "individual"}])
+
+    def down(path, body, headers=None, timeout=15):
+        raise GymError("REGISTRY_UNAVAILABLE", "Studio's registry is not answering; try again")
+
+    monkeypatch.setattr(integrations, "registry_post", down)
+    _make(gym.inboxed[0]["evidence"])
+    progress, receipt = gym.recorded[-1]
+    assert receipt is None and progress["stage"] == "Waiting for Studio to confirm the cases"
+    assert progress["retry_after"] > __import__("datetime").datetime.now(__import__("datetime").UTC).isoformat()
