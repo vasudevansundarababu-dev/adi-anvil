@@ -42,7 +42,7 @@ type Detail = {
     name: string; step: string; points: { id: string; text: string }[]; rule_only?: boolean;
     prompt: { version: number; sha256: string; system: string };
     judges: Partial<Record<Family, { provider: string; model: string | null; route: string }>>;
-    settings: { temperature: number; runs: number; agreement_required: number; spot_check_share: number };
+    settings: { temperature: number; runs: number; agreement_required: number; spot_check_share: number; match_threshold?: number };
   };
   sets: Record<Family, SetInfo | null>;
   calibrations: Record<Family, Receipt | null>;
@@ -154,7 +154,7 @@ function JudgePage({ id, tab }: { id: string; tab: string }) {
                       <tbody>{d.document.points.map((p) => <tr key={p.id}><td>{p.id}</td><td>{p.text}</td></tr>)}</tbody>
                     </table>
                   </div>
-                  <small>The points come from the project&apos;s confirmed Setup rule that the step cites. Met or not met only. Every &quot;met&quot; quotes the agent; code checks the quote is really there.</small>
+                  <small>The points come from the project&apos;s confirmed Setup rule that the step cites. {d.document.settings.match_threshold != null ? <>The judge rates how well the agent&apos;s words match each point&apos;s meaning; a point is met at {pct(d.document.settings.match_threshold)} or more (from the scoring profile), below it not met.</> : <>Met or not met only.</>} Every &quot;met&quot; quotes the agent; code checks the quote is really there.</small>
                 </>
               )}
               {tab === 'setup' && (
@@ -169,7 +169,7 @@ function JudgePage({ id, tab }: { id: string; tab: string }) {
                       </tbody>
                     </table>
                   </div>
-                  <p>Temperature {d.document.settings.temperature}, {d.document.settings.runs} runs must agree, otherwise the SME decides. Agreement needed: {pct(d.document.settings.agreement_required)} on every point. First benchmark: the SME spot-checks {pct(d.document.settings.spot_check_share)} of verdicts.</p>
+                  <p>Temperature {d.document.settings.temperature}, {d.document.settings.runs} runs must agree, otherwise the SME decides. Agreement needed: {pct(d.document.settings.agreement_required)} on every point.{d.document.settings.match_threshold != null && <> Met at a meaning match of {pct(d.document.settings.match_threshold)} or more.</>} First benchmark: the SME spot-checks {pct(d.document.settings.spot_check_share)} of verdicts.</p>
                   <small>Prompt v{d.document.prompt.version} · <Hash value={d.document.prompt.sha256} /></small>
                   <pre>{d.document.prompt.system}</pre>
                 </>

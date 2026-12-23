@@ -26,6 +26,19 @@ TARGET = 40
 SETTINGS = {"temperature": 0, "runs": 3, "agreement_required": 0.95, "spot_check_share": 0.2}
 
 
+def settings():
+    """The judge settings pinned in each new judge version. The meaning-match threshold is read from the suite's
+    scoring profile (default v1), never set here (principles 10 and 16); a change to it is a new judge version, which
+    must pass the SME's calibration again."""
+    from anvil.rlgym.suite_runs import profile
+    from anvil.rlgym.suites.dataset_suite import DEFAULT_SCORING_PROFILE
+
+    threshold = profile.resolve(DEFAULT_SCORING_PROFILE).get("judge_match_threshold")
+    if threshold is None:
+        raise GymError("CONFLICT", "The scoring profile does not set the judge's match threshold.")
+    return {**SETTINGS, "match_threshold": threshold}
+
+
 # ---- Points from Setup ---------------------------------------------------------------------------------------------
 
 def _section(value):
@@ -78,7 +91,7 @@ def judge_document(project_id, step, points, judges=None):
         "points": points,
         "prompt": prompt_record(),
         "judges": {f: {k: judges[f][k] for k in ("provider", "model", "route")} for f in JUDGE_FAMILIES if f in judges},
-        "settings": SETTINGS,
+        "settings": settings(),
     }
 
 
