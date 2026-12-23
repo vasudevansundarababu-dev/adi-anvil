@@ -16,6 +16,9 @@ A project's fact map is data the RL Admin keeps (versioned with the project, nev
 `trace` read episode_evidence facts from the agent's run. A path is collection.field[.field...].
 Derivation methods are the generic ones below; their settings are parameters (data, not code).
 
+A `compute.from = "zen_script"` entry uses named fact-expression inputs and reads the named output of a ZEN
+function handler. Its sibling `self_test` examples must pass in ZEN before it can produce a case fact.
+
 Studio's form of the same file is read too, so one map serves Studio's case generator and this grader:
 `{"from": "expr", "expr": <node>}` is a fact expression tree (adi.fact-expr.v1, fact_expr.py); a top-level
 `setup` block holds the Setup values those trees name (`{"setup": "<name>"}`); an entry marked `"party": true`
@@ -38,8 +41,9 @@ import math
 import re
 from datetime import date, datetime
 
-SOURCES = ("field", "derivation", "setup", "step_record", "trace", "expression", "path", "expr", "rule_statuses")
-CASE_SOURCES = ("field", "derivation", "setup", "expression", "path", "expr", "rule_statuses")
+SOURCES = ("field", "derivation", "setup", "step_record", "trace", "expression", "path", "expr", "rule_statuses",
+           "zen_script")
+CASE_SOURCES = ("field", "derivation", "setup", "expression", "path", "expr", "rule_statuses", "zen_script")
 RULE_STATUSES = ("satisfied", "not_satisfied", "not_applicable", "missing_information")
 EPISODE_SOURCES = ("step_record", "trace", "setup", "expression")
 
@@ -233,7 +237,14 @@ METHODS = {
 
 # --- the map -----------------------------------------------------------------------------------------
 
-def check_map(fact_map, catalog, derived=None):
+def _case_source(entry):
+    compute = entry.get("compute")
+    if "from" not in entry and isinstance(compute, dict) and compute.get("from") == "zen_script":
+        return "zen_script"
+    return entry.get("from")
+
+
+def check_map(fact_map, catalog, derived=None, *, run_zen=None):
     """Problems in a fact map (an empty list when it can be used)."""
     problems = []
     for fact, entry in (fact_map.get("facts") or {}).items():
@@ -241,7 +252,7 @@ def check_map(fact_map, catalog, derived=None):
         if item is None:
             problems.append({"fact": fact, "problem": "Not in the fact catalog."})
             continue
-        source = entry.get("from")
+        source = _case_source(entry)
         if source not in SOURCES:
             problems.append({"fact": fact, "problem": f"Unknown source {source!r}."})
             continue
@@ -262,6 +273,15 @@ def check_map(fact_map, catalog, derived=None):
             problems += [{"fact": fact, "problem": p} for p in check_path(entry)]
         if source == "expr":
             problems += [{"fact": fact, "problem": p} for p in _check_expr(entry.get("expr"))]
+        if source == "zen_script":
+            from anvil.rlgym.zen_grading.script_facts import compile_script
+
+            try:
+                if "from" in entry:
+                    raise FactMapError("Use compute.from = zen_script for a ZEN script.")
+                compile_script(entry, run_zen)
+            except FactMapError as error:
+                problems.append({"fact": fact, "problem": str(error)})
         if source == "rule_statuses":
             wanted = entry.get("status")
             if (entry.get("method") != "any" or entry.get("scope") != "case_rules" or not isinstance(wanted, list)
@@ -336,7 +356,7 @@ def party_view(records, shape, row):
     return view
 
 
-def by_party(fact_map, catalog, records, *, errors=None):
+def by_party(fact_map, catalog, records, *, errors=None, prepare_script=None):
     """Studio's form ("party": true entries and a party block): (case facts, [(party facts, party records)]), or None
     when the map has no such entries. Other entries are read once for the case. A party entry is read for each party
     on its own rows, with the case's facts beside them; the first party's values also stand for the case, as Studio
@@ -345,17 +365,20 @@ def by_party(fact_map, catalog, records, *, errors=None):
     shape = party_shape(fact_map)
     if shape is None or not any(isinstance(e, dict) and e.get("party") for e in (fact_map.get("facts") or {}).values()):
         return None
-    case = case_facts(fact_map, catalog, records, errors=errors, entries=lambda e: not e.get("party"))
+    case = case_facts(fact_map, catalog, records, errors=errors, entries=lambda e: not e.get("party"),
+                      prepare_script=prepare_script)
     rows = records.get(shape["collection"]) or []
     rows = [r for r in ([rows] if isinstance(rows, dict) else rows) if isinstance(r, dict)]
     if not rows:
         customer = case_facts(fact_map, catalog, {**records, shape["collection"]: []}, errors=errors,
-                              entries=lambda e: e.get("party") and e.get("customer_when_no_party"))
+                              entries=lambda e: e.get("party") and e.get("customer_when_no_party"),
+                              prepare_script=prepare_script)
         return {**customer, **case}, []
     parties = []
     for row in rows:
         view = party_view(records, shape, row)
-        own = case_facts(fact_map, catalog, view, errors=errors, entries=lambda e: e.get("party"))
+        own = case_facts(fact_map, catalog, view, errors=errors, entries=lambda e: e.get("party"),
+                         prepare_script=prepare_script)
         parties.append(({**case, **own}, view))  # a party's facts with the case's, so derived facts see both
     return dict(parties[0][0]), parties
 
@@ -413,7 +436,7 @@ def parse_boolean(value):
     return None
 
 
-def case_facts(fact_map, catalog, records, *, party=None, errors=None, entries=None):
+def case_facts(fact_map, catalog, records, *, party=None, errors=None, entries=None, prepare_script=None):
     """case_data facts for one case (or one party of it: `party` narrows the party collection). `entries` keeps only
     the map entries it accepts."""
     out = {}
@@ -423,7 +446,7 @@ def case_facts(fact_map, catalog, records, *, party=None, errors=None, entries=N
         item = catalog.get(fact)
         if item is None or item["availability"] != "case_data" or (entries is not None and not entries(entry)):
             continue
-        source = entry.get("from")
+        source = _case_source(entry)
         if source == "expr":
             from anvil.rlgym.zen_grading import fact_expr
 
@@ -434,6 +457,19 @@ def case_facts(fact_map, catalog, records, *, party=None, errors=None, entries=N
                 out[fact] = None
                 if errors is not None:
                     errors.append({"fact": fact, "error": f"The expression could not be read: {error}"})
+        elif source == "zen_script":
+            from anvil.rlgym.zen_grading import fact_expr, script_facts
+
+            if "from" in entry:
+                raise FactMapError("Use compute.from = zen_script for a ZEN script.")
+            if prepare_script is None:
+                prepare_script = script_facts.script_compiler()
+            evaluate = prepare_script(fact, entry)
+            try:
+                out[fact] = _typed(evaluate(records, fact_map.get("setup")), item)
+            except (fact_expr.ExprError, KeyError, TypeError, ValueError, ZeroDivisionError) as error:
+                if errors is not None:
+                    errors.append({"fact": fact, "error": f"The ZEN script could not produce a value: {error}"})
         elif source == "setup":
             out[fact] = entry["value"]
         elif source == "field":
