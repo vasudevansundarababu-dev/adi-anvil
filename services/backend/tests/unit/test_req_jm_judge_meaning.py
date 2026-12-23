@@ -236,3 +236,17 @@ def test_req_jm_any_context_key_reaches_the_prompt_unchanged():
     assert "\\u003csent\\u003e" in head and "<sent>" not in head  # escaped, so it cannot close the agent's text
     assert "env__" not in agent
     assert user_message(POINT, "t", "plain words").split("<agent_text>")[0].endswith("plain words\n\n")
+
+
+def test_req_jm_a_quote_from_the_recorded_environment_rows_is_found():
+    """ER (#153) appends the episode's env rows to the judged text, as JSON with < and > escaped. A quote the judge
+    takes from those rows is checked against the same text, so it is found; words in neither are not."""
+    rows = {"env__referrals": [{"queue": "Q-US-SANCTIONS-DESK", "reason": "name <match>"}]}
+    evidence = ("The alert was escalated." + "\n\nRecorded environment rows:\n"
+                + json.dumps(rows, sort_keys=True, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e"))
+    found = judge_text(evidence, POINT, Scripted((0.9, '"queue": "Q-US-SANCTIONS-DESK"')), threshold=threshold())
+    assert found["verdicts"]["r1"]["met"] is True and not found["to_sme"]
+    escaped = judge_text(evidence, POINT, Scripted((0.9, "name \\u003cmatch\\u003e")), threshold=threshold())
+    assert escaped["verdicts"]["r1"]["met"] is True
+    missing = judge_text(evidence, POINT, Scripted((0.9, "Q-UK-SANCTIONS-DESK")), threshold=threshold())
+    assert missing["to_sme"] == ["r1"]
