@@ -211,3 +211,28 @@ def test_req_jm_the_calibration_receipt_pins_the_prompt_version_and_threshold(mo
     receipt = saved["receipt"]
     assert receipt["prompt_version"] == 2 and receipt["match_threshold"] == threshold()
     assert receipt["points"]["r1"]["rate"] == 1.0 and receipt["passed"] is True
+
+
+# ---- Context passes through unchanged (A-454: Codex's ER sends env__<table> rows) ------------------------------------
+
+def test_req_jm_any_context_key_reaches_the_prompt_unchanged():
+    import inspect
+
+    from anvil.rlgym.judge.prompt import user_message
+
+    assert list(inspect.signature(judge_text).parameters)[:4] == ["text", "points", "client", "context"]
+    context = {"env__referrals": [{"queue": "Q-US-SANCTIONS-DESK", "note": "<sent>"}], "any_key_at_all": 7}
+    seen = []
+
+    class Recording(Scripted):
+        def complete(self, system, user):
+            seen.append(user)
+            return super().complete(system, user)
+
+    out = judge_text("Sent to the OFAC desk.", POINT, Recording((0.9, "OFAC desk")), context, threshold=threshold())
+    assert out["verdicts"]["r1"]["met"] is True and len(seen) == 3
+    head, agent = seen[0].split("<agent_text>", 1)
+    assert '"env__referrals"' in head and "Q-US-SANCTIONS-DESK" in head and '"any_key_at_all": 7' in head
+    assert "\\u003csent\\u003e" in head and "<sent>" not in head  # escaped, so it cannot close the agent's text
+    assert "env__" not in agent
+    assert user_message(POINT, "t", "plain words").split("<agent_text>")[0].endswith("plain words\n\n")
