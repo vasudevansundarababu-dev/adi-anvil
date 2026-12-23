@@ -272,11 +272,13 @@ def asked_match(missing, asked_items):
             "passed": len(named) == len(missing) and not extra}
 
 
-def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_kind=None, critical_failures=()):
+def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_kind=None, critical_failures=(),
+               env_rows=None):
     """Step results (grade_v4_case shape) and the roll-up for one case.
 
-    judge(step key, record, points) scores a step's judged parts: a share (0..1), {"credit", "scored_by", ...}, or None
-    while the judge has not decided. A step whose judged part is undecided is "pending judge": its other parts are
+    judge(step key, record, points) scores a step's judged parts and receives env_rows when the episode has them.
+    It returns a share (0..1), {"credit", "scored_by", ...}, or None while the judge has not decided.
+    A step whose judged part is undecided is "pending judge": its other parts are
     scored now, and the grading is completed when the judge returns (pending_judge lists the steps)."""
     from anvil.rlgym.v3.grade import grade_v4_case
 
@@ -321,7 +323,7 @@ def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_k
         judged = [k for k in mine if rules[k].judged and mine[k]["status"] != "not_applicable"]
         if judged and record is not None:
             points = [{"rule": k, "point": rules[k].judged, "text": rules[k].text} for k in judged]
-            got = judge(key, record, points) if judge else None
+            got = judge(key, record, points, **({"env_rows": env_rows} if env_rows else {})) if judge else None
             credit = got.get("credit") if isinstance(got, dict) else got
             judge_requests.append({"step": key, "points": points, "credit": credit,
                                    **({"verdicts": got.get("verdicts"), "scored_by": got.get("scored_by"),

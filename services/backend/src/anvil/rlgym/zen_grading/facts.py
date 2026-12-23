@@ -39,13 +39,14 @@ A fact with no entry is unmapped. An unmapped fact that a graded rule needs bloc
 
 import math
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SOURCES = ("field", "derivation", "setup", "step_record", "trace", "expression", "path", "expr", "rule_statuses",
            "zen_script")
 CASE_SOURCES = ("field", "derivation", "setup", "expression", "path", "expr", "rule_statuses", "zen_script")
 RULE_STATUSES = ("satisfied", "not_satisfied", "not_applicable", "missing_information")
-EPISODE_SOURCES = ("step_record", "trace", "setup", "expression")
+EPISODE_SOURCES = ("step_record", "trace", "setup", "expression", "expr")
 
 
 class FactMapError(ValueError):
@@ -436,6 +437,22 @@ def parse_boolean(value):
     return None
 
 
+def _expression_fact(entry, records, setup, item, errors=None, fact=None):
+    from anvil.rlgym.zen_grading import fact_expr
+
+    try:
+        return _typed(fact_expr.evaluate(entry["expr"], records, setup), item, truthy=True)
+    except (fact_expr.ExprError, KeyError, TypeError, ValueError, ZeroDivisionError) as error:
+        if errors is not None:
+            errors.append({"fact": fact, "error": f"The expression could not be read: {error}"})
+        return None
+
+
+def _fact_setup(fact_map):
+    setup = fact_map.get("setup") or {}
+    return {"calendar": fact_map["calendar"], **setup} if "calendar" in fact_map else setup
+
+
 def case_facts(fact_map, catalog, records, *, party=None, errors=None, entries=None, prepare_script=None):
     """case_data facts for one case (or one party of it: `party` narrows the party collection). `entries` keeps only
     the map entries it accepts."""
@@ -448,15 +465,7 @@ def case_facts(fact_map, catalog, records, *, party=None, errors=None, entries=N
             continue
         source = _case_source(entry)
         if source == "expr":
-            from anvil.rlgym.zen_grading import fact_expr
-
-            try:
-                out[fact] = _typed(fact_expr.evaluate(entry["expr"], records, fact_map.get("setup")), item,
-                                   truthy=True)
-            except (fact_expr.ExprError, KeyError, TypeError, ValueError, ZeroDivisionError) as error:
-                out[fact] = None
-                if errors is not None:
-                    errors.append({"fact": fact, "error": f"The expression could not be read: {error}"})
+            out[fact] = _expression_fact(entry, records, _fact_setup(fact_map), item, errors, fact)
         elif source == "zen_script":
             from anvil.rlgym.zen_grading import fact_expr, script_facts
 
@@ -466,7 +475,7 @@ def case_facts(fact_map, catalog, records, *, party=None, errors=None, entries=N
                 prepare_script = script_facts.script_compiler()
             evaluate = prepare_script(fact, entry)
             try:
-                out[fact] = _typed(evaluate(records, fact_map.get("setup")), item)
+                out[fact] = _typed(evaluate(records, _fact_setup(fact_map)), item)
             except (fact_expr.ExprError, KeyError, TypeError, ValueError, ZeroDivisionError) as error:
                 if errors is not None:
                     errors.append({"fact": fact, "error": f"The ZEN script could not produce a value: {error}"})
@@ -511,10 +520,113 @@ def _action_count(trace, params):
     return sum(1 for a in trace.get("actions") or [] if a.get("operation_id") in options)
 
 
-TRACE_METHODS = {"action_taken": _action_taken, "action_count": _action_count}
+def _operations(params):
+    operations = params.get("operation") or []
+    return operations.split(",") if isinstance(operations, str) else operations
 
 
-def episode_facts(fact_map, catalog, records_by_step, trace):
+def _applied_actions(trace):
+    return (a for a in trace.get("actions") or [] if a.get("applied", True) is not False)
+
+
+def _instant(value, zone):
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is None and zone:
+            stamp = stamp.replace(tzinfo=ZoneInfo(zone))
+        return stamp.astimezone(timezone.utc) if stamp.tzinfo else stamp
+    except (ValueError, ZoneInfoNotFoundError):
+        return None
+
+
+def _time_before_action(trace, params):
+    """Simulated hours before the first applied call matching operation and where."""
+    operations, where = _operations(params), params.get("where") or {}
+    clock = trace.get("assignment_clock") or {}
+    zone = clock.get("time_zone")
+    now = _instant(clock.get("now"), zone)
+    elapsed = timedelta()
+    for action in _applied_actions(trace):
+        operation = action.get("operation_id")
+        arguments = action.get("arguments") or {}
+        output = action.get("output") or {}
+        if isinstance(output, dict) and output.get("status") == "denied":
+            continue
+        if operation in operations and _matches(arguments, where):
+            return elapsed.total_seconds() / 3600
+        if operation != "clock.wait":
+            continue
+        actual = _instant(output.get("now"), zone) if isinstance(output, dict) else None
+        if "until" in arguments:
+            until = actual or _instant(arguments["until"], zone)
+            if now is None or until is None or (until.tzinfo is None) != (now.tzinfo is None):
+                return None
+            waited = until - now
+        else:
+            hours = arguments.get("hours")
+            minutes = arguments.get("minutes")
+            if type(hours) is int:
+                waited = timedelta(hours=hours)
+            elif type(minutes) is int:
+                waited = timedelta(minutes=minutes)
+            else:
+                return None
+        elapsed += waited
+        now = actual if actual is not None else (now + waited if now is not None else None)
+    return None
+
+
+def _argument_span(trace, params):
+    operations = _operations(params)
+    as_of = _date(params.get("as_of") or (trace.get("assignment_clock") or {}).get("now"))
+    unit = params.get("unit", "days")
+    if unit not in ("days", "months"):
+        return None
+    best = None
+    for action in _applied_actions(trace):
+        if action.get("operation_id") not in operations:
+            continue
+        arguments = action.get("arguments") or {}
+        start_value = arguments.get(params.get("from_arg", "from"))
+        if start_value in (None, ""):
+            return math.inf
+        end_value = arguments.get(params.get("to_arg", "to"))
+        start = _date(start_value)
+        end = as_of if end_value in (None, "") else _date(end_value)
+        if start is None or end is None:
+            continue
+        span = (end - start).days if unit == "days" else (end.year - start.year) * 12 + end.month - start.month
+        best = span if best is None else max(best, span)
+    return best
+
+
+def _arguments_within(trace, params):
+    operations, allowed = _operations(params), set(params.get("allowed") or [])
+    return all(set(a.get("arguments") or {}) <= allowed
+               for a in _applied_actions(trace) if a.get("operation_id") in operations)
+
+
+def recorded_facts_disagree(steps, case_facts):
+    """True if any recorded fact disagrees with a known case value."""
+    return any(case_facts.get(key) is not None and case_facts[key] != value
+               for record in (steps or {}).values()
+               if isinstance(record, dict) and isinstance(record.get("facts"), dict)
+               for key, value in record["facts"].items())
+
+
+TRACE_METHODS = {
+    "action_taken": _action_taken,
+    "action_count": _action_count,
+    "time_before_action": _time_before_action,
+    "argument_span": _argument_span,
+    "arguments_within": _arguments_within,
+    "recorded_facts_disagree": lambda trace, params: recorded_facts_disagree(trace["steps"], trace["case_facts"]),
+}
+
+
+def episode_facts(fact_map, catalog, records_by_step, trace, *, env_rows=None, case_facts=None):
     """episode_evidence facts from the agent's step records ({step: record}) and trace.
 
     A boolean the agent did not record is false (it did not record or do it); any other fact it did not
@@ -522,9 +634,12 @@ def episode_facts(fact_map, catalog, records_by_step, trace):
     """
     out = {}
     merged = {}
+    trace_context = {**(trace or {}), "steps": records_by_step or {}, "case_facts": case_facts or {}}
+    setup = _fact_setup(fact_map)
     for record in (records_by_step or {}).values():
         if isinstance(record, dict):
-            merged.update(record.get("facts") or {})
+            if isinstance(record.get("facts"), dict):
+                merged.update(record["facts"])
             merged.update({k: v for k, v in record.items() if k not in ("facts", "rules", "asked_for")})
     for fact, entry in (fact_map.get("facts") or {}).items():
         item = catalog.get(fact)
@@ -535,13 +650,18 @@ def episode_facts(fact_map, catalog, records_by_step, trace):
             continue  # worked out after these, in dependency order (resolve)
         if source == "setup":
             value = entry["value"]
+        elif source == "expr":
+            value = _expression_fact(entry, env_rows or {}, setup, item)
         elif source == "step_record":
             record = (records_by_step or {}).get(str(entry["step"])) if entry.get("step") is not None else None
             value = _dig(record if record is not None else merged, entry["path"].split("."))
             if value is None and record is not None:
                 value = _dig(record.get("facts") or {}, entry["path"].split("."))
         else:
-            value = TRACE_METHODS[entry["method"]](trace or {}, entry.get("parameters") or {})
+            value = TRACE_METHODS[entry["method"]](trace_context, entry.get("parameters") or {})
+            if value == math.inf and entry["method"] == "argument_span":
+                # JSON has no infinity. This exact integer exceeds every possible date span.
+                value = (1 << 53) - 1
         if value is None and item.get("type") == "boolean":
             value = False
         out[fact] = _typed(value, item)

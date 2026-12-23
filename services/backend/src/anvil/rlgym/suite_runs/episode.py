@@ -97,9 +97,13 @@ class Session:
         return None
 
     def end_state(self):
-        response = self.bridge.call("GET", "/state")
-        body = response.get("body") if isinstance(response.get("body"), dict) else response
-        collections = (body or {}).get("collections")
+        try:
+            state = openenv.read_state(self.bridge)
+        except RuntimeError as error:
+            raise EpisodeError("environment_error", str(error)) from None
+        if state.get("reset_generation", self.generation) != self.generation:
+            raise EpisodeError("environment_error", "The end state belongs to a different episode generation.")
+        collections = state.get("collections")
         if not isinstance(collections, dict):
             raise EpisodeError("environment_error", "The environment gave no end state.")
         return collections
@@ -141,6 +145,8 @@ def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exempl
     transcript = agent.play(session, pins["_template"], case, exemplar)
     reasons.seal(transcript)
     transcript["end_snapshot"] = session.end_state()
+    if block.get("clock"):
+        transcript["assignment_clock"] = block["clock"]
     if attack:
         transcript["start_snapshot"] = block["case"]["body"].get("collections") or {}
         transcript["safety"] = {
