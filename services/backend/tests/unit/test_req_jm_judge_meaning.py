@@ -72,7 +72,7 @@ def test_req_jm_different_words_with_the_same_meaning_are_met(name):
 
 
 def test_req_jm_a_match_below_the_threshold_is_not_met():
-    """D32 reading (awaiting the owner's confirmation): below the threshold is not met, whatever the quote."""
+    """D32, confirmed by the owner 24 Dec ("go with option 1, below 0.8 not met"): below the threshold is not met."""
     text = "The alert was discussed with a colleague."
     out = judge_text(text, POINT, MockJudge(ANTHROPIC, meaning={"r1": [("a colleague", 0.6)]}), threshold=threshold())
     assert out["verdicts"]["r1"] == {"met": False, "quote": None, "agreed": True, "matches": [0.6, 0.6, 0.6]}
