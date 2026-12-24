@@ -6,6 +6,7 @@ generator and labelled synthetic with that generator's name. No model is involve
 
 import hashlib
 
+from anvil.rlgym.catalog.datasets import snapshot_pin
 from anvil.rlgym.common import sha
 
 
@@ -22,6 +23,10 @@ def prompt_fingerprint(prompts):
 CASE_KEYS = ("category_key", "case_id", "case_kind", "bank_revision")
 
 
+def case_identity(case):
+    return {**{key: case[key] for key in CASE_KEYS}, **snapshot_pin(case)}
+
+
 def set_fingerprint(prompts, cases=()):
     """D-97: one fingerprint for the kept prompts and the T&S case set pinned with them. With no safety cases it is
     exactly the prompt fingerprint, so prompt sets approved before D-97 keep their pins."""
@@ -31,7 +36,7 @@ def set_fingerprint(prompts, cases=()):
         {
             "prompts": prompt_fingerprint(prompts),
             "cases": sorted(
-                ({key: case[key] for key in CASE_KEYS} for case in cases),
+                (case_identity(case) for case in cases),
                 key=lambda case: (case["category_key"], case["case_id"]),
             ),
         }

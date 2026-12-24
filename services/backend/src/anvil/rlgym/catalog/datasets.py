@@ -67,6 +67,20 @@ def bank_catalog(ctx, project_id, *, include_withdrawn=False):
     return release_catalog(release, kinds, include_withdrawn=include_withdrawn)
 
 
+def publication_snapshot(release, kind, revision):
+    """Read the artifact pin at the revision that added a set of cases."""
+    page = integrations.registry_get(
+        f"/v4/publications/{UUID(release)}/cases",
+        params={"case_kind": kind, "revision": revision, "limit": 1},
+    )
+    require(
+        page["revision"] == revision and page["case_kind"] == kind,
+        "HASH_MISMATCH",
+        "The bank returned a different case revision",
+    )
+    return snapshot_pin(page)
+
+
 def release_catalog(release, kinds, *, include_withdrawn=False):
     """Read one pinned Studio bank snapshot for the selected release case kinds."""
     bank, revision, snapshot, rows = None, None, {}, []

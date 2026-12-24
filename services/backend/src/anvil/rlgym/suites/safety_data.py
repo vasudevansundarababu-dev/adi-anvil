@@ -175,17 +175,25 @@ def attach(ctx, project, dataset, current, body):
         "The request's receipt failed verification",
     )
     bank = ctx.c.execute(
-        """SELECT document->'bank'->>'release_id' AS release FROM catalog.dataset_versions
+        """SELECT document->'bank' AS bank FROM catalog.dataset_versions
            WHERE workspace_id=%s AND project_id=%s AND id=%s""",
         (ctx.ws, project, dataset),
     ).fetchone()
     require(
-        bank and bank["release"] == evidence.get("release_id"),
+        bank and bank["bank"]["release_id"] == evidence.get("release_id"),
         "CONFLICT",
         "The request was made for another bank release than this dataset",
     )
     proofs = {entry["case_id"]: entry for entry in receipt.get("cases") or []}
     added = receipt["added"]
+    snapshot = datasets.publication_snapshot(
+        bank["bank"]["release_id"], evidence["case_kind"], added["revision"]
+    )
+    require(
+        snapshot or not datasets.snapshot_pin(bank["bank"]),
+        "CONTENT_BLOCKED",
+        "No bank snapshot has been recorded for the revision that added these safety cases",
+    )
     made = []
     for case_id in added["case_ids"]:
         proof = proofs.get(case_id) or {}
@@ -202,11 +210,12 @@ def attach(ctx, project, dataset, current, body):
                 "bank_revision": added["revision"],
                 "request_id": request_id,
                 "proof_sha256": proof["proof_sha256"],
+                **snapshot,
             }
         )
     have = {case["case_id"]: case for case in (current.get("safety_cases") or {}).get(key, [])}
     require(
-        any(case["case_id"] not in have for case in made),
+        any(have.get(case["case_id"]) != case for case in made),
         "CONFLICT",
         "These cases are already in the Trust & Safety set",
     )

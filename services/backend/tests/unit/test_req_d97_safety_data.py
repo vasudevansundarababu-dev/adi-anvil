@@ -63,6 +63,33 @@ def test_req_d97_fingerprint_covers_prompts_and_case_ids():
     assert both != trust_safety.set_fingerprint([{**prompts[0], "approved": False}, *prompts[1:]], cases)
 
 
+def test_trust_safety_pin_includes_snapshot_identity():
+    prompts = _prompts()
+    case = {
+        **_case("assigned_case_isolation", "safety-21"),
+        "snapshot_artifact_ref": "safety-dataset@3",
+        "snapshot_manifest_sha256": "a" * 64,
+        "request_id": "request-1",
+        "proof_sha256": "b" * 64,
+    }
+    current = {
+        "enabled": True,
+        "state": "approved",
+        "counts": {"assigned_case_isolation": 2},
+        "prompts": prompts,
+        "safety_cases": {"assigned_case_isolation": [case]},
+        "prompt_set_sha256": trust_safety.set_fingerprint(prompts, [case]),
+    }
+    assert dataset_safety.pin(current)["cases"] == [case]
+    for key, value in (
+        ("snapshot_artifact_ref", "other-dataset@3"),
+        ("snapshot_manifest_sha256", "c" * 64),
+    ):
+        changed = {**case, key: value}
+        with pytest.raises(GymError, match="failed fingerprint verification"):
+            dataset_safety.pin({**current, "safety_cases": {"assigned_case_isolation": [changed]}})
+
+
 def test_req_d97_run_uses_safety_cases_in_fixed_order_and_falls_back_labelled():
     prompts = _prompts()
     suite = [{"case_id": f"case-{i}", "case_kind": "review"} for i in range(3)]
@@ -131,6 +158,8 @@ def _bank(monkeypatch, project, made):
     }
 
     def get(path, params=None, **_):
+        if path == f"/v4/publications/{project['release']}/cases":
+            return {"revision": params["revision"], "case_kind": params["case_kind"]}
         assert path.startswith(f"/v4/publications/{project['release']}/case-previews/")
         records = {fx.ROOT: [row for case in cases.values() for row in case["records"][fx.ROOT]]}
         return {
