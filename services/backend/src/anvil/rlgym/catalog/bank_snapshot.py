@@ -73,7 +73,7 @@ def _require_leak_check(manifest, entries):
         raise ValueError("Missing passing scan of the tenant dump and environment rows")
 
 
-def _verify(root, bank, manifest_digest, *, grading, restore_dir=None):
+def _verify(root, bank, manifest_digest, *, grading, restore_dir=None, review=False):
     available = _files(root)
     manifest = json.loads((root / MANIFEST).read_bytes(), object_pairs_hook=_object)
     canonical = json.dumps(
@@ -96,8 +96,14 @@ def _verify(root, bank, manifest_digest, *, grading, restore_dir=None):
     _require_leak_check(manifest, entries)
     require(LABELS in entries, "HASH_MISMATCH", "The bank snapshot has no grading labels file")
     labels = None
+    review_files = {}
     for path, entry in entries.items():
-        capture = grading and path == LABELS
+        review_file = review and (
+            (path.startswith("labels/labelled/") and path.endswith("-cases.json"))
+            or path in ("labels/labelled/backgrounds.json", "labels/labelled/bindings.json", "labels/scenarios/catalog.json",
+                        "labels/scenarios/variations.json")
+        )
+        capture = (grading and path == LABELS) or review_file
         if restore_dir is not None and path.startswith(("tenant/", "environment/", "case-files/")):
             destination = restore_dir / path
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -105,14 +111,18 @@ def _verify(root, bank, manifest_digest, *, grading, restore_dir=None):
                 _read_verified(root / path, entry, destination=stream)
             continue
         content = _read_verified(root / path, entry, capture=capture)
-        if capture:
+        if review_file:
+            review_files[path] = json.loads(content, object_pairs_hook=_object)
+        elif capture:
             labels = json.loads(content, object_pairs_hook=_object)
             if not isinstance(labels, dict):
                 raise ValueError("The grading labels file must contain a JSON object")
+    if review:
+        return review_files
     return manifest if restore_dir is not None else labels
 
 
-def _read(bank, *, grading=False, restore_dir=None):
+def _read(bank, *, grading=False, restore_dir=None, review=False):
     """Verify a pinned directory from the operator's private snapshot store.
 
     The proof and restore paths receive no label document. The grading caller may
@@ -130,13 +140,19 @@ def _read(bank, *, grading=False, restore_dir=None):
             snapshot = snapshot / part
             if not stat.S_ISDIR(snapshot.lstat().st_mode):
                 raise ValueError("The snapshot reference is not a local directory")
-        return _verify(snapshot, bank, pin[datasets.SNAPSHOT_DIGEST], grading=grading, restore_dir=restore_dir)
+        return _verify(snapshot, bank, pin[datasets.SNAPSHOT_DIGEST], grading=grading, restore_dir=restore_dir,
+                       review=review)
     except (KeyError, TypeError, ValueError, OSError) as exc:
         raise GymError("HASH_MISMATCH", "The bank snapshot failed verification") from exc
 
 
 def verify(bank, *, grading=False):
     return _read(bank, grading=grading)
+
+
+def review_files(bank):
+    """Read only the private scenario and labelled-case sidecars of a verified dataset snapshot."""
+    return _read(bank, review=True) or {}
 
 
 def stage_restore(bank, directory):

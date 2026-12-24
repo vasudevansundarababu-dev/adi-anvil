@@ -88,6 +88,7 @@ const VIEWS = [
   { id: 'rules', label: 'Rule Studio', line: "The library rules for this project, sorted by the SME's step associations from the export and checked automatically. Associate or disassociate existing rules on a step if needed." },
   { id: 'facts', label: 'Fact map', line: 'Every fact the rules use and where its value comes from. An unmapped case fact blocks Make evals ready.' },
   { id: 'solvability', label: 'Solvability · Data Studio', line: 'Every case through every rule: coverage, the data request and the constant-answer check.' },
+  { id: 'scenarios', label: 'Scenario review', line: 'Review the catalog and ZEN results for a dataset version.' },
   { id: 'run', label: 'Graded run', line: 'Graded runs open from Runs → run → case. SME review opens the same page.' },
 ] as const;
 const KIND: Record<string, string> = { case: 'case data', record: "agent's record", action: "agent's actions" };
@@ -145,7 +146,7 @@ export function LibraryGrading({ project }: { project: string }) {
       const done = (id: string) => (id === 'plan' && s.approvals?.plan) || (id === 'rules' && s.sort_check?.passed)
         || (id === 'facts' && s.library && !s.blockers?.some((b) => b.name === 'Fact map'));
       return <Tabs label="Evals from the rule library" current={current.id} line={current.line}
-        tabs={VIEWS.map((v) => ({ id: v.id, label: v.label, mark: v.id === 'run' ? 'read_only' as const
+        tabs={VIEWS.filter((v) => admin || v.id !== 'scenarios').map((v) => ({ id: v.id, label: v.label, mark: v.id === 'run' ? 'read_only' as const
           : done(v.id) ? 'complete' as const : 'untouched' as const }))}
         onSelect={setView}>
         {/* Keep each view inside the panel: a wide table scrolls in its own box instead of widening the page. */}
@@ -157,11 +158,87 @@ export function LibraryGrading({ project }: { project: string }) {
         {view === 'rules' && <RulesView s={s} admin={admin} busy={busy} act={act} />}
         {view === 'facts' && <FactsView s={s} admin={admin} busy={busy} act={act} />}
         {view === 'solvability' && <SolvabilityView s={s} admin={admin} busy={busy} act={act} />}
+        {view === 'scenarios' && admin && <ScenarioView s={s} busy={busy} act={act} path={path} />}
         {view === 'run' && <Message kind="information" title="Open a graded run from Runs: choose a run, then a case. SME review opens the same page." />}
         </div>
       </Tabs>;
     }}</Loading>
   </section>;
+}
+
+type ScenarioReview = {
+  plan_id?: string;
+  catalog: { scenario_id: string; title: string; rule_key: string; status: string; requirement: string }[];
+  variations: { id: string; scenario_id: string | null; broken_rules: string[]; verdict: string; facts: Record<string, unknown>;
+    decision?: 'approved' | 'rejected'; by?: string }[];
+  labelled_cases: { id: string; owner_verdict: string; case_rules_failing: string[];
+    action_rules_that_apply: string[] }[];
+};
+
+function ScenarioView({ s, busy, act, path }: Pick<ViewProps, 's' | 'busy' | 'act'> & { path: string }) {
+  const [dataset, setDataset] = useState('');
+  return <>
+    <PickList id="scenario-dataset" label="Dataset version" value={dataset} onChange={setDataset}
+      choices={(s.datasets ?? []).map((d) => ({ value: d.id, label: `Version ${d.version} · ${d.cases} cases` }))} />
+    {dataset && <ScenarioReviewTables key={`${dataset}:${s.plan_id}`}
+      path={path} dataset={dataset} busy={busy} act={act} />}
+  </>;
+}
+
+function ScenarioReviewTables({ path, dataset, busy, act }: Pick<ViewProps, 'busy' | 'act'>
+  & { path: string; dataset: string }) {
+  const source = useData<ScenarioReview>(`${path}/scenario-review?dataset_version_id=${encodeURIComponent(dataset)}`);
+  const [selected, setSelected] = useState<string | null>(null);
+  return <Loading data={source.data} error={source.error}>{() => {
+    const result = source.data!;
+    if (!result.plan_id) return <Message kind="information" title="This dataset has no scenario review for the current plan." />;
+    const current = result.variations.find((row) => row.id === selected && !row.decision);
+    const variationRows = (candidates: boolean) => result.variations
+      .filter((row) => (row.verdict === 'candidate new scenario') === candidates)
+      .map((row) => ({ id: row.id, values: { id: row.id, scenario: row.scenario_id ?? '—',
+        verdict: row.verdict, rules: row.broken_rules.join(', ') || '—',
+        review: row.decision ? `${row.decision} · ${row.by}` : 'Pending review' } }));
+    const columns = [{ id: 'id', label: 'Variation', searchable: true }, { id: 'scenario', label: 'Catalog scenario' },
+      { id: 'verdict', label: 'ZEN verdict' }, { id: 'rules', label: 'Failing rules' }];
+    async function decide(decision: 'approved' | 'rejected') {
+      if (await act('review-scenario', { dataset_version_id: dataset, plan_id: result.plan_id,
+        variation_id: current?.id, decision })) {
+        setSelected(null);
+        source.reload();
+      }
+    }
+    return <>
+      <Table title="Scenario catalog" emptyText="No catalog scenarios match this plan." columns={[
+        { id: 'id', label: 'Scenario', searchable: true }, { id: 'title', label: 'Title' },
+        { id: 'rule', label: 'Rule' }, { id: 'requirement', label: 'Requirement' }, { id: 'status', label: 'Status' },
+      ]} rows={result.catalog.map((row) => ({ id: row.scenario_id, values: { id: row.scenario_id, title: row.title,
+        rule: row.rule_key, requirement: row.requirement, status: row.status } }))} />
+      <Table title="Variations" emptyText="No variations checked." columns={columns} rows={variationRows(false)} />
+      <Table title="Candidate scenarios" emptyText="No candidates to review."
+        columns={[...columns, { id: 'review', label: 'Review' }]} rows={variationRows(true)}
+        draw={(row, column) => column.id === 'review' && row.values.review === 'Pending review'
+          ? <Button disabled={busy} onClick={() => setSelected(row.id)}>Review {row.id}</Button>
+          : undefined} />
+      {current && <Message kind="information" title={`Review ${current.id}`}>
+        <p>ZEN found these failing rules: {current.broken_rules.join(', ')}.</p>
+        <Table title="Candidate facts" emptyText="No facts recorded."
+          columns={[{ id: 'fact', label: 'Fact' }, { id: 'value', label: 'Value' }]}
+          rows={Object.entries(current.facts).map(([fact, value]) => ({
+            id: fact, values: { fact, value: JSON.stringify(value) },
+          }))} />
+        <div className="actions">
+          <Button look="main" disabled={busy} onClick={() => decide('approved')}>Approve candidate</Button>
+          <Button disabled={busy} onClick={() => decide('rejected')}>Reject candidate</Button>
+          <Button disabled={busy} onClick={() => setSelected(null)}>Cancel</Button>
+        </div>
+      </Message>}
+      <Table title="Labelled-case check" emptyText="No owner-labelled cases for this project."
+        columns={[{ id: 'id', label: 'Case', searchable: true }, { id: 'verdict', label: 'Owner verdict' },
+          { id: 'rules', label: 'New failing case rules' }, { id: 'actions', label: 'Agent rules triggered' }]}
+        rows={result.labelled_cases.map((row) => ({ id: row.id, values: { id: row.id, verdict: row.owner_verdict,
+          rules: row.case_rules_failing.join(', ') || '—', actions: row.action_rules_that_apply.join(', ') || '—' } }))} />
+    </>;
+  }}</Loading>;
 }
 
 const short = (sha?: string | null) => (sha ? sha.slice(0, 12) : '—');

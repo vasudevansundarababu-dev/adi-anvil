@@ -76,6 +76,15 @@ SERVICE = Actor("svc", "service", "A service client", "admin")
 
 @pytest.fixture(scope="module")
 def project(scratch):
+    return _seed_project()
+
+
+@pytest.fixture
+def private_case_project(scratch):
+    return _seed_project()
+
+
+def _seed_project():
     ws = uuid4()
     pid = "prj_zenscratch"
     with system_scope() as c:
@@ -124,6 +133,53 @@ def act(project, action, body, actor=ADMIN, **kw):
 def status(project, actor=ADMIN):
     with system_scope(project["ws"]) as c:
         return service.status(Ctx(c, {"id": project["ws"]}, actor), project["pid"])
+
+
+def test_nb_f_labels_checked_and_candidate_review_is_append_only(private_case_project, monkeypatch):
+    from anvil.rlgym.catalog import bank_snapshot, datasets
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    project = private_case_project
+    bank = {datasets.SNAPSHOT_REFERENCE: "fixture", datasets.SNAPSHOT_DIGEST: "a" * 64}
+    files = {"labels/labelled/fixture-cases.json": {"project": project["pid"],
+             "background": {"process": "onboarding"}, "cases": [
+                 {"id": "labelled-1", "facts": {"proof_age_days": 100}, "verdict": "Hold"},
+             ]},
+             "labels/scenarios/catalog.json": {"use_cases": {"fixture": {"scenarios": [
+                 {"scenario_id": "seed", "rule_id": "R-ID-NUMBER", "rule_key": "R-ID-NUMBER@1"},
+             ]}}},
+             "labels/scenarios/variations.json": [
+                 {"id": "candidate", "asked_for": "seed",
+                  "facts": {"process": "onboarding", "proof_age_days": 100, "id_number": "fixture"}},
+             ]}
+    monkeypatch.setattr(bank_snapshot, "review_files", lambda _: files)
+    monkeypatch.setattr(bank_snapshot, "verify", lambda *_, **__: {"cases": {}})
+    document = {"bank": bank, "cases": []}
+    with system_scope(project["ws"]) as c:
+        dataset = c.execute(
+            """INSERT INTO catalog.dataset_versions (workspace_id,project_id,version,document,sha256,saved_by,actor_name)
+               VALUES (%s,%s,2,%s,%s,'fixture','Fixture') RETURNING id""",
+            (project["ws"], project["pid"], Jsonb(document), jcs_sha256(document)),
+        ).fetchone()["id"]
+    act(project, "intake", {"library": LIBRARY, "fact_catalog": CATALOG, "requirements": REQUIREMENTS})
+    saved = act(project, "plan", {"plan": PLAN})
+    with system_scope(project["ws"]) as c:
+        ctx = Ctx(c, {"id": project["ws"]}, ADMIN)
+        checked = c.execute("SELECT report FROM catalog.zen_private_case_checks WHERE dataset_version_id=%s",
+                            (dataset,)).fetchone()["report"]
+        assert checked["labelled_cases"][0]["case_rules_failing"] == ["R-PROOF-AGE"]
+        assert checked["variations"][0]["verdict"] == "candidate new scenario"
+        view = service.scenario_review(ctx, project["pid"], str(dataset))
+        assert view["variations"][0]["broken_rules"] == ["R-PROOF-AGE"]
+    body = {"dataset_version_id": str(dataset), "plan_id": str(saved["id"]),
+            "variation_id": "candidate", "decision": "approved"}
+    assert act(project, "review-scenario", body) == {"decision": "approved"}
+    with pytest.raises(GymError, match="already has a review"):
+        act(project, "review-scenario", {**body, "decision": "rejected"})
+    with system_scope(project["ws"]) as c:
+        view = service.scenario_review(Ctx(c, {"id": project["ws"]}, ADMIN), project["pid"], str(dataset))
+        assert view["variations"][0]["decision"] == "approved"
+        assert view["variations"][0]["by"] == ADMIN.name
 
 
 def test_full_flow(project):

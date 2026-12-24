@@ -473,6 +473,10 @@ def save(ctx, project_id, body):
         details={"project_id": project_id},
     )
     emit(ctx.c, ctx.ws, "dataset.saved", str(saved["id"]), {"project_id": project_id})
+    if snapshot_pin(catalog):
+        from anvil.rlgym.zen_grading.service import refresh_private_cases
+
+        refresh_private_cases(ctx, project_id, saved["id"])
     return saved
 
 

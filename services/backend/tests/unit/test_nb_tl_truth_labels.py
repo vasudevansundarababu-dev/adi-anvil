@@ -124,3 +124,36 @@ def test_dataset_label_uses_fact_id_when_compute_key_is_absent():
     assert facts.case_facts(fmap, catalog, {}, case_labels=case_labels) == {
         "fixture_fact": "value under fact ID",
     }
+
+
+def test_nb_f_missed_planted_finding_fails_the_truth_triggered_rule():
+    assert zen_available()
+    truth = "truth_fixture_review"
+    recorded = "fixture_recorded"
+    case = {"case_id": "fixture", "case_kind": "fixture", "records": {}}
+    labels = {"cases": {"fixture": {"labels": {truth: {"value": True}}},
+                        "control": {"labels": {truth: {"value": False}}}}}
+    trigger = {"fact": truth, "op": "eq", "value": True}
+    met = {"fact": recorded, "op": "eq", "value": True}
+    rule = library.GradedRule("R-RECORD", 1, "", "case", "record", trigger, met, None, "", None, when=trigger)
+    intake = SimpleNamespace(catalog={
+        truth: {"type": "boolean", "availability": "case_data"},
+        recorded: {"type": "boolean", "availability": "episode_evidence"},
+    }, rules=[rule], many=frozenset(), derived={})
+    fmap = {"facts": {truth: {"from": "dataset_label"},
+                      recorded: {"from": "step_record", "step": "1", "path": "recorded"}}}
+    plan = {"steps": [{"key": "1", "rules": [rule.key], "outcome": True,
+                       "finding": {"rules": [], "otherwise": "Done"}}]}
+    run_zen = service.zen_runner()
+
+    def grade(case_id, *, found):
+        return service.grade_episode(
+            intake, plan, fmap, {**case, "case_id": case_id},
+            {"1": {"finding": "Done", **({"recorded": True} if found else {})}},
+            {}, run_zen, labels_document=labels,
+        )
+
+    missed = grade("fixture", found=False)
+    assert missed["expected"]["rules"][rule.key]["status"] == "not_satisfied"
+    assert grade("fixture", found=True)["expected"]["rules"][rule.key]["status"] == "satisfied"
+    assert grade("control", found=False)["expected"]["rules"][rule.key]["status"] == "not_applicable"
