@@ -16,14 +16,13 @@ agreed rename in draft 2 is one edit (as runs/library_pin.py does for the librar
   revision, and case content by the task's own case id within it.
 """
 
-import hashlib
 import json
-import math
 import re
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from anvil.rlgym.common import GymError
+from anvil.rlgym.content_hash import CanonicalError, canonical, content_sha256
 
 ENVELOPE_SCHEMA = "adi.content.v1"
 BODY_SCHEMA = "urn:adi-labs:content:{type}:v{major}"
@@ -40,8 +39,6 @@ SUPPORTED = {
 }
 APPROVED_STATES = ("approved",)
 # The shared hash rule's per-type exclusions (paths removed from the body before hashing).
-EXCLUDED = {"template": (("workflow", "layout"),)}
-MAX_SAFE = 2**53 - 1
 
 # Reset (contracts-e022 draft 2 §11; Studio 392f911 echoes `content` on /reset): the RL Gym sends these parts and the
 # engine echoes `<part>_sha256` for each one it loaded (profiles: a list), beside its own counts. `library_revision` as a
@@ -68,95 +65,6 @@ ENVELOPE_PARTS = ("environment_spec", "case", "library_revision")
 # --- RFC 8785 JCS ------------------------------------------------------------------------------------------------
 
 
-class CanonicalError(ValueError):
-    pass
-
-
-def _number(x):
-    if isinstance(x, bool):  # pragma: no cover - bool is handled before
-        raise CanonicalError("bool is not a number")
-    if isinstance(x, int):
-        if abs(x) > MAX_SAFE:
-            raise CanonicalError(f"unsafe integer {x}: |n| must be <= 2^53-1")
-        return str(x)
-    if not math.isfinite(x):
-        raise CanonicalError(f"{x} is not a finite number")
-    if abs(x) > MAX_SAFE:
-        raise CanonicalError(f"unsafe number {x!r}: |n| must be <= 2^53-1")
-    if x == 0:
-        return "0"  # -0 serializes as 0
-    # ES6 Number.prototype.toString on the shortest round-trip digits (ECMA-262 7.1.12.1).
-    sign = "-" if x < 0 else ""
-    mantissa, _, exp = repr(abs(x)).partition("e")
-    whole, _, frac = mantissa.partition(".")
-    digits = (whole + frac).lstrip("0")
-    point = len(whole) + (int(exp) if exp else 0)  # decimal point position relative to whole+frac
-    lead = len(whole + frac) - len((whole + frac).lstrip("0"))
-    n = point - lead  # value = 0.<digits> × 10^n
-    digits = digits.rstrip("0") or "0"
-    k = len(digits)
-    if k <= n <= 21:
-        out = digits + "0" * (n - k)
-    elif 0 < n <= 21:
-        out = digits[:n] + "." + digits[n:]
-    elif -6 < n <= 0:
-        out = "0." + "0" * (-n) + digits
-    else:
-        e = n - 1
-        out = (
-            digits[0]
-            + ("." + digits[1:] if k > 1 else "")
-            + "e"
-            + ("+" if e >= 0 else "-")
-            + str(abs(e))
-        )
-    return sign + out
-
-
-def canonical(value):
-    """RFC 8785 canonical JSON text of a JSON value (object keys sorted by UTF-16 code units, no whitespace)."""
-    if value is None:
-        return "null"
-    if value is True:
-        return "true"
-    if value is False:
-        return "false"
-    if isinstance(value, (int, float)):
-        return _number(value)
-    if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
-    if isinstance(value, (list, tuple)):
-        return "[" + ",".join(canonical(v) for v in value) + "]"
-    if isinstance(value, dict):
-        for k in value:
-            if not isinstance(k, str):
-                raise CanonicalError("object keys must be strings")
-        keys = sorted(value, key=lambda k: k.encode("utf-16-be"))
-        return (
-            "{"
-            + ",".join(json.dumps(k, ensure_ascii=False) + ":" + canonical(value[k]) for k in keys)
-            + "}"
-        )
-    raise CanonicalError(f"{type(value).__name__} is not a JSON value")
-
-
-def _without(body, paths):
-    if not paths or not isinstance(body, dict):
-        return body
-    out = json.loads(json.dumps(body))
-    for path in paths:
-        node = out
-        for part in path[:-1]:
-            node = node.get(part) if isinstance(node, dict) else None
-        if isinstance(node, dict):
-            node.pop(path[-1], None)
-    return out
-
-
-def content_sha256(body, content_type=None):
-    """The shared content hash of a body (with its type's exclusions)."""
-    text = canonical(_without(body, EXCLUDED.get(content_type)))
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 # --- envelopes ---------------------------------------------------------------------------------------------------
@@ -914,12 +822,10 @@ def load_episode(c, ws, manifest, episode):
     )
 
 
-def load_dataset_episode(c, workspace, manifest, case_id, template=None):
-    """Read a case at the suite's immutable bank revision immediately before resetting. `template`: the suite's own
-    procedure, whose names go with the reset (D-103)."""
-    from anvil.rlgym.catalog import bank_snapshot, datasets, registry
+def dataset_episode_pin(c, workspace, manifest, case_id, *, safety_case=None):
+    """Resolve the bank revision and case from the run's saved suite."""
+    from anvil.rlgym.catalog import bank_snapshot
     from anvil.rlgym.common import require
-    from anvil.rlgym.plugins.contract import jcs_sha256
     from anvil.rlgym.suites.dataset_suite import dataset_pin
 
     pin = dataset_pin(c, workspace, manifest["suite"]["id"])
@@ -929,16 +835,25 @@ def load_dataset_episode(c, workspace, manifest, case_id, template=None):
     )
     collection = pin["document"]
     bank = collection["bank"]
-    case = next((row for row in collection["cases"] if row["case_id"] == case_id), None)
-    safety_case = None
-    if case is None:
+    case = safety_case or next((row for row in collection["cases"] if row["case_id"] == case_id), None)
+    if safety_case or case is None:
         # D-97: a Trust & Safety case pinned with the suite's prompts, read at the bank revision that added it.
         from anvil.rlgym.suites.dataset_safety import PART
 
         safety = (pin["suite"].get(PART) or {}).get("cases") or []
         case = safety_case = next((row for row in safety if row["case_id"] == case_id), None)
     require(case, "CONTENT_BLOCKED", f"Case {case_id} is outside the suite's dataset")
-    bank = bank_snapshot.episode_bank(bank, safety_case)
+    return pin, case, bank_snapshot.episode_bank(bank, safety_case)
+
+
+def load_dataset_episode(c, workspace, manifest, case_id, template=None, *, binding=None, safety_case=None):
+    """Read a case at the suite's immutable bank revision immediately before resetting. `template`: the suite's own
+    procedure, whose names go with the reset (D-103)."""
+    from anvil.rlgym.catalog import bank_snapshot, datasets, registry
+    from anvil.rlgym.common import require
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    pin, case, bank = binding or dataset_episode_pin(c, workspace, manifest, case_id, safety_case=safety_case)
     bank_snapshot.verify(bank)
     revision = bank["revision"]
     env = pin["suite"]["environment"]

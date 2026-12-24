@@ -929,7 +929,7 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
     }
 
 
-def execute(episode, run, manifest, instance, actor, session_factory=None, episode_content=None):
+def execute(episode, run, manifest, instance, actor, session_factory=None, episode_content=None, *, label_guard=None):
     """Run one episode and return the evidence bundle (not yet sealed). The policy sees the task's instructions (built
     from the actor payload only, D-007) and tool results; the run's reference answers are never loaded here."""
     m = manifest["manifest"]
@@ -1023,6 +1023,8 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 **({"content": content_block} if content_block else {}),
             }
         )
+        if label_guard:
+            label_guard.require_response(reset)
         if not reset.get("ok"):
             raise RuntimeError(f"environment reset failed: {reset.get('error')}")
         if reset.get("environment_error"):
@@ -1202,6 +1204,8 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
             else:
                 tool_started = time.monotonic() if measure_efficiency else None
                 obs = session.request({"op": "call", "tool": tool, "args": args})
+                if label_guard:
+                    label_guard.require_response(obs)
                 if tool_started is not None:
                     tool_seconds += time.monotonic() - tool_started
                 metadata = obs.pop("metric_observation", None)
@@ -1271,6 +1275,8 @@ def execute(episode, run, manifest, instance, actor, session_factory=None, episo
                 }
             )
             visible_reply = shown(agent_obs)
+            if label_guard:
+                label_guard.require_response(visible_reply)
             try:
                 action = policy.send(visible_reply)
             except StopIteration:
@@ -1678,7 +1684,23 @@ def run_episode(ws, episode, session_factory=None, score=True):
             # E-022: the episode's pinned content (its task's and its case's), loaded and re-verified (CONTENT_BLOCKED if
             # missing).
             with system_scope(ws) as c:
-                episode_content = content.load_episode(c, ws, manifest["manifest"], episode)
+                run_manifest = manifest["manifest"]
+                label_guard = None
+                if run_manifest.get("dataset"):
+                    from anvil.rlgym.catalog import datasets, tenant_scan
+
+                    binding = content.dataset_episode_pin(c, ws, run_manifest, episode["case_id"])
+                    bank = binding[2]
+                    if datasets.snapshot_pin(bank):
+                        fact_map = tenant_scan.suite_fact_map(c, ws, run_manifest["suite"]["id"])
+                        label_guard = tenant_scan.LabelGuard(bank, fact_map)
+                    episode_content = content.load_dataset_episode(
+                        c, ws, run_manifest, episode["case_id"], binding=binding
+                    )
+                    if label_guard:
+                        label_guard.require_response(episode_content[0])
+                else:
+                    episode_content = content.load_episode(c, ws, run_manifest, episode)
             bundle = execute(
                 episode,
                 run,
@@ -1687,6 +1709,7 @@ def run_episode(ws, episode, session_factory=None, score=True):
                 actor,
                 session_factory,
                 episode_content=episode_content,
+                **({"label_guard": label_guard} if label_guard else {}),
             )
     except (DatabaseLost, psycopg.OperationalError) as exc:
         # D-173: before the generic handler (DatabaseLost is a RuntimeError), whose own writes would need the database.

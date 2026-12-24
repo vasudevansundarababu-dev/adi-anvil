@@ -2,11 +2,14 @@
 
 import hashlib
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from anvil.rlgym.catalog import bank_snapshot, datasets, registry, tenant_scan
 from anvil.rlgym.common import GymError
+from anvil.rlgym.suite_runs.episode import Session
+from anvil.rlgym.suite_runs.mock_agent import EpisodeError
 
 
 def test_snapshot_pair_must_stay_pinned_on_every_page(monkeypatch):
@@ -68,6 +71,12 @@ def recorded_snapshot(tmp_path, monkeypatch):
         "about": "A private description",
         "cases": {"case-1": {"labels": {"truth_private_fact": {
             "value": True, "planted_by": "A private planting", "recipe": "A private recipe",
+        }, "truth_decisive_evidence_gap": {
+            "value": True, "recipe": "laundering and not withheld_decisive_record",
+        }, "truth_single_identifier": {
+            "value": 1, "recipe": "explanation_planted",
+        }, "truth_plain_word": {
+            "value": False, "recipe": "typology",
         }}}},
     }
     files = {
@@ -146,6 +155,7 @@ def test_stage_restore_only_copies_verified_runtime_files(recorded_snapshot, tmp
 @pytest.mark.parametrize("marker", [
     "TRUTH_PRIVATE_FACT", "truth_map_alias", "A private description", "A private planting",
     "A private recipe", "adi.bank-dataset.labels.v1",
+    "laundering and not withheld_decisive_record", "withheld_decisive_record", "explanation_planted",
 ])
 def test_restored_tenant_scan_refuses_keys_and_text(recorded_snapshot, marker):
     _, _, pin = recorded_snapshot
@@ -161,4 +171,25 @@ def test_restored_tenant_scan_refuses_keys_and_text(recorded_snapshot, marker):
 def test_restored_tenant_scan_allows_ordinary_typed_values(recorded_snapshot):
     _, _, pin = recorded_snapshot
     bank = pin({"result": "pass", "hits": 0, "searched": ["tenant dump", "environment rows"]})
-    tenant_scan.require_clean(bank, {}, lambda dump: dump.write(b"INSERT INTO flags VALUES (true, false, 1);"))
+    tenant_scan.require_clean(bank, {}, lambda dump: dump.write(
+        b"INSERT INTO flags VALUES (true, false, 1, 'laundering typology');"
+    ))
+
+
+@pytest.mark.parametrize("subject_party_id", ["withheld_decisive_record", "explanation_planted", "ordinary-party"])
+def test_tool_refuses_label_only_recipe_text_before_returning_a_case(recorded_snapshot, subject_party_id):
+    _, _, pin = recorded_snapshot
+    bank = pin({"result": "pass", "hits": 0, "searched": ["tenant dump", "environment rows"]})
+    # Same case-row field used by the reproduced Studio response.
+    output = {"records": {"case": [{"subject_party_id": subject_party_id, "active": True,
+                                    "description": "laundering typology"}]}}
+    bridge = SimpleNamespace(call=lambda *args: {
+        "status": 200, "body": {"observation": {"state": "completed", "output": output}},
+    })
+    session = Session(bridge, {}, 1, {}, label_guard=tenant_scan.LabelGuard(bank, {}))
+    if subject_party_id == "ordinary-party":
+        assert session.act("case.read", {})["output"] == output
+    else:
+        with pytest.raises(EpisodeError, match="private truth-label scan") as caught:
+            session.act("case.read", {})
+        assert subject_party_id not in str(caught.value)
