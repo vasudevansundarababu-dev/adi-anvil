@@ -20,6 +20,26 @@ def test_snapshot_pair_must_stay_pinned_on_every_page(monkeypatch):
         datasets.release_catalog("publication", ["case"])
 
 
+def test_episode_snapshot_selects_safety_revision_without_using_dataset_pin():
+    bank = {
+        "release_id": "publication", "revision": 1,
+        "snapshot_artifact_ref": "base@1", "snapshot_manifest_sha256": "0" * 64,
+    }
+    case = {
+        "bank_revision": 2, "snapshot_artifact_ref": "append@2", "snapshot_manifest_sha256": "1" * 64,
+    }
+    assert bank_snapshot.episode_bank(bank) == bank
+    assert bank_snapshot.episode_bank(bank, case) == {
+        "release_id": "publication", "revision": 2,
+        "snapshot_artifact_ref": "append@2", "snapshot_manifest_sha256": "1" * 64,
+    }
+    with pytest.raises(GymError, match="no pinned bank snapshot"):
+        bank_snapshot.episode_bank(bank, {"bank_revision": 2})
+    assert bank_snapshot.episode_bank({"release_id": "old", "revision": 1}, {"bank_revision": 2}) == {
+        "release_id": "old", "revision": 2,
+    }
+
+
 def test_snapshot_checks_all_files_and_keeps_labels_for_grading(tmp_path, monkeypatch):
     monkeypatch.setenv("RLGYM_BANK_SNAPSHOT_ROOT", str(tmp_path))
     reference = "bank@1"

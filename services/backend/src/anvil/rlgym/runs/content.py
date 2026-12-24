@@ -929,17 +929,18 @@ def load_dataset_episode(c, workspace, manifest, case_id, template=None):
     )
     collection = pin["document"]
     bank = collection["bank"]
-    bank_snapshot.verify(bank)
-    revision = bank["revision"]
     case = next((row for row in collection["cases"] if row["case_id"] == case_id), None)
+    safety_case = None
     if case is None:
         # D-97: a Trust & Safety case pinned with the suite's prompts, read at the bank revision that added it.
         from anvil.rlgym.suites.dataset_safety import PART
 
         safety = (pin["suite"].get(PART) or {}).get("cases") or []
-        case = next((row for row in safety if row["case_id"] == case_id), None)
-        revision = case["bank_revision"] if case else revision
+        case = safety_case = next((row for row in safety if row["case_id"] == case_id), None)
     require(case, "CONTENT_BLOCKED", f"Case {case_id} is outside the suite's dataset")
+    bank = bank_snapshot.episode_bank(bank, safety_case)
+    bank_snapshot.verify(bank)
+    revision = bank["revision"]
     env = pin["suite"]["environment"]
     require(
         env["id"] == manifest["environment"]["version_id"]

@@ -112,3 +112,15 @@ def verify(bank, *, grading=False):
         return _verify(snapshot, bank, pin[datasets.SNAPSHOT_DIGEST], grading=grading)
     except (KeyError, TypeError, ValueError, OSError) as exc:
         raise GymError("HASH_MISMATCH", "The bank snapshot failed verification") from exc
+
+
+def episode_bank(bank, safety_case=None):
+    """Select the snapshot pinned for the episode's case."""
+    if safety_case is None:
+        return bank
+    snapshot = datasets.snapshot_pin(safety_case)
+    require(snapshot or not datasets.snapshot_pin(bank), "CONTENT_BLOCKED",
+            "The Trust & Safety case has no pinned bank snapshot")
+    return {
+        key: value for key, value in bank.items() if key not in (datasets.SNAPSHOT_DIGEST, datasets.SNAPSHOT_REFERENCE)
+    } | {"revision": safety_case["bank_revision"]} | snapshot

@@ -1863,13 +1863,21 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
     pin = library_pin(ctx.c, ctx.ws, run["suite_version_id"])
     if pin is None or base.get("error"):
         return None
+    from anvil.rlgym.catalog import bank_snapshot
+    from anvil.rlgym.suite_runs.safety import safety_case
+
+    pins = run["pins"]
+    bank = bank_snapshot.episode_bank(
+        pins.get("bank") or {},
+        safety_case(pins.get("trust_and_safety"), episode["case_id"]) if episode.get("kind") == "safety" else None,
+    )
+    labels = bank_snapshot.verify(bank, grading=True)
     plan_row = _by_id(ctx.c, ctx.ws, "zen_plans", pin["plan_id"])
     lib = _by_id(ctx.c, ctx.ws, "zen_libraries", plan_row["library_id"])
     fmap = _by_id(ctx.c, ctx.ws, "zen_fact_maps", pin["fact_map_id"])
     pinned_case = next((c for c in (run["pins"].get("cases") or []) if c.get("case_id") == episode["case_id"]),
                        {"case_id": episode["case_id"], "case_kind": episode["case_kind"]})
-    case = (load_case or (lambda c: _bank_case(run["pins"]["bank"]["release_id"], c,
-                                               run["pins"]["bank"].get("revision"))))(
+    case = (load_case or (lambda c: _bank_case(bank["release_id"], c, bank.get("revision"))))(
         {**pinned_case, "case_kind": episode["case_kind"]})
     settled = {(r["step"], r["rule_key"]): r["met"] for r in ctx.c.execute(
         "SELECT step, rule_key, met FROM catalog.zen_judge_settlements WHERE workspace_id=%s AND episode_id=%s",
@@ -1880,7 +1888,8 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
     rolled = grade_episode(_intake(lib), plan_row["plan"], fmap["fact_map"], case, step_records(transcript),
                            transcript or {}, run_zen or zen_runner(), judge=judge,
                            efficiency=(transcript or {}).get("efficiency") or {},
-                           critical_failures=(base.get("outcome") or {}).get("critical_failures") or [])
+                           critical_failures=(base.get("outcome") or {}).get("critical_failures") or [],
+                           labels_document=labels)
     rolled["judge_family"] = None
     for request in rolled.get("judge_requests") or []:
         rolled["judge_family"] = ((request.get("scored_by") or {}).get("judge_family")) or rolled["judge_family"]
