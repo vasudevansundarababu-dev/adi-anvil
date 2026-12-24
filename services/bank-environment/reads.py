@@ -104,7 +104,12 @@ class BankReads:
                 and self.allowed("case_record", row)}
 
     def allowed(self, table, row):
-        return self.bank.visible(normalized(row)) and not self.bank.restricted(table, row)
+        evidence_fields = ("document_id", "evidence_document_id", "due_diligence_doc_id",
+                           "source_of_funds_document_id", "source_of_wealth_document_id",
+                           "refreshed_identity_document_id")
+        return (self.bank.visible(normalized(row)) and not self.bank.restricted(table, row)
+                and not any(row.get(field) is not None and self.denied_document(row[field])
+                            for field in evidence_fields if table not in {"evidence_item", "document_image"}))
 
     def parties(self):
         return self.refs("m_client", "public.m_client") | ({self.subject} if self.subject else set())
@@ -386,7 +391,7 @@ class BankReads:
             links = row.get("links") or {}
             matching = (str(row.get("evidence_id")) == identity
                         or isinstance(links, dict) and str(links.get("document_id")) == identity)
-            if matching and not self.allowed("evidence_item", row):
+            if matching and (self.bank.restricted("evidence_item", row) or not self.bank.visible(row)):
                 return True
         return False
 

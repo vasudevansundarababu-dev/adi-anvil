@@ -32,6 +32,7 @@ _EVENT_TIMES = (
     "acknowledged_at", "accepted_at", "decided_at", "run_at", "listed_on", "as_of",
     "issued_on", "issuance_date", "submittedon_date", "activatedon_date", "transaction_date",
     "txn_time", "transaction_time", "value_date", "release_at", "released_at", "designated_on",
+    "valid_from", "retrieved_on", "signed_on", "verified_on", "recorded_on", "trigger_event_on",
 )
 
 
@@ -339,10 +340,11 @@ class Bank:
             raise Refused("isolated_bank_read_failed") from None
         prefix = f"public.{table}."
         result = []
+        reader = BankReads(self)
         for row in rows:
             row = {key: field_value(value, {"format": "date"} if key in _EVENT_TIMES else {})
                    for key, value in row.items()}
-            if not self.visible(row) or self.restricted(table, row):
+            if not reader.allowed(table, row):
                 continue
             if parent == "client" and account_id is not None and row.get("savings_account_id") != account_id:
                 continue
