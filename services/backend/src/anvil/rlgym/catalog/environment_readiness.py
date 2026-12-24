@@ -34,7 +34,7 @@ def _admin(ctx):
 
 
 def _options(c, release_id, *, historical=False):
-    release_id = str(UUID(release_id))
+    release_id = str(UUID(str(release_id)))
     fit = registry.mirrored_record(c, release_id, publication=False)
     publication = registry.mirrored_record(c, release_id, publication=True)
     if (

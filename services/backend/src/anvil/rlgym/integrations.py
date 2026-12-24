@@ -57,6 +57,22 @@ def _headers(extra=None, *, authoring=False):
     return headers
 
 
+def _registry_transport_failure(method, exc):
+    if isinstance(exc, httpx.TimeoutException):
+        message = f"Studio registry {method} timed out ({type(exc).__name__})"
+    else:
+        message = f"Studio registry {method} failed ({type(exc).__name__})"
+    return GymError("REGISTRY_UNAVAILABLE", message, {"cause": type(exc).__name__})
+
+
+def _registry_error_body(response):
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
 def registry_get(path, params=None, audience=None, timeout=10, base=None, headers=None):
     """Read from a registry. `base` is the registry a mirrored version came from (its own data is read there, so the
     stub's versions keep working after the RL Gym switches to Studio); default: the registry followed now. `headers`:
@@ -67,17 +83,26 @@ def registry_get(path, params=None, audience=None, timeout=10, base=None, header
         with httpx.Client(timeout=timeout, trust_env=False) as client:
             r = client.get(root + "/api/v1/registry" + path, params=params, headers=_headers(extra))
     except httpx.HTTPError as exc:
-        raise GymError(
-            "REGISTRY_UNAVAILABLE",
-            "Studio's registry is not answering; try again",
-            {"cause": type(exc).__name__},
-        ) from None
+        raise _registry_transport_failure("read", exc) from None
     if r.status_code == 404:
         raise GymError("NOT_FOUND", "Not in the registry")
     if r.status_code == 403:
         raise GymError("FORBIDDEN", "Studio's registry refused this read")
+    if r.status_code == 401:
+        raise GymError(
+            "REGISTRY_UNAVAILABLE", "Studio's registry rejected RL Gym's credentials (HTTP 401)"
+        )
     if r.status_code >= 400:
-        raise GymError("REGISTRY_UNAVAILABLE", f"Registry answered {r.status_code}")
+        err = _registry_error_body(r)
+        message = err.get("message")
+        summary = f"Studio registry read returned HTTP {r.status_code}"
+        if isinstance(message, str) and message.strip():
+            summary = f"{summary}. {message}"
+        raise GymError(
+            "REGISTRY_UNAVAILABLE",
+            summary,
+            {"studio_status": r.status_code, "studio_code": err.get("code")},
+        )
     return r.json()
 
 
@@ -90,16 +115,9 @@ def registry_post(path, body, headers=None, timeout=15):
                 studio_url() + "/api/v1/registry" + path, json=body, headers=_headers(headers)
             )
     except httpx.HTTPError as exc:
-        raise GymError(
-            "REGISTRY_UNAVAILABLE",
-            "Studio's registry is not answering; try again",
-            {"cause": type(exc).__name__},
-        ) from None
+        raise _registry_transport_failure("write", exc) from None
     if r.status_code >= 400:
-        try:
-            err = r.json()
-        except ValueError:
-            err = {}
+        err = _registry_error_body(r)
         code = err.get("code") or ("FORBIDDEN" if r.status_code == 403 else "VALIDATION_FAILED")
         raise GymError(
             code
