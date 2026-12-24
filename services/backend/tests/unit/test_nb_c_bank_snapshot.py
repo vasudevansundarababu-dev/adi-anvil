@@ -58,7 +58,8 @@ def test_external_service_registry_metadata_is_bound_to_the_version():
     assert registry._identity_conflict(version, changed) == ["environment_service"]
 
 
-def test_snapshot_checks_all_files_and_keeps_labels_for_grading(tmp_path, monkeypatch):
+@pytest.fixture
+def recorded_snapshot(tmp_path, monkeypatch):
     monkeypatch.setenv("RLGYM_BANK_SNAPSHOT_ROOT", str(tmp_path))
     reference = "bank@1"
     path = tmp_path / reference
@@ -79,12 +80,24 @@ def test_snapshot_checks_all_files_and_keeps_labels_for_grading(tmp_path, monkey
         "schema_version": bank_snapshot.SCHEMA, "publication_id": "publication",
         "bank_revision": 1, "files": entries,
     }
-    canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    (path / "manifest.json").write_text(json.dumps(manifest, indent=1))
-    bank = {
-        "release_id": "publication", "revision": 1, "snapshot_artifact_ref": reference,
-        "snapshot_manifest_sha256": hashlib.sha256(canonical.encode()).hexdigest(),
-    }
+
+    def pin(leak_check):
+        if leak_check is not None:
+            manifest["leak_check"] = leak_check
+        canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        (path / "manifest.json").write_text(json.dumps(manifest, indent=1))
+        return {
+            "release_id": "publication", "revision": 1, "snapshot_artifact_ref": reference,
+            "snapshot_manifest_sha256": hashlib.sha256(canonical.encode()).hexdigest(),
+        }
+
+    return path, label_document, pin
+
+
+@pytest.mark.parametrize("environment_scan", ["environment rows", "environment/env.case"])
+def test_snapshot_checks_all_files_and_keeps_labels_for_grading(recorded_snapshot, environment_scan):
+    path, label_document, pin = recorded_snapshot
+    bank = pin({"result": "pass", "hits": 0, "searched": ["tenant dump", environment_scan]})
     assert bank_snapshot.verify({}) is None
     assert bank_snapshot.verify(bank) is None
     assert bank_snapshot.verify(bank, grading=True) == label_document
@@ -95,3 +108,17 @@ def test_snapshot_checks_all_files_and_keeps_labels_for_grading(tmp_path, monkey
         bank_snapshot.verify(bank)
     with pytest.raises(GymError, match="verification"):
         bank_snapshot.verify(bank, grading=True)
+
+
+@pytest.mark.parametrize("leak_check", [
+    None,
+    {"result": "pass", "hits": 0, "searched": ["environment/env.case"]},
+    {"result": "pass", "hits": 0, "searched": ["tenant dump", "environment/env.other"]},
+    {"result": "FAIL", "hits": 0, "searched": ["tenant dump", "environment rows"]},
+    {"result": "pass", "hits": 1, "searched": ["tenant dump", "environment rows"]},
+    {"result": "pass", "hits": False, "searched": ["tenant dump", "environment rows"]},
+])
+def test_snapshot_refuses_without_a_passing_tenant_and_environment_scan(recorded_snapshot, leak_check):
+    _, _, pin = recorded_snapshot
+    with pytest.raises(GymError, match="verification"):
+        bank_snapshot.verify(pin(leak_check))

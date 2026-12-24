@@ -59,6 +59,18 @@ def _read_verified(source, expected, *, capture=False):
     return content
 
 
+def _require_leak_check(manifest, entries):
+    evidence = manifest.get("leak_check")
+    searched = evidence.get("searched") if isinstance(evidence, dict) else None
+    environment = {path.removesuffix(".jsonl") for path in entries if path.startswith("environment/env.")
+                   and path.endswith(".jsonl")}
+    if (not isinstance(searched, list) or any(not isinstance(source, str) for source in searched)
+            or evidence.get("result") != "pass" or type(evidence.get("hits")) is not int
+            or evidence["hits"] != 0 or "tenant dump" not in searched or not environment
+            or ("environment rows" not in searched and not environment.issubset(searched))):
+        raise ValueError("Missing passing scan of the tenant dump and environment rows")
+
+
 def _verify(root, bank, manifest_digest, *, grading):
     available = _files(root)
     manifest = json.loads((root / MANIFEST).read_bytes(), object_pairs_hook=_object)
@@ -79,6 +91,7 @@ def _verify(root, bank, manifest_digest, *, grading):
         entries[path] = entry
     if available != {MANIFEST, *entries}:
         raise ValueError("The snapshot is missing files or contains unlisted files")
+    _require_leak_check(manifest, entries)
     require(LABELS in entries, "HASH_MISMATCH", "The bank snapshot has no grading labels file")
     labels = None
     for path, entry in entries.items():
