@@ -1118,6 +1118,10 @@ def create_suite(c, ws, actor, pid, name, from_default=True, is_default=False):
 
 
 def new_draft(c, ws, actor, pid, suite_id):
+    from anvil.rlgym.catalog import retirement
+
+    project = _project(c, ws, pid)
+    retirement.require_template(c, project["template_id"], project["template_version"])
     suite = c.execute(
         "SELECT * FROM suites.suites WHERE workspace_id=%s AND project_id=%s AND suite_id=%s",
         (ws, pid, suite_id),
@@ -1270,7 +1274,13 @@ def _content(c, sv_id):
 
 
 def save(c, ws, actor, sv_id):
+    from anvil.rlgym.catalog import retirement
+
     sv = _draft(c, ws, sv_id)
+    project = _project(c, ws, sv["project_id"])
+    retirement.require_template(c, project["template_id"], project["template_version"])
+    if sv["planned_on_env_version"]:
+        retirement.require_environment(c, sv["planned_on_env_version"])
     current = c.execute(
         """SELECT governed_scope,enterprise_metrics,p.config->'authoring_export'->'owner_task_binding' owner_binding
            FROM suites.data_plans d JOIN projects.projects p ON p.workspace_id=d.workspace_id AND p.project_id=%s

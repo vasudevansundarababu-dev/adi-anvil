@@ -6,6 +6,9 @@ not fail (a failed re-qualification stops selection at once, before the registry
 """
 
 
+from anvil.rlgym.catalog import retirement
+
+
 def selectable_environments(c, contract_id, allow_test=False):
     """Qualified versions of the contract. `allow_test` (a test-only project only): also Studio's test-channel
     candidates (registry channel "test", never qualified) under the contract's key or its `-test` key."""
@@ -25,6 +28,12 @@ def selectable_environments(c, contract_id, allow_test=False):
                    AND v.channel IS NULL AND v.contract_id NOT LIKE '%%-test')"""
         + test_part
         + """)
+           AND NOT COALESCE((
+               SELECT (e.payload->'data'->'retired') = 'true'::jsonb FROM catalog.registry_events e
+               WHERE e.registry=v.registry AND e.type='version.registered'
+                 AND e.subject='retirement:environment:' || v.id
+               ORDER BY e.seq DESC LIMIT 1
+           ), false)
            ORDER BY v.version DESC, v.mirrored_at DESC""",
         (contract_id, contract_id, f"{contract_id}-test") if allow_test else (contract_id,),
     ).fetchall()
@@ -46,6 +55,10 @@ def resolve_environment(c, rule, allow_test=None):
     given, a project's rule follows its project's test_only flag (import binding, reselection, project state)."""
     if allow_test is None:
         allow_test = project_allows_test(c, rule)
+    if rule["kind"] == "pinned" and rule["pinned_version_id"] in retirement.retired_subjects(
+        c, retirement.ENVIRONMENT
+    ):
+        return None, "B1", f"Environment version {rule['pinned_version_id']} is retired. Choose an active version."
     versions = selectable_environments(c, rule["contract_id"], allow_test)
     if not versions:
         return None, "B2", f"No qualified version of {rule['contract_id']}"

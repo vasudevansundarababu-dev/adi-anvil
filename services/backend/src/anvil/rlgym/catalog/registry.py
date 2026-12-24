@@ -252,6 +252,15 @@ def apply_event(c, ev, via):
         (reg, seq, ev["id"], ev["type"], ev.get("subject", ""), Jsonb(ev), via),
     )
     kind = ev["type"]
+    if kind == "version.registered" and "retired" in data:
+        require(
+            ev.get("source") == "studio"
+            and re.fullmatch(r"retirement:(environment|template):.+", ev.get("subject") or "")
+            and type(data["retired"]) is bool,
+            "VALIDATION_FAILED",
+            "Studio's retirement event needs an exact version and a retirement decision",
+        )
+        return True
     if kind == "version.registered" or kind in STATE_EVENTS:
         # Studio's test channel: never trust a missing channel on a -test key (seq 34 went out without it).
         ch, problem = resolve_channel(data["version"], _live_record(reg))
@@ -444,7 +453,8 @@ def receive_snapshot(event, key):
                 isinstance(doc["fitted"], list)
                 and isinstance(doc["later_covered"], list)
                 and isinstance(doc["release_digest"], str)
-                and len(doc["release_digest"]) == 64,
+                and len(doc["release_digest"]) == 64
+                and ("retired" not in doc or type(doc["retired"]) is bool),
                 "VALIDATION_FAILED",
                 "Studio's fit snapshot is incomplete",
             )

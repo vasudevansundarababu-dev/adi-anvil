@@ -261,6 +261,13 @@ def admission_check(ctx, body):
         if pid
         else None
     )
+    if project:
+        from anvil.rlgym.catalog import retirement
+
+        retirement.require_template(ctx.c, project["template_id"], project["template_version"])
+        release_id = ((project.get("config") or {}).get("v4_arrival") or {}).get("template", {}).get("release_id")
+        if release_id:
+            retirement.require_release(ctx.c, release_id)
     if project and (project.get("config") or {}).get("bundle_sha256"):
         from anvil.rlgym.v3 import governed_run
 
@@ -275,6 +282,8 @@ def admission_check(ctx, body):
             sv = suites._sv(ctx.c, ctx.ws, body["suite_version_id"])
         except GymError:
             sv = None
+    if sv and project and sv["project_id"] == project["project_id"] and sv.get("planned_on_env_version"):
+        retirement.require_environment(ctx.c, sv["planned_on_env_version"])
     if not project:
         item("project", False, "Choose a project")
     if not sv or (project and sv["project_id"] != project["project_id"]):

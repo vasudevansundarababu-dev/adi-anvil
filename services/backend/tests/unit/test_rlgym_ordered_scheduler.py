@@ -87,12 +87,15 @@ class SuiteStore:
             "suite_id": "fixture",
             "project_id": "project",
             "name": "Fixture",
+            "planned_on_env_version": "fixture@1",
         }
 
     def execute(self, sql, args):
         if sql.startswith("SELECT * FROM suites.suite_versions"):
             assert args == ("ws", SUITE_VERSION_ID)
             return self.row(self.suite)
+        if sql.startswith("SELECT * FROM projects.projects"):
+            return self.row({"template_id": "fixture", "template_version": 1})
         if sql.startswith("SELECT * FROM suites.data_plans"):
             return self.row(self.plan)
         if sql.startswith("UPDATE suites.data_plans"):
@@ -159,6 +162,7 @@ def test_ordered_preview_save_and_manifest_agree(store):
                     "template_id": "fixture",
                     "version": 1,
                     "name": "Fixture",
+            "planned_on_env_version": "fixture@1",
                     "template_sha256": "c" * 64,
                     "pass_mark": 75,
                 },
