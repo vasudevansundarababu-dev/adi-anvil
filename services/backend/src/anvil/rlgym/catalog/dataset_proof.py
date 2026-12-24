@@ -175,7 +175,7 @@ class _ExternalBank:
         return self.bridges[identity]
 
 
-def _action_inputs(operation, known, primary):
+def _action_inputs(operation, known, primary, *, inferred=False):
     schema = operation["input_schema"]
     required = schema.get("required", [])
     validator = Draft202012Validator(schema)
@@ -184,11 +184,50 @@ def _action_inputs(operation, known, primary):
         yield {}
     for row in known:
         values = {**row, "id": row[primary[0]]} if len(primary) == 1 and primary[0] in row else row
-        keys = required or [key for key in ("id", *primary) if key in properties and key in values]
+        if inferred:
+            values = dict(values)
+            for key in properties:
+                if key in values or not key.endswith("_id"):
+                    continue
+                # A record can qualify a foreign key, for example with a role or relationship name.
+                matches = [value for field, value in row.items() if field.endswith(f"_{key}")]
+                if len(matches) == 1:
+                    values[key] = matches[0]
+        candidates = (key for key in properties if key == "id" or key.endswith("_id")) if inferred else (
+            key for key in ("id", *primary) if key in properties
+        )
+        keys = required or [key for key in candidates if key in values]
         if keys and all(key in values for key in keys):
             args = {key: values[key] for key in keys}
             if validator.is_valid(args):
                 yield args
+
+
+def _read_projection(operation, namespace, primary_keys):
+    """Find the collection labels and row fields exposed by a read's registered schema."""
+    output = operation.get("output_schema")
+    properties = output.get("properties", {}) if isinstance(output, dict) else {}
+    label = properties.get("collection")
+    declared = label.get("const") if isinstance(label, dict) else None
+    for envelope in ("records", "items"):
+        container = properties.get(envelope)
+        items = container.get("items") if isinstance(container, dict) else None
+        if isinstance(items, dict) and (fields := items.get("properties")):
+            properties = fields
+            break
+    if not properties:
+        return set(), set()
+    labels = {namespace}
+    if isinstance(declared, str):
+        labels = {declared}
+    else:
+        labels.update(name for name, keys in primary_keys.items() if keys and properties.keys() >= set(keys))
+        # Native reads may return the source table as the collection label.
+        for definition in properties.values():
+            source = definition.get("x-source") if isinstance(definition, dict) else None
+            if isinstance(source, str) and len(parts := source.split(".")) == 3:
+                labels.add(parts[1])
+    return labels, properties.keys() - {"collection", "next_page"}
 
 
 def _reference_evidence(bridge, spec, block, sent):
@@ -196,11 +235,19 @@ def _reference_evidence(bridge, spec, block, sent):
     require(loaded, "CONTENT_BLOCKED",
             reset.get("message") or reset.get("reason") or "The environment refused the case")
     subject = block["case"]["body"]["subject"]
-    operations = [
-        operation for operation in spec["operations"]
-        if operation["effect"] == "read" and operation.get("collections")
-    ]
     keys = {entry["name"]: entry["primary_key"] for entry in spec["schema"]["collections"]}
+    operations = []
+    for operation in spec["operations"]:
+        if operation["effect"] != "read":
+            continue
+        declared = operation.get("collections") or []
+        if declared:
+            operations.append((operation, set(declared), keys[declared[0]], None))
+        else:
+            name = operation.get("tool_id", operation["operation_id"]).split(".", 1)[0]
+            labels, fields = _read_projection(operation, name, keys)
+            if fields:
+                operations.append((operation, labels, keys.get(name, (f"{name}_id",)), fields))
     collected, calls, play = {}, {}, []
     # The reference starts with the same subject identity as the agent. Later arguments
     # come from records returned by tools, never from the reset payload.
@@ -210,10 +257,9 @@ def _reference_evidence(bridge, spec, block, sent):
         for rows in collected.values():
             known.extend(rows.values())
         before = len(calls)
-        for operation in operations:
+        for operation, labels, primary, fields in operations:
             op = operation["operation_id"]
-            primary = keys[operation["collections"][0]]
-            for args in _action_inputs(operation, known, primary):
+            for args in _action_inputs(operation, known, primary, inferred=fields is not None):
                 digest = jcs_sha256([op, args])
                 if digest in calls:
                     continue
@@ -230,15 +276,23 @@ def _reference_evidence(bridge, spec, block, sent):
                 }
                 name = output.get("collection")
                 if (response.get("status") != 200 or observation.get("state") != "completed"
-                        or name not in operation["collections"]):
+                        or name not in labels):
                     continue
+                records = [row for row in output.get("records", []) if isinstance(row, dict)]
+                if fields is not None:
+                    records = [{key: value for key, value in row.items() if key in fields} for row in records]
                 # D-98: the reference play keeps each call that returned records, with its arguments, in order.
-                play.append({"operation_id": op, "arguments": args, "collection": name,
-                             "records": [row for row in output.get("records", []) if isinstance(row, dict)]})
-                for row in output.get("records", []):
-                    if isinstance(row, dict) and all(key in row for key in keys[name]):
-                        identity = jcs_sha256([row[key] for key in keys[name]])
+                play.append({"operation_id": op, "arguments": args, "collection": name, "records": records})
+                for row in records:
+                    row_keys = keys.get(name, [])
+                    if not row or any(key not in row for key in row_keys):
+                        continue
+                    identity = jcs_sha256([row[key] for key in row_keys] if row_keys else row)
+                    if fields is None:
                         collected.setdefault(name, {})[identity] = row
+                    else:
+                        previous = collected.setdefault(name, {})
+                        previous[identity] = {**row, **previous.get(identity, {})}
         if len(calls) == before:
             break
     rows = {name: [values[key] for key in sorted(values)] for name, values in collected.items()}

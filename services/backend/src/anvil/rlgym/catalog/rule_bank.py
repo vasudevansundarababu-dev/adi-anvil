@@ -79,14 +79,14 @@ def _resolve(shape, parts):
     return shape
 
 
-def value_at(value, path):
+def value_at(value, path, *, missing=None):
     for part in path:
         if value is None:
-            return None
+            return missing
         if isinstance(value, list) and part.isdecimal():
             index = int(part)
             if index >= len(value):
-                return None
+                return missing
             value = value[index]
         elif isinstance(value, dict) and part in value:
             value = value[part]
@@ -96,12 +96,15 @@ def value_at(value, path):
 
 
 def missing_fields(values, fields):
+    missing = object()
     absent = []
     for path in sorted(fields):
         try:
-            value_at(values, path)
+            if value_at(values, path, missing=missing) is not missing:
+                continue
         except KeyError:
-            absent.append(".".join(path))
+            pass
+        absent.append(".".join(path))
     return absent
 
 
