@@ -173,6 +173,84 @@ def test_registered_bank_rule_binds_and_proves_through_tools(monkeypatch):
     assert entry["proof_sha256"] and not entry["failures"]
 
 
+@pytest.mark.parametrize("missing_from", [None, "tool", "bank"])
+def test_proof_replays_native_records_from_registered_output_schemas(monkeypatch, missing_from):
+    def fields(*names):
+        return {name: {"type": "string"} for name in names}
+
+    case = {"case_id": "case-1", "application_id": "application-1", "subject_party_id": "party-1"}
+    application = {"application_id": "application-1", "registration_type": "joint"}
+    party = {"party_id": "party-1", "date_of_birth": "2007-02-01"}
+    role = {"role_id": "role-1", "party_id": "party-1"}
+    records = {"case": [case], "application": [application], "roles": [role], "party": [party]}
+    operations = []
+    for name, argument, output in (
+        ("case", "case_id", {"properties": fields(*case)}),
+        ("application", "application_id", {"properties": fields(*application)}),
+        ("roles", "application_id", {"properties": {"items": {"items": {"properties": fields(*role)}}}}),
+        ("party", "party_id", {"properties": fields(*party)}),
+    ):
+        operations.append({
+            "operation_id": f"{name}.read", "effect": "read", "collections": ["case"] if name == "case" else [],
+            "input_schema": {"type": "object", "properties": fields(argument), "required": [argument]},
+            "output_schema": output,
+        })
+    spec = {
+        "input": {"record_type": "case"},
+        "deployment": {"image_digest": "fixture-image"},
+        "schema": {"collections": [
+            {"name": name, "primary_key": [next(iter(row))],
+             "fields": [{"name": field, **definition} for field, definition in fields(*row).items()]}
+            for name, (row,) in records.items()
+        ]},
+        "operations": operations,
+    }
+    environment = {"id": "registered-env", "spec_sha256": jcs_sha256(spec), "image_digest": "fixture-image"}
+    monkeypatch.setattr(dataset_proof.registry, "registration_entry", lambda *_: {"spec": spec})
+    verified = dataset_proof.environment_spec(object(), environment)
+    shape = rule_bank.fact_shape("synthetic-bank@1", verified, registered_model="synthetic-bank@1")
+    jdm = decision(expression='application[0].registration_type == "joint" and party[0].date_of_birth != ""')
+    needed, unknown = rule_bank.bindings(jdm, shape)
+    assert not unknown
+    approved = {"rule": ({"id": "approved"}, jdm, {}, needed, shape)}
+    subject = {"collection": "case", "id_field": "case_id", "id": "case-1"}
+    source = {**records, "party": []} if missing_from == "bank" else records
+    block = {"case": {"body": {"subject": subject, "collections": source}}}
+    replayed = {}
+
+    def call(method, path, body):
+        assert (method, path) == ("POST", "/step")
+        name = body["action"]["operation_id"].split(".", 1)[0]
+        replayed[name] = body["action"]["arguments"]
+        observed = records[name]
+        if name == "party" and missing_from == "tool":
+            observed = []
+        return {"status": 200, "body": {"observation": {"state": "completed",
+                "output": {"collection": name, "records": observed}}}}
+
+    def run(engine, model, inputs):
+        assert model == jdm
+        for facts in inputs:
+            assert facts["application"] == [application]
+            assert facts["party"] == [party]
+        return {"results": [{"result": {"accept": True}, "trace": [{"row": 1}]} for _ in inputs]}
+
+    monkeypatch.setattr(dataset_proof.rule_studio_zen, "run", run)
+    monkeypatch.setattr(dataset_proof, "reference_environment", lambda _: nullcontext(SimpleNamespace(call=call)))
+    monkeypatch.setattr(dataset_proof.openenv, "_content_reset", lambda *_: (True, {"generation": 1}))
+    entry, = dataset_proof.prove_cases(environment, verified, [("case-1", "fixture", block, {})],
+                                       approved, {}, {"rule": ["fixture"]})
+    assert replayed == ({} if missing_from == "bank" else {
+        "case": {"case_id": "case-1"}, "application": {"application_id": "application-1"},
+        "roles": {"application_id": "application-1"}, "party": {"party_id": "party-1"},
+    })
+    if missing_from is None:
+        assert entry["proof_sha256"] and not entry["failures"]
+    else:
+        assert "proof_sha256" not in entry
+        assert entry["failures"] == {"rule": "Missing rule facts: party.0.date_of_birth"}
+
+
 def test_unregistered_bank_model_cannot_use_another_models_catalog():
     with pytest.raises(GymError, match="The release's Synthetic Bank schema is unavailable."):
         rule_bank.fact_shape("unknown-bank@1", {}, registered_model="synthetic-bank@1")
