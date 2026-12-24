@@ -5,6 +5,7 @@ import hashlib
 import json
 from io import BytesIO
 from types import SimpleNamespace
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 from pypdf import PdfWriter
@@ -194,16 +195,16 @@ def test_document_response_scans_attachment_bytes_and_metadata(recorded_snapshot
         guard.require_response({"attachment": {"encoding": "base64", "data": safe, "truth_private_fact": True}})
 
 
-@pytest.mark.parametrize("kind", ["private", "clean", "blank", "stub", "broken"])
+@pytest.mark.parametrize("kind", ["private", "bom", "leading", "zip", "clean", "blank", "stub", "broken", "binary"])
 def test_pdf_scan_covers_restored_documents_and_tool_responses(recorded_snapshot, tmp_path, kind):
     _, _, pin = recorded_snapshot
     bank = pin({"result": "pass", "hits": 0, "searched": ["tenant dump", "environment rows"]})
     guard = tenant_scan.LabelGuard(bank, {})
     data = b"%PDF-1.4\n%%EOF\n" if kind == "stub" else b"%PDF-1.4\nstream\n"
-    if kind in {"private", "clean"}:
+    if kind in {"private", "bom", "leading", "zip", "clean"}:
         plain = BytesIO()
         canvas = Canvas(plain, pageCompression=0)
-        text = "truth_private_fact" if kind == "private" else "Ordinary evidence"
+        text = "Ordinary evidence" if kind == "clean" else "truth_private_fact"
         canvas.drawString(50, 50, text)
         canvas.save()
         writer = PdfWriter(clone_from=plain)
@@ -212,6 +213,17 @@ def test_pdf_scan_covers_restored_documents_and_tool_responses(recorded_snapshot
         writer.write(output)
         data = output.getvalue()
         assert text.encode() not in data
+    if kind == "bom":
+        data = b"\xef\xbb\xbf" + data
+    if kind == "leading":
+        data = b"leading document bytes\n" + data
+    if kind == "zip":
+        archive = BytesIO()
+        with ZipFile(archive, "w", compression=ZIP_DEFLATED) as zf:
+            zf.writestr("document.pdf", data)
+        data = archive.getvalue()
+    if kind == "binary":
+        data = b"\x00\x01\xff"
     if kind == "blank":
         output = BytesIO()
         writer = PdfWriter()
@@ -230,8 +242,16 @@ def test_pdf_scan_covers_restored_documents_and_tool_responses(recorded_snapshot
     def scan_tenant():
         return guard.require_tenant(lambda dump: dump.write(b"clean SQL"), directory)
 
-    if kind in {"private", "broken"}:
-        message = "private truth-label scan" if kind == "private" else "example.pdf.*contains a stream"
+    refusal_patterns = {
+        "private": "private truth-label scan",
+        "bom": "private truth-label scan",
+        "leading": "private truth-label scan",
+        "broken": "example.pdf.*contains a stream",
+        "zip": "archive.*example.pdf",
+        "binary": "binary.*example.pdf",
+    }
+    if kind in refusal_patterns:
+        message = refusal_patterns[kind]
         with pytest.raises(GymError, match=message):
             scan_tenant()
         with pytest.raises(EpisodeError, match=message):
