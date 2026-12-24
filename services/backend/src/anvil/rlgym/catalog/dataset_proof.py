@@ -1,12 +1,13 @@
 """Derive answers from registered decisions and replay them against qualified tools."""
 
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from uuid import uuid4
 
 from jsonschema import Draft202012Validator
 
 from anvil.rlgym.catalog import (
+    bank_snapshot,
     case_reference,
     datasets,
     registry,
@@ -130,6 +131,12 @@ def _evaluate(rule, inputs, *, ctx=None):
 
 @contextmanager
 def reference_environment(environment):
+    from anvil.rlgym.catalog import registry
+
+    if registry.environment_service(environment):
+        with ExitStack() as cleanup:
+            yield _ExternalBank(environment, cleanup)
+        return
     recipe = openenv.recipe(environment, content_at_reset=True)
     image = openenv.check_image(environment, recipe)
     container, _ = openenv.start_instance(
@@ -143,6 +150,26 @@ def reference_environment(environment):
             bridge.close()
     finally:
         images.stop_instance(container)
+
+
+class _ExternalBank:
+    """Keep a verified tenant per snapshot until the proof or run is finished."""
+
+    def __init__(self, environment, cleanup):
+        self.environment, self.cleanup = environment, cleanup
+        self.bridges = {}
+
+    def for_snapshot(self, bank, guard):
+        from anvil.rlgym.catalog import tenant_runtime
+
+        pin = datasets.snapshot_pin(bank)
+        require(pin and guard, "CONTENT_BLOCKED", "The environment service requires a pinned bank snapshot")
+        identity = pin[datasets.SNAPSHOT_DIGEST]
+        if identity not in self.bridges:
+            self.bridges[identity] = self.cleanup.enter_context(
+                tenant_runtime.environment(self.environment, bank, guard)
+            )
+        return self.bridges[identity]
 
 
 def _action_inputs(operation, known, primary):
@@ -227,7 +254,8 @@ def case_facts(body, spec):
     return _facts(_ordered(body["collections"], spec), body["subject"])
 
 
-def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress=lambda *_: None, procedure=None, *, ctx=None):
+def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress=lambda *_: None, procedure=None, *,
+                ctx=None, bank=None, label_guard=None):
     """Return evidence for every input case. Any unresolved case keeps the set blocked.
 
     With `procedure` (the template, the eval set's mapping and the rules' Setup sources), each proven case also gets
@@ -256,6 +284,8 @@ def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress
         return list(entries.values())
     observed, transcripts, references = {}, {}, {}
     with reference_environment(environment) as bridge:
+        if isinstance(bridge, _ExternalBank):
+            bridge = bridge.for_snapshot(bank or {}, label_guard)
         for index, (case_id, _, block, sent) in enumerate(case_inputs, 1):
             progress("Proving cases through environment tools", index)
             entry = entries[case_id]
@@ -341,6 +371,14 @@ def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, co
     document = data["document"]
     bank = document["bank"]
     require(jcs_sha256(document) == data["sha256"], "HASH_MISMATCH", "Dataset content differs")
+    bank_snapshot.verify(bank)
+    guard = None
+    if datasets.snapshot_pin(bank):
+        from anvil.rlgym.catalog import tenant_scan
+        from anvil.rlgym.zen_grading import service
+
+        fact_map = service._latest(ctx.c, ctx.ws, "zen_fact_maps", project)
+        guard = tenant_scan.LabelGuard(bank, (fact_map or {}).get("fact_map") or {})
     spec = environment_spec(ctx.c, environment)
     export, approved, gaps, scopes = rules(ctx, project, spec=spec, judgment_refs=judgment_refs)
     inputs, unavailable = [], []
@@ -352,6 +390,8 @@ def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, co
         case_id = case["case_id"]
         try:
             payload = datasets.records(bank["release_id"], case["case_kind"], case_id, bank["revision"])
+            if guard:
+                guard.require_response(payload)
             inputs.append((case_id, case["case_kind"], *content.dataset_reset(
                 environment, spec, payload, case_id, data["version"], bank["revision"], template,
             )))
@@ -362,7 +402,9 @@ def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, co
     if compiled is not None and mapping is not None:
         _, sources = rule_studio.source_rows(ctx, project, export)
         procedure = procedure_for(compiled, mapping, sources, approved, judgment_refs)
-    evidence = prove_cases(environment, spec, inputs, approved, gaps, scopes, progress, procedure, ctx=ctx) + [
+    external = {"bank": bank, "label_guard": guard} if guard else {}
+    evidence = prove_cases(environment, spec, inputs, approved, gaps, scopes, progress, procedure, ctx=ctx,
+                           **external) + [
         {**entry, **({"right_answer": _not_proven(entry)} if procedure else {})} for entry in unavailable
     ]
     work = {}

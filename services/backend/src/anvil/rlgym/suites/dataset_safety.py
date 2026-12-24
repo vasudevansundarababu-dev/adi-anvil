@@ -216,7 +216,11 @@ def pin(current):
         **(
             {
                 "cases": [
-                    {k: case[k] for k in (*trust_safety.CASE_KEYS, "request_id", "proof_sha256")}
+                    {
+                        **trust_safety.case_identity(case),
+                        "request_id": case["request_id"],
+                        "proof_sha256": case["proof_sha256"],
+                    }
                     for case in cases
                 ]
             }

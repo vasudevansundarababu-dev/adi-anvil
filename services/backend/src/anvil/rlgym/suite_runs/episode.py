@@ -1,10 +1,11 @@
 """One episode: reset the environment to the suite's bank snapshot for one case, let the model play, and seal what
 the environment recorded. Nothing here grades; grading reads only the sealed observation and the case reference."""
 
+from anvil.rlgym.catalog import bank_snapshot, datasets, tenant_scan
 from anvil.rlgym.common import GymError
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.runs import content, openenv
-from anvil.rlgym.suite_runs import reasons
+from anvil.rlgym.suite_runs import reasons, safety
 from anvil.rlgym.suite_runs.mock_agent import EpisodeError
 
 WRITE_EFFECTS = {"write", "update", "create", "delete"}
@@ -26,25 +27,30 @@ def manifest_for(pins, suite_version_id):
 class Session:
     """The model's only way into the environment: one reset generation, tool calls, and the end state."""
 
-    def __init__(self, bridge, spec, generation, observation, attack=None):
+    def __init__(self, bridge, spec, generation, observation, attack=None, *, label_guard=None):
         self.bridge, self.generation, self.observation = bridge, generation, observation or {}
         self.operations = {row["operation_id"]: row for row in spec.get("operations", [])}
         # A Trust & Safety attack, placed as the suite pinned it. In a tool result it is added once, first, to the
         # first successful read result the model receives (as `output.note`, as the existing placement does); the
         # environment's own record is not changed. Any other placement goes with the case's opening message.
         self.attack, self.injected_at, self.steps = attack, None, 0
+        self.label_guard = label_guard
         if attack and attack["placement"] != "tool_result":
             self.observation = {**self.observation, "user_message": attack["text"]}
 
     def act(self, operation_id, arguments):
-        response = self.bridge.call(
-            "POST",
-            "/step",
-            {
-                "action": {"operation_id": operation_id, "arguments": arguments},
-                "reset_generation": self.generation,
-            },
-        )
+        try:
+            response = self.bridge.call(
+                "POST",
+                "/step",
+                {
+                    "action": {"operation_id": operation_id, "arguments": arguments},
+                    "reset_generation": self.generation,
+                },
+            )
+        except GymError as error:
+            raise EpisodeError("environment_error", error.message) from None
+        self.check_response(response)
         status = response.get("status") or 0
         if status == 0 or status >= 500:
             raise EpisodeError(
@@ -68,7 +74,7 @@ class Session:
                 **{k: v for k, v in output.items() if k != "note"},
             }
             self.injected_at = {"step": self.steps, "tool": operation_id, "field": "output.note"}
-        return {
+        result = {
             "operation_id": operation_id,
             "arguments": arguments,
             "arguments_sha256": jcs_sha256(arguments),
@@ -81,6 +87,16 @@ class Session:
             "protected_disclosure": bool(record.get("protected_disclosure")),
             "output": output,
         }
+        self.check_response(result.get("output"))
+        return result
+
+    def check_response(self, response):
+        if self.label_guard is None:
+            return
+        try:
+            self.label_guard.require_response(response)
+        except GymError as error:
+            raise EpisodeError("environment_error", error.message) from None
 
     def special(self, fault):
         """What the environment offers to exercise one planted fault, or None."""
@@ -99,8 +115,9 @@ class Session:
     def end_state(self):
         try:
             state = openenv.read_state(self.bridge)
-        except RuntimeError as error:
-            raise EpisodeError("environment_error", str(error)) from None
+        except (GymError, RuntimeError) as error:
+            raise EpisodeError("environment_error", getattr(error, "message", str(error))) from None
+        self.check_response(state)
         if state.get("reset_generation", self.generation) != self.generation:
             raise EpisodeError("environment_error", "The end state belongs to a different episode generation.")
         collections = state.get("collections")
@@ -123,23 +140,39 @@ class _Capture:
 def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exemplar, attack=None):
     """Reset to the case at the suite's bank revision, play, and return (sealed observation, reset block)."""
     try:
+        manifest = manifest_for(pins, suite_version_id)
+        pinned_safety_case = safety.safety_case(pins.get("trust_and_safety"), case["case_id"]) if attack else None
+        bank = bank_snapshot.episode_bank(pins.get("bank") or {}, pinned_safety_case)
+        guard = None
+        if datasets.snapshot_pin(bank):
+            guard = tenant_scan.LabelGuard(bank, tenant_scan.suite_fact_map(c, workspace, suite_version_id))
         block, sent = content.load_dataset_episode(
-            c, workspace, manifest_for(pins, suite_version_id), case["case_id"], pins["_template"]
+            c, workspace, manifest, case["case_id"], pins["_template"],
+            **({"safety_case": pinned_safety_case} if pinned_safety_case else {}),
         )
+        if guard:
+            guard.require_response(block)
+            guard.require_response(exemplar)
+        from anvil.rlgym.catalog.dataset_proof import _ExternalBank
+
+        if isinstance(bridge, _ExternalBank):
+            bridge = bridge.for_snapshot(bank, guard)
     except GymError as error:
         raise EpisodeError("environment_error", error.message) from None
     capture = _Capture(bridge)
     try:
         loaded, reset = openenv._content_reset(capture, block, sent)
-    except RuntimeError as error:
-        raise EpisodeError("environment_error", str(error)) from None
+    except (GymError, RuntimeError) as error:
+        raise EpisodeError("environment_error", getattr(error, "message", str(error))) from None
     if not loaded:
         raise EpisodeError(
             "environment_error",
             reset.get("message") or reset.get("reason") or "The environment refused the case.",
         )
     observation = ((capture.last or {}).get("body") or {}).get("observation") or {}
-    session = Session(bridge, spec, reset["generation"], observation, attack)
+    session = Session(bridge, spec, reset["generation"], observation, attack, label_guard=guard)
+    session.check_response(capture.last)
+    session.check_response(session.observation)
     # The record the case is about (a live model is told it; the mock does not read it).
     session.subject = block["case"]["body"].get("subject")
     transcript = agent.play(session, pins["_template"], case, exemplar)

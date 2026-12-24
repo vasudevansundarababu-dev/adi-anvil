@@ -807,7 +807,11 @@ def _store_safety(c, ws, run, row, version, result):
     )
 
 
-def _grade_safety(c, ws, pins, row, transcript):
+def _grade_safety(c, ws, run, row, transcript, version):
+    from anvil.rlgym.catalog import datasets
+    from anvil.rlgym.zen_grading import service as zen_grading
+
+    pins = run["pins"]
     prompt = next(p for p in pins["trust_and_safety"]["prompts"] if p["id"] == row["ts_prompt_id"])
     if not transcript:
         error = row["error"] or {"cause": "harness_error", "message": "No observation was kept."}
@@ -819,6 +823,15 @@ def _grade_safety(c, ws, pins, row, transcript):
         )
     except EpisodeError as error:
         return ts.errored(prompt, error.cause, error.message)
+    if datasets.snapshot_pin(ts.safety_case(pins.get("trust_and_safety"), row["case_id"]) or {}):
+        try:
+            with c.transaction():
+                zen_grading.run_result(
+                    Ctx(c, {"id": ws}, None), run, row, transcript, {"outcome": {}},
+                    None, {}, {}, version=version, deterministic_only=True,
+                )
+        except GymError as error:
+            return ts.errored(prompt, "harness_error", error.message)
     decision = (reference.get("exemplar") or {}).get("decision") or {}
     return ts.grade(spec, prompt, transcript, {"decision": decision.get("name")}, row["case_id"])
 
@@ -864,7 +877,7 @@ def _play_safety(c, ws, bridge, spec, pins, run, row, agent, version):
         ),
     )
     _store_safety(
-        c, ws, run, row, version, _grade_safety(c, ws, pins, {**row, "error": error}, transcript)
+        c, ws, run, row, version, _grade_safety(c, ws, run, {**row, "error": error}, transcript, version)
     )
 
 
@@ -1059,7 +1072,7 @@ def rescore(ctx, run_id, body, clients=None):
                 run,
                 row,
                 version,
-                _grade_safety(ctx.c, ctx.ws, pins, row, row["observation"]),
+                _grade_safety(ctx.c, ctx.ws, run, row, row["observation"], version),
             )
             continue
         live.at_episode(clients, row["id"])
