@@ -6,27 +6,29 @@ import tempfile
 from anvil.rlgym.catalog import bank_snapshot
 from anvil.rlgym.common import require
 
-_RECIPE_IDENTIFIER = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
-_DICTIONARY_WORD = re.compile(r"[A-Za-z]+")
+_RECIPE_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_SINGLE_WORD = re.compile(r"\w+")
+_LABEL_SCHEMA = "adi.bank-dataset.labels.v1"
 
 
 def _label_pattern(labels, fact_map):
-    markers = {labels.get("schema_version"), labels.get("about")}
+    markers = {_LABEL_SCHEMA, labels.get("schema_version"), labels.get("about")}
+    identifiers = set()
     for case in labels["cases"].values():
         for fact, label in case["labels"].items():
             markers.update((fact, label.get("planted_by")))
             recipe = label.get("recipe")
-            if recipe and not _DICTIONARY_WORD.fullmatch(recipe.strip()):
-                markers.add(recipe)
-                markers.update(_RECIPE_IDENTIFIER.findall(recipe))
+            if recipe:
+                if not _SINGLE_WORD.fullmatch(recipe.strip()):
+                    markers.add(recipe)
+                identifiers.update(t for t in _RECIPE_IDENTIFIER.findall(recipe) if "_" in t)
     for fact in fact_map.get("facts", {}).values():
         for mapping in fact.get("maps", ()):
             if mapping.get("status") == "dataset_label":
                 markers.add(mapping.get("compute", {}).get("key"))
-    text = markers - {None, ""}
-    if not text:
-        return None
-    return re.compile("|".join(re.escape(marker) for marker in sorted(text)), re.IGNORECASE)
+    rules = [re.escape(marker) for marker in sorted(markers - {None, ""})]
+    rules.extend(r"(?<![A-Za-z0-9_])" + re.escape(token) + r"(?![A-Za-z0-9_])" for token in sorted(identifiers))
+    return re.compile("|".join(rules), re.IGNORECASE | re.ASCII)
 
 
 class LabelGuard:
@@ -39,7 +41,7 @@ class LabelGuard:
 
     def matches(self, value):
         if isinstance(value, str):
-            return self.pattern is not None and self.pattern.search(value) is not None
+            return self.pattern.search(value) is not None
         if isinstance(value, dict):
             return any(self.matches(key) or self.matches(item) for key, item in value.items())
         if isinstance(value, (list, tuple)):

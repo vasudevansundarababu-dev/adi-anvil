@@ -172,7 +172,7 @@ def test_restored_tenant_scan_allows_ordinary_typed_values(recorded_snapshot):
     _, _, pin = recorded_snapshot
     bank = pin({"result": "pass", "hits": 0, "searched": ["tenant dump", "environment rows"]})
     tenant_scan.require_clean(bank, {}, lambda dump: dump.write(
-        b"INSERT INTO flags VALUES (true, false, 1, 'laundering typology');"
+        b"INSERT INTO flags VALUES (true, false, 1, 'laundering typology withheld_decisive_recording');"
     ))
 
 
