@@ -65,6 +65,35 @@ def schema_for(bank, table=None):
     return result
 
 
+def scoped_application_tables(bank, reader, requested, seen):
+    """Read authorized savings-account sources through the verified case application."""
+    application = bank.scope.get("application_id")
+    tables = {}
+    for name, (_, binding) in bank.catalog.items():
+        if binding and READERS.get(name) == "applications":
+            source = binding[2]["tables"].split(" ; ")[0]
+            if source in requested:
+                tables[source] = binding[2]
+    account_source = "public.m_savings_account"
+    if not application or not (tables or account_source in requested):
+        return
+    try:
+        kind, account = reader.account(application)
+    except (URLError, TimeoutError, Refused):
+        return
+    if kind != "savingsaccounts":
+        return
+    if account_source in requested and not seen.get(account_source):
+        row = reader.account_columns(account, application, reader.subject)
+        seen[account_source] = {application: row}
+    for source, mapping in tables.items():
+        try:
+            frames = reader.applications(mapping, {"application_id": application})
+        except (URLError, TimeoutError, Refused):
+            continue
+        seen[source] = {json.dumps(frame[source], sort_keys=True, default=str): frame[source] for frame in frames}
+
+
 def scoped_rows(bank, requested, *, grading=False):
     requested = set(requested)
     bank.require_reads(tables=requested)
@@ -86,6 +115,20 @@ def scoped_rows(bank, requested, *, grading=False):
         return seen
     selectors = {"case_id": bank.case_id, "party_id": reader.subject,
                  "application_id": bank.scope.get("application_id")}
+    if bank.read_scope is not None:
+        relationship = "public.dt_relationship"
+        if relationship in requested:
+            seen[relationship] = {}
+            for party in sorted(reader.parties()):
+                try:
+                    frames = reader.relationships({"tool": "relationships.list"}, {"party_id": party})
+                except Refused:
+                    continue
+                except (URLError, TimeoutError):
+                    raise Refused("isolated_bank_read_failed") from None
+                for frame in frames:
+                    row = frame[relationship]
+                    seen[relationship][json.dumps(row, sort_keys=True, default=str)] = row
     # The core client API returns the client and its organization details in one
     # reply. Do not call the optional tables and satellites of the curated tool
     # when only these core fields are requested.
@@ -105,6 +148,7 @@ def scoped_rows(bank, requested, *, grading=False):
                 key = json.dumps(row, sort_keys=True, default=str)
                 seen[table][key] = row
     # Use the same joins as the case tools. The SQL engine receives no API handle or database connection.
+    special_sources = seen.keys() & requested
     for name, (tool, binding) in bank.catalog.items():
         if binding is None:
             continue
@@ -166,7 +210,7 @@ def scoped_rows(bank, requested, *, grading=False):
         if not isinstance(mapping, dict):
             continue
         tables = set(mapping["tables"].split(" ; "))
-        if requested.isdisjoint(tables - client_tables if bank.read_scope is not None else tables):
+        if requested.isdisjoint(tables - special_sources if bank.read_scope is not None else tables):
             continue
         args = {param["name"]: selectors[param["name"]] for param in tool["parameters"]
                 if param["name"] in selectors and selectors[param["name"]] is not None}
@@ -183,9 +227,11 @@ def scoped_rows(bank, requested, *, grading=False):
         for frame in sources:
             for table, row in frame.items():
                 if (not table.startswith("env.") and table in requested and row
-                        and (bank.read_scope is None or table not in client_tables)):
+                        and (bank.read_scope is None or table not in special_sources)):
                     key = json.dumps(row, sort_keys=True, default=str)
                     seen.setdefault(table, {})[key] = row
+    if bank.read_scope is not None:
+        scoped_application_tables(bank, reader, requested, seen)
     return {table: list(rows.values()) if isinstance(rows, dict) else rows for table, rows in seen.items()}
 
 
