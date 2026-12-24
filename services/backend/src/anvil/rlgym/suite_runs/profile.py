@@ -18,6 +18,10 @@ DEFAULT = {
     # Deterministic grading from the bank's library: a suite is blocked when one decision is right on more than this
     # share of its cases (the owner's limit, 19-20 Dec). Set here only, never per checks run (principle 10).
     "constant_answer_limit": 0.5,
+    # The LLM judge counts a point met when its meaning match is at least this, with the quote it rests on found in the
+    # agent's text; below it the point is not met (D32, owner 23 Dec 2026: "probablity match of greater than 80% should
+    # be good"). Pinned in each judge version, so a change makes a new judge version that is calibrated again.
+    "judge_match_threshold": 0.8,
     # The enterprise scorecard: each metric defined once, by kind. `source` says which step-result figure it reads.
     "metrics": [
         {

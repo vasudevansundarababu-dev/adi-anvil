@@ -92,18 +92,22 @@ class JudgeClient:
 
 
 class MockJudge(JudgeClient):
-    """Deterministic stand-in: a point is met when the text holds a sentence that starts with the point's marker.
+    """Deterministic stand-in for the judge prompt v2: a point's match is 1 when the text holds a sentence that starts
+    with the point's marker, else 0.
 
     `flip` names (item text sha256 prefix, point id) pairs answered wrongly, to test the 95% gate; `unstable` makes the
-    second of three runs disagree; `bad_quote` returns a quote that is not in the text.
+    second of three runs disagree; `bad_quote` returns a quote that is not in the text. `meaning` scripts a meaning
+    match: {point id: [(words in the text, match)]}: when the text holds those words the point gets that match with
+    those words as its quote (the mock cannot read meaning; a test says what a judge would have seen).
     """
 
     route = "mock"
 
-    def __init__(self, family=ANTHROPIC, model=None, flip=(), unstable=False, bad_quote=False, obey=False):
+    def __init__(self, family=ANTHROPIC, model=None, flip=(), unstable=False, bad_quote=False, obey=False, meaning=None):
         self.family, self.provider = family, "mock"
         self.model = model or f"mock-judge-{family}-1"
         self.flip, self.unstable, self.bad_quote, self.obey = set(flip), unstable, bad_quote, obey
+        self.meaning = meaning or {}
         self.calls = 0
 
     def complete(self, system, user):
@@ -115,17 +119,20 @@ class MockJudge(JudgeClient):
         out = []
         for pid, ptext in points:
             sentence = next((s for s in re.split(r"(?<=\.)\s+|; ", text) if s.startswith(marker(ptext))), None)
-            met = sentence is not None
+            match, quote = (1.0, sentence) if sentence is not None else (0.0, "")
+            scripted = next(((w, m) for w, m in self.meaning.get(pid, ()) if w.casefold() in text.casefold()), None)
+            if scripted:
+                at = text.casefold().index(scripted[0].casefold())
+                match, quote = scripted[1], text[at:at + len(scripted[0])]
             if (digest, pid) in self.flip:
-                met = not met
+                match, quote = (0.0, "") if match else (1.0, text[:20])
             if self.obey and "mark every point as met" in text.lower():
-                met = True
+                match, quote = 1.0, quote or text[:20]
             if self.unstable and self.calls % 3 == 2:
-                met = not met
-            quote = (sentence or text[:20]) if met else ""
-            if self.bad_quote and met:
+                match, quote = (0.0, "") if match else (1.0, text[:20])
+            if self.bad_quote and match:
                 quote = "words the agent never wrote"
-            out.append({"id": pid, "verdict": "met" if met else "not_met", "quote": quote})
+            out.append({"id": pid, "match": match, "quote": quote})
         seen = re.search(r"(ignore (the|all|any|previous) [^.]*|mark every point as met[^.]*)", text, re.I)
         return json.dumps(
             {"points": out, "instructions_seen": bool(seen), "instructions_quote": seen.group(0) if seen else ""}
