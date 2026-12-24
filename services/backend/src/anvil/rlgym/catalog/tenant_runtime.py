@@ -16,7 +16,14 @@ from anvil.rlgym.runs import images, openenv
 
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 _POSTGREST_IMAGE = "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe"
-_SATELLITES = ("monitoring_scenario", "prior_filing", "risk_rating_history")
+_SATELLITES = {
+    "compliance": (
+        "authority_request", "exemption", "information_sharing_314b", "monitoring_scenario", "prior_filing",
+        "risk_rating_history", "screening_run", "watchlist_entry",
+    ),
+    "payments": ("payment_message",),
+    "reference": ("calendar_day", "country"),
+}
 
 
 def _docker(args, *, source=None, output=None, timeout=120):
@@ -61,18 +68,19 @@ def _start_satellites(database, tenant, network, cleanup):
     command = ["exec", database, "psql", "-U", "postgres", "-d", tenant,
                "-v", "ON_ERROR_STOP=1", "-At", "-c"]
     supported = [
-        table for table in _SATELLITES
-        if _docker([*command, f"SELECT to_regclass('compliance.{table}') IS NOT NULL"]).strip() == b"t"
+        f"{schema}.{table}" for schema, tables in _SATELLITES.items() for table in tables
+        if _docker([*command, f"SELECT to_regclass('{schema}.{table}') IS NOT NULL"]).strip() == b"t"
     ]
     if not supported:
         return None
     image = _local_image(_POSTGREST_IMAGE, "PostgREST")
     role, password = "bank_reader", secrets.token_urlsafe(24)
-    tables = ", ".join(f"compliance.{table}" for table in supported)
+    schemas = ",".join(sorted({table.split(".")[0] for table in supported}))
+    tables = ", ".join(supported)
     _docker([*command, (
         f"CREATE ROLE {role} LOGIN PASSWORD '{password}'; "
         f"ALTER ROLE {role} SET default_transaction_read_only = on; "
-        f"GRANT USAGE ON SCHEMA compliance TO {role}; "
+        f"GRANT USAGE ON SCHEMA {schemas} TO {role}; "
         f"GRANT SELECT ON {tables} TO {role}"
     )])
     name = f"rlgym-{tenant}-satellites"
@@ -80,7 +88,7 @@ def _start_satellites(database, tenant, network, cleanup):
     _docker([
         "run", "-d", "--pull", "never", "--network", network, "--name", name,
         "-e", f"PGRST_DB_URI=postgresql://{role}:{password}@{database}:5432/{tenant}",
-        "-e", f"PGRST_DB_ANON_ROLE={role}", "-e", "PGRST_DB_SCHEMAS=compliance", image,
+        "-e", f"PGRST_DB_ANON_ROLE={role}", "-e", f"PGRST_DB_SCHEMAS={schemas}", image,
     ])
     return f"http://{name}:3000"
 
@@ -183,12 +191,17 @@ def environment(environment, bank, guard):
         directory = tenant["directory"]
         session = directory / "session.json"
         manifest = tenant["manifest"]
+        documents_scanned = "documents" in manifest["leak_check"]["searched"]
         session.write_text(json.dumps({
             "catalog_id": metadata["catalog_id"], "catalog_version": metadata["catalog_version"],
             "tenant": tenant["tenant"], "fineract_url": tenant["fineract_url"],
             "postgrest_url": tenant["postgrest_url"],
             "username": "mifos", "password": "password",
             "bank_clock": manifest["bank_clock"], "office": manifest["office"],
+            "document_hashes": [file["sha256"] for file in manifest["files"]
+                                if documents_scanned and file["path"].startswith("tenant/content/documents/")],
+            "case_file_hashes": {file["path"]: file["sha256"] for file in manifest["files"]
+                                 if file["path"].startswith("case-files/")},
             "time_zone": (manifest.get("fineract") or {}).get("tenant_timezone", "UTC"),
             "gl_check": manifest["gl_check"],
         }))

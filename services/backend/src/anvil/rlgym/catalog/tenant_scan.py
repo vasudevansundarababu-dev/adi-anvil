@@ -1,5 +1,7 @@
 """A-478 admission check. The label document and the scan text stay in the Gym."""
 
+import base64
+import binascii
 import re
 import tempfile
 
@@ -43,6 +45,13 @@ class LabelGuard:
         if isinstance(value, str):
             return self.pattern.search(value) is not None
         if isinstance(value, dict):
+            if value.get("encoding") == "base64" and isinstance(value.get("data"), str):
+                try:
+                    decoded = base64.b64decode(value["data"], validate=True)
+                except binascii.Error:
+                    return True
+                if self.matches(decoded.decode("utf-8", errors="replace")):
+                    return True
             return any(self.matches(key) or self.matches(item) for key, item in value.items())
         if isinstance(value, (list, tuple)):
             return any(self.matches(item) for item in value)

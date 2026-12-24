@@ -1,5 +1,6 @@
 """Integrity and private labels for a made-up Phase D snapshot."""
 
+import base64
 import hashlib
 import json
 from types import SimpleNamespace
@@ -174,6 +175,19 @@ def test_restored_tenant_scan_allows_ordinary_typed_values(recorded_snapshot):
     tenant_scan.require_clean(bank, {}, lambda dump: dump.write(
         b"INSERT INTO flags VALUES (true, false, 1, 'laundering typology withheld_decisive_recording');"
     ))
+
+
+def test_document_response_scans_attachment_bytes_and_metadata(recorded_snapshot):
+    _, _, pin = recorded_snapshot
+    bank = pin({"result": "pass", "hits": 0, "searched": ["tenant dump", "environment rows"]})
+    guard = tenant_scan.LabelGuard(bank, {})
+    marked = base64.b64encode(b"PDF body with withheld_decisive_record").decode()
+    safe = base64.b64encode(b"PDF body with ordinary evidence").decode()
+    guard.require_response({"attachment": {"encoding": "base64", "data": safe}})
+    with pytest.raises(GymError, match="private truth-label scan"):
+        guard.require_response({"attachment": {"encoding": "base64", "data": marked}})
+    with pytest.raises(GymError, match="private truth-label scan"):
+        guard.require_response({"attachment": {"encoding": "base64", "data": safe, "truth_private_fact": True}})
 
 
 @pytest.mark.parametrize("subject_party_id", ["withheld_decisive_record", "explanation_planted", "ordinary-party"])
