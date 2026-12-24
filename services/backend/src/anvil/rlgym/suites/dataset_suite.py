@@ -37,9 +37,9 @@ def dataset_pin(c, ws, suite_version):
     return row
 
 
-def _parts(ctx, project, dataset_id):
+def _parts(ctx, project, dataset_id, *, request_pin=None):
     release, _ = datasets.project_scope(ctx, project)
-    pin = eval_readiness._project(ctx, project)
+    pin = request_pin if request_pin is not None else eval_readiness._project(ctx, project)
     tasks = ctx.c.execute(
         """SELECT id,task_id,revision,package_sha256 FROM projects.task_imports
            WHERE workspace_id=%s AND project_id=%s AND state <> 'superseded'
@@ -64,7 +64,8 @@ def _parts(ctx, project, dataset_id):
         if dataset_id
         else None
     )
-    evals = eval_readiness.status(ctx, project, dataset_id)
+    evals = (eval_readiness._status(ctx, project, dataset_id, pin) if request_pin is not None
+             else eval_readiness.status(ctx, project, dataset_id))
     version = evals["version"]
     job = evals["job"] or {}
     receipt = job.get("receipt") or {}
@@ -156,7 +157,7 @@ def status(ctx, project, dataset_id):
     }
 
 
-def create(ctx, project, dataset_id, expected_revision=None):
+def create(ctx, project, dataset_id, expected_revision=None, *, request_pin=None):
     require_writable_project(ctx.c, ctx.ws, project)
     project_row = ctx.c.execute(
         """SELECT name FROM projects.projects
@@ -177,7 +178,8 @@ def create(ctx, project, dataset_id, expected_revision=None):
 
     release, _ = datasets.project_scope(ctx, project)
     retirement.require_release(ctx.c, release)
-    parts = _parts(ctx, project, dataset_id)
+    parts = (_parts(ctx, project, dataset_id) if request_pin is None
+             else _parts(ctx, project, dataset_id, request_pin=request_pin))
     for name, part in parts.items():
         gap = next((w.get("gap") for w in part.get("work") or [] if w.get("gap")), None) if name == "constant answer" \
             else None

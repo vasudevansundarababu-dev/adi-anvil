@@ -130,7 +130,7 @@ def restore(bank, guard):
         guard.require_tenant(lambda output: _docker(
             ["exec", database, "pg_dump", "--no-owner", "--no-privileges", "-U", "postgres", "-d", tenant],
             output=output, timeout=300,
-        ))
+        ), directory)
 
         documents = directory / "tenant/content/documents"
         documents.mkdir(parents=True, exist_ok=True)

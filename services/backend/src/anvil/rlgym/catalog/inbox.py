@@ -19,7 +19,7 @@ def _link(item):
     return f"/gym/admin/templates/{item['template_id']}/{item['template_version']}"
 
 
-def create(c, ws, actor, body, urgent=False):
+def create(c, ws, actor, body, urgent=False, *, deliver=True):
     kind = body.get("kind")
     require(kind in KINDS, "VALIDATION_FAILED", "Unknown inbox item kind", field="kind")
     summary = (body.get("summary") or "").strip()
@@ -103,7 +103,8 @@ def create(c, ws, actor, body, urgent=False):
         "urgent": urgent,
         "rlgym_item_id": item_id,
     }
-    emit(c, ws, "inbox_item.send", item_id, payload, destination="studio")
+    if deliver:
+        emit(c, ws, "inbox_item.send", item_id, payload, destination="studio")
     audit(c, ws, actor, "inbox_item.created", item_id, details={"kind": kind, "urgent": urgent})
     row = c.execute("SELECT * FROM catalog.inbox_items WHERE id=%s", (item_id,)).fetchone()
     emit(c, ws, "inbox_item.status", item_id, {**_status_payload(row)})

@@ -3,11 +3,16 @@
 import base64
 import hashlib
 import json
+from io import BytesIO
 from types import SimpleNamespace
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
+from pypdf import PdfWriter
+from reportlab.pdfgen.canvas import Canvas
 
 from anvil.rlgym.catalog import bank_snapshot, datasets, registry, tenant_scan
+from anvil.rlgym.catalog.tenant_runtime import CheckedBridge
 from anvil.rlgym.common import GymError
 from anvil.rlgym.suite_runs.episode import Session
 from anvil.rlgym.suite_runs.mock_agent import EpisodeError
@@ -188,6 +193,76 @@ def test_document_response_scans_attachment_bytes_and_metadata(recorded_snapshot
         guard.require_response({"attachment": {"encoding": "base64", "data": marked}})
     with pytest.raises(GymError, match="private truth-label scan"):
         guard.require_response({"attachment": {"encoding": "base64", "data": safe, "truth_private_fact": True}})
+
+
+@pytest.mark.parametrize("kind", ["private", "bom", "leading", "zip", "clean", "blank", "stub", "broken", "binary"])
+def test_pdf_scan_covers_restored_documents_and_tool_responses(recorded_snapshot, tmp_path, kind):
+    _, _, pin = recorded_snapshot
+    bank = pin({"result": "pass", "hits": 0, "searched": ["tenant dump", "environment rows"]})
+    guard = tenant_scan.LabelGuard(bank, {})
+    data = b"%PDF-1.4\n%%EOF\n" if kind == "stub" else b"%PDF-1.4\nstream\n"
+    if kind in {"private", "bom", "leading", "zip", "clean"}:
+        plain = BytesIO()
+        canvas = Canvas(plain, pageCompression=0)
+        text = "Ordinary evidence" if kind == "clean" else "truth_private_fact"
+        canvas.drawString(50, 50, text)
+        canvas.save()
+        writer = PdfWriter(clone_from=plain)
+        writer.pages[0].compress_content_streams()
+        output = BytesIO()
+        writer.write(output)
+        data = output.getvalue()
+        assert text.encode() not in data
+    if kind == "bom":
+        data = b"\xef\xbb\xbf" + data
+    if kind == "leading":
+        data = b"leading document bytes\n" + data
+    if kind == "zip":
+        archive = BytesIO()
+        with ZipFile(archive, "w", compression=ZIP_DEFLATED) as zf:
+            zf.writestr("document.pdf", data)
+        data = archive.getvalue()
+    if kind == "binary":
+        data = b"\x00\x01\xff"
+    if kind == "blank":
+        output = BytesIO()
+        writer = PdfWriter()
+        writer.add_blank_page(width=100, height=100)
+        writer.write(output)
+        data = output.getvalue()
+    directory = tmp_path / "staged"
+    path = directory / "tenant/content/documents/example.pdf"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(data)
+    attachment = {"name": path.name, "encoding": "base64", "data": base64.b64encode(data).decode()}
+    response = {"status": 200, "body": {"observation": {"state": "completed", "output": {"attachment": attachment}}}}
+    bridge = CheckedBridge(SimpleNamespace(call=lambda *args: response), guard)
+    session = Session(bridge, {}, 1, {}, label_guard=guard)
+
+    def scan_tenant():
+        return guard.require_tenant(lambda dump: dump.write(b"clean SQL"), directory)
+
+    refusal_patterns = {
+        "private": "private truth-label scan",
+        "bom": "private truth-label scan",
+        "leading": "private truth-label scan",
+        "broken": "example.pdf.*contains a stream",
+        "zip": "archive.*example.pdf",
+        "binary": "binary.*example.pdf",
+    }
+    if kind in refusal_patterns:
+        message = refusal_patterns[kind]
+        with pytest.raises(GymError, match=message):
+            scan_tenant()
+        with pytest.raises(EpisodeError, match=message):
+            session.act("document.read", {})
+    else:
+        assert scan_tenant() == (["tenant/content/documents/example.pdf"] if kind == "stub" else [])
+        assert guard.require_response(response) == (["example.pdf"] if kind == "stub" else [])
+        assert session.act("document.read", {})["output"]["attachment"] == attachment
+        if kind == "stub":
+            del attachment["name"]
+            assert guard.require_response(response) == ["tenant/content/documents/example.pdf"]
 
 
 @pytest.mark.parametrize("subject_party_id", ["withheld_decisive_record", "explanation_planted", "ordinary-party"])

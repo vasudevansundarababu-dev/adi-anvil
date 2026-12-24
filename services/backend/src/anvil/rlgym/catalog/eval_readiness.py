@@ -1,11 +1,12 @@
 """Qualification of a fixed project export and eval set initiated by an Admin."""
 
 import logging
+from contextlib import nullcontext
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
-from anvil.rlgym.catalog import custom_code, standard_evaluators
+from anvil.rlgym.catalog import custom_code, setup_clause, standard_evaluators
 from anvil.rlgym.common import (
     GymError,
     all_workspaces,
@@ -19,7 +20,6 @@ from anvil.rlgym.integrations import registry_get
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.scoring.basic_registry import qualify, version_registry
 from anvil.rlgym.v3.eval_plan import PlanVerificationError, local_val, qualify_procedure
-from anvil.rlgym.catalog import setup_clause
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +27,10 @@ log = logging.getLogger(__name__)
 def _project(ctx, project_id):
     ctx.actor.require_person()
     require(ctx.actor.profile == "admin", "FORBIDDEN", "Admin only")
+    return _arrived_pin(ctx, project_id)
+
+
+def _arrived_pin(ctx, project_id):
     row = ctx.c.execute(
         """SELECT config->'v4_arrival' AS pin FROM projects.projects
            WHERE workspace_id=%s AND project_id=%s AND config ? 'v4_arrival'""",
@@ -51,7 +55,10 @@ def _eval_set(pin):
 
 
 def status(ctx, project_id, dataset_id=None):
-    pin = _project(ctx, project_id)
+    return _status(ctx, project_id, dataset_id, _project(ctx, project_id))
+
+
+def _status(ctx, project_id, dataset_id, pin):
     job = ctx.c.execute(
         """SELECT j.id,j.actor_name,j.state,j.progress,j.created_at,j.eval_set->>'id' AS eval_set_id,
                   r.receipt,r.sha256,j.dataset_version_id
@@ -250,22 +257,80 @@ def _check_dataset(job, progress, work, judgment_refs, compiled=None, mapping=No
 
         proof, issues = dataset_proof.dataset(ctx, project, data, environment, report,
                                               judgment_refs=judgment_refs, compiled=compiled, mapping=mapping)
+    return proof, _dataset_work(work, proof, issues)
+
+
+def _dataset_work(work, proof, issues):
     checked = {item["reference"] for item in issues}
     checked.update(ref for case in proof["receipt"]["cases"] for ref in case["answers"])
     remaining = [
         row for row in work
         if row.get("evaluator_id") != 1 or row.get("reference") not in checked
     ]
-    return proof, remaining + issues
+    return remaining + issues
 
 
-def _advance(job):
+def check_confirmed_request(ctx, project, data, progress):
+    """Run readiness against an unsaved candidate dataset on the request's transaction."""
+    from anvil.rlgym.catalog import datasets
+
+    pin = datasets.project_pin(ctx, project)
+    version = _eval_set(pin)
+    require(version, "CONFLICT", "Save Eval Fit in Studio before making cases")
+    job = {
+        "workspace_id": ctx.ws, "project_id": project, "export_id": pin["export_sha256"],
+        "actor_id": ctx.actor.id, "actor_name": ctx.actor.name, "eval_set": version,
+    }
+    require(data["document"]["bank"]["release_id"] == pin["template"]["release_id"], "HASH_MISMATCH",
+            "The dataset does not use the approved release")
+    records = []
+    receipt = _advance(job, request_ctx=ctx, request_data=data, report=progress, request_records=records)
+    return version, receipt, records
+
+
+def record_confirmed_request(ctx, project, dataset_id, version, receipt):
+    """Persist the checked receipt atomically with this request's versions."""
+    require(receipt["status"] == "Ready" and not receipt["work"], "CONFLICT", receipt["reason"])
+    proof = receipt["dataset_readiness"]["receipt"]
+    data = ctx.c.execute(
+        """SELECT sha256 FROM catalog.dataset_versions
+           WHERE workspace_id=%s AND project_id=%s AND id=%s""", (ctx.ws, project, dataset_id),
+    ).fetchone()
+    require(data and data["sha256"] == proof["dataset_sha256"], "HASH_MISMATCH",
+            "The evaluation readiness receipt belongs to a different dataset")
+    require(receipt["actor"] == {"id": ctx.actor.id, "name": ctx.actor.name, "profile": ctx.actor.profile},
+            "FORBIDDEN", "The evaluation readiness receipt belongs to a different requester")
+    row = ctx.c.execute(
+        """INSERT INTO catalog.eval_readiness_jobs
+           (workspace_id,project_id,actor_id,actor_name,export_id,eval_set,dataset_version_id,state,progress)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,'succeeded',%s) RETURNING id""",
+        (ctx.ws, project, ctx.actor.id, ctx.actor.name, receipt["export_sha256"], Jsonb(version),
+         dataset_id, Jsonb({"stage": "Receipt saved"})),
+    ).fetchone()
+    digest = jcs_sha256(receipt)
+    ctx.c.execute(
+        """INSERT INTO catalog.eval_readiness_receipts(job_id,workspace_id,receipt,sha256)
+           VALUES (%s,%s,%s,%s)""", (row["id"], ctx.ws, Jsonb(receipt), digest),
+    )
+    audit(ctx.c, ctx.ws, ctx.actor, "eval.data_request_ready", str(dataset_id),
+          details={"project_id": project, "job_id": str(row["id"])})
+    return digest
+
+
+def _advance(job, *, request_ctx=None, request_data=None, report=None, request_records=None):
     from anvil.rlgym.catalog import rule_studio
     from anvil.rlgym.judge import readiness as judge
 
     version = job["eval_set"]
-    compiled, entries = _snapshot(job)
-    with system_scope(job["workspace_id"]) as c:
+    database = (lambda: nullcontext(request_ctx.c)) if request_ctx else lambda: system_scope(job["workspace_id"])
+    if request_ctx:
+        compiled, entries = verified_snapshot(
+            request_ctx.c, request_ctx.ws, job["project_id"], job["export_id"], version["revision_id"]
+        )
+    else:
+        compiled, entries = _snapshot(job)
+    update = report if request_ctx else lambda progress: _record(job, progress)
+    with database() as c:
         sources = rule_studio._source_rows(compiled["template"], entries)
         judgment = judge.approved_points(c, job["workspace_id"], job["project_id"], job["export_id"], sources)
         judgment_refs = {ref for points in judgment.values() for ref in judge.rule_refs(points)}
@@ -281,12 +346,12 @@ def _advance(job):
         mapping, {row["sha256"]: row for row in version_registry()}
     )
     progress = {"completed": 0, "total": len(checks) + 3, "stage": "Loading pinned evaluators"}
-    _record(job, progress)
+    update(progress)
     resolve_rules(work, compiled["template"]["setup_needs"], entries)
     # The bank library's judged rule parts go through the same SME calibration as the eval set's judge points.
     from anvil.rlgym.zen_grading import service as zen_grading
 
-    with system_scope(job["workspace_id"]) as c:
+    with database() as c:
         for item in zen_grading.judged_items(c, job["workspace_id"], job["project_id"]):
             same = next((w for w in work if w.get("evaluator_id") == judge.WORDING and w.get("step") == item["step"]
                          and w.get("judge_points")), None)
@@ -295,12 +360,15 @@ def _advance(job):
                                                                if p["id"] not in {q["id"] for q in same["judge_points"]}]
             else:
                 work.append(item)
-    judge.prepare(job, work, compiled, entries, check_only=bool(job.get("dataset_version_id")))
+    if request_ctx:
+        judge.check_approved(request_ctx.c, job, work, compiled, entries)
+    else:
+        judge.prepare(job, work, compiled, entries, check_only=bool(job.get("dataset_version_id")))
     if judgment:
         by_step = {row["step"]: row for row in work if row.get("judge_points")}
         mapping = [by_step[row["step"]] if row.get("judge_points") else row for row in mapping]
     progress.update(completed=1, stage="Checking plan rules")
-    _record(job, progress)
+    update(progress)
     try:
         image, val = local_val()
         plan = {
@@ -326,11 +394,11 @@ def _advance(job):
         )
     progress["completed"] += 1
     qualifications = {}
-    with system_scope(job["workspace_id"]) as c:
+    with database() as c:
         confirmations = standard_evaluators.confirmations(c, job["workspace_id"])
     for digest, row in checks.items():
         progress["stage"] = f"Checking {row['card']['name']}"
-        _record(job, progress)
+        update(progress)
         qualifications[digest] = qualify(row, confirmations.get(digest))
         progress["completed"] += 1
     for item in mapping:
@@ -343,13 +411,30 @@ def _advance(job):
             )
             work.append({**item, "status": "Blocked", "gap": reason})
     custom_code.resolve(job["workspace_id"], version["revision_id"], work, qualifications)
-    proof, work = _check_dataset(job, progress, work, judgment_refs - fixed_refs, compiled, mapping)
+    if request_ctx:
+        from anvil.rlgym.catalog import dataset_proof, environment_readiness
+
+        release = request_data["document"]["bank"]["release_id"]
+        environment, _ = environment_readiness.dataset_environment(request_ctx, release)
+        require(environment, "CONFLICT", "Make a fitted environment ready")
+
+        def report_cases(stage, count):
+            update({**progress, "stage": f"{stage} ({count}/{len(request_data['document']['cases'])})"})
+
+        proof, issues = dataset_proof.dataset(
+            request_ctx, job["project_id"], request_data, environment, report_cases,
+            judgment_refs=judgment_refs - fixed_refs, compiled=compiled, mapping=mapping,
+            request_records=request_records,
+        )
+        work = _dataset_work(work, proof, issues)
+    else:
+        proof, work = _check_dataset(job, progress, work, judgment_refs - fixed_refs, compiled, mapping)
     dataset_ready = bool(proof and all(
         case.get("proof_sha256") for case in proof["receipt"]["cases"]
     ))
     # Deterministic grading from the bank's library: an unapproved sort, a failed rule table or a fact the rules
     # need with no source in the project's fact map blocks Make evals ready, with the reason.
-    with system_scope(job["workspace_id"]) as c:  # judge calibration is in the work list already (prepare)
+    with database() as c:
         work += zen_grading.blockers(c, job["workspace_id"], job["project_id"], with_judge=False) or []
     work = [row for row in work if row.get("status") != "Ready"]
     ready = dataset_ready and not work
@@ -369,6 +454,9 @@ def _advance(job):
         "case_checks": proof if not dataset_ready else None,
     }
     progress.update(stage="Receipt saved", completed=progress["total"])
+    if request_ctx:
+        receipt["actor"]["profile"] = request_ctx.actor.profile
+        return receipt
     _record(job, progress, receipt)
 
 

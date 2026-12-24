@@ -81,9 +81,9 @@ def publication_snapshot(release, kind, revision):
     return snapshot_pin(page)
 
 
-def release_catalog(release, kinds, *, include_withdrawn=False):
+def release_catalog(release, kinds, *, include_withdrawn=False, revision=None):
     """Read one pinned Studio bank snapshot for the selected release case kinds."""
-    bank, revision, snapshot, rows = None, None, {}, []
+    bank, snapshot, rows = None, {}, []
     for kind in kinds:
         after = ""
         while after is not None:
@@ -97,6 +97,8 @@ def release_catalog(release, kinds, *, include_withdrawn=False):
             page = integrations.registry_get(f"/v4/publications/{release}/cases", params=params)
             page_snapshot = snapshot_pin(page)
             if bank is None:
+                require(revision is None or page["revision"] == revision, "HASH_MISMATCH",
+                        "The bank returned a different snapshot revision")
                 bank, revision = page["model_ref"], page["revision"]
                 snapshot = page_snapshot
             require(
@@ -172,7 +174,11 @@ def versions(ctx, project_id):
                   ARRAY(SELECT s.version FROM suites.dataset_pins p JOIN suites.suite_versions s
                         ON s.id=p.suite_version_id AND s.workspace_id=p.workspace_id
                         WHERE p.workspace_id=d.workspace_id AND p.dataset_version_id=d.id
-                        ORDER BY s.version) AS suite_versions
+                        ORDER BY s.version) AS suite_versions,
+                  ARRAY(SELECT s.id FROM suites.dataset_pins p JOIN suites.suite_versions s
+                        ON s.id=p.suite_version_id AND s.workspace_id=p.workspace_id
+                        WHERE p.workspace_id=d.workspace_id AND p.dataset_version_id=d.id AND s.state='saved'
+                        ORDER BY s.version) AS saved_suite_ids
            FROM catalog.dataset_versions d WHERE d.workspace_id=%s AND d.project_id=%s
            ORDER BY d.version DESC""",
         (ctx.ws, project_id),
@@ -306,12 +312,19 @@ def preview_request(ctx, project_id, body):
         "VALIDATION_FAILED", "Supply an approved rule and a synthetic expected outcome together",
     )
     if requested_rule:
-        _, approved, gaps, scopes = dataset_proof.rules(ctx, project_id, spec=spec)
+        _, approved, gaps, scopes = dataset_proof.rules(ctx, project_id, spec=spec, environment=environment)
         require(requested_rule in approved and kind in scopes[requested_rule], "CONTENT_BLOCKED",
                 gaps.get(requested_rule) or "The project does not cite this rule")
     preview_id = str(uuid4())
     situation = body.get("situation")
-    if situation is not None:
+    append = None
+    if "case_design" in body:
+        from anvil.rlgym.catalog import request_versions
+
+        require(situation is None, "VALIDATION_FAILED", "Choose one case design per request")
+        append = request_versions.preview(ctx, project_id, body, release, kind, count)
+        preview = {"sha256": jcs_sha256(append), "records": None}
+    elif situation is not None:
         # A situation (facts with values): Studio's fact-driven generator makes these cases on "Make the cases".
         # Nothing is asked of Studio here; the exact request is checked and kept for the person to confirm.
         from anvil.rlgym.catalog import situation_cases
@@ -364,6 +377,8 @@ def preview_request(ctx, project_id, body):
         evidence.update(situation_request=studio_body, situation_request_sha256=studio_sha,
                         situation=situation_cases.summary(studio_body),
                         source="authoring" if body.get("source") == "authoring" else "rl_gym")
+    if append:
+        evidence.update(append, requested_by_id=ctx.actor.id)
     item = inbox.create(
         ctx.c,
         ctx.ws,
@@ -371,11 +386,13 @@ def preview_request(ctx, project_id, body):
         {
             "kind": "more_data",
             "project_id": project_id,
+            **({"suite_version_id": append["suite_version_id"]} if append else {}),
             "template_id": project["template_id"],
             "version": project["template_version"],
             "summary": f"{count} synthetic cases for {kind}",
             "evidence": evidence,
         },
+        **({"deliver": False} if append else {}),
     )
     return {"id": item["id"], "evidence": evidence}
 

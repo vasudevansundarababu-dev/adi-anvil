@@ -33,7 +33,7 @@ def environment_spec(c, environment):
     return spec
 
 
-def rules(ctx, project, *, spec=None, judgment_refs=None):
+def rules(ctx, project, *, spec=None, environment=None, judgment_refs=None):
     pin = datasets.project_pin(ctx, project)
     export, sources = rule_studio.source_rows(ctx, project, pin["export_sha256"])
     approved, gaps, scopes = {}, {}, {}
@@ -61,7 +61,7 @@ def rules(ctx, project, *, spec=None, judgment_refs=None):
         try:
             jdm, engine = rule_studio.registered(ctx.c, ctx.ws, decision["id"], text, digest)
             if shape is None:
-                shape = rule_studio.bank_shape(ctx, project, pin, spec=spec)
+                shape = rule_studio.bank_shape(ctx, project, pin, spec=spec, environment=environment)
                 check_bank = rule_studio.bank_checks(ctx, pin, shape, spec=spec)
             chain = decision["receipt"].get("rule_inputs", {})
             decision_shape = rule_chain.input_shape(shape, chain)
@@ -258,7 +258,7 @@ def case_facts(body, spec, *, scoped=False):
 
 
 def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress=lambda *_: None, procedure=None, *,
-                ctx=None, bank=None, label_guard=None):
+                ctx=None, bank=None, label_guard=None, source_records=None):
     """Return evidence for every input case. Any unresolved case keeps the set blocked.
 
     With `procedure` (the template, the eval set's mapping and the rules' Setup sources), each proven case also gets
@@ -270,7 +270,10 @@ def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress
         if not failures and not any(kind in scopes[ref] for ref in approved):
             failures["rules"] = "No approved deterministic rule settles this case"
         entries[case_id] = {"case_id": case_id, "answers": {}, "failures": failures}
-        bank_facts[case_id] = case_facts(block["case"]["body"], spec, scoped="read_scope" in block)
+        body = block["case"]["body"]
+        if source_records is not None:
+            body = {**body, "collections": {**body["collections"], **source_records[case_id]}}
+        bank_facts[case_id] = case_facts(body, spec, scoped="read_scope" in block)
     for ref, rule in approved.items():
         answers, failed = _evaluate(rule, {
             case_id: facts for case_id, facts in bank_facts.items() if kinds[case_id] in scopes[ref]
@@ -370,7 +373,8 @@ def procedure_for(compiled, mapping, sources, approved, judgment_refs):
     }
 
 
-def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, compiled=None, mapping=None):
+def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, compiled=None, mapping=None,
+            request_records=None):
     document = data["document"]
     bank = document["bank"]
     require(jcs_sha256(document) == data["sha256"], "HASH_MISMATCH", "Dataset content differs")
@@ -383,7 +387,8 @@ def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, co
         fact_map = service._latest(ctx.c, ctx.ws, "zen_fact_maps", project)
         guard = tenant_scan.LabelGuard(bank, (fact_map or {}).get("fact_map") or {})
     spec = environment_spec(ctx.c, environment)
-    export, approved, gaps, scopes = rules(ctx, project, spec=spec, judgment_refs=judgment_refs)
+    export, approved, gaps, scopes = rules(ctx, project, spec=spec, environment=environment,
+                                          judgment_refs=judgment_refs)
     inputs, unavailable = [], []
     # D-103: the reference play's resets carry the procedure's own names, as the suite's episodes do.
     from anvil.rlgym.catalog import case_scope
@@ -411,6 +416,11 @@ def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, co
         _, sources = rule_studio.source_rows(ctx, project, export)
         procedure = procedure_for(compiled, mapping, sources, approved, judgment_refs)
     external = {"bank": bank, "label_guard": guard} if guard else {}
+    if request_records is not None and inputs:
+        require(guard, "CONFLICT", "The data request needs a pinned tenant to prove the cases")
+        source, grading_cases = _request_records(environment, bank, guard, spec, inputs)
+        external["source_records"] = source
+        request_records.extend(grading_cases)
     evidence = prove_cases(environment, spec, inputs, approved, gaps, scopes, progress, procedure, ctx=ctx,
                            **external) + [
         {**entry, **({"right_answer": _not_proven(entry)} if procedure else {})} for entry in unavailable
@@ -429,3 +439,25 @@ def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, co
         {"reference": rule, "evaluator_id": 1, "status": "Blocked", "gap": reason, "cases": cases}
         for (rule, reason), cases in work.items()
     ]
+
+
+def _request_records(environment, bank, guard, spec, inputs):
+    """Read the scoped source independently of the procedure's tool replay."""
+    from anvil.rlgym.catalog import tenant_runtime
+    from anvil.rlgym.zen_grading import run_facts
+
+    collections = {row["name"]: {field["name"] for field in row["fields"]}
+                   for row in spec["schema"]["collections"]}
+    source, grading_cases = {}, []
+    with tenant_runtime.environment(environment, bank, guard) as bridge:
+        for case_id, kind, block, sent in inputs:
+            loaded, reset = openenv._content_reset(bridge, block, sent)
+            require(loaded, "CONTENT_BLOCKED", reset.get("reason") or f"The bank could not load case {case_id}")
+            rows = run_facts.scoped_records(bridge, reset["generation"], block["read_scope"])
+            ordinary = {alias: rows[table] for alias, table in run_facts._table_aliases(rows).items()}
+            source[case_id] = {
+                name: [{key: value for key, value in record.items() if key in fields} for record in ordinary[name]]
+                for name, fields in collections.items() if name in ordinary
+            }
+            grading_cases.append({"case_id": case_id, "case_kind": kind, "records": ordinary})
+    return source, grading_cases

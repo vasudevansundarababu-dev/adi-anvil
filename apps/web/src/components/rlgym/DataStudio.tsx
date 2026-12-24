@@ -23,6 +23,7 @@ type Dataset = {
   actor_name: string;
   saved_at: string;
   suite_versions: number[];
+  saved_suite_ids?: string[];
   document: { case_set_name: string; cases: { case_id: string }[]; bank: { revision: number } };
 };
 
@@ -36,15 +37,18 @@ type RequestEntry = { id: string; summary: string; sent_at: string;
   state?: 'queued' | 'running' | 'succeeded' | 'failed';
   progress?: { stage: string; total: number; completed: number };
   receipt?: { added?: { case_ids: string[] }; refused?: Record<string, string | Record<string, string>>;
+    dataset?: { version: number }; suite?: { version: number };
     cases?: SituationCase[] };
   evidence: {
-    description?: string; requested_by?: string; records?: Record<string, number> | null;
+    description?: string; requested_by?: string; requested_role?: string; records?: Record<string, number> | null;
+    decision_preview?: { blocked: boolean; reason: string | null; limit: number;
+      answers: { answer: string; share: number; decision_right: number; cases: number }[] };
     preview_id?: string; estimated_seconds?: number; rule?: string; expected?: unknown;
     situation?: { model: string; catalog_sha256: string;
       situations: { facts: { fact: string; value: unknown }[]; cases: number }[] };
   };
 };
-type SituationCase = { case_id: string; situation: number;
+type SituationCase = { case_id: string; situation?: number; proof_sha256?: string; failures?: Record<string, string>;
   checks?: { fact: string; asked: unknown; read_back: unknown; ok: boolean }[]; rows?: Record<string, number> };
 const shown = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value);
 type Refinement = { model: string; proposal: {
@@ -52,7 +56,7 @@ type Refinement = { model: string; proposal: {
   required_records: string[]; required_tools: string[];
 } };
 type StudioView = {
-  bank: { revision: number; cases: BankCase[]; case_kinds: string[] };
+  bank: { model_ref?: string; revision: number; cases: BankCase[]; case_kinds: string[] };
   proven_cases: string[];
   versions: Dataset[];
   history: { limit: number; requests: RequestEntry[]; withdrawals: {
@@ -102,6 +106,8 @@ export function DataStudio({ project }: { project: string }) {
   const [requestKind, setRequestKind] = useState('');
   const [requestCount, setRequestCount] = useState(1);
   const [requestText, setRequestText] = useState('');
+  const [requestSuite, setRequestSuite] = useState('');
+  const [design, setDesign] = useState('');
   const [inspection, setInspection] = useState<string | null>(null);
   const [caseVersion, setCaseVersion] = useState('');
   const [suggestion, setSuggestion] = useState<Refinement | null>(null);
@@ -168,15 +174,32 @@ export function DataStudio({ project }: { project: string }) {
         const cases = view.bank.cases;
         const active = cases.filter((row) => !row.withdrawn);
         const kinds = view.bank.case_kinds;
+        const snapshotBank = view.bank.model_ref === 'synthetic-bank@1';
         if (tab === 'Ask for data') return <form className="card" onSubmit={(event) => {
           event.preventDefault();
+          let caseDesign: unknown;
+          if (snapshotBank) {
+            try {
+              caseDesign = JSON.parse(design);
+            } catch {
+              setIssue('Enter the case design as valid JSON.');
+              return;
+            }
+          }
           void act('/data-studio/requests', {
             case_kind: requestKind, count: requestCount, description: requestText,
             ...(useSuggestion && suggestion ? {
               ...suggestion.proposal, case_kind: requestKind, count: requestCount, refinement: suggestion.model,
             } : {}),
+            ...(snapshotBank ? { suite_version_id: requestSuite, case_design: caseDesign } : {}),
           });
         }}>
+          {snapshotBank && <label>Saved suite <select required value={requestSuite}
+            onChange={(event) => setRequestSuite(event.target.value)}>
+            <option value="">Choose the suite that needs data</option>
+            {view.versions.flatMap((version) => (version.saved_suite_ids ?? []).map((id, index) =>
+              <option key={id} value={id}>Suite {version.suite_versions[index]} · {version.document.case_set_name}</option>))}
+          </select></label>}
           <label>Case kind <select required value={requestKind} onChange={(event) => setRequestKind(event.target.value)}>
             <option value="">Choose a case kind</option>
             {kinds.map((kind) => <option key={kind} value={kind}>{kind}</option>)}
@@ -189,6 +212,8 @@ export function DataStudio({ project }: { project: string }) {
               setSuggestion(null);
               setUseSuggestion(false);
             }} /></label>
+          {snapshotBank && <label>Case design (JSON) <textarea required value={design}
+            onChange={(event) => setDesign(event.target.value)} /></label>}
           <Button type="button" onClick={() => void refine()} disabled={pending || !requestText.trim()}>Refine with AI</Button>
           {suggestion && <section>
             <p>{suggestion.proposal.count} cases · {suggestion.proposal.case_kind} · {suggestion.proposal.rule}</p>
@@ -207,7 +232,8 @@ export function DataStudio({ project }: { project: string }) {
         if (tab === 'Request record') return <section>
           {view.history.requests.map((entry) => <article className="card" key={entry.id}>
             <h4>{entry.summary}</h4><p>{entry.evidence.description}</p>
-            <small>{entry.evidence.requested_by} · {new Date(entry.sent_at).toLocaleString()}</small>
+            <small>{entry.evidence.requested_by} {entry.evidence.requested_role &&
+              (entry.evidence.requested_role === 'admin' ? '· RL Admin' : '· RL Engineer')} · {new Date(entry.sent_at).toLocaleString()}</small>
             {entry.evidence.records && <ul>{Object.entries(entry.evidence.records).map(([kind, count]) =>
               <li key={kind}>{kind} · {count}</li>)}</ul>}
             {entry.evidence.situation && <section>
@@ -219,7 +245,15 @@ export function DataStudio({ project }: { project: string }) {
             </section>}
             {entry.evidence.estimated_seconds && <p>Estimated time about {entry.evidence.estimated_seconds} seconds</p>}
             {entry.evidence.rule && <p>{entry.evidence.rule} · {JSON.stringify(entry.evidence.expected)}</p>}
-            {!entry.state && entry.evidence.estimated_seconds &&
+            {entry.evidence.decision_preview && <section aria-label="Projected decisions">
+              <p>Projected decisions · {(entry.evidence.decision_preview.limit * 100).toLocaleString()}% limit</p>
+              <ul>{entry.evidence.decision_preview.answers.map((answer) => <li key={answer.answer}>
+                {answer.answer} · {answer.decision_right} of {answer.cases} · {(answer.share * 100).toLocaleString()}%
+              </li>)}</ul>
+              {entry.evidence.decision_preview.reason && <Message kind="error"
+                title={entry.evidence.decision_preview.reason} />}
+            </section>}
+            {!entry.state && entry.evidence.estimated_seconds && !entry.evidence.decision_preview?.blocked &&
               <Button disabled={pending} onClick={() => void act(
                 `/data-studio/requests/${encodeURIComponent(entry.id)}/make`, {},
               )}>Make the cases</Button>}
@@ -228,13 +262,17 @@ export function DataStudio({ project }: { project: string }) {
               <progress aria-label="Case generation progress" max={entry.progress.total} value={entry.progress.completed} />
             </div>}
             {entry.receipt?.added && <p>Added {entry.receipt.added.case_ids.join(', ')}</p>}
+            {entry.receipt?.suite && <p>Dataset version {entry.receipt.dataset?.version} · Suite version {entry.receipt.suite.version}</p>}
             {!!entry.receipt?.cases?.length && <table>
-              <thead><tr><th>Case</th><th>Facts as asked and as read back from the bank</th><th>Rows added</th></tr></thead>
+              <thead><tr><th>Case</th><th>{entry.evidence.decision_preview ? 'Solvability' : 'Facts as asked and as read back from the bank'}</th>
+                {!entry.evidence.decision_preview && <th>Rows added</th>}</tr></thead>
               <tbody>{entry.receipt.cases.map((made) => <tr key={made.case_id}>
                 <td>{made.case_id}</td>
-                <td>{(made.checks ?? []).map((check) =>
+                <td>{entry.evidence.decision_preview
+                  ? made.proof_sha256 ? 'Proven solvable' : Object.values(made.failures ?? {}).join(' · ') || 'Proof unavailable'
+                  : (made.checks ?? []).map((check) =>
                   `${check.fact}: ${shown(check.asked)} → ${shown(check.read_back)} ${check.ok ? '✓' : '✗'}`).join(' · ')}</td>
-                <td>{Object.entries(made.rows ?? {}).map(([kind, count]) => `${kind} ${count}`).join(' · ')}</td>
+                {!entry.evidence.decision_preview && <td>{Object.entries(made.rows ?? {}).map(([kind, count]) => `${kind} ${count}`).join(' · ')}</td>}
               </tr>)}</tbody>
             </table>}
             {Object.entries(entry.receipt?.refused ?? {}).map(([caseId, reason]) =>

@@ -271,6 +271,34 @@ def rule_calibration(ctx, project, export, sources, judgments, *, pin=None):
                         point["calibration"] = "Calibrated"
 
 
+def check_approved(c, job, work, compiled, entries):
+    """Check the exact judge configuration without preparing versions or labelling work."""
+    steps = {step["name"]: step for step in compiled["template"]["steps"]}
+    needs = compiled["template"].get("setup_needs") or []
+    workspace = job["workspace_id"]
+    for item in work:
+        if item.get("evaluator_id") != WORDING:
+            continue
+        try:
+            step = steps.get(item.get("step"))
+            require(step, "CONFLICT", "The step is not in the verified procedure")
+            document = _document(job["project_id"], step, needs, entries, item)
+            version = _version_for(c, workspace, document)
+            require(version, "CONFLICT", "Prepare evaluator setup before checking a dataset")
+            status, gap = status_of(c, workspace, version)
+            if item.get("judge_points"):
+                state = cal.calibration_state(c, workspace, version)
+                calibrated = _calibrated_points(document, state)
+                waiting = [point["text"] for point in document["points"] if point["id"] not in calibrated]
+                item["waiting_points"] = waiting
+                if waiting or not all(line["passed"] for line in state.values()):
+                    status, gap = "Needs work", "The judge's point calibration and planted checks must pass."
+                item["judge_sha256"] = version["sha256"]
+            item.update(status=status, gap=gap, judge_version_id=str(version["id"]), judge_version=version["version"])
+        except GymError as error:
+            item.update(status="Blocked", gap=error.message)
+
+
 def prepare(job, work, compiled, entries, *, cases=None, make_writers=writers, check_only=False):
     """Called from eval Make ready with the receipt's work list. Updates each wording item in place."""
     items = [i for i in work if i.get("evaluator_id") == WORDING]

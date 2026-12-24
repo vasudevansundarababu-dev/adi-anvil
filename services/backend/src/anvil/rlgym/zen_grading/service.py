@@ -800,29 +800,40 @@ def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CO
 
 
 def _run_checks(ctx, project, body, run_zen, load_cases):
-    state = _ready_state(ctx, project)
     dataset = body.get("dataset_version_id")
     require(isinstance(dataset, str), "VALIDATION_FAILED", "Choose a dataset version.")
     require("constant_answer_limit" not in body, "VALIDATION_FAILED",
             "The constant-answer limit comes from the suite's scoring profile; it is not set per run of the checks.")
+    checked = check_case_mix(ctx, project, load_cases(ctx, project, dataset), run_zen)
+    return store_checks(ctx, project, dataset, checked)
+
+
+def check_case_mix(ctx, project, cases, run_zen, *, labels_document=None):
+    state = _ready_state(ctx, project)
     scoring, limit = constant_answer_limit()
     intake = _intake(state["library"])
     fmap = state["fact_map"]["fact_map"]
     if hasattr(getattr(run_zen, "expressions", None), "start"):
         run_zen.expressions.start(fmap.get("expression_budget_s", expressions.DEFAULT_BUDGET_S))
-    receipt = evaluate_dataset(intake, state["plan"]["plan"], fmap, load_cases(ctx, project, dataset), run_zen,
-                               limit)
-    receipt["dataset_version_id"] = dataset
+    receipt = evaluate_dataset(intake, state["plan"]["plan"], fmap, cases, run_zen, limit,
+                               labels_document=labels_document)
     receipt["plan_version"] = state["plan"]["version"]
     receipt["scoring_profile"] = scoring
+    return state, receipt
+
+
+def store_checks(ctx, project, dataset, checked):
+    state, receipt = checked
+    receipt = {**receipt, "dataset_version_id": dataset}
+    digest = jcs_sha256(receipt)
     row = ctx.c.execute(
         """INSERT INTO catalog.zen_check_receipts (workspace_id,project_id,dataset_version_id,plan_id,fact_map_id,
              receipt,sha256,blocked,actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
         (ctx.ws, project, dataset, state["plan"]["id"], state["fact_map"]["id"], Jsonb(receipt),
-         jcs_sha256(receipt), receipt["constant_answer"]["blocked"], ctx.actor.id, ctx.actor.name),
+         digest, receipt["constant_answer"]["blocked"], ctx.actor.id, ctx.actor.name),
     ).fetchone()
     audit(ctx.c, ctx.ws, ctx.actor, "zen_checks.run", project, details={"dataset_version_id": dataset})
-    return {"id": str(row["id"]), "blocked": receipt["constant_answer"]["blocked"],
+    return {"id": str(row["id"]), "blocked": receipt["constant_answer"]["blocked"], "sha256": digest,
             "reason": receipt["constant_answer"]["reason"], "scorable": receipt["solvability"]["scorable"]}
 
 

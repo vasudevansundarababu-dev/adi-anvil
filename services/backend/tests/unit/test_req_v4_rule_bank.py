@@ -1,11 +1,13 @@
+from contextlib import nullcontext
 from copy import deepcopy
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from anvil.rlgym.catalog import rule_bank, rule_studio
+from anvil.rlgym.catalog import dataset_proof, rule_bank, rule_studio
 from anvil.rlgym.common import GymError
+from anvil.rlgym.plugins.contract import jcs_sha256
 
 SHAPE = {
     "party_id": "string", "status": "string",
@@ -105,6 +107,77 @@ def test_req_v4_d87_gets_the_fact_shape_from_the_arrived_release(monkeypatch):
     assert rule_studio.bank_shape(ctx, "project", {
         "export_sha256": "export", "template": {"release_id": "release"},
     }) == {"subject_party_id": "string", "case": {"subject_party_id": "string"}}
+
+
+def test_registered_bank_rule_binds_and_proves_through_tools(monkeypatch):
+    spec = {
+        "input": {"record_type": "case"},
+        "deployment": {"image_digest": "fixture-image"},
+        "schema": {"collections": [{
+            "name": "case", "primary_key": ["case_id"],
+            "fields": [{"name": "case_id", "type": "string"}, {"name": "eligible", "type": "boolean"}],
+        }]},
+        "operations": [{
+            "operation_id": "case.read", "effect": "read", "collections": ["case"],
+            "input_schema": {"type": "object", "required": ["case_id"],
+                             "properties": {"case_id": {"type": "string"}}},
+        }],
+    }
+    environment = {"id": "registered-env", "spec_sha256": jcs_sha256(spec), "image_digest": "fixture-image",
+                   "image_recipe": {"environment_service": {"catalog_id": "synthetic-bank@1"}}}
+    pin = {"export_sha256": "export", "template": {"release_id": "release"}}
+    kind = "fixture-kind"
+    jdm = decision(expression="case.eligible")
+    approval = {"id": "approved", "decision_sha256": "rule-hash", "draft": {"jdm": jdm},
+                "receipt": {"real_bank": {"passed": True, "reason": None,
+                                          "scope": {"export_sha256": "export", "case_kinds": [kind]},
+                                          "environment_spec_sha256": jcs_sha256(spec)}}}
+    source = {"reference": "rule", "source": {"text_sha256": "rule-text"}, "case_kinds": [kind]}
+    compiled = {"template": {"canonical_model": {"pack": "synthetic-bank", "version": 1}}}
+    ctx = SimpleNamespace(c=object(), ws=uuid4())
+    monkeypatch.setattr(dataset_proof.registry, "registration_entry", lambda *_: {"spec": spec})
+    monkeypatch.setattr(rule_studio.environment_readiness, "dataset_environment", lambda *_, **__: (environment, []))
+    monkeypatch.setattr(rule_studio.eval_readiness, "verified_snapshot", lambda *_: (compiled, []))
+    monkeypatch.setattr(dataset_proof.datasets, "project_pin", lambda *_: pin)
+    monkeypatch.setattr(rule_studio, "source_rows", lambda *_: ("export", [source]))
+    monkeypatch.setattr(rule_studio, "latest_approval", lambda *_: approval)
+    monkeypatch.setattr(rule_studio, "registered", lambda *_: (jdm, {"image": "fixture-zen"}))
+    assert rule_studio.bank_shape(ctx, "project", pin)["case"]["eligible"] == "boolean"
+    verified_spec = dataset_proof.environment_spec(ctx.c, environment)
+    _, approved, gaps, scopes = dataset_proof.rules(ctx, "project", spec=verified_spec, environment=environment)
+    assert not gaps and approved["rule"][3] == {("case", "eligible")}
+
+    row = {"case_id": "fixture-case", "eligible": True}
+    subject = {"collection": "case", "id_field": "case_id", "id": row["case_id"]}
+    block = {"case": {"body": {"subject": subject, "collections": {"case": [row]}}}}
+    replayed = []
+
+    def call(method, path, body):
+        assert (method, path) == ("POST", "/step")
+        assert body["action"] == {"operation_id": "case.read", "arguments": {"case_id": row["case_id"]}}
+        replayed.append(body["reset_generation"])
+        return {"status": 200, "body": {"observation": {"state": "completed",
+                "output": {"collection": "case", "records": [row]}}}}
+
+    def run(engine, model, inputs, **_):
+        assert engine["image"] == "fixture-zen" and model == jdm
+        return {"results": [{"result": {"accept": facts["case"]["eligible"]}, "trace": [{"row": 1}]}
+                            for facts in inputs]}
+
+    monkeypatch.setattr(dataset_proof.rule_studio_zen, "run", run)
+    monkeypatch.setattr(dataset_proof, "reference_environment", lambda _: nullcontext(SimpleNamespace(call=call)))
+    monkeypatch.setattr(dataset_proof.openenv, "_content_reset", lambda *_: (True, {"generation": 1}))
+    entry, = dataset_proof.prove_cases(environment, verified_spec, [(row["case_id"], kind, block, {})],
+                                       approved, gaps, scopes)
+    assert replayed == [1]
+    assert entry["proof_sha256"] and not entry["failures"]
+
+
+def test_unregistered_bank_model_cannot_use_another_models_catalog():
+    with pytest.raises(GymError, match="The release's Synthetic Bank schema is unavailable."):
+        rule_bank.fact_shape("unknown-bank@1", {}, registered_model="synthetic-bank@1")
+    with pytest.raises(GymError, match="The release's Synthetic Bank schema is unavailable."):
+        rule_bank.fact_shape("unknown-bank@1", {})
 
 
 def test_req_v4_d87_checks_examples_before_calling_zen(monkeypatch):

@@ -67,12 +67,20 @@ def load(bridge, generation, allowed, fact_map, catalog, needed):
     requested = [path for path in allowed if path.rsplit(".", 1)[0] in source_tables]
     if not requested:
         return {}
+    rows = scoped_records(bridge, generation, requested)
+    return {alias: rows[table] for alias, table in aliases.items() if table in rows}
+
+
+def scoped_records(bridge, generation, requested):
+    """Read scoped records from the pinned tenant's existing evidence endpoint."""
+    columns = _scope_columns(requested)
+    if not columns:
+        return {}
     reply = bridge.call("POST", "/fact-records", {"generation": generation, "fields": requested})
     rows = (reply.get("body") or {}).get("records")
-    require(reply.get("status") == 200 and isinstance(rows, dict) and rows.keys() == source_tables,
+    require(reply.get("status") == 200 and isinstance(rows, dict) and rows.keys() == columns.keys(),
             "CONTENT_BLOCKED", "The restored bank could not read the scoped fact sources")
-    columns = _scope_columns(requested)
     require(all(isinstance(items, list) and all(isinstance(row, dict) and row.keys() <= columns[table]
                 for row in items) for table, items in rows.items()),
             "CONTENT_BLOCKED", "The restored bank returned facts outside the case Scope")
-    return {alias: rows[table] for alias, table in aliases.items() if table in rows}
+    return rows

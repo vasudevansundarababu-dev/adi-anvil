@@ -17,6 +17,7 @@ from anvil.rlgym.catalog import (
     datasets,
     environment_readiness,
     eval_readiness,
+    registry,
     rule_bank,
     rule_bank_check,
     rule_chain,
@@ -151,19 +152,21 @@ def latest_approval(
     ).fetchone()
 
 
-def bank_shape(ctx, project, pin, *, spec=None):
+def bank_shape(ctx, project, pin, *, spec=None, environment=None):
     compiled, _ = eval_readiness.verified_snapshot(ctx.c, ctx.ws, project, pin["export_sha256"])
     model = compiled["template"].get("canonical_model")
     require(model, "CONTENT_BLOCKED", "The release does not declare a Synthetic Bank model.")
     if spec is None:
         from anvil.rlgym.catalog.dataset_proof import environment_spec
 
-        environment, _ = environment_readiness.dataset_environment(
-            ctx, pin["template"]["release_id"], allow_registered=True,
-        )
+        if environment is None:
+            environment, _ = environment_readiness.dataset_environment(
+                ctx, pin["template"]["release_id"], allow_registered=True,
+            )
         require(environment, "CONTENT_BLOCKED", "The release has no fitted environment with bank fields.")
         spec = environment_spec(ctx.c, environment)
-    return rule_bank.fact_shape(f"{model['pack']}@{model['version']}", spec)
+    service = registry.environment_service(environment or {}) or {}
+    return rule_bank.fact_shape(f"{model['pack']}@{model['version']}", spec, registered_model=service.get("catalog_id"))
 
 
 def binding_gap(draft, shape):
