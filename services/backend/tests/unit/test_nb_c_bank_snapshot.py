@@ -154,7 +154,7 @@ def test_stage_restore_only_copies_verified_runtime_files(recorded_snapshot, tmp
 
 @pytest.mark.parametrize("marker", [
     "TRUTH_PRIVATE_FACT", "truth_map_alias", "A private description", "A private planting",
-    "A private recipe", "adi.bank-dataset.labels.v1",
+    "A private recipe", "adi.bank-dataset.labels.v1", "truth_direct_map_alias",
     "laundering and not withheld_decisive_record", "withheld_decisive_record", "explanation_planted",
 ])
 def test_restored_tenant_scan_refuses_keys_and_text(recorded_snapshot, marker):
@@ -162,7 +162,7 @@ def test_restored_tenant_scan_refuses_keys_and_text(recorded_snapshot, marker):
     bank = pin({"result": "pass", "hits": 0, "searched": ["tenant dump", "environment rows"]})
     fact_map = {"facts": {"truth_fact": {"maps": [
         {"status": "dataset_label", "compute": {"key": "truth_map_alias"}},
-    ]}}}
+    ]}, "truth_direct_fact": {"from": "dataset_label", "compute": {"key": "truth_direct_map_alias"}}}}
     with pytest.raises(GymError, match="private truth-label scan") as failure:
         tenant_scan.require_clean(bank, fact_map, lambda dump: dump.write(marker.encode()))
     assert marker not in failure.value.message

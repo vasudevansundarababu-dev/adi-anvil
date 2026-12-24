@@ -23,8 +23,8 @@ def _label_pattern(labels, fact_map):
                     markers.add(recipe)
                 identifiers.update(t for t in _RECIPE_IDENTIFIER.findall(recipe) if "_" in t)
     for fact in fact_map.get("facts", {}).values():
-        for mapping in fact.get("maps", ()):
-            if mapping.get("status") == "dataset_label":
+        for mapping in (fact, *fact.get("maps", ())):
+            if mapping.get("status") == "dataset_label" or mapping.get("from") == "dataset_label":
                 markers.add(mapping.get("compute", {}).get("key"))
     rules = [re.escape(marker) for marker in sorted(markers - {None, ""})]
     rules.extend(r"(?<![A-Za-z0-9_])" + re.escape(token) + r"(?![A-Za-z0-9_])" for token in sorted(identifiers))

@@ -1479,7 +1479,7 @@ def judged_points_waiting(c, ws, run):
     rows = c.execute(
         """SELECT DISTINCT ON (g.episode_ref) g.result, e.id AS episode_id, e.case_id, e.observation
            FROM catalog.zen_gradings g JOIN results.v4_episodes e ON e.id::text = g.episode_ref
-           WHERE g.workspace_id=%s AND e.run_id=%s AND g.plan_id=%s AND g.fact_map_id=%s
+           WHERE g.workspace_id=%s AND e.run_id=%s AND e.kind='case' AND g.plan_id=%s AND g.fact_map_id=%s
            ORDER BY g.episode_ref, g.grading_version DESC""",
         (ws, run["id"], pin["plan_id"], pin["fact_map_id"])).fetchall()
     sent = {r["id"] for r in c.execute(
@@ -1856,7 +1856,7 @@ def official(rolled, base, pin, plan_row):
 
 
 def run_result(ctx, run, episode, transcript, base, agent_family, clients, configured, *, version=1, run_zen=None,
-               load_case=None):
+               load_case=None, deterministic_only=False):
     """Grade a played episode from the bank's library with the eval plan and fact map the run's suite pinned, keep it,
     and return the run's official result. `base` is the eval set's own result: its critical failures stand (a case
     with one scores zero); an errored episode keeps `base`. None when the suite is not graded from the library."""
@@ -1867,24 +1867,25 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
     from anvil.rlgym.suite_runs.safety import safety_case
 
     pins = run["pins"]
-    bank = bank_snapshot.episode_bank(
-        pins.get("bank") or {},
-        safety_case(pins.get("trust_and_safety"), episode["case_id"]) if episode.get("kind") == "safety" else None,
-    )
+    safety_pin = (safety_case(pins.get("trust_and_safety"), episode["case_id"])
+                  if episode.get("kind") == "safety" else None)
+    bank = bank_snapshot.episode_bank(pins.get("bank") or {}, safety_pin)
     labels = bank_snapshot.verify(bank, grading=True)
     plan_row = _by_id(ctx.c, ctx.ws, "zen_plans", pin["plan_id"])
     lib = _by_id(ctx.c, ctx.ws, "zen_libraries", plan_row["library_id"])
     fmap = _by_id(ctx.c, ctx.ws, "zen_fact_maps", pin["fact_map_id"])
-    pinned_case = next((c for c in (run["pins"].get("cases") or []) if c.get("case_id") == episode["case_id"]),
+    pinned_case = safety_pin or next((c for c in (pins.get("cases") or []) if c.get("case_id") == episode["case_id"]),
                        {"case_id": episode["case_id"], "case_kind": episode["case_kind"]})
     case = (load_case or (lambda c: _bank_case(bank["release_id"], c, bank.get("revision"))))(
         {**pinned_case, "case_kind": episode["case_kind"]})
-    settled = {(r["step"], r["rule_key"]): r["met"] for r in ctx.c.execute(
-        "SELECT step, rule_key, met FROM catalog.zen_judge_settlements WHERE workspace_id=%s AND episode_id=%s",
-        (ctx.ws, episode["id"])).fetchall()}
-    judge = library_judge(ctx.c, ctx.ws, run["project_id"], plan_row["plan"], agent_family, clients, configured,
-                          run_ref={"run_id": str(run.get("id")), "episode_id": str(episode["id"]),
-                                   "case_id": episode["case_id"]}, settled=settled)
+    judge = None
+    if not deterministic_only:
+        settled = {(r["step"], r["rule_key"]): r["met"] for r in ctx.c.execute(
+            "SELECT step, rule_key, met FROM catalog.zen_judge_settlements WHERE workspace_id=%s AND episode_id=%s",
+            (ctx.ws, episode["id"])).fetchall()}
+        judge = library_judge(ctx.c, ctx.ws, run["project_id"], plan_row["plan"], agent_family, clients, configured,
+                              run_ref={"run_id": str(run.get("id")), "episode_id": str(episode["id"]),
+                                       "case_id": episode["case_id"]}, settled=settled)
     rolled = grade_episode(_intake(lib), plan_row["plan"], fmap["fact_map"], case, step_records(transcript),
                            transcript or {}, run_zen or zen_runner(), judge=judge,
                            efficiency=(transcript or {}).get("efficiency") or {},
