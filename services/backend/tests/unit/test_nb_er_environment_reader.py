@@ -213,14 +213,14 @@ def test_scripted_k1_snapshot_replay_feeds_rules_and_mock_judge(monkeypatch):
         seen.append(user)
         has_desk = "Blue Desk" in user
         assert "fixture-bank-field" not in user
-        return json.dumps({"points": [{"id": "R-ROW@1", "verdict": "met" if has_desk else "not_met",
+        return json.dumps({"points": [{"id": "R-ROW@1", "match": 1 if has_desk else 0,
                                        "quote": "Blue Desk" if has_desk else ""}]})
 
     client.complete.side_effect = complete
     version = {"id": "fixture", "document": {"points": [{"id": "R-ROW@1", "text": "Names the receiving desk"}]}}
     monkeypatch.setattr(service, "calibrated_version", lambda *_: version)
-    monkeypatch.setattr(calibration, "judge", lambda _c, _ws, text, points, mock, context: {
-        **judge_text(text, points, mock, context), "reused": False, "fingerprint": "fixture",
+    monkeypatch.setattr(calibration, "judge", lambda _c, _ws, text, points, mock, context, *, threshold: {
+        **judge_text(text, points, mock, context, threshold=threshold), "reused": False, "fingerprint": "fixture",
     })
     connection = MagicMock()
     connection.execute.side_effect = lambda _sql, params: SimpleNamespace(fetchone=lambda: {
