@@ -227,7 +227,8 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
     fmodel = compiler.jdm([t[0] for t in tables])
     finputs = []
     for c in cases:
-        statuses = out[c["case_id"]]["rules"]
+        # A judged-only table checks applicability. It cannot establish a case finding.
+        statuses = {k: v for k, v in out[c["case_id"]]["rules"].items() if rules[k].met is not None}
         row = {"facts": {k: v for k, v in out[c["case_id"]]["facts"].items()}}
         for step, (node, fields) in zip(plan["steps"], tables):
             row[node["id"]] = counts(statuses, fields, set(step.get("rules", [])))
@@ -289,10 +290,11 @@ def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_k
         mine = {k: exp["rules"][k] for k in step.get("rules", []) if k in exp["rules"]}
         # A rule the fact map cannot feed yet ("unmapped", preview only) is not scored.
         mine = {k: v for k, v in mine.items() if v["status"] != "unmapped"}
-        case_rules = {k: v for k, v in mine.items() if rules[k].kind == "case"}
+        deterministic = {k: v for k, v in mine.items() if rules[k].met is not None}
+        case_rules = {k: v for k, v in deterministic.items() if rules[k].kind == "case"}
         # Record and action rules grade what the agent did. One waiting on case data the customer has not
         # provided is not the agent's to do yet; it is in the list of items to ask for instead.
-        did_rules = {k: v for k, v in mine.items()
+        did_rules = {k: v for k, v in deterministic.items()
                      if rules[k].kind != "case" and v["status"] in ("satisfied", "not_satisfied")}
         agent_rules = (record or {}).get("rules") or {}
         items = []
@@ -320,7 +322,9 @@ def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_k
             if not asked["passed"]:
                 reason.append(f"asked for {len(asked['named'])}/{len(asked['expected'])}"
                               + (f", extra {asked['extra']}" if asked["extra"] else ""))
-        judged = [k for k in mine if rules[k].judged and mine[k]["status"] != "not_applicable"]
+        # For a judged-only rule, "satisfied" here means its applicability predicates held.
+        judged = [k for k, v in mine.items() if rules[k].judged and v["status"] != "not_applicable"
+                  and (rules[k].met is not None or v["status"] == "satisfied")]
         if judged and record is not None:
             points = [{"rule": k, "point": rules[k].judged, "text": rules[k].text} for k in judged]
             got = judge(key, record, points, **({"env_rows": env_rows} if env_rows else {})) if judge else None

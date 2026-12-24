@@ -9,6 +9,7 @@ Two inputs are read, and they give the same result:
 when its condition and `when` both hold ("may accept X" applies only when X is offered). kind: case (read from the case data), record (read from the
 agent's step record) or action (read from the agent's actions in the trace). met is a clause-condition.v1
 predicate. judged, when present, names the part a predicate cannot settle; it goes to the LLM judge.
+A check with only judged uses its predicates for applicability and the judge for all requirement credit.
 
 The version graded is the latest version of each rule that carries a requirement check. Nothing here is
 written for one bank, use case or template.
@@ -40,7 +41,7 @@ class GradedRule:
     subject: str
     kind: str
     condition: dict | None  # applicability: the version's condition AND the check's `when`
-    met: dict
+    met: dict | None
     judged: str | None
     text: str
     process: str | None
@@ -130,9 +131,15 @@ def read(library, catalog, requirements=None):
                 raise P.PredicateError(f"kind must be one of {', '.join(KINDS)}")
             P.check(item.get("condition"), facts)
             P.check(check.get("when"), facts)
-            if not check.get("met"):
+            met = check.get("met")
+            judged = check.get("judged")
+            if met is None or met == {}:
+                if not isinstance(judged, str) or not judged.strip():
+                    raise P.PredicateError("met is empty")
+                met = None
+            elif not met:
                 raise P.PredicateError("met is empty")
-            P.check(check["met"], facts)
+            P.check(met, facts)
         except (P.PredicateError, AttributeError, TypeError) as error:
             problems.append({"rule": key, "problem": str(error)})
             continue
@@ -140,11 +147,11 @@ def read(library, catalog, requirements=None):
             problems.append({"rule": key, "problem": "The requirement is for an older version; the latest is "
                              f"{versions[-1].get('version')}. Graded on the version it was written for."})
         applies = _both(item.get("condition"), check.get("when"))
-        used = list(dict.fromkeys(P.facts_of(applies) + P.facts_of(check["met"])))
+        used = list(dict.fromkeys(P.facts_of(applies) + P.facts_of(met)))
         rules.append(GradedRule(
             rule_id=rule_id, version=item["version"], title=rule.get("title", rule_id),
             subject=rule.get("subject", "case"), kind=kind, condition=applies, when=check.get("when"),
-            met=check["met"], judged=check.get("judged"), text=item.get("text", ""), base=item.get("condition"),
+            met=met, judged=judged, text=item.get("text", ""), base=item.get("condition"),
             process=(rule.get("scope") or {}).get("process"), facts=used))
         all_keys[key] = rule.get("title", rule_id)
     for key in companion:

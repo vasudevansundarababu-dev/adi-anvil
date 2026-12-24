@@ -11,6 +11,9 @@ fact never lets a rule pass (it blocks). `missing` is turned into "ask for more 
 fact is absent) or "not satisfied" (the agent did not record or do what the rule needs) by the grader,
 which names the facts.
 
+For judged-only rules the table checks applicability, and an applicable row uses the satisfied
+status to send the rule to judgment. The table gives no requirement credit.
+
 Each table is self-tested in the offline ZEN verifier image: one example per row, built from the row's
 own literals, plus an empty case. ZEN's answer must equal the three-valued reference evaluation in
 `predicate.py` on every example. No model is used.

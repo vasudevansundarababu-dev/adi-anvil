@@ -620,7 +620,7 @@ def _status_scope(intake, plan, fmap):
     computed = set(facts.rule_status_entries(fmap))
     rules = {r.key: r for r in intake.rules}
     keys = [k for k in dict.fromkeys(plan_keys(plan)) if k in rules and rules[k].kind == "case"]
-    return [k for k in keys if not computed & set(_reads(intake, rules[k]))]
+    return [k for k in keys if rules[k].met is not None and not computed & set(_reads(intake, rules[k]))]
 
 
 def _reads(intake, rule):
