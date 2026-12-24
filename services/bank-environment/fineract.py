@@ -4,6 +4,7 @@ import base64
 import json
 import time
 from decimal import Decimal
+from functools import cached_property
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -45,6 +46,25 @@ class Fineract:
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise ValueError("Unexpected Fineract Data Tables response")
         return rows
+
+    @cached_property
+    def codes(self):
+        return {row["name"]: row["id"] for row in self.get("/codes")}
+
+    def code_values(self, code):
+        values = self.__dict__.setdefault("_code_values", {})
+        if code not in values:
+            id_ = self.codes.get(code)
+            values[code] = {row["id"]: row["name"] for row in self.get(f"/codes/{id_}/codevalues")} if id_ else {}
+        return values[code]
+
+    def attachment(self, client_id, document_id, max_bytes):
+        path = f"/clients/{client_id}/documents/{document_id}/attachment"
+        with urlopen(Request(self.url + path, headers=self.headers), timeout=10) as reply:
+            data = reply.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError("Attachment exceeds the response limit")
+        return data
 
     def wait(self):
         deadline = time.monotonic() + 150

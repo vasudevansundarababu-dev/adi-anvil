@@ -3,7 +3,6 @@
 import csv
 import re
 
-
 _LOCAL_ROUTE = re.compile(
     r"environment (GET|POST|PATCH) /(?:records|work)/([a-z_][a-z_0-9]*)(?=[/? ]|$)"
 )
@@ -19,6 +18,21 @@ _SCOPED_BY = {
     "form_field": "application_id",
     "document_image": "application_id",
 }
+_WORK_ACTIONS = {
+    "environment POST /work/account_actions": "account_actions",
+    "environment POST /work/rating_changes": "rating_changes",
+}
+_SPECIAL_ROUTES = {
+    "environment GET /records/report?case_id=": ("GET", "report"),
+    "environment GET /records/report/{report_id}": ("GET", "report"),
+    "environment POST /screening/name": ("POST", None),
+    "environment POST /data/query": ("POST", None),
+    "environment GET /data/schema?table=": ("GET", None),
+    "responder POST /checks/screening {party_id} -> 202 {operation_id}": ("POST", None),
+    "responder POST /checks/identity {party_id} -> 202 {operation_id}": ("POST", None),
+    "responder POST /checks/registry {owned_party_id} -> 202 {operation_id}": ("POST", None),
+    "responder GET /operations/{id}": ("GET", None),
+}
 
 
 def read_mapping(path):
@@ -29,6 +43,20 @@ def read_mapping(path):
 def route_for(mapping, entities):
     """Return only routes for which the service can enforce record ownership."""
     route = mapping["operations"]
+    parts = route.split(" ; ")
+    library = re.fullmatch(r"environment GET /library/([a-z]+)\?[a-z_]+=", route)
+    if library and f"env.library_{library[1]}" in mapping["tables"].split(" ; "):
+        return "GET", None, route
+    if parts[0] in _SPECIAL_ROUTES:
+        method, name = _SPECIAL_ROUTES[parts[0]]
+        return method, name, parts[0]
+    if route in _WORK_ACTIONS:
+        return "POST", _WORK_ACTIONS[route], route
+    if mapping["backend"] in {"fineract", "postgrest"}:
+        from reads import READERS
+
+        if mapping["tool"] in READERS:
+            return "GET", None, mapping
     data_table = _DATA_TABLE.fullmatch(route)
     if mapping["backend"] == "fineract" and data_table:
         name, parent = data_table.groups()

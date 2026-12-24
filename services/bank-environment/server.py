@@ -16,6 +16,8 @@ from zoneinfo import ZoneInfo
 
 from content_hash import content_sha256
 from fineract import Fineract, check_gl
+from query_views import library_rows, run_query, schema_for
+from reads import BankReads, Refused
 from routing import read_mapping, route_for, scope_field
 
 PAGE_SIZE = 50
@@ -27,11 +29,10 @@ _EVENT_TIMES = (
     "available_at", "visible_from", "opened_on", "raised_at", "booked_at", "booking_date",
     "dated_on", "effective_from", "received_at", "submitted_at", "sent_at", "check_date",
     "hit_date", "signed_at", "filed_at",
+    "acknowledged_at", "accepted_at", "decided_at", "run_at", "listed_on", "as_of",
+    "issued_on", "issuance_date", "submittedon_date", "activatedon_date", "transaction_date",
+    "txn_time", "transaction_time", "value_date", "release_at", "released_at", "designated_on",
 )
-
-
-class Refused(ValueError):
-    pass
 
 
 def read_json(path):
@@ -76,6 +77,11 @@ class Bank:
         ) if config else None
 
     @cached_property
+    def entities(self):
+        file = Path(__file__).with_name("catalogs") / "environment-schema.json"
+        return {entity["table"]: entity for entity in read_json(file)["entities"]}
+
+    @cached_property
     def catalog(self):
         file = Path(__file__).with_name("catalogs") / "curated.v1.json"
         document = read_json(file)
@@ -84,10 +90,8 @@ class Bank:
         ):
             raise ValueError("The requested catalog version is unavailable")
         mapping = read_mapping(file.with_name("tool-api-mapping.csv"))
-        definitions = read_json(file.with_name("environment-schema.json"))["entities"]
-        entities = {entry["table"]: entry for entry in definitions}
         return {
-            entry["tool_id"]: (entry, route_for(mapping[entry["tool_id"]], entities))
+            entry["tool_id"]: (entry, route_for(mapping[entry["tool_id"]], self.entities))
             for entry in document["tools"]
         }
 
@@ -157,6 +161,8 @@ class Bank:
         self.procedure = content.get("procedure") or {}
         self.sequence = 0
         self.writes = 0
+        self.checks = {}
+        self.library = content.get("library_revision", {}).get("body") or {}
         return {"observation": {**self.ready(), "reset_generation": self.generation,
                                 "episode_id": self.episode},
                 "content": {f"{name}_sha256": value for name, value in echo.items()}}
@@ -224,12 +230,40 @@ class Bank:
         properties = inputs.get("properties", {})
         if set(arguments) - set(properties) or set(inputs.get("required", [])) - set(arguments):
             raise Refused("invalid_tool_arguments")
+        expected_types = {"string": (str,), "integer": (int,), "number": (int, float),
+                          "boolean": (bool,), "array": (list,), "object": (dict,)}
+        for key, value in arguments.items():
+            field = properties[key]
+            expected = expected_types.get(field.get("type"))
+            if expected and type(value) not in expected:
+                raise Refused("invalid_tool_arguments")
+            if "enum" in field and value not in field["enum"]:
+                raise Refused("invalid_tool_arguments")
         if "case_id" in arguments and arguments["case_id"] != self.case_id:
             raise Refused("outside_task_scope")
         method, name, route = binding
         effect = "read" if method == "GET" else "write"
         if operation["effect"] != effect:
             raise Refused("backend_operation_unavailable")
+        schema = tool["output_schema"]
+        reads = BankReads(self)
+        if isinstance(route, dict):
+            return reads.dispatch(route, schema, arguments)
+        if isinstance(route, str) and route.startswith("responder "):
+            return reads.respond(route, arguments)
+        if route == "environment POST /screening/name":
+            return reads.screen(arguments)
+        if route == "environment POST /data/query":
+            return run_query(self, arguments)
+        if route == "environment GET /data/schema?table=":
+            return {"tables": schema_for(self, arguments.get("table"))}
+        if isinstance(route, str) and route.startswith("environment GET /library/"):
+            table = "library_" + route.split("/library/", 1)[1].split("?", 1)[0]
+            rows = [{f"env.{table}": row} for row in library_rows(self, table)
+                    if all(row.get(key) == value for key, value in arguments.items())]
+            return reads.project(tool["tool_id"], schema, arguments, rows)
+        if name == "report":
+            return reads.reports(schema, arguments)
         if name is None:
             if isinstance(route, tuple) and len(route) == 2:
                 return self.read_data_table(*route, tool["output_schema"], arguments)
@@ -239,8 +273,11 @@ class Bank:
         field = scope_field(name)
         if field in arguments and arguments[field] != self.scope.get(field):
             raise Refused("outside_task_scope")
-        schema = tool["output_schema"]
         if method in ("POST", "PATCH"):
+            if name == "rating_changes":
+                reads.authorize_action(reads.client, arguments["party_id"])
+            elif name == "account_actions":
+                reads.authorize_action(reads.account, arguments["account_id"])
             row = self.write(name, method, route, arguments)
             self.writes += 1
             return {"collection": name, "records": [self.project(name, row, schema)]}

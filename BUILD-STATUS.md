@@ -1,5 +1,12 @@
 # Build status
 
+## Phase C bank environment · A-481
+
+The local image build records all 98 curated operation IDs. The 50 added operations passed the
+catalog dispatch fixture with scoped bank API responses. The service queries authorized episode
+rows in an isolated SQL database and checks downloaded evidence against the pinned snapshot.
+The Phase C checkpoint records the suite results and the coverage of the disposable bank replay.
+
 ## Standard evaluator examples · D-104 / A-437
 
 Admin → Evaluators shows each standard version’s examples and planted faults with their expected and current results. An RL Admin can confirm passing examples under their name. Migration 126 preserves each workspace confirmation with the exact evaluator fingerprint and time. Make evals ready reads those confirmations when it checks the pinned evaluators. Checkpoint 36 records the branch verification and screen comparison.

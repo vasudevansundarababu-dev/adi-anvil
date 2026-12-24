@@ -49,7 +49,14 @@ def build(studio, schema, tag):
         catalogs.mkdir()
         copy_catalogs(studio, schema, catalogs)
         shutil.copyfile(source / "anvil/rlgym/content_hash.py", context / "content_hash.py")
-        for name in ("Dockerfile", "server.py", "fineract.py", "routing.py"):
+        simulator = studio.parents[3] / "simulator/src/adi_simulator"
+        models = context / "domain_models"
+        models.mkdir()
+        for name in ("sqlquery.py", "names.py"):
+            shutil.copyfile(simulator / name, context / name)
+        for name in ("name-variants.v1.json", "synthetic-bank.v1.json"):
+            shutil.copyfile(simulator / "domain_models" / name, models / name)
+        for name in ("Dockerfile", "server.py", "fineract.py", "routing.py", "reads.py", "query_views.py"):
             shutil.copyfile(HERE / name, context / name)
         image = context / "image.id"
         subprocess.run([
