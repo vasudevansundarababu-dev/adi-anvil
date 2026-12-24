@@ -42,7 +42,7 @@ def _files(root):
     return files
 
 
-def _read_verified(source, expected, *, capture=False):
+def _read_verified(source, expected, *, capture=False, destination=None):
     digest = hashlib.sha256()
     count = 0
     content = bytearray()
@@ -54,6 +54,8 @@ def _read_verified(source, expected, *, capture=False):
             digest.update(chunk)
             if capture:
                 content.extend(chunk)
+            if destination is not None:
+                destination.write(chunk)
     if count != expected["bytes"] or digest.hexdigest() != expected["sha256"]:
         raise ValueError("Snapshot file differs from its manifest")
     return content
@@ -71,7 +73,7 @@ def _require_leak_check(manifest, entries):
         raise ValueError("Missing passing scan of the tenant dump and environment rows")
 
 
-def _verify(root, bank, manifest_digest, *, grading):
+def _verify(root, bank, manifest_digest, *, grading, restore_dir=None):
     available = _files(root)
     manifest = json.loads((root / MANIFEST).read_bytes(), object_pairs_hook=_object)
     canonical = json.dumps(
@@ -96,15 +98,21 @@ def _verify(root, bank, manifest_digest, *, grading):
     labels = None
     for path, entry in entries.items():
         capture = grading and path == LABELS
+        if restore_dir is not None and path.startswith(("tenant/", "environment/", "case-files/")):
+            destination = restore_dir / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with destination.open("xb") as stream:
+                _read_verified(root / path, entry, destination=stream)
+            continue
         content = _read_verified(root / path, entry, capture=capture)
         if capture:
             labels = json.loads(content, object_pairs_hook=_object)
             if not isinstance(labels, dict):
                 raise ValueError("The grading labels file must contain a JSON object")
-    return labels
+    return manifest if restore_dir is not None else labels
 
 
-def verify(bank, *, grading=False):
+def _read(bank, *, grading=False, restore_dir=None):
     """Verify a pinned directory from the operator's private snapshot store.
 
     The proof and restore paths receive no label document. The grading caller may
@@ -122,9 +130,22 @@ def verify(bank, *, grading=False):
             snapshot = snapshot / part
             if not stat.S_ISDIR(snapshot.lstat().st_mode):
                 raise ValueError("The snapshot reference is not a local directory")
-        return _verify(snapshot, bank, pin[datasets.SNAPSHOT_DIGEST], grading=grading)
+        return _verify(snapshot, bank, pin[datasets.SNAPSHOT_DIGEST], grading=grading, restore_dir=restore_dir)
     except (KeyError, TypeError, ValueError, OSError) as exc:
         raise GymError("HASH_MISMATCH", "The bank snapshot failed verification") from exc
+
+
+def verify(bank, *, grading=False):
+    return _read(bank, grading=grading)
+
+
+def stage_restore(bank, directory):
+    """Copy the verified runtime files to an empty private staging directory."""
+    require(not any(directory.iterdir()), "CONTENT_BLOCKED", "Snapshot staging requires an empty directory")
+    manifest = _read(bank, restore_dir=directory)
+    require(manifest and (directory / "tenant/tenant.dump").is_file(), "CONTENT_BLOCKED",
+            "The pinned snapshot has no tenant dump")
+    return manifest
 
 
 def episode_bank(bank, safety_case=None):

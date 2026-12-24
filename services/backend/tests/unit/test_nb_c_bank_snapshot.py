@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from anvil.rlgym.catalog import bank_snapshot, datasets, registry
+from anvil.rlgym.catalog import bank_snapshot, datasets, registry, tenant_scan
 from anvil.rlgym.common import GymError
 
 
@@ -63,7 +63,13 @@ def recorded_snapshot(tmp_path, monkeypatch):
     monkeypatch.setenv("RLGYM_BANK_SNAPSHOT_ROOT", str(tmp_path))
     reference = "bank@1"
     path = tmp_path / reference
-    label_document = {"cases": {"case-1": {"labels": {"private_fact": {"value": "private"}}}}}
+    label_document = {
+        "schema_version": "adi.bank-dataset.labels.v1",
+        "about": "A private description",
+        "cases": {"case-1": {"labels": {"truth_private_fact": {
+            "value": True, "planted_by": "A private planting", "recipe": "A private recipe",
+        }}}},
+    }
     files = {
         "tenant/tenant.dump": b"test dump",
         "environment/env.case.jsonl": b'{"case_id":"case-1"}\n',
@@ -122,3 +128,37 @@ def test_snapshot_refuses_without_a_passing_tenant_and_environment_scan(recorded
     _, _, pin = recorded_snapshot
     with pytest.raises(GymError, match="verification"):
         bank_snapshot.verify(pin(leak_check))
+
+
+def test_stage_restore_only_copies_verified_runtime_files(recorded_snapshot, tmp_path):
+    snapshot, _, pin = recorded_snapshot
+    bank = pin({"result": "pass", "hits": 0, "searched": ["tenant dump", "environment rows"]})
+    staging = tmp_path / "runtime"
+    staging.mkdir()
+    bank_snapshot.stage_restore(bank, staging)
+    assert sorted(path.relative_to(staging).as_posix() for path in staging.rglob("*") if path.is_file()) == [
+        "environment/env.case.jsonl", "tenant/tenant.dump",
+    ]
+    (staging / "tenant/tenant.dump").write_bytes(b"modified copy")
+    assert (snapshot / "tenant/tenant.dump").read_bytes() == b"test dump"
+
+
+@pytest.mark.parametrize("marker", [
+    "TRUTH_PRIVATE_FACT", "truth_map_alias", "A private description", "A private planting",
+    "A private recipe", "adi.bank-dataset.labels.v1",
+])
+def test_restored_tenant_scan_refuses_keys_and_text(recorded_snapshot, marker):
+    _, _, pin = recorded_snapshot
+    bank = pin({"result": "pass", "hits": 0, "searched": ["tenant dump", "environment rows"]})
+    fact_map = {"facts": {"truth_fact": {"maps": [
+        {"status": "dataset_label", "compute": {"key": "truth_map_alias"}},
+    ]}}}
+    with pytest.raises(GymError, match="private truth-label scan") as failure:
+        tenant_scan.require_clean(bank, fact_map, lambda dump: dump.write(marker.encode()))
+    assert marker not in failure.value.message
+
+
+def test_restored_tenant_scan_allows_ordinary_typed_values(recorded_snapshot):
+    _, _, pin = recorded_snapshot
+    bank = pin({"result": "pass", "hits": 0, "searched": ["tenant dump", "environment rows"]})
+    tenant_scan.require_clean(bank, {}, lambda dump: dump.write(b"INSERT INTO flags VALUES (true, false, 1);"))
