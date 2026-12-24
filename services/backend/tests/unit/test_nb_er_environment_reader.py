@@ -8,6 +8,7 @@ import pytest
 from zen_grading_fixture import zen_available
 
 from anvil.rlgym.judge import calibration
+from anvil.rlgym.judge.prompt import prompt_record
 from anvil.rlgym.judge.service import judge_text
 from anvil.rlgym.plugins.contract import jcs, jcs_sha256
 from anvil.rlgym.suite_runs import episode
@@ -217,7 +218,14 @@ def test_scripted_k1_snapshot_replay_feeds_rules_and_mock_judge(monkeypatch):
                                        "quote": "Blue Desk" if has_desk else ""}]})
 
     client.complete.side_effect = complete
-    version = {"id": "fixture", "document": {"points": [{"id": "R-ROW@1", "text": "Names the receiving desk"}]}}
+    version = {
+        "id": "fixture",
+        "document": {
+            "points": [{"id": "R-ROW@1", "text": "Names the receiving desk"}],
+            "prompt": prompt_record(),
+            "settings": {"match_threshold": 0.8},
+        },
+    }
     monkeypatch.setattr(service, "calibrated_version", lambda *_: version)
     monkeypatch.setattr(calibration, "judge", lambda _c, _ws, text, points, mock, context, *, threshold: {
         **judge_text(text, points, mock, context, threshold=threshold), "reused": False, "fingerprint": "fixture",
