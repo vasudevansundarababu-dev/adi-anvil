@@ -5,7 +5,7 @@ import json
 import time
 from decimal import Decimal
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 
@@ -32,6 +32,19 @@ class Fineract:
             offset += len(rows)
             if not rows or offset >= page["totalFilteredRecords"]:
                 return
+
+    def external(self, collection, identity):
+        if not isinstance(identity, str) or identity in ("", ".", ".."):
+            raise ValueError("Invalid bank record identifier")
+        return self.get(f"/{collection}/external-id/{quote(identity, safe='')}")
+
+    def data_table(self, name, parent_id):
+        rows = self.get(f"/datatables/{name}/{parent_id}", genericResultSet="false")
+        if isinstance(rows, dict):
+            rows = [rows]
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError("Unexpected Fineract Data Tables response")
+        return rows
 
     def wait(self):
         deadline = time.monotonic() + 150

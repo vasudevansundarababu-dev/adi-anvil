@@ -4,20 +4,30 @@ import json
 import os
 import re
 import sqlite3
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import cached_property
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from urllib.error import URLError
+from urllib.parse import parse_qsl, urlencode
+from urllib.request import Request, urlopen
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from content_hash import content_sha256
 from fineract import Fineract, check_gl
+from routing import read_mapping, route_for, scope_field
 
 PAGE_SIZE = 50
 ROOT = Path("/run/bank")
 ENGINE_ID = "adi-bank-environment"
 _TRANSITION = re.compile(r".+ \{([a-z_]+): ([a-z_]+)\}$")
 _PROBE_CASE = re.compile(r"probe-[a-f0-9]{32}")
+_EVENT_TIMES = (
+    "available_at", "visible_from", "opened_on", "raised_at", "booked_at", "booking_date",
+    "dated_on", "effective_from", "received_at", "submitted_at", "sent_at", "check_date",
+    "hit_date", "signed_at", "filed_at",
+)
 
 
 class Refused(ValueError):
@@ -28,11 +38,19 @@ def read_json(path):
     return json.loads(path.read_bytes())
 
 
-def clock_value(text):
-    if "T" not in text:
-        return datetime.combine(date.fromisoformat(text), datetime.min.time(), timezone.utc)
+def clock_value(text, zone=timezone.utc):
     value = datetime.fromisoformat(text)
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return value if value.tzinfo else value.replace(tzinfo=zone)
+
+
+def field_value(value, schema):
+    if schema.get("format") == "date" and isinstance(value, list) and len(value) == 3:
+        return date(*value).isoformat()
+    if isinstance(value, dict) and {"id", "code", "value"} <= value.keys():
+        return value["code"]
+    if schema.get("type") == "string" and type(value) is int:
+        return str(value)
+    return value
 
 
 class Bank:
@@ -65,7 +83,13 @@ class Bank:
             self.config["catalog_id"], self.config["catalog_version"]
         ):
             raise ValueError("The requested catalog version is unavailable")
-        return {entry["tool_id"]: entry for entry in document["tools"]}
+        mapping = read_mapping(file.with_name("tool-api-mapping.csv"))
+        definitions = read_json(file.with_name("environment-schema.json"))["entities"]
+        entities = {entry["table"]: entry for entry in definitions}
+        return {
+            entry["tool_id"]: (entry, route_for(mapping[entry["tool_id"]], entities))
+            for entry in document["tools"]
+        }
 
     def ready(self):
         return {"ready": True, **({"environment_service": {
@@ -94,10 +118,12 @@ class Bank:
         if spec["deployment"]["engine_id"] != ENGINE_ID:
             raise Refused("engine_mismatch")
         for operation in spec["operations"]:
-            tool = self.catalog.get(operation["tool_id"])
-            if tool is None:
+            binding = self.catalog.get(operation["tool_id"])
+            if binding is None:
                 raise Refused("unknown_catalog_tool")
-            selected[operation["operation_id"]] = operation, tool
+            if binding[1] is None:
+                raise Refused("backend_operation_unavailable")
+            selected[operation["operation_id"]] = operation, *binding
         case = content["case"]["body"]
         subject = case["subject"]
         if subject["collection"] != "case" or subject["id_field"] != "case_id":
@@ -112,12 +138,17 @@ class Bank:
                 (name, json.dumps({**record, "case_id": case_id}))
                 for name, records in case["collections"].items() for record in records
             ])
-        source = self.collection("case", case_id=case_id)
+        self.scope = {"case_id": case_id}
+        source = self.collection("case")
         if len(source) != 1:
             raise Refused("case_outside_snapshot")
-        when = ((content.get("clock") or {}).get("now") or source[0].get("clock_now")
+        self.scope = {**source[0], "case_id": case_id}
+        clock = content.get("clock") or {}
+        when = (clock.get("now") or source[0].get("clock_now")
                 or (self.config or {}).get("bank_clock") or "2026-06-10")
-        self.clock = clock_value(when)
+        self.zone = ZoneInfo(clock.get("time_zone") or (self.config or {}).get("time_zone") or "UTC")
+        self.clock = clock_value(when, self.zone)
+        self.horizon = clock_value(clock["horizon"], self.zone) if clock.get("horizon") else None
         self.case_id = case_id
         self.episode = uuid4().hex
         self.generation += 1
@@ -130,22 +161,35 @@ class Bank:
                                 "episode_id": self.episode},
                 "content": {f"{name}_sha256": value for name, value in echo.items()}}
 
-    def collection(self, name, *, case_id=None):
+    def collection(self, name):
+        field = scope_field(name)
+        value = self.scope.get(field)
+        if not isinstance(value, str) or not value:
+            return []
         records = self.rows.execute(
-            "SELECT body FROM records WHERE collection=? AND json_extract(body, '$.case_id')=?",
-            (name, self.case_id if case_id is None else case_id),
+            "SELECT body FROM records WHERE collection=? AND json_extract(body, ?)=?",
+            (name, f"$.{field}", value),
         )
         return [json.loads(body) for (body,) in records]
 
     def visible(self, row):
         return all(
-            not row.get(field) or clock_value(row[field]) <= self.clock
-            for field in ("available_at", "visible_from", "opened_on", "raised_at", "booked_at")
+            not row.get(field) or clock_value(row[field], self.zone) <= self.clock
+            for field in _EVENT_TIMES
         )
 
+    def event_time(self, row):
+        dates = (clock_value(row[field], self.zone) for field in _EVENT_TIMES if row.get(field))
+        return max(dates, default=datetime.min.replace(tzinfo=timezone.utc))
+
+    @staticmethod
+    def restricted(name, row):
+        return (row.get("access_scope") == "restricted"
+                or (name == "evidence_item" and row.get("access_scope") != "permitted"))
+
     def project(self, name, row, schema):
-        if row.get("access_scope") == "restricted":
-            safe = {"evidence_id", "case_id", "kind", "dated_on", "access_scope", "available_at"}
+        if self.restricted(name, row):
+            safe = {"kind", "dated_on"}
             row = {key: value for key, value in row.items() if key in safe}
         output = {}
         for key, field in schema.get("properties", {}).items():
@@ -165,8 +209,8 @@ class Bank:
         try:
             if identifier not in self.selected or identifier in self.refuse:
                 raise Refused("outside_task_scope")
-            operation, tool = self.selected[identifier]
-            result = self.dispatch(operation, tool, arguments)
+            operation, tool, route = self.selected[identifier]
+            result = self.dispatch(operation, tool, route, arguments)
             status = "completed"
         except Refused as error:
             status, result = "refused", {"status": "denied", "reason": str(error)}
@@ -175,28 +219,31 @@ class Bank:
                                 "reset_generation": self.generation, "episode_id": self.episode},
                 "done": False}
 
-    def dispatch(self, operation, tool, arguments):
+    def dispatch(self, operation, tool, binding, arguments):
         inputs = operation["input_schema"]
         properties = inputs.get("properties", {})
         if set(arguments) - set(properties) or set(inputs.get("required", [])) - set(arguments):
             raise Refused("invalid_tool_arguments")
         if "case_id" in arguments and arguments["case_id"] != self.case_id:
             raise Refused("outside_task_scope")
-        backing = tool["backend"]
-        tables = backing["tables"]
-        if backing["backend"] != "environment" or len(tables) != 1 or not tables[0].startswith("env."):
+        method, name, route = binding
+        effect = "read" if method == "GET" else "write"
+        if operation["effect"] != effect:
             raise Refused("backend_operation_unavailable")
-        name = tables[0].split(".", 1)[1]
-        _, method, route = backing["operations"][0].split(" ", 2)
-        if not route.startswith((f"/records/{name}", f"/work/{name}")):
-            raise Refused("backend_operation_unavailable")
+        if name is None:
+            if isinstance(route, tuple) and len(route) == 2:
+                return self.read_data_table(*route, tool["output_schema"], arguments)
+            if isinstance(route, tuple):
+                return self.read_satellite(*route, tool["output_schema"], arguments)
+            return self.clock_operation(method, arguments)
+        field = scope_field(name)
+        if field in arguments and arguments[field] != self.scope.get(field):
+            raise Refused("outside_task_scope")
         schema = tool["output_schema"]
-        if method in ("POST", "PATCH") and operation["effect"] in ("write", "update", "create"):
+        if method in ("POST", "PATCH"):
             row = self.write(name, method, route, arguments)
             self.writes += 1
             return {"collection": name, "records": [self.project(name, row, schema)]}
-        if method != "GET" or operation["effect"] != "read":
-            raise Refused("backend_operation_unavailable")
         rows = [row for row in self.collection(name) if self.visible(row)]
         for key, value in arguments.items():
             if key in ("page", "from", "to"):
@@ -207,19 +254,174 @@ class Bank:
         for key, comparison in (("from", lambda value, bound: value >= bound),
                                 ("to", lambda value, bound: value <= bound)):
             if key in arguments:
-                bound = clock_value(arguments[key])
-                rows = [row for row in rows if row.get("opened_on") and comparison(clock_value(row["opened_on"]), bound)]
-        rows.sort(key=lambda row: row.get("opened_on") or row.get("available_at") or "", reverse=True)
+                bound = clock_value(arguments[key], self.zone)
+                if key == "to" and "T" not in arguments[key]:
+                    bound += timedelta(days=1, microseconds=-1)
+                rows = [row for row in rows if self.event_time(row).year > 1
+                        and comparison(self.event_time(row), bound)]
+        rows.sort(key=self.event_time, reverse=True)
         page = arguments.get("page", 1)
         if type(page) is not int or page < 1:
             raise Refused("invalid_page")
         items = schema.get("properties", {}).get("items", {}).get("items")
-        if not items and any(row.get("access_scope") == "restricted" for row in rows):
+        if (not items or any(key in arguments for key in ("document_id", "evidence_id"))) and any(
+            self.restricted(name, row) for row in rows
+        ):
             raise Refused("restricted_evidence")
         offset = (page - 1) * PAGE_SIZE
         return {"collection": name, "records": [
             self.project(name, row, items or schema) for row in rows[offset:offset + PAGE_SIZE]
         ], **({"next_page": page + 1 if len(rows) > offset + PAGE_SIZE else None} if items else {})}
+
+    def read_data_table(self, table, parent, schema, arguments):
+        if self.api is None:
+            raise Refused("isolated_bank_required")
+        subject = self.scope.get("subject_party_id")
+        application = self.scope.get("application_id")
+        party = arguments.get("party_id", arguments.get("applicant_id", subject))
+        account = arguments.get("account_id", arguments.get("application_id"))
+        linked_parties = {row["record_ref"] for row in self.collection("case_record")
+                          if row.get("record_type") == "m_client" and self.visible(row)}
+        if not isinstance(party, str) or party not in linked_parties | {subject}:
+            raise Refused("outside_task_scope")
+        if "application_id" in arguments and account != application:
+            raise Refused("outside_task_scope")
+        try:
+            client_id = self.api.external("clients", party)["id"]
+            account_id = None
+            if account is not None:
+                resource = self.api.external("savingsaccounts", account)
+                if resource["clientId"] != client_id:
+                    raise Refused("outside_task_scope")
+                account_id = resource["id"]
+            parent_id = client_id if parent == "client" else account_id
+            if type(parent_id) is not int or parent_id < 1:
+                raise Refused("outside_task_scope")
+            rows = self.api.data_table(table, parent_id)
+        except (URLError, TimeoutError):
+            raise Refused("isolated_bank_read_failed") from None
+        prefix = f"public.{table}."
+        result = []
+        for row in rows:
+            row = {key: field_value(value, {"format": "date"} if key in _EVENT_TIMES else {})
+                   for key, value in row.items()}
+            if not self.visible(row) or self.restricted(table, row):
+                continue
+            if parent == "client" and account_id is not None and row.get("savings_account_id") != account_id:
+                continue
+            normalized = {**row, "client_id": party}
+            if parent == "savings account" or account_id is not None:
+                normalized["savings_account_id"] = account
+            if row.get("signer_client_id") == client_id:
+                normalized["signer_client_id"] = party
+            elif "signer_client_id" in normalized:
+                del normalized["signer_client_id"]
+            result.append(normalized)
+        return self.project_bank_rows(table, prefix, result, schema, arguments)
+
+    def read_satellite(self, table, namespace, query, schema, arguments):
+        url = (self.config or {}).get("postgrest_url")
+        if not url:
+            raise Refused("isolated_satellite_unavailable")
+        bounds = {**arguments}
+        page = arguments.get("page", 1)
+        if type(page) is not int or page < 1:
+            raise Refused("invalid_page")
+        offset = (page - 1) * PAGE_SIZE
+        clauses = parse_qsl(query, keep_blank_values=True)
+        client_filter = ("client_id", "eq.{client_id}") in clauses
+        try:
+            if client_filter:
+                subject = self.scope.get("subject_party_id")
+                if not subject or arguments.get("party_id", arguments.get("customer_id")) != subject:
+                    raise Refused("outside_task_scope")
+                bounds["client_id"] = self.api.external("clients", subject)["id"]
+            order = next((value for key, value in clauses if key == "order"), None)
+            filters = []
+            for key, expression in clauses:
+                if key == "order":
+                    continue
+                match = re.fullmatch(r"eq\.\{(\w+)\}", expression)
+                if not match:
+                    raise Refused("backend_operation_unavailable")
+                value = bounds.get(match[1])
+                if value is None:
+                    continue
+                if type(value) not in (str, int) or not re.fullmatch(r"[A-Za-z0-9_.:-]+", str(value)):
+                    raise Refused("invalid_tool_arguments")
+                filters.append((key, f"eq.{value}"))
+            items = schema.get("properties", {}).get("items", {}).get("items")
+            fields = (items or schema).get("properties", {})
+            prefix = f"{namespace}.{table}."
+            columns = [f["x-source"].removeprefix(prefix) for f in fields.values()
+                       if f.get("x-source", "").startswith(prefix)]
+            if order:
+                order_field = order.split(".", 1)[0]
+                if order_field in _EVENT_TIMES:
+                    columns.append(order_field)
+                    filters.append((order_field, f"lte.{self.clock.astimezone(self.zone).date().isoformat()}"
+                                    if order_field == "effective_from" else f"lte.{self.clock.isoformat()}"))
+                filters.append(("order", order))
+            filters.append(("select", ",".join(sorted(set(columns)))))
+            request = Request(f"{url}/{table}?{urlencode(filters)}", headers={
+                "Accept-Profile": namespace, "Range-Unit": "items", "Range": f"{offset}-{offset + PAGE_SIZE}",
+            })
+            with urlopen(request, timeout=10) as response:
+                rows = json.load(response)
+            if client_filter:
+                rows = [{**row, "client_id": self.scope["subject_party_id"]} for row in rows]
+        except (URLError, TimeoutError):
+            raise Refused("isolated_bank_read_failed") from None
+        result = self.project_bank_rows(table, prefix, rows, schema, {**arguments, "page": 1})
+        if result.get("next_page"):
+            result["next_page"] = page + 1
+        return result
+
+    def project_bank_rows(self, collection, prefix, rows, schema, arguments):
+        items = schema.get("properties", {}).get("items", {}).get("items")
+        fields = (items or schema).get("properties", {})
+        result = []
+        for row in rows:
+            if not self.visible(row) or self.restricted(collection, row):
+                continue
+            projected = {}
+            for key, definition in fields.items():
+                source = definition.get("x-source", "")
+                column = source.removeprefix(prefix)
+                if source.startswith(prefix) and column in row:
+                    projected[key] = field_value(row[column], definition)
+                elif source == "derived: client":
+                    projected[key] = "client"
+            if "kind" not in arguments or projected.get("kind") == arguments["kind"]:
+                result.append((self.event_time(row), projected))
+        result.sort(key=lambda item: item[0], reverse=True)
+        page = arguments.get("page", 1)
+        if type(page) is not int or page < 1:
+            raise Refused("invalid_page")
+        offset = (page - 1) * PAGE_SIZE
+        return {"collection": collection, "records": [row for _, row in result[offset:offset + PAGE_SIZE]],
+                **({"next_page": page + 1 if len(result) > offset + PAGE_SIZE else None} if items else {})}
+
+    def clock_operation(self, method, arguments):
+        if method == "GET":
+            return {"now": self.clock.astimezone(self.zone).isoformat(), "time_zone": self.zone.key}
+        if len(arguments) != 1:
+            raise Refused("invalid_clock_wait")
+        unit, value = next(iter(arguments.items()))
+        if unit == "until" and isinstance(value, str):
+            target = clock_value(value, self.zone)
+        elif unit in ("minutes", "hours") and type(value) is int and value > 0:
+            minutes = value * (60 if unit == "hours" else 1)
+            if minutes > 10080:
+                raise Refused("outside_clock_horizon")
+            target = self.clock.astimezone(timezone.utc) + timedelta(minutes=minutes)
+        else:
+            raise Refused("invalid_clock_wait")
+        elapsed = target.astimezone(timezone.utc) - self.clock.astimezone(timezone.utc)
+        if not self.horizon or target > self.horizon or not timedelta(0) < elapsed <= timedelta(days=7):
+            raise Refused("outside_clock_horizon")
+        self.clock = target.astimezone(self.zone)
+        return {"now": self.clock.isoformat()}
 
     def write(self, name, method, route, arguments):
         definition = next((item for item in self.spec["schema"]["collections"] if item["name"] == name), None)
@@ -240,9 +442,10 @@ class Bank:
             self.rows.execute("INSERT INTO records VALUES (?, ?)", (name, json.dumps(row)))
         else:
             transition = _TRANSITION.fullmatch(route)
+            identifier = arguments.get(identity, self.case_id if identity == "case_id" else None)
             current = next((row for row in self.collection(name)
-                            if row.get(identity) == arguments.get(identity)), None)
-            if not transition or current is None or not self.visible(current):
+                            if identifier is not None and row.get(identity) == identifier), None)
+            if not transition or current is None or not self.visible(current) or self.restricted(name, current):
                 raise Refused("outside_task_scope")
             field, value = transition.groups()
             row = {**current, field: value}
@@ -271,7 +474,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def respond(self, status, body):
-        data = json.dumps(body, allow_nan=False).encode()
+        data = json.dumps(body, allow_nan=False, default=float).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))

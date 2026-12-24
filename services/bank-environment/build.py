@@ -1,31 +1,36 @@
 """Build the bank service offline and record the Docker image actually built."""
 
 import argparse
-import csv
 import json
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+from routing import read_mapping, route_for
+
 HERE = Path(__file__).resolve().parent
 PYTHON_IMAGE = "sha256:392307d22300de8b5986851a12d9176dfc0fc073e65bf6523ebd7dcbeb23564e"
 TAG = "rlgym-local/bank-environment:phase-c"
-_LOCAL_OPERATION = re.compile(r"environment (GET|POST|PATCH) /(?:records|work)/([^/? ]+)")
 
 
 def copy_catalogs(studio, schema, destination):
     curated_path = studio / "curated.v1.json"
     curated = json.loads(curated_path.read_bytes())
     curated_spec = json.loads((schema / "curated-tools.openapi.json").read_bytes())
-    with (schema / "tool-api-mapping.csv").open(newline="", encoding="utf-8") as stream:
-        mapped = {row["tool"] for row in csv.DictReader(stream) if row["backend"] != "retired"}
+    mapping = read_mapping(schema / "tool-api-mapping.csv")
     designed = {operation["operationId"] for path in curated_spec["paths"].values() for operation in path.values()}
     registered = {tool["tool_id"] for tool in curated["tools"]}
-    if mapped != designed or designed != registered:
+    if mapping.keys() != designed or designed != registered:
         raise ValueError("The active tool identities differ between Phase B and the Phase C tool mapping")
+    for tool in curated["tools"]:
+        entry = mapping[tool["tool_id"]]
+        backing = tool["backend"]
+        if (backing["operations"] != entry["operations"].split(" ; ")
+                or backing["tables"] != entry["tables"].split(" ; ")
+                or backing["backend"] != entry["backend"]):
+            raise ValueError(f"The published route differs from the mapping for {tool['tool_id']}")
     for name in ("curated.v1.json", "raw.v2.json", "environment-schema.json"):
         shutil.copyfile(studio / name, destination / name)
     for name in ("curated-tools.openapi.json", "environment-service.openapi.json", "tool-api-mapping.csv"):
@@ -44,7 +49,7 @@ def build(studio, schema, tag):
         catalogs.mkdir()
         copy_catalogs(studio, schema, catalogs)
         shutil.copyfile(source / "anvil/rlgym/content_hash.py", context / "content_hash.py")
-        for name in ("Dockerfile", "server.py", "fineract.py"):
+        for name in ("Dockerfile", "server.py", "fineract.py", "routing.py"):
             shutil.copyfile(HERE / name, context / name)
         image = context / "image.id"
         subprocess.run([
@@ -64,27 +69,18 @@ def build(studio, schema, tag):
     return {**receipt, "receipt_sha256": content_sha256(receipt)}
 
 
-def catalog_spec(studio):
-    """Record only operations this image can serve from case-scoped collections."""
+def catalog_spec(studio, schema):
+    """Record only operations whose mapped routes the image can serve."""
     catalog = json.loads((studio / "curated.v1.json").read_bytes())
     definitions = json.loads((studio / "environment-schema.json").read_bytes())["entities"]
     entities = {entity["table"]: entity for entity in definitions}
+    mapping = read_mapping(schema / "tool-api-mapping.csv")
     operations, used = [], {"case"}
     for tool in catalog["tools"]:
-        backing = tool["backend"]
-        tables = backing["tables"]
-        routes = backing["operations"]
-        if backing["backend"] != "environment" or len(tables) != 1 or len(routes) != 1:
+        route = route_for(mapping[tool["tool_id"]], entities)
+        if route is None:
             continue
-        route = _LOCAL_OPERATION.match(routes[0])
-        if not route:
-            continue
-        method, name = route.groups()
-        if tables[0] != f"env.{name}" or name not in entities:
-            continue
-        fields = {field["name"] for field in entities[name]["fields"]}
-        if "case_id" not in fields:
-            continue
+        method, name, _ = route
         body = (tool.get("request_body") or {}).get("content", {}).get("application/json", {}).get("schema", {})
         parameters = tool["parameters"]
         inputs = {
@@ -94,10 +90,11 @@ def catalog_spec(studio):
         }
         operations.append({
             "tool_id": tool["tool_id"], "operation_id": tool["tool_id"],
-            "effect": "read" if method == "GET" else "write", "collections": [name],
+            "effect": "read" if method == "GET" else "write", "collections": [name] if name else [],
             "input_schema": inputs, "output_schema": tool["output_schema"],
         })
-        used.add(name)
+        if name:
+            used.add(name)
 
     collections = []
     for name in sorted(used):
@@ -136,7 +133,7 @@ def main():
         json.dump(receipt, stream, indent=2)
         stream.write("\n")
     if args.studio_record:
-        catalog, spec = catalog_spec(args.studio_catalogs)
+        catalog, spec = catalog_spec(args.studio_catalogs, args.schema_api)
         with args.studio_record.open("x", encoding="utf-8") as stream:
             json.dump({"build_receipt": receipt, "port": 8080, "catalogs": {catalog: {"spec": spec}}}, stream, indent=2)
             stream.write("\n")

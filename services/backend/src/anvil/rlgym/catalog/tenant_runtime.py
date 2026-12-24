@@ -15,6 +15,8 @@ from anvil.rlgym.common import require
 from anvil.rlgym.runs import images, openenv
 
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+_POSTGREST_IMAGE = "sha256:ffef8afee67c1496cf617f21720073295ea5cf8809e8b9b9c1adbb58853f68fe"
+_SATELLITES = ("monitoring_scenario", "prior_filing", "risk_rating_history")
 
 
 def _docker(args, *, source=None, output=None, timeout=120):
@@ -52,6 +54,35 @@ def _wait_for_postgres(container):
             return
         time.sleep(0.5)
     require(False, "CONTENT_BLOCKED", "The isolated Postgres instance did not start")
+
+
+def _start_satellites(database, tenant, network, cleanup):
+    """Expose only mapped read tables inside this disposable tenant's network."""
+    command = ["exec", database, "psql", "-U", "postgres", "-d", tenant,
+               "-v", "ON_ERROR_STOP=1", "-At", "-c"]
+    supported = [
+        table for table in _SATELLITES
+        if _docker([*command, f"SELECT to_regclass('compliance.{table}') IS NOT NULL"]).strip() == b"t"
+    ]
+    if not supported:
+        return None
+    image = _local_image(_POSTGREST_IMAGE, "PostgREST")
+    role, password = "bank_reader", secrets.token_urlsafe(24)
+    tables = ", ".join(f"compliance.{table}" for table in supported)
+    _docker([*command, (
+        f"CREATE ROLE {role} LOGIN PASSWORD '{password}'; "
+        f"ALTER ROLE {role} SET default_transaction_read_only = on; "
+        f"GRANT USAGE ON SCHEMA compliance TO {role}; "
+        f"GRANT SELECT ON {tables} TO {role}"
+    )])
+    name = f"rlgym-{tenant}-satellites"
+    cleanup.callback(_remove, ["rm", "-f", "-v", name])
+    _docker([
+        "run", "-d", "--pull", "never", "--network", network, "--name", name,
+        "-e", f"PGRST_DB_URI=postgresql://{role}:{password}@{database}:5432/{tenant}",
+        "-e", f"PGRST_DB_ANON_ROLE={role}", "-e", "PGRST_DB_SCHEMAS=compliance", image,
+    ])
+    return f"http://{name}:3000"
 
 
 @contextmanager
@@ -118,10 +149,11 @@ def restore(bank, guard):
             "--mount", f"type=bind,src={documents},dst={content}",
             *(flag for key, value in env.items() for flag in ("-e", f"{key}={value}")), fineract_id,
         ])
+        postgrest_url = _start_satellites(database, tenant, network, cleanup)
         yield {
             "directory": directory, "database": database, "network": network,
             "fineract_url": f"http://{server}:8080/fineract-provider/api/v1",
-            "tenant": tenant, "manifest": manifest,
+            "postgrest_url": postgrest_url, "tenant": tenant, "manifest": manifest,
         }
 
 
@@ -154,8 +186,10 @@ def environment(environment, bank, guard):
         session.write_text(json.dumps({
             "catalog_id": metadata["catalog_id"], "catalog_version": metadata["catalog_version"],
             "tenant": tenant["tenant"], "fineract_url": tenant["fineract_url"],
+            "postgrest_url": tenant["postgrest_url"],
             "username": "mifos", "password": "password",
             "bank_clock": manifest["bank_clock"], "office": manifest["office"],
+            "time_zone": (manifest.get("fineract") or {}).get("tenant_timezone", "UTC"),
             "gl_check": manifest["gl_check"],
         }))
         session.chmod(0o444)
