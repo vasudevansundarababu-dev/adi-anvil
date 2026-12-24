@@ -372,6 +372,17 @@ class Bridge:
         self.session.close()
 
 
+def read_state(bridge):
+    """Read the current public snapshot without resetting or exposing it as an agent tool."""
+    out = bridge.call("GET", "/state")
+    if out.get("status", 200) != 200:
+        raise RuntimeError("The environment did not return its state.")
+    state = out.get("body", out)
+    if not isinstance(state, dict):
+        raise RuntimeError("The environment returned an invalid state.")
+    return state
+
+
 def wait_ready(bridge, ready_path):
     """Poll readiness until 200 (the server takes a moment to start). Returns the readiness body."""
     last = None
@@ -696,9 +707,9 @@ class OpenEnvSession:
                 "operations": self.bridge.ok("GET", "/operations").get("operations"),
             }
         if op == "snapshot":  # verifier blocks: GET /state without sealing (never an agent tool)
-            return {"ok": True, "collections": self.bridge.ok("GET", "/state").get("collections")}
+            return {"ok": True, "collections": read_state(self.bridge).get("collections")}
         if op == "state":
-            state = self.bridge.ok("GET", "/state")
+            state = read_state(self.bridge)
             # One more reset makes the simulator seal this generation. A content episode seals with its own content
             # again: Studio's shared engine has nothing to reset to without content, and it accepted these exact bytes
             # at the episode's start. KYC's baked images keep the empty reset.

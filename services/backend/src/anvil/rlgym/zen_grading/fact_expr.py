@@ -31,6 +31,7 @@ Logic and comparison (three-valued: an unknown input gives unknown, except where
     {"overlaps": [list, list]} (any shared value) {"contains": [text, part]}
 Arithmetic and dates
     {"add"|"sub"|"mul"|"div": [a, b]} {"days_between": [a, b]} {"hours_between": [a, b]}
+    {"business_days_between": [a, b]} uses Setup's calendar (or a third expression supplying a calendar).
     {"months_between": [a, b]} {"years_between": [a, b]} {"date": node} (the date part)
     {"coalesce": [..]} {"lookup": node, "map": {...}, "otherwise": v}
     {"after": [text, sep]} (the text after the last ``sep``; the text itself without one: "US-CA" -> "CA")
@@ -45,8 +46,9 @@ Nothing here knows a fact, a rule or a use case; a project's map says what each 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from anvil.rlgym.zen_grading.facts import _date as as_date
 from anvil.rlgym.zen_grading.facts import _dig as dig
@@ -318,6 +320,43 @@ def _span(unit: str):
     return run
 
 
+def _calendar_date(value, zone):
+    if zone and isinstance(value, (str, datetime)):
+        try:
+            stamp = datetime.fromisoformat(value) if isinstance(value, str) else value
+            if stamp.tzinfo is not None:
+                return stamp.astimezone(zone).date()
+        except ValueError:
+            return None
+    return as_date(value)
+
+
+def _business_days_between(ev, n, row):
+    args = n["business_days_between"]
+    calendar = ev.eval(args[2], row) if len(args) == 3 else ev.setup.get("calendar")
+    if not isinstance(calendar, Mapping):
+        return None
+    try:
+        zone_name = calendar.get("time_zone")
+        zone = ZoneInfo(zone_name) if zone_name else None
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        return None
+    start, end = (_calendar_date(ev.eval(x, row), zone) for x in args[:2])
+    if start is None or end is None:
+        return None
+    first, last = sorted((start, end))
+    lower, upper = (as_date(calendar.get(key)) for key in ("from", "to"))
+    if (lower and first < lower) or (upper and last > upper):
+        return None
+    weekend = set(calendar.get("weekend", (6, 7)))
+    holidays = {as_date(day) for day in calendar.get("holidays") or []}
+    weeks, remainder = divmod((last - first).days, 7)
+    count = weeks * (7 - len(weekend))
+    count += sum((first + timedelta(days=i)).isoweekday() not in weekend for i in range(1, remainder + 1))
+    count -= sum(first < day <= last and day.isoweekday() not in weekend for day in holidays if day is not None)
+    return count if start <= end else -count
+
+
 def _date(ev, n, row):
     v = as_date(ev.eval(n["date"], row))
     return str(v) if v else None
@@ -372,6 +411,7 @@ OPS: dict[str, Callable[..., Any]] = {
     "in": _in(False), "not_in": _in(True), "overlaps": _overlaps, "contains": _contains,
     **{k: _arith(k) for k in ("add", "sub", "mul", "div")},
     **{k: _span(k) for k in ("days_between", "hours_between", "months_between", "years_between")},
+    "business_days_between": _business_days_between,
     "date": _date, "coalesce": _coalesce, "lookup": _lookup, "after": _after,
     "name_relation": _name_relation, "name_score": _name_score,
 }
@@ -395,6 +435,8 @@ def check(node: Any, path: str = "") -> list[str]:  # noqa: ANN401
         return [f"{path or '/'}: one operator expected, found {ops or list(node)}"]
     op = ops[0]
     arg = node[op]
+    if op == "business_days_between" and (not isinstance(arg, list) or len(arg) not in (2, 3)):
+        out.append(f"{path}/{op}: takes two dates and an optional calendar")
     if op in ("eq", "ne", "gt", "gte", "lt", "lte", "add", "sub", "mul", "div", "days_between", "hours_between",
               "months_between", "years_between", "in", "not_in", "overlaps", "contains", "name_relation", "after",
               "name_score") and (not isinstance(arg, list) or len(arg) != 2):
