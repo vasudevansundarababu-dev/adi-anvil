@@ -175,8 +175,20 @@ def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exempl
     session.check_response(session.observation)
     # The record the case is about (a live model is told it; the mock does not read it).
     session.subject = block["case"]["body"].get("subject")
+    case_records = None
+    if "read_scope" in block:
+        from anvil.rlgym.zen_grading import service as zen_grading
+
+        try:
+            case_records = zen_grading.read_run_case(
+                c, workspace, suite_version_id, bridge, reset["generation"], block["read_scope"],
+            )
+        except GymError as error:
+            raise EpisodeError("environment_error", error.message) from None
     transcript = agent.play(session, pins["_template"], case, exemplar)
     reasons.seal(transcript)
+    if case_records is not None:
+        transcript["scoped_case_records"] = case_records
     transcript["end_snapshot"] = session.end_state()
     if block.get("clock"):
         transcript["assignment_clock"] = block["clock"]

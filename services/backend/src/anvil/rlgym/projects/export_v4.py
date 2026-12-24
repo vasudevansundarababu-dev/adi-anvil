@@ -261,6 +261,10 @@ def verify(ctx, project_id, command, document, *, delivery=False):
         "HASH_MISMATCH",
         "Studio's verified V4 publication does not match the Authoring export",
     )
+    from anvil.rlgym.catalog import case_scope
+
+    for task in package.tasks:
+        case_scope.fields(compiled_template, task.submission)
     return package, publication
 
 

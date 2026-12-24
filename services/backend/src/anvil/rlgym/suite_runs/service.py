@@ -724,7 +724,7 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
                     )
                     body = block["case"]["body"]
                     transcript["rule_facts"] = dataset_proof._facts(
-                        body["collections"], body["subject"]
+                        body["collections"], body["subject"], scoped="read_scope" in block
                     )
                     result = _grade_stored(c, ws, run, pins, row, transcript, judge_fn, weights)
                     if not result.get("error"):

@@ -447,6 +447,23 @@ def save(ctx, project_id, body):
         "SELECT 1 FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR UPDATE",
         (ctx.ws, project_id),
     )
+    bindings = body.get("case_tasks", {})
+    require(isinstance(bindings, dict) and set(bindings) <= set(choices), "VALIDATION_FAILED",
+            "Case task bindings must name selected dataset cases")
+    if bindings or any("task_id" in case or "task_revision" in case for case in cases):
+        from anvil.rlgym.catalog import case_scope
+
+        export = project_pin(ctx, project_id)["export_sha256"]
+        approved = case_scope.approved_tasks(ctx.c, ctx.ws, project_id, export)
+        for case in cases:
+            if case["case_id"] in bindings:
+                binding = bindings[case["case_id"]]
+                require(isinstance(binding, dict) and set(binding) == {"task_id", "task_revision"},
+                        "VALIDATION_FAILED", "Supply the task ID and approved revision for the case")
+                require(all(key not in case or case[key] == value for key, value in binding.items()),
+                        "VALIDATION_FAILED", "Case task binding differs from the recorded case provenance")
+                case.update(binding)
+            case_scope.task_binding(case, approved)
     digest = jcs_sha256(document)
     saved = ctx.c.execute(
         """INSERT INTO catalog.dataset_versions

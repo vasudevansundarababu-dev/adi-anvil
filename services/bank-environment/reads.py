@@ -303,9 +303,8 @@ class BankReads:
         )]
         return [{**shared, primary: row, "derived": self.case} for row in rows]
 
-    def party_detail(self, mapping, arguments):
-        party = self.party(arguments)
-        raw = self.client(party)
+    @staticmethod
+    def client_columns(raw, party):
         client_id = raw["id"]
         client = normalized({
             "id": client_id, "external_id": party, "display_name": raw.get("displayName"),
@@ -314,10 +313,17 @@ class BankReads:
             "legal_form_enum": raw.get("legalForm"), "office_id": raw.get("officeId"), "is_staff": raw.get("isStaff"),
         })
         org = raw.get("clientNonPersonDetails") or {}
-        sources = {"public.m_client": client, "public.m_client_non_person": {
+        return {"public.m_client": client, "public.m_client_non_person": {
             "main_business_line_cv_id": org.get("mainBusinessLine"),
             "constitution_cv_id": org.get("constitution"), "incorp_no": org.get("incorpNo"),
-        }, "env.case_record": self.case}
+        }}
+
+    def party_detail(self, mapping, arguments):
+        party = self.party(arguments)
+        raw = self.client(party)
+        client_id = raw["id"]
+        sources = self.client_columns(raw, party)
+        sources["env.case_record"] = self.case
         sources.update({name: self.latest(rows) for name, rows in
                         self.tables(mapping, "client id", client_id, client_id=party).items()})
         for table, extra, order in (("risk_rating_history", (), "effective_from.desc,rating_id"),
