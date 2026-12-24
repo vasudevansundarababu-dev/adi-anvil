@@ -15,8 +15,9 @@ A project's fact map is data the RL Admin keeps (versioned with the project, nev
 `setup` holds a bank value the project's Setup supplies (a threshold, a scope); `step_record` and
 `trace` read episode_evidence facts from the agent's run. A path is collection.field[.field...].
 Derivation methods are the generic ones below; their settings are parameters (data, not code).
-`dataset_label` reads a case-level value by fact ID from labels supplied only to grading. The source can
-also be declared by a fact-to-schema-map entry whose status is `dataset_label`.
+`dataset_label` reads a case-level value from labels supplied only to grading. It uses `compute.key`
+when supplied and defaults to the fact ID. A fact-to-schema-map entry can declare this source with
+`status: dataset_label`.
 
 A `compute.from = "zen_script"` entry uses named fact-expression inputs and reads the named output of a ZEN
 function handler. Its sibling `self_test` examples must pass in ZEN before it can produce a case fact.
@@ -488,7 +489,10 @@ def case_facts(fact_map, catalog, records, *, party=None, errors=None, entries=N
         elif source == "setup":
             out[fact] = entry["value"]
         elif source == "dataset_label":
-            out[fact] = _typed(_dig(case_labels, (fact, "value")), item)
+            label_key = _dig(entry, ("compute", "key"))
+            if not isinstance(label_key, str):
+                label_key = fact
+            out[fact] = _typed(_dig(case_labels, (label_key, "value")), item)
         elif source == "field":
             found = values(records, entry["path"], entry.get("where"))
             if item.get("cardinality") == "many":

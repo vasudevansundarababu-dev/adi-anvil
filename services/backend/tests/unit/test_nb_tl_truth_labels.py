@@ -97,3 +97,30 @@ def test_dataset_label_preserves_a_planted_false_value():
     assert facts.case_facts(fmap, catalog, {}, case_labels={"fixture_flag": {"value": False}}) == {
         "fixture_flag": False,
     }
+
+
+def test_dataset_label_uses_compute_key_when_it_differs_from_fact_id():
+    catalog = {"fixture_fact": {"type": "string", "availability": "case_data"}}
+    fmap = {"facts": {"fixture_fact": {
+        "status": "dataset_label",
+        "compute": {"from": "dataset_label", "key": "fixture_label"},
+    }}}
+    case_labels = {
+        "fixture_fact": {"value": "value under fact ID"},
+        "fixture_label": {"value": "value under label key"},
+    }
+    assert facts.case_facts(fmap, catalog, {}, case_labels=case_labels) == {
+        "fixture_fact": "value under label key",
+    }
+
+
+def test_dataset_label_uses_fact_id_when_compute_key_is_absent():
+    catalog = {"fixture_fact": {"type": "string", "availability": "case_data"}}
+    fmap = {"facts": {"fixture_fact": {
+        "status": "dataset_label",
+        "compute": {"from": "dataset_label"},
+    }}}
+    case_labels = {"fixture_fact": {"value": "value under fact ID"}}
+    assert facts.case_facts(fmap, catalog, {}, case_labels=case_labels) == {
+        "fixture_fact": "value under fact ID",
+    }
