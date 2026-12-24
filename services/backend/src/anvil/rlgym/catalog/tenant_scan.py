@@ -2,6 +2,7 @@
 
 import base64
 import binascii
+import hashlib
 import io
 import logging
 import re
@@ -46,6 +47,7 @@ class LabelGuard:
         labels = bank_snapshot.verify(bank, grading=True)
         require(labels is not None, "CONTENT_BLOCKED", "The run tenant has no verified snapshot")
         self.pattern = _label_pattern(labels, fact_map)
+        self.document_names = {}
 
     def matches_document(self, name, data, malformed_pdfs):
         if self.pattern.search(name):
@@ -77,7 +79,10 @@ class LabelGuard:
                 except binascii.Error:
                     return True
                 name = next((value[key] for key in ("name", "filename", "path")
-                             if isinstance(value.get(key), str) and value[key]), "unnamed attachment")
+                             if isinstance(value.get(key), str) and value[key]), None)
+                if name is None:
+                    digest = hashlib.sha256(decoded).hexdigest()
+                    name = self.document_names.get(digest, f"attachment sha256:{digest}")
                 if self.matches_document(name, decoded, malformed_pdfs):
                     return True
             return any(self.matches(key, malformed_pdfs) or self.matches(item, malformed_pdfs)
@@ -114,10 +119,13 @@ class LabelGuard:
                         not path.is_symlink(), "CONTENT_BLOCKED", f"Document tree contains a symbolic link: {name!r}",
                     )
                     if path.is_file():
+                        data = path.read_bytes()
                         require(
-                            not self.matches_document(name, path.read_bytes(), malformed_pdfs), "CONTENT_BLOCKED",
+                            not self.matches_document(name, data, malformed_pdfs), "CONTENT_BLOCKED",
                             "The restored tenant failed the private truth-label scan",
                         )
+                        if data.startswith(b"%PDF-"):
+                            self.document_names.setdefault(hashlib.sha256(data).hexdigest(), name)
         return malformed_pdfs
 
 

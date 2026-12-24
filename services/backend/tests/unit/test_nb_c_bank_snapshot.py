@@ -240,6 +240,9 @@ def test_pdf_scan_covers_restored_documents_and_tool_responses(recorded_snapshot
         assert scan_tenant() == (["tenant/content/documents/example.pdf"] if kind == "stub" else [])
         assert guard.require_response(response) == (["example.pdf"] if kind == "stub" else [])
         assert session.act("document.read", {})["output"]["attachment"] == attachment
+        if kind == "stub":
+            del attachment["name"]
+            assert guard.require_response(response) == ["tenant/content/documents/example.pdf"]
 
 
 @pytest.mark.parametrize("subject_party_id", ["withheld_decisive_record", "explanation_planted", "ordinary-party"])
