@@ -7,6 +7,7 @@ from uuid import uuid4
 from jsonschema import Draft202012Validator
 
 from anvil.rlgym.catalog import (
+    bank_snapshot,
     case_reference,
     datasets,
     registry,
@@ -341,6 +342,7 @@ def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, co
     document = data["document"]
     bank = document["bank"]
     require(jcs_sha256(document) == data["sha256"], "HASH_MISMATCH", "Dataset content differs")
+    bank_snapshot.verify(bank)
     spec = environment_spec(ctx.c, environment)
     export, approved, gaps, scopes = rules(ctx, project, spec=spec, judgment_refs=judgment_refs)
     inputs, unavailable = [], []

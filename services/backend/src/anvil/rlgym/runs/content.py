@@ -917,7 +917,7 @@ def load_episode(c, ws, manifest, episode):
 def load_dataset_episode(c, workspace, manifest, case_id, template=None):
     """Read a case at the suite's immutable bank revision immediately before resetting. `template`: the suite's own
     procedure, whose names go with the reset (D-103)."""
-    from anvil.rlgym.catalog import datasets, registry
+    from anvil.rlgym.catalog import bank_snapshot, datasets, registry
     from anvil.rlgym.common import require
     from anvil.rlgym.plugins.contract import jcs_sha256
     from anvil.rlgym.suites.dataset_suite import dataset_pin
@@ -929,6 +929,7 @@ def load_dataset_episode(c, workspace, manifest, case_id, template=None):
     )
     collection = pin["document"]
     bank = collection["bank"]
+    bank_snapshot.verify(bank)
     revision = bank["revision"]
     case = next((row for row in collection["cases"] if row["case_id"] == case_id), None)
     if case is None:

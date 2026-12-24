@@ -16,6 +16,24 @@ from anvil.rlgym.plugins.contract import jcs_sha256
 PERSONAL_IDENTIFIER = re.compile(
     r"\b\d{3}[- ]\d{2}[- ]\d{4}\b|\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|\b\d{9,}\b"
 )
+SNAPSHOT_REFERENCE = "snapshot_artifact_ref"
+SNAPSHOT_DIGEST = "snapshot_manifest_sha256"
+SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def snapshot_pin(document):
+    """Accept a Studio publication's snapshot identity as a pair, or neither for older publications."""
+    if SNAPSHOT_REFERENCE not in document and SNAPSHOT_DIGEST not in document:
+        return {}
+    reference = document.get(SNAPSHOT_REFERENCE)
+    digest = document.get(SNAPSHOT_DIGEST)
+    require(
+        isinstance(reference, str) and bool(reference.strip())
+        and isinstance(digest, str) and SHA256.fullmatch(digest),
+        "HASH_MISMATCH",
+        "The bank returned an invalid snapshot reference or manifest digest",
+    )
+    return {SNAPSHOT_REFERENCE: reference, SNAPSHOT_DIGEST: digest}
 
 
 def request_limit():
@@ -51,7 +69,7 @@ def bank_catalog(ctx, project_id, *, include_withdrawn=False):
 
 def release_catalog(release, kinds, *, include_withdrawn=False):
     """Read one pinned Studio bank snapshot for the selected release case kinds."""
-    bank, revision, rows = None, None, []
+    bank, revision, snapshot, rows = None, None, {}, []
     for kind in kinds:
         after = ""
         while after is not None:
@@ -63,10 +81,12 @@ def release_catalog(release, kinds, *, include_withdrawn=False):
             if revision is not None:
                 params["revision"] = revision
             page = integrations.registry_get(f"/v4/publications/{release}/cases", params=params)
+            page_snapshot = snapshot_pin(page)
             if bank is None:
                 bank, revision = page["model_ref"], page["revision"]
+                snapshot = page_snapshot
             require(
-                page["model_ref"] == bank and page["revision"] == revision,
+                page["model_ref"] == bank and page["revision"] == revision and page_snapshot == snapshot,
                 "HASH_MISMATCH",
                 "The bank returned a different snapshot",
             )
@@ -81,7 +101,7 @@ def release_catalog(release, kinds, *, include_withdrawn=False):
             )
             after = cursor
     return {"release_id": release, "model_ref": bank, "revision": revision,
-            "case_kinds": kinds, "cases": rows}
+            "case_kinds": kinds, "cases": rows, **snapshot}
 
 
 def customer_split(cases, seed, check_share, test_share):
