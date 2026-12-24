@@ -1,5 +1,18 @@
 # Build status
 
+## Data Studio bank requests · A-518, A-531 and A-534
+
+Rule Studio binds fields through the fitted Studio registration for the release's model.
+The same field map is used for evaluator readiness and case proof. An offline registered
+catalog fixture binds and proves a rule through a tool response, and the legacy canonical
+bank still supports its existing static field map.
+
+Data Studio previews the projected decision mix before confirmation. The request worker
+records the append, verifies the new dataset against the approved evaluators, and saves
+the evaluation receipt, dataset and suite in one transaction under the requester.
+Native tool responses without a declared replay collection still need proof coverage
+before the K1 application cohort can be verified end to end.
+
 ## Fact builder case Scope · A-505
 
 RL Gym reapplies the case's approved Scope at grading, including when grading

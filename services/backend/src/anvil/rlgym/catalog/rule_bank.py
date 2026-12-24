@@ -15,18 +15,32 @@ def _models():
     return json.loads(Path(__file__).with_name("rule_bank_schema.json").read_text(encoding="utf-8"))
 
 
-def fact_shape(model_ref, spec):
+def fact_shape(model_ref, spec, *, registered_model=None):
     """Project canonical records through the same environment schema as dataset_reset."""
-    model = _models().get(model_ref)
-    require(model, "CONTENT_BLOCKED", "The release's Synthetic Bank schema is unavailable.")
+    require(
+        registered_model == model_ref or (registered_model is None and model_ref == "banking-canonical@4"),
+        "CONTENT_BLOCKED", "The release's Synthetic Bank schema is unavailable.",
+    )
     root = spec["input"]["record_type"]
-    collections = {
-        row["name"]: {
-            field["name"]: model[row["name"]][field["name"]]
-            for field in row["fields"] if field["name"] in model[row["name"]]
+    if registered_model is None:
+        model = _models()[model_ref]
+        collections = {
+            row["name"]: {
+                field["name"]: model[row["name"]][field["name"]]
+                for field in row["fields"] if field["name"] in model[row["name"]]
+            }
+            for row in spec["schema"]["collections"] if row["name"] in model
         }
-        for row in spec["schema"]["collections"] if row["name"] in model
-    }
+    else:
+        private = {"private_reference", "private_rubric"}
+        collections = {
+            row["name"]: {
+                field["name"]: "enum" if field.get("enum") else field["type"]
+                for field in row["fields"] if field.get("visibility") not in private
+            }
+            for row in spec["schema"]["collections"]
+            if row.get("visibility") not in private and row["name"] != "reference_answers"
+        }
     require(root in collections, "CONTENT_BLOCKED", "The environment subject is not in the bank.")
     subject = collections.pop(root)
     return {**subject, root: subject, **{name: [fields] for name, fields in collections.items()}}
