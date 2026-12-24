@@ -734,12 +734,25 @@ def routes():
             require(ctx.actor.profile in ("admin", "rl_engineer"), "FORBIDDEN", "RL Admin or RL Engineer only")
             return ok(zen_grading.status(ctx, pid), request)
 
+    @r.get(W + "/projects/{pid}/zen-grading/scenario-review")
+    def zen_scenario_review(ws: str, pid: str, dataset_version_id: str, request: Request):
+        from anvil.rlgym.zen_grading import service as zen_grading
+
+        with scope(request, ws) as ctx:
+            return ok(zen_grading.scenario_review(ctx, pid, dataset_version_id), request)
+
     @r.post(W + "/projects/{pid}/zen-grading/{action}")
     def zen_grading_action(ws: str, pid: str, action: str, request: Request, body: dict):
         from anvil.rlgym.zen_grading import service as zen_grading
 
         with scope(request, ws) as ctx:
             require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
+            key = request.headers.get("idempotency-key")
+            if action == "review-scenario" and key and len(key) <= 200:
+                ctx.c.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                    (f"scenario-review:{ctx.ws}:{ctx.actor.id}:{pid}:{key}",),
+                )
             return ok(idempotent(ctx, request, body, lambda: zen_grading.act(ctx, pid, action, body)), request)
 
     @r.get(W + "/suite-runs/{run_id}/zen-cases")

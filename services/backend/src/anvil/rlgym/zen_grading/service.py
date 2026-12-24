@@ -12,6 +12,7 @@ different family from the agent (principle 10).
 import collections
 import copy
 import json
+from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
@@ -25,12 +26,13 @@ from anvil.rlgym.zen_grading import (
     facts,
     grader,
     library,
+    phase_f,
     scenario,
     script_facts,
 )
 
 ADMIN_ACTIONS = ("take-export", "finding", "send-back", "intake", "plan", "plan-from-export", "associate", "disassociate", "move", "approve-plan", "fact-map",
-                 "checks", "describe-scenario", "send-data-request", "grade")
+                 "checks", "describe-scenario", "review-scenario", "send-data-request", "grade")
 APPROVALS = {"approve-plan": "plan"}  # the sort is checked automatically (owner, 20 Dec 2026): sort_check
 
 
@@ -377,6 +379,8 @@ def act(ctx, project, action, body, *, run_zen=None, load_cases=None, model=None
         return _run_checks(ctx, project, body, run_zen or zen_runner(), load_cases or _dataset_cases)
     if action == "describe-scenario":
         return _describe(ctx, project, body, model)
+    if action == "review-scenario":
+        return review_scenario(ctx, project, body, run_zen=run_zen)
     if action == "send-data-request":
         return _send_data_request(ctx, project, body, send_request, case_kinds)
     return _grade(ctx, project, body, run_zen or zen_runner())
@@ -419,12 +423,71 @@ def _next_version(c, ws, project):
 
 
 def _insert_plan(ctx, project, lib_id, plan, source):
-    return ctx.c.execute(
+    row = ctx.c.execute(
         """INSERT INTO catalog.zen_plans (workspace_id,project_id,library_id,version,source,plan,sha256,actor_id,
              actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id, version""",
         (ctx.ws, project, lib_id, _next_version(ctx.c, ctx.ws, project), source, Jsonb(plan), jcs_sha256(plan),
          ctx.actor.id, ctx.actor.name),
     ).fetchone()
+    datasets = ctx.c.execute(
+        """SELECT DISTINCT ON (document->'bank'->>'snapshot_manifest_sha256') id
+           FROM catalog.dataset_versions WHERE workspace_id=%s AND project_id=%s
+           AND document->'bank' ? 'snapshot_manifest_sha256'
+           ORDER BY document->'bank'->>'snapshot_manifest_sha256', version DESC""",
+        (ctx.ws, project),
+    ).fetchall()
+    if datasets:
+        intake = _intake(_by_id(ctx.c, ctx.ws, "zen_libraries", lib_id))
+        for dataset in datasets:
+            phase_f.refresh(ctx, project, {**row, "plan": plan}, intake, dataset["id"], None)
+    return row
+
+
+def _review_dataset(value):
+    try:
+        return str(UUID(value))
+    except (ValueError, TypeError, AttributeError) as error:
+        raise GymError("VALIDATION_FAILED", "Choose a dataset version.") from error
+
+
+def refresh_private_cases(ctx, project, dataset_id, *, run_zen=None):
+    state = _state(ctx.c, ctx.ws, project)
+    if not state or not state["plan"]:
+        return {}
+    return phase_f.refresh(ctx, project, state["plan"], _intake(state["library"]), dataset_id, run_zen)
+
+
+def scenario_review(ctx, project, dataset_id, *, run_zen=None):
+    ctx.actor.require_person()
+    require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
+    dataset_id = _review_dataset(dataset_id)
+    state = _state(ctx.c, ctx.ws, project)
+    if not state or not state["plan"]:
+        return {}
+    plan = state["plan"]
+    result = phase_f.report(ctx, project, plan["id"], plan["plan"], _intake(state["library"]), dataset_id, run_zen)
+    if not result:
+        return {}
+    reviews = phase_f.decisions(ctx, project, plan["id"], dataset_id)
+    return {**result, "plan_id": str(plan["id"]),
+            "variations": [{**row, **reviews.get(row["id"], {})} for row in result["variations"]]}
+
+
+def review_scenario(ctx, project, body, *, run_zen=None):
+    ctx.actor.require_person()
+    require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
+    dataset_id = _review_dataset(body.get("dataset_version_id"))
+    variation_id, decision = body.get("variation_id"), body.get("decision")
+    require(isinstance(variation_id, str) and decision in ("approved", "rejected"),
+            "VALIDATION_FAILED", "Choose a candidate and a review decision.")
+    state = _state(ctx.c, ctx.ws, project)
+    require(state and state["plan"] and str(state["plan"]["id"]) == body.get("plan_id"),
+            "CONFLICT", "The plan changed. Refresh scenario review.")
+    plan = state["plan"]
+    result = phase_f.refresh(ctx, project, plan, _intake(state["library"]), dataset_id, run_zen)
+    require(any(row["id"] == variation_id and row["verdict"] == "candidate new scenario"
+                for row in result.get("variations", [])), "NOT_FOUND", "No such candidate variation.")
+    return phase_f.decide(ctx, project, plan["id"], dataset_id, variation_id, decision)
 
 
 def _save_plan(ctx, project, body):

@@ -73,6 +73,7 @@ def proven_answers(c, workspace_id, project_id, data):
 
 def _dataset_cases(c, workspace_id, project_id, dataset_version_id, limit):
     from anvil.rlgym.catalog import datasets
+    from anvil.rlgym.zen_grading.phase_f import calibration_cases
 
     data = c.execute(
         """SELECT id, document, sha256 FROM catalog.dataset_versions WHERE workspace_id=%s AND project_id=%s AND id=%s""",
@@ -80,14 +81,18 @@ def _dataset_cases(c, workspace_id, project_id, dataset_version_id, limit):
     ).fetchone()
     require(data, "NOT_FOUND", "The pinned dataset was not found")
     require(jcs_sha256(data["document"]) == data["sha256"], "HASH_MISMATCH", "Dataset content differs")
-    answers = proven_answers(c, workspace_id, project_id, data)
     bank = data["document"]["bank"]
-    cases = []
     # Locked test cases are kept out of calibration writing, as they are kept out of everything shown before a run.
+    locked = {case["case_id"] for case in data["document"]["cases"] if case.get("split") == "locked_test"}
+    cases = calibration_cases(bank, project_id, locked)[:limit]
+    if len(cases) >= limit:
+        return cases
+    answers = proven_answers(c, workspace_id, project_id, data)
+    included = locked | {case["case_id"] for case in cases}
     for case in data["document"]["cases"]:
         if len(cases) >= limit:
             break
-        if case.get("split") == "locked_test" or case["case_id"] not in answers:
+        if case["case_id"] in included or case["case_id"] not in answers:
             continue
         records = datasets.records(bank["release_id"], case["case_kind"], case["case_id"], bank["revision"])
         cases.append({"case_id": case["case_id"], "facts": records["records"],
