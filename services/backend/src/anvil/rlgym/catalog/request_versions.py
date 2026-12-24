@@ -10,7 +10,8 @@ from anvil.rlgym.catalog import datasets, eval_readiness
 from anvil.rlgym.common import audit, emit, require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.suites import dataset_safety, dataset_suite
-from anvil.rlgym.zen_grading import checks, facts as fact_sources, grader
+from anvil.rlgym.zen_grading import checks, grader
+from anvil.rlgym.zen_grading import facts as fact_sources
 from anvil.rlgym.zen_grading import service as grading
 
 
