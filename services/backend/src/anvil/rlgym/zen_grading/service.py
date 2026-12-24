@@ -18,7 +18,16 @@ from psycopg.types.json import Jsonb
 from anvil.rlgym.catalog import rule_studio_zen
 from anvil.rlgym.common import GymError, audit, require
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.zen_grading import checks, compiler, expressions, facts, grader, library, scenario
+from anvil.rlgym.zen_grading import (
+    checks,
+    compiler,
+    expressions,
+    facts,
+    grader,
+    library,
+    scenario,
+    script_facts,
+)
 
 ADMIN_ACTIONS = ("take-export", "finding", "send-back", "intake", "plan", "plan-from-export", "associate", "disassociate", "move", "approve-plan", "fact-map",
                  "checks", "describe-scenario", "send-data-request", "grade")
@@ -656,17 +665,18 @@ def rule_status_facts(intake, plan, fmap, run_zen, unmapped=frozenset()):
     return apply
 
 
-def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None):
+def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=None):
     """Each case's facts: the map's fields, derivations and Setup values, then its derived facts in dependency order
     (expressions and the library's own definitions). With a party collection named in the map, also once per party.
     `statuses` (rule_status_facts) then sets the facts worked out over the case rules' results, and the derived facts
     are worked out again so those that read them see them."""
     out, resolving = [], []
     collection = fmap.get("party_collection")
+    prepare_script = script_facts.script_compiler(run_zen)
     for case in cases:
         records = case["records"]
         errors = []
-        split = facts.by_party(fmap, intake.catalog, records, errors=errors)
+        split = facts.by_party(fmap, intake.catalog, records, errors=errors, prepare_script=prepare_script)
         if split is not None:  # Studio's form: entries marked party, read on each party's own rows
             case_level, parties = split
             item = {"case_id": case["case_id"], "case_kind": case["case_kind"], "facts": case_level,
@@ -678,14 +688,15 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None):
             out.append(item)
             continue
         item = {"case_id": case["case_id"], "case_kind": case["case_kind"],
-                "facts": facts.case_facts(fmap, intake.catalog, records, errors=errors), "fact_errors": errors}
+                "facts": facts.case_facts(fmap, intake.catalog, records, errors=errors, prepare_script=prepare_script),
+                "fact_errors": errors}
         resolving.append({"facts": item["facts"], "context": {"records": records}})
         parties = (records.get(collection) or []) if collection else []
         if len(parties) > 1:
             item["parties"] = []
             for person in parties:
                 narrowed = {**records, collection: [person]}
-                party_facts = facts.case_facts(fmap, intake.catalog, narrowed)
+                party_facts = facts.case_facts(fmap, intake.catalog, narrowed, prepare_script=prepare_script)
                 item["parties"].append(party_facts)
                 resolving.append({"facts": party_facts, "context": {"records": narrowed}})
         out.append(item)
@@ -700,7 +711,7 @@ def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CO
     rules = {r.key: r for r in intake.rules}
     unmapped = _unmapped(intake, plan, fmap)
     items = _case_inputs(intake, fmap, cases, getattr(run_zen, "expressions", None),
-                         rule_status_facts(intake, plan, fmap, run_zen, unmapped))
+                         rule_status_facts(intake, plan, fmap, run_zen, unmapped), run_zen=run_zen)
     exp = grader.expected(plan, rules, intake.catalog, items, run_zen, many=intake.many, unmapped=set(unmapped))
     for item in items:
         exp[item["case_id"]]["fact_errors"] = item.get("fact_errors") or []
@@ -1615,25 +1626,40 @@ def pending_send_backs(c, ws, after=None):
 
 # --- grading ----------------------------------------------------------------------------------------------
 
+def _environment_rows(trace):
+    """Expose only the public rows kept with this episode under the fact-expression collection names."""
+    rows = (trace or {}).get("end_snapshot") or {}
+    return {
+        "env__" + name.removeprefix("env__").removeprefix("env."): collection
+        for name, collection in rows.items() if isinstance(collection, list)
+    }
+
+
 def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, judge=None, efficiency=None,
                   critical_failures=()):
     """Grade one finished episode: expected from the tables on the case facts (plus the run's own evidence),
     then the agent's records item by item, rolled up by grade_v4_case. A rule whose facts have no source in the
     fact map is not scored."""
     rules = {r.key: r for r in intake.rules}
-    item = _case_inputs(intake, fmap, [case], getattr(run_zen, "expressions", None),
-                        rule_status_facts(intake, plan, fmap, run_zen, _unmapped(intake, plan, fmap)))[0]
-    episode = facts.episode_facts(fmap, intake.catalog, records_by_step, trace)
-    # Run facts written as expressions (e.g. hours between two trace events) see the run and the case's facts.
-    run_item = {"facts": {**item["facts"], **episode}, "context": {"trace": trace or {}, "steps": records_by_step or {}}}
-    facts.resolve({**fmap, "facts": {k: v for k, v in (fmap.get("facts") or {}).items()
-                                     if (intake.catalog.get(k) or {}).get("availability") == "episode_evidence"}},
+    entries = fmap.get("facts") or {}
+    episode_entries = {k: v for k, v in entries.items()
+                       if (intake.catalog.get(k) or {}).get("availability") == "episode_evidence"}
+    case_map = {**fmap, "facts": {k: v for k, v in entries.items() if k not in episode_entries}}
+    item = _case_inputs(intake, case_map, [case], getattr(run_zen, "expressions", None),
+                        rule_status_facts(intake, plan, fmap, run_zen, _unmapped(intake, plan, fmap)), run_zen=run_zen)[0]
+    env_rows = _environment_rows(trace)
+    episode = facts.episode_facts(fmap, intake.catalog, records_by_step, trace, env_rows=env_rows,
+                                  case_facts=item["facts"])
+    context = {**env_rows, "trace": trace or {}, "steps": records_by_step or {},
+               "records": {**case["records"], **env_rows}}
+    run_item = {"facts": {**item["facts"], **episode}, "context": context}
+    facts.resolve({**fmap, "facts": episode_entries},
                   intake.catalog, [run_item], evaluate=getattr(run_zen, "expressions", None))
-    item["episode"] = {k: v for k, v in run_item["facts"].items() if k not in item["facts"] or k in episode}
+    item["episode"] = {k: v for k, v in run_item["facts"].items() if k in episode_entries}
     exp = grader.expected(plan, rules, intake.catalog, [item], run_zen, many=intake.many,
                           unmapped=set(_unmapped(intake, plan, fmap)))[case["case_id"]]
     rolled = grader.grade_case(plan, rules, exp, records_by_step, judge=judge, efficiency=efficiency,
-                               case_kind=case["case_kind"], critical_failures=critical_failures)
+                               case_kind=case["case_kind"], critical_failures=critical_failures, env_rows=env_rows)
     rolled["expected"] = exp
     return rolled
 
@@ -1760,7 +1786,7 @@ def library_judge(c, ws, project, plan, agent_family, clients, configured, *, ru
     names = {str(s["key"]): s.get("name") or str(s["key"]) for s in plan["steps"]}
     settled = settled or {}
 
-    def score(step, record, points):
+    def score(step, record, points, *, env_rows=None):
         listed = [{"id": p["rule"], "text": p["point"].strip(), "rule": p["rule"]} for p in points]
         decided = {p["rule"]: settled[(step, p["rule"])] for p in points if (step, p["rule"]) in settled}
         scored_by = {"sme_settled": sorted(decided)} if decided else {}
@@ -1768,10 +1794,15 @@ def library_judge(c, ws, project, plan, agent_family, clients, configured, *, ru
             version = calibrated_version(c, ws, project, names[step], listed)
             if version is None:
                 return None
+            evidence = _record_text(record)
+            if env_rows:
+                rows = json.dumps(env_rows, sort_keys=True, ensure_ascii=False)
+                # The rows are quotable episode evidence inside the existing untrusted agent-text block.
+                evidence += "\n\nRecorded environment rows:\n" + rows.replace("<", "\\u003c").replace(">", "\\u003e")
             try:
                 with c.transaction():
                     row = cal.score_step(c, ws, version, {**(run_ref or {}), "step": names[step]},
-                                         _record_text(record), agent_family, clients, configured)
+                                         evidence, agent_family, clients, configured)
             except Exception:  # noqa: BLE001 - the judge did not answer: the step waits for it, nothing is guessed
                 return None
             verdicts = row["result"]["actual"]
