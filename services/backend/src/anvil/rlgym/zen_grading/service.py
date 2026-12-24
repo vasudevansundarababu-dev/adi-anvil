@@ -1938,8 +1938,10 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
     pin = library_pin(ctx.c, ctx.ws, run["suite_version_id"])
     if pin is None or base.get("error"):
         return None
-    from anvil.rlgym.catalog import bank_snapshot
+    from anvil.rlgym.catalog import bank_snapshot, case_scope
+    from anvil.rlgym.catalog.datasets import snapshot_pin
     from anvil.rlgym.suite_runs.safety import safety_case
+    from anvil.rlgym.zen_grading import run_facts
 
     pins = run["pins"]
     safety_pin = (safety_case(pins.get("trust_and_safety"), episode["case_id"])
@@ -1949,18 +1951,26 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
     plan_row = _by_id(ctx.c, ctx.ws, "zen_plans", pin["plan_id"])
     lib = _by_id(ctx.c, ctx.ws, "zen_libraries", plan_row["library_id"])
     fmap = _by_id(ctx.c, ctx.ws, "zen_fact_maps", pin["fact_map_id"])
-    pinned_case = safety_pin or next((c for c in (pins.get("cases") or []) if c.get("case_id") == episode["case_id"]),
-                       {"case_id": episode["case_id"], "case_kind": episode["case_kind"]})
-    from anvil.rlgym.catalog.datasets import snapshot_pin
-
-    if load_case is None and snapshot_pin(bank):
+    pinned_case = safety_pin or next(
+        (case for case in pins.get("cases", []) if case["case_id"] == episode["case_id"]), None,
+    )
+    require(pinned_case is not None or load_case is not None, "CONTENT_BLOCKED",
+            "This episode has no pinned case for fact grading")
+    pinned_case = pinned_case or {"case_id": episode["case_id"], "case_kind": episode["case_kind"]}
+    if snapshot_pin(bank):
+        scope = case_scope.for_case(ctx.c, ctx.ws, pins, pinned_case, pins["_template"])
         require(isinstance((transcript or {}).get("scoped_case_records"), dict),
                 "CONTENT_BLOCKED", "This episode has no sealed fact records from its restored bank")
         case = {"case_id": episode["case_id"], "case_kind": episode["case_kind"],
-                "records": transcript["scoped_case_records"]}
+                "records": run_facts.project_records(transcript["scoped_case_records"], scope)}
+        transcript = {**transcript, "scoped_case_records": case["records"]}
+    elif load_case is None:
+        case_scope.requires_scoped_service(ctx.c, ctx.ws, pins, pinned_case)
+        scope = case_scope.fields(pins["_template"])
+        case = _bank_case(bank["release_id"], pinned_case, bank.get("revision"))
+        case["records"] = run_facts.project_records(case["records"], scope, collections=True)
     else:
-        case = (load_case or (lambda c: _bank_case(bank["release_id"], c, bank.get("revision"))))(
-            {**pinned_case, "case_kind": episode["case_kind"]})
+        case = load_case({**pinned_case, "case_kind": episode["case_kind"]})
     judge = None
     if not deterministic_only:
         settled = {(r["step"], r["rule_key"]): r["met"] for r in ctx.c.execute(

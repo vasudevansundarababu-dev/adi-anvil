@@ -1,13 +1,14 @@
 """A-501 binds an exact approved revision and limits the restored fact reads."""
 
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from anvil.rlgym.catalog import case_scope
+from anvil.rlgym.catalog import bank_snapshot, case_scope
 from anvil.rlgym.common import GymError
 from anvil.rlgym.runs import content
-from anvil.rlgym.zen_grading import run_facts
+from anvil.rlgym.zen_grading import run_facts, service
 
 TEMPLATE = {"steps": [{"reads": ["env.form.answer", "public.customer.name"]},
                       {"reads": ["env.form.date", "env.form.answer"]}]}
@@ -62,3 +63,47 @@ def test_a501_reset_requires_a_scope_echo_even_for_empty_scope():
     with pytest.raises(GymError, match="read_scope"):
         content.check_echo(sent, {"content": {}})
     assert content.check_echo(sent, {"content": {"read_scope_sha256": sent["read_scope"]}}) == sent
+
+
+@pytest.mark.parametrize("snapshot, selection", [(True, ["env.form"]), (True, []), (False, None)])
+def test_a505_run_grading_uses_only_records_in_the_pinned_scope(monkeypatch, snapshot, selection):
+    episode = {"id": "episode", "case_id": "case", "case_kind": "kind"}
+    pinned_case = {"case_id": "case", "case_kind": "kind"}
+    bank = {"release_id": "release", "revision": 2}
+    if snapshot:
+        pinned_case.update(task_id="task", task_revision=3)
+        bank.update(snapshot_artifact_ref="fixture", snapshot_manifest_sha256="a" * 64)
+
+    records = {
+        "form": [{"answer": "in scope", "internal": "out of scope"}],
+        "public__customer": [{"name": "outside the selected record kinds"}],
+        "other": [{"answer": "outside the template"}],
+    }
+    legacy_read = Mock(return_value={**pinned_case, "records": records})
+    approved = Mock(return_value={("task", 3): {"scopeRecordKinds": selection}})
+    grade = Mock(return_value={})
+    monkeypatch.setattr(bank_snapshot, "verify", Mock(return_value={"cases": {}}))
+    monkeypatch.setattr(case_scope, "approved_tasks", approved)
+    monkeypatch.setattr(service, "library_pin", lambda *_: {"plan_id": "plan", "fact_map_id": "map"})
+    monkeypatch.setattr(service, "_by_id", lambda *_: {"library_id": "library", "plan": {}, "fact_map": {}})
+    monkeypatch.setattr(service, "_bank_case", legacy_read)
+    monkeypatch.setattr(service, "_intake", Mock())
+    monkeypatch.setattr(service, "grade_episode", grade)
+    monkeypatch.setattr(service, "_store_grading", Mock())
+    monkeypatch.setattr(service, "official", Mock())
+
+    pins = {"_template": TEMPLATE, "bank": bank, "cases": [pinned_case],
+            "project": {"id": "project", "export_sha256": "approved-export"}}
+    run = {"suite_version_id": "suite", "project_id": "project", "pins": pins}
+    trace = {"scoped_case_records": records} if snapshot else {}
+    service.run_result(SimpleNamespace(c=None, ws="workspace"), run, episode, trace, {}, None, {}, {},
+                       deterministic_only=True, run_zen=Mock())
+
+    assert grade.call_args.args[3]["records"] == ({"form": [{"answer": "in scope"}]} if selection != [] else {})
+    if snapshot:
+        approved.assert_called_once_with(None, "workspace", "project", "approved-export")
+        legacy_read.assert_not_called()
+        assert grade.call_args.args[5]["scoped_case_records"] == grade.call_args.args[3]["records"]
+    else:
+        approved.assert_not_called()
+        legacy_read.assert_called_once_with("release", pinned_case, 2)

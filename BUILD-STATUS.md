@@ -1,5 +1,17 @@
 # Build status
 
+## Fact builder case Scope · A-505
+
+RL Gym reapplies the case's approved Scope at grading, including when grading
+from sealed episode records. The fact capture uses the restored environment's
+scoped reader. For legacy publications without authored Scope, grading projects
+the case records to the pinned template's reads.
+
+The complete offline unit run added three passing fixtures and matched every
+failure on the base under the same service restrictions. Web type-check passed
+and web tests matched the two known failures. The operator checkpoint records
+the Studio build record, owner actions and verification limits.
+
 ## Phase C bank environment · A-481
 
 The local image build records all 98 curated operation IDs. The 50 added operations passed the
