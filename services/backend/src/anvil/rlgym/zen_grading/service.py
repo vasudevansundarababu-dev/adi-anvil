@@ -1918,6 +1918,18 @@ def official(rolled, base, pin, plan_row):
             "rows": rows, "judge_efficiency": base.get("judge_efficiency", {})}
 
 
+def read_run_case(c, ws, suite_version_id, bridge, generation, scope):
+    from anvil.rlgym.zen_grading import run_facts
+
+    pin = library_pin(c, ws, suite_version_id)
+    if pin is None:
+        return None
+    plan = _by_id(c, ws, "zen_plans", pin["plan_id"])
+    fmap = _by_id(c, ws, "zen_fact_maps", pin["fact_map_id"])["fact_map"]
+    intake = _intake(_by_id(c, ws, "zen_libraries", plan["library_id"]))
+    return run_facts.load(bridge, generation, scope, fmap, intake.catalog, needed_facts(intake, plan["plan"], fmap))
+
+
 def run_result(ctx, run, episode, transcript, base, agent_family, clients, configured, *, version=1, run_zen=None,
                load_case=None, deterministic_only=False):
     """Grade a played episode from the bank's library with the eval plan and fact map the run's suite pinned, keep it,
@@ -1939,8 +1951,16 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
     fmap = _by_id(ctx.c, ctx.ws, "zen_fact_maps", pin["fact_map_id"])
     pinned_case = safety_pin or next((c for c in (pins.get("cases") or []) if c.get("case_id") == episode["case_id"]),
                        {"case_id": episode["case_id"], "case_kind": episode["case_kind"]})
-    case = (load_case or (lambda c: _bank_case(bank["release_id"], c, bank.get("revision"))))(
-        {**pinned_case, "case_kind": episode["case_kind"]})
+    from anvil.rlgym.catalog.datasets import snapshot_pin
+
+    if load_case is None and snapshot_pin(bank):
+        require(isinstance((transcript or {}).get("scoped_case_records"), dict),
+                "CONTENT_BLOCKED", "This episode has no sealed fact records from its restored bank")
+        case = {"case_id": episode["case_id"], "case_kind": episode["case_kind"],
+                "records": transcript["scoped_case_records"]}
+    else:
+        case = (load_case or (lambda c: _bank_case(bank["release_id"], c, bank.get("revision"))))(
+            {**pinned_case, "case_kind": episode["case_kind"]})
     judge = None
     if not deterministic_only:
         settled = {(r["step"], r["rule_key"]): r["met"] for r in ctx.c.execute(

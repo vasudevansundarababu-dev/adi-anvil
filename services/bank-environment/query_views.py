@@ -45,17 +45,29 @@ def schema_for(bank, table=None):
     for entity in entities:
         if table is not None and table not in {entity["name"], f"{entity['schema']}.{entity['table']}"}:
             continue
+        allowed = bank.allowed_columns(f"{entity['schema']}.{entity['table']}")
         fields = [field for field in entity["fields"]
-                  if not field["name"].startswith("truth_")
+                  if (allowed is None or field["name"] in allowed)
+                  and not field["name"].startswith("truth_")
                   and field.get("visibility") not in {"private_reference", "private_rubric"}]
+        if not fields:
+            continue
+        primary = entity["primary_key"]
+        if allowed is not None:
+            if isinstance(primary, str):
+                primary = primary if primary in allowed else None
+            else:
+                primary = [key for key in primary if key in allowed]
         result.append({"table": entity["name"], "schema": entity["schema"], "source": entity["table"],
-                       "columns": fields, "primary_key": entity["primary_key"]})
+                       "columns": fields, "primary_key": primary})
     if table is not None and not result:
         raise Refused("unknown_query_table")
     return result
 
 
-def scoped_rows(bank, requested):
+def scoped_rows(bank, requested, *, grading=False):
+    requested = set(requested)
+    bank.require_reads(tables=requested)
     reader = BankReads(bank)
     seen = {}
     for name in bank.entities:
@@ -68,17 +80,64 @@ def scoped_rows(bank, requested):
                 row if not bank.restricted(name, row) else {
                     key: row[key] for key in ("kind", "dated_on", "evidence_id", "access_scope") if key in row
                 }
-                for row in bank.collection(name) if bank.visible(row)
+                for row in bank.collection(name) if bank.visible(row) and (not grading or not bank.restricted(name, row))
             ]
     if bank.api is None:
         return seen
     selectors = {"case_id": bank.case_id, "party_id": reader.subject,
                  "application_id": bank.scope.get("application_id")}
+    # The core client API returns the client and its organization details in one
+    # reply. Do not call the optional tables and satellites of the curated tool
+    # when only these core fields are requested.
+    client_tables = {"public.m_client", "public.m_client_non_person"} & requested
+    if client_tables and bank.read_scope is not None:
+        for table in client_tables:
+            seen[table] = {}
+        for party in sorted(reader.parties()):
+            try:
+                columns = reader.client_columns(reader.client(party), party)
+            except Refused:
+                continue
+            except (URLError, TimeoutError):
+                raise Refused("isolated_bank_read_failed") from None
+            for table in client_tables:
+                row = columns[table]
+                key = json.dumps(row, sort_keys=True, default=str)
+                seen[table][key] = row
     # Use the same joins as the case tools. The SQL engine receives no API handle or database connection.
     for name, (tool, binding) in bank.catalog.items():
         if binding is None:
             continue
         mapping = binding[2]
+        if isinstance(mapping, tuple) and len(mapping) == 3 and bank.read_scope is not None:
+            table, namespace, filters = mapping
+            qualified = f"{namespace}.{table}"
+            if qualified not in requested or qualified in seen:
+                continue
+            matching = schema_for(bank, qualified)
+            columns = {field["name"]: {**field, "x-source": f"{qualified}.{field['name']}"}
+                       for field in matching[0]["columns"]}
+            output = {"properties": {"items": {"items": {"properties": columns}}}}
+            rows = {}
+            if "client_id=eq.{client_id}" in filters and reader.subject:
+                page = 1
+                while page:
+                    reply = bank.read_satellite(table, namespace, filters, output,
+                                                {"party_id": reader.subject, "page": page})
+                    for row in reply["records"]:
+                        rows[json.dumps(row, sort_keys=True, default=str)] = row
+                    page = reply.get("next_page")
+            else:
+                identity = next((entity["primary_key"] for entity in bank_entities()
+                                 if entity["schema"] == namespace and entity["table"] == table), [])
+                if isinstance(identity, list):
+                    identity = identity[0] if len(identity) == 1 else None
+                if identity:
+                    for ref in sorted(reader.refs(table, qualified)):
+                        for row in reader.satellite(namespace, table, [reader.eq(identity, ref)], order=identity):
+                            rows[json.dumps(row, sort_keys=True, default=str)] = row
+            seen[qualified] = rows
+            continue
         if isinstance(mapping, tuple) and len(mapping) == 2:
             table, parent = mapping
             qualified = f"public.{table}"
@@ -106,30 +165,58 @@ def scoped_rows(bank, requested):
             continue
         if not isinstance(mapping, dict):
             continue
-        if requested.isdisjoint(mapping["tables"].split(" ; ")):
+        tables = set(mapping["tables"].split(" ; "))
+        if requested.isdisjoint(tables - client_tables if bank.read_scope is not None else tables):
             continue
         args = {param["name"]: selectors[param["name"]] for param in tool["parameters"]
                 if param["name"] in selectors and selectors[param["name"]] is not None}
         try:
+            bank.require_reads(tables=tables - {"env.case_record"})
             sources = getattr(reader, READERS[name])(mapping, args)
         except (KeyError, URLError, TimeoutError, Refused):
             # A query may still use the other sources if a dataset does not carry this optional table.
             continue
+        if bank.read_scope is not None:
+            for table in tables & requested:
+                if not table.startswith("env."):
+                    seen.setdefault(table, {})
         for frame in sources:
             for table, row in frame.items():
-                if not table.startswith("env.") and table in requested and row:
+                if (not table.startswith("env.") and table in requested and row
+                        and (bank.read_scope is None or table not in client_tables)):
                     key = json.dumps(row, sort_keys=True, default=str)
                     seen.setdefault(table, {})[key] = row
     return {table: list(rows.values()) if isinstance(rows, dict) else rows for table, rows in seen.items()}
 
 
-def views_for(bank, schema, rows):
+def fact_records(bank, fields):
+    """Fetch authorized source rows for grading before the episode can write."""
+    if not isinstance(fields, list) or not all(isinstance(path, str) for path in fields):
+        raise Refused("invalid_read_scope")
+    bank.require_reads(paths=fields)
+    known = {f"{info['schema']}.{info['source']}.{column['name']}"
+             for info in schema_for(bank) for column in info["columns"]}
+    if not set(fields) <= known:
+        raise Refused("unknown_fact_field")
+    requested = {}
+    for path in fields:
+        table, column = path.rsplit(".", 1)
+        requested.setdefault(table, set()).add(column)
+    rows = scoped_rows(bank, requested, grading=True)
+    if requested.keys() - rows.keys():
+        raise Refused("scoped_fact_source_unavailable")
+    return {table: [{key: value for key, value in row.items() if key in columns}
+                    for row in rows[table]]
+            for table, columns in requested.items()}
+
+
+def views_for(bank, schema, rows, *, evidence=True):
     views = []
     for info in schema:
         columns = [(field["name"], field["type"]) for field in info["columns"]]
         source = rows.get(f"{info['schema']}.{info['source']}", ())
         access = {}
-        if info["source"] == "evidence_item" and info["schema"] == "env":
+        if evidence and info["source"] == "evidence_item" and info["schema"] == "env":
             access = {"restricted": [bank.restricted("evidence_item", row) for row in source],
                       "key": "evidence_id", "scope": "access_scope",
                       "shown": frozenset({"kind", "dated_on", "evidence_id", "access_scope"})}
@@ -147,11 +234,17 @@ def run_query(bank, arguments):
     now = bank.clock.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     try:
         # Let SQLite resolve names and CTEs with empty views before any backing source is called.
-        result = sqlquery.run(views_for(bank, schema, {}), sql, max_rows=200, timeout_ms=2000, now_utc=now)
+        result = sqlquery.run(views_for(bank, schema, {}, evidence=bank.read_scope is None), sql,
+                              max_rows=200, timeout_ms=2000, now_utc=now)
         requested = {f"{row['schema']}.{row['source']}" for row in schema if row["table"] in result.tables}
         if requested:
             scoped = scoped_rows(bank, requested)
+            columns = result.columns
             result = sqlquery.run(views_for(bank, schema, scoped), sql, max_rows=200, timeout_ms=2000, now_utc=now)
+            if bank.read_scope is not None and result.columns != columns:
+                # The legacy evidence view can append a synthetic restriction flag
+                # on SELECT *. It is not a template field.
+                raise Refused("outside_task_scope")
     except sqlquery.QueryError as error:
         raise Refused(error.code) from None
     if result.denied:

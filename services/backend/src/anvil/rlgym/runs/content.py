@@ -54,6 +54,7 @@ RESET_PARTS = (
     "clock",
     "refuse",
     "procedure",
+    "read_scope",
 )
 # D-103 (engine 1.5.0): the case's procedure names, per list. An acting tool's `choices` names the list an argument takes
 # (case.decide's decision takes `decisions`), and the engine refuses a name outside the list sent for that case. Only
@@ -132,6 +133,7 @@ def reset_content(
     refuse=None,
     library_revision=None,
     procedure=None,
+    read_scope=None,
 ):
     """The reset's `content` block from verified envelopes (spec, case, profiles, library revision), the case's script
     and clock, the template's authority refusals (`refuse`, sent for every case) and (D-103) its procedure names.
@@ -158,7 +160,7 @@ def reset_content(
         ]
         sent["profiles"] = [p["sha256"] for p in profiles]
     for name, value in (
-        ("script", script), ("clock", clock), ("refuse", refuse), ("procedure", procedure)
+        ("script", script), ("clock", clock), ("refuse", refuse), ("procedure", procedure), ("read_scope", read_scope)
     ):
         if value is not None:
             content[name] = value
@@ -849,7 +851,7 @@ def dataset_episode_pin(c, workspace, manifest, case_id, *, safety_case=None):
 def load_dataset_episode(c, workspace, manifest, case_id, template=None, *, binding=None, safety_case=None):
     """Read a case at the suite's immutable bank revision immediately before resetting. `template`: the suite's own
     procedure, whose names go with the reset (D-103)."""
-    from anvil.rlgym.catalog import bank_snapshot, datasets, registry
+    from anvil.rlgym.catalog import bank_snapshot, case_scope, datasets, registry
     from anvil.rlgym.common import require
     from anvil.rlgym.plugins.contract import jcs_sha256
 
@@ -866,8 +868,13 @@ def load_dataset_episode(c, workspace, manifest, case_id, template=None, *, bind
     spec = (registered or {}).get("spec")
     require(spec and jcs_sha256(spec) == env["spec_sha256"], "CONTENT_BLOCKED",
             "The registered environment spec failed verification")
+    scope = None
+    if datasets.snapshot_pin(bank):
+        scope = case_scope.for_case(c, workspace, pin["suite"], case, template or {})
+    else:
+        case_scope.requires_scoped_service(c, workspace, pin["suite"], case)
     payload = datasets.records(bank["release_id"], case["case_kind"], case_id, revision)
-    return dataset_reset(env, spec, payload, case_id, pin["version"], revision, template)
+    return dataset_reset(env, spec, payload, case_id, pin["version"], revision, template, read_scope=scope)
 
 
 def dataset_case_body(spec, payload, case_id):
@@ -898,7 +905,7 @@ def procedure_names(spec, template):
     }
 
 
-def dataset_reset(env, spec, payload, case_id, version, bank_revision, template=None):
+def dataset_reset(env, spec, payload, case_id, version, bank_revision, template=None, *, read_scope=None):
     """Build the same reset for a dataset episode and its independent scripted check. With the case's `template`, its
     procedure names go with the reset (D-103), so the environment version itself names no template's."""
     from anvil.rlgym.common import require
@@ -916,6 +923,16 @@ def dataset_reset(env, spec, payload, case_id, version, bank_revision, template=
         if timestamp and zone:
             local = datetime.fromisoformat(timestamp).astimezone(ZoneInfo(zone)).replace(tzinfo=None)
             clock = {"now": local.isoformat(timespec="seconds"), "time_zone": zone}
+    if read_scope is not None:
+        allowed = {}
+        for path in read_scope:
+            schema, name, column = path.split(".")
+            if schema == "env":
+                allowed.setdefault(name, set()).add(column)
+        case_body["collections"] = {
+            name: [{key: value for key, value in row.items() if key in allowed[name]} for row in rows]
+            for name, rows in case_body["collections"].items() if name in allowed
+        }
     return reset_content(
         {"id": env["id"], "version": env["version"], "sha256": env["spec_sha256"], "body": spec},
         {"id": case_id, "version": version, "sha256": jcs_sha256(case_body), "body": case_body},
@@ -923,4 +940,5 @@ def dataset_reset(env, spec, payload, case_id, version, bank_revision, template=
         if profile else None,
         clock=clock,
         procedure=procedure_names(spec, template),
+        read_scope=read_scope,
     )

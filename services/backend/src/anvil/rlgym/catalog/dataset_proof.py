@@ -79,9 +79,12 @@ def rules(ctx, project, *, spec=None, judgment_refs=None):
     return export, approved, gaps, scopes
 
 
-def _facts(collections, subject):
+def _facts(collections, subject, *, scoped=False):
     root = subject["collection"]
     roots = [row for row in collections.get(root, []) if row.get(subject["id_field"]) == subject["id"]]
+    if not roots and scoped:
+        # The reset validates the subject identity independently of its readable columns.
+        roots = collections.get(root) or [{}]
     require(len(roots) == 1, "CONTENT_BLOCKED", "The case subject was not found in the evidence")
     facts = {**roots[0], root: roots[0]}
     for name, rows in collections.items():
@@ -245,13 +248,13 @@ def _reference_evidence(bridge, spec, block, sent):
 def _ordered(rows, spec):
     keys = {entry["name"]: entry["primary_key"] for entry in spec["schema"]["collections"]}
     return {
-        name: sorted(records, key=lambda row: jcs_sha256([row[key] for key in keys[name]]))
+        name: sorted(records, key=lambda row: jcs_sha256([row.get(key) for key in keys[name]]))
         for name, records in rows.items()
     }
 
 
-def case_facts(body, spec):
-    return _facts(_ordered(body["collections"], spec), body["subject"])
+def case_facts(body, spec, *, scoped=False):
+    return _facts(_ordered(body["collections"], spec), body["subject"], scoped=scoped)
 
 
 def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress=lambda *_: None, procedure=None, *,
@@ -267,7 +270,7 @@ def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress
         if not failures and not any(kind in scopes[ref] for ref in approved):
             failures["rules"] = "No approved deterministic rule settles this case"
         entries[case_id] = {"case_id": case_id, "answers": {}, "failures": failures}
-        bank_facts[case_id] = case_facts(block["case"]["body"], spec)
+        bank_facts[case_id] = case_facts(block["case"]["body"], spec, scoped="read_scope" in block)
     for ref, rule in approved.items():
         answers, failed = _evaluate(rule, {
             case_id: facts for case_id, facts in bank_facts.items() if kinds[case_id] in scopes[ref]
@@ -293,7 +296,7 @@ def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress
                 continue
             try:
                 rows, calls, play, generation = _reference_evidence(bridge, spec, block, sent)
-                observed[case_id] = _facts(rows, block["case"]["body"]["subject"])
+                observed[case_id] = _facts(rows, block["case"]["body"]["subject"], scoped="read_scope" in block)
                 transcripts[case_id] = {"loaded": sent, "calls": calls}
             except GymError as error:
                 entry["failures"]["environment"] = error.message
@@ -383,17 +386,22 @@ def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, co
     export, approved, gaps, scopes = rules(ctx, project, spec=spec, judgment_refs=judgment_refs)
     inputs, unavailable = [], []
     # D-103: the reference play's resets carry the procedure's own names, as the suite's episodes do.
+    from anvil.rlgym.catalog import case_scope
     from anvil.rlgym.suite_runs.service import grading_template
 
     template = grading_template(compiled) if compiled is not None else None
+    suite_project = {"project": {"id": project, "export_sha256": export}}
     for case in document["cases"]:
         case_id = case["case_id"]
         try:
+            if not guard:
+                case_scope.requires_scoped_service(ctx.c, ctx.ws, suite_project, case)
+            scope = case_scope.for_case(ctx.c, ctx.ws, suite_project, case, template or {}) if guard else None
             payload = datasets.records(bank["release_id"], case["case_kind"], case_id, bank["revision"])
             if guard:
                 guard.require_response(payload)
             inputs.append((case_id, case["case_kind"], *content.dataset_reset(
-                environment, spec, payload, case_id, data["version"], bank["revision"], template,
+                environment, spec, payload, case_id, data["version"], bank["revision"], template, read_scope=scope,
             )))
         except GymError as error:
             unavailable.append({"case_id": case_id, "answers": {}, "failures": {"bank": error.message}})

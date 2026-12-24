@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from content_hash import content_sha256
 from fineract import Fineract, check_gl
-from query_views import library_rows, run_query, schema_for
+from query_views import fact_records, library_rows, run_query, schema_for
 from reads import BankReads, Refused
 from routing import read_mapping, route_for, scope_field
 
@@ -61,6 +61,7 @@ class Bank:
         self.generation = 0
         self.episode = None
         self.spec = None
+        self.read_scope = None
         self.rows = sqlite3.connect(":memory:")
         self.rows.execute("CREATE TABLE records (collection TEXT, body TEXT)")
         if config:
@@ -114,7 +115,7 @@ class Bank:
                 echo[name] = [content_sha256(profile["body"]) for profile in value]
                 if echo[name] != [profile["sha256"] for profile in value]:
                     raise Refused("profile_digest_mismatch")
-            elif name in {"clock", "procedure", "refuse"}:
+            elif name in {"clock", "procedure", "refuse", "read_scope"}:
                 echo[name] = content_sha256(value)
             else:
                 raise Refused("unsupported_reset_member")
@@ -143,6 +144,15 @@ class Bank:
                 (name, json.dumps({**record, "case_id": case_id}))
                 for name, records in case["collections"].items() for record in records
             ])
+        paths = content.get("read_scope")
+        if "read_scope" in content and (
+            not isinstance(paths, list) or not all(
+                isinstance(path, str) and re.fullmatch(r"[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+", path)
+                for path in paths
+            )
+        ):
+            raise Refused("invalid_read_scope")
+        self.read_scope = None if paths is None else frozenset(paths)
         self.scope = {"case_id": case_id}
         source = self.collection("case")
         if len(source) != 1:
@@ -167,6 +177,54 @@ class Bank:
         return {"observation": {**self.ready(), "reset_generation": self.generation,
                                 "episode_id": self.episode},
                 "content": {f"{name}_sha256": value for name, value in echo.items()}}
+
+    def allowed_columns(self, table):
+        if self.read_scope is None:
+            return None
+        return {path.rsplit(".", 1)[1] for path in self.read_scope if path.rsplit(".", 1)[0] == table}
+
+    def require_reads(self, *, tables=(), paths=()):
+        if self.read_scope is None:
+            return
+        if any(not self.allowed_columns(table) for table in tables) or not set(paths) <= self.read_scope:
+            raise Refused("outside_task_scope")
+
+    def require_tool_scope(self, tool, binding):
+        method, name, route = binding
+        if self.read_scope is None or route in (
+            "environment POST /data/query", "environment GET /data/schema?table=",
+        ):
+            return
+        tables = set()
+        if isinstance(route, dict):
+            tables.update(route["tables"].split(" ; "))
+        elif isinstance(route, tuple):
+            tables.add(f"{route[1] if len(route) == 3 else 'public'}.{route[0]}")
+        elif name and method == "GET":
+            tables.add(f"env.{name}")
+            if name == "report":
+                tables.add("env.approval_record")
+        elif isinstance(route, str) and route.startswith("environment GET /library/"):
+            tables.add("env.library_" + route.split("/library/", 1)[1].split("?", 1)[0])
+        elif route == "environment POST /screening/name":
+            tables.add("compliance.watchlist_entry")
+        elif isinstance(route, str) and route.startswith("responder POST /checks/"):
+            kind = route.split("/checks/", 1)[1].split()[0]
+            tables.add("public." + {
+                "screening": "dt_screening_hit", "identity": "dt_kyc_check", "registry": "dt_ownership_link",
+            }[kind])
+        properties = tool["output_schema"].get("properties", {})
+        if "items" in properties:
+            properties = properties["items"].get("items", {}).get("properties", {})
+        paths = {
+            item.get("x-source", f"env.{name}.{key}" if name else "")
+            for key, item in properties.items()
+        }
+        paths = {path for path in paths if re.fullmatch(r"\w+\.\w+\.\w+", path)}
+        if method == "GET" or tables:
+            # Case links are authorization metadata unless a tool actually returns their fields.
+            tables.discard("env.case_record")
+            self.require_reads(tables=tables, paths=paths)
 
     def collection(self, name):
         field = scope_field(name)
@@ -240,6 +298,7 @@ class Bank:
                 raise Refused("invalid_tool_arguments")
             if "enum" in field and value not in field["enum"]:
                 raise Refused("invalid_tool_arguments")
+        self.require_tool_scope(tool, binding)
         if "case_id" in arguments and arguments["case_id"] != self.case_id:
             raise Refused("outside_task_scope")
         method, name, route = binding
@@ -500,6 +559,11 @@ class Bank:
             keys = {field["name"]: field for field in item["fields"]
                     if field.get("visibility") not in ("private_reference", "private_rubric")}
             name = item["name"]
+            columns = self.allowed_columns(f"env.{name}")
+            if columns is not None:
+                keys = {key: value for key, value in keys.items() if key in columns}
+                if not keys:
+                    continue
             collections[name] = [
                 self.project(name, row, {"properties": keys}) for row in self.collection(name) if self.visible(row)
             ]
@@ -540,6 +604,10 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if self.path == "/reset":
                 self.respond(200, bank.reset(data["content"]))
+            elif self.path == "/fact-records":
+                if bank.spec is None or bank.read_scope is None or data.get("generation") != bank.generation:
+                    raise Refused("wrong_reset_generation")
+                self.respond(200, {"records": fact_records(bank, data["fields"])})
             elif self.path == "/step":
                 self.respond(200, bank.step(data))
             else:
