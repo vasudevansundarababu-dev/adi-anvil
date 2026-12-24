@@ -665,7 +665,7 @@ def rule_status_facts(intake, plan, fmap, run_zen, unmapped=frozenset()):
     return apply
 
 
-def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=None):
+def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=None, labels_document=None):
     """Each case's facts: the map's fields, derivations and Setup values, then its derived facts in dependency order
     (expressions and the library's own definitions). With a party collection named in the map, also once per party.
     `statuses` (rule_status_facts) then sets the facts worked out over the case rules' results, and the derived facts
@@ -676,7 +676,9 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
     for case in cases:
         records = case["records"]
         errors = []
-        split = facts.by_party(fmap, intake.catalog, records, errors=errors, prepare_script=prepare_script)
+        case_labels = ((labels_document or {}).get("cases") or {}).get(case["case_id"], {}).get("labels")
+        split = facts.by_party(fmap, intake.catalog, records, errors=errors, prepare_script=prepare_script,
+                               case_labels=case_labels)
         if split is not None:  # Studio's form: entries marked party, read on each party's own rows
             case_level, parties = split
             item = {"case_id": case["case_id"], "case_kind": case["case_kind"], "facts": case_level,
@@ -688,7 +690,8 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
             out.append(item)
             continue
         item = {"case_id": case["case_id"], "case_kind": case["case_kind"],
-                "facts": facts.case_facts(fmap, intake.catalog, records, errors=errors, prepare_script=prepare_script),
+                "facts": facts.case_facts(fmap, intake.catalog, records, errors=errors, prepare_script=prepare_script,
+                                          case_labels=case_labels),
                 "fact_errors": errors}
         resolving.append({"facts": item["facts"], "context": {"records": records}})
         parties = (records.get(collection) or []) if collection else []
@@ -696,7 +699,8 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
             item["parties"] = []
             for person in parties:
                 narrowed = {**records, collection: [person]}
-                party_facts = facts.case_facts(fmap, intake.catalog, narrowed, prepare_script=prepare_script)
+                party_facts = facts.case_facts(fmap, intake.catalog, narrowed, prepare_script=prepare_script,
+                                               case_labels=case_labels)
                 item["parties"].append(party_facts)
                 resolving.append({"facts": party_facts, "context": {"records": narrowed}})
         out.append(item)
@@ -706,12 +710,13 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
     return out
 
 
-def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CONSTANT_LIMIT):
+def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CONSTANT_LIMIT, *, labels_document=None):
     """Solvability, row coverage and the constant-answer check for a list of cases (pure but for ZEN)."""
     rules = {r.key: r for r in intake.rules}
     unmapped = _unmapped(intake, plan, fmap)
     items = _case_inputs(intake, fmap, cases, getattr(run_zen, "expressions", None),
-                         rule_status_facts(intake, plan, fmap, run_zen, unmapped), run_zen=run_zen)
+                         rule_status_facts(intake, plan, fmap, run_zen, unmapped), run_zen=run_zen,
+                         labels_document=labels_document)
     exp = grader.expected(plan, rules, intake.catalog, items, run_zen, many=intake.many, unmapped=set(unmapped))
     for item in items:
         exp[item["case_id"]]["fact_errors"] = item.get("fact_errors") or []
@@ -1636,17 +1641,19 @@ def _environment_rows(trace):
 
 
 def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, judge=None, efficiency=None,
-                  critical_failures=()):
+                  critical_failures=(), labels_document=None):
     """Grade one finished episode: expected from the tables on the case facts (plus the run's own evidence),
     then the agent's records item by item, rolled up by grade_v4_case. A rule whose facts have no source in the
-    fact map is not scored."""
+    fact map is not scored. The optional grading-only JSON document uses
+    {"cases": {case_id: {"labels": {fact_id: {"value": value}}}}}."""
     rules = {r.key: r for r in intake.rules}
     entries = fmap.get("facts") or {}
     episode_entries = {k: v for k, v in entries.items()
                        if (intake.catalog.get(k) or {}).get("availability") == "episode_evidence"}
     case_map = {**fmap, "facts": {k: v for k, v in entries.items() if k not in episode_entries}}
     item = _case_inputs(intake, case_map, [case], getattr(run_zen, "expressions", None),
-                        rule_status_facts(intake, plan, fmap, run_zen, _unmapped(intake, plan, fmap)), run_zen=run_zen)[0]
+                        rule_status_facts(intake, plan, fmap, run_zen, _unmapped(intake, plan, fmap)), run_zen=run_zen,
+                        labels_document=labels_document)[0]
     env_rows = _environment_rows(trace)
     episode = facts.episode_facts(fmap, intake.catalog, records_by_step, trace, env_rows=env_rows,
                                   case_facts=item["facts"])
