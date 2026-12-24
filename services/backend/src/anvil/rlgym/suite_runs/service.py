@@ -306,7 +306,13 @@ def _attempts(body):
 
 
 def _run_pins(ctx, project, body):
+    from anvil.rlgym.catalog import retirement
+
     pins = pins_for(ctx.c, ctx.ws, project, body.get("suite_version_id"))
+    release_id = pins["template"].get("release_id")
+    if release_id:
+        retirement.require_release(ctx.c, release_id)
+    retirement.require_environment(ctx.c, pins["environment"]["id"])
     custom = sorted(
         {row["step"] for row in pins["eval_set"]["mapping"] if row["evaluator_id"] == grading.CUSTOM}
     )

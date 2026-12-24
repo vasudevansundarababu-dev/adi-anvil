@@ -781,6 +781,10 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         "SELECT * FROM catalog.environment_versions WHERE id=%s",
         (mapping["environment_version_id"],),
     ).fetchone()
+    if not provider_free:
+        from anvil.rlgym.catalog import retirement
+
+        retirement.require_environment(ctx.c, mapping["environment_version_id"], (env or {}).get("registry"))
     require(
         env
         and env["state"] == "qualified"

@@ -173,6 +173,10 @@ def create(ctx, project, dataset_id, expected_revision=None):
         "CONFLICT",
         "Approve the Trust & Safety prompts before saving the suite.",
     )
+    from anvil.rlgym.catalog import retirement
+
+    release, _ = datasets.project_scope(ctx, project)
+    retirement.require_release(ctx.c, release)
     parts = _parts(ctx, project, dataset_id)
     for name, part in parts.items():
         gap = next((w.get("gap") for w in part.get("work") or [] if w.get("gap")), None) if name == "constant answer" \

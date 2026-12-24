@@ -10,7 +10,7 @@ from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
-from anvil.rlgym.catalog import environment_probe, registry
+from anvil.rlgym.catalog import environment_probe, registry, retirement
 from anvil.rlgym.common import (
     GymError,
     all_workspaces,
@@ -33,7 +33,7 @@ def _admin(ctx):
     require(ctx.actor.profile == "admin", "FORBIDDEN", "Admin only")
 
 
-def _options(c, release_id):
+def _options(c, release_id, *, historical=False):
     release_id = str(UUID(release_id))
     fit = registry.mirrored_record(c, release_id, publication=False)
     publication = registry.mirrored_record(c, release_id, publication=True)
@@ -52,6 +52,9 @@ def _options(c, release_id):
     requests = sorted(
         {request["tool"] for item in fit["fitted"] for request in item["tool_requests"]}
     )
+    if not historical:
+        retired = retirement.retired_subjects(c, retirement.ENVIRONMENT)
+        choices = {identity: item for identity, item in choices.items() if identity not in retired}
     return list(choices.values()), requests
 
 
@@ -122,7 +125,7 @@ def authoring_status(ctx, authoring_id, release_id):
     """Read only a fitted environment and the matching project's public eval work list."""
     from anvil.rlgym.projects.arrivals import gym_project_id
 
-    choices, _ = _options(ctx.c, release_id)
+    choices, _ = _options(ctx.c, release_id, historical=True)
     ready_ids = {row["id"] for row in _ready(ctx, choices)}
     job = ctx.c.execute(
         """SELECT r.receipt FROM projects.projects p
@@ -151,6 +154,7 @@ def list_projects(ctx):
         problem = None
         try:
             if release not in fits:
+                retirement.require_release(ctx.c, release)
                 fits[release] = _options(ctx.c, release)
             choices, requests = fits[release]
         except GymError as exc:
@@ -195,6 +199,8 @@ def enqueue(ctx, project_id, version_id):
     _admin(ctx)
     project = next(iter(_projects(ctx, project_id)), None)
     require(project, "NOT_FOUND", "No arrived project")
+    retirement.require_release(ctx.c, project["release_id"])
+    retirement.require_environment(ctx.c, version_id)
     choices, requests = _options(ctx.c, project["release_id"])
     require(
         version_id in {item["id"] for item in choices},

@@ -605,3 +605,44 @@ def test_req_m6_unticked_suite_has_no_safety_episodes(monkeypatch):
     assert dict(view["setup"]["rows"])["Trust & Safety"] == "Not included in this suite"
     block = next(t for t in view["tabs"] if t["id"] == "failures")["safety"]
     assert block["line"] == "Trust & Safety is not included in this suite."
+
+
+@pytest.mark.usefixtures("scratch")
+def test_req_m6_studio_retirement_blocks_launch_and_preserves_the_suite(monkeypatch):
+    from uuid import uuid4
+
+    from anvil.rlgym.catalog import registry
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    monkeypatch.setattr(registry, "registry_id", lambda: "http://studio.fixture.invalid")
+    procedure = fx.generic_procedure()
+    project = fx.build_project(monkeypatch, procedure, fx.mapping_for(procedure))
+    suite = project["suites"][0]
+
+    def environment_decision(seq, retired):
+        assert registry.receive({
+            "source": "studio", "type": "version.registered", "id": str(uuid4()),
+            "subject": f"retirement:environment:{project['environment']}",
+            "data": {"seq": seq, "retired": retired},
+        })["status"] == "applied"
+
+    def template_decision(seq, retired):
+        event_id = str(uuid4())
+        doc = {"release_digest": "a" * 64, "fitted": [], "later_covered": [], "retired": retired}
+        result = registry.receive_snapshot({
+            "source": "studio", "id": event_id, "subject": project["release"],
+            "fit_status": {"seq": seq, "sha256": jcs_sha256(doc), "document": doc},
+        }, f"registry:{event_id}")
+        assert result == {"sha256": jcs_sha256(doc)}
+
+    environment_decision(1, True)
+    with pytest.raises(GymError, match="Environment version .* is retired"):
+        _start(project, suite)
+    environment_decision(2, False)
+    template_decision(2, True)
+    template_decision(1, False)
+    with pytest.raises(GymError, match="template version is retired"):
+        _start(project, suite)
+    template_decision(3, False)
+    run = _start(project, suite)
+    assert str(run["suite_version_id"]) == str(suite["id"])
