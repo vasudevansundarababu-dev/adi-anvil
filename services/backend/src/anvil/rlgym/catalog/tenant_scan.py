@@ -2,8 +2,12 @@
 
 import base64
 import binascii
+import io
+import logging
 import re
 import tempfile
+
+from pypdf import PdfReader
 
 from anvil.rlgym.catalog import bank_snapshot
 from anvil.rlgym.common import require
@@ -11,6 +15,8 @@ from anvil.rlgym.common import require
 _RECIPE_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SINGLE_WORD = re.compile(r"\w+")
 _LABEL_SCHEMA = "adi.bank-dataset.labels.v1"
+_PDF_STREAM = re.compile(rb"(?:^|[\x00\t\n\f\r ()<>\[\]{}/%])stream(?=$|[\x00\t\n\f\r ()<>\[\]{}/%])")
+_LOG = logging.getLogger(__name__)
 
 
 def _label_pattern(labels, fact_map):
@@ -41,7 +47,27 @@ class LabelGuard:
         require(labels is not None, "CONTENT_BLOCKED", "The run tenant has no verified snapshot")
         self.pattern = _label_pattern(labels, fact_map)
 
-    def matches(self, value):
+    def matches_document(self, name, data, malformed_pdfs):
+        if self.pattern.search(name):
+            return True
+        raw_hit = self.pattern.search(data.decode("utf-8", errors="replace")) is not None
+        if not data.startswith(b"%PDF-"):
+            return raw_hit
+        try:
+            pages = [" ".join(page.extract_text().split()) for page in PdfReader(io.BytesIO(data)).pages]
+        except Exception:
+            require(
+                not _PDF_STREAM.search(data), "CONTENT_BLOCKED",
+                f"Cannot scan malformed PDF {name!r}: it contains a stream",
+            )
+            malformed_pdfs.append(name)
+            _LOG.warning("PDF parse failed, scanned raw bytes: %r", name)
+            return raw_hit
+        return raw_hit or any(self.pattern.search(page) for page in pages)
+
+    def matches(self, value, malformed_pdfs=None):
+        if malformed_pdfs is None:
+            malformed_pdfs = []
         if isinstance(value, str):
             return self.pattern.search(value) is not None
         if isinstance(value, dict):
@@ -50,17 +76,25 @@ class LabelGuard:
                     decoded = base64.b64decode(value["data"], validate=True)
                 except binascii.Error:
                     return True
-                if self.matches(decoded.decode("utf-8", errors="replace")):
+                name = next((value[key] for key in ("name", "filename", "path")
+                             if isinstance(value.get(key), str) and value[key]), "unnamed attachment")
+                if self.matches_document(name, decoded, malformed_pdfs):
                     return True
-            return any(self.matches(key) or self.matches(item) for key, item in value.items())
+            return any(self.matches(key, malformed_pdfs) or self.matches(item, malformed_pdfs)
+                       for key, item in value.items())
         if isinstance(value, (list, tuple)):
-            return any(self.matches(item) for item in value)
+            return any(self.matches(item, malformed_pdfs) for item in value)
         return False
 
     def require_response(self, value):
-        require(not self.matches(value), "CONTENT_BLOCKED", "The environment failed the private truth-label scan")
+        malformed_pdfs = []
+        require(
+            not self.matches(value, malformed_pdfs), "CONTENT_BLOCKED",
+            "The environment failed the private truth-label scan",
+        )
+        return malformed_pdfs
 
-    def require_tenant(self, dump_restored):
+    def require_tenant(self, dump_restored, directory=None):
         """Scan pg_dump stdout from the database restored for this run."""
         with tempfile.TemporaryFile() as dump:
             dump_restored(dump)
@@ -71,6 +105,20 @@ class LabelGuard:
                 "CONTENT_BLOCKED",
                 "The restored tenant failed the private truth-label scan",
             )
+        malformed_pdfs = []
+        if directory is not None:
+            for folder in ("tenant/content", "case-files"):
+                for path in sorted((directory / folder).rglob("*")):
+                    name = path.relative_to(directory).as_posix()
+                    require(
+                        not path.is_symlink(), "CONTENT_BLOCKED", f"Document tree contains a symbolic link: {name!r}",
+                    )
+                    if path.is_file():
+                        require(
+                            not self.matches_document(name, path.read_bytes(), malformed_pdfs), "CONTENT_BLOCKED",
+                            "The restored tenant failed the private truth-label scan",
+                        )
+        return malformed_pdfs
 
 
 def require_clean(bank, fact_map, dump_restored):

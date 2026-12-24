@@ -22,6 +22,7 @@ dependencies = [
     { name = "openai" },
     { name = "psycopg", extra = ["binary", "pool"] },
     { name = "pydantic" },
+    { name = "pypdf" },
     { name = "python-multipart" },
     { name = "referencing" },
     { name = "reportlab" },
@@ -32,7 +33,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "pypdf" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -54,6 +54,7 @@ requires-dist = [
     { name = "openai", specifier = ">=2,<3" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2,<4" },
     { name = "pydantic", specifier = ">=2.10,<3" },
+    { name = "pypdf", specifier = ">=5,<7" },
     { name = "python-multipart", specifier = ">=0.0.20" },
     { name = "referencing", specifier = ">=0.35,<1" },
     { name = "reportlab", specifier = ">=4.3,<5" },
@@ -64,7 +65,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "pypdf", specifier = ">=5,<7" },
     { name = "pytest", specifier = ">=8,<10" },
     { name = "ruff", specifier = ">=0.11" },
 ]

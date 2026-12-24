@@ -671,7 +671,10 @@ class BankReads:
                     accepted = config.get("document_hashes", [])
                     if hashlib.sha256(contents).hexdigest() not in accepted:
                         raise Refused("unverified_attachment")
-                    sources["attachment"] = {"encoding": "base64", "data": base64.b64encode(contents).decode("ascii")}
+                    sources["attachment"] = {
+                        "name": metadata.get("fileName") or metadata.get("name") or f"document {identity}",
+                        "encoding": "base64", "data": base64.b64encode(contents).decode("ascii"),
+                    }
                 result.append(sources)
         if requested is not None and not result:
             raise Refused("outside_evidence_scope")
