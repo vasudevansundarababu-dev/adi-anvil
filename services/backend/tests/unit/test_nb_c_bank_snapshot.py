@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from anvil.rlgym.catalog import bank_snapshot, datasets
+from anvil.rlgym.catalog import bank_snapshot, datasets, registry
 from anvil.rlgym.common import GymError
 
 
@@ -38,6 +38,24 @@ def test_episode_snapshot_selects_safety_revision_without_using_dataset_pin():
     assert bank_snapshot.episode_bank({"release_id": "old", "revision": 1}, {"bank_revision": 2}) == {
         "release_id": "old", "revision": 2,
     }
+
+
+def test_external_service_registry_metadata_is_bound_to_the_version():
+    image_digest = "sha256:" + "0" * 64
+    metadata = {"id": "service", "catalog_id": "catalog", "catalog_version": 1}
+    version = {
+        "schema_version": registry.PROBE_SPEC, "image_digest": image_digest,
+        "image_recipe": {"image_digest": image_digest, "environment_service": metadata},
+    }
+    assert registry._identity_conflict(version, version) == []
+    bad = {**version, "image_recipe": {**version["image_recipe"], "image_digest": "sha256:" + "1" * 64}}
+    assert registry._upsert_version(None, bad, 1, "registered", "studio") == [
+        "The environment service registration pin is invalid",
+    ]
+    changed = {**version, "image_recipe": {
+        "image_digest": image_digest, "environment_service": {**metadata, "catalog_version": 2},
+    }}
+    assert registry._identity_conflict(version, changed) == ["environment_service"]
 
 
 def test_snapshot_checks_all_files_and_keeps_labels_for_grading(tmp_path, monkeypatch):

@@ -6,6 +6,7 @@ from the registry's event log, so the mirror never skips a revoke. The mirror is
 
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -72,11 +73,19 @@ STATE_EVENTS = {
 }
 
 
+def environment_service(version):
+    recipe = version.get("image_recipe")
+    return recipe.get("environment_service") if isinstance(recipe, dict) else None
+
+
 def _identity_conflict(existing, v):
     fields = IDENTITY
     if existing.get("schema_version") == v.get("schema_version") == PROBE_SPEC:
         fields = [field for field in IDENTITY if field not in SEED_FIELDS]
-    return [f for f in fields if str(existing.get(f)) != str(v.get(f))]
+    conflicts = [f for f in fields if str(existing.get(f)) != str(v.get(f))]
+    if environment_service(existing) != environment_service(v):
+        conflicts.append("environment_service")
+    return conflicts
 
 
 def _upsert_version(c, v, seq, state, reg):
@@ -84,6 +93,17 @@ def _upsert_version(c, v, seq, state, reg):
     identity; anything else is a conflict, recorded and never applied (released versions are final)."""
     if v.get("schema_version") == PROBE_SPEC and SEED_FIELDS.intersection(v):
         return ["V4 versions must omit seed identity"]
+    external = environment_service(v)
+    if external is not None and (
+        v.get("schema_version") != PROBE_SPEC
+        or not isinstance(external, dict)
+        or not all(isinstance(external.get(key), str) and external[key].strip() for key in ("id", "catalog_id"))
+        or type(external.get("catalog_version")) is not int
+        or external["catalog_version"] < 1
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(v.get("image_digest", "")))
+        or v["image_recipe"].get("image_digest") != v["image_digest"]
+    ):
+        return ["The environment service registration pin is invalid"]
     existing = c.execute(
         "SELECT * FROM catalog.environment_versions WHERE id=%s", (v["id"],)
     ).fetchone()
