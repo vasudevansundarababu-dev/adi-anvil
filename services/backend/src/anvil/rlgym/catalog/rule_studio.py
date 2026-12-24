@@ -190,7 +190,7 @@ def binding_gap(draft, shape):
     return None
 
 
-def bank_checks(ctx, pin, shape, *, spec=None):
+def bank_checks(ctx, pin, shape, *, spec=None, project=None, environment=None):
     """Share reads across rules with the same case kinds during one readiness check."""
     banks = {}
     spec_sha = jcs_sha256(spec) if spec is not None else None
@@ -204,7 +204,8 @@ def bank_checks(ctx, pin, shape, *, spec=None):
         try:
             if kinds not in banks:
                 try:
-                    banks[kinds] = rule_bank_check.read(ctx, pin, kinds, spec=spec)
+                    banks[kinds] = rule_bank_check.read(ctx, pin, kinds, spec=spec, project=project,
+                                                       environment=environment)
                 except GymError as error:
                     banks[kinds] = error
             bank = banks[kinds]
@@ -267,7 +268,7 @@ def status(ctx, project):
                 if shape is None and shape_error is None:
                     try:
                         shape = bank_shape(ctx, project, pin)
-                        check_bank = bank_checks(ctx, pin, shape)
+                        check_bank = bank_checks(ctx, pin, shape, project=project)
                     except GymError as error:
                         shape_error = error.message
                 inputs = receipt.get("rule_inputs", {})
@@ -499,7 +500,7 @@ def act(ctx, project, action, body, key):
                 inputs = latest["receipt"].get("rule_inputs", {})
                 gap = binding_gap(latest["draft"], rule_chain.input_shape(shape, inputs))
                 require(not gap, "CONFLICT", gap)
-                real = bank_checks(ctx, pin, shape)(latest, row["case_kinds"])
+                real = bank_checks(ctx, pin, shape, project=project)(latest, row["case_kinds"])
                 require(real["passed"], "CONFLICT", real["reason"])
         return _review(ctx, project, export, action, latest)
     shape = bank_shape(ctx, project, pin)
@@ -522,7 +523,7 @@ def act(ctx, project, action, body, key):
                 shape, latest["receipt"].get("rule_inputs", {}),
             ))
             if not gap and (latest["receipt"]["passed"] or latest.get("approved_by")):
-                gap = bank_checks(ctx, pin, shape)(latest, row["case_kinds"])["reason"]
+                gap = bank_checks(ctx, pin, shape, project=project)(latest, row["case_kinds"])["reason"]
         require(
             latest is None
             or not (latest["draft"].get("jdm") or latest["draft"].get("missing") or "judge_points" in latest["draft"])
@@ -827,7 +828,7 @@ def tick():
                 ctx = SimpleNamespace(c=c, ws=ws["id"])
                 require(bank_shape(ctx, job["project_id"], pin) == job["source"].get("fact_shape"),
                         "CONFLICT", "The fitted bank fields changed. Retry conversion.")
-                bank = rule_bank_check.read(ctx, pin, job["source"]["case_kinds"])
+                bank = rule_bank_check.read(ctx, pin, job["source"]["case_kinds"], project=job["project_id"])
                 inputs = job["source"].get("rule_inputs", {})
                 if inputs:
                     bank = (bank[0], rule_chain.attach_facts(c, ws["id"], inputs, bank[1]), bank[2])
@@ -924,7 +925,7 @@ def qualify_suite(ctx, project, kind, dataset_sha256, cases, *, invoke=None):
     gap = binding_gap(latest["draft"], rule_chain.input_shape(shape, inputs))
     require(not gap, "CONFLICT", gap)
     rule = next(row for row in rows if row["reference"] == kind)
-    real = bank_checks(ctx, pin, shape)(latest, rule["case_kinds"])
+    real = bank_checks(ctx, pin, shape, project=project)(latest, rule["case_kinds"])
     require(real["passed"], "CONFLICT", real["reason"])
     require(
         cases and len({row["name"] for row in cases}) == len(cases),

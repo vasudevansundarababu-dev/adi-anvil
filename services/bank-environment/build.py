@@ -14,6 +14,36 @@ HERE = Path(__file__).resolve().parent
 PYTHON_IMAGE = "sha256:392307d22300de8b5986851a12d9176dfc0fc073e65bf6523ebd7dcbeb23564e"
 TAG = "rlgym-local/bank-environment:phase-c"
 
+_NATIVE_READS = {
+    "application.read": ("application", "application_id", ("application_id", "submitted_at")),
+    "party.read": ("party", "party_id", ("party_id", "date_of_birth")),
+    "relationships.list": ("relationships", "relationship_id",
+                           ("relationship_id", "from_party_id", "to_party_id", "relationship_type")),
+}
+
+
+def native_collection(operation):
+    name, key, query_fields = _NATIVE_READS[operation["tool_id"]]
+    output = operation["output_schema"]["properties"]
+    output = output.get("items", {}).get("items", {}).get("properties", output)
+    fields = []
+    for field, schema in output.items():
+        if field.startswith("truth_") or schema.get("visibility") in {"private_reference", "private_rubric"}:
+            continue
+        kind = {"date": "date", "date-time": "datetime"}.get(schema.get("format"), schema.get("type"))
+        fields.append({"name": field, "type": kind if kind not in (None, "array", "object") else "json",
+                       **({"enum": schema["enum"]} if "enum" in schema else {})})
+    paths = {field: output[field]["x-source"] for field in query_fields}
+    table = paths[key].rsplit(".", 1)[0]
+    if any(path.rsplit(".", 1)[0] != table for path in paths.values()):
+        raise ValueError(f"Query projection for {name} must read from one source")
+    return (
+        {"name": name, "primary_key": [key], "fields": fields},
+        {"collection": name, "source": table, "columns": {
+            field: paths[field].rsplit(".", 1)[1] for field in paths
+        }},
+    )
+
 
 def copy_catalogs(studio, schema, destination):
     curated_path = studio / "curated.v1.json"
@@ -109,6 +139,27 @@ def catalog_spec(studio, schema):
         key = entity["primary_key"]
         fields = [{k: field[k] for k in ("name", "type") if k in field} for field in entity["fields"]]
         collections.append({"name": name, "primary_key": key if isinstance(key, list) else [key], "fields": fields})
+    query = next((op for op in operations if op["tool_id"] == "data.query"), None)
+    projections = []
+    for operation in operations:
+        if operation["effect"] == "read" and operation["tool_id"] in _NATIVE_READS:
+            collection, projection = native_collection(operation)
+            collections.append(collection)
+            operation["collections"] = [collection["name"]]
+            projections.append(projection)
+    if query is not None:
+        # The scoped form view identifies the owning savings account by its external reference.
+        model = json.loads((studio.parents[3] / "simulator/src/adi_simulator/domain_models"
+                            / "synthetic-bank.v1.json").read_bytes())
+        form = next(entity for entity in model["entities"] if entity["table"] == "dt_application_form")
+        key = form["primary_key"]
+        registration = next(field for field in form["fields"] if field["name"] == "registration_type")
+        collections.append({"name": form["name"], "primary_key": [key], "fields": [
+            {"name": key, "type": "string"}, {"name": registration["name"], "type": registration["type"]},
+        ]})
+        projections.append({"collection": form["name"], "source": f"{form['schema']}.{form['table']}",
+                            "columns": {key: key, registration["name"]: registration["name"]}})
+        query["query_projections"] = projections
     return f"{catalog['model']}/{catalog['version']}", {
         "schema_version": "adi.utility.environment.v2", "key": "bank-tools", "title": "Bank tools",
         "input": {"record_type": "case", "input_contract": {"type": "object"}},

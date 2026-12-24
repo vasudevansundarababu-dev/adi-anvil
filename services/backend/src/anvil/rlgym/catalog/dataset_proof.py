@@ -10,6 +10,7 @@ from anvil.rlgym.catalog import (
     bank_snapshot,
     case_reference,
     datasets,
+    query_replay,
     registry,
     rule_bank,
     rule_chain,
@@ -62,7 +63,8 @@ def rules(ctx, project, *, spec=None, environment=None, judgment_refs=None):
             jdm, engine = rule_studio.registered(ctx.c, ctx.ws, decision["id"], text, digest)
             if shape is None:
                 shape = rule_studio.bank_shape(ctx, project, pin, spec=spec, environment=environment)
-                check_bank = rule_studio.bank_checks(ctx, pin, shape, spec=spec)
+                check_bank = rule_studio.bank_checks(ctx, pin, shape, spec=spec, project=project,
+                                                    environment=environment)
             chain = decision["receipt"].get("rule_inputs", {})
             decision_shape = rule_chain.input_shape(shape, chain)
             gap = rule_studio.binding_gap(decision["draft"], decision_shape)
@@ -295,6 +297,27 @@ def _reference_evidence(bridge, spec, block, sent):
                         previous[identity] = {**row, **previous.get(identity, {})}
         if len(calls) == before:
             break
+    for projection in query_replay.projections(spec, block.get("read_scope")):
+        op, args = projection.operation, projection.arguments()
+        require(len(calls) < 500, "CONTENT_BLOCKED", "The reference read limit was reached")
+        response = bridge.call("POST", "/step", {
+            "action": {"operation_id": op, "arguments": args},
+            "reset_generation": reset["generation"],
+        })
+        observation = (response.get("body") or {}).get("observation") or {}
+        output = observation.get("output") or {}
+        calls[jcs_sha256([op, args])] = {
+            "operation": op, "arguments_sha256": jcs_sha256(args), "output_sha256": jcs_sha256(output),
+        }
+        if response.get("status") != 200 or observation.get("state") != "completed":
+            continue
+        records = projection.replay_records(output)
+        name = projection.collection
+        play.append({"operation_id": op, "arguments": args, "collection": name, "records": records})
+        for row in records:
+            identity = jcs_sha256([row[key] for key in projection.keys])
+            previous = collected.setdefault(name, {})
+            previous[identity] = {**previous.get(identity, {}), **row}
     rows = {name: [values[key] for key in sorted(values)] for name, values in collected.items()}
     return rows, list(calls.values()), play, reset["generation"]
 
@@ -432,23 +455,19 @@ def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, co
     document = data["document"]
     bank = document["bank"]
     require(jcs_sha256(document) == data["sha256"], "HASH_MISMATCH", "Dataset content differs")
-    bank_snapshot.verify(bank)
-    guard = None
-    if datasets.snapshot_pin(bank):
-        from anvil.rlgym.catalog import tenant_scan
-        from anvil.rlgym.zen_grading import service
-
-        fact_map = service._latest(ctx.c, ctx.ws, "zen_fact_maps", project)
-        guard = tenant_scan.LabelGuard(bank, (fact_map or {}).get("fact_map") or {})
+    guard = snapshot_guard(ctx, project, bank)
     spec = environment_spec(ctx.c, environment)
     export, approved, gaps, scopes = rules(ctx, project, spec=spec, environment=environment,
                                           judgment_refs=judgment_refs)
     inputs, unavailable = [], []
     # D-103: the reference play's resets carry the procedure's own names, as the suite's episodes do.
-    from anvil.rlgym.catalog import case_scope
+    from anvil.rlgym.catalog import case_scope, eval_readiness
     from anvil.rlgym.suite_runs.service import grading_template
 
-    template = grading_template(compiled) if compiled is not None else None
+    scope_compiled = compiled
+    if scope_compiled is None and guard and any(op.get("query_projections") for op in spec["operations"]):
+        scope_compiled, _ = eval_readiness.verified_snapshot(ctx.c, ctx.ws, project, export)
+    template = grading_template(scope_compiled) if scope_compiled is not None else None
     suite_project = {"project": {"id": project, "export_sha256": export}}
     for case in document["cases"]:
         case_id = case["case_id"]
@@ -470,11 +489,14 @@ def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, co
         _, sources = rule_studio.source_rows(ctx, project, export)
         procedure = procedure_for(compiled, mapping, sources, approved, judgment_refs)
     external = {"bank": bank, "label_guard": guard} if guard else {}
-    if request_records is not None and inputs:
+    projected = any(query_replay.projections(spec, block.get("read_scope")) for _, _, block, _ in inputs)
+    if inputs and (request_records is not None or projected):
         require(guard, "CONFLICT", "The data request needs a pinned tenant to prove the cases")
-        source, grading_cases = _request_records(environment, bank, guard, spec, inputs)
+        source, grading_cases = scoped_source_records(environment, bank, guard, spec, inputs,
+                                                       all_fields=request_records is not None)
         external["source_records"] = source
-        request_records.extend(grading_cases)
+        if request_records is not None:
+            request_records.extend(grading_cases)
     evidence = prove_cases(environment, spec, inputs, approved, gaps, scopes, progress, procedure, ctx=ctx,
                            **external) + [
         {**entry, **({"right_answer": _not_proven(entry)} if procedure else {})} for entry in unavailable
@@ -495,7 +517,18 @@ def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, co
     ]
 
 
-def _request_records(environment, bank, guard, spec, inputs):
+def snapshot_guard(ctx, project, bank):
+    bank_snapshot.verify(bank)
+    if not datasets.snapshot_pin(bank):
+        return None
+    from anvil.rlgym.catalog import tenant_scan
+    from anvil.rlgym.zen_grading import service
+
+    fact_map = service._latest(ctx.c, ctx.ws, "zen_fact_maps", project)
+    return tenant_scan.LabelGuard(bank, (fact_map or {}).get("fact_map") or {})
+
+
+def scoped_source_records(environment, bank, guard, spec, inputs, *, all_fields=True):
     """Read the scoped source independently of the procedure's tool replay."""
     from anvil.rlgym.catalog import tenant_runtime
     from anvil.rlgym.zen_grading import run_facts
@@ -507,11 +540,17 @@ def _request_records(environment, bank, guard, spec, inputs):
         for case_id, kind, block, sent in inputs:
             loaded, reset = openenv._content_reset(bridge, block, sent)
             require(loaded, "CONTENT_BLOCKED", reset.get("reason") or f"The bank could not load case {case_id}")
-            rows = run_facts.scoped_records(bridge, reset["generation"], block["read_scope"])
+            projections = query_replay.projections(spec, block["read_scope"])
+            fields = block["read_scope"] if all_fields else sorted({
+                path for projection in projections for path in projection.paths
+            })
+            rows = run_facts.scoped_records(bridge, reset["generation"], fields)
             ordinary = {alias: rows[table] for alias, table in run_facts._table_aliases(rows).items()}
             source[case_id] = {
                 name: [{key: value for key, value in record.items() if key in fields} for record in ordinary[name]]
                 for name, fields in collections.items() if name in ordinary
             }
+            for projection in projections:
+                source[case_id][projection.collection] = projection.records(rows[projection.source])
             grading_cases.append({"case_id": case_id, "case_kind": kind, "records": ordinary})
     return source, grading_cases

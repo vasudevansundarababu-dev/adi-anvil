@@ -14,13 +14,14 @@ VALUE_LIMIT = 12
 CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}")
 
 
-def read(ctx, pin, kinds, *, spec=None):
-    from anvil.rlgym.catalog import dataset_proof
+def read(ctx, pin, kinds, *, spec=None, project=None, environment=None):
+    from anvil.rlgym.catalog import case_scope, dataset_proof, eval_readiness, query_replay
 
     release = str(UUID(pin["template"]["release_id"]))
-    if spec is None:
+    if spec is None and environment is None:
         environment, _ = environment_readiness.dataset_environment(ctx, release, allow_registered=True)
         require(environment, "CONTENT_BLOCKED", "The release has no fitted environment for bank checks.")
+    if spec is None:
         spec = dataset_proof.environment_spec(ctx.c, environment)
     bank = datasets.release_catalog(release, sorted(set(kinds)))
     revision = bank["revision"]
@@ -30,6 +31,30 @@ def read(ctx, pin, kinds, *, spec=None):
     # Take one from each kind before taking a second, preserving the stable order within each kind.
     ranked = sorted((index, kind, case["case_id"]) for kind, rows in cohorts.items()
                     for index, case in enumerate(rows))
+    if project is not None and datasets.snapshot_pin(bank) and any(
+        operation.get("query_projections") for operation in spec["operations"]
+    ):
+        compiled, _ = eval_readiness.verified_snapshot(ctx.c, ctx.ws, project, pin["export_sha256"])
+        scope = case_scope.fields(compiled["template"])
+        if query_replay.projections(spec, scope):
+            if environment is None:
+                environment, _ = environment_readiness.dataset_environment(ctx, release, allow_registered=True)
+            require(environment and environment["spec_sha256"] == jcs_sha256(spec),
+                    "CONTENT_BLOCKED", "The release has no fitted environment for bank checks.")
+            guard = dataset_proof.snapshot_guard(ctx, project, bank)
+            inputs = []
+            for _, kind, case_id in ranked:
+                payload = datasets.records(release, kind, case_id, revision)
+                guard.require_response(payload)
+                inputs.append((case_id, kind, *content.dataset_reset(
+                    environment, spec, payload, case_id, 1, revision, read_scope=scope,
+                )))
+            rows, _ = dataset_proof.scoped_source_records(environment, bank, guard, spec, inputs, all_fields=False)
+            return revision, [
+                dataset_proof.case_facts({**body, "collections": {**body["collections"], **rows[case_id]}},
+                                         spec, scoped=True)
+                for case_id, _, block, _ in inputs for body in (block["case"]["body"],)
+            ], jcs_sha256(spec)
     facts = []
     for _, kind, case_id in ranked:
         payload = datasets.records(release, kind, case_id, revision)

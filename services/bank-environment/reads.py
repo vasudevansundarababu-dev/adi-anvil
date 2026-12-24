@@ -309,7 +309,7 @@ class BankReads:
         client = normalized({
             "id": client_id, "external_id": party, "display_name": raw.get("displayName"),
             "fullname": raw.get("fullname"),
-            "date_of_birth": raw.get("dateOfBirth"), "activation_date": raw.get("activationDate"),
+            "date_of_birth": date_value(raw.get("dateOfBirth")), "activation_date": raw.get("activationDate"),
             "legal_form_enum": raw.get("legalForm"), "office_id": raw.get("officeId"), "is_staff": raw.get("isStaff"),
         })
         org = raw.get("clientNonPersonDetails") or {}
