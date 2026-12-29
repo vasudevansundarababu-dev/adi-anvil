@@ -104,7 +104,7 @@ def attach(records, model, *, unique_keys=None, depth=2):
     return project(records, model, unique_keys=unique_keys, depth=depth)[0]
 
 
-def project(records, model, *, unique_keys=None, depth=2):
+def project(records, model, *, unique_keys=None, depth=2, code_text=None):
     """Attach objects or lists under the ER aliases, preserving each original row.
 
     Input tables use qualified names. The caller selects case membership before
@@ -133,7 +133,8 @@ def project(records, model, *, unique_keys=None, depth=2):
 
     def expand(table, row, remaining, expanded):
         nonlocal used
-        output = dict(row)
+        # Only the served copy uses text. Match links against the native keys.
+        output = code_text.row(table, row) if code_text is not None else dict(row)
         # Reaching a table again can expose the linked row's own fields, but
         # neither that row nor a different row from the table expands again.
         if not remaining or table in expanded:
@@ -162,9 +163,15 @@ def project(records, model, *, unique_keys=None, depth=2):
         for table, rows in records.items()
         if table in entities
     }
+    served = records
+    if code_text is not None:
+        served = {
+            table: [code_text.row(table, row) for row in rows] if table in code_text.columns else rows
+            for table, rows in records.items()
+        }
     return {
-        **records,
-        **{alias: projected.get(table, records[table]) for alias, table in aliases.items() if table in records},
+        **served,
+        **{alias: projected.get(table, served[table]) for alias, table in aliases.items() if table in served},
     }, used
 
 

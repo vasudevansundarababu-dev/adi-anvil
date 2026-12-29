@@ -288,11 +288,22 @@ def test_forward_lookups_attach_only_their_own_details():
 
 
 def test_saved_snapshot_dataset_uses_grading_reader_and_verified_inventory(monkeypatch, tmp_path):
+    codes = "public.m_code_value"
+    person_table = "public.person"
+    first_choice = "person_choice_cd_choice"
+    second_choice = "person_stage_cd_stage"
     model = {
         "model_id": "fixture", "version": 2,
-        "entities": [{**entity("public.person"), "fields": [{"name": "external_id"}]}],
+        "entities": [
+            {
+                **entity(person_table, foreign_keys=[(["kind_id"], codes, ["id"])]),
+                "fields": [{"name": "external_id"}],
+            },
+            entity(codes),
+        ],
         "graph_bindings": [
             {"schema": "public", "table": "person", "data_entity_id": "person", "role": "primary"},
+            {"schema": "public", "table": "m_code_value", "data_entity_id": "person", "role": "reference"},
         ],
     }
     released = grading_link_models.verified("fixture@2", jcs_sha256(model), model)
@@ -310,22 +321,61 @@ def test_saved_snapshot_dataset_uses_grading_reader_and_verified_inventory(monke
     @contextmanager
     def restore(pin, given_guard, *, database_only=False):
         assert pin == bank and given_guard is guard and database_only
-        yield {"directory": tmp_path, "manifest": {"files": [{"path": inventory}]}}
+        yield {
+            "directory": tmp_path, "manifest": {"files": [{"path": inventory}]},
+            "database": "fixture-container", "tenant": "fixture-tenant",
+        }
 
-    person = {"id": 1, "external_id": "p1", "extra_bank_field": "unscoped answer input"}
+    person = {
+        "id": 1, "external_id": "p1", "extra_bank_field": "unscoped answer input",
+        "kind_id": 11, first_choice: 12, second_choice: 13, "missing_cd_kind": 99,
+        "unrelated_cd_key": 11, "plain_cd_text": "literal",
+    }
+    code = {"id": 11, "code_value": "resident"}
 
-    def read(table, columns, key):
-        assert (table, columns, key) == ("public.person", ("external_id",), ("p1",))
-        return [person]
+    def query(self, query):
+        if "information_schema.columns" in query:
+            return [
+                ("public", "person", name, "integer" if isinstance(value, int) else "text")
+                for name, value in person.items()
+            ] + [("public", "m_code_value", "id", "integer"), ("public", "m_code_value", "code_value", "text")]
+        if "pg_index" in query:
+            return []
+        if "pg_constraint" in query:
+            return [
+                (person_table, ["kind_id"], codes, ["id"]),
+                (person_table, ["unrelated_cd_key"], "public.other", ["id"]),
+            ]
+        if "ANY" in query:
+            assert "{11,12,13,99}" in query
+            return [(11, "resident"), (12, "paper"), (13, "opening")]
+        if '"person"' in query and """'p1'""" in query:
+            return [person]
+        if '"m_code_value"' in query and """'11'""" in query:
+            return [code]
+        pytest.fail(f"Unexpected fixture query: {query}")
 
     monkeypatch.setattr(grading_link_models, "for_bank", lambda *_: released)
     monkeypatch.setattr(whole_case.dataset_proof, "snapshot_guard", lambda *_: guard)
     monkeypatch.setattr(whole_case.tenant_runtime, "restore", restore)
-    monkeypatch.setattr(whole_case, "TenantRows", lambda _: SimpleNamespace(read=read, unique_keys={}))
+    monkeypatch.setattr(whole_case.TenantRows, "_query", query)
     connection = SimpleNamespace(execute=lambda *_: SimpleNamespace(
         fetchone=lambda: {"document": document, "sha256": jcs_sha256(document)},
     ))
     batch = service._dataset_cases(SimpleNamespace(c=connection, ws="workspace"), "project", "dataset")
     assert batch.link_model.pin == released.pin
-    assert batch[0]["records"] == {"env.case": [case], "public.person": [person]}
-    assert checked == [batch[0]["records"]]
+    assert batch[0]["records"] == {"env.case": [case], person_table: [person], codes: [code]}
+    assert checked == [batch[0]["records"], ["resident", "paper", "opening"]]
+
+    served, _ = case_links.project(batch[0]["records"], model, code_text=batch.code_text)
+    for table in (person_table, "person", "public__person"):
+        row = served[table][0]
+        assert row["kind_id"] == "resident"
+        assert row[first_choice] == "paper"
+        assert row[second_choice] == "opening"
+        assert row["missing_cd_kind"] is None
+        assert row["unrelated_cd_key"] == 11
+        assert row["plain_cd_text"] == "literal"
+        assert "kind_id_raw" not in row
+    assert served["person"][0]["m_code_value"] == code
+    assert person["kind_id"] == 11
