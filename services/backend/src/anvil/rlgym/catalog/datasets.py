@@ -40,13 +40,17 @@ def request_limit():
     return min(100, max(1, int(os.environ.get("RLGYM_DATA_REQUEST_LIMIT", "100"))))
 
 
-def require_legacy_situation_bank(ctx, project):
+def latest_bank(ctx, project):
     row = ctx.c.execute(
         """SELECT document->'bank' AS bank FROM catalog.dataset_versions
            WHERE workspace_id=%s AND project_id=%s ORDER BY version DESC LIMIT 1""",
         (ctx.ws, project),
     ).fetchone()
-    bank = (row or {}).get("bank") or {}
+    return (row or {}).get("bank") or {}
+
+
+def require_legacy_situation_bank(ctx, project):
+    bank = latest_bank(ctx, project)
     require(bank.get("model_ref") != "synthetic-bank@1", "CONFLICT",
             "This situation cannot use the legacy generator because the saved dataset uses the snapshot bank.")
 
@@ -257,7 +261,7 @@ def case_checks(ctx, project_id, revision):
 def request_history(ctx, project_id):
     project_scope(ctx, project_id)
     requests = ctx.c.execute(
-        """SELECT i.id,i.summary,i.evidence - 'situation_request' AS evidence,i.sent_at,j.state,
+        """SELECT i.id,i.summary,i.evidence - 'situation_request' - 'snapshot_situation' AS evidence,i.sent_at,j.state,
                   j.progress - 'append' - 'cases' AS progress,r.receipt
            FROM catalog.inbox_items i LEFT JOIN catalog.dataset_request_jobs j ON j.request_id=i.id
            LEFT JOIN catalog.dataset_request_receipts r ON r.request_id=i.id
@@ -353,9 +357,13 @@ def preview_request(ctx, project_id, body):
         require(requested_rule is None, "VALIDATION_FAILED",
                 "A situation names facts only; the rules work out each case's answer")
         situation_cases.check_situation(situation, count)
-        require_legacy_situation_bank(ctx, project_id)
         fact_map, fact_catalog = situation_cases.project_map(ctx, project_id)
-        studio_body, studio_sha = situation_cases.preview(fact_map, fact_catalog, situation)
+        bank = latest_bank(ctx, project_id)
+        if bank.get("model_ref") == "synthetic-bank@1":
+            append, studio_body = situation_cases.snapshot_preview(bank, release, kind, fact_map, fact_catalog, situation)
+            studio_sha = jcs_sha256(append["snapshot_situation"])
+        else:
+            studio_body, studio_sha = situation_cases.preview(fact_map, fact_catalog, situation)
         preview = {"sha256": studio_sha, "records": None}
     else:
         preview = integrations.registry_get(
@@ -396,8 +404,9 @@ def preview_request(ctx, project_id, body):
         "estimated_seconds": 10 + 5 * count,
     }
     if situation is not None:
-        evidence.update(situation_request=studio_body, situation_request_sha256=studio_sha,
-                        situation=situation_cases.summary(studio_body),
+        if not append:
+            evidence.update(situation_request=studio_body, situation_request_sha256=studio_sha)
+        evidence.update(situation=situation_cases.summary(studio_body),
                         source="authoring" if body.get("source") == "authoring" else "rl_gym")
     if append:
         evidence.update(append, requested_by_id=ctx.actor.id)

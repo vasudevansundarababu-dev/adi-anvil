@@ -21,7 +21,7 @@ from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
 
 MAX_SITUATIONS = 50  # Studio's limit per request
-MODEL = r"^[a-z][a-z0-9_]*@[1-9][0-9]*$"
+MODEL = r"^[a-z][a-z0-9_-]*@[1-9][0-9]*$"
 
 
 def project_map(ctx, project_id):
@@ -65,15 +65,21 @@ def check_situation(situation, count):
                     f"{item['fact']}: a date range is {{from, to}}, two dates (YYYY-MM-DD), from not after to")
 
 
-def studio_situations(facts, cases):
+def studio_situations(facts, cases, *, party_scope=False):
     """The situation as Studio takes it: one situation, or one per case when a date fact is a range."""
+    def input_for(item, index):
+        value = item["value"]
+        if isinstance(value, dict):
+            value = _spread(value, cases, index)
+        scope = {"party": item["party"]} if party_scope and "party" in item else {}
+        return {"fact": item["fact"], "value": value, **scope}
+
     ranged = any(isinstance(item["value"], dict) for item in facts)
     if not ranged:
-        return [{"facts": [{"fact": f["fact"], "value": f["value"]} for f in facts], "cases": cases}]
+        return [{"facts": [input_for(item, 0) for item in facts], "cases": cases}]
     require(cases <= MAX_SITUATIONS, "VALIDATION_FAILED",
             f"A date range is spread over at most {MAX_SITUATIONS} cases per request.")
-    return [{"facts": [{"fact": f["fact"], "value": _spread(f["value"], cases, i) if isinstance(f["value"], dict)
-                        else f["value"]} for f in facts], "cases": 1} for i in range(cases)]
+    return [{"facts": [input_for(item, index) for item in facts], "cases": 1} for index in range(cases)]
 
 
 def problems(fact_map, catalog, facts):
@@ -104,6 +110,8 @@ def problems(fact_map, catalog, facts):
 def preview(fact_map, catalog, situation):
     """The exact body Studio will get (without the person, who is the one who confirms), and its SHA-256."""
     check_situation(situation, situation.get("cases") if isinstance(situation, dict) else None)
+    scoped = next((item["fact"] for item in situation["facts"] if "party" in item), None)
+    require(scoped is None, "CONFLICT", f"The legacy generator cannot use a party scope for {scoped}.")
     found = problems(fact_map, catalog, situation["facts"])
     require(not found, "CONFLICT", " ".join(found[:3]))
     sent = studio_catalog(fact_map, catalog)
@@ -122,6 +130,53 @@ def summary(body):
     """What the preview screen shows: each situation's facts and cases, the pack and the catalog's fingerprint."""
     return {"model": body["model"], "catalog_sha256": body["catalog_sha256"],
             "situations": [{"facts": s["facts"], "cases": s["cases"]} for s in body["situations"]]}
+
+
+def snapshot_preview(bank, release, kind, fact_map, catalog, situation):
+    from anvil.rlgym.catalog import datasets, request_versions
+
+    model = bank["model_ref"]
+    grading_model = fact_map.get("model") or ""
+    require(isinstance(grading_model, str) and grading_model.split("@")[0] == model.split("@")[0],
+            "CONFLICT", "This situation cannot use the legacy generator because the saved dataset uses the snapshot bank. "
+            "Save a fact map for the snapshot bank.")
+    require(bank.get("release_id") == release and datasets.snapshot_pin(bank), "HASH_MISMATCH",
+            "The saved dataset does not pin this release's snapshot")
+    found = problems(fact_map, catalog, situation["facts"])
+    require(not found, "CONFLICT", " ".join(found[:3]))
+    catalog_sha256 = jcs_sha256(studio_catalog(fact_map, catalog))
+    scoped = []
+    for item in situation["facts"]:
+        fact = item["fact"]
+        entry = fact_map["facts"][fact]
+        require(catalog.get(fact, {}).get("availability") == "case_data", "CONFLICT",
+                f"The snapshot generator cannot make the catalog fact {fact}.")
+        party = item.get("party", 0 if entry.get("party") else None)
+        require((party is None and not entry.get("party"))
+                or (type(party) is int and 0 <= party < 20 and entry.get("party")),
+                "VALIDATION_FAILED", f"Invalid party scope for {fact}.")
+        require(not datasets.PERSONAL_IDENTIFIER.search(str(item["value"])), "VALIDATION_FAILED",
+                f"Provide a synthetic value for {fact}.")
+        scoped.append({**item, **({"party": party} if party is not None else {})})
+    situations = studio_situations(scoped, situation["cases"], party_scope=True)
+    variants = []
+    for variant in situations:
+        checks = [request_versions._forecast_checks(
+            fact_map, {item["fact"]: item["value"]}, item.get("party"),
+        )[0][0] for item in variant["facts"]]
+        variants.append({"cases": variant["cases"], "facts": checks})
+    latest = datasets.publication_snapshot(release, kind, bank["revision"])
+    require(datasets.snapshot_pin(latest) == datasets.snapshot_pin(bank), "HASH_MISMATCH",
+            "Studio did not return the saved snapshot")
+    return {
+        "snapshot_situation": {
+            "bank_revision": bank["revision"], "snapshot_manifest_sha256": bank["snapshot_manifest_sha256"],
+            "case_design": {
+                "schema_version": "adi.bank-data.situation-input.v1", "generator": "application-files",
+                "catalog_sha256": catalog_sha256, "situations": variants,
+            },
+        },
+    }, {"model": model, "catalog_sha256": catalog_sha256, "situations": situations}
 
 
 def append(release, evidence, actor, key):
