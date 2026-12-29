@@ -227,7 +227,7 @@ def _advance(c, job):
 def _append_snapshot(c, job, evidence):
     from anvil.rlgym.catalog import bank_snapshot, eval_readiness, request_versions
     from anvil.rlgym.suites import dataset_safety
-    from anvil.rlgym.zen_grading import answers
+    from anvil.rlgym.zen_grading import answers, whole_case
     from anvil.rlgym.zen_grading import service as grading
 
     actor = Actor(job["actor_id"], "person", job["actor_name"], job["actor_profile"])
@@ -300,7 +300,10 @@ def _append_snapshot(c, job, evidence):
                     and all(row.get("proof_sha256") and not row.get("failures") for row in receipt["cases"]),
                     "CONFLICT", "Some of the added cases have no solvability proof.")
             labels = bank_snapshot.verify(document["bank"], grading=True)
-            answer_batch = answers.CaseBatch(bank_cases)
+            answer_batch = (
+                whole_case.read(ctx, project, document) if datasets.snapshot_pin(document["bank"])
+                else answers.CaseBatch(bank_cases)
+            )
             checked = grading.check_case_mix(ctx, project, answer_batch, grading.zen_runner(), labels_document=labels)
             constant = checked[1]["constant_answer"]
             require(not constant["blocked"], "CONFLICT", constant["reason"] or "The resulting mix exceeds the limit")

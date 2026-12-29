@@ -20,6 +20,7 @@ from anvil.rlgym.catalog import (
     environment_readiness,
     eval_readiness,
     evaluators,
+    grading_link_models,
     inbox,
     registry,
     rule_studio,
@@ -1461,6 +1462,11 @@ def routes():
         raw = await request.body()
         verify_signature(request.headers, raw)
         event = json.loads(raw)
+        if isinstance(event, dict) and "canonical_model" in event:
+            receipt = await run_in_threadpool(
+                grading_link_models.receive, event, request.headers.get("Idempotency-Key")
+            )
+            return ok(receipt, request, 202)
         if isinstance(event, dict) and ("publication" in event or "fit_status" in event):
             receipt = await run_in_threadpool(
                 registry.receive_snapshot, event, request.headers.get("Idempotency-Key")

@@ -7,12 +7,14 @@ from types import SimpleNamespace
 import pytest
 from zen_grading_fixture import CATALOG, FACT_MAP, LIBRARY, PLAN, REQUIREMENTS, case
 
+from anvil.rlgym.catalog.grading_link_models import verified
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.zen_grading import answers, compiler, library, service
 
 
 @pytest.mark.parametrize("mapped", [False, True])
-def test_dataset_check_keeps_each_party_and_their_missing_items_private(mapped):
+@pytest.mark.parametrize("linked", [False, True])
+def test_dataset_check_keeps_each_party_and_their_missing_items_private(mapped, linked):
     zen = pytest.importorskip("zen")
     engine = zen.ZenEngine()
 
@@ -53,11 +55,26 @@ def test_dataset_check_keeps_each_party_and_their_missing_items_private(mapped):
         {"party_id": "p1", "role": "applicant", "born_on": "1990-01-01", "tax_id": "123"},
         {"party_id": "p2", "role": "joint_owner", "born_on": "1990-01-01"},
     ]
-    batch = answers.CaseBatch([sample])
+    model = None
+    if linked:
+        model = {"model_id": "fixture", "version": 2, "entities": [
+            {"schema": "public", "table": "people", "primary_key": "party_id"},
+            {"schema": "public", "table": "identifier", "primary_key": "party_id", "foreign_keys": [
+                {"columns": ["party_id"], "table": "public.people", "target_columns": ["party_id"]},
+            ]},
+        ]}
+        model = verified("fixture@2", jcs_sha256(model), model)
+        sample["records"]["public.people"] = sample["records"].pop("people")
+        sample["records"]["public.identifier"] = [
+            {"party_id": "p1", "tax_id": sample["records"]["public.people"][0].pop("tax_id")},
+        ]
+        fmap["facts"]["id_number"] = {**fmap["facts"]["id_number"], "path": "people.identifier.tax_id"}
+    batch = answers.CaseBatch([sample], link_model=model)
     receipt = service.evaluate_dataset(intake, plan, fmap, batch, run)
     assert "answer_evaluation" not in json.dumps(receipt)
 
     document = batch.documents["example"]
+    assert document["pins"].get("link_model") == (model.pin if linked else None)
     assert document["schema"] == "adi.case-answer.v1"
     assert document["decision"] == "Ask"
     assert document["proof"] == {"solvable": True, "reasons": []}
@@ -115,13 +132,17 @@ def test_dataset_check_keeps_each_party_and_their_missing_items_private(mapped):
     table = compiler.table(intake.rules[0], intake.many)[0]
     assert document["pins"]["rules"]["R-ID-NUMBER@1"] == jcs_sha256(compiler.jdm([table]))
 
-    sample["records"]["people"][1]["tax_id"] = "456"
-    ready = answers.CaseBatch([sample])
+    if linked:
+        sample["records"]["public.identifier"].append({"party_id": "p2", "tax_id": "456"})
+    else:
+        sample["records"]["people"][1]["tax_id"] = "456"
+    ready = answers.CaseBatch([sample], link_model=model)
     service.evaluate_dataset(intake, plan, fmap, ready, run)
     assert ready.documents["example"]["missing_items"] == []
 
 
-def test_answer_storage_writes_the_private_table_with_all_pins():
+@pytest.mark.parametrize("linked", [False, True])
+def test_answer_storage_writes_the_private_table_with_all_pins(linked):
     class Connection:
         def __init__(self):
             self.saved = None
@@ -155,6 +176,9 @@ def test_answer_storage_writes_the_private_table_with_all_pins():
         "pins": {"rules": {"R@1": "b" * 64}},
         "decision": "Ask",
     }
+    model_pin = {"ref": "fixture@2", "sha256": "c" * 64}
+    if linked:
+        batch.documents["sample"]["pins"]["link_model"] = model_pin
     answers.save(SimpleNamespace(c=connection, ws="workspace"), "project", "receipt", batch)
     workspace, project, receipt, case_id, answer, digest = connection.saved
     assert (workspace, project, receipt, case_id) == ("workspace", "project", "receipt", "sample")
@@ -168,5 +192,6 @@ def test_answer_storage_writes_the_private_table_with_all_pins():
         "fact_catalog": "fixture.facts@1",
         "zen_engine": "2.1.3",
         "rules": {"R@1": "b" * 64},
+        **({"link_model": model_pin} if linked else {}),
     }
     assert digest == jcs_sha256(answer.obj)

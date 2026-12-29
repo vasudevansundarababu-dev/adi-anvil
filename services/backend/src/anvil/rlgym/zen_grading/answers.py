@@ -1,4 +1,4 @@
-"""Build and retain v1.1 case answers on the grading side of dataset checks."""
+"""Build and retain case answers on the grading side of dataset checks."""
 
 import json
 
@@ -30,9 +30,11 @@ PARTY_ROLES = {
 class CaseBatch(list):
     """Carry answer evidence between the check and its private writer in the same transaction."""
 
-    def __init__(self, cases):
+    def __init__(self, cases, *, link_model=None, unique_keys=None):
         super().__init__(cases)
         self.documents = {}
+        self.link_model = link_model
+        self.unique_keys = unique_keys
 
 
 def _parties(case, fmap):
@@ -269,7 +271,23 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None)
     from anvil.rlgym.zen_grading import service
 
     rules = {rule.key: rule for rule in intake.rules}
-    details = {} if isinstance(cases, CaseBatch) else None
+    batch = cases if isinstance(cases, CaseBatch) else None
+    details = {} if batch is not None else None
+    model_pins = {}
+    if batch is not None and batch.link_model is not None:
+        from anvil.rlgym.zen_grading import case_links
+
+        depth = case_links.path_depth(
+            fmap.get("facts") or {}, batch.link_model.model, unique_keys=batch.unique_keys,
+        )
+        cases = []
+        for case in batch:
+            records, used = case_links.project(
+                case["records"], batch.link_model.model, unique_keys=batch.unique_keys, depth=depth,
+            )
+            cases.append({**case, "records": records})
+            if used:
+                model_pins[case["case_id"]] = batch.link_model.pin
     statuses = _party_rule_statuses if details is not None else service.rule_status_facts
     items = service._case_inputs(
         intake,
@@ -312,7 +330,7 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None)
         }
         for case, item in zip(cases, items, strict=True):
             case_id = case["case_id"]
-            cases.documents[case_id] = make_case(
+            batch.documents[case_id] = make_case(
                 {**case, "fact_errors": item.get("fact_errors")},
                 plan,
                 rules,
@@ -323,6 +341,8 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None)
                 details[case_id],
                 rule_pins,
             )
+            if case_id in model_pins:
+                batch.documents[case_id]["pins"]["link_model"] = model_pins[case_id]
     return items, exp
 
 
@@ -406,15 +426,17 @@ def run_checks(ctx, project, body):
     """The manual dataset check retains its normal response and saves answers in its transaction."""
     from anvil.rlgym.zen_grading import service
 
-    batch = CaseBatch([])
+    batch = None
 
     def load_cases(check_ctx, check_project, dataset):
+        nonlocal batch
         # Keep the Setup/export binding stable until its answer receipt has been saved.
         check_ctx.c.execute(
             "SELECT 1 FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR SHARE",
             (check_ctx.ws, check_project),
         )
-        batch.extend(service._dataset_cases(check_ctx, check_project, dataset))
+        loaded = service._dataset_cases(check_ctx, check_project, dataset)
+        batch = loaded if isinstance(loaded, CaseBatch) else CaseBatch(loaded)
         return batch
 
     receipt = service.act(ctx, project, "checks", body, load_cases=load_cases)
