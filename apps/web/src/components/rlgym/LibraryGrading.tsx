@@ -44,6 +44,7 @@ type ExportIntake = { arrived: string | null; taken: string | null; current?: bo
   brief?: { steps: Record<string, BriefStep>; time_zone: string | null; revision: number | null } | null;
   data_requests?: ExportRequest[] };
 type SortCheck = { passed: boolean; problems: string[]; rules?: number; steps?: number };
+type ActionMapping = { trigger: 'decision' | 'rule'; value: string; tools: string[]; supports: string[] };
 type RuleLine = {
   rule: string; title: string; graded: boolean; kind: string | null; judged: string | null; text: string | null;
   applies_when: Predicate; when: Predicate; met_when: Predicate; facts: string[]; steps: string[];
@@ -71,6 +72,7 @@ type Status = {
   compile?: { tables: number; passed: number; rows: number; examples: number };
   catalogue?: { rule: string; title: string; graded: boolean; kind: string | null }[];
   rules?: RuleLine[]; steps?: Step[]; plan_id?: string | null; plan_version?: number | null; plan_changed?: boolean;
+  plan?: { action_mapping?: ActionMapping[] } | null; write_tools?: string[];
   approvals?: Record<string, { by: string; at: string }>;
   sort_check?: SortCheck;
   changes?: { action: string; rule_key: string; from_step: string | null; to_step: string | null; actor_name: string;
@@ -324,6 +326,8 @@ function PlanView({ s, admin, busy, act }: ViewProps) {
         { id: 'on', label: 'Graded on' }]}
       note={`${chosen.brief?.meaning ? `Step meaning (Setup brief): ${chosen.brief.meaning.replace(/[.]+$/, '')}. ` : ''}What to record on every step: the finding, the evidence cited, the rules applied, the rules judged not to apply and why, and the items to ask for.`} />}
     {chosen && admin && s.plan_id && <FindingChooser key={`${s.plan_id}-${chosen.key}`} step={chosen} planId={s.plan_id} busy={busy} act={act} />}
+    {s.plan_id && (admin || Boolean(s.plan?.action_mapping?.length)) &&
+      <ActionMappingView key={s.plan_id} s={s} admin={admin} busy={busy} act={act} />}
     {admin && s.plan_id && <SendBackForm s={s} busy={busy} act={act} />}
     {(s.send_backs ?? []).length > 0 && <Table title="Sent back to Setup" emptyText="Nothing sent back."
       rows={(s.send_backs ?? []).map((b) => ({ id: b.send_back_id, values: { when: when(b.at), by: b.by,
@@ -349,6 +353,65 @@ function PlanView({ s, admin, busy, act }: ViewProps) {
           Add the SME tasks' step associations from the Authoring export</Button></div>
     </>}
   </>;
+}
+
+function ActionMappingView({ s, admin, busy, act }: ViewProps) {
+  const saved = s.plan?.action_mapping ?? [];
+  const [rows, setRows] = useState(saved);
+  const outcome = s.steps?.find((step) => step.outcome);
+  const decisions = [...new Set([
+    ...(outcome?.finding?.rules ?? []).map((row) => row.value), outcome?.finding?.otherwise,
+  ].filter((value): value is string => Boolean(value)))];
+  const toChoice = (value: string) => ({ value, label: value });
+  const actionRules = (s.rules ?? []).filter((rule) => rule.kind === 'action').map((rule) => toChoice(rule.rule));
+  const supportingRules = (s.rules ?? []).filter((rule) => rule.kind === 'case').map((rule) => toChoice(rule.rule));
+  const tools = (s.write_tools ?? []).map(toChoice);
+  const editable = admin && Boolean(tools.length);
+  return <section aria-label="Required actions">
+    <Table title="Required actions" emptyText="No write tools have been mapped on this eval plan."
+      columns={[{ id: 'trigger', label: 'Decision or rule' }, { id: 'tools', label: 'Write tools (any one)' },
+        { id: 'supports', label: 'Supporting rules' }]}
+      rows={saved.map((row, index) => ({ id: String(index), values: {
+        trigger: row.value, tools: row.tools.join(', '), supports: row.supports.join(', '),
+      } }))} />
+    {admin && !editable && <Message kind="information" title="No write tools are available from the fitted environment." />}
+    {admin && <>
+      {rows.map((row, index) => {
+        const id = `action-mapping-${index}`;
+        const triggers = row.trigger === 'decision' ? decisions.map(toChoice) : actionRules;
+        const update = (change: Partial<ActionMapping>) =>
+          setRows(rows.map((entry, j) => j === index ? { ...entry, ...change } : entry));
+        return <div key={id}>
+          <PickList id={`${id}-trigger`} label="Required by" value={row.trigger}
+            choices={[{ value: 'decision', label: 'Procedure decision' }, { value: 'rule', label: 'Action rule' }]}
+            onChange={(trigger) => update({ trigger: trigger === 'rule' ? 'rule' : 'decision', value: '' })} />
+          <SearchablePickList id={`${id}-value`} label={row.trigger === 'decision' ? 'Decision' : 'Action rule'}
+            choices={triggers} value={[row.value]} onChange={([value]) => update({ value })} />
+          <SearchablePickList id={`${id}-tools`} label="Write tools (any one)" several
+            choices={withSavedChoices(tools, row.tools)} value={row.tools} onChange={(values) => update({ tools: values })} />
+          <SearchablePickList id={`${id}-supports`} label="Supporting rules" several
+            choices={withSavedChoices(supportingRules, row.supports)} value={row.supports}
+            onChange={(values) => update({ supports: values })} />
+          <Button disabled={busy} onClick={() => setRows(rows.filter((_, j) => j !== index))}>Remove action</Button>
+        </div>;
+      })}
+      <div className="actions">
+        <Button disabled={busy || !editable} onClick={() => setRows([...rows, {
+          trigger: 'decision', value: '', tools: [], supports: [],
+        }])}>Add required action</Button>
+        <Button look="main" disabled={busy || rows === saved
+          || rows.some((row) => !row.value || !row.tools.length || !row.supports.length)}
+          onClick={() => act('action-mapping', { plan_id: s.plan_id, action_mapping: rows })}>
+          Save required actions as a new eval-plan version
+        </Button>
+      </div>
+    </>}
+  </section>;
+}
+
+function withSavedChoices(choices: { value: string; label: string }[], saved: string[]) {
+  return [...choices, ...saved.filter((value) => !choices.some((choice) => choice.value === value))
+    .map((value) => ({ value, label: `${value} (unavailable)` }))];
 }
 
 const SEND_PART: Record<string, string> = { meaning: 'the step meaning', finding_values: 'the finding values', values: 'the named values', sop: 'the SOP' };

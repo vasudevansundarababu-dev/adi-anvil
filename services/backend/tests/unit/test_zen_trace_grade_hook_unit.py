@@ -100,6 +100,57 @@ def test_hook_unapplied_referral_is_not_done():
     assert rolled["outcome"]["passed"] is False  # a required action not taken: not solved
 
 
+@pytest.mark.parametrize(
+    ("tool", "citation", "right", "valid"),
+    [
+        ("case.refer", "correct", True, True),
+        ("case.route", "correct", True, True),
+        ("case.other", "correct", False, False),
+        ("case.route", "wrong-rule", True, False),
+        ("case.route", "forged", True, False),
+        ("case.route", "wrong-value", True, False),
+    ],
+)
+def test_mapped_write_requires_a_listed_tool_and_valid_rule_evaluations(tool, citation, right, valid):
+    ans, traces, trace, records = played()
+    mapping = [
+        {"trigger": "decision", "value": "Ask", "tools": ["case.request_information"],
+         "supports": ["R-PROOF-AGE@1"]},
+        {"trigger": "rule", "value": "R-REFER@1", "tools": ["case.refer", "case.route"],
+         "supports": ["R-ID-NUMBER@1"]},
+    ]
+    ans["required_actions"] = [
+        {"action": "case.request_information", "rests_on": ["A-C-3"]},
+        {"action": "case.refer", "rests_on": ["A-C-1", "A-C-2"]},
+    ]
+    ids = {row["party"]["id"]: row["evaluation_id"] for row in traces if row["rule"] == "R-ID-NUMBER@1"}
+    cited = [ids["P1"], ids["P2"]]
+    if citation == "wrong-rule":
+        cited = [next(row["evaluation_id"] for row in traces if row["rule"] == "R-PROOF-AGE@1")]
+    elif citation == "forged":
+        cited[0] = "E-made-up"
+    elif citation == "wrong-value":
+        next(row for row in traces if row["evaluation_id"] == cited[0])["inputs"]["id_number"] = "wrong"
+    trace["actions"][1] = {"operation_id": tool, "arguments": {"evaluation_ids": cited}}
+    rolled = service.grade_episode(
+        library.read(LIBRARY, CATALOG, REQUIREMENTS),
+        {**PLAN, "action_mapping": mapping},
+        FACT_MAP,
+        {"case_id": "C", "case_kind": "adult", "records": {}},
+        records,
+        trace,
+        NoZen(),
+        judge=lambda *a, **k: 1.0,
+        answer=ans,
+        rule_traces=traces,
+    )
+    action = rolled["trace_grade"]["actions"][1]
+    assert action["right"] is right and action["rests_on_valid"] is valid
+    assert rolled["outcome"]["passed"] is valid
+    if valid:
+        assert action["action"] == tool and rolled["score"] == 1
+
+
 # --- the answer read through lane 3's answers.load ------------------------------------------------------------
 
 

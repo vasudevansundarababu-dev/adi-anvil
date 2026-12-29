@@ -7,7 +7,7 @@ from psycopg.types.json import Jsonb
 from anvil.config import ROOT
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.zen_grading import compiler, facts, grader
+from anvil.rlgym.zen_grading import action_map, compiler, facts, grader
 from anvil.rlgym.zen_grading import predicate as P
 
 SCHEMA = "adi.case-answer.v1"
@@ -102,11 +102,12 @@ def _decision_support(outcome, details, rows, exp, rules):
 
 
 def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins):
-    """Project a single evaluation into contract v1.1 without another case-table run."""
+    """Project a single evaluation into the case-answer contract without another case-table run."""
     case_id = case["case_id"]
     parties = _parties(case, fmap)
     rows, guidance, missing, case_rows = [], [], [], []
     action_rows, reasons = [], []
+    mapping = plan.get(action_map.FIELD)
     outcome = next(step for step in plan["steps"] if step.get("outcome"))
     outcome_key = str(outcome["key"])
     for step in plan["steps"]:
@@ -164,7 +165,7 @@ def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins):
                         for fact in check["facts"]
                         if catalog[fact]["availability"] == "case_data"
                     )
-                if rule.kind == "action" and applies:
+                if not mapping and rule.kind == "action" and applies:
                     operation = _required_operation(rule, fmap, check["inputs"], many)
                     if operation:
                         action_rows.append((operation, row))
@@ -183,6 +184,15 @@ def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins):
             and source["expected_inputs"].keys() & row["expected_inputs"].keys()
         ]
         actions.setdefault(operation, []).extend(related or decision_support)
+    required_actions = [
+        {"action": op, "rests_on": list(dict.fromkeys(ids))} for op, ids in actions.items()
+    ]
+    if mapping:
+        required_actions = []
+        for tools, ids in action_map.obligations(mapping, decision, rows):
+            required_actions.append({"action": tools[0], "rests_on": list(ids)})
+            if not ids:
+                reasons.append(f"{tools[0]}: the eval plan's supporting rules did not all apply.")
     return {
         "schema": SCHEMA,
         "case_id": case_id,
@@ -192,9 +202,7 @@ def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins):
         "missing_items": missing,
         "decision": decision,
         "decision_rests_on": decision_support,
-        "required_actions": [
-            {"action": op, "rests_on": list(dict.fromkeys(ids))} for op, ids in actions.items()
-        ],
+        "required_actions": required_actions,
         "proof": {"solvable": not reasons, "reasons": list(dict.fromkeys(reasons))},
     }
 

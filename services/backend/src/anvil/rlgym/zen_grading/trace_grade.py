@@ -309,7 +309,7 @@ def episode_rule_status(rule, case_inputs, episode, catalog, many=frozenset()):
     return "waiting_on_case_data", blocking
 
 
-def _path3(rows, rules, episode, catalog, many):
+def _path3(rows, rules, episode, catalog, many, action_evidence):
     out = []
     for row in rows:
         rule = (rules or {}).get(row["rule"])
@@ -326,7 +326,8 @@ def _path3(rows, rules, episode, catalog, many):
             )
             continue
         status, blocking = episode_rule_status(
-            rule, row.get("expected_inputs"), episode, catalog, many
+            rule, row.get("expected_inputs"),
+            {**(episode or {}), **action_evidence.get(row["rule"], {})}, catalog, many
         )
         right = {"satisfied": True, "not_satisfied": False}.get(status)
         out.append(
@@ -412,15 +413,66 @@ def _decision(answer, episode, by_id):
     return out
 
 
-def _actions(answer, episode, by_id):
+def _mapped_support(cited, needed, answer, by_id, valid):
+    if not cited or not needed or any(evaluation not in valid for evaluation in cited):
+        return False, "does not cite valid evaluations for this action"
+    have = {
+        (by_id[i]["step"], by_id[i]["rule"], _party_id(by_id[i]["party"])) for i in cited
+    }
+    need = {
+        (r["step"], r["rule"], _party_id(r["party"]))
+        for r in answer["rules"]
+        if r["answer_evaluation"] in needed
+    }
+    return (True, None) if need <= have else (False, "does not point to the evaluations it rests on")
+
+
+def _match_actions(candidates):
+    """Assign each valid write at most once, even when obligations share alternatives."""
+    owners = {}
+
+    def assign(need, seen):
+        for index, _, valid, _ in candidates[need]:
+            if not valid or index in seen:
+                continue
+            seen.add(index)
+            if index not in owners or assign(owners[index], seen):
+                owners[index] = need
+                return True
+        return False
+
+    for need in range(len(candidates)):
+        assign(need, set())
+    return {need: index for index, need in owners.items()}
+
+
+def _actions(answer, episode, by_id, *, mapping=None, valid=frozenset()):
+    from anvil.rlgym.zen_grading import action_map
+
     taken = list(episode.get("actions") or [])
-    used, out = set(), []
-    for need in answer["required_actions"]:
-        mine = [
-            (n, a)
+    required = answer["required_actions"]
+    choices = [(need["action"],) for need in required]
+    if mapping:
+        mapped = action_map.obligations(mapping, answer["decision"], answer["rules"])
+        if required != [{"action": tools[0], "rests_on": list(ids)} for tools, ids in mapped]:
+            raise AnswerError("The case answer's required actions differ from its pinned eval plan.")
+        choices = [tools for tools, _ in mapped]
+    candidates = []
+    for need, tools in zip(required, choices, strict=True):
+        rests_on = need.get("rests_on")
+        candidates.append([
+            (n, a, *(
+                _mapped_support(a.get("evaluation_ids") or [], rests_on, answer, by_id, valid)
+                if mapping else _rests_on(a.get("evaluation_ids") or [], rests_on, answer, by_id)
+            ))
             for n, a in enumerate(taken)
-            if n not in used and a.get("action") == need["action"]
-        ]
+            if a.get("action") in tools
+        ])
+    matched = _match_actions(candidates) if mapping else {}
+    reserved = set(matched.values())
+    used, out = set(), []
+    for i, (need, checked) in enumerate(zip(required, candidates, strict=True)):
+        mine = [c for c in checked if c[0] not in used and (c[0] not in reserved or c[0] == matched.get(i))]
         if not mine:
             out.append(
                 {
@@ -432,15 +484,12 @@ def _actions(answer, episode, by_id):
                 }
             )
             continue
-        checked = [
-            (n, a, *_rests_on(a.get("evaluation_ids") or [], need.get("rests_on"), answer, by_id))
-            for n, a in mine
-        ]
-        n, a, rests, note = next((c for c in checked if c[2]), checked[0])
+        preferred = next((c for c in mine if c[0] == matched.get(i)), None)
+        n, a, rests, note = preferred or next((c for c in mine if c[2]), mine[0])
         used.add(n)
         out.append(
             {
-                "action": need["action"],
+                "action": a["action"],
                 "required": True,
                 "right": True,
                 "rests_on_valid": rests,
@@ -498,6 +547,8 @@ def grade(
     judge=None,
     env_rows=None,
     name_facts=frozenset(),
+    action_mapping=None,
+    action_evidence=None,
 ):
     """Grade one episode against its case answer (contract section 6).
 
@@ -573,7 +624,7 @@ def grade(
         called["extra"] = extras.get(step, [])
         wrong = called.pop("wrong", [])
         items = _path2(exp_items, named)
-        episode_rules = _path3(did_rows, rules, episode_evidence or {}, catalog, many)
+        episode_rules = _path3(did_rows, rules, episode_evidence, catalog, many, action_evidence or {})
         guidance, judged, pending = _path4(step, guide_rows, rules, record, judge, env_rows)
 
         parts = {}
@@ -634,7 +685,20 @@ def grade(
         )
 
     decision = _decision(answer, episode, by_id)
-    actions = _actions(answer, episode, by_id)
+    valid = set()
+    if action_mapping:
+        for step in out_steps:
+            correct_results = {
+                result.get("evaluation_id")
+                for result in step["results"]
+                if result["expected"] == result["got"]
+            }
+            valid.update(
+                call["evaluation_id"]
+                for call in step["rules_called"]["right"]
+                if call["evaluation_id"] in correct_results
+            )
+    actions = _actions(answer, episode, by_id, mapping=action_mapping, valid=valid)
     solved = bool(
         decision["right"]
         and decision["rests_on_valid"]

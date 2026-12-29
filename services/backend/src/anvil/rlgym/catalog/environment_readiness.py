@@ -33,7 +33,7 @@ def _admin(ctx):
     require(ctx.actor.profile == "admin", "FORBIDDEN", "Admin only")
 
 
-def _options(c, release_id, *, historical=False):
+def _options(c, release_id, *, historical=False, mirrored_only=False):
     release_id = str(UUID(str(release_id)))
     fit = registry.mirrored_record(c, release_id, publication=False)
     publication = registry.mirrored_record(c, release_id, publication=True)
@@ -42,6 +42,8 @@ def _options(c, release_id, *, historical=False):
         or publication is None
         or fit["release_digest"] != publication["handoff"]["digest"]
     ):
+        if mirrored_only:
+            return [], []
         fit = registry_get(f"/v4/publications/{release_id}/fit-status")
     choices = {
         item["environment"]["id"]: item["environment"]
@@ -101,9 +103,9 @@ def _makeable(choices, ready):
     ]
 
 
-def dataset_environment(ctx, release, *, allow_registered=False):
+def dataset_environment(ctx, release, *, allow_registered=False, mirrored_only=False):
     """The qualified fitted version used by Data Studio and the suite."""
-    choices, missing = _options(ctx.c, release)
+    choices, missing = _options(ctx.c, release, mirrored_only=True) if mirrored_only else _options(ctx.c, release)
     ready = _ready(ctx, choices)
     ids = [row["id"] for row in ready]
     if not ids and allow_registered:
