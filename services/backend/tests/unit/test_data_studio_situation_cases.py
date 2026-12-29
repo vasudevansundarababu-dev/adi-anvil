@@ -67,12 +67,19 @@ class Studio:
 
 
 class Cursor:
-    def __init__(self):
+    def __init__(self, bank=None, evidence=None):
         self.sql = []
+        self.bank = bank
+        self.evidence = evidence
 
     def execute(self, sql, args=()):
         self.sql.append(sql)
-        row = {"template_id": "kyc-k1", "template_version": 2} if "template_id" in sql else {"id": "zdr-1"}
+        if "AS bank FROM catalog.dataset_versions" in sql:
+            row = {"bank": self.bank}
+        elif "SELECT evidence FROM catalog.inbox_items" in sql:
+            row = {"evidence": self.evidence}
+        else:
+            row = {"template_id": "kyc-k1", "template_version": 2} if "template_id" in sql else {"id": "zdr-1"}
         return SimpleNamespace(fetchone=lambda: row, fetchall=lambda: [])
 
 
@@ -98,7 +105,7 @@ def gym(monkeypatch):
     return SimpleNamespace(studio=studio, inboxed=inboxed, recorded=recorded)
 
 
-def _send(situations):
+def _send(situations, cursor=None):
     """The RL Admin's "Send to Data Studio" on the library grading screen, through the service."""
     rule = SimpleNamespace(key="R-SSN-BEFORE-BIRTH", facts=["ssn_issued_before_birth", "product"])
     intake = SimpleNamespace(catalog=CATALOG, rules=[rule], derived={})
@@ -110,17 +117,17 @@ def _send(situations):
     service_patch.setattr(service, "audit", lambda *a, **k: None)
     service_patch.setattr(service, "_arrived", lambda c, ws, project: None)
     try:
-        ctx = Ctx(Cursor(), {"id": "ws-1"}, ADMIN)
+        ctx = Ctx(cursor or Cursor(), {"id": "ws-1"}, ADMIN)
         return service.act(ctx, "prj_k1", "send-data-request", {"situations": situations},
                            case_kinds=["individual", "custodial-teen"], send_request=datasets.preview_request)
     finally:
         service_patch.undo()
 
 
-def _make(evidence):
+def _make(evidence, cursor=None):
     job = {"request_id": "req-1", "workspace_id": "ws-1", "project_id": "prj_k1", "actor_id": ADMIN.id,
            "actor_name": ADMIN.name, "actor_profile": ADMIN.profile}
-    dataset_requests._situation(Cursor(), job, evidence)
+    dataset_requests._situation(cursor or Cursor(), job, evidence)
 
 
 def test_a_k1_situation_is_previewed_then_made_by_studio_after_the_person_confirms(gym):
@@ -157,6 +164,24 @@ def test_an_smes_date_range_is_spread_one_date_per_case():
     assert all(s["cases"] == 1 and s["facts"][1]["value"] == "teen_joint" for s in out)
     assert SC.studio_situations(facts, 1)[0]["facts"][0]["value"] == "2009-01-16"
     assert SC.studio_situations(SSN, 5) == [{"facts": SSN, "cases": 5}]
+
+
+def test_snapshot_project_cannot_use_a_new_or_saved_legacy_situation(gym):
+    bank = {"model_ref": "synthetic-bank@1", "snapshot_artifact_ref": "fixture@1",
+            "snapshot_manifest_sha256": "b" * 64}
+    requested = [{"facts": SSN, "cases": 5, "case_kind": "individual"}]
+    with pytest.raises(GymError, match="saved dataset uses the snapshot bank"):
+        _send(requested, Cursor(bank))
+    assert gym.inboxed == []
+    _send(requested, Cursor({"model_ref": "kyc@4"}))
+    evidence = gym.inboxed[0]["evidence"]
+    cursor = Cursor(bank, evidence)
+    with pytest.raises(GymError, match="saved dataset uses the snapshot bank"):
+        dataset_requests.enqueue(Ctx(cursor, {"id": "ws-1"}, ADMIN), "prj_k1", "req-1")
+    assert all("INSERT" not in sql for sql in cursor.sql)
+    with pytest.raises(GymError, match="saved dataset uses the snapshot bank"):
+        _make(evidence, cursor)
+    assert gym.studio.calls == []
 
 
 def test_a_request_studio_would_refuse_is_stopped_at_the_preview(gym, monkeypatch):

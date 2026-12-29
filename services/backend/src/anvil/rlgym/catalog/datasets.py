@@ -40,6 +40,17 @@ def request_limit():
     return min(100, max(1, int(os.environ.get("RLGYM_DATA_REQUEST_LIMIT", "100"))))
 
 
+def require_legacy_situation_bank(ctx, project):
+    row = ctx.c.execute(
+        """SELECT document->'bank' AS bank FROM catalog.dataset_versions
+           WHERE workspace_id=%s AND project_id=%s ORDER BY version DESC LIMIT 1""",
+        (ctx.ws, project),
+    ).fetchone()
+    bank = (row or {}).get("bank") or {}
+    require(bank.get("model_ref") != "synthetic-bank@1", "CONFLICT",
+            "This situation cannot use the legacy generator because the saved dataset uses the snapshot bank.")
+
+
 def project_pin(ctx, project_id):
     ctx.actor.require_person()
     require(
@@ -342,6 +353,7 @@ def preview_request(ctx, project_id, body):
         require(requested_rule is None, "VALIDATION_FAILED",
                 "A situation names facts only; the rules work out each case's answer")
         situation_cases.check_situation(situation, count)
+        require_legacy_situation_bank(ctx, project_id)
         fact_map, fact_catalog = situation_cases.project_map(ctx, project_id)
         studio_body, studio_sha = situation_cases.preview(fact_map, fact_catalog, situation)
         preview = {"sha256": studio_sha, "records": None}

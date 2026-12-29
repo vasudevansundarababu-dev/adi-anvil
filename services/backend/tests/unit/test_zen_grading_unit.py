@@ -6,6 +6,7 @@ The ZEN tests run the RL Gym's own pinned offline verifier image (no network) an
 import itertools
 import json
 import random
+from types import SimpleNamespace
 
 import pytest
 from zen_grading_fixture import (
@@ -320,6 +321,40 @@ def test_scenario_keeps_only_case_model_facts_with_allowed_values():
     with pytest.raises(scenario.ScenarioError):
         scenario.check_situations([{"facts": [{"fact": "process", "value": "other"}], "cases": 2, "case_kind": "adult"}],
                                   item, {"R-PROOF-AGE@1"}, ["adult"])
+
+
+@pytest.mark.parametrize(("model", "sampling"), [
+    ("claude-sonnet-5-5", {}),
+    ("claude-sonnet-4-6", {"temperature": 0}),
+])
+def test_convert_to_facts_sends_supported_anthropic_request(monkeypatch, model, sampling):
+    import anthropic
+
+    from anvil.rlgym.judge import providers
+    from anvil.rlgym.zen_grading import scenario
+
+    def reply(**request):
+        assert request == {"model": model, "max_tokens": providers.MAX_OUT, "system": scenario.SYSTEM,
+                           "messages": [{"role": "user", "content": scenario.prompt("new customer", allowed)}],
+                           **sampling}
+        return SimpleNamespace(
+            content=[SimpleNamespace(type="text", text=json.dumps({
+                "facts": [{"fact": "process", "value": "onboarding", "quote": "new customer"}], "outside": [],
+            }))],
+            usage=SimpleNamespace(input_tokens=100, output_tokens=30, cache_read_input_tokens=0,
+                                  cache_creation_input_tokens=0),
+        )
+
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kwargs: SimpleNamespace(messages=SimpleNamespace(create=reply)))
+    client = providers.AnthropicJudge.__new__(providers.AnthropicJudge)
+    client.family, client.provider, client.model, client._key = providers.ANTHROPIC, "anthropic", model, None
+    item, rules = intake(), {"R-PROOF-AGE@1"}
+    allowed = scenario.allowed_facts(item, rules)
+    proposal = scenario.convert("new customer", item, rules, client)
+    assert proposal["facts"] == [
+        {"fact": "process", "label": "process", "value": "onboarding", "quote": "new customer"},
+    ]
+    assert proposal["model"]["model"] == model
 
 
 def test_step_records_come_from_the_episode_outputs():
