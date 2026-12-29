@@ -777,10 +777,9 @@ def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CO
     """Solvability, row coverage and the constant-answer check for a list of cases (pure but for ZEN)."""
     rules = {r.key: r for r in intake.rules}
     unmapped = _unmapped(intake, plan, fmap)
-    items = _case_inputs(intake, fmap, cases, getattr(run_zen, "expressions", None),
-                         rule_status_facts(intake, plan, fmap, run_zen, unmapped), run_zen=run_zen,
-                         labels_document=labels_document)
-    exp = grader.expected(plan, rules, intake.catalog, items, run_zen, many=intake.many, unmapped=set(unmapped))
+    from anvil.rlgym.zen_grading import answers
+
+    items, exp = answers.evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document)
     for item in items:
         exp[item["case_id"]]["fact_errors"] = item.get("fact_errors") or []
     used = {k for k in plan_keys(plan) if k in rules}

@@ -1,0 +1,414 @@
+"""Build and retain v1.1 case answers on the grading side of dataset checks."""
+
+import json
+
+from psycopg.types.json import Jsonb
+
+from anvil.config import ROOT
+from anvil.rlgym.common import require
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.zen_grading import compiler, facts, grader
+from anvil.rlgym.zen_grading import predicate as P
+
+SCHEMA = "adi.case-answer.v1"
+RESULT = {
+    "satisfied": "pass",
+    "not_satisfied": "fail",
+    "missing": "missing_information",
+    "not_applicable": "not_applicable",
+}
+PARTY_ROLES = {
+    "applicant",
+    "joint_owner",
+    "custodian",
+    "minor",
+    "beneficial_owner",
+    "business",
+}
+
+
+class CaseBatch(list):
+    """Carry answer evidence between the check and its private writer in the same transaction."""
+
+    def __init__(self, cases):
+        super().__init__(cases)
+        self.documents = {}
+
+
+def _parties(case, fmap):
+    shape = facts.party_shape(fmap)
+    collection = shape["collection"] if shape else fmap.get("party_collection")
+    records = case["records"].get(collection) or []
+    if isinstance(records, dict):
+        records = [records]
+    key = shape["key"] if shape else "party_id"
+    return [
+        {
+            "id": str(row[key]) if row.get(key) is not None else None,
+            "role": row.get("role") or row.get("party_role"),
+        }
+        for row in records
+        if isinstance(row, dict)
+    ]
+
+
+def _required_operation(rule, fmap, expected_inputs, many):
+    """Read an action obligation from the same action_taken fact used by episode grading."""
+    action_facts = []
+    for fact in rule.facts:
+        entry = fmap["facts"].get(fact) or {}
+        if entry.get("from") == "trace" and entry.get("method") == "action_taken":
+            action_facts.append((fact, (entry.get("parameters") or {}).get("operation")))
+    if len(action_facts) != 1:
+        return None
+    fact, operation = action_facts[0]
+    evidence = {**expected_inputs, fact: True}
+    if (
+        isinstance(operation, str)
+        and operation
+        and "," not in operation
+        and compiler.reference_status(rule, evidence, many) == "satisfied"
+        and P.evaluate(rule.met, {**evidence, fact: False}, many) is False
+    ):
+        return operation
+    return None
+
+
+def _decision_support(outcome, details, rows, exp, rules):
+    selected = details["finding_rows"][str(outcome["key"])]
+    conditions = (outcome.get("finding") or {}).get("rules", [])
+    if selected and selected <= len(conditions):
+        matching = []
+        for row, check in rows:
+            for cond in conditions[selected - 1]["when"]:
+                if "fact" in cond:
+                    backed = cond["fact"] in row["expected_inputs"]
+                else:
+                    scoped = cond.get("scope", "step") == "case" or row["rule"] in outcome.get(
+                        "rules", []
+                    )
+                    keys = cond.get("rules") or [row["rule"]]
+                    backed = (
+                        scoped
+                        and check["status"] == cond["status"]
+                        and exp["rules"][row["rule"]]["status"] == cond["status"]
+                        and (row["rule"] in keys or rules[row["rule"]].rule_id in keys)
+                    )
+                if backed:
+                    matching.append(row["answer_evaluation"])
+                    break
+        return matching
+    return [row["answer_evaluation"] for row, _ in rows]
+
+
+def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins):
+    """Project a single evaluation into contract v1.1 without another case-table run."""
+    case_id = case["case_id"]
+    parties = _parties(case, fmap)
+    rows, guidance, missing, case_rows = [], [], [], []
+    action_rows, reasons = [], []
+    outcome = next(step for step in plan["steps"] if step.get("outcome"))
+    outcome_key = str(outcome["key"])
+    for step in plan["steps"]:
+        step_key = str(step["key"])
+        for key in dict.fromkeys(step.get("rules", [])):
+            if key not in details:
+                reasons.append(f"{step_key}: {key} has no compiled evaluation.")
+                continue
+            rule = rules[key]
+            for check in details[key]:
+                index = check["party"]
+                party = {"id": case_id, "role": "case"}
+                if rule.subject == "party":
+                    if not parties:
+                        reasons.append(f"{step_key}: {key} has no party record.")
+                        continue
+                    party = dict(parties[0 if index is None else index])
+                    # An explicitly mapped role can supply a normalized role for this record.
+                    role = check["inputs"].get("party_role") or party["role"]
+                    if not party["id"] or role not in PARTY_ROLES:
+                        reasons.append(
+                            f"{step_key}: {key} has a party with no valid identity or role."
+                        )
+                        continue
+                    party["role"] = role
+                identity = {"step": step_key, "rule": key, "party": party}
+                expected = RESULT.get(check["raw"])
+                if expected is None or check["status"] == "unmapped":
+                    reasons.append(f"{step_key}: {key} could not be evaluated on the mapped facts.")
+                applies = expected != "not_applicable"
+                if rule.judged:
+                    guidance.append({**identity, "applies": applies})
+                if rule.met is None or expected is None:
+                    continue
+                evaluation_id = f"A-{case_id}-{len(rows) + 1:03d}"
+                row = {
+                    **identity,
+                    "answer_evaluation": evaluation_id,
+                    "kind": rule.kind,
+                    "applies": applies,
+                    "expected_inputs": check["inputs"],
+                    "expected_result": expected,
+                    "matched_row": check["row"],
+                }
+                rows.append(row)
+                if applies and rule.kind == "case":
+                    case_rows.append((row, check))
+                if check["status"] == "missing_information":
+                    missing.extend(
+                        {
+                            **identity,
+                            "id": fact,
+                            "label": catalog[fact].get("label") or fact,
+                        }
+                        for fact in check["facts"]
+                        if catalog[fact]["availability"] == "case_data"
+                    )
+                if rule.kind == "action" and applies:
+                    operation = _required_operation(rule, fmap, check["inputs"], many)
+                    if operation:
+                        action_rows.append((operation, row))
+    decision = exp["steps"][outcome_key]["finding"]
+    if not isinstance(decision, str) or not decision:
+        reasons.append("The outcome step has no resolved decision.")
+    if case.get("fact_errors"):
+        reasons.append("A case fact could not be read.")
+    decision_support = _decision_support(outcome, details, case_rows, exp, rules)
+    actions = {}
+    for operation, row in action_rows:
+        related = [
+            source["answer_evaluation"]
+            for source, _ in case_rows
+            if (row["party"]["role"] == "case" or source["party"] == row["party"])
+            and source["expected_inputs"].keys() & row["expected_inputs"].keys()
+        ]
+        actions.setdefault(operation, []).extend(related or decision_support)
+    return {
+        "schema": SCHEMA,
+        "case_id": case_id,
+        "pins": {"rules": rule_pins},
+        "rules": rows,
+        "guidance_rules": guidance,
+        "missing_items": missing,
+        "decision": decision,
+        "decision_rests_on": decision_support,
+        "required_actions": [
+            {"action": op, "rests_on": list(dict.fromkeys(ids))} for op, ids in actions.items()
+        ],
+        "proof": {"solvable": not reasons, "reasons": list(dict.fromkeys(reasons))},
+    }
+
+
+def _party_rule_statuses(intake, plan, fmap, run_zen, unmapped):
+    """Resolve existing rule-status facts from each party's own evaluation."""
+    from anvil.rlgym.zen_grading import service
+
+    entries = facts.rule_status_entries(fmap)
+    if not entries:
+        return None
+    rules = {rule.key: rule for rule in intake.rules}
+    scope = service._status_scope(intake, plan, fmap)
+    only = {
+        "steps": [
+            {
+                "key": "rule-statuses",
+                "rules": scope,
+                "finding": {"otherwise": None},
+                "outcome": True,
+            }
+        ]
+    }
+
+    def resolve(items):
+        details = {}
+        expected = grader.expected(
+            only,
+            rules,
+            intake.catalog,
+            items,
+            run_zen,
+            many=intake.many,
+            with_episode=False,
+            unmapped=set(unmapped),
+            party_details=details,
+        )
+        for item in items:
+            case_id = item["case_id"]
+            whole = {key: rule["status"] for key, rule in expected[case_id]["rules"].items()}
+            scopes = [(item["facts"], whole)]
+            for index, party in enumerate(item.get("parties") or []):
+                statuses = {
+                    key: entry["status"]
+                    for key in scope
+                    for entry in details[case_id][key]
+                    if entry["party"] == index
+                }
+                scopes.append((party, statuses))
+            for target, statuses in scopes:
+                for fact, entry in entries.items():
+                    value = facts.rule_status_value(entry, statuses) if statuses else None
+                    if value is None:
+                        target.pop(fact, None)
+                    else:
+                        target[fact] = value
+        return True
+
+    return resolve
+
+
+def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None):
+    """Dataset-check hook. Keep per-party values out of the ordinary check receipt."""
+    from anvil.rlgym.zen_grading import service
+
+    rules = {rule.key: rule for rule in intake.rules}
+    details = {} if isinstance(cases, CaseBatch) else None
+    statuses = _party_rule_statuses if details is not None else service.rule_status_facts
+    items = service._case_inputs(
+        intake,
+        fmap,
+        cases,
+        getattr(run_zen, "expressions", None),
+        statuses(intake, plan, fmap, run_zen, unmapped),
+        run_zen=run_zen,
+        labels_document=labels_document,
+    )
+    if details is not None:
+        # Some maps name a party collection but only read case-level facts.
+        # Evaluate every party even when each receives the same case-level inputs.
+        items = [
+            item
+            if item.get("parties")
+            else {
+                **item,
+                "parties": [item["facts"] for _ in _parties(case, fmap)],
+            }
+            for case, item in zip(cases, items, strict=True)
+        ]
+    exp = grader.expected(
+        plan,
+        rules,
+        intake.catalog,
+        items,
+        run_zen,
+        many=intake.many,
+        unmapped=set(unmapped),
+        party_details=details,
+    )
+    if details is not None:
+        keys = dict.fromkeys(
+            key for step in plan["steps"] for key in step.get("rules", []) if key in rules
+        )
+        rule_pins = {
+            key: jcs_sha256(compiler.jdm([compiler.table(rules[key], intake.many)[0]]))
+            for key in keys
+        }
+        for case, item in zip(cases, items, strict=True):
+            case_id = case["case_id"]
+            cases.documents[case_id] = make_case(
+                {**case, "fact_errors": item.get("fact_errors")},
+                plan,
+                rules,
+                intake.catalog,
+                fmap,
+                intake.many,
+                exp[case_id],
+                details[case_id],
+                rule_pins,
+            )
+    return items, exp
+
+
+def save(ctx, project, receipt_id, batch):
+    """Bind to the exact check and dataset. Store outside the JSON returned by the status route."""
+    source = ctx.c.execute(
+        """SELECT r.dataset_version_id, r.plan_id, d.document, p.config->'v4_arrival' AS arrival,
+                  l.library, l.fact_catalog
+           FROM catalog.zen_check_receipts r
+           JOIN catalog.dataset_versions d ON d.id=r.dataset_version_id AND d.workspace_id=r.workspace_id
+                                            AND d.project_id=r.project_id
+           JOIN catalog.zen_plans plan ON plan.id=r.plan_id AND plan.workspace_id=r.workspace_id
+                                       AND plan.project_id=r.project_id
+           JOIN catalog.zen_libraries l ON l.id=plan.library_id AND l.workspace_id=r.workspace_id
+                                         AND l.project_id=r.project_id
+           JOIN projects.projects p ON p.workspace_id=r.workspace_id AND p.project_id=r.project_id
+           WHERE r.workspace_id=%s AND r.project_id=%s AND r.id=%s""",
+        (ctx.ws, project, receipt_id),
+    ).fetchone()
+    require(source, "NOT_FOUND", "No matching dataset check receipt.")
+    bank = source["document"].get("bank") or {}
+    arrival = source["arrival"] or {}
+    snapshot = bank.get("snapshot_manifest_sha256")
+    release = (arrival.get("template") or {}).get("release_id")
+    setup = arrival.get("setup_revision")
+    library_doc, catalog = source["library"], source["fact_catalog"]
+    revision = (library_doc.get("export") or {}).get("library_revision")
+    # Legacy checks remain readable. An answer is only saved when the actual immutable pins are available.
+    if not (snapshot and release and release == bank.get("release_id") and setup and revision):
+        return
+    persisted_cases = {case["case_id"] for case in source["document"]["cases"]}
+    require(
+        set(batch.documents) == persisted_cases,
+        "HASH_MISMATCH",
+        "Answers do not cover the checked dataset.",
+    )
+    manifest = json.loads((ROOT / "services/plugins/gorules-zen/manifest.json").read_text())
+    pins = {
+        "dataset_version": str(source["dataset_version_id"]),
+        "snapshot_sha256": snapshot,
+        "template_release": release,
+        "rule_library": f"{library_doc['library_id']}@{revision}",
+        "eval_plan": str(source["plan_id"]),
+        "setup_version": str(setup),
+        "fact_catalog": f"{catalog['catalog_id']}@{catalog['version']}",
+        "zen_engine": manifest["upstream"]["version"],
+    }
+    for case_id, draft in batch.documents.items():
+        if not isinstance(draft["decision"], str) or not draft["decision"]:
+            # There is no contract decision to serialize for an unresolved check.
+            continue
+        document = {**draft, "pins": {**pins, **draft["pins"]}}
+        ctx.c.execute(
+            """INSERT INTO catalog.zen_case_answers (workspace_id, project_id, check_receipt_id, case_id, answer, sha256)
+               VALUES (%s,%s,%s,%s,%s,%s)""",
+            (ctx.ws, project, receipt_id, case_id, Jsonb(document), jcs_sha256(document)),
+        )
+
+
+def load(c, workspace, project, receipt_id, case_id):
+    """Fetch one verified answer for a grader by the suite's check-receipt pin."""
+    row = c.execute(
+        """SELECT answer, sha256 FROM catalog.zen_case_answers
+           WHERE workspace_id=%s AND project_id=%s AND check_receipt_id=%s AND case_id=%s""",
+        (workspace, project, receipt_id, case_id),
+    ).fetchone()
+    if row is None:
+        return None
+    document = row["answer"]
+    require(
+        document.get("schema") == SCHEMA
+        and document.get("case_id") == case_id
+        and jcs_sha256(document) == row["sha256"].strip(),
+        "HASH_MISMATCH",
+        "The case answer failed verification.",
+    )
+    return document
+
+
+def run_checks(ctx, project, body):
+    """The manual dataset check retains its normal response and saves answers in its transaction."""
+    from anvil.rlgym.zen_grading import service
+
+    batch = CaseBatch([])
+
+    def load_cases(check_ctx, check_project, dataset):
+        # Keep the Setup/export binding stable until its answer receipt has been saved.
+        check_ctx.c.execute(
+            "SELECT 1 FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR SHARE",
+            (check_ctx.ws, check_project),
+        )
+        batch.extend(service._dataset_cases(check_ctx, check_project, dataset))
+        return batch
+
+    receipt = service.act(ctx, project, "checks", body, load_cases=load_cases)
+    save(ctx, project, receipt["id"], batch)
+    return receipt

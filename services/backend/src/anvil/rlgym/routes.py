@@ -743,10 +743,13 @@ def routes():
 
     @r.post(W + "/projects/{pid}/zen-grading/{action}")
     def zen_grading_action(ws: str, pid: str, action: str, request: Request, body: dict):
+        from anvil.rlgym.zen_grading import answers
         from anvil.rlgym.zen_grading import service as zen_grading
 
         with scope(request, ws) as ctx:
             require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
+            if action == "checks":
+                return ok(idempotent(ctx, request, body, lambda: answers.run_checks(ctx, pid, body)), request)
             key = request.headers.get("idempotency-key")
             if action == "review-scenario" and key and len(key) <= 200:
                 ctx.c.execute(

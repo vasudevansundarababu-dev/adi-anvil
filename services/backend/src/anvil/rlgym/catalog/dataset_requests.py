@@ -227,6 +227,7 @@ def _advance(c, job):
 def _append_snapshot(c, job, evidence):
     from anvil.rlgym.catalog import bank_snapshot, eval_readiness, request_versions
     from anvil.rlgym.suites import dataset_safety
+    from anvil.rlgym.zen_grading import answers
     from anvil.rlgym.zen_grading import service as grading
 
     actor = Actor(job["actor_id"], "person", job["actor_name"], job["actor_profile"])
@@ -299,11 +300,12 @@ def _append_snapshot(c, job, evidence):
                     and all(row.get("proof_sha256") and not row.get("failures") for row in receipt["cases"]),
                     "CONFLICT", "Some of the added cases have no solvability proof.")
             labels = bank_snapshot.verify(document["bank"], grading=True)
-            checked = grading.check_case_mix(ctx, project, bank_cases, grading.zen_runner(), labels_document=labels)
+            answer_batch = answers.CaseBatch(bank_cases)
+            checked = grading.check_case_mix(ctx, project, answer_batch, grading.zen_runner(), labels_document=labels)
             constant = checked[1]["constant_answer"]
             require(not constant["blocked"], "CONFLICT", constant["reason"] or "The resulting mix exceeds the limit")
             receipt.update(request_versions.write(ctx, project, document, (version, check), checked,
-                                                   evidence["suite_version_id"]))
+                                                   evidence["suite_version_id"], answer_batch=answer_batch))
             _save_outcome(c, job, {"stage": "Suite version saved", "completed": 3, "total": 3}, receipt)
     except GymError as error:
         _record(job, {"stage": "Suite version refused", "completed": 3, "total": 3},
