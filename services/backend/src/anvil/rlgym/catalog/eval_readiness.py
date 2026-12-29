@@ -59,6 +59,14 @@ def status(ctx, project_id, dataset_id=None):
 
 
 def _status(ctx, project_id, dataset_id, pin):
+    from anvil.rlgym.zen_grading import readiness
+    from anvil.rlgym.zen_grading import service as zen
+
+    if readiness.applies(ctx.c, ctx.ws, project_id):
+        state = zen._state(ctx.c, ctx.ws, project_id)
+        work = readiness.rule_blockers(ctx.c, ctx.ws, project_id, state)
+        version = readiness.derived_set(state["plan"], zen._intake(state["library"])) if not work else None
+        return {"version": version, "job": None, "library_graded": True, "rules_ready": not work, "work": work}
     job = ctx.c.execute(
         """SELECT j.id,j.actor_name,j.state,j.progress,j.created_at,j.eval_set->>'id' AS eval_set_id,
                   r.receipt,r.sha256,j.dataset_version_id
@@ -83,6 +91,10 @@ def _status(ctx, project_id, dataset_id, pin):
 
 def enqueue(ctx, project_id, dataset_id=None, *, latest=True):
     pin = _project(ctx, project_id)
+    from anvil.rlgym.zen_grading import readiness
+
+    require(not readiness.applies(ctx.c, ctx.ws, project_id), "CONFLICT",
+            "Use Rules ready and Dataset ready for a project graded from the library.")
     version = _eval_set(pin)
     require(version, "CONFLICT", "Save Eval Fit in Studio before making evals ready")
     selected = ctx.c.execute(

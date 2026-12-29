@@ -56,6 +56,7 @@ type Refinement = { model: string; proposal: {
   required_records: string[]; required_tools: string[];
 } };
 type StudioView = {
+  library_graded?: boolean;
   bank: { model_ref?: string; revision: number; cases: BankCase[]; case_kinds: string[] };
   proven_cases: string[];
   versions: Dataset[];
@@ -65,7 +66,7 @@ type StudioView = {
 };
 const tabs = ['Coverage and sample', 'Ask for data', 'Case browser', 'Dataset versions', 'Request record'] as const;
 
-function CaseRecords({ path }: { path: string }) {
+function CaseRecords({ path, library }: { path: string; library?: boolean }) {
   const records = useData<{ records: Record<string, Record<string, unknown>[]>; check: CaseCheck | null }>(path);
   return <Loading data={records.data} error={records.error}>
     {() => <>
@@ -78,7 +79,9 @@ function CaseRecords({ path }: { path: string }) {
         {Object.entries(records.data.check.failures).map(([ref, reason]) => <p key={ref}>{ref} · {reason}</p>)}
         {records.data.check.proof_sha256 && <p>Solvability proof <code>{records.data.check.proof_sha256}</code></p>}
         {records.data.check.right_answer && <p>{records.data.check.right_answer.summary}</p>}
-      </> : <p>Case checks are pending. Run Make evals ready on its saved dataset version.</p>}
+      </> : <p>Case checks are pending. {library
+          ? 'Use Dataset ready to make answers for the saved dataset version.'
+          : 'Run Make evals ready on its saved dataset version.'}</p>}
       {Object.entries(records.data?.records ?? {}).map(([kind, rows]) =>
       <details key={kind}><summary>{kind} ({rows.length})</summary>
         <pre>{JSON.stringify(rows, null, 2)}</pre></details>)}
@@ -191,10 +194,11 @@ export function DataStudio({ project }: { project: string }) {
             ...(useSuggestion && suggestion ? {
               ...suggestion.proposal, case_kind: requestKind, count: requestCount, refinement: suggestion.model,
             } : {}),
-            ...(snapshotBank ? { suite_version_id: requestSuite, case_design: caseDesign } : {}),
+            ...(snapshotBank ? { case_design: caseDesign,
+              ...(view.library_graded ? {} : { suite_version_id: requestSuite }) } : {}),
           });
         }}>
-          {snapshotBank && <label>Saved suite <select required value={requestSuite}
+          {snapshotBank && !view.library_graded && <label>Saved suite <select required value={requestSuite}
             onChange={(event) => setRequestSuite(event.target.value)}>
             <option value="">Choose the suite that needs data</option>
             {view.versions.flatMap((version) => (version.saved_suite_ids ?? []).map((id, index) =>
@@ -263,13 +267,18 @@ export function DataStudio({ project }: { project: string }) {
             </div>}
             {entry.receipt?.added && <p>Added {entry.receipt.added.case_ids.join(', ')}</p>}
             {entry.receipt?.suite && <p>Dataset version {entry.receipt.dataset?.version} · Suite version {entry.receipt.suite.version}</p>}
+            {view.library_graded && entry.receipt?.dataset && !entry.receipt.suite && <p>
+              Dataset version {entry.receipt.dataset.version} · <Link
+                href={`/gym/projects/${encodeURIComponent(project)}/library?step=dataset`}>Make dataset ready</Link>
+            </p>}
             {!!entry.receipt?.cases?.length && <table>
               <thead><tr><th>Case</th><th>{entry.evidence.decision_preview ? 'Solvability' : 'Facts as asked and as read back from the bank'}</th>
                 {!entry.evidence.decision_preview && <th>Rows added</th>}</tr></thead>
               <tbody>{entry.receipt.cases.map((made) => <tr key={made.case_id}>
                 <td>{made.case_id}</td>
                 <td>{entry.evidence.decision_preview
-                  ? made.proof_sha256 ? 'Proven solvable' : Object.values(made.failures ?? {}).join(' · ') || 'Proof unavailable'
+                  ? made.proof_sha256 ? 'Proven solvable' : Object.values(made.failures ?? {}).join(' · ')
+                    || (view.library_graded ? 'Waiting for Dataset ready' : 'Proof unavailable')
                   : (made.checks ?? []).map((check) =>
                   `${check.fact}: ${shown(check.asked)} → ${shown(check.read_back)} ${check.ok ? '✓' : '✗'}`).join(' · ')}</td>
                 {!entry.evidence.decision_preview && <td>{Object.entries(made.rows ?? {}).map(([kind, count]) => `${kind} ${count}`).join(' · ')}</td>}
@@ -326,7 +335,7 @@ export function DataStudio({ project }: { project: string }) {
               <dt>Trigger</dt><dd>{selected.trigger}</dd>
               <dt>Status</dt><dd>{selected.withdrawn ? 'Withdrawn' : selected.status}</dd>
             </dl>
-            {inspection && <CaseRecords key={inspection} path={inspection} />}
+            {inspection && <CaseRecords key={inspection} path={inspection} library={view.library_graded} />}
             {me.profile === 'admin' && !version && !selected.withdrawn && <form onSubmit={(event) => {
               event.preventDefault();
               void act(`/data-studio/cases/${encodeURIComponent(selected.case_id)}/withdraw`,

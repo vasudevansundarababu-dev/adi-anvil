@@ -265,6 +265,8 @@ def request_history(ctx, project_id):
 
 def preview_request(ctx, project_id, body):
     from anvil.rlgym.catalog import dataset_proof, environment_readiness
+    from anvil.rlgym.zen_grading import readiness
+    from anvil.rlgym.zen_grading import service as zen
 
     release, kinds = project_scope(ctx, project_id)
     kind, count, reason = body.get("case_kind"), body.get("count"), body.get("description")
@@ -288,6 +290,11 @@ def preview_request(ctx, project_id, body):
     environment, missing = environment_readiness.dataset_environment(ctx, release)
     require(environment, "CONTENT_BLOCKED", f"Missing environment tools: {', '.join(missing)}"
             if missing else "Make a fitted environment ready before requesting data")
+    library = readiness.applies(ctx.c, ctx.ws, project_id)
+    if library:
+        state = zen._state(ctx.c, ctx.ws, project_id)
+        require(state and "plan" in state["approvals"], "CONFLICT",
+                "Approve the project's eval plan before requesting data.")
     spec = dataset_proof.environment_spec(ctx.c, environment)
     records = body.get("required_records", [])
     tools = body.get("required_tools", [])
@@ -311,7 +318,10 @@ def preview_request(ctx, project_id, body):
             and not PERSONAL_IDENTIFIER.search(str(expected))),
         "VALIDATION_FAILED", "Supply an approved rule and a synthetic expected outcome together",
     )
-    if requested_rule:
+    if requested_rule and library:
+        require(requested_rule in zen.plan_keys(state["plan"]["plan"]), "CONTENT_BLOCKED",
+                "The approved eval plan does not use this rule.")
+    elif requested_rule:
         _, approved, gaps, scopes = dataset_proof.rules(ctx, project_id, spec=spec, environment=environment)
         require(requested_rule in approved and kind in scopes[requested_rule], "CONTENT_BLOCKED",
                 gaps.get(requested_rule) or "The project does not cite this rule")
@@ -386,7 +396,7 @@ def preview_request(ctx, project_id, body):
         {
             "kind": "more_data",
             "project_id": project_id,
-            **({"suite_version_id": append["suite_version_id"]} if append else {}),
+            **({"suite_version_id": append["suite_version_id"]} if append and "suite_version_id" in append else {}),
             "template_id": project["template_id"],
             "version": project["template_version"],
             "summary": f"{count} synthetic cases for {kind}",

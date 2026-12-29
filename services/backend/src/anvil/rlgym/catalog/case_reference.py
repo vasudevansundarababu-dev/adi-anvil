@@ -183,7 +183,8 @@ def _decision_name(steps, answers, names):
     return (found.pop() if len(found) == 1 else None), bool(found), decision_steps
 
 
-def derive(template, mapping, spec, case_kind, subject, answers, play, *, sources, rule_fields, judgment_refs):
+def derive(template, mapping, spec, case_kind, subject, answers, play, *, sources, rule_fields, judgment_refs,
+           library_decision=None):
     """The right answer before the decision is replayed. Returns (reference, missing, plan)."""
     steps = [s for s in template["steps"] if not s.get("applies_to") or case_kind in s["applies_to"]]
     keys = {row["name"]: row["primary_key"] for row in spec.get("schema", {}).get("collections", [])}
@@ -198,6 +199,8 @@ def derive(template, mapping, spec, case_kind, subject, answers, play, *, source
             fetched[collection] = list(known.items())
 
     decision, ambiguous, decision_steps = _decision_name(steps, answers, names)
+    if library_decision in names:
+        decision, ambiguous = library_decision, False
     plan = {"decision": decision, "calls": []}
     exemplar = {"steps": {}, "decision": None, "review": None, "clears": {}}
     tool_for = {}

@@ -16,6 +16,7 @@ type Part = {
 type Parts = Record<string, Part>;
 type SuiteVersion = { id: string; version: number; document: Record<string, Part['pin']> };
 type SuiteStatus = {
+  library_graded?: boolean;
   parts: Parts;
   versions: SuiteVersion[];
   safety: { enabled: boolean; revision: number };
@@ -120,11 +121,33 @@ function DatasetSuiteParts({ dataset, project }: { dataset: string; project: str
       <Loading data={suites.data} error={suites.error}>
         {() => {
           const parts = Object.entries(suites.data?.parts ?? {});
+          const library = suites.data?.library_graded;
+          const visibleParts = library ? parts.filter(([name]) => name === safetyPart) : parts;
+          const missing = parts.filter(
+            ([name, part]) => !part.ready && name !== safetyPart && name !== 'constant answer',
+          );
           const admin = me.profile === 'admin';
           const disabled = !dataset || pending || !safety;
           const safetyReady = !updating && suites.data?.parts[safetyPart]?.ready;
           return (
             <>
+              {library && (
+                <>
+                  <h4>Create suite and run</h4>
+                  {missing.length > 0 && (
+                    <ul>
+                      {missing.map(([name, part]) => (
+                        <li key={name}>
+                          {part.work
+                            ?.map((item) => item.gap)
+                            .filter(Boolean)
+                            .join(' ') || `Make ${name} ready.`}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
               <table>
                 <thead>
                   <tr>
@@ -134,7 +157,7 @@ function DatasetSuiteParts({ dataset, project }: { dataset: string; project: str
                   </tr>
                 </thead>
                 <tbody>
-                  {parts.map(([name, item]) =>
+                  {visibleParts.map(([name, item]) =>
                     name === safetyPart ? (
                       <tr key={name}>
                         <th scope="row">{name}</th>
@@ -196,6 +219,9 @@ function DatasetSuiteParts({ dataset, project }: { dataset: string; project: str
                   Create suite
                 </Button>
               )}
+              {library && suites.data?.versions.length ? (
+                <Link href={`/gym/projects/${encodeURIComponent(project)}/runs`}>Open Runs</Link>
+              ) : null}
               {suites.data?.versions.map((version) => (
                 <details key={version.id}>
                   <summary>Suite version {version.version}</summary>

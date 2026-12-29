@@ -21,6 +21,9 @@ from anvil.rlgym.runs.content import dataset_reset
 
 
 def refine(ctx, project, body, key):
+    from anvil.rlgym.zen_grading import readiness
+    from anvil.rlgym.zen_grading import service as zen
+
     release, kinds = datasets.project_scope(ctx, project)
     reason = body.get("description")
     require(isinstance(reason, str) and 0 < len(reason.strip()) <= 2000,
@@ -30,7 +33,13 @@ def refine(ctx, project, body, key):
     environment, _ = environment_readiness.dataset_environment(ctx, release)
     require(environment, "CONTENT_BLOCKED", "Make a fitted environment ready before requesting data")
     spec = dataset_proof.environment_spec(ctx.c, environment)
-    export, approved, _, _ = dataset_proof.rules(ctx, project, spec=spec, environment=environment)
+    if readiness.applies(ctx.c, ctx.ws, project):
+        state = zen._state(ctx.c, ctx.ws, project)
+        require(state and "plan" in state["approvals"], "CONFLICT", "Approve the project's eval plan.")
+        export = datasets.project_pin(ctx, project)["export_sha256"]
+        approved = zen.plan_keys(state["plan"]["plan"])
+    else:
+        export, approved, _, _ = dataset_proof.rules(ctx, project, spec=spec, environment=environment)
     require(approved, "CONTENT_BLOCKED", "Waits for rule approval")
     return rule_studio._authoring_post(
         "data-request-refinements",
@@ -225,6 +234,8 @@ def _advance(c, job):
 
 
 def _append_snapshot(c, job, evidence):
+    from fastapi.encoders import jsonable_encoder
+
     from anvil.rlgym.catalog import bank_snapshot, eval_readiness, request_versions
     from anvil.rlgym.suites import dataset_safety
     from anvil.rlgym.zen_grading import answers, whole_case
@@ -280,6 +291,14 @@ def _append_snapshot(c, job, evidence):
             dataset_safety.lock(ctx, project)
             c.execute("SELECT 1 FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR UPDATE",
                       (ctx.ws, project))
+            if evidence.get("library_request"):
+                row = request_versions.save_dataset(ctx, project, document)
+                receipt.update(dataset=jsonable_encoder(row), cases=[
+                    {"case_id": case_id, "answers": {}, "failures": {}} for case_id in added["case_ids"]
+                ])
+                _save_outcome(c, job, {"stage": "Dataset saved. Make it ready to create a suite.",
+                                      "completed": 3, "total": 3}, receipt)
+                return
             next_version = c.execute(
                 """SELECT coalesce(max(version),0)+1 AS version FROM catalog.dataset_versions
                    WHERE workspace_id=%s AND project_id=%s""", (ctx.ws, project),

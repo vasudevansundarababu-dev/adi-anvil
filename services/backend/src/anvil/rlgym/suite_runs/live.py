@@ -315,8 +315,22 @@ def preview(ctx, pins, model, attempts):
         except GymError as error:
             blockers.append(f"Model approval: {error.message}")
     judge_family = judge_family_for(family)
-    texts, judged = _judged_texts(ctx.c, ctx.ws, pins, case_episodes)
+    from anvil.rlgym.zen_grading import readiness
+
+    derived = readiness.is_derived(pins)
+    library_versions = {}
+    if derived:
+        configured = providers.configured_judges().get(judge_family) or {}
+        if configured.get("model"):
+            library_versions = readiness.judge_versions(
+                ctx.c, ctx.ws, pins, family=judge_family, model=configured["model"])
+        texts = case_episodes * len(library_versions)
+        judged = bool(texts)
+    else:
+        texts, judged = _judged_texts(ctx.c, ctx.ws, pins, case_episodes)
     judge = {"used": judged, "family": judge_family, "label": LABEL[judge_family]}
+    if derived:
+        judge["library_versions"] = library_versions
     judge_usd = Decimal(0)
     if judged:
         configured = providers.configured_judges().get(judge_family) or {}
@@ -339,7 +353,8 @@ def preview(ctx, pins, model, attempts):
                                       estimate_usd=judge_usd)
             except GymError as error:
                 blockers.append(f"Judge approval: {error.message}")
-        uncalibrated = _calibrated_as(ctx.c, ctx.ws, pins["project"]["id"], judge_family, configured)
+        uncalibrated = [] if derived else _calibrated_as(
+            ctx.c, ctx.ws, pins["project"]["id"], judge_family, configured)
         if uncalibrated:
             blockers.append(
                 f"Judge calibration: the {LABEL[judge_family]} judge ({configured.get('model')}) has not passed the "
@@ -376,6 +391,7 @@ def rescore_preview(ctx, run):
     from anvil.rlgym.judge.service import RUNS
     from anvil.rlgym.live import approvals
     from anvil.rlgym.live.gateway import live_enabled
+    from anvil.rlgym.zen_grading import readiness
 
     blockers, texts, judge_usd = [], 0, Decimal(0)
     pin = (run.get("judge") or {}).get("live")
@@ -397,14 +413,18 @@ def rescore_preview(ctx, run):
             played = ctx.c.execute(
                 """SELECT count(*) AS n FROM results.v4_episodes
                    WHERE run_id=%s AND kind='case' AND observation IS NOT NULL""", (run["id"],)).fetchone()["n"]
-            texts, _ = _judged_texts(ctx.c, ctx.ws, run["pins"], played)
+            if readiness.is_derived(run["pins"]):
+                texts = played * len(run["judge"]["library_versions"])
+            else:
+                texts, _ = _judged_texts(ctx.c, ctx.ws, run["pins"], played)
             judge_usd = approvals.max_cost(a, JUDGE_PROMPT_TOKENS, providers.MAX_OUT) * texts * RUNS
             run_left = Decimal(str(a["per_run_cap_usd"])) - approvals.spent(ctx.c, ctx.ws, a["id"], str(run["id"]))
             total_left = Decimal(str(a["total_cap_usd"])) - approvals.spent(ctx.c, ctx.ws, a["id"])
             if judge_usd > run_left or judge_usd > total_left:
                 blockers.append(f"Judge approval: estimated ${_money(judge_usd)} is above what is left of its caps "
                                 f"(run ${_money(run_left)}, total ${_money(total_left)})")
-        uncalibrated = _calibrated_as(ctx.c, ctx.ws, run["project_id"], pin["family"], pin)
+        uncalibrated = [] if readiness.is_derived(run["pins"]) else _calibrated_as(
+            ctx.c, ctx.ws, run["project_id"], pin["family"], pin)
         if uncalibrated:
             blockers.append(f"Judge calibration: {pin['model']} has not passed the SME's calibration as this model "
                             "for " + ", ".join(uncalibrated))

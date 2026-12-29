@@ -1,6 +1,8 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { PickList } from '../../../vendor/screen-parts/src/controls/choices';
 import { FileUpload, type ChosenFile } from '../../../vendor/screen-parts/src/controls/file-upload';
 import { SearchablePickList } from '../../../vendor/screen-parts/src/controls/searchable';
@@ -88,8 +90,8 @@ type ViewProps = { s: Status; admin: boolean; busy: boolean; act: (action: strin
 const VIEWS = [
   { id: 'plan', label: 'Step eval plan', line: 'Each step of this project and the library rules that govern it. Steps with no rules can only be judged.' },
   { id: 'rules', label: 'Rule Studio', line: "The library rules for this project, sorted by the SME's step associations from the export and checked automatically. Associate or disassociate existing rules on a step if needed." },
-  { id: 'facts', label: 'Fact map', line: 'Every fact the rules use and where its value comes from. An unmapped case fact blocks Make evals ready.' },
-  { id: 'solvability', label: 'Solvability · Data Studio', line: 'Every case through every rule: coverage, the data request and the constant-answer check.' },
+  { id: 'facts', label: 'Fact map', line: 'Every fact the rules use and where its value comes from.' },
+  { id: 'solvability', label: 'Dataset ready', line: 'Make case answers and check that one decision cannot answer too many cases.' },
   { id: 'scenarios', label: 'Scenario review', line: 'Review the catalog and ZEN results for a dataset version.' },
   { id: 'run', label: 'Graded run', line: 'Graded runs open from Runs → run → case. SME review opens the same page.' },
 ] as const;
@@ -128,9 +130,11 @@ export function LibraryGrading({ project }: { project: string }) {
   const { ws, me } = useGym();
   const path = `${wsBase(ws)}/projects/${encodeURIComponent(project)}/zen-grading`;
   const status = useData<Status>(path);
-  const [view, setView] = useState<string>('plan');
+  const params = useSearchParams();
+  const [view, setView] = useState<string>(params.get('step') === 'dataset' ? 'solvability' : 'plan');
   const [failure, setFailure] = useState<GymApiError | null>(null);
   const [busy, setBusy] = useState(false);
+  const [calibration, setCalibration] = useState<{ step: string; status: string; gap?: string }[] | null>(null);
   const admin = me.profile === 'admin';
 
   async function act(action: string, body: unknown) {
@@ -154,9 +158,31 @@ export function LibraryGrading({ project }: { project: string }) {
         {/* Keep each view inside the panel: a wide table scrolls in its own box instead of widening the page. */}
         <div style={{ minWidth: 0, maxWidth: '100%', overflowX: 'auto' }}>
         <ExportPanel s={s} admin={admin} busy={busy} act={act} />
+        {s.plan_id && <>
+          <Message kind={s.blockers?.length ? 'warning' : 'information'}
+            title={s.blockers?.length ? 'Rules need work' : 'Rules ready'}>
+            {!!s.blockers?.length && <ul>{s.blockers.map((item, index) => <li key={index}>{item.gap}</li>)}</ul>}
+          </Message>
+          {view === 'solvability' && <div className="actions">
+            <Link href={`/gym/projects/${encodeURIComponent(project)}/data-studio`}>Choose cases in Data Studio</Link>
+            <Link href={`/gym/projects/${encodeURIComponent(project)}/suites`}>Create suite and run</Link>
+          </div>}
+        </>}
         {s.library && <p>{s.library.library_id} ({s.library.schema_version}) · {s.library.graded} graded rules ·
           eval plan v{s.plan_version ?? '—'}{s.plan_changed ? ' (changed since v1; suites already made stay pinned to their version)' : ''}</p>}
-        {view === 'plan' && <PlanView s={s} admin={admin} busy={busy} act={act} />}
+        {view === 'plan' && <>
+          <PlanView s={s} admin={admin} busy={busy} act={act} />
+          {admin && s.steps?.some((step) => step.judged > 0) && <section>
+            <h4>Judge calibration</h4>
+            <p>Judged parts are scored after both judges pass SME calibration.</p>
+            <Button disabled={busy || !!s.blockers?.length} onClick={async () => {
+              const result = await act('prepare-calibration', {}) as { work?: typeof calibration } | null;
+              if (result?.work) setCalibration(result.work);
+            }}>Prepare judge calibration</Button>
+            {!!calibration?.length && <ul>{calibration.map((step) =>
+              <li key={step.step}>{step.step} · {step.status} {step.gap}</li>)}</ul>}
+          </section>}
+        </>}
         {view === 'rules' && <RulesView s={s} admin={admin} busy={busy} act={act} />}
         {view === 'facts' && <FactsView s={s} admin={admin} busy={busy} act={act} />}
         {view === 'solvability' && <SolvabilityView s={s} admin={admin} busy={busy} act={act} />}
@@ -303,7 +329,7 @@ function PlanView({ s, admin, busy, act }: ViewProps) {
   return <>
     {empty.length > 0 && <Message kind="warning" title={`${empty.length} step(s) have no governing rules yet: ${empty.map((st) => `${st.key}. ${st.name ?? ''}`).join('; ')}. Curate the bank's own SOP for them, or the step can only be judged.`} />}
     {s.approvals?.plan ? <Message kind="information" title={`Eval plan v${s.plan_version} approved by ${s.approvals.plan.by}, ${when(s.approvals.plan.at)}`} />
-      : <Message kind="warning" title={`Eval plan v${s.plan_version ?? '—'} is not approved yet. Make evals ready waits for it.`} />}
+      : <Message kind="warning" title={`Eval plan v${s.plan_version ?? '—'} is awaiting approval.`} />}
     {(s.finding_problems ?? []).length > 0 && <Message kind="error"
       title="Finding values come only from the Setup brief. Approval waits until each step's values are chosen from it">
       <ul>{(s.finding_problems ?? []).map((p, k) => <li key={k}>{p}</li>)}</ul></Message>}
@@ -604,7 +630,7 @@ function FactsView({ s, admin, busy, act }: ViewProps) {
   return <>
     <p>{count('mapped')} mapped to a bank field · {count('needs_canonical_field')} need a canonical-model field · {count('known_gap')} known gaps · {count('run')} read from the run</p>
     {s.blockers?.some((b) => b.name === 'Fact map')
-      ? <Message kind="error" title="Fact map issues block Make evals ready." />
+      ? <Message kind="error" title="Resolve fact map issues before approving the rules." />
       : s.library && !count('known_gap') ? <Message kind="information" title="Every case fact the rules use has a source." /> : null}
     <Table title="Facts the rules use" emptyText="No library yet."
       rows={facts.map((f) => ({ id: f.fact, values: { fact: f.fact, label: f.label, group: label[f.group],
@@ -614,7 +640,7 @@ function FactsView({ s, admin, busy, act }: ViewProps) {
       filters={[{ columnId: 'group', label: 'Where it comes from', options: Object.values(label) }]}
       draw={(row, column) => column.id === 'group'
         ? <StatusPill look={look[String(row.values.group)]}>{String(row.values.group)}</StatusPill> : undefined}
-      note="Known gaps and unsourced run facts leave their rules out of scoring. A case fact without a source or a saved reason blocks Make evals ready." />
+      note="Known gaps and unsourced run facts leave their rules out of scoring. Map each case fact or record a reason." />
     {named.length > 0 && <Table title="Named values in the Setup brief" emptyText="None."
       rows={named.map((n, k) => ({ id: String(k), values: { name: n.name, value: `${String(n.value)}${n.unit ? ` ${n.unit}` : ''}`, step: n.step, source: n.source } }))}
       columns={[{ id: 'name', label: 'Named value', searchable: true }, { id: 'value', label: 'Value' },
@@ -659,16 +685,14 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
   const allJudged = proposal && proposal.facts.every((_, i) => isJudged(judged[i] ?? { choice: '', reason: '' },
     { replacementGiven: values[i] !== undefined }));
   return <>
-    {s.blockers?.length ? <Message kind="error" title={`Make evals ready is blocked (${s.blockers.length})`}>
-      <ul>{s.blockers.slice(0, 12).map((b, k) => <li key={k}>{b.name}: {b.gap}</li>)}</ul></Message> : null}
     {admin && <>
       <PickList id="dataset" label="Dataset version" value={dataset} onChange={setDataset}
         help="A saved dataset version (Data Studio) to run every rule on."
         choices={(s.datasets ?? []).map((d) => ({ value: d.id, label: `Version ${d.version} · ${d.cases} cases` }))} />
       <p>Constant-answer limit: {Math.round((s.constant_answer_limit ?? 0.5) * 100)}%. {s.constant_answer_limit_note ?? ''}</p>
-      <div className="actions"><Button look="main" disabled={busy || !dataset}
+      <div className="actions"><Button look="main" disabled={busy || !dataset || !!s.blockers?.length}
         onClick={() => act('checks', { dataset_version_id: dataset })}>
-        Run solvability and the constant-answer check</Button></div>
+        Make dataset ready</Button></div>
     </>}
     {check && <>
       {s.checks_stale && <Message kind="warning" title={`These results ran on eval plan v${check.plan_version}; the plan is now v${s.plan_version}. Run the checks again before making a suite.`} />}

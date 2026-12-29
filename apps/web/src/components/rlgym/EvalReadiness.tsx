@@ -21,6 +21,9 @@ type Mapping = {
 };
 
 type Status = {
+  library_graded?: boolean;
+  rules_ready?: boolean;
+  work?: { name: string; gap: string }[];
   version: { id: string; mapping: Mapping[] } | null;
   job: {
     state: 'queued' | 'running' | 'succeeded';
@@ -84,6 +87,19 @@ export function EvalReadiness({ project }: { project: string }) {
     return () => clearInterval(timer);
   }, [active, reload]);
   if (!path) return null;
+  if (data?.library_graded) {
+    const projectPath = `/gym/projects/${encodeURIComponent(project)}`;
+    return <section className="card" aria-label="Library grading readiness">
+      <ol>
+        <li><Link href={`${projectPath}/library`}>Rules ready</Link>
+          <Badge state={data.rules_ready ? 'ready' : 'blocked'} label={data.rules_ready ? 'Ready' : 'Needs work'} />
+          {!!data.work?.length && <ul>{data.work.map((item, index) => <li key={index}>{item.gap}</li>)}</ul>}
+        </li>
+        <li><Link href={`${projectPath}/library?step=dataset`}>Dataset ready</Link></li>
+        <li><Link href={`${projectPath}/suites`}>Create suite and run</Link></li>
+      </ol>
+    </section>;
+  }
 
   async function makeReady() {
     if (!path) return;

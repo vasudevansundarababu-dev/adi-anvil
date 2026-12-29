@@ -187,6 +187,8 @@ def routes():
 
     @r.get(W + "/projects/{pid}/data-studio")
     def data_studio(ws: str, pid: str, request: Request):
+        from anvil.rlgym.zen_grading import readiness
+
         with scope(request, ws) as ctx:
             bank = datasets.bank_catalog(ctx, pid, include_withdrawn=True)
             checks = datasets.case_checks(ctx, pid, bank["revision"])
@@ -196,6 +198,7 @@ def routes():
                                  if check.get("proof_sha256")],
                 "versions": datasets.versions(ctx, pid),
                 "history": datasets.request_history(ctx, pid),
+                "library_graded": readiness.applies(ctx.c, ctx.ws, pid),
             }, request)
 
     @r.post(W + "/projects/{pid}/data-studio/requests", status_code=201)

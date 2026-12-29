@@ -10,7 +10,7 @@ from anvil.rlgym.catalog import datasets, eval_readiness
 from anvil.rlgym.common import audit, emit, require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.suites import dataset_safety, dataset_suite
-from anvil.rlgym.zen_grading import answers, checks, grader
+from anvil.rlgym.zen_grading import answers, checks, grader, readiness
 from anvil.rlgym.zen_grading import facts as fact_sources
 from anvil.rlgym.zen_grading import service as grading
 
@@ -67,32 +67,40 @@ def _forecast_checks(fact_map, supplied, party=None):
 
 
 def preview(ctx, project, body, release, kind, count):
-    source = _suite(ctx, project, body.get("suite_version_id"))
-    bank = source["document"]["bank"]
-    base_pin = datasets.publication_snapshot(release, kind, bank["revision"])
-    require(bank["release_id"] == release and bank.get("model_ref") == "synthetic-bank@1"
-            and base_pin and base_pin == datasets.snapshot_pin(bank),
-            "CONFLICT", "Choose a suite on the project's verified snapshot bank")
+    library = readiness.applies(ctx.c, ctx.ws, project)
+    suite_id = body.get("suite_version_id")
+    source = _suite(ctx, project, suite_id) if suite_id or not library else None
+    if source:
+        bank = source["document"]["bank"]
+        base_pin = datasets.publication_snapshot(release, kind, bank["revision"])
+        require(bank["release_id"] == release and bank.get("model_ref") == "synthetic-bank@1"
+                and base_pin and base_pin == datasets.snapshot_pin(bank),
+                "CONFLICT", "Choose a suite on the project's verified snapshot bank")
     latest = datasets.release_catalog(release, [kind])
-    require(latest["model_ref"] == bank["model_ref"] and datasets.snapshot_pin(latest), "HASH_MISMATCH",
+    require(latest["model_ref"] == "synthetic-bank@1" and datasets.snapshot_pin(latest), "HASH_MISMATCH",
             "Studio did not return the current bank snapshot")
     design = body["case_design"]
     require(isinstance(design, dict) and set(design) == {"schema_version", "generator", "variants"}
             and design["schema_version"] == "adi.bank-data.case-design.v1"
             and design["generator"] == "application-files" and isinstance(design["variants"], list)
             and 0 < len(design["variants"]) <= count, "VALIDATION_FAILED", "Provide an application-file case design")
-    state = grading._ready_state(ctx, project)
+    if library:
+        state = grading._state(ctx.c, ctx.ws, project)
+        require(state and "plan" in state["approvals"] and state["fact_map"], "CONFLICT",
+                "Approve the project's eval plan and save its fact map before requesting cases.")
+    else:
+        state = grading._ready_state(ctx, project)
     receipt = ctx.c.execute(
         """SELECT id,receipt,sha256,plan_id,fact_map_id FROM catalog.zen_check_receipts
            WHERE workspace_id=%s AND project_id=%s AND dataset_version_id=%s AND id=%s""",
         (ctx.ws, project, source["dataset_version_id"],
          (source["suite"].get("constant answer") or {}).get("check_receipt")),
-    ).fetchone()
+    ).fetchone() if source else None
     scoring, limit = grading.constant_answer_limit()
-    require(receipt and jcs_sha256(receipt["receipt"]) == receipt["sha256"]
+    require(not source or (receipt and jcs_sha256(receipt["receipt"]) == receipt["sha256"]
             and receipt["plan_id"] == state["plan"]["id"] and receipt["fact_map_id"] == state["fact_map"]["id"]
             and receipt["receipt"].get("scoring_profile") == scoring
-            and receipt["receipt"]["constant_answer"]["limit"] == limit, "CONFLICT",
+            and receipt["receipt"]["constant_answer"]["limit"] == limit), "CONFLICT",
             "The suite needs checks for the current approved plan, fact map and scoring profile")
     intake = grading._intake(state["library"])
     plan = state["plan"]["plan"]
@@ -105,8 +113,8 @@ def preview(ctx, project, body, release, kind, count):
     party_fields = {name for name in required if (fact_map["facts"].get(name) or {}).get("party")}
     outcomes = checks.outcome_values(plan)
     step = next(str(row["key"]) for row in plan["steps"] if row.get("outcome"))
-    expected = receipt["receipt"]["expected"]
-    require(expected.keys() == {case["case_id"] for case in source["document"]["cases"]}, "HASH_MISMATCH",
+    expected = receipt["receipt"]["expected"] if receipt else {}
+    require(not source or expected.keys() == {case["case_id"] for case in source["document"]["cases"]}, "HASH_MISMATCH",
             "The suite checks do not cover the exact dataset")
     before = [entry["steps"][step]["finding"] for entry in expected.values()]
     require(all(decision in outcomes for decision in before), "CONFLICT", "The suite has unresolved decisions")
@@ -157,20 +165,25 @@ def preview(ctx, project, body, release, kind, count):
         require(decision in outcomes, "CONFLICT", "The project's rules could not resolve a proposed decision")
         added[decision] += weights[identity]
     require(sum(added.values()) == count, "CONFLICT", "A proposed variant has no decision")
+    preview = projection(Counter(before), {**dict.fromkeys(outcomes, 0), **added}, limit)
     return {
-        "suite_version_id": str(source["id"]), "dataset_sha256": source["sha256"],
+        **({"suite_version_id": str(source["id"]), "dataset_sha256": source["sha256"]} if source else {}),
+        **({"library_request": True} if library else {}),
         "plan_id": str(state["plan"]["id"]), "fact_map_id": str(state["fact_map"]["id"]),
         "bank_revision": latest["revision"], "snapshot_manifest_sha256": latest["snapshot_manifest_sha256"],
         "case_design": design, "studio_design": {**design, "variants": variants},
-        "decision_preview": projection(Counter(before),
-                                       {**dict.fromkeys(outcomes, 0), **added}, limit),
+        "decision_preview": {**preview, "blocked": False, "reason": None} if library else preview,
     }
 
 
 def dataset_document(ctx, project, evidence, added):
-    source = _suite(ctx, project, evidence["suite_version_id"])
-    require(source["sha256"] == evidence["dataset_sha256"], "HASH_MISMATCH", "The pinned dataset changed")
-    original = source["document"]
+    if evidence.get("library_request") and not evidence.get("suite_version_id"):
+        original = {"cases": [], "case_set_name": f"Data request for {evidence['case_kind']}"[:80],
+                    "sampling_seed": 20261121, "stratify_by": ["application_type"], "check_share": 15, "test_share": 15}
+    else:
+        source = _suite(ctx, project, evidence["suite_version_id"])
+        require(source["sha256"] == evidence["dataset_sha256"], "HASH_MISMATCH", "The pinned dataset changed")
+        original = source["document"]
     ids = added["case_ids"]
     existing = {case["case_id"] for case in original["cases"]}
     require(len(ids) == len(set(ids)) == evidence["count"] and not existing.intersection(ids),
@@ -213,8 +226,7 @@ def _retain_safety(ctx, project, dataset, source):
     return 1
 
 
-def write(ctx, project, document, readiness, checked, original_suite, *, answer_batch=None):
-    """The caller holds the request's savepoint. Any failed gate rolls all three writes back."""
+def save_dataset(ctx, project, document):
     digest = jcs_sha256(document)
     row = ctx.c.execute(
         """INSERT INTO catalog.dataset_versions
@@ -225,6 +237,12 @@ def write(ctx, project, document, readiness, checked, original_suite, *, answer_
     ).fetchone()
     audit(ctx.c, ctx.ws, ctx.actor, "dataset.saved", str(row["id"]), details={"project_id": project})
     emit(ctx.c, ctx.ws, "dataset.saved", str(row["id"]), {"project_id": project})
+    return row
+
+
+def write(ctx, project, document, readiness, checked, original_suite, *, answer_batch=None):
+    """The caller holds the request's savepoint. Any failed gate rolls all three writes back."""
+    row = save_dataset(ctx, project, document)
     checks_pin = grading.store_checks(ctx, project, str(row["id"]), checked)
     if answer_batch is not None:
         answers.save(ctx, project, checks_pin["id"], answer_batch)

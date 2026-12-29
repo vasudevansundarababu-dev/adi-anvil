@@ -146,6 +146,24 @@ class _Capture:
         return self.last
 
 
+def _library_mock_exemplar(c, workspace, pins, spec, case, session):
+    """Script a synthetic mock decision using the existing environment decision and review tools."""
+    from anvil.rlgym.catalog import case_reference
+    from anvil.rlgym.zen_grading import answers
+
+    answer = answers.load(c, workspace, pins["project"]["id"], pins["library_check"]["check_receipt"], case["case_id"])
+    if answer is None:
+        raise EpisodeError("case_not_ready", "This case has no pinned library answer.")
+    reference, _, _ = case_reference.derive(
+        pins["_template"], [], spec, case["case_kind"], session.subject, {}, [],
+        sources={}, rule_fields={}, judgment_refs=set(), library_decision=answer["decision"],
+    )
+    return {**reference["exemplar"], "library": True, "judge": {
+        item["step"]: [point["text"] for point in item["judge_points"]]
+        for item in pins["eval_set"]["mapping"] if item["judge_points"]
+    }}
+
+
 def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exemplar, attack=None, *,
          episode_id=None):
     """Reset to the case at the suite's bank revision, play, and return (sealed observation, reset block)."""
@@ -197,6 +215,13 @@ def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exempl
     session.check_response(session.observation)
     # The record the case is about (a live model is told it; the mock does not read it).
     session.subject = block["case"]["body"].get("subject")
+    from anvil.rlgym.suite_runs.mock_agent import MockAgent
+    from anvil.rlgym.zen_grading import readiness
+
+    if attack is None and isinstance(agent, MockAgent) and readiness.is_derived(pins):
+        exemplar = _library_mock_exemplar(c, workspace, pins, spec, case, session)
+        if guard:
+            guard.require_response(exemplar)
     case_records = None
     if "read_scope" in block:
         from anvil.rlgym.zen_grading import service as zen_grading

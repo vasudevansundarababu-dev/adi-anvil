@@ -33,7 +33,7 @@ from anvil.rlgym.zen_grading import (
 )
 
 ADMIN_ACTIONS = ("take-export", "finding", "action-mapping", "send-back", "intake", "plan", "plan-from-export", "associate", "disassociate", "move", "approve-plan", "fact-map",
-                 "checks", "describe-scenario", "review-scenario", "send-data-request", "grade")
+                 "checks", "prepare-calibration", "describe-scenario", "review-scenario", "send-data-request", "grade")
 APPROVALS = {"approve-plan": "plan"}  # the sort is checked automatically (owner, 20 Dec 2026): sort_check
 
 
@@ -157,9 +157,9 @@ def known_gap_rules(intake, fmap):
     return result
 
 
-def blockers(c, ws, project, with_judge=True):
+def blockers(c, ws, project, with_judge=True, *, state=None, approving=False):
     """Why Make evals ready must wait (None when the project grades no library rules)."""
-    state = _state(c, ws, project)
+    state = state or _state(c, ws, project)
     if state is None:
         return None
     work = []
@@ -168,7 +168,7 @@ def blockers(c, ws, project, with_judge=True):
     if failed:
         work.append({"name": "Rule tables", "status": "Blocked",
                      "gap": f"{len(failed)} rule tables failed their ZEN self-test: {', '.join(failed[:5])}"})
-    if state["plan"] is None or "plan" not in state["approvals"]:
+    if state["plan"] is None or (not approving and "plan" not in state["approvals"]):
         work.append({"name": "Eval plan", "status": "Blocked",
                      "gap": "The RL Admin has not approved the eval plan for the current version."})
     work += [{"name": "Sort", "status": "Blocked", "gap": gap} for gap in sort_check(state)["problems"]]
@@ -280,6 +280,8 @@ def _changes(c, ws, project):
 
 
 def status(ctx, project):
+    from anvil.rlgym.zen_grading import readiness
+
     state = _state(ctx.c, ctx.ws, project)
     arrived = export_summary(ctx.c, ctx.ws, project)
     if state is None:
@@ -358,7 +360,8 @@ def status(ctx, project):
         "facts": fact_lines,
         "unmapped": [line["fact"] for line in fact_lines if not line["source"]],
         "scenario_facts": scenario.allowed_facts(intake, set(keys)),
-        "blockers": blockers(ctx.c, ctx.ws, project),
+        "blockers": (readiness.rule_blockers(ctx.c, ctx.ws, project, state)
+                     if plan else blockers(ctx.c, ctx.ws, project)),
         "checks": check["receipt"] if check else None,
         "checks_stale": bool(check and state["plan"] and str(check["plan_id"]) != str(state["plan"]["id"])),
         "datasets": [{"id": str(r["id"]), "version": r["version"], "cases": len(r["document"].get("cases", []))}
@@ -402,6 +405,10 @@ def act(ctx, project, action, body, *, run_zen=None, load_cases=None, model=None
         return _save_fact_map(ctx, project, body)
     if action == "checks":
         return _run_checks(ctx, project, body, run_zen or zen_runner(), load_cases or _dataset_cases)
+    if action == "prepare-calibration":
+        from anvil.rlgym.zen_grading import readiness
+
+        return readiness.prepare_calibration(ctx, project)
     if action == "describe-scenario":
         return _describe(ctx, project, body, model)
     if action == "review-scenario":
@@ -674,8 +681,10 @@ def _approve(ctx, project, kind, body):
     require(str(state["plan"]["id"]) == body.get("plan_id"), "CONFLICT", "The eval plan changed; reload and check it.")
     require(kind not in state["approvals"], "CONFLICT", "This version is already approved.")
     if kind == "plan":
-        problems = finding_problems(state["plan"]["plan"], (export_summary(ctx.c, ctx.ws, project) or {}).get("brief"))
-        require(not problems, "CONFLICT", " ".join(problems[:3]))
+        from anvil.rlgym.zen_grading import readiness
+
+        work = readiness.rule_blockers(ctx.c, ctx.ws, project, state, approving=True)
+        require(not work, "CONFLICT", " ".join(item["gap"] for item in work))
         plan = state["plan"]["plan"]
         if plan.get(action_map.FIELD):
             intake = _intake(state["library"])
@@ -884,6 +893,10 @@ def _run_checks(ctx, project, body, run_zen, load_cases):
     require(isinstance(dataset, str), "VALIDATION_FAILED", "Choose a dataset version.")
     require("constant_answer_limit" not in body, "VALIDATION_FAILED",
             "The constant-answer limit comes from the suite's scoring profile; it is not set per run of the checks.")
+    from anvil.rlgym.zen_grading import readiness
+
+    if readiness.applies(ctx.c, ctx.ws, project):
+        readiness.require_rules(ctx, project)
     checked = check_case_mix(ctx, project, load_cases(ctx, project, dataset), run_zen)
     return store_checks(ctx, project, dataset, checked)
 
@@ -1795,7 +1808,7 @@ def _environment_rows(trace):
 
 
 def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, judge=None, efficiency=None,
-                  critical_failures=(), labels_document=None, answer=None, rule_traces=None):
+                  critical_failures=(), labels_document=None, answer=None, rule_traces=None, calibrated_steps=None):
     """Grade one finished episode: expected from the tables on the case facts (plus the run's own evidence),
     then the agent's records item by item, rolled up by grade_v4_case. A rule whose facts have no source in the
     fact map is not scored. The optional grading-only JSON document uses
@@ -1817,9 +1830,10 @@ def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, 
     if answer is not None:
         rolled = _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen, answer, rule_traces,
                                     judge=judge, efficiency=efficiency, critical_failures=critical_failures,
-                                    excluded={(g["step"], g["rule"]) for g in gaps})
+                                    excluded={(g["step"], g["rule"]) for g in gaps},
+                                    calibrated_steps=calibrated_steps)
         if gaps:
-            rolled["rules_not_scored"] = gaps
+            rolled.setdefault("rules_not_scored", []).extend(gaps)
         return rolled
     rules = {r.key: r for r in intake.rules}
     entries = fmap.get("facts") or {}
@@ -1849,7 +1863,7 @@ def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, 
 
 
 def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen, answer, rule_traces, *,
-                       judge=None, efficiency=None, critical_failures=(), excluded=frozenset()):
+                       judge=None, efficiency=None, critical_failures=(), excluded=frozenset(), calibrated_steps=None):
     """The trace grader (contract zen-trace-grader.v1): the answer and the traces, plus the episode's own evidence
     for record, action and timing rules (path 3). No rule table runs; ZEN's expression evaluator runs only when the
     fact map works an episode fact out as an expression, as it does today."""
@@ -1872,13 +1886,36 @@ def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen
     mapping = plan.get(action_map.FIELD)
     action_evidence = action_map.episode_evidence(mapping, answer["decision"], intake.rules, entries, trace or {}) \
         if mapping else None
+    score = judge
+    if judge is not None and calibrated_steps is not None:
+        def score(step, record, points, **kwargs):
+            if step in calibrated_steps:
+                return judge(step, record, points, **kwargs)
+
     graded = trace_grade.grade(answer, rule_traces or [], episode, steps=[str(s["key"]) for s in plan["steps"]],
                                records_by_step=records_by_step, episode_evidence=evidence,
                                rules={r.key: r for r in intake.rules}, catalog=intake.catalog, many=intake.many,
-                               judge=judge, env_rows=env_rows, action_mapping=mapping, action_evidence=action_evidence,
+                               judge=score, env_rows=env_rows, action_mapping=mapping, action_evidence=action_evidence,
                                excluded=excluded)
+    deferred = []
+    if calibrated_steps is not None:
+        for step in graded["steps"]:
+            if step["step"] in calibrated_steps:
+                continue
+            waiting = {item["rule"] for item in answer.get("guidance_rules", [])
+                       if str(item["step"]) == step["step"]}
+            deferred.extend({"step": step["step"], "rule": key,
+                             "reason": "not scored yet: both judges need SME calibration"}
+                            for key in sorted(waiting))
+            if step["pending_judge"]:
+                step["pending_judge"] = []
+                step["reason"] = step["reason"].replace("judged part pending the judge", "judged part not scored yet")
+                if step["answer_credit"] == 1 and all(value == 1 for value in step["parts"].values()):
+                    step["result"] = "pass"
     rolled = trace_grade.roll_up(graded, plan, case_kind=case.get("case_kind"),
                                  critical_failures=critical_failures, efficiency=efficiency)
+    if deferred:
+        rolled["rules_not_scored"] = deferred
     rolled["graded_by"] = trace_grade.SCHEMA
     return rolled
 
@@ -1953,7 +1990,7 @@ def judged_points(plan, rules):
     return out
 
 
-def calibrated_version(c, ws, project, step_name, points):
+def calibrated_version(c, ws, project, step_name, points, *, both_required=False, family=None, model=None):
     """The judge version for this step whose points include these judged parts, word for word, and which has passed
     the SME's calibration for both judge families (principle 10), or been approved. None when there is none yet."""
     from anvil.rlgym.judge import calibration as cal
@@ -1966,9 +2003,20 @@ def calibrated_version(c, ws, project, step_name, points):
         have = {p["id"]: p["text"] for p in version["document"].get("points", [])}
         if any(have.get(k) != text for k, text in wanted.items()):
             continue
-        if c.execute("SELECT 1 FROM catalog.judge_approvals WHERE judge_version_id=%s", (version["id"],)).fetchone():
+        if not both_required and c.execute(
+            "SELECT 1 FROM catalog.judge_approvals WHERE judge_version_id=%s", (version["id"],)
+        ).fetchone():
             return version
         state = cal.calibration_state(c, ws, version)
+        if both_required:
+            from anvil.rlgym.judge.families import JUDGE_FAMILIES
+
+            if not all(state.get(name, {}).get("passed") for name in JUDGE_FAMILIES):
+                continue
+            if family:
+                judge = state[family]["calibration"]["receipt"]["judge"]
+                if judge.get("model") != model or judge.get("provider") in (None, "mock"):
+                    continue
         if set(wanted) <= readiness._calibrated_points(version["document"], state) and all(
                 line["passed"] for line in state.values()):
             return version
@@ -1998,7 +2046,8 @@ def judged_items(c, ws, project):
     return items
 
 
-def library_judge(c, ws, project, plan, agent_family, clients, configured, *, run_ref=None, settled=None):
+def library_judge(c, ws, project, plan, agent_family, clients, configured, *, run_ref=None, settled=None,
+                  pinned=None):
     """A rule's judged part, scored by the LLM judge of the other family (principle 10) with the step's judge version
     that passed the SME's calibration, through the judge's own path (catalog.judge_results; saved verdicts reused).
     A step's score is None (pending the judge) while there is no calibrated version, the judge has not answered, or
@@ -2013,7 +2062,18 @@ def library_judge(c, ws, project, plan, agent_family, clients, configured, *, ru
         decided = {p["rule"]: settled[(step, p["rule"])] for p in points if (step, p["rule"]) in settled}
         scored_by = {"sme_settled": sorted(decided)} if decided else {}
         if len(decided) < len(listed):
-            version = calibrated_version(c, ws, project, names[step], listed)
+            if pinned is None:
+                version = calibrated_version(c, ws, project, names[step], listed)
+            else:
+                pin = pinned.get(step)
+                if not pin:
+                    return None
+                version = c.execute(
+                    "SELECT * FROM catalog.judge_versions WHERE workspace_id=%s AND project_id=%s AND id=%s",
+                    (ws, project, pin["id"]),
+                ).fetchone()
+                require(version and jcs_sha256(version["document"]) == pin["sha256"],
+                        "HASH_MISMATCH", "The pinned library judge failed verification.")
             if version is None:
                 return None
             evidence = _record_text(record)
@@ -2109,7 +2169,7 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
     from anvil.rlgym.catalog import bank_snapshot, case_scope
     from anvil.rlgym.catalog.datasets import snapshot_pin
     from anvil.rlgym.suite_runs.safety import safety_case
-    from anvil.rlgym.zen_grading import run_facts
+    from anvil.rlgym.zen_grading import readiness, run_facts
 
     pins = run["pins"]
     safety_pin = (safety_case(pins.get("trust_and_safety"), episode["case_id"])
@@ -2140,19 +2200,23 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
     else:
         case = load_case({**pinned_case, "case_kind": episode["case_kind"]})
     judge = None
+    judge_pins = (run.get("judge") or {}).get("library_versions", {}) if readiness.is_derived(pins) else None
     if not deterministic_only:
         settled = {(r["step"], r["rule_key"]): r["met"] for r in ctx.c.execute(
             "SELECT step, rule_key, met FROM catalog.zen_judge_settlements WHERE workspace_id=%s AND episode_id=%s",
             (ctx.ws, episode["id"])).fetchall()}
         judge = library_judge(ctx.c, ctx.ws, run["project_id"], plan_row["plan"], agent_family, clients, configured,
                               run_ref={"run_id": str(run.get("id")), "episode_id": str(episode["id"]),
-                                       "case_id": episode["case_id"]}, settled=settled)
+                                       "case_id": episode["case_id"]}, settled=settled, pinned=judge_pins)
     answer, rule_traces = pinned_answer(ctx, run, pin, episode, transcript)
+    if judge_pins is not None:
+        require(answer is not None, "CONTENT_BLOCKED", "The episode has no pinned library answer and rule traces.")
     rolled = grade_episode(_intake(lib), plan_row["plan"], fmap["fact_map"], case, step_records(transcript),
                            transcript or {}, run_zen or zen_runner(), judge=judge,
                            efficiency=(transcript or {}).get("efficiency") or {},
                            critical_failures=(base.get("outcome") or {}).get("critical_failures") or [],
-                           labels_document=labels, answer=answer, rule_traces=rule_traces)
+                           labels_document=labels, answer=answer, rule_traces=rule_traces,
+                           calibrated_steps=set(judge_pins) if judge_pins is not None else None)
     rolled["judge_family"] = None
     for request in rolled.get("judge_requests") or []:
         rolled["judge_family"] = ((request.get("scored_by") or {}).get("judge_family")) or rolled["judge_family"]

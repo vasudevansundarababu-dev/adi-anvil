@@ -102,7 +102,8 @@ def _send(situations):
     """The RL Admin's "Send to Data Studio" on the library grading screen, through the service."""
     rule = SimpleNamespace(key="R-SSN-BEFORE-BIRTH", facts=["ssn_issued_before_birth", "product"])
     intake = SimpleNamespace(catalog=CATALOG, rules=[rule], derived={})
-    state = {"plan": {"id": "plan-1", "plan": {"steps": [{"key": "1", "rules": [rule.key]}]}}, "library": {}}
+    state = {"plan": {"id": "plan-1", "plan": {"steps": [{"key": "1", "rules": [rule.key]}]}},
+             "library": {}, "approvals": {"plan": {"id": "approved-plan"}}}
     service_patch = pytest.MonkeyPatch()
     service_patch.setattr(service, "_state", lambda c, ws, project: state)
     service_patch.setattr(service, "_intake", lambda row: intake)

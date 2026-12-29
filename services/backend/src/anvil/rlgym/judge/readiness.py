@@ -245,6 +245,10 @@ def _calibrated_points(document, state):
 def rule_calibration(ctx, project, export, sources, judgments, *, pin=None):
     """Read the calibration for the points shown in Rule Studio."""
     from anvil.rlgym.catalog import eval_readiness
+    from anvil.rlgym.zen_grading import readiness as library
+
+    if library.applies(ctx.c, ctx.ws, project):
+        return
 
     compiled, entries = eval_readiness.verified_snapshot(ctx.c, ctx.ws, project, export)
     base = eval_readiness._eval_set(pin or eval_readiness._project(ctx, project))
