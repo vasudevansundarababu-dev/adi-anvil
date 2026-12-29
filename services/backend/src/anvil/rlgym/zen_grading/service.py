@@ -1714,11 +1714,17 @@ def _environment_rows(trace):
 
 
 def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, judge=None, efficiency=None,
-                  critical_failures=(), labels_document=None):
+                  critical_failures=(), labels_document=None, answer=None, rule_traces=None):
     """Grade one finished episode: expected from the tables on the case facts (plus the run's own evidence),
     then the agent's records item by item, rolled up by grade_v4_case. A rule whose facts have no source in the
     fact map is not scored. The optional grading-only JSON document uses
-    {"cases": {case_id: {"labels": {fact_id: {"value": value}}}}}."""
+    {"cases": {case_id: {"labels": {fact_id: {"value": value}}}}}.
+
+    With the case's pinned answer (adi.case-answer.v1) the episode is graded from its rule traces instead
+    (trace_grade): the case rules are not run again."""
+    if answer is not None:
+        return _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen, answer, rule_traces,
+                                  judge=judge, efficiency=efficiency, critical_failures=critical_failures)
     rules = {r.key: r for r in intake.rules}
     entries = fmap.get("facts") or {}
     episode_entries = {k: v for k, v in entries.items()
@@ -1741,6 +1747,37 @@ def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, 
     rolled = grader.grade_case(plan, rules, exp, records_by_step, judge=judge, efficiency=efficiency,
                                case_kind=case["case_kind"], critical_failures=critical_failures, env_rows=env_rows)
     rolled["expected"] = exp
+    return rolled
+
+
+def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen, answer, rule_traces, *,
+                       judge=None, efficiency=None, critical_failures=()):
+    """The trace grader (contract zen-trace-grader.v1): the answer and the traces, plus the episode's own evidence
+    for record, action and timing rules (path 3). No rule table runs; ZEN's expression evaluator runs only when the
+    fact map works an episode fact out as an expression, as it does today."""
+    from anvil.rlgym.zen_grading import trace_grade
+
+    entries = fmap.get("facts") or {}
+    episode_entries = {k: v for k, v in entries.items()
+                       if (intake.catalog.get(k) or {}).get("availability") == "episode_evidence"}
+    env_rows = _environment_rows(trace)
+    case_values = trace_grade.case_inputs(answer)
+    evidence = facts.episode_facts(fmap, intake.catalog, records_by_step, trace, env_rows=env_rows,
+                                   case_facts=case_values)
+    if any(v.get("from") == "expression" for v in episode_entries.values()):
+        run_item = {"facts": {**case_values, **evidence},
+                    "context": {**env_rows, "trace": trace or {}, "steps": records_by_step or {}}}
+        facts.resolve({**fmap, "facts": episode_entries}, intake.catalog, [run_item],
+                      evaluate=getattr(run_zen, "expressions", None))
+        evidence = {k: v for k, v in run_item["facts"].items() if k in episode_entries}
+    episode = trace_grade.episode_from_trace(trace, records_by_step, plan)
+    graded = trace_grade.grade(answer, rule_traces or [], episode, steps=[str(s["key"]) for s in plan["steps"]],
+                               records_by_step=records_by_step, episode_evidence=evidence,
+                               rules={r.key: r for r in intake.rules}, catalog=intake.catalog, many=intake.many,
+                               judge=judge, env_rows=env_rows)
+    rolled = trace_grade.roll_up(graded, plan, case_kind=case.get("case_kind"),
+                                 critical_failures=critical_failures, efficiency=efficiency)
+    rolled["graded_by"] = trace_grade.SCHEMA
     return rolled
 
 
@@ -1940,6 +1977,22 @@ def read_run_case(c, ws, suite_version_id, bridge, generation, scope):
     return run_facts.load(bridge, generation, scope, fmap, intake.catalog, needed_facts(intake, plan["plan"], fmap))
 
 
+def pinned_answer(ctx, run, pin, episode, transcript):
+    """The case's answer and the episode's rule traces, when the episode kept traces (rule.run) and the suite's
+    check receipt saved an answer for the case; else (None, None) and the episode is graded as before. Traces are
+    the rule service's own shape ({evaluation_id: trace}, as `traces()` returns and step 5 seals) or a list. The
+    answer is read through answers.load, which verifies its digest."""
+    from anvil.rlgym.zen_grading import answers
+
+    traces = (transcript or {}).get("rule_traces")
+    if isinstance(traces, dict):  # the rule service's own shape: {evaluation_id: trace}
+        traces = list(traces.values())
+    if not isinstance(traces, list) or not pin.get("check_receipt"):
+        return None, None
+    answer = answers.load(ctx.c, ctx.ws, run["project_id"], pin["check_receipt"], episode["case_id"])
+    return (answer, traces) if answer is not None else (None, None)
+
+
 def run_result(ctx, run, episode, transcript, base, agent_family, clients, configured, *, version=1, run_zen=None,
                load_case=None, deterministic_only=False):
     """Grade a played episode from the bank's library with the eval plan and fact map the run's suite pinned, keep it,
@@ -1989,11 +2042,12 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
         judge = library_judge(ctx.c, ctx.ws, run["project_id"], plan_row["plan"], agent_family, clients, configured,
                               run_ref={"run_id": str(run.get("id")), "episode_id": str(episode["id"]),
                                        "case_id": episode["case_id"]}, settled=settled)
+    answer, rule_traces = pinned_answer(ctx, run, pin, episode, transcript)
     rolled = grade_episode(_intake(lib), plan_row["plan"], fmap["fact_map"], case, step_records(transcript),
                            transcript or {}, run_zen or zen_runner(), judge=judge,
                            efficiency=(transcript or {}).get("efficiency") or {},
                            critical_failures=(base.get("outcome") or {}).get("critical_failures") or [],
-                           labels_document=labels)
+                           labels_document=labels, answer=answer, rule_traces=rule_traces)
     rolled["judge_family"] = None
     for request in rolled.get("judge_requests") or []:
         rolled["judge_family"] = ((request.get("scored_by") or {}).get("judge_family")) or rolled["judge_family"]
