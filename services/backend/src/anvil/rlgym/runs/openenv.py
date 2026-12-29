@@ -1115,8 +1115,9 @@ def _probe_checks(bridge, env, rec, probe, progress):
         check("probe_loaded", "pass" if loaded else "fail", evidence.get("reason"))
         first = bridge.ok("GET", "/state")
         no_write = "Not applicable: this environment has no write tool"
+        write_unavailable = probe.get("write_unavailable")
         if probe["write"] is None:
-            check("write_state", "not applicable", no_write)
+            check("write_state", "not applicable", write_unavailable or no_write)
             dirty = first
         else:
             wrote = bridge.call("POST", "/step", {"action": probe["write"]})
@@ -1131,7 +1132,7 @@ def _probe_checks(bridge, env, rec, probe, progress):
         after = bridge.ok("GET", "/state") if reset else {}
         reset = reset and after["reset_generation"] == dirty["reset_generation"] + 1
         check("reset", "pass" if reset else "fail", evidence.get("reason"))
-        if probe["write"] is None:
+        if probe["write"] is None and not write_unavailable:
             check("state_cleared", "not applicable", no_write)
         else:
             check("state_cleared", "pass" if state(after) == state(first) else "fail")

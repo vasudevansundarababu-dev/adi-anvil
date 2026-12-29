@@ -8,6 +8,21 @@ from anvil.rlgym.catalog.registry import PROBE_SPEC
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.plugins.contract import jcs_sha256
 
+_BANK_ENGINE = "adi-bank-environment"
+_BANK_WRITE_UNAVAILABLE = (
+    "Not applicable: the selected writes need the isolated bank or its episode context. "
+    "They are exercised against the restored tenant at episode start."
+)
+
+
+def _record_target(operation, definitions, case_key):
+    # The bank compiler derives collections from the dispatch binding. Only a
+    # case-owned record route can write to the probe's in-memory store.
+    for name in operation.get("collections", []):
+        if any(field["name"] == case_key for field in definitions[name]["fields"]):
+            return name
+    return None
+
 
 def _value(field):
     if "const" in field:
@@ -122,7 +137,17 @@ def make(spec, version):
     subject = {"collection": root, "id_field": key, "id": probe_id}
     collections = {root: [row]}
     operations = spec["operations"]
-    write = next((item for item in operations if item["effect"] == "write"), None)
+    writes = [item for item in operations if item["effect"] == "write"]
+    bank_engine = spec["deployment"].get("engine_id") == _BANK_ENGINE
+    if bank_engine:
+        record_writes = ((item, _record_target(item, definitions, key)) for item in writes)
+        write, write_target = next(
+            ((item, target) for item, target in record_writes if target is not None),
+            (None, None),
+        )
+    else:
+        write, write_target = next(iter(writes), None), None
+
     targets = {}
     for operation in operations:
         transitions = operation.get("state_transitions") or []
@@ -143,6 +168,19 @@ def make(spec, version):
             record.update({field: identity, "status": transition["from"]})
             collections.setdefault(target, []).append(record)
             targets[operation["operation_id"]] = identity
+    write_scope = {}
+    if write_target is not None and write_target != root:
+        target_definition = definitions[write_target]
+        (identity_field,) = target_definition["primary_key"]
+        if identity_field in write["input_schema"].get("properties", {}):
+            identifier = write["operation_id"]
+            identity = targets.get(identifier)
+            if identity is None:
+                # A route that takes its record key can update an existing row.
+                identity = f"probe-{uuid4().hex}"
+                record = {**_row(target_definition), identity_field: identity, key: probe_id}
+                collections.setdefault(write_target, []).append(record)
+            write_scope[identity_field] = identity
     case = _part(probe_id, 1, {"subject": subject, "collections": collections})
     block = {"environment_spec": _part(version["id"], version["version"], spec), "case": case}
     sent = {"environment_spec": version["spec_sha256"], "case": case["sha256"]}
@@ -157,6 +195,8 @@ def make(spec, version):
     for operation in operations:
         identifier = operation["operation_id"]
         scope = {**row, **({"id": targets[identifier]} if identifier in targets else {})}
+        if operation is write:
+            scope.update(write_scope)
         calls[identifier] = {
             "operation_id": identifier,
             "arguments": _arguments(operation["input_schema"], scope),
@@ -169,4 +209,5 @@ def make(spec, version):
         "sent": sent,
         "sha256": probe_hash,
         "write": calls[write["operation_id"]] if write else None,
+        **({"write_unavailable": _BANK_WRITE_UNAVAILABLE} if writes and write is None else {}),
     }

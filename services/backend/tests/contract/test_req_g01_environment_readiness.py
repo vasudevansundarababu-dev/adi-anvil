@@ -157,6 +157,56 @@ def test_req_g01_admission_still_refuses_missing_or_different_image(monkeypatch)
     assert openenv.qualify(version, probe=probe)[1] == "infrastructure"
 
 
+@pytest.mark.parametrize("local_write", [True, False])
+def test_req_g01_bank_probe_uses_case_owned_write_routes(local_write):
+    entry = published(str(uuid4()), write=True)
+    spec, version = entry["spec"], entry["version"]
+    spec["deployment"]["engine_id"] = "adi-bank-environment"
+    operation = spec["operations"][0]
+    spec["schema"]["collections"].append(
+        {
+            "name": "tenant_record",
+            "primary_key": ["other_id"],
+            "fields": [{"name": "other_id", "type": "string"}],
+        }
+    )
+    spec["operations"] = [
+        {**operation, "operation_id": "external-write", "collections": []},
+        {**operation, "operation_id": "authorized-write", "collections": ["tenant_record"]},
+    ]
+    if local_write:
+        spec["operations"].append(
+            {**operation, "operation_id": "case-write", "collections": ["subject"]}
+        )
+    version["spec_sha256"] = jcs_sha256(spec)
+    probe = environment_probe.make(spec, version)
+    recipe = openenv.recipe(version, content_at_reset=True)
+    checks, failure = openenv._probe_checks(Bridge(probe), version, recipe, probe, lambda _: None)
+    assert failure is None
+    assert [check["name"] for check in checks] == CHECKS
+    if local_write:
+        assert probe["write"]["operation_id"] == "case-write"
+        assert all(check["result"] == "pass" for check in checks)
+
+        class NoOpWrite(Bridge):
+            def call(self, method, path, body=None, timeout=None):
+                response = super().call(method, path, body, timeout)
+                if path == "/step":
+                    self.writes = 0
+                return response
+
+        checks, failure = openenv._probe_checks(
+            NoOpWrite(probe), version, recipe, probe, lambda _: None
+        )
+        assert failure == "environment_defect"
+        assert checks[-1] == {"name": "write_state", "result": "fail"}
+    else:
+        assert probe["write"] is None
+        assert checks[2]["result"] == "not applicable"
+        assert "isolated bank" in checks[2]["evidence"]["reason"]
+        assert all(check["result"] == "pass" for check in checks[3:])
+
+
 @pytest.mark.parametrize(
     ("version_number", "reported_number", "expected_failure"),
     [(3, 3, None), (1, None, None), (3, 1, "environment_defect"), (3, None, "environment_defect")],
