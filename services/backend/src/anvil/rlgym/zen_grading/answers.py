@@ -30,9 +30,11 @@ PARTY_ROLES = {
 class CaseBatch(list):
     """Carry answer evidence between the check and its private writer in the same transaction."""
 
-    def __init__(self, cases):
+    def __init__(self, cases, *, link_model=None, unique_keys=None):
         super().__init__(cases)
         self.documents = {}
+        self.link_model = link_model
+        self.unique_keys = unique_keys
 
 
 def _parties(case, fmap):
@@ -269,7 +271,18 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None)
     from anvil.rlgym.zen_grading import service
 
     rules = {rule.key: rule for rule in intake.rules}
-    details = {} if isinstance(cases, CaseBatch) else None
+    batch = cases if isinstance(cases, CaseBatch) else None
+    details = {} if batch is not None else None
+    if batch is not None and batch.link_model is not None:
+        from anvil.rlgym.zen_grading import case_links
+
+        depth = case_links.path_depth(fmap.get("facts", {}))
+        cases = [
+            {**case, "records": case_links.attach(
+                case["records"], batch.link_model, unique_keys=batch.unique_keys, depth=depth
+            )}
+            for case in batch
+        ]
     statuses = _party_rule_statuses if details is not None else service.rule_status_facts
     items = service._case_inputs(
         intake,
@@ -312,7 +325,7 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None)
         }
         for case, item in zip(cases, items, strict=True):
             case_id = case["case_id"]
-            cases.documents[case_id] = make_case(
+            batch.documents[case_id] = make_case(
                 {**case, "fact_errors": item.get("fact_errors")},
                 plan,
                 rules,
@@ -328,6 +341,8 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None)
 
 def save(ctx, project, receipt_id, batch):
     """Bind to the exact check and dataset. Store outside the JSON returned by the status route."""
+    require(batch.link_model is None, "CONTENT_BLOCKED",
+            "The case answer contract has no pin for the grading link model.")
     source = ctx.c.execute(
         """SELECT r.dataset_version_id, r.plan_id, d.document, p.config->'v4_arrival' AS arrival,
                   l.library, l.fact_catalog

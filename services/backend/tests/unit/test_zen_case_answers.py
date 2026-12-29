@@ -12,7 +12,8 @@ from anvil.rlgym.zen_grading import answers, compiler, library, service
 
 
 @pytest.mark.parametrize("mapped", [False, True])
-def test_dataset_check_keeps_each_party_and_their_missing_items_private(mapped):
+@pytest.mark.parametrize("linked", [False, True])
+def test_dataset_check_keeps_each_party_and_their_missing_items_private(mapped, linked):
     zen = pytest.importorskip("zen")
     engine = zen.ZenEngine()
 
@@ -53,7 +54,20 @@ def test_dataset_check_keeps_each_party_and_their_missing_items_private(mapped):
         {"party_id": "p1", "role": "applicant", "born_on": "1990-01-01", "tax_id": "123"},
         {"party_id": "p2", "role": "joint_owner", "born_on": "1990-01-01"},
     ]
-    batch = answers.CaseBatch([sample])
+    model = None
+    if linked:
+        model = {"entities": [
+            {"schema": "public", "table": "people", "primary_key": "party_id"},
+            {"schema": "public", "table": "identifier", "primary_key": "party_id", "foreign_keys": [
+                {"columns": ["party_id"], "table": "public.people", "target_columns": ["party_id"]},
+            ]},
+        ]}
+        sample["records"]["public.people"] = sample["records"].pop("people")
+        sample["records"]["public.identifier"] = [
+            {"party_id": "p1", "tax_id": sample["records"]["public.people"][0].pop("tax_id")},
+        ]
+        fmap["facts"]["id_number"] = {**fmap["facts"]["id_number"], "path": "people.identifier.tax_id"}
+    batch = answers.CaseBatch([sample], link_model=model)
     receipt = service.evaluate_dataset(intake, plan, fmap, batch, run)
     assert "answer_evaluation" not in json.dumps(receipt)
 
@@ -115,8 +129,11 @@ def test_dataset_check_keeps_each_party_and_their_missing_items_private(mapped):
     table = compiler.table(intake.rules[0], intake.many)[0]
     assert document["pins"]["rules"]["R-ID-NUMBER@1"] == jcs_sha256(compiler.jdm([table]))
 
-    sample["records"]["people"][1]["tax_id"] = "456"
-    ready = answers.CaseBatch([sample])
+    if linked:
+        sample["records"]["public.identifier"].append({"party_id": "p2", "tax_id": "456"})
+    else:
+        sample["records"]["people"][1]["tax_id"] = "456"
+    ready = answers.CaseBatch([sample], link_model=model)
     service.evaluate_dataset(intake, plan, fmap, ready, run)
     assert ready.documents["example"]["missing_items"] == []
 
