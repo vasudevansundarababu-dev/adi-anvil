@@ -342,7 +342,10 @@ def build(c, ws, run_id):
         "headline": headline,
         "tabs": tabs,
     }
-    return view
+    # Step 7: the trace grader's per-step results; the view is unchanged without them.
+    from anvil.rlgym.results import trace_report
+
+    return trace_report.extend(view, trace_report.load(c, ws, gradings))
 
 
 def _outcome(counted):
