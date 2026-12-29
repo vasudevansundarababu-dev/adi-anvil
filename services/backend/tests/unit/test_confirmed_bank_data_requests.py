@@ -50,6 +50,7 @@ def test_engineer_cannot_save_a_dataset_or_initiate_general_readiness():
 def test_confirmed_request_saves_versions_as_requester_only_after_checks(monkeypatch, profile, failure):
     from anvil.rlgym.catalog import bank_snapshot, environment_readiness
     from anvil.rlgym.suites import dataset_safety
+    from anvil.rlgym.zen_grading import answers
 
     stages = []
     c = Mock()
@@ -84,8 +85,9 @@ def test_confirmed_request_saves_versions_as_requester_only_after_checks(monkeyp
             "work": [{"gap": failure}] if failure else [],
         }, []
 
-    def write(ctx, _project, _document, ready, _checked, _suite):
+    def write(ctx, _project, _document, ready, _checked, _suite, *, answer_batch):
         assert ready[1]["status"] == "Ready"
+        assert isinstance(answer_batch, answers.CaseBatch)
         stages.append(("write", ctx.actor.name, ctx.actor.profile))
         return {"dataset": {"version": 2}, "suite": {"version": 2}, "eval_readiness_sha256": "receipt"}
 

@@ -10,7 +10,7 @@ from anvil.rlgym.catalog import datasets, eval_readiness
 from anvil.rlgym.common import audit, emit, require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.suites import dataset_safety, dataset_suite
-from anvil.rlgym.zen_grading import checks, grader
+from anvil.rlgym.zen_grading import answers, checks, grader
 from anvil.rlgym.zen_grading import facts as fact_sources
 from anvil.rlgym.zen_grading import service as grading
 
@@ -213,7 +213,7 @@ def _retain_safety(ctx, project, dataset, source):
     return 1
 
 
-def write(ctx, project, document, readiness, checked, original_suite):
+def write(ctx, project, document, readiness, checked, original_suite, *, answer_batch=None):
     """The caller holds the request's savepoint. Any failed gate rolls all three writes back."""
     digest = jcs_sha256(document)
     row = ctx.c.execute(
@@ -226,6 +226,8 @@ def write(ctx, project, document, readiness, checked, original_suite):
     audit(ctx.c, ctx.ws, ctx.actor, "dataset.saved", str(row["id"]), details={"project_id": project})
     emit(ctx.c, ctx.ws, "dataset.saved", str(row["id"]), {"project_id": project})
     checks_pin = grading.store_checks(ctx, project, str(row["id"]), checked)
+    if answer_batch is not None:
+        answers.save(ctx, project, checks_pin["id"], answer_batch)
     receipt_sha256 = eval_readiness.record_confirmed_request(ctx, project, row["id"], *readiness)
     safety = _retain_safety(ctx, project, row["id"], _suite(ctx, project, original_suite))
     suite = dataset_suite.create(ctx, project, row["id"], safety, request_pin=datasets.project_pin(ctx, project))

@@ -1,0 +1,160 @@
+"""Stage A uses made-up records and the pinned ZEN Python binding."""
+
+import copy
+import json
+from types import SimpleNamespace
+
+import pytest
+from zen_grading_fixture import CATALOG, FACT_MAP, LIBRARY, PLAN, REQUIREMENTS, case
+
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.zen_grading import answers, compiler, library, service
+
+
+def test_dataset_check_keeps_each_party_and_their_missing_items_private():
+    zen = pytest.importorskip("zen")
+    engine = zen.ZenEngine()
+
+    # Use the pinned Python binding directly to exercise the production decision models.
+    def run(jdm, inputs):
+        evaluated = engine.create_decision(jdm)
+        results = []
+        for row in inputs:
+            reply = evaluated.evaluate(row, {"trace": True})
+            trace = [
+                {"id": node["id"], "row": node["traceData"]["index"] + 1}
+                for node in reply["trace"].values()
+                if isinstance(node.get("traceData"), dict) and "index" in node["traceData"]
+            ]
+            results.append({"result": reply["result"], "trace": trace})
+        return results
+
+    source = copy.deepcopy(LIBRARY)
+    source["rules"][0]["subject"] = "party"
+    intake = library.read(source, CATALOG, REQUIREMENTS)
+    plan = copy.deepcopy(PLAN)
+    plan["steps"][1]["rules"].append("R-ID-NUMBER@1")
+    fmap = {
+        **FACT_MAP,
+        "party_collection": "people",
+        "facts": {
+            **FACT_MAP["facts"],
+            "guardian_present": {"from": "setup", "value": False},
+        },
+    }
+    sample = case("example", guardian=False, screening=True)
+    sample["records"]["people"] = [
+        {"party_id": "p1", "role": "applicant", "born_on": "1990-01-01", "tax_id": "123"},
+        {"party_id": "p2", "role": "joint_owner", "born_on": "1990-01-01"},
+    ]
+    batch = answers.CaseBatch([sample])
+    receipt = service.evaluate_dataset(intake, plan, fmap, batch, run)
+    assert "answer_evaluation" not in json.dumps(receipt)
+
+    document = batch.documents["example"]
+    assert document["schema"] == "adi.case-answer.v1"
+    assert document["decision"] == "Ask"
+    assert document["proof"] == {"solvable": True, "reasons": []}
+    assert document["decision_rests_on"]
+    assert {row["action"] for row in document["required_actions"]} == {"case.refer"}
+    assert all(row["rests_on"] for row in document["required_actions"])
+    assert document["guidance_rules"] == [
+        {
+            "step": "2",
+            "rule": "R-FLAG@1",
+            "party": {"id": "example", "role": "case"},
+            "applies": True,
+        }
+    ]
+    id_rows = [row for row in document["rules"] if row["rule"] == "R-ID-NUMBER@1"]
+    assert [
+        (
+            row["step"],
+            row["party"]["id"],
+            row["expected_inputs"]["id_number"],
+            row["expected_result"],
+        )
+        for row in id_rows
+    ] == [
+        ("1", "p1", "123", "pass"),
+        ("1", "p2", None, "fail"),
+        ("2", "p1", "123", "pass"),
+        ("2", "p2", None, "fail"),
+    ]
+    assert all(isinstance(row["matched_row"], int) for row in id_rows)
+    assert document["missing_items"] == [
+        {
+            "step": step,
+            "rule": "R-ID-NUMBER@1",
+            "party": {"id": "p2", "role": "joint_owner"},
+            "id": "id_number",
+            "label": "id_number",
+        }
+        for step in ("1", "2")
+    ]
+    assert (
+        next(
+            row["expected_inputs"]["guardian_present"]
+            for row in document["rules"]
+            if row["rule"] == "R-GUARDIAN@1"
+        )
+        is False
+    )
+    table = compiler.table(intake.rules[0], intake.many)[0]
+    assert document["pins"]["rules"]["R-ID-NUMBER@1"] == jcs_sha256(compiler.jdm([table]))
+
+    sample["records"]["people"][1]["tax_id"] = "456"
+    ready = answers.CaseBatch([sample])
+    service.evaluate_dataset(intake, plan, fmap, ready, run)
+    assert ready.documents["example"]["missing_items"] == []
+
+
+def test_answer_storage_writes_the_private_table_with_all_pins():
+    class Connection:
+        def __init__(self):
+            self.saved = None
+
+        def execute(self, query, params):
+            if "JOIN catalog.dataset_versions" in query:
+                return SimpleNamespace(
+                    fetchone=lambda: {
+                        "dataset_version_id": "dataset-1",
+                        "plan_id": "plan-2",
+                        "document": {
+                            "bank": {
+                                "release_id": "release-3",
+                                "snapshot_manifest_sha256": "a" * 64,
+                            },
+                            "cases": [{"case_id": "sample"}],
+                        },
+                        "arrival": {"template": {"release_id": "release-3"}, "setup_revision": 4},
+                        "library": LIBRARY,
+                        "fact_catalog": CATALOG,
+                    }
+                )
+            assert "INSERT INTO catalog.zen_case_answers" in query
+            self.saved = params
+
+    connection = Connection()
+    batch = answers.CaseBatch([])
+    batch.documents["sample"] = {
+        "schema": answers.SCHEMA,
+        "case_id": "sample",
+        "pins": {"rules": {"R@1": "b" * 64}},
+        "decision": "Ask",
+    }
+    answers.save(SimpleNamespace(c=connection, ws="workspace"), "project", "receipt", batch)
+    workspace, project, receipt, case_id, answer, digest = connection.saved
+    assert (workspace, project, receipt, case_id) == ("workspace", "project", "receipt", "sample")
+    assert answer.obj["pins"] == {
+        "dataset_version": "dataset-1",
+        "snapshot_sha256": "a" * 64,
+        "template_release": "release-3",
+        "rule_library": "fixture.library@1",
+        "eval_plan": "plan-2",
+        "setup_version": "4",
+        "fact_catalog": "fixture.facts@1",
+        "zen_engine": "2.1.3",
+        "rules": {"R@1": "b" * 64},
+    }
+    assert digest == jcs_sha256(answer.obj)

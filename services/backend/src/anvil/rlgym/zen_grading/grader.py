@@ -174,11 +174,12 @@ def _could_change(rule, facts, unmapped, many):
 
 
 def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_episode=True,
-             unmapped=frozenset()):
+             unmapped=frozenset(), party_details=None):
     """Expected rule statuses and step findings for each case.
 
     cases: [{"case_id", "case_kind", "facts": {...}, "parties": [{...}], "episode": {...} or None}]
     rules: {key: GradedRule}. run_zen(jdm, inputs) -> [{result, trace}].
+    party_details receives private per-party evidence when the answer maker calls this function.
     """
     keys = [k for step in plan["steps"] for k in step.get("rules", []) if k in rules]
     keys = list(dict.fromkeys(keys))
@@ -191,7 +192,9 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
         inputs.append(base)
         for n, party in enumerate(c.get("parties") or []):
             index.append((c["case_id"], n))
-            inputs.append({**base, **party})
+            # The dataset check's resolved party view is complete. A missing party value must
+            # stay missing even if the case view carries the first party's value for that fact.
+            inputs.append(party if party_details is not None else {**base, **party})
     answers = run_zen(model, inputs) if inputs else []
     by_case = {}
     for (case_id, party), facts, answer in zip(index, inputs, answers):
@@ -199,6 +202,7 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
     out = {}
     for c in cases:
         statuses = {}
+        details = party_details.setdefault(c["case_id"], {}) if party_details is not None else None
         for key in keys:
             rule, nid = rules[key], compiler.node_id(key)
             entries = by_case.get(c["case_id"], [])
@@ -207,6 +211,8 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
             else:
                 entries = entries[:1]
             per = []
+            if details is not None:
+                details[key] = []
             for party, facts, answer in entries:
                 raw = (answer.get("result") or {}).get(nid)
                 row = next((t["row"] for t in answer.get("trace", []) if t.get("id") == nid), None)
@@ -216,6 +222,10 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
                     # Preview only: a fact the fact map has no source for could change this rule's result.
                     status, blocking = "unmapped", open_facts
                 per.append({"party": party, "status": status, "row": row, "facts": blocking})
+                if details is not None:
+                    details[key].append({
+                        **per[-1], "raw": raw, "inputs": {fact: facts.get(fact) for fact in rule.facts},
+                    })
             worst = min(per, key=lambda p: ORDER.index(p["status"])) if per else {"status": "not_applicable",
                                                                                   "row": None, "facts": []}
             statuses[key] = {"status": worst["status"], "row": worst["row"], "facts": sorted(
@@ -235,6 +245,11 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
         finputs.append(row)
     fanswers = run_zen(fmodel, finputs) if finputs else []
     for c, answer in zip(cases, fanswers):
+        if party_details is not None:
+            party_details[c["case_id"]]["finding_rows"] = {
+                str(step["key"]): next((t["row"] for t in answer.get("trace", []) if t.get("id") == node["id"]), None)
+                for step, (node, _) in zip(plan["steps"], tables)
+            }
         exp = out[c["case_id"]]
         exp["steps"] = {}
         for step, (node, _) in zip(plan["steps"], tables):
