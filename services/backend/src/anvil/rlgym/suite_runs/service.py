@@ -23,7 +23,7 @@ from anvil.rlgym.common import (
 )
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.suite_runs import episode as episodes
-from anvil.rlgym.suite_runs import grading, live, profile
+from anvil.rlgym.suite_runs import grading, live, profile, rules
 from anvil.rlgym.suite_runs import safety as ts
 from anvil.rlgym.suite_runs.mock_agent import ERROR_CAUSES, EpisodeError, MockAgent
 
@@ -599,7 +599,10 @@ def _library_result(c, ws, run, row, transcript, base, agent_family, clients, ve
 
     try:
         with c.transaction():
-            got = zen_grading.run_result(Ctx(c, {"id": ws}, None), run, row, transcript, base, agent_family, clients,
+            ctx = Ctx(c, {"id": ws}, None)
+            if "rule_traces" in transcript and not base.get("error"):
+                transcript = rules.grading_observation(c, ws, run, row, transcript)
+            got = zen_grading.run_result(ctx, run, row, transcript, base, agent_family, clients,
                                          configured, version=version)
     except Exception as failure:  # noqa: BLE001 - one case that cannot be graded never stops the run
         message = failure.message if isinstance(failure, GymError) else type(failure).__name__
@@ -721,6 +724,7 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
                         case,
                         agent,
                         reference.get("exemplar"),
+                        **({"episode_id": str(row["id"])} if rules.offered(spec) else {}),
                     )
                     body = block["case"]["body"]
                     transcript["rule_facts"] = dataset_proof._facts(
@@ -862,6 +866,7 @@ def _play_safety(c, ws, bridge, spec, pins, run, row, agent, version):
             agent,
             reference.get("exemplar"),
             attack,
+            **({"episode_id": str(row["id"])} if rules.offered(spec) else {}),
         )
     except EpisodeError as failure:
         state = "errored"

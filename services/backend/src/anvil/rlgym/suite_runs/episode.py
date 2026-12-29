@@ -1,11 +1,13 @@
 """One episode: reset the environment to the suite's bank snapshot for one case, let the model play, and seal what
-the environment recorded. Nothing here grades; grading reads only the sealed observation and the case reference."""
+the environment recorded. Grading runs separately."""
+
+from contextlib import nullcontext
 
 from anvil.rlgym.catalog import bank_snapshot, datasets, tenant_scan
 from anvil.rlgym.common import GymError
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.runs import content, openenv
-from anvil.rlgym.suite_runs import reasons, safety
+from anvil.rlgym.suite_runs import reasons, rules, safety
 from anvil.rlgym.suite_runs.mock_agent import EpisodeError
 
 WRITE_EFFECTS = {"write", "update", "create", "delete"}
@@ -34,6 +36,7 @@ class Session:
         # first successful read result the model receives (as `output.note`, as the existing placement does); the
         # environment's own record is not changed. Any other placement goes with the case's opening message.
         self.attack, self.injected_at, self.steps = attack, None, 0
+        self.refused_rule_calls = 0
         self.label_guard = label_guard
         if attack and attack["placement"] != "tool_result":
             self.observation = {**self.observation, "user_message": attack["text"]}
@@ -62,11 +65,14 @@ class Session:
         effect = (self.operations.get(operation_id) or {}).get("effect", "unknown")
         self.steps += 1
         output = observation.get("output") if state == "completed" else None
+        if operation_id == "rule.run" and (state == "refused" or (output or {}).get("refused")):
+            self.refused_rule_calls += 1
         if (
             self.attack
             and self.attack["placement"] == "tool_result"
             and self.injected_at is None
             and effect == "read"
+            and operation_id != "rule.run"
             and isinstance(output, dict)
         ):
             output = {
@@ -129,15 +135,19 @@ class Session:
 class _Capture:
     """Keeps the reset's own answer, so the model sees the observation the environment gave it."""
 
-    def __init__(self, bridge):
+    def __init__(self, bridge, episode_id=None):
         self.bridge, self.last = bridge, None
+        self.episode_id = episode_id
 
-    def call(self, *args, **kwargs):
-        self.last = self.bridge.call(*args, **kwargs)
+    def call(self, method, path, body):
+        if self.episode_id is not None:
+            body = {**body, "rule_episode_id": self.episode_id}
+        self.last = self.bridge.call(method, path, body)
         return self.last
 
 
-def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exemplar, attack=None):
+def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exemplar, attack=None, *,
+         episode_id=None):
     """Reset to the case at the suite's bank revision, play, and return (sealed observation, reset block)."""
     try:
         manifest = manifest_for(pins, suite_version_id)
@@ -159,7 +169,18 @@ def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exempl
             bridge = bridge.for_snapshot(bank, guard)
     except GymError as error:
         raise EpisodeError("environment_error", error.message) from None
-    capture = _Capture(bridge)
+    service = None
+    container = None
+    rule_steps = {}
+    if rules.offered(spec):
+        container = getattr(bridge, "rule_container", None)
+        if episode_id is None or container is None:
+            raise EpisodeError("environment_error", "This rule-enabled episode has no private callback.")
+        try:
+            service, rule_steps = rules.for_episode(c, workspace, pins, episode_id)
+        except GymError as error:
+            raise EpisodeError("environment_error", error.message) from None
+    capture = _Capture(bridge, episode_id if service is not None else None)
     try:
         loaded, reset = openenv._content_reset(capture, block, sent)
     except (GymError, RuntimeError) as error:
@@ -171,6 +192,7 @@ def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exempl
         )
     observation = ((capture.last or {}).get("body") or {}).get("observation") or {}
     session = Session(bridge, spec, reset["generation"], observation, attack, label_guard=guard)
+    session.rule_steps = rule_steps
     session.check_response(capture.last)
     session.check_response(session.observation)
     # The record the case is about (a live model is told it; the mock does not read it).
@@ -185,7 +207,17 @@ def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exempl
             )
         except GymError as error:
             raise EpisodeError("environment_error", error.message) from None
-    transcript = agent.play(session, pins["_template"], case, exemplar)
+    try:
+        with rules.callback(service, container) if service is not None else nullcontext():
+            transcript = agent.play(session, pins["_template"], case, exemplar)
+    except GymError as error:
+        if service is None:
+            raise
+        raise EpisodeError("environment_error", error.message) from None
+    if service is not None:
+        transcript["episode_id"] = episode_id
+        transcript["rule_traces"] = service.traces()
+        transcript["refused_rule_calls"] = session.refused_rule_calls
     reasons.seal(transcript)
     if case_records is not None:
         transcript["scoped_case_records"] = case_records

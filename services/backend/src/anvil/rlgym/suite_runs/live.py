@@ -455,10 +455,16 @@ class _Attribution:
         return {k: action[k] for k in ("tool", "args", "final") if k in action}
 
 
-def assignment(template, case, subject, opening):
+def assignment(template, case, subject, opening, *, rule_steps=None):
     """The task as the model is told it, from the procedure only (never a reference play or an answer)."""
     steps = [s for s in template["steps"] if not s.get("applies_to") or case["case_kind"] in s["applies_to"]]
     lines = [f"Work one case of kind {case['case_kind']}. Make your own plan first."]
+    if rule_steps:
+        lines.append(
+            "Run the applicable versioned rules with rule.run using the step key, rule, party and inputs. "
+            "Keep the returned evaluation ids and cite them in evaluation_ids on actions and in the outcome "
+            "step's output."
+        )
     if subject:
         lines.append("Under review: " + json.dumps(subject, sort_keys=True, default=str))
     lines.append("\nThe procedure's steps:")
@@ -470,6 +476,8 @@ def assignment(template, case, subject, opening):
             notes.append("needs first: " + ", ".join(step["needs_first"]))
         if step.get("rule_refs"):
             notes.append("rules: " + ", ".join(step["rule_refs"]))
+        if rule_steps and step["name"] in rule_steps:
+            notes.append(f"rule.run step key: {rule_steps[step['name']]}")
         lines.append(f"- {step['name']} ({'; '.join(notes)})")
     if template.get("decisions"):
         lines.append("Decisions: " + ", ".join(d["name"] for d in template["decisions"]))
@@ -553,7 +561,8 @@ class LiveAgent:
         completed = []
         policy = live.live_agent(
             caller,
-            assignment(template, case, getattr(session, "subject", None), opening),
+            assignment(template, case, getattr(session, "subject", None), opening,
+                       rule_steps=getattr(session, "rule_steps", None)),
             ops,
             user_message=session.observation.get("user_message"),
             log=log,
