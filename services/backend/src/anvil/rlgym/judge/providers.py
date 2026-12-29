@@ -66,7 +66,7 @@ def configured_judges():
 
 
 class JudgeClient:
-    """One judge model. `complete` returns the model's raw text for one run at temperature 0."""
+    """One judge model. `complete` returns the model's raw text for one run."""
 
     family: str
     provider: str
@@ -157,9 +157,11 @@ class AnthropicJudge(JudgeClient):
         import anthropic
 
         client = anthropic.Anthropic(api_key=self._key, max_retries=0)
+        # Claude 5 Messages rejects explicit sampling parameters with HTTP 400.
+        sampling = {} if re.match(r"^claude-(?:fable|opus|sonnet|haiku)-5(?:-|$)", self.model) else {"temperature": 0}
         reply = client.messages.create(
-            model=self.model, max_tokens=MAX_OUT, temperature=0, system=system,
-            messages=[{"role": "user", "content": user}],
+            model=self.model, max_tokens=MAX_OUT, system=system,
+            messages=[{"role": "user", "content": user}], **sampling,
         )
         usage = reply.usage
         cached = usage.cache_read_input_tokens or 0

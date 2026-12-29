@@ -67,6 +67,8 @@ def enqueue(ctx, project, request_id):
         require(evidence["requested_by_id"] == ctx.actor.id, "FORBIDDEN", "Confirm your own data request")
         refusal = evidence["decision_preview"]["reason"]
         require(not refusal, "CONFLICT", refusal or "The request exceeds the constant-answer limit")
+    elif "situation_request" in evidence:
+        datasets.require_legacy_situation_bank(ctx, project)
     job = ctx.c.execute(
         """INSERT INTO catalog.dataset_request_jobs
            (request_id,workspace_id,project_id,actor_id,actor_name,actor_profile)
@@ -179,6 +181,7 @@ def _situation(c, job, evidence):
             "CONFLICT", "The request no longer matches the released procedure")
     require(datasets.project_pin(ctx, project)["export_sha256"] == evidence["export_sha256"], "CONFLICT",
             "The approved export changed. Preview again.")
+    datasets.require_legacy_situation_bank(ctx, project)
     _record(job, {"stage": "Studio is making the cases", "completed": 1, "total": 2})
     try:
         added = situation_cases.append(release, evidence, actor,
