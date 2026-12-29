@@ -20,6 +20,7 @@ from anvil.rlgym.catalog import rule_studio_zen
 from anvil.rlgym.common import GymError, audit, require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.zen_grading import (
+    action_map,
     checks,
     compiler,
     expressions,
@@ -31,7 +32,7 @@ from anvil.rlgym.zen_grading import (
     script_facts,
 )
 
-ADMIN_ACTIONS = ("take-export", "finding", "send-back", "intake", "plan", "plan-from-export", "associate", "disassociate", "move", "approve-plan", "fact-map",
+ADMIN_ACTIONS = ("take-export", "finding", "action-mapping", "send-back", "intake", "plan", "plan-from-export", "associate", "disassociate", "move", "approve-plan", "fact-map",
                  "checks", "describe-scenario", "review-scenario", "send-data-request", "grade")
 APPROVALS = {"approve-plan": "plan"}  # the sort is checked automatically (owner, 20 Dec 2026): sort_check
 
@@ -326,6 +327,7 @@ def status(ctx, project):
                       for k, t in sorted(intake.all_keys.items())],
         "rules": rules,
         "plan": plan, "plan_id": str(state["plan"]["id"]) if state["plan"] else None,
+        "write_tools": sorted(_write_tools(ctx, project)) if plan and ctx.actor.profile == "admin" else [],
         "plan_version": version, "plan_changed": bool(version and first_version and version > first_version),
         "steps": steps,
         "sort_check": sort_check(state),
@@ -361,6 +363,8 @@ def act(ctx, project, action, body, *, run_zen=None, load_cases=None, model=None
         return take_export(ctx, project, run_zen or zen_runner())
     if action == "finding":
         return _choose_finding(ctx, project, body)
+    if action == "action-mapping":
+        return _save_action_mapping(ctx, project, body)
     if action == "send-back":
         return _send_back(ctx, project, body)
     if action == "intake":
@@ -502,10 +506,53 @@ def _save_plan(ctx, project, body):
     brief = (export_summary(ctx.c, ctx.ws, project) or {}).get("brief")
     if brief:  # finding values come only from the Setup brief: an upload may leave them to choose, never invent one
         plan, _ = to_brief(plan, brief)
+    if action_map.FIELD in plan:
+        action_map.validate(plan[action_map.FIELD], plan, {r.key: r.kind for r in intake.rules},
+                            _write_tools(ctx, project))
     source = "authoring" if body.get("source") == "authoring" else "uploaded"
     row = _insert_plan(ctx, project, state["library"]["id"], plan, source)
     audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.save", project, details={"version": row["version"]})
     return {"id": str(row["id"]), "version": row["version"]}
+
+
+def _write_tools(ctx, project):
+    """Use the registered write operations in the project's locally mirrored environment."""
+    from anvil.rlgym.catalog import dataset_proof, environment_readiness
+
+    row = ctx.c.execute(
+        """SELECT config->'v4_arrival'->'template'->>'release_id' AS release
+           FROM projects.projects WHERE workspace_id=%s AND project_id=%s""",
+        (ctx.ws, project),
+    ).fetchone()
+    if not row or not row["release"]:
+        return set()
+    environment, _ = environment_readiness.dataset_environment(
+        ctx, row["release"], allow_registered=True, mirrored_only=True
+    )
+    if not environment:
+        return set()
+    spec = dataset_proof.environment_spec(ctx.c, environment)
+    return {op["operation_id"] for op in spec["operations"] if op["effect"] == "write"}
+
+
+def _save_action_mapping(ctx, project, body):
+    ctx.c.execute(
+        "SELECT 1 FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR NO KEY UPDATE",
+        (ctx.ws, project),
+    )
+    state = _state(ctx.c, ctx.ws, project)
+    require(state and state["plan"] and str(state["plan"]["id"]) == body.get("plan_id"),
+            "CONFLICT", "The eval plan changed. Reload it before saving required actions.")
+    current = state["plan"]["plan"]
+    entries = body.get(action_map.FIELD)
+    intake = _intake(state["library"])
+    action_map.validate(entries, current, {r.key: r.kind for r in intake.rules},
+                        _write_tools(ctx, project) if entries else set())
+    plan = {**current, action_map.FIELD: entries}
+    made = _insert_plan(ctx, project, state["library"]["id"], plan, "finding")
+    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.action_mapping", project,
+          details={"version": made["version"], "entries": len(entries)})
+    return {"id": str(made["id"]), "version": made["version"]}
 
 
 def export_associations(document):
@@ -608,6 +655,11 @@ def _approve(ctx, project, kind, body):
     if kind == "plan":
         problems = finding_problems(state["plan"]["plan"], (export_summary(ctx.c, ctx.ws, project) or {}).get("brief"))
         require(not problems, "CONFLICT", " ".join(problems[:3]))
+        plan = state["plan"]["plan"]
+        if plan.get(action_map.FIELD):
+            intake = _intake(state["library"])
+            action_map.validate(plan[action_map.FIELD], plan, {r.key: r.kind for r in intake.rules},
+                                _write_tools(ctx, project))
     ctx.c.execute(
         """INSERT INTO catalog.zen_plan_approvals (plan_id,kind,workspace_id,project_id,plan_sha256,compiled_sha256,
              actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
@@ -1771,10 +1823,13 @@ def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen
                       evaluate=getattr(run_zen, "expressions", None))
         evidence = {k: v for k, v in run_item["facts"].items() if k in episode_entries}
     episode = trace_grade.episode_from_trace(trace, records_by_step, plan)
+    mapping = plan.get(action_map.FIELD)
+    action_evidence = action_map.episode_evidence(mapping, answer["decision"], intake.rules, entries, trace or {}) \
+        if mapping else None
     graded = trace_grade.grade(answer, rule_traces or [], episode, steps=[str(s["key"]) for s in plan["steps"]],
                                records_by_step=records_by_step, episode_evidence=evidence,
                                rules={r.key: r for r in intake.rules}, catalog=intake.catalog, many=intake.many,
-                               judge=judge, env_rows=env_rows)
+                               judge=judge, env_rows=env_rows, action_mapping=mapping, action_evidence=action_evidence)
     rolled = trace_grade.roll_up(graded, plan, case_kind=case.get("case_kind"),
                                  critical_failures=critical_failures, efficiency=efficiency)
     rolled["graded_by"] = trace_grade.SCHEMA

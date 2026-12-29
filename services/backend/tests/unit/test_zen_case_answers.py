@@ -11,7 +11,8 @@ from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.zen_grading import answers, compiler, library, service
 
 
-def test_dataset_check_keeps_each_party_and_their_missing_items_private():
+@pytest.mark.parametrize("mapped", [False, True])
+def test_dataset_check_keeps_each_party_and_their_missing_items_private(mapped):
     zen = pytest.importorskip("zen")
     engine = zen.ZenEngine()
 
@@ -34,6 +35,11 @@ def test_dataset_check_keeps_each_party_and_their_missing_items_private():
     intake = library.read(source, CATALOG, REQUIREMENTS)
     plan = copy.deepcopy(PLAN)
     plan["steps"][1]["rules"].append("R-ID-NUMBER@1")
+    if mapped:
+        plan["action_mapping"] = [{
+            "trigger": "decision", "value": "Ask", "tools": ["case.request", "case.message"],
+            "supports": ["R-ID-NUMBER@1"],
+        }]
     fmap = {
         **FACT_MAP,
         "party_collection": "people",
@@ -56,7 +62,9 @@ def test_dataset_check_keeps_each_party_and_their_missing_items_private():
     assert document["decision"] == "Ask"
     assert document["proof"] == {"solvable": True, "reasons": []}
     assert document["decision_rests_on"]
-    assert {row["action"] for row in document["required_actions"]} == {"case.refer"}
+    assert {row["action"] for row in document["required_actions"]} == {
+        "case.request" if mapped else "case.refer"
+    }
     assert all(row["rests_on"] for row in document["required_actions"])
     assert document["guidance_rules"] == [
         {
@@ -67,6 +75,10 @@ def test_dataset_check_keeps_each_party_and_their_missing_items_private():
         }
     ]
     id_rows = [row for row in document["rules"] if row["rule"] == "R-ID-NUMBER@1"]
+    if mapped:
+        assert document["required_actions"] == [{
+            "action": "case.request", "rests_on": [row["answer_evaluation"] for row in id_rows],
+        }]
     assert [
         (
             row["step"],
