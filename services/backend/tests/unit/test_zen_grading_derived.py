@@ -347,11 +347,91 @@ def test_export_brief_and_requests_are_read_generically():
     assert service.finding_values_not_in_brief(step, None) == []
 
     catalog = {"limit_days": {"type": "number"}}
-    fmap, filled = service.fill_from_brief({"facts": {"limit_days": {"from": "setup", "named": "Limit"}}}, brief, catalog)
+    fmap, filled, sources = service.fill_from_brief(
+        {"facts": {"limit_days": {"from": "setup", "named": "Limit"}}}, brief, catalog
+    )
     assert fmap["facts"]["limit_days"]["value"] == 5 and fmap["calendar"] == {"time_zone": "Europe/London"}
     assert fmap["facts"]["limit_days"]["source"] == "Setup brief: Limit (days)" and len(filled) == 2
-    kept, _ = service.fill_from_brief({"facts": {}, "calendar": {"time_zone": "UTC"}}, brief, catalog)
+    assert sources == {}
+    kept, _, _ = service.fill_from_brief({"facts": {}, "calendar": {"time_zone": "UTC"}}, brief, catalog)
     assert kept["calendar"]["time_zone"] == "UTC", "the map's own time zone stays"
+
+
+def test_fact_map_save_copies_typed_setup_values_and_records_sources(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from anvil.rlgym.zen_grading import service
+
+    brief = service.export_brief({"setup_brief": {"revision": 2, "content_sha256": "a" * 64, "content": {
+        "steps": {"Review": {"values": [
+            {"name": "Cutoff", "value": "7.5", "unit": "points"},
+            {"name": "Checks", "value": '["First", "Second"]'},
+            {"name": "Regions", "value": ["East", "West"]},
+            {"name": "Hold", "value": "false"},
+            {"name": "Code", "value": "007"},
+        ]}},
+    }}})
+    fact_map = {
+        "facts": {"cutoff": {"from": "expr", "expr": {"setup": "limit"}}},
+        "setup": {
+            "limit": {"named": "Cutoff"}, "checks": {"named": "Checks"}, "regions": {"named": "Regions"},
+            "hold": {"named": "Hold"}, "code": {"named": "Code"},
+            "literal": "3", "unset": None, "object": {"named": "literal label", "extra": True},
+        },
+    }
+    before = copy.deepcopy(fact_map)
+    catalog = {"cutoff": {"type": "number", "availability": "case_data"}}
+    monkeypatch.setattr(service, "_state", lambda *args: {"library": {}})
+    monkeypatch.setattr(service, "_intake", lambda _: SimpleNamespace(catalog=catalog, derived={}))
+    monkeypatch.setattr(service, "export_summary", lambda *args: {"brief": brief})
+    audit = Mock()
+    monkeypatch.setattr(service, "audit", audit)
+    ctx = SimpleNamespace(c=Mock(), ws="workspace", actor=SimpleNamespace(id="operator", name="Operator"))
+    ctx.c.execute.return_value.fetchone.return_value = {"id": "map-version"}
+
+    result = service._save_fact_map(ctx, "project", {"fact_map": fact_map})
+
+    assert result == {"id": "map-version", "from_setup_brief": [
+        "setup.limit", "setup.checks", "setup.regions", "setup.hold", "setup.code",
+    ]}
+    saved = ctx.c.execute.call_args.args[1][2].obj
+    assert saved["setup"] == {
+        "limit": 7.5, "checks": ["First", "Second"], "regions": ["East", "West"], "hold": False, "code": "007",
+        "literal": "3", "unset": None, "object": {"named": "literal label", "extra": True},
+    }
+    assert facts.case_facts(saved, catalog, {}) == {"cutoff": 7.5}
+    assert audit.call_args.kwargs["details"] == {
+        "fact_map_id": "map-version", "setup_brief_revision": 2, "setup_brief_sha256": "a" * 64,
+        "setup_sources": {"limit": "Setup brief: Cutoff (points)", "checks": "Setup brief: Checks",
+                          "regions": "Setup brief: Regions", "hold": "Setup brief: Hold", "code": "Setup brief: Code"},
+    }
+    assert fact_map == before
+
+
+def test_missing_setup_name_blocks_upload_and_export_with_an_existing_map(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from anvil.rlgym.zen_grading import service
+
+    previous = {"facts": {}, "setup": {"limit": None}}
+    incoming = {"facts": {}, "setup": {"limit": {"named": "Missing limit"}}}
+    monkeypatch.setattr(service, "_state", lambda *args: {"library": {}, "fact_map": {"fact_map": previous}})
+    monkeypatch.setattr(service, "_intake", lambda _: SimpleNamespace(catalog={}, derived={}))
+    monkeypatch.setattr(service, "export_summary", lambda *args: None)
+    ctx = SimpleNamespace(c=Mock(), ws="workspace")
+    audit = Mock()
+    monkeypatch.setattr(service, "audit", audit)
+    message = "setup.limit: the Setup brief has no named value 'Missing limit'."
+
+    with pytest.raises(service.GymError) as exc:
+        service._save_fact_map(ctx, "project", {"fact_map": incoming})
+    assert exc.value.message == message
+    item = {"map": incoming, "sha256": service.jcs_sha256(incoming)}
+    assert service._fact_map_from_export(ctx, "project", item, None) == {"saved": False, "message": message}
+    ctx.c.execute.assert_not_called()
+    audit.assert_not_called()
 
 
 def test_coverage_situations_carry_no_free_text_and_take_date_ranges():
