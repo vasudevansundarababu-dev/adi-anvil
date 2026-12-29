@@ -43,6 +43,27 @@ def _links(entities, unique_keys):
     return links
 
 
+def _graph_bindings(model, entities):
+    bindings = defaultdict(dict)
+    for entry in model.get("graph_bindings", []):
+        table = f"{entry['schema']}.{entry['table']}"
+        if table in entities:
+            bindings[table].setdefault(entry["data_entity_id"], set()).add(entry["role"])
+    return bindings
+
+
+def _lookup_detail(bindings, table, link):
+    if link.forward:
+        return False
+    target = bindings.get(link.target, {})
+    # Only a detail table of this lookup entity may be read in reverse.
+    # A table with another binding could also contain case-owned rows.
+    return bool(target) and all(
+        roles == {"detail"} and "reference" in bindings.get(table, {}).get(entity, ())
+        for entity, roles in target.items()
+    )
+
+
 def attach(records, model, *, unique_keys=None, depth=2):
     return project(records, model, unique_keys=unique_keys, depth=depth)[0]
 
@@ -61,13 +82,18 @@ def project(records, model, *, unique_keys=None, depth=2):
     for alias, table in aliases.items():
         by_table[table].append(alias)
     links = _links(entities, unique_keys or {})
+    bindings = _graph_bindings(model, entities)
+    lookup_details = {
+        (table, link) for table, group in links.items() for link in group if _lookup_detail(bindings, table, link)
+    }
     references = {
         f"{binding['schema']}.{binding['table']}" for binding in model.get("graph_bindings", [])
         if binding["role"] == "reference"
     }
     for table, group in links.items():
         links[table] = {
-            link for link in group if link.forward or not ({table, link.target} & references)
+            link for link in group
+            if link.forward or not ({table, link.target} & references) or (table, link) in lookup_details
         }
     indexes = {}
     for group in links.values():
@@ -104,12 +130,13 @@ def project(records, model, *, unique_keys=None, depth=2):
                 continue
             matches = indexes[link.target, link.target_key].get(_key(row, link.source_key), [])
             used = used or bool(matches)
+            next_depth = 0 if (table, link) in lookup_details else remaining - 1
             if link.many:
-                value = [expand(link.target, target, remaining - 1) for target in matches]
+                value = [expand(link.target, target, next_depth) for target in matches]
             elif len(matches) > 1:
                 raise ValueError(f"Duplicate target key in {link.target}")
             else:
-                value = expand(link.target, matches[0], remaining - 1) if matches else None
+                value = expand(link.target, matches[0], next_depth) if matches else None
             for alias in names:
                 output.setdefault(alias, value)
         return output

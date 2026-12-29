@@ -1,17 +1,24 @@
-"""Select owned rows and forward-only lookups from a model's graph bindings."""
+"""Select owned rows, forward lookups, and their own details from graph bindings."""
 
 from collections import defaultdict, deque
 from enum import IntEnum
 
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.zen_grading.case_links import _columns, _key, _links
+from anvil.rlgym.zen_grading.case_links import (
+    _columns,
+    _graph_bindings,
+    _key,
+    _links,
+    _lookup_detail,
+)
 from anvil.rlgym.zen_grading.run_facts import _table_aliases
 
 OWNED = {"detail", "history"}
 
 
 class Reach(IntEnum):
+    LOOKUP_DETAIL = -1
     REFERENCE = 0
     FORWARD_DETAIL = 1
     OWNED = 2
@@ -22,11 +29,7 @@ class Reach(IntEnum):
 class Membership:
     def __init__(self, model):
         self.entities = {f"{row['schema']}.{row['table']}": row for row in model["entities"]}
-        self.bindings = defaultdict(dict)
-        for entry in model.get("graph_bindings", []):
-            table = f"{entry['schema']}.{entry['table']}"
-            if table in self.entities:
-                self.bindings[table].setdefault(entry["data_entity_id"], set()).add(entry["role"])
+        self.bindings = _graph_bindings(model, self.entities)
         require(self.bindings, "CONTENT_BLOCKED", "The released grading model does not declare graph bindings")
         self.roles = {table: set().union(*roles.values()) for table, roles in self.bindings.items()}
         self.links = _links(self.entities, {})
@@ -131,10 +134,14 @@ class Membership:
         return key if key is not None else (jcs_sha256(row),)
 
     def _level(self, table, level, link):
+        if level == Reach.LOOKUP_DETAIL:
+            return None
         roles = self.roles.get(link.target, set())
         if "reference" in roles:
             return Reach.REFERENCE if link.forward else None
-        if level == Reach.REFERENCE or (level == Reach.FORWARD_DETAIL and not link.forward):
+        if level == Reach.REFERENCE:
+            return Reach.LOOKUP_DETAIL if _lookup_detail(self.bindings, table, link) else None
+        if level == Reach.FORWARD_DETAIL and not link.forward:
             return None
         target = self.bindings.get(link.target, {})
         shares_entity = any(roles & OWNED for entity, roles in target.items() if entity in self.bindings[table])

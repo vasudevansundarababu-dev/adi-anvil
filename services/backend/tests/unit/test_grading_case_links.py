@@ -145,6 +145,82 @@ def test_membership_reads_party_details_and_forward_references_without_crossing_
     assert projected["change_log"][0]["public__account"]["id"] == 3
 
 
+def test_forward_lookups_attach_only_their_own_details():
+    model = {
+        "entities": [
+            entity("public.customer", foreign_keys=[(["office_id"], "public.office", ["id"])]),
+            entity("public.account", foreign_keys=[
+                (["customer_id"], "public.customer", ["id"]),
+                (["product_id"], "public.product", ["id"]),
+            ]),
+            entity("public.product"),
+            entity("public.product_detail", foreign_keys=[
+                (["product_id"], "public.product", ["id"]),
+                (["other_office_id"], "public.office", ["id"]),
+            ]),
+            entity("public.office"),
+            entity("public.office_location", key="office_id", foreign_keys=[
+                (["office_id"], "public.office", ["id"]),
+            ]),
+            entity("public.customer_detail", foreign_keys=[
+                (["customer_id"], "public.customer", ["id"]),
+                (["product_id"], "public.product", ["id"]),
+            ]),
+        ],
+        "graph_bindings": [
+            {"schema": "public", "table": table, "data_entity_id": owner, "role": role}
+            for table, owner, role in [
+                ("customer", "customer", "primary"),
+                ("account", "account", "primary"),
+                ("product", "product", "reference"),
+                ("product_detail", "product", "detail"),
+                ("office", "office", "reference"),
+                ("office_location", "office", "detail"),
+                ("customer_detail", "customer", "detail"),
+            ]
+        ],
+    }
+    customer = {"id": 1, "office_id": 6}
+    account = {"id": 3, "customer_id": 1, "product_id": 5}
+    data = {
+        "public.customer": [customer, {"id": 2, "office_id": 6}],
+        "public.account": [account, {"id": 4, "customer_id": 2, "product_id": 5}],
+        "public.product": [{"id": 5}, {"id": 9}],
+        "public.product_detail": [
+            {"id": 10, "product_id": 5, "other_office_id": 7, "line": "savings"},
+            {"id": 11, "product_id": 5, "line": "deposit"},
+            {"id": 12, "product_id": 9, "line": "other product"},
+        ],
+        "public.office": [{"id": 6}, {"id": 7}],
+        "public.office_location": [{"office_id": 6, "latitude": 37.78}, {"office_id": 7, "latitude": 39.02}],
+        "public.customer_detail": [{"id": 13, "customer_id": 2, "product_id": 5}],
+    }
+    reads = []
+
+    def read(table, columns, key):
+        reads.append((table, columns, key))
+        return [row for row in data[table] if tuple(row.get(column) for column in columns) == key]
+
+    anchors = {"public.customer": [customer], "public.account": [account]}
+    rows = Membership(model).select(anchors, {"public.customer": [customer]}, read)
+    assert rows["public.customer"] == [customer]
+    assert rows["public.account"] == [account]
+    assert rows["public.office"] == [{"id": 6}]
+    assert ("public.account", ("product_id",), (5,)) not in reads
+    assert ("public.customer", ("office_id",), (6,)) not in reads
+    assert ("public.customer_detail", ("product_id",), (5,)) not in reads
+
+    projected = case_links.attach(rows, model, depth=3)
+    product = projected["account"][0]["product"]
+    assert [detail["line"] for detail in product["product_detail"]] == ["savings", "deposit"]
+    assert "office" not in product["product_detail"][0]
+    assert "account" not in product
+    assert "customer_detail" not in product
+    office = projected["customer"][0]["office"]
+    assert office["office_location"]["latitude"] == 37.78
+    assert "customer" not in office
+
+
 def test_saved_snapshot_dataset_uses_grading_reader_and_verified_inventory(monkeypatch, tmp_path):
     model = {
         "model_id": "fixture", "version": 2,
