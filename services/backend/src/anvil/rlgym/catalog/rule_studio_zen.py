@@ -32,7 +32,10 @@ for facts in job["inputs"]:
             index = data.get("index") if isinstance(data, dict) else None
             trace.append({"node": node["name"], "id": node["id"],
                           "row": index + 1 if isinstance(index, int) else None})
-        results.append({"result": evaluated["result"], "trace": trace})
+        result = {"result": evaluated["result"], "trace": trace}
+        if job.get("trace_node") is not None:
+            result["zen_trace"] = evaluated["trace"].get(job["trace_node"])
+        results.append(result)
     except Exception as error:
         results.append({"error": str(error)[:500]})
 json.dump({"results": results}, sys.stdout)
@@ -43,12 +46,15 @@ def engine():
     return verifier_images({"gorules-zen"})["gorules-zen"]
 
 
-def run(manifest, jdm, inputs, invoke=None):
+def run(manifest, jdm, inputs, invoke=None, *, trace_node=None):
     require(manifest["image"].startswith("sha256:"), "CONTENT_BLOCKED", "Missing ZEN image pin")
     command = runner.docker_args({**manifest, "entrypoint": ["python", "-c", RUNNER]})
+    job = {"jdm": jcs(jdm), "inputs": inputs}
+    if trace_node is not None:
+        job["trace_node"] = trace_node
     try:
         code, stdout, _ = (invoke or runner._docker)(
-            command, json.dumps({"jdm": jcs(jdm), "inputs": inputs}).encode(), 30
+            command, json.dumps(job).encode(), 30
         )
         response = json.loads(stdout) if code == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
