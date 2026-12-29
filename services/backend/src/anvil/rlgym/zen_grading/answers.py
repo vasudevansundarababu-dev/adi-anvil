@@ -277,7 +277,9 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None)
     if batch is not None and batch.link_model is not None:
         from anvil.rlgym.zen_grading import case_links
 
-        depth = case_links.path_depth(fmap.get("facts", {}))
+        depth = case_links.path_depth(
+            fmap.get("facts") or {}, batch.link_model.model, unique_keys=batch.unique_keys,
+        )
         cases = []
         for case in batch:
             records, used = case_links.project(

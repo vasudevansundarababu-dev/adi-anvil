@@ -4,7 +4,19 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from anvil.rlgym.zen_grading.fact_expr import OPS
+from anvil.rlgym.zen_grading.facts import _case_source
 from anvil.rlgym.zen_grading.run_facts import _table_aliases
+
+MAX_LINK_DEPTH = 4
+_MULTI_OPERAND = {
+    "and", "or", "if", "eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "overlaps", "contains",
+    "add", "sub", "mul", "div", "days_between", "hours_between", "months_between", "years_between",
+    "business_days_between", "coalesce", "after", "name_relation", "name_score", "starts_with", "distance_miles",
+}
+_ROW_OPERANDS = {
+    "sum_of": ("value",), "any": ("test",), "all": ("test",), "count_if": ("test",), "max_group_sum": ("value",),
+}
 
 
 @dataclass(frozen=True)
@@ -64,23 +76,8 @@ def _lookup_detail(bindings, table, link):
     )
 
 
-def attach(records, model, *, unique_keys=None, depth=2):
-    return project(records, model, unique_keys=unique_keys, depth=depth)[0]
-
-
-def project(records, model, *, unique_keys=None, depth=2):
-    """Attach objects or lists under the ER aliases, preserving each original row.
-
-    Input tables use qualified names. The caller selects case membership before
-    calling this function. Unique keys beyond the model's primary keys can be
-    supplied by the pinned tenant's schema. Depth limits expansion for dotted
-    paths in a model with cycles.
-    """
+def _projection_links(model, unique_keys):
     entities = {f"{row['schema']}.{row['table']}": row for row in model["entities"]}
-    aliases = _table_aliases(entities | {table: None for table in records if "." in table})
-    by_table = defaultdict(list)
-    for alias, table in aliases.items():
-        by_table[table].append(alias)
     links = _links(entities, unique_keys or {})
     bindings = _graph_bindings(model, entities)
     lookup_details = {
@@ -91,10 +88,34 @@ def project(records, model, *, unique_keys=None, depth=2):
         if binding["role"] == "reference"
     }
     for table, group in links.items():
-        links[table] = {
+        allowed = {
             link for link in group
             if link.forward or not ({table, link.target} & references) or (table, link) in lookup_details
         }
+        # Two different foreign keys to the same table cannot share one alias.
+        counts = Counter(link.target for link in allowed)
+        links[table] = sorted(
+            (link for link in allowed if counts[link.target] == 1), key=lambda link: link.target,
+        )
+    return entities, links, lookup_details
+
+
+def attach(records, model, *, unique_keys=None, depth=2):
+    return project(records, model, unique_keys=unique_keys, depth=depth)[0]
+
+
+def project(records, model, *, unique_keys=None, depth=2):
+    """Attach objects or lists under the ER aliases, preserving each original row.
+
+    Input tables use qualified names. The caller selects case membership before
+    calling this function. Unique keys beyond the model's primary keys can be
+    supplied by the pinned tenant's schema.
+    """
+    entities, links, lookup_details = _projection_links(model, unique_keys)
+    aliases = _table_aliases(entities | {table: None for table in records if "." in table})
+    by_table = defaultdict(list)
+    for alias, table in aliases.items():
+        by_table[table].append(alias)
     indexes = {}
     for group in links.values():
         for link in group:
@@ -107,42 +128,37 @@ def project(records, model, *, unique_keys=None, depth=2):
                     matched[key].append(row)
             indexes[identity] = matched
 
-    # Multiple different foreign keys between the same pair cannot share one
-    # alias. An alias collision with a column likewise keeps the raw column.
-    by_alias = {}
-    for table, group in links.items():
-        counts = Counter(link.target for link in group)
-        by_alias[table] = sorted(
-            ((link, by_table[link.target]) for link in group if counts[link.target] == 1),
-            key=lambda entry: entry[0].target,
-        )
-
     used = False
+    depth = max(0, min(depth, MAX_LINK_DEPTH))
 
-    def expand(table, row, remaining):
+    def expand(table, row, remaining, expanded):
         nonlocal used
         output = dict(row)
-        if not remaining:
+        # Reaching a table again can expose the linked row's own fields, but
+        # neither that row nor a different row from the table expands again.
+        if not remaining or table in expanded:
             return output
-        for link, names in by_alias.get(table, []):
-            names = [alias for alias in names if alias not in output]
+        expanded = expanded | {table}
+        for link in links.get(table, ()):
+            # A raw column wins when it has the same name as a link alias.
+            names = [alias for alias in by_table[link.target] if alias not in output]
             if not names:
                 continue
             matches = indexes[link.target, link.target_key].get(_key(row, link.source_key), [])
             used = used or bool(matches)
             next_depth = 0 if (table, link) in lookup_details else remaining - 1
             if link.many:
-                value = [expand(link.target, target, next_depth) for target in matches]
+                value = [expand(link.target, target, next_depth, expanded) for target in matches]
             elif len(matches) > 1:
                 raise ValueError(f"Duplicate target key in {link.target}")
             else:
-                value = expand(link.target, matches[0], next_depth) if matches else None
+                value = expand(link.target, matches[0], next_depth, expanded) if matches else None
             for alias in names:
                 output.setdefault(alias, value)
         return output
 
     projected = {
-        table: [expand(table, row, max(0, depth)) for row in rows]
+        table: [expand(table, row, depth, frozenset()) for row in rows]
         for table, rows in records.items()
         if table in entities
     }
@@ -152,12 +168,93 @@ def project(records, model, *, unique_keys=None, depth=2):
     }, used
 
 
-def path_depth(value):
-    """The number of linked rows a fact map's longest field path can traverse."""
-    if isinstance(value, str):
-        return value.count(".")
-    if isinstance(value, Mapping):
-        return max((path_depth(item) for item in (*value.keys(), *value.values())), default=0)
-    if isinstance(value, (list, tuple)):
-        return max(map(path_depth, value), default=0)
-    return 0
+def _value_paths(path, where):
+    collection, _, field = path.partition(".")
+    yield collection, field
+    yield from ((collection, key) for key in where or {})
+
+
+def _expression_paths(node, collection=None):
+    if not isinstance(node, Mapping):
+        return
+    op = next((key for key in node if key in OPS), None)
+    if op == "values":
+        path = str(node[op])
+        yield from _value_paths(path, node.get("where"))
+        yield from _expression_paths(node.get("test"), path.partition(".")[0])
+    elif op == "rows":
+        collection = node[op]
+        yield from ((collection, key) for key in node.get("where") or {})
+        yield from _expression_paths(node.get("test"), collection)
+    elif op == "field":
+        yield collection, str(node[op])
+    elif op in _ROW_OPERANDS:
+        rows = node[op]
+        yield from _expression_paths(rows, collection)
+        row_collection = rows.get("rows") if isinstance(rows, Mapping) else None
+        for key in _ROW_OPERANDS[op]:
+            yield from _expression_paths(node.get(key), row_collection)
+        if op == "max_group_sum":
+            for operand in node.get("by") or ():
+                yield from _expression_paths(operand, row_collection)
+    elif op == "first_match":
+        for condition, result in node[op]:
+            yield from _expression_paths(condition, collection)
+            yield from _expression_paths(result, collection)
+        yield from _expression_paths(node.get("otherwise"), collection)
+    elif op in _MULTI_OPERAND:
+        for operand in node[op]:
+            yield from _expression_paths(operand, collection)
+        if op == "name_relation":
+            yield from _expression_paths(node.get("former"), collection)
+    elif op not in (None, "const", "setup"):
+        yield from _expression_paths(node[op], collection)
+
+
+def _record_paths(entry):
+    source = _case_source(entry)
+    if source == "expr":
+        yield from _expression_paths(entry.get("expr"))
+    elif source == "zen_script":
+        for expression in entry["compute"]["inputs"].values():
+            yield from _expression_paths(expression)
+    elif source == "field":
+        yield from _value_paths(entry["path"], entry.get("where"))
+    elif source == "derivation":
+        params = entry.get("parameters") or {}
+        for path in entry.get("inputs") or ():
+            yield from _value_paths(path, params.get("where"))
+            yield from _value_paths(path, params.get("where_to"))
+    elif source == "path":
+        start = entry["source"]
+        if "value" not in start:
+            yield from _value_paths(start["path"], start.get("where"))
+        target = entry.get("target")
+        if isinstance(target, Mapping):
+            yield from _value_paths(f"{target['collection']}.{target['key']}", target.get("where"))
+
+
+def path_depth(facts, model, *, unique_keys=None):
+    """Count consecutive canonical link aliases in paths the evaluator reads."""
+    entities, links, lookup_details = _projection_links(model, unique_keys)
+    aliases = _table_aliases(entities)
+    targets = {table: {link.target for link in group} for table, group in links.items()}
+    terminal = {(table, link.target) for table, link in lookup_details}
+    depth = 0
+    for entry in facts.values():
+        for collection, field in _record_paths(entry):
+            starts = targets if collection is None else (aliases.get(collection),)
+            path = [aliases.get(segment) for segment in field.split(".", MAX_LINK_DEPTH)]
+            for table in starts:
+                expanded = {table}
+                for hops, target in enumerate(path[:MAX_LINK_DEPTH], 1):
+                    if target not in targets.get(table, ()):
+                        break
+                    depth = max(depth, hops)
+                    if depth == MAX_LINK_DEPTH:
+                        return depth
+                    if target in expanded or (table, target) in terminal:
+                        break
+                    expanded.add(target)
+                    table = target
+    return depth

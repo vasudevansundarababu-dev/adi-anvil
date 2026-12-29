@@ -94,6 +94,72 @@ def test_duplicate_forward_key_cannot_be_used_to_choose_an_arbitrary_row():
         case_links.attach(rows, MODEL)
 
 
+def test_depth_uses_record_paths_and_ignores_script_text_and_literals():
+    dotted = "document.attachment.application.form." * 20
+    entries = {
+        dotted: {"from": "setup", "value": dotted},
+        "constant": {"from": "expr", "expr": {"const": {"values": "application.attachment.document.name"}}},
+        "list_literal": {"from": "expr", "expr": {
+            "in": ["passport", [{"values": "application.attachment.document.name"}]],
+        }},
+        "script": {
+            "compute": {
+                "from": "zen_script",
+                "script": dotted,
+                "inputs": {"name": {"first": {"values": "attachment.document.name.parts.first"}}},
+            },
+        },
+    }
+    assert case_links.path_depth(entries, MODEL) == 1
+
+
+@pytest.mark.parametrize("entry", [
+    {"from": "field", "path": "application.bank", "where": {"attachment.document.name": "passport"}},
+    {"from": "expr", "expr": {"rows": "application", "where": {"attachment.document.name": "passport"}}},
+    {"from": "expr", "expr": {
+        "any": {"rows": "application"}, "test": {"eq": [{"field": "attachment.document.name"}, "passport"]},
+    }},
+    {"from": "expr", "expr": {"values": "application.attachment.document.name"}},
+])
+def test_depth_counts_link_hops_in_evaluator_paths(entry):
+    assert case_links.path_depth({"example": entry}, MODEL) == 2
+
+
+def test_projection_stops_reexpanding_tables_on_the_current_path():
+    rows = {
+        "public.application": [{"bank": 1, "number": 4}],
+        "evidence.attachment": [
+            {"id": 8, "bank": 1, "application_number": 4, "document_id": 10},
+            {"id": 9, "bank": 1, "application_number": 4, "document_id": 11},
+        ],
+        "evidence.document": [{"id": 10}, {"id": 11}],
+    }
+    projected = case_links.attach(rows, MODEL, depth=100)
+    first, second = projected["attachment"]
+    # Walking back through the application reaches both the original row and
+    # another row from its table. Each is attached as a terminal row.
+    assert first["application"]["attachment"] == rows["evidence.attachment"]
+    assert second["application"]["attachment"] == rows["evidence.attachment"]
+    assert first["document"]["id"] == 10
+    assert second["document"]["id"] == 11
+
+
+def test_projection_and_path_depth_are_capped_even_for_acyclic_links():
+    tables = [f"level_{index}" for index in range(case_links.MAX_LINK_DEPTH + 2)]
+    model = {"entities": [
+        entity(f"public.{table}", foreign_keys=[(["parent"], f"public.{previous}", ["id"])])
+        for previous, table in zip(tables, tables[1:])
+    ] + [entity(f"public.{tables[0]}")]}
+    path = ".".join([*reversed(tables), "id"])
+    assert case_links.path_depth({"example": {"from": "field", "path": path}}, model) == case_links.MAX_LINK_DEPTH
+
+    rows = {f"public.{table}": [{"id": 1, "parent": 1}] for table in tables}
+    projected = case_links.attach(rows, model, depth=100)[tables[-1]][0]
+    for table in reversed(tables[1:-1]):
+        projected = projected[table]
+    assert projected == rows[f"public.{tables[1]}"][0]
+
+
 def test_membership_reads_party_details_and_forward_references_without_crossing_cases():
     model = {"entities": [
         {**entity("public.person"), "fields": [{"name": "external_id"}]},
