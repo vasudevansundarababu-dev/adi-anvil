@@ -638,6 +638,15 @@ TRACE_METHODS = {
 }
 
 
+def _episode_evidence_trace(trace):
+    """Use the full episode activity when the grader's action view contains only case writes."""
+    if "episode_activity" not in trace:
+        return trace
+    evidence = dict(trace)
+    evidence["actions"] = evidence.pop("episode_activity")
+    return evidence
+
+
 def episode_facts(fact_map, catalog, records_by_step, trace, *, env_rows=None, case_facts=None):
     """episode_evidence facts from the agent's step records ({step: record}) and trace.
 
@@ -646,7 +655,8 @@ def episode_facts(fact_map, catalog, records_by_step, trace, *, env_rows=None, c
     """
     out = {}
     merged = {}
-    trace_context = {**(trace or {}), "steps": records_by_step or {}, "case_facts": case_facts or {}}
+    trace_context = {**_episode_evidence_trace(trace or {}), "steps": records_by_step or {},
+                     "case_facts": case_facts or {}}
     setup = _fact_setup(fact_map)
     for record in (records_by_step or {}).values():
         if isinstance(record, dict):
@@ -747,8 +757,12 @@ def resolve(fact_map, catalog, items, *, derived=None, evaluate=None):
         if exprs:
             if evaluate is None:
                 raise FactMapError("Expression facts need the offline ZEN engine.")
-            jobs = [{"expressions": exprs, "context": {**item.get("context", {}), "facts": item["facts"],
-                                                        "calendar": calendar}} for item in items]
+            jobs = []
+            for item in items:
+                context = {**item.get("context", {}), "facts": item["facts"], "calendar": calendar}
+                if isinstance(context.get("trace"), dict):
+                    context["trace"] = _episode_evidence_trace(context["trace"])
+                jobs.append({"expressions": exprs, "context": context})
             for item, reply in zip(items, evaluate(jobs)):
                 for f, value in (reply.get("values") or {}).items():
                     value = _typed(value, catalog.get(f))

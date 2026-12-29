@@ -7,6 +7,7 @@ _LOCAL_ROUTE = re.compile(
     r"environment (GET|POST|PATCH) /(?:records|work)/([a-z_][a-z_0-9]*)(?=[/? ]|$)"
 )
 _CLOCK_ROUTES = {"environment GET /clock/now", "environment POST /clock/wait"}
+RULE_RUN = "rule.run"
 _DATA_TABLE = re.compile(
     r"getDatatableEntries GET /v1/datatables/\{datatable\}/\{apptableId\}"
     r" \(datatable=(dt_[a-z_0-9]+), apptableId=(client|savings account) id\)"
@@ -38,6 +39,12 @@ _SPECIAL_ROUTES = {
 def read_mapping(path):
     with path.open(newline="", encoding="utf-8") as stream:
         return {row["tool"]: row for row in csv.DictReader(stream) if row["backend"] != "retired"}
+
+
+def tool_route(tool, mapping, entities):
+    if tool["tool_id"] == RULE_RUN and tool["backend"]["backend"] == "rlgym_rule_service":
+        return "POST", None, RULE_RUN
+    return route_for(mapping[tool["tool_id"]], entities)
 
 
 def route_for(mapping, entities):

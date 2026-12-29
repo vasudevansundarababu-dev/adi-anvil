@@ -6,8 +6,10 @@ import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from functools import cached_property
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from socket import AF_UNIX, SOCK_STREAM, socket
 from urllib.error import URLError
 from urllib.parse import parse_qsl, urlencode
 from urllib.request import Request, urlopen
@@ -18,11 +20,12 @@ from content_hash import content_sha256
 from fineract import Fineract, check_gl
 from query_views import fact_records, library_rows, run_query, schema_for
 from reads import BankReads, Refused
-from routing import read_mapping, route_for, scope_field
+from routing import RULE_RUN, read_mapping, scope_field, tool_route
 
 PAGE_SIZE = 50
 ROOT = Path("/run/bank")
 ENGINE_ID = "adi-bank-environment"
+RULE_SOCKET = "/tmp/adi-rule.sock"
 _TRANSITION = re.compile(r".+ \{([a-z_]+): ([a-z_]+)\}$")
 _PROBE_CASE = re.compile(r"probe-[a-f0-9]{32}")
 _EVENT_TIMES = (
@@ -38,6 +41,43 @@ _EVENT_TIMES = (
 
 def read_json(path):
     return json.loads(path.read_bytes())
+
+
+class RuleUnavailable(RuntimeError):
+    pass
+
+
+class RuleCallback(HTTPConnection):
+    def connect(self):
+        self.sock = socket(AF_UNIX, SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(RULE_SOCKET)
+
+
+def run_rule(episode_id, arguments):
+    if episode_id is None:
+        raise RuleUnavailable
+    client = RuleCallback("localhost", timeout=25)
+    try:
+        envelope = {"episode_id": episode_id, "tool": RULE_RUN, "request": arguments}
+        client.request("POST", "/rule.run", json.dumps(envelope), {"Content-Type": "application/json"})
+        response = client.getresponse()
+        if response.status != 200:
+            raise RuleUnavailable
+        reply = json.loads(response.read(4097))
+    except (OSError, HTTPException, ValueError):
+        raise RuleUnavailable from None
+    finally:
+        client.close()
+    if isinstance(reply, dict):
+        if (reply.keys() == {"evaluation_id", "result"}
+                and isinstance(reply["evaluation_id"], str) and reply["evaluation_id"]
+                and reply["result"] in ("pass", "fail", "missing_information", "not_applicable")):
+            return reply
+        if (reply.keys() == {"refused", "message"} and isinstance(reply["message"], str)
+                and reply["refused"] in ("unpinned_version", "unknown_rule", "no_version", "bad_inputs")):
+            return reply
+    raise RuleUnavailable
 
 
 def clock_value(text, zone=timezone.utc):
@@ -85,7 +125,10 @@ class Bank:
 
     @cached_property
     def catalog(self):
-        file = Path(__file__).with_name("catalogs") / "curated.v1.json"
+        version = (self.config or {}).get("catalog_version", 1)
+        if version not in (1, 3):
+            raise ValueError("The requested catalog version is unavailable")
+        file = Path(__file__).with_name("catalogs") / f"curated.v{version}.json"
         document = read_json(file)
         if self.config and (document["model"], document["version"]) != (
             self.config["catalog_id"], self.config["catalog_version"]
@@ -93,7 +136,7 @@ class Bank:
             raise ValueError("The requested catalog version is unavailable")
         mapping = read_mapping(file.with_name("tool-api-mapping.csv"))
         return {
-            entry["tool_id"]: (entry, route_for(mapping[entry["tool_id"]], self.entities))
+            entry["tool_id"]: (entry, tool_route(entry, mapping, self.entities))
             for entry in document["tools"]
         }
 
@@ -103,7 +146,13 @@ class Bank:
             "catalog_version": self.config["catalog_version"],
         }} if self.config else {})}
 
-    def reset(self, content):
+    def reset(self, content, *, rule_episode_id=None):
+        self.rule_episode_id = None
+        if rule_episode_id is not None and (
+            not isinstance(rule_episode_id, str) or not rule_episode_id
+            or (self.config or {}).get("catalog_version") != 3
+        ):
+            raise Refused("invalid_rule_episode")
         selected, echo = {}, {}
         for name, value in content.items():
             if name in {"environment_spec", "case", "library_revision"}:
@@ -174,6 +223,7 @@ class Bank:
         self.writes = 0
         self.checks = {}
         self.library = content.get("library_revision", {}).get("body") or {}
+        self.rule_episode_id = rule_episode_id
         return {"observation": {**self.ready(), "reset_generation": self.generation,
                                 "episode_id": self.episode},
                 "content": {f"{name}_sha256": value for name, value in echo.items()}}
@@ -285,6 +335,10 @@ class Bank:
                 "done": False}
 
     def dispatch(self, operation, tool, binding, arguments):
+        if binding[2] == RULE_RUN:
+            if operation["effect"] != "read":
+                raise Refused("backend_operation_unavailable")
+            return run_rule(self.rule_episode_id, arguments)
         inputs = operation["input_schema"]
         properties = inputs.get("properties", {})
         if set(arguments) - set(properties) or set(inputs.get("required", [])) - set(arguments):
@@ -603,7 +657,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise Refused("invalid_request_size")
             data = json.loads(self.rfile.read(size))
             if self.path == "/reset":
-                self.respond(200, bank.reset(data["content"]))
+                self.respond(200, bank.reset(data["content"], rule_episode_id=data.get("rule_episode_id")))
             elif self.path == "/fact-records":
                 if bank.spec is None or bank.read_scope is None or data.get("generation") != bank.generation:
                     raise Refused("wrong_reset_generation")
@@ -612,6 +666,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200, bank.step(data))
             else:
                 self.respond(404, {"code": "not_found"})
+        except RuleUnavailable:
+            self.respond(503, {"code": "rule_service_unavailable"})
         except Refused as error:
             self.respond(409, {"code": str(error)})
         except (TypeError, KeyError, ValueError):

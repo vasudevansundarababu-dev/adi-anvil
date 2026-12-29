@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from routing import read_mapping, route_for
+from routing import RULE_RUN, read_mapping, tool_route
 
 HERE = Path(__file__).resolve().parent
 PYTHON_IMAGE = "sha256:392307d22300de8b5986851a12d9176dfc0fc073e65bf6523ebd7dcbeb23564e"
@@ -63,6 +63,8 @@ def copy_catalogs(studio, schema, destination):
             raise ValueError(f"The published route differs from the mapping for {tool['tool_id']}")
     for name in ("curated.v1.json", "raw.v2.json", "environment-schema.json"):
         shutil.copyfile(studio / name, destination / name)
+    if (studio / "curated.v3.json").is_file():
+        shutil.copyfile(studio / "curated.v3.json", destination / "curated.v3.json")
     for name in ("curated-tools.openapi.json", "environment-service.openapi.json", "tool-api-mapping.csv"):
         shutil.copyfile(schema / name, destination / name)
 
@@ -106,15 +108,15 @@ def build(studio, schema, tag):
     return {**receipt, "receipt_sha256": content_sha256(receipt)}
 
 
-def catalog_spec(studio, schema):
+def catalog_spec(studio, schema, version=1):
     """Record only operations whose mapped routes the image can serve."""
-    catalog = json.loads((studio / "curated.v1.json").read_bytes())
+    catalog = json.loads((studio / f"curated.v{version}.json").read_bytes())
     definitions = json.loads((studio / "environment-schema.json").read_bytes())["entities"]
     entities = {entity["table"]: entity for entity in definitions}
     mapping = read_mapping(schema / "tool-api-mapping.csv")
     operations, used = [], {"case"}
     for tool in catalog["tools"]:
-        route = route_for(mapping[tool["tool_id"]], entities)
+        route = tool_route(tool, mapping, entities)
         if route is None:
             continue
         method, name, _ = route
@@ -127,7 +129,8 @@ def catalog_spec(studio, schema):
         }
         operations.append({
             "tool_id": tool["tool_id"], "operation_id": tool["tool_id"],
-            "effect": "read" if method == "GET" else "write", "collections": [name] if name else [],
+            "effect": "read" if method == "GET" or route[2] == RULE_RUN else "write",
+            "collections": [name] if name else [],
             "input_schema": inputs, "output_schema": tool["output_schema"],
         })
         if name:
@@ -185,13 +188,14 @@ def main():
     parser.add_argument("--tag", default=TAG)
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--studio-record", type=Path)
+    parser.add_argument("--catalog-version", type=int, choices=(1, 3), default=1)
     args = parser.parse_args()
     receipt = build(args.studio_catalogs, args.schema_api, args.tag)
     with args.receipt.open("x", encoding="utf-8") as stream:
         json.dump(receipt, stream, indent=2)
         stream.write("\n")
     if args.studio_record:
-        catalog, spec = catalog_spec(args.studio_catalogs, args.schema_api)
+        catalog, spec = catalog_spec(args.studio_catalogs, args.schema_api, args.catalog_version)
         with args.studio_record.open("x", encoding="utf-8") as stream:
             json.dump({"build_receipt": receipt, "port": 8080, "catalogs": {catalog: {"spec": spec}}}, stream, indent=2)
             stream.write("\n")

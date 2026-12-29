@@ -221,6 +221,7 @@ def environment(environment, bank, guard):
         bridge = openenv.Bridge(name, recipe["port"], time.monotonic() + 900)
         cleanup.callback(bridge.close)
         checked = CheckedBridge(bridge, guard)
+        checked.rule_container = name if metadata["catalog_version"] == 3 else None
         deadline = time.monotonic() + 165
         readiness = None
         while time.monotonic() < deadline and images.instance_alive(name):
