@@ -1,9 +1,11 @@
 """Read whole-case answer inputs from the verified, isolated tenant."""
 
 import json
+import logging
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from functools import lru_cache
+from pathlib import Path
 
 from psycopg import sql
 
@@ -15,9 +17,35 @@ from anvil.rlgym.zen_grading.case_membership import Membership
 ENV_PATH = re.compile(r"environment/env\.([a-zA-Z_][a-zA-Z_0-9]*)\.jsonl")
 CODE_TABLE = "public.m_code_value"
 INTEGER_TYPES = {"smallint", "integer", "bigint"}
+LIST_DICTIONARY = Path(__file__).with_name("bank-list-columns.v1.json")
+log = logging.getLogger(__name__)
 
 
-def _code_columns(columns, foreign_keys):
+@lru_cache(maxsize=1)
+def _legacy_list_fields():
+    return json.loads(LIST_DICTIONARY.read_text(encoding="utf-8"))["columns"]
+
+
+def _list_columns(columns, model):
+    declared = {
+        (table, name)
+        for table, names in _legacy_list_fields().items()
+        for name in names
+    }
+    for entity in model["entities"]:
+        table = f"{entity['schema']}.{entity['table']}"
+        declared.update(
+            (table, field["name"]) for field in entity.get("fields", ())
+            if field.get("type") == "array" or field.get("list_of")
+        )
+    result = defaultdict(set)
+    for table, name, data_type in columns:
+        if data_type == "ARRAY" or (table, name) in declared:
+            result[table].add(name)
+    return result
+
+
+def _code_columns(columns, foreign_keys, list_columns):
     targets = defaultdict(set)
     for table, names, target, keys in foreign_keys:
         for name in names:
@@ -26,7 +54,7 @@ def _code_columns(columns, foreign_keys):
     result = defaultdict(set)
     code_target = {(CODE_TABLE, ("id",), 1)}
     for table, name, data_type in columns:
-        if data_type not in INTEGER_TYPES:
+        if data_type not in INTEGER_TYPES and name not in list_columns.get(table, ()):
             continue
         declared = targets[table, name]
         # Unconstrained Fineract dropdowns and core code-value IDs have
@@ -40,17 +68,21 @@ def _code_columns(columns, foreign_keys):
     return result
 
 
-class CodeText:
-    def __init__(self, columns, labels):
-        self.columns = columns
-        self.labels = labels
+def _reject_json_constant(value):
+    raise ValueError(f"Invalid JSON constant {value}")
 
-    def row(self, table, row):
-        columns = self.columns.get(table, ())
-        return {
-            name: self.labels.get(value) if name in columns else value
-            for name, value in row.items()
-        }
+
+def _list_value(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value, parse_constant=_reject_json_constant)
+        except (ValueError, RecursionError):
+            return None
+    return value if isinstance(value, list) else None
+
+
+def _code_values(value):
+    return value if isinstance(value, list) else (value,)
 
 
 class TenantRows:
@@ -82,10 +114,10 @@ class TenantRows:
             self.unique_keys[f"{schema}.{table}"].add(tuple(columns))
         self.read = lru_cache(maxsize=4096)(self._read)
 
-    def code_text(self, model, cases, guard):
+    def _code_columns(self, model, list_columns):
         required = {"id", "code_value"}
         if not self.columns.get(CODE_TABLE, set()).issuperset(required):
-            return None
+            return {}
         foreign_keys = self._query(
             """SELECT json_build_array(
                    sn.nspname || '.' || s.relname, array_agg(sa.attname ORDER BY k.position),
@@ -107,14 +139,42 @@ class TenantRows:
                     table, (names,) if isinstance(names, str) else names,
                     link["table"], (keys,) if isinstance(keys, str) else keys,
                 ))
-        columns = _code_columns(self.column_types, foreign_keys)
+        return _code_columns(self.column_types, foreign_keys, list_columns)
+
+    def row_values(self, model, cases, guard):
+        list_columns = _list_columns(self.column_types, model)
+        code_columns = self._code_columns(model, list_columns)
+        overlays = {}
+        malformed = Counter()
+        code_values = []
+        for case in cases:
+            for table, rows in case["records"].items():
+                for row in rows:
+                    key = id(row)
+                    list_names = row.keys() & list_columns.get(table, ())
+                    for name in list_names:
+                        raw = row[name]
+                        if raw is None or isinstance(raw, list):
+                            continue
+                        value = _list_value(raw)
+                        if value is None:
+                            malformed[table, name] += 1
+                        else:
+                            overlays.setdefault(key, {})[name] = value
+                    for name in row.keys() & code_columns.get(table, ()):
+                        value = overlays.get(key, {}).get(name, row[name])
+                        if isinstance(value, list) or (name not in list_names and type(value) is int):
+                            code_values.append((table, key, name, value))
+        for (table, name), count in sorted(malformed.items()):
+            log.warning("Whole-case grading kept invalid list values for %s.%s (%d rows)", table, name, count)
+        if overlays:
+            guard.require_response(list(overlays.values()))
+
         ids = {
-            row[name]
-            for case in cases
-            for table, rows in case["records"].items()
-            for row in rows
-            for name in columns.get(table, ())
-            if type(row.get(name)) is int
+            item
+            for _, _, _, value in code_values
+            for item in _code_values(value)
+            if type(item) is int
         }
         labels = {}
         if ids:
@@ -123,7 +183,19 @@ class TenantRows:
             )
             labels = dict(self._query(query.as_string()))
             guard.require_response(list(labels.values()))
-        return CodeText(columns, labels)
+        unknown = Counter()
+        for table, key, name, value in code_values:
+            if type(value) is int:
+                overlays.setdefault(key, {})[name] = labels.get(value)
+            else:
+                unknown[table, name] += sum(type(item) is int and item not in labels for item in value)
+                overlays.setdefault(key, {})[name] = [
+                    labels.get(item) if type(item) is int else item for item in value
+                ]
+        for (table, name), count in sorted(unknown.items()):
+            if count:
+                log.warning("Whole-case grading found unknown list code IDs for %s.%s (%d items)", table, name, count)
+        return overlays
 
     def _query(self, query):
         output = tenant_runtime._docker([*self.command, f"BEGIN READ ONLY; {query}; ROLLBACK;"])
@@ -199,5 +271,5 @@ def read(ctx, project, document):
             rows.append({
                 "case_id": case_id, "case_kind": case.get("case_kind") or case.get("kind"), "records": records,
             })
-        code_text = source.code_text(released.model, rows, guard)
-    return answers.CaseBatch(rows, link_model=released, unique_keys=source.unique_keys, code_text=code_text)
+        row_values = source.row_values(released.model, rows, guard)
+    return answers.CaseBatch(rows, link_model=released, unique_keys=source.unique_keys, row_values=row_values)

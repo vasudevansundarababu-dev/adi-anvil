@@ -30,12 +30,12 @@ PARTY_ROLES = {
 class CaseBatch(list):
     """Carry answer evidence between the check and its private writer in the same transaction."""
 
-    def __init__(self, cases, *, link_model=None, unique_keys=None, code_text=None):
+    def __init__(self, cases, *, link_model=None, unique_keys=None, row_values=None):
         super().__init__(cases)
         self.documents = {}
         self.link_model = link_model
         self.unique_keys = unique_keys
-        self.code_text = code_text
+        self.row_values = row_values
 
 
 def _parties(case, fmap):
@@ -288,7 +288,7 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None,
         for case in batch:
             records, used = case_links.project(
                 case["records"], batch.link_model.model, unique_keys=batch.unique_keys, depth=depth,
-                code_text=batch.code_text,
+                row_values=batch.row_values,
             )
             cases.append({**case, "records": records})
             if used:
