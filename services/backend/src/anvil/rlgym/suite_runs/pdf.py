@@ -7,6 +7,7 @@ from pathlib import Path
 
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.results import pdf as look
+from anvil.rlgym.results import trace_report
 from anvil.rlgym.suite_runs import report
 
 e = look.e
@@ -106,6 +107,7 @@ def html(view):
                 + (f"<h3>{e(tab['judgment']['title'])}</h3>" + _table(tab["judgment"]["table"])
                    if tab.get("judgment") else "")
                 + _safety(tab.get("safety"))
+                + trace_report.html_blocks(tab)
                 + "</section>"
             )
     parts.append("</body></html>")
