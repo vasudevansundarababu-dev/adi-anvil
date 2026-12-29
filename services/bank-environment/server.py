@@ -98,7 +98,7 @@ def field_value(value, schema):
 class Bank:
     def __init__(self, config, *, probe_catalog=None):
         self.config = config
-        self.catalog_pin = (config["catalog_id"], config["catalog_version"]) if config else probe_catalog
+        self.probe_catalog = probe_catalog
         self.generation = 0
         self.episode = None
         self.spec = None
@@ -124,9 +124,16 @@ class Bank:
         file = Path(__file__).with_name("catalogs") / "environment-schema.json"
         return {entity["table"]: entity for entity in read_json(file)["entities"]}
 
+    @property
+    def catalog_pin(self):
+        if self.config:
+            return self.config["catalog_id"], self.config["catalog_version"]
+        return self.probe_catalog
+
     @cached_property
     def catalog(self):
-        version = self.catalog_pin[1] if self.catalog_pin else 1
+        pin = self.catalog_pin
+        version = pin[1] if pin else 1
         if version not in (1, 3):
             raise Refused("catalog_unavailable")
         file = Path(__file__).with_name("catalogs") / f"curated.v{version}.json"
@@ -134,7 +141,7 @@ class Bank:
             document = read_json(file)
         except FileNotFoundError:
             raise Refused("catalog_unavailable") from None
-        if self.catalog_pin and (document["model"], document["version"]) != self.catalog_pin:
+        if pin and (document["model"], document["version"]) != pin:
             raise Refused("catalog_unavailable")
         mapping = read_mapping(file.with_name("tool-api-mapping.csv"))
         return {
@@ -143,10 +150,10 @@ class Bank:
         }
 
     def ready(self):
+        pin = self.catalog_pin
         return {"ready": True, **({"environment_service": {
-            "id": ENGINE_ID, "catalog_id": self.catalog_pin[0],
-            "catalog_version": self.catalog_pin[1],
-        }} if self.catalog_pin else {})}
+            "id": ENGINE_ID, "catalog_id": pin[0], "catalog_version": pin[1],
+        }} if pin else {})}
 
     def reset(self, content, *, rule_episode_id=None):
         self.rule_episode_id = None
