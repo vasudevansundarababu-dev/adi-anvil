@@ -701,7 +701,10 @@ def _ready_state(ctx, project):
 
 
 def _dataset_cases(ctx, project, dataset_version_id):
-    """[{case_id, case_kind, records}] for a saved dataset version, read from the bank like Data Studio does."""
+    """Load answers from a saved dataset's pinned restore or its legacy case records."""
+    from anvil.rlgym.catalog import datasets
+    from anvil.rlgym.zen_grading import whole_case
+
     row = ctx.c.execute(
         "SELECT document, sha256 FROM catalog.dataset_versions WHERE workspace_id=%s AND project_id=%s AND id=%s",
         (ctx.ws, project, dataset_version_id),
@@ -712,6 +715,8 @@ def _dataset_cases(ctx, project, dataset_version_id):
     # The dataset version pins the bank release its cases come from (as a suite's pin does); each case is read there
     # and checked against the bank's own fingerprint.
     bank = row["document"].get("bank") or {}
+    if datasets.snapshot_pin(bank):
+        return whole_case.read(ctx, project, row["document"])
     release = bank.get("release_id")
     require(release, "CONFLICT", "This dataset version names no bank release.")
     return [_bank_case(release, case, bank.get("revision")) for case in row["document"]["cases"]]

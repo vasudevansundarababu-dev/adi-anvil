@@ -13,6 +13,7 @@ class _Link:
     target: str
     target_key: tuple[str, ...]
     many: bool
+    forward: bool
 
 
 def _columns(value):
@@ -34,15 +35,19 @@ def _links(entities, unique_keys):
             source_key, target_key = _columns(fk["columns"]), _columns(fk["target_columns"])
             if not source_key or len(source_key) != len(target_key):
                 raise ValueError("Invalid canonical foreign key")
-            links[source].add(_Link(source_key, target, target_key, False))
-            one = source_key in unique_keys.get(source, ()) or (
+            links[source].add(_Link(source_key, target, target_key, False, True))
+            one = any(set(source_key) == set(key) for key in unique_keys.get(source, ())) or (
                 set(_columns(entity.get("primary_key"))) == set(source_key)
             )
-            links[target].add(_Link(target_key, source, source_key, not one))
+            links[target].add(_Link(target_key, source, source_key, not one, False))
     return links
 
 
 def attach(records, model, *, unique_keys=None, depth=2):
+    return project(records, model, unique_keys=unique_keys, depth=depth)[0]
+
+
+def project(records, model, *, unique_keys=None, depth=2):
     """Attach objects or lists under the ER aliases, preserving each original row.
 
     Input tables use qualified names. The caller selects case membership before
@@ -51,11 +56,19 @@ def attach(records, model, *, unique_keys=None, depth=2):
     paths in a model with cycles.
     """
     entities = {f"{row['schema']}.{row['table']}": row for row in model["entities"]}
-    aliases = _table_aliases(entities)
+    aliases = _table_aliases(entities | {table: None for table in records if "." in table})
     by_table = defaultdict(list)
     for alias, table in aliases.items():
         by_table[table].append(alias)
     links = _links(entities, unique_keys or {})
+    references = {
+        f"{binding['schema']}.{binding['table']}" for binding in model.get("graph_bindings", [])
+        if binding["role"] == "reference"
+    }
+    for table, group in links.items():
+        links[table] = {
+            link for link in group if link.forward or not ({table, link.target} & references)
+        }
     indexes = {}
     for group in links.values():
         for link in group:
@@ -78,12 +91,19 @@ def attach(records, model, *, unique_keys=None, depth=2):
             key=lambda entry: entry[0].target,
         )
 
+    used = False
+
     def expand(table, row, remaining):
+        nonlocal used
         output = dict(row)
         if not remaining:
             return output
         for link, names in by_alias.get(table, []):
+            names = [alias for alias in names if alias not in output]
+            if not names:
+                continue
             matches = indexes[link.target, link.target_key].get(_key(row, link.source_key), [])
+            used = used or bool(matches)
             if link.many:
                 value = [expand(link.target, target, remaining - 1) for target in matches]
             elif len(matches) > 1:
@@ -101,8 +121,8 @@ def attach(records, model, *, unique_keys=None, depth=2):
     }
     return {
         **records,
-        **{alias: projected[table] for alias, table in aliases.items() if table in projected},
-    }
+        **{alias: projected.get(table, records[table]) for alias, table in aliases.items() if table in records},
+    }, used
 
 
 def path_depth(value):

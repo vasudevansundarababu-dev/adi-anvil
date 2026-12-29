@@ -94,7 +94,7 @@ def _start_satellites(database, tenant, network, cleanup):
 
 
 @contextmanager
-def restore(bank, guard):
+def restore(bank, guard, *, database_only=False):
     """Restore and scan the actual database before starting Fineract.
 
     A single-tenant Fineract instance performs registration at startup. No
@@ -105,9 +105,10 @@ def restore(bank, guard):
         manifest = bank_snapshot.stage_restore(bank, directory)
         fineract = manifest.get("fineract") or {}
         fineract_id = fineract.get("image_id")
-        require(isinstance(fineract_id, str) and _IMAGE_ID.fullmatch(fineract_id)
-                and _local_image(fineract_id, "Fineract") == fineract_id,
-                "HASH_MISMATCH", "The snapshot's pinned Fineract image is unavailable")
+        if not database_only:
+            require(isinstance(fineract_id, str) and _IMAGE_ID.fullmatch(fineract_id)
+                    and _local_image(fineract_id, "Fineract") == fineract_id,
+                    "HASH_MISMATCH", "The snapshot's pinned Fineract image is unavailable")
         postgres = _local_image(os.environ.get("RLGYM_BANK_POSTGRES_IMAGE", "postgres:16"), "Postgres")
         tenant = "bank" + secrets.token_hex(8)
         network, database, server = (f"rlgym-{tenant}-{name}" for name in ("net", "db", "fineract"))
@@ -131,6 +132,10 @@ def restore(bank, guard):
             ["exec", database, "pg_dump", "--no-owner", "--no-privileges", "-U", "postgres", "-d", tenant],
             output=output, timeout=300,
         ), directory)
+
+        if database_only:
+            yield {"directory": directory, "database": database, "tenant": tenant, "manifest": manifest}
+            return
 
         documents = directory / "tenant/content/documents"
         documents.mkdir(parents=True, exist_ok=True)

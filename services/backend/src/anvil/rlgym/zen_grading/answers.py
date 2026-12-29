@@ -1,4 +1,4 @@
-"""Build and retain v1.1 case answers on the grading side of dataset checks."""
+"""Build and retain case answers on the grading side of dataset checks."""
 
 import json
 
@@ -273,16 +273,19 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None)
     rules = {rule.key: rule for rule in intake.rules}
     batch = cases if isinstance(cases, CaseBatch) else None
     details = {} if batch is not None else None
+    model_pins = {}
     if batch is not None and batch.link_model is not None:
         from anvil.rlgym.zen_grading import case_links
 
         depth = case_links.path_depth(fmap.get("facts", {}))
-        cases = [
-            {**case, "records": case_links.attach(
-                case["records"], batch.link_model, unique_keys=batch.unique_keys, depth=depth
-            )}
-            for case in batch
-        ]
+        cases = []
+        for case in batch:
+            records, used = case_links.project(
+                case["records"], batch.link_model.model, unique_keys=batch.unique_keys, depth=depth,
+            )
+            cases.append({**case, "records": records})
+            if used:
+                model_pins[case["case_id"]] = batch.link_model.pin
     statuses = _party_rule_statuses if details is not None else service.rule_status_facts
     items = service._case_inputs(
         intake,
@@ -336,13 +339,13 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None)
                 details[case_id],
                 rule_pins,
             )
+            if case_id in model_pins:
+                batch.documents[case_id]["pins"]["link_model"] = model_pins[case_id]
     return items, exp
 
 
 def save(ctx, project, receipt_id, batch):
     """Bind to the exact check and dataset. Store outside the JSON returned by the status route."""
-    require(batch.link_model is None, "CONTENT_BLOCKED",
-            "The case answer contract has no pin for the grading link model.")
     source = ctx.c.execute(
         """SELECT r.dataset_version_id, r.plan_id, d.document, p.config->'v4_arrival' AS arrival,
                   l.library, l.fact_catalog
@@ -421,15 +424,17 @@ def run_checks(ctx, project, body):
     """The manual dataset check retains its normal response and saves answers in its transaction."""
     from anvil.rlgym.zen_grading import service
 
-    batch = CaseBatch([])
+    batch = None
 
     def load_cases(check_ctx, check_project, dataset):
+        nonlocal batch
         # Keep the Setup/export binding stable until its answer receipt has been saved.
         check_ctx.c.execute(
             "SELECT 1 FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR SHARE",
             (check_ctx.ws, check_project),
         )
-        batch.extend(service._dataset_cases(check_ctx, check_project, dataset))
+        loaded = service._dataset_cases(check_ctx, check_project, dataset)
+        batch = loaded if isinstance(loaded, CaseBatch) else CaseBatch(loaded)
         return batch
 
     receipt = service.act(ctx, project, "checks", body, load_cases=load_cases)

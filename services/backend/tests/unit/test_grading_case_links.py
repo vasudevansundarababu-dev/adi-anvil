@@ -1,7 +1,13 @@
+import json
+from contextlib import contextmanager
+from types import SimpleNamespace
+
 import pytest
 
-from anvil.rlgym.common import GymError
-from anvil.rlgym.zen_grading import answers, case_links, fact_expr
+from anvil.rlgym.catalog import grading_link_models
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.zen_grading import case_links, fact_expr, service, whole_case
+from anvil.rlgym.zen_grading.case_membership import Membership
 
 
 def entity(table, *, key="id", foreign_keys=()):
@@ -88,7 +94,96 @@ def test_duplicate_forward_key_cannot_be_used_to_choose_an_arbitrary_row():
         case_links.attach(rows, MODEL)
 
 
-def test_linked_answers_wait_for_a_model_pin_in_the_answer_contract():
-    batch = answers.CaseBatch([], link_model=MODEL)
-    with pytest.raises(GymError, match="no pin for the grading link model"):
-        answers.save(None, "project", "receipt", batch)
+def test_membership_reads_party_details_and_forward_references_without_crossing_cases():
+    model = {"entities": [
+        {**entity("public.person"), "fields": [{"name": "external_id"}]},
+        {**entity("public.account", foreign_keys=[
+            (["owner"], "public.person", ["id"]), (["product"], "public.product", ["id"]),
+        ]), "fields": [{"name": "external_id"}]},
+        entity("public.change_log", foreign_keys=[(["account"], "public.account", ["id"])]),
+        entity("public.party_detail", key="party_id", foreign_keys=[(["party_id"], "public.person", ["id"])]),
+        entity("public.product", foreign_keys=[(["kind"], "public.code", ["id"])]),
+        entity("public.code"),
+        entity("public.product_detail", foreign_keys=[(["product"], "public.product", ["id"])]),
+    ]}
+    model["graph_bindings"] = [
+        {"schema": "public", "table": table, "data_entity_id": entity_id, "role": role}
+        for table, entity_id, role in [
+            ("person", "p", "primary"), ("party_detail", "p", "detail"),
+            ("account", "a", "primary"), ("change_log", "a", "history"),
+            ("product", "a", "reference"), ("product_detail", "a", "reference"), ("code", "p", "reference"),
+        ]
+    ]
+    data = {
+        "public.person": [{"id": 1, "external_id": "p1"}, {"id": 2, "external_id": "p2"}],
+        "public.account": [
+            {"id": 3, "owner": 1, "product": 5, "external_id": "a3"},
+            {"id": 4, "owner": 2, "product": 5, "external_id": "a4"},
+            {"id": 7, "owner": 1, "product": 5, "external_id": "a7"},
+        ],
+        "public.change_log": [{"id": 8, "account": 3}, {"id": 9, "account": 4}, {"id": 10, "account": 3}],
+        "public.party_detail": [{"party_id": 1, "value": "owned"}, {"party_id": 2, "value": "other case"}],
+        "public.product": [{"id": 5, "kind": 6}],
+        "public.code": [{"id": 6}],
+        "public.product_detail": [{"id": 11, "product": 5}],
+    }
+
+    def read(table, columns, key):
+        return [row for row in data.get(table, []) if tuple(row.get(column) for column in columns) == key]
+
+    membership = Membership(model)
+    seeds, parties = membership.anchors({"subject_party_id": "p1", "application_id": "a3"}, [], read)
+    rows = membership.select(seeds, parties, read)
+    assert [row["id"] for row in rows["public.account"]] == [3]
+    assert [row["id"] for row in rows["public.change_log"]] == [8, 10]
+    assert "public.product_detail" not in rows
+    projected, used = case_links.project(rows, model)
+    assert used
+    assert projected["person"][0]["party_detail"]["value"] == "owned"
+    assert projected["account"][0]["public__product"]["code"]["id"] == 6
+    assert "account" not in projected["product"][0]
+    assert projected["change_log"][0]["public__account"]["id"] == 3
+
+
+def test_saved_snapshot_dataset_uses_grading_reader_and_verified_inventory(monkeypatch, tmp_path):
+    model = {
+        "model_id": "fixture", "version": 2,
+        "entities": [{**entity("public.person"), "fields": [{"name": "external_id"}]}],
+        "graph_bindings": [
+            {"schema": "public", "table": "person", "data_entity_id": "person", "role": "primary"},
+        ],
+    }
+    released = grading_link_models.verified("fixture@2", jcs_sha256(model), model)
+    bank = {"model_ref": "fixture@1", "revision": 4, "snapshot_artifact_ref": "fixture-snap",
+            "snapshot_manifest_sha256": "b" * 64}
+    document = {"bank": bank, "cases": [{"case_id": "first", "case_kind": "review"}]}
+    case = {"case_id": "first", "subject_party_id": "p1"}
+    other = {"case_id": "other", "subject_party_id": "p2"}
+    (tmp_path / "environment").mkdir()
+    inventory = "environment/env.case.jsonl"
+    (tmp_path / inventory).write_text("\n".join(map(json.dumps, [case, other])) + "\n")
+    checked = []
+    guard = SimpleNamespace(require_response=checked.append)
+
+    @contextmanager
+    def restore(pin, given_guard, *, database_only=False):
+        assert pin == bank and given_guard is guard and database_only
+        yield {"directory": tmp_path, "manifest": {"files": [{"path": inventory}]}}
+
+    person = {"id": 1, "external_id": "p1", "extra_bank_field": "unscoped answer input"}
+
+    def read(table, columns, key):
+        assert (table, columns, key) == ("public.person", ("external_id",), ("p1",))
+        return [person]
+
+    monkeypatch.setattr(grading_link_models, "for_bank", lambda *_: released)
+    monkeypatch.setattr(whole_case.dataset_proof, "snapshot_guard", lambda *_: guard)
+    monkeypatch.setattr(whole_case.tenant_runtime, "restore", restore)
+    monkeypatch.setattr(whole_case, "TenantRows", lambda _: SimpleNamespace(read=read, unique_keys={}))
+    connection = SimpleNamespace(execute=lambda *_: SimpleNamespace(
+        fetchone=lambda: {"document": document, "sha256": jcs_sha256(document)},
+    ))
+    batch = service._dataset_cases(SimpleNamespace(c=connection, ws="workspace"), "project", "dataset")
+    assert batch.link_model.pin == released.pin
+    assert batch[0]["records"] == {"env.case": [case], "public.person": [person]}
+    assert checked == [batch[0]["records"]]
