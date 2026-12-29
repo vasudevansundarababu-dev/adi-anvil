@@ -1,5 +1,13 @@
 # Build status
 
+## ZEN trace grader rule service · A-542
+
+The episode-scoped `rule.run` callback verifies the suite's compiled-table pins,
+returns the contract v1.1 result, and keeps ZEN's node trace for episode sealing.
+Eighteen lane tests passed on made-up inputs, including one using ZEN 2.1.3.
+The unit, contract and integration suites matched the base by failure ID.
+The run wiring remains a separate step in the build plan.
+
 ## Data Studio bank requests · A-518, A-531 and A-534
 
 Rule Studio binds fields through the fitted Studio registration for the release's model.
