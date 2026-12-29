@@ -9,6 +9,7 @@ the map's) and answers as Studio does.
 
 import json
 import re
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,6 +22,7 @@ from anvil.rlgym.catalog import (
     datasets,
     environment_readiness,
     inbox,
+    request_versions,
 )
 from anvil.rlgym.catalog import situation_cases as SC
 from anvil.rlgym.common import Actor, Ctx, GymError
@@ -99,7 +101,7 @@ def gym(monkeypatch):
 
     monkeypatch.setattr(integrations, "registry_get", no_variant_preview)
     monkeypatch.setattr(integrations, "registry_post", studio.post)
-    monkeypatch.setattr(inbox, "create", lambda c, ws, actor, body: inboxed.append(body) or {"id": "req-1"})
+    monkeypatch.setattr(inbox, "create", lambda c, ws, actor, body, **kwargs: inboxed.append(body) or {"id": "req-1"})
     monkeypatch.setattr(dataset_requests, "_record", lambda job, progress, receipt=None: recorded.append(
         (progress, receipt)))
     return SimpleNamespace(studio=studio, inboxed=inboxed, recorded=recorded)
@@ -253,3 +255,73 @@ def test_a_job_waiting_for_studio_waits_before_it_is_picked_again(gym, monkeypat
     progress, receipt = gym.recorded[-1]
     assert receipt is None and progress["stage"] == "Waiting for Studio to confirm the cases"
     assert progress["retry_after"] > __import__("datetime").datetime.now(__import__("datetime").UTC).isoformat()
+
+
+def test_snapshot_situation_confirmation_adds_cases_to_the_same_lineage(gym, monkeypatch):
+    bank = {"release_id": RELEASE, "model_ref": "synthetic-bank@1", "revision": 2,
+            "snapshot_artifact_ref": "fixture@3", "snapshot_manifest_sha256": "b" * 64,
+    }
+    recorded_bank = {**bank, "revision": 3, "snapshot_artifact_ref": "fixture@4", "snapshot_manifest_sha256": "c" * 64}
+    fact = "ssn_issued_before_birth"
+    expression = {"exists": {"rows": "dt_identity_document"}}
+    fact_map = {**K1, "model": "synthetic-bank@3",
+                "facts": {**K1["facts"], fact: {"from": "expr", "expr": expression, "party": True}}}
+    monkeypatch.setattr(SC, "project_map", lambda ctx, pid: (fact_map, CATALOG))
+    monkeypatch.setattr(datasets, "publication_snapshot", lambda release, kind, revision: datasets.snapshot_pin(
+        bank if revision == 2 else recorded_bank,
+    ))
+    original = {
+        "bank": bank, "cases": [{"case_id": "original", "case_kind": "individual", "variation": "party-1", "split": "locked_test"}],
+        "sampling_seed": 1, "check_share": 15, "test_share": 15,
+    }
+    added = {"case_ids": ["new"], "revision": 3, **datasets.snapshot_pin(recorded_bank)}
+    calls = []
+
+    class SnapshotCursor(Cursor):
+        transaction = staticmethod(nullcontext)
+
+        def execute(self, sql, args=()):
+            if "SELECT document,sha256 FROM catalog.dataset_versions" in sql:
+                return SimpleNamespace(fetchone=lambda: {"document": original, "sha256": jcs_sha256(original)})
+            if "INSERT INTO catalog.dataset_request_jobs" in sql:
+                return SimpleNamespace(fetchone=lambda: {"request_id": "req-1"})
+            return super().execute(sql, args)
+
+    def post(path, body, headers, timeout):
+        calls.append((path, body, headers))
+        return added
+
+    monkeypatch.setattr(integrations, "registry_post", post)
+    monkeypatch.setattr(datasets, "release_catalog", lambda release, kinds, revision: {
+        **recorded_bank, "case_kinds": ["individual"],
+        "cases": [{"case_id": "new", "case_kind": "individual", "subject_party_id": "party-2"}],
+    })
+    saved = []
+    monkeypatch.setattr(request_versions, "save_dataset", lambda ctx, project, document: (
+        saved.append(document) or {"version": 2}
+    ))
+    monkeypatch.setattr(dataset_requests, "_save_outcome", lambda c, job, progress, receipt:
+                        gym.recorded.append((progress, receipt)))
+    monkeypatch.setattr(dataset_requests, "audit", lambda *args, **kwargs: None)
+    cursor = SnapshotCursor(bank)
+    _send([{"facts": [{"fact": fact, "value": True, "party": 0}], "cases": 1, "case_kind": "individual"}], cursor)
+    assert calls == []
+    cursor.evidence = evidence = gym.inboxed[0]["evidence"]
+    assert evidence["situation"]["model"] == "synthetic-bank@1"
+    assert "situation_request" not in evidence
+    assert evidence["snapshot_situation"]["case_design"]["situations"] == [
+        {"cases": 1, "facts": [{"fact": fact, "value": True, "party": 0, "expression": expression}]},
+    ]
+    dataset_requests.enqueue(Ctx(cursor, {"id": "ws-1"}, ADMIN), "prj_k1", "req-1")
+    dataset_requests._advance(cursor, {
+        "request_id": "req-1", "workspace_id": "ws-1", "project_id": "prj_k1", "actor_id": ADMIN.id,
+        "actor_name": ADMIN.name, "actor_profile": ADMIN.profile, "progress": {},
+    })
+    [(path, payload, _)] = calls
+    assert path == f"/v4/publications/{RELEASE}/bank-data-requests"
+    assert payload["person"] == {"id": ADMIN.id, "name": ADMIN.name, "role": ADMIN.profile}
+    assert payload["case_design"]["schema_version"] == "adi.bank-data.situation-input.v1"
+    assert gym.recorded[-1][1]["dataset"] == {"version": 2}
+    assert saved[0]["bank"] == recorded_bank
+    assert [case["case_id"] for case in saved[0]["cases"]] == ["original", "new"]
+    assert saved[0]["cases"][0]["split"] == "locked_test"

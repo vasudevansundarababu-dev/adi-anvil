@@ -67,6 +67,8 @@ def enqueue(ctx, project, request_id):
         require(evidence["requested_by_id"] == ctx.actor.id, "FORBIDDEN", "Confirm your own data request")
         refusal = evidence["decision_preview"]["reason"]
         require(not refusal, "CONFLICT", refusal or "The request exceeds the constant-answer limit")
+    elif "snapshot_situation" in evidence:
+        require(evidence["requested_by_id"] == ctx.actor.id, "FORBIDDEN", "Confirm your own data request")
     elif "situation_request" in evidence:
         datasets.require_legacy_situation_bank(ctx, project)
     job = ctx.c.execute(
@@ -203,6 +205,9 @@ def _advance(c, job):
         "SELECT evidence FROM catalog.inbox_items WHERE workspace_id=%s AND id=%s",
         (job["workspace_id"], job["request_id"]),
     ).fetchone()["evidence"]
+    if evidence.get("snapshot_situation"):
+        _append_snapshot_situation(c, job, evidence)
+        return
     if evidence.get("studio_design"):
         _append_snapshot(c, job, evidence)
         return
@@ -335,6 +340,61 @@ def _append_snapshot(c, job, evidence):
     except GymError as error:
         _record(job, {"stage": "Suite version refused", "completed": 3, "total": 3},
                 {**receipt, "refused": {"request": error.message}})
+
+
+def _append_snapshot_situation(c, job, evidence):
+    from fastapi.encoders import jsonable_encoder
+
+    from anvil.rlgym.catalog import request_versions
+
+    actor = Actor(job["actor_id"], "person", job["actor_name"], job["actor_profile"])
+    ctx = Ctx(c, {"id": job["workspace_id"]}, actor)
+    project = job["project_id"]
+    release, kinds = datasets.project_scope(ctx, project)
+    design = evidence["snapshot_situation"]
+    require(actor.id == evidence["requested_by_id"], "FORBIDDEN", "Confirm your own data request")
+    require(release == evidence["release_id"] and evidence["case_kind"] in kinds
+            and datasets.project_pin(ctx, project)["export_sha256"] == evidence["export_sha256"],
+            "CONFLICT", "The approved export changed. Preview again.")
+    require(jcs_sha256(design) == evidence["preview_sha256"], "HASH_MISMATCH",
+            "The situation differs from the confirmed preview")
+    environment, _ = environment_readiness.dataset_environment(ctx, release)
+    require(environment and environment["id"] == evidence["environment_id"]
+            and environment["image_digest"] == evidence["environment_digest"], "CONFLICT",
+            "The qualified environment changed. Preview again.")
+    require(evidence["count"] <= datasets.request_limit(), "VALIDATION_FAILED", "The request exceeds the case limit")
+    added = job["progress"].get("added")
+    if not added:
+        bank = datasets.latest_bank(ctx, project)
+        require(bank.get("model_ref") == "synthetic-bank@1" and bank.get("release_id") == release
+                and datasets.snapshot_pin(bank), "CONFLICT", "The project no longer uses the confirmed snapshot bank.")
+        _record(job, {"stage": "Studio is making the cases", "completed": 0, "total": 2})
+        try:
+            added = integrations.registry_post(
+                f"/v4/publications/{release}/bank-data-requests",
+                {**design, "request_id": evidence["preview_id"], "case_kind": evidence["case_kind"],
+                 "person": {"id": actor.id, "name": actor.name, "role": actor.profile}},
+                headers={"Idempotency-Key": jcs_sha256([str(ctx.ws), job["request_id"], "bank-append"])}, timeout=180,
+            )
+        except GymError as error:
+            if error.code != "REGISTRY_UNAVAILABLE" and (error.details or {}).get("studio_code") != "PLATFORM_UNAVAILABLE":
+                raise
+            _record(job, _later({"stage": "Waiting for Studio to confirm the append", "completed": 0, "total": 2}))
+            return
+        _record(job, {"stage": "Saving the dataset", "added": added, "completed": 1, "total": 2})
+    with c.transaction():
+        c.execute("SELECT 1 FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR UPDATE",
+                  (ctx.ws, project))
+        source = c.execute(
+            """SELECT document,sha256 FROM catalog.dataset_versions
+               WHERE workspace_id=%s AND project_id=%s ORDER BY version DESC LIMIT 1""", (ctx.ws, project),
+        ).fetchone()
+        require(source and jcs_sha256(source["document"]) == source["sha256"], "HASH_MISMATCH",
+                "The latest dataset could not be verified.")
+        document = request_versions.situation_dataset_document(ctx, project, evidence, added, source["document"])
+        row = request_versions.save_dataset(ctx, project, document)
+        _save_outcome(c, job, {"stage": "Dataset saved. Make it ready to create a suite.", "completed": 2, "total": 2},
+                      {"added": added, "dataset": jsonable_encoder(row), "cases": []})
 
 
 def tick():

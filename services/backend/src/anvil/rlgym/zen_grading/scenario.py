@@ -156,8 +156,14 @@ def check_situations(situations, intake, rule_keys, case_kinds):
                 value = _typed(entry.get("value"), intake.catalog[fact_id])
             except ScenarioError as error:
                 raise ScenarioError(f"Situation {n}: {fact_id} {error}.") from error
-            clean.append({"fact": fact_id, "value": value})
-        # Structured only (owner, 20 Dec): fact, value, count. A situation made from "Describe a scenario" keeps the
+            scope = {}
+            if "party" in entry:
+                party = entry["party"]
+                if type(party) is not int or not 0 <= party < 20:
+                    raise ScenarioError(f"Situation {n}: {fact_id} needs a party index from 0 to 19.")
+                scope["party"] = party
+            clean.append({"fact": fact_id, "value": value, **scope})
+        # A situation made from "Describe a scenario" keeps the
         # scenario's id, a local record in the RL Gym; its wording never travels with the request.
         scenario_id = item.get("scenario_id")
         out.append({"facts": clean, "cases": count, "case_kind": kind,

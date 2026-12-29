@@ -184,14 +184,51 @@ def dataset_document(ctx, project, evidence, added):
         source = _suite(ctx, project, evidence["suite_version_id"])
         require(source["sha256"] == evidence["dataset_sha256"], "HASH_MISMATCH", "The pinned dataset changed")
         original = source["document"]
-    ids = added["case_ids"]
-    existing = {case["case_id"] for case in original["cases"]}
-    require(len(ids) == len(set(ids)) == evidence["count"] and not existing.intersection(ids),
-            "HASH_MISMATCH", "Studio's receipt does not identify the requested new cases")
     release = evidence["release_id"]
     bank = datasets.release_catalog(release, [evidence["case_kind"]], revision=added["revision"])
     require(bank["model_ref"] == "synthetic-bank@1" and datasets.snapshot_pin(bank) == datasets.snapshot_pin(added)
             and datasets.snapshot_pin(added), "HASH_MISMATCH", "Studio's receipt differs from the recorded snapshot")
+    return _with_added_cases(original, bank, evidence, added)
+
+
+def situation_dataset_document(ctx, project, evidence, added, original):
+    release, kinds = datasets.project_scope(ctx, project)
+    old = original["bank"]
+    require(old["release_id"] == release and old["model_ref"] == "synthetic-bank@1" and datasets.snapshot_pin(old),
+            "CONFLICT", "The project no longer uses the confirmed snapshot lineage.")
+    require(added["revision"] == evidence["snapshot_situation"]["bank_revision"] + 1
+            and datasets.snapshot_pin(added) == datasets.publication_snapshot(
+                release, evidence["case_kind"], added["revision"],
+            ) and datasets.snapshot_pin(added), "HASH_MISMATCH", "Studio's receipt differs from the recorded snapshot")
+    selected = {case["case_kind"] for case in original["cases"]} | {evidence["case_kind"]}
+    selected_kinds = [kind for kind in kinds if kind in selected]
+    revision = max(old["revision"], added["revision"])
+    bank = datasets.release_catalog(release, selected_kinds, revision=revision)
+    expected = old if revision == old["revision"] else added
+    require(bank["model_ref"] == old["model_ref"] and datasets.snapshot_pin(bank) == datasets.snapshot_pin(expected),
+            "HASH_MISMATCH", "The new dataset does not match the recorded snapshot lineage.")
+    ids = added["case_ids"]
+    originals = original["cases"]
+    old_ids = {case["case_id"] for case in originals}
+    recorded = {case["case_id"]: case for case in bank.pop("cases")}
+    require(len(ids) == len(set(ids)) == evidence["count"] and not old_ids.intersection(ids)
+            and set(ids) <= recorded.keys(), "HASH_MISMATCH", "Studio's receipt does not identify the requested new cases")
+    old_rows = [{**case, "subject_party_id": case.get("variation") or case.get("subject_party_id")}
+                for case in originals]
+    old_splits = {case["subject_party_id"]: case["split"] for case in old_rows}
+    split = datasets.customer_split(old_rows + [recorded[identity] for identity in ids],
+                                    original["sampling_seed"], original["check_share"], original["test_share"])
+    additions = [{**case, "split": old_splits.get(case["variation"], case["split"])}
+                 for case in split if case["case_id"] in ids]
+    bank.pop("case_kinds")
+    return {**original, "bank": bank, "cases": originals + additions}
+
+
+def _with_added_cases(original, bank, evidence, added):
+    ids = added["case_ids"]
+    existing = {case["case_id"] for case in original["cases"]}
+    require(len(ids) == len(set(ids)) == evidence["count"] and not existing.intersection(ids),
+            "HASH_MISMATCH", "Studio's receipt does not identify the requested new cases")
     by_id = {case["case_id"]: case for case in bank.pop("cases")}
     bank.pop("case_kinds")
     require(set(ids) <= by_id.keys(), "HASH_MISMATCH", "The recorded snapshot is missing new cases")
