@@ -104,13 +104,14 @@ def attach(records, model, *, unique_keys=None, depth=2):
     return project(records, model, unique_keys=unique_keys, depth=depth)[0]
 
 
-def project(records, model, *, unique_keys=None, depth=2, code_text=None):
+def project(records, model, *, unique_keys=None, depth=2, row_values=None):
     """Attach objects or lists under the ER aliases, preserving each original row.
 
     Input tables use qualified names. The caller selects case membership before
     calling this function. Unique keys beyond the model's primary keys can be
     supplied by the pinned tenant's schema.
     """
+    row_values = row_values or {}
     entities, links, lookup_details = _projection_links(model, unique_keys)
     aliases = _table_aliases(entities | {table: None for table in records if "." in table})
     by_table = defaultdict(list)
@@ -133,8 +134,8 @@ def project(records, model, *, unique_keys=None, depth=2, code_text=None):
 
     def expand(table, row, remaining, expanded):
         nonlocal used
-        # Only the served copy uses text. Match links against the native keys.
-        output = code_text.row(table, row) if code_text is not None else dict(row)
+        # Match links against native keys. Apply the grading values to the served copy.
+        output = row | row_values.get(id(row), {})
         # Reaching a table again can expose the linked row's own fields, but
         # neither that row nor a different row from the table expands again.
         if not remaining or table in expanded:
@@ -164,9 +165,9 @@ def project(records, model, *, unique_keys=None, depth=2, code_text=None):
         if table in entities
     }
     served = records
-    if code_text is not None:
+    if row_values:
         served = {
-            table: [code_text.row(table, row) for row in rows] if table in code_text.columns else rows
+            table: [row | row_values[id(row)] if id(row) in row_values else row for row in rows]
             for table, rows in records.items()
         }
     return {

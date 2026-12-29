@@ -1,0 +1,9 @@
+{
+  "source": "fact-to-schema-map.v3.md §2.2 item 3 (builder requirement 5)",
+  "columns": {
+    "public.dt_kyc_profile": ["expected_countries"],
+    "public.dt_party_detail": ["citizenships", "tax_residencies"],
+    "public.dt_entity_detail": ["states_served"],
+    "public.dt_transaction_detail": ["denominations_given"]
+  }
+}

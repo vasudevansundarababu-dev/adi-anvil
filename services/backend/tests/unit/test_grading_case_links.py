@@ -367,7 +367,7 @@ def test_saved_snapshot_dataset_uses_grading_reader_and_verified_inventory(monke
     assert batch[0]["records"] == {"env.case": [case], person_table: [person], codes: [code]}
     assert checked == [batch[0]["records"], ["resident", "paper", "opening"]]
 
-    served, _ = case_links.project(batch[0]["records"], model, code_text=batch.code_text)
+    served, _ = case_links.project(batch[0]["records"], model, row_values=batch.row_values)
     for table in (person_table, "person", "public__person"):
         row = served[table][0]
         assert row["kind_id"] == "resident"
@@ -379,3 +379,83 @@ def test_saved_snapshot_dataset_uses_grading_reader_and_verified_inventory(monke
         assert "kind_id_raw" not in row
     assert served["person"][0]["m_code_value"] == code
     assert person["kind_id"] == 11
+
+
+@pytest.mark.parametrize(("table", "column", "text", "expected"), [
+    ("dt_kyc_profile", "expected_countries", '["US", "CA"]', ["US", "CA"]),
+    ("dt_party_detail", "citizenships", '["US"]', ["US"]),
+    ("dt_party_detail", "tax_residencies", '["CA", "US"]', ["CA", "US"]),
+    ("dt_entity_detail", "states_served", '[]', []),
+    ("dt_transaction_detail", "denominations_given", '[20, 50]', [20, 50]),
+])
+def test_declared_bank_text_list_is_served_on_direct_and_nested_rows(monkeypatch, table, column, text, expected):
+    detail = f"public.{table}"
+    model = {"entities": [
+        entity("public.parent"),
+        entity(detail, key="parent_id", foreign_keys=[(["parent_id"], "public.parent", ["id"])]),
+    ]}
+    parent = {"id": 1}
+    row = {"parent_id": 1, column: text, "ordinary_text": '["keep as text"]'}
+    records = {"public.parent": [parent], detail: [row]}
+
+    def query(self, query):
+        if "information_schema.columns" in query:
+            return [("public", table, name, "text") for name in (column, "ordinary_text")]
+        assert "pg_index" in query
+        return []
+
+    monkeypatch.setattr(whole_case.TenantRows, "_query", query)
+    source = whole_case.TenantRows({"database": "fixture", "tenant": "fixture"})
+    guard = SimpleNamespace(require_response=lambda values: None)
+    values = source.row_values(model, [{"records": records}], guard)
+    served, used = case_links.project(records, model, row_values=values)
+    assert used
+    assert served[detail][0][column] == expected
+    assert served["parent"][0][table][column] == expected
+    assert served["parent"][0][table]["ordinary_text"] == row["ordinary_text"]
+    assert row[column] == text
+
+
+def test_model_list_marker_and_sql_array_decode_only_declared_codes(monkeypatch, caplog):
+    table = "public.detail"
+    column = "choices_cd_choice"
+    model = {"entities": [{
+        **entity(table),
+        "fields": [{"name": column, "type": "json", "list_of": "choice"}],
+    }]}
+    invalid = ["private,malformed", '{"choice": 12}', "12", 12, "[NaN]"]
+    rows = [
+        {column: '[12, "existing label", 99, true]', "amounts": [12], "plain_json": {"x": 12}},
+        *({column: value} for value in invalid),
+        {column: None},
+    ]
+
+    def query(self, query):
+        if "information_schema.columns" in query:
+            return [
+                ("public", "detail", column, "text"),
+                ("public", "detail", "amounts", "ARRAY"),
+                ("public", "detail", "plain_json", "jsonb"),
+                ("public", "m_code_value", "id", "integer"),
+                ("public", "m_code_value", "code_value", "text"),
+            ]
+        if "pg_index" in query or "pg_constraint" in query:
+            return []
+        assert "{12,99}" in query
+        return [(12, "paper")]
+
+    monkeypatch.setattr(whole_case.TenantRows, "_query", query)
+    source = whole_case.TenantRows({"database": "fixture", "tenant": "fixture"})
+    records = {table: rows}
+    checked = []
+    guard = SimpleNamespace(require_response=lambda value: checked.append(json.loads(json.dumps(value))))
+    values = source.row_values(model, [{"records": records}], guard)
+    served, _ = case_links.project(records, model, row_values=values)
+    assert served[table][0] == {
+        column: ["paper", "existing label", None, True], "amounts": [12], "plain_json": {"x": 12},
+    }
+    assert [row[column] for row in served[table][1:]] == [*invalid, None]
+    assert checked == [[{column: [12, "existing label", 99, True]}], ["paper"]]
+    assert f"invalid list values for {table}.{column} (5 rows)" in caplog.text
+    assert f"unknown list code IDs for {table}.{column} (1 items)" in caplog.text
+    assert "private,malformed" not in caplog.text
