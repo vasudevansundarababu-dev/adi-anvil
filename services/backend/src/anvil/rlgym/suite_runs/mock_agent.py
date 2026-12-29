@@ -236,6 +236,11 @@ class MockAgent:
                 reason = ("The recorded tool results support this step." if applied
                           else "I used what the earlier steps established.")
             out["reasons"][name] = reason
+            if exemplar.get("library"):
+                out["outputs"][name] = {
+                    "finding": decision["name"] if name == finishing and decision else None,
+                    "rationale": reason,
+                }
             out["citations"][name] = list(play.get("citations", []))
             out["claims"][name] = list(play.get("claims", []))
             if name == finishing:

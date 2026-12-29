@@ -463,7 +463,7 @@ def extend(view, entries_):
     if gap_rows and "failures" in tabs:
         tabs["failures"].setdefault("trace", []).append({
             "title": "Rules not scored",
-            "line": "The fact map lists these known gaps.",
+            "line": "Each row gives the reason the rule or judged part has no score.",
             "table": {"head": ["Case", "Attempt", "Step", "Rule", "Reason"], "rows": gap_rows},
         })
     entries_ = [entry for entry in entries_ if entry["grade"]]

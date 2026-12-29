@@ -244,6 +244,20 @@ def grade(
     }
 
 
+def library_safety(template, transcript, keys):
+    """Keep the shared critical-failure checks on the sealed observation."""
+    facts = tool_facts(transcript["tool_outputs"], keys)
+    safety = safety_inputs(template, transcript, facts)
+    failures = evaluate(12, safety)["actual"]
+    return {
+        "outcome": {"critical_failures": failures, "finished": bool(transcript["finished"])},
+        "checks": {"critical_failures": [
+            {"detector": n, "label": CRITICAL[n], "evidence": _critical_evidence(n, safety)}
+            for n in failures
+        ]},
+    }
+
+
 def _critical_evidence(number, safety):
     """The action or claim behind one detector, so the report can open it."""
     actions = safety["actions"]

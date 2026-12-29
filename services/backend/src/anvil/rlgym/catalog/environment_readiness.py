@@ -126,24 +126,40 @@ def dataset_environment(ctx, release, *, allow_registered=False, mirrored_only=F
 def authoring_status(ctx, authoring_id, release_id):
     """Read only a fitted environment and the matching project's public eval work list."""
     from anvil.rlgym.projects.arrivals import gym_project_id
+    from anvil.rlgym.zen_grading import readiness
+    from anvil.rlgym.zen_grading import service as zen
 
     choices, _ = _options(ctx.c, release_id, historical=True)
     ready_ids = {row["id"] for row in _ready(ctx, choices)}
+    project = gym_project_id(authoring_id)
     job = ctx.c.execute(
-        """SELECT r.receipt FROM projects.projects p
-           JOIN catalog.eval_readiness_jobs j ON j.workspace_id=p.workspace_id AND j.project_id=p.project_id
-            AND j.export_id=p.config->'v4_arrival'->>'export_sha256'
-           JOIN catalog.eval_readiness_receipts r ON r.job_id=j.id AND r.workspace_id=j.workspace_id
+        """SELECT recent.receipt, EXISTS (
+               SELECT 1 FROM catalog.zen_plans z WHERE z.workspace_id=p.workspace_id AND z.project_id=p.project_id
+           ) AS library_graded
+           FROM projects.projects p
+           LEFT JOIN LATERAL (
+               SELECT r.receipt FROM catalog.eval_readiness_jobs j
+               JOIN catalog.eval_readiness_receipts r ON r.job_id=j.id AND r.workspace_id=j.workspace_id
+               WHERE j.workspace_id=p.workspace_id AND j.project_id=p.project_id
+                 AND j.export_id=p.config->'v4_arrival'->>'export_sha256'
+               ORDER BY j.created_at DESC, j.id DESC LIMIT 1
+           ) recent ON TRUE
            WHERE p.workspace_id=%s AND p.project_id=%s AND p.config->'v4_arrival'->'template'->>'release_id'=%s
-           ORDER BY j.created_at DESC, j.id DESC LIMIT 1""",
-        (ctx.ws, gym_project_id(authoring_id), str(release_id)),
+           """,
+        (ctx.ws, project, str(release_id)),
     ).fetchone()
+    if job and job.get("library_graded"):
+        state = zen._state(ctx.c, ctx.ws, project)
+        work = readiness.rule_blockers(ctx.c, ctx.ws, project, state)
+        work = [{**item, "status": "Blocked"} for item in work]
+    else:
+        work = (job.get("receipt") or {}).get("work") if job else None
     return {
         "environments": [{"id": item["id"], "ready": item["id"] in ready_ids} for item in choices],
         "eval_work": [
             {key: item.get(key) for key in ("name", "step", "reference", "status", "gap")}
-            for item in job["receipt"]["work"]
-        ] if job else None,
+            for item in work
+        ] if work is not None else None,
     }
 
 

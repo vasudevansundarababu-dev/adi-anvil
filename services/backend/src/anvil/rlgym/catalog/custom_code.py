@@ -40,6 +40,8 @@ def _receipts(ctx):
            JOIN catalog.eval_readiness_receipts r ON r.job_id=j.id
            WHERE p.workspace_id=%s AND p.config ? 'v4_arrival'
              AND j.export_id = p.config->'v4_arrival'->>'export_sha256'
+             AND NOT EXISTS (SELECT 1 FROM catalog.zen_plans z
+                             WHERE z.workspace_id=p.workspace_id AND z.project_id=p.project_id)
            ORDER BY p.project_id, j.created_at DESC, j.id DESC""",
         (ctx.ws,),
     ).fetchall()

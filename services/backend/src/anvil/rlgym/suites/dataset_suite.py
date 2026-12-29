@@ -10,6 +10,8 @@ from anvil.rlgym.common import audit, emit, require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.suites import dataset_safety
 from anvil.rlgym.v3.archive import require_writable_project
+from anvil.rlgym.zen_grading import readiness as library
+from anvil.rlgym.zen_grading import service as zen
 
 DEFAULT_SCORING_PROFILE = {"id": "default", "version": 1}
 SUITE_ID = "benchmark"
@@ -64,6 +66,26 @@ def _parts(ctx, project, dataset_id, *, request_pin=None):
         if dataset_id
         else None
     )
+    if library.applies(ctx.c, ctx.ws, project):
+        state = zen._state(ctx.c, ctx.ws, project)
+        work = library.rule_blockers(ctx.c, ctx.ws, project, state)
+        version = library.derived_set(state["plan"], zen._intake(state["library"])) if not work else None
+        checks = library.dataset_part(ctx.c, ctx.ws, project, data, state, pin)
+        data_pin = {key: data[key] for key in ("id", "version", "sha256")} if data else None
+        data_ready = bool(data and jcs_sha256(data["document"]) == data["sha256"]
+                          and data["document"]["bank"]["release_id"] == release and checks["ready"])
+        return {
+            "project": {"ready": True, "pin": {"id": project, "export_sha256": pin["export_sha256"]}},
+            "template": {"ready": True, "pin": pin["template"]},
+            "tasks": {"ready": tasks_ready, "pin": tasks},
+            "environment": {"ready": bool(environment), "pin": environment},
+            "dataset": {"ready": data_ready, "pin": data_pin, "work": checks.get("work", [])},
+            "eval set": {"ready": bool(version),
+                         "pin": {k: v for k, v in version.items() if k != "mapping"} if version else None,
+                         "work": work},
+            "constant answer": checks,
+            "scoring profile": {"ready": True, "pin": DEFAULT_SCORING_PROFILE},
+        }
     evals = (eval_readiness._status(ctx, project, dataset_id, pin) if request_pin is not None
              else eval_readiness.status(ctx, project, dataset_id))
     version = evals["version"]
@@ -142,16 +164,18 @@ def status(ctx, project, dataset_id):
     ).fetchall()
     current = dataset_safety.draft(ctx, project, dataset_id)
     pin = dataset_safety.pin(current)
+    library_graded = library.applies(ctx.c, ctx.ws, project)
     latest = next(
         (row["document"] for row in versions if row["dataset_version_id"] == dataset_id), {}
     )
     parts[dataset_safety.PART] = {
         "ready": not current["enabled"]
-        or (pin is not None and pin == latest.get(dataset_safety.PART)),
+        or (pin is not None and (library_graded or pin == latest.get(dataset_safety.PART))),
         "pin": pin,
     }
     return {
         "parts": parts,
+        "library_graded": library_graded,
         "versions": versions,
         "safety": {key: current[key] for key in ("enabled", "revision")},
     }

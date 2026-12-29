@@ -96,17 +96,26 @@ def pins_for(c, ws, project, suite_version_id):
     """Everything the run is pinned to, read from the suite version and verified."""
     from anvil.rlgym.catalog.eval_readiness import verified_snapshot
     from anvil.rlgym.suites.dataset_suite import dataset_pin
+    from anvil.rlgym.zen_grading import readiness
 
     pin = dataset_pin(c, ws, suite_version_id)
     require(pin, "NOT_FOUND", "This suite version has no dataset. Create the suite in Data Studio.")
     suite = pin["suite"]
     require(suite["project"]["id"] == project, "NOT_FOUND", "The suite belongs to another project")
-    version = _eval_set(c, ws, project, suite["eval set"], pin["id"])
+    derived = suite["eval set"].get("source") == readiness.SOURCE
+    if derived:
+        check, plan, _, _, intake = rules.pinned_rules(c, ws, project, suite_version_id, pin["id"])
+        version = readiness.derived_set(plan, intake)
+        require({k: v for k, v in version.items() if k != "mapping"} == suite["eval set"],
+                "HASH_MISMATCH", "The derived eval set failed verification.")
+    else:
+        version = _eval_set(c, ws, project, suite["eval set"], pin["id"])
     compiled, _ = verified_snapshot(
-        c, ws, project, suite["project"]["export_sha256"], version["revision_id"]
+        c, ws, project, suite["project"]["export_sha256"], None if derived else version["revision_id"]
     )
     judgment = {
-        item["step"]: item["judge_sha256"] for item in version["mapping"] if item.get("judge_points")
+        item["step"]: item["judge_sha256"] for item in version["mapping"]
+        if not derived and item.get("judge_points")
     }
     scoring = profile.resolve(suite["scoring profile"])
     return {
@@ -119,10 +128,12 @@ def pins_for(c, ws, project, suite_version_id):
             "id": version["id"],
             "sha256": version["sha256"],
             "mapping": version["mapping"],
+            **({"source": readiness.SOURCE} if derived else {}),
             **({"effective_sha256": jcs_sha256([version["sha256"], judgment])} if judgment else {}),
             **({"readiness_sha256": suite["eval set"]["readiness_sha256"]}
                if suite["eval set"].get("readiness_sha256") else {}),
         },
+        **({"library_check": check} if derived else {}),
         "scoring_profile": {"id": scoring["id"], "version": scoring["version"]},
         "cases": pin["document"]["cases"],
         "bank": pin["document"]["bank"],
@@ -212,6 +223,8 @@ def start(ctx, project, body):
         except ValueError as error:
             raise GymError("VALIDATION_FAILED", str(error)) from None
     pins = _run_pins(ctx, project, body)
+    from anvil.rlgym.zen_grading import readiness
+
     mapping = pins["eval_set"]["mapping"]
     configured = MOCK_JUDGES
     if live_run:
@@ -226,7 +239,18 @@ def start(ctx, project, body):
         )
         configured = {pin["family"]: {"provider": pin["provider"], "model": pin["model"], "route": "direct-api"}} \
             if pin else {}
-    judge = _judge_plan(ctx.c, ctx.ws, project, mapping, agent.family, configured)
+    if readiness.is_derived(pins):
+        from anvil.rlgym.judge.families import choose_judge
+
+        versions = (seen_judge.get("library_versions") or {}) if live_run else readiness.judge_versions(
+            ctx.c, ctx.ws, pins)
+        judge = {"used": bool(versions), "library_versions": versions}
+        if versions:
+            family, selected = choose_judge(agent.family, configured)
+            judge.update(agent_family=agent.family, judge_family=family, judge={**selected, "family": family})
+        pins["eval_set"]["effective_sha256"] = jcs_sha256([pins["eval_set"]["sha256"], versions])
+    else:
+        judge = _judge_plan(ctx.c, ctx.ws, project, mapping, agent.family, configured)
     if live_run:
         judge = {**judge, "live": pin}
     agent_record = (
@@ -367,6 +391,10 @@ def case_reference(c, ws, pins, case):
     pinned = ts.safety_case(pins.get("trust_and_safety"), case["case_id"])
     if pinned:
         return _safety_reference(c, ws, pinned)
+    from anvil.rlgym.zen_grading import readiness
+
+    if readiness.is_derived(pins):
+        return {}
     row = c.execute(
         """SELECT r.receipt FROM catalog.eval_readiness_receipts r JOIN catalog.eval_readiness_jobs j ON j.id=r.job_id
            WHERE r.workspace_id=%s AND r.receipt->'dataset_readiness'->>'sha256'=%s LIMIT 1""",
@@ -568,6 +596,11 @@ def _grade_stored(c, ws, run, pins, row, transcript, judge_fn, weights):
     """Grade a sealed transcript. Re-scoring calls this again on the same transcript; nothing is re-run."""
     case = {"case_id": row["case_id"], "case_kind": row["case_kind"]}
     try:
+        from anvil.rlgym.zen_grading import readiness
+
+        if readiness.is_derived(pins):
+            _, keys = _spec_keys(c, pins["environment"]["id"])
+            return grading.library_safety(pins["_template"], transcript, keys)
         reference = case_reference(c, ws, pins, case)
         _, keys = _spec_keys(c, pins["environment"]["id"])
         return grading.grade(

@@ -1,0 +1,409 @@
+"""Library readiness and reporting on invented onboarding cases."""
+
+import copy
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import m6_scratch as fixture
+import pytest
+from test_req_m4_llm_judge_store import ADMIN_URL
+from test_zen_trace_grade_hook_unit import NoZen, played
+from zen_grading_fixture import CATALOG, FACT_MAP, LIBRARY, PLAN, REQUIREMENTS, case
+
+from anvil.rlgym.catalog import (
+    bank_snapshot,
+    case_scope,
+    dataset_proof,
+    datasets,
+    environment_readiness,
+    eval_readiness,
+    request_versions,
+    rule_studio,
+)
+from anvil.rlgym.common import GymError
+from anvil.rlgym.judge import calibration
+from anvil.rlgym.judge import readiness as judge_readiness
+from anvil.rlgym.plugins.contract import jcs_sha256
+from anvil.rlgym.suite_runs import episode, report
+from anvil.rlgym.suite_runs import service as runs
+from anvil.rlgym.suites import dataset_suite
+from anvil.rlgym.zen_grading import answers, library, readiness
+from anvil.rlgym.zen_grading import service as zen
+
+pytest_plugins = ("test_req_m4_llm_judge_store",)
+
+
+def local_zen():
+    engine = pytest.importorskip("zen").ZenEngine()
+
+    def run(jdm, inputs):
+        decision = engine.create_decision(jdm)
+        results = []
+        for row in inputs:
+            reply = decision.evaluate(row, {"trace": True})
+            trace = [
+                {"id": node["id"], "row": node["traceData"]["index"] + 1}
+                for node in reply["trace"].values()
+                if isinstance(node.get("traceData"), dict) and "index" in node["traceData"]
+            ]
+            results.append({"result": reply["result"], "trace": trace})
+        return results
+
+    run.image = "test-python-binding"
+    return run
+
+
+@pytest.mark.parametrize(
+    "first,second", [(False, False), (True, False), (False, True), (True, True)]
+)
+def test_calibration_requires_both_families(monkeypatch, first, second):
+    point = {"id": "check", "text": "Check the claim"}
+    version = {
+        "id": "judge",
+        "document": {"points": [point], "settings": {"agreement_required": 0.95}},
+    }
+    c = SimpleNamespace(execute=Mock(return_value=SimpleNamespace(fetchall=lambda: [version])))
+    monkeypatch.setattr(
+        calibration,
+        "calibration_state",
+        lambda *_: {
+            family: {
+                "passed": passed,
+                "calibration": {"receipt": {"points": {"check": {"rate": 1}}}},
+            }
+            for family, passed in (("anthropic", first), ("google", second))
+        },
+    )
+    match = zen.calibrated_version(c, "workspace", "project", "Step", [point], both_required=True)
+    assert (match is version) is (first and second)
+
+
+def test_deferred_judgment_keeps_deterministic_score_and_does_not_call_the_judge():
+    answer, traces, transcript, records = played()
+    intake = library.read(LIBRARY, CATALOG, REQUIREMENTS)
+    judge = Mock(return_value=1)
+    rolled = zen.grade_episode(
+        intake,
+        PLAN,
+        FACT_MAP,
+        {"case_id": answer["case_id"], "case_kind": "adult", "records": {}},
+        records,
+        transcript,
+        NoZen(),
+        answer=answer,
+        rule_traces=traces,
+        judge=judge,
+        calibrated_steps=set(),
+    )
+    assert rolled["score"] == 1
+    assert rolled["steps"][0]["parts"]["rule"] == 1
+    assert all("evidence" not in step["parts"] for step in rolled["steps"])
+    assert rolled["rules_not_scored"] == [
+        {
+            "step": "2",
+            "rule": "R-NOT-GRADED@1",
+            "reason": "not scored yet: both judges need SME calibration",
+        }
+    ]
+    judge.assert_not_called()
+    calibrated = zen.grade_episode(
+        intake,
+        PLAN,
+        FACT_MAP,
+        {"case_id": answer["case_id"], "case_kind": "adult", "records": {}},
+        records,
+        transcript,
+        NoZen(),
+        answer=answer,
+        rule_traces=traces,
+        judge=judge,
+        calibrated_steps={"2"},
+    )
+    judge.assert_called_once()
+    assert calibrated["steps"][1]["parts"]["evidence"] == 1
+    assert not calibrated.get("rules_not_scored")
+
+
+@pytest.mark.parametrize(
+    "gate", ["studio-fit", "fixture-runs", "examples", "custom-code", "plan-and-order", "judge"]
+)
+def test_old_gates_are_outside_library_status(monkeypatch, gate):
+    state = {
+        "plan": {"id": "plan", "version": 1, "plan": PLAN, "sha256": jcs_sha256(PLAN)},
+        "library": {},
+    }
+    intake = library.read(LIBRARY, CATALOG, REQUIREMENTS)
+    ctx = SimpleNamespace(c=None, ws="workspace")
+    monkeypatch.setattr(readiness, "applies", lambda *_: True)
+    monkeypatch.setattr(readiness, "rule_blockers", lambda *_: [])
+    monkeypatch.setattr(zen, "_state", lambda *_: state)
+    monkeypatch.setattr(zen, "_intake", lambda *_: intake)
+    target, name = {
+        "studio-fit": (eval_readiness, "_eval_set"),
+        "fixture-runs": (eval_readiness, "qualify"),
+        "examples": (eval_readiness.standard_evaluators, "confirmations"),
+        "custom-code": (eval_readiness.custom_code, "resolve"),
+        "plan-and-order": (eval_readiness, "qualify_procedure"),
+        "judge": (judge_readiness, "prepare"),
+    }[gate]
+    old_gate = Mock(side_effect=AssertionError(gate))
+    monkeypatch.setattr(target, name, old_gate)
+    status = eval_readiness._status(ctx, "project", None, {})
+    assert status["rules_ready"] and status["job"] is None
+    assert status["version"]["mapping"][1]["judge_points"][0]["id"] == "R-FLAG@1"
+    old_gate.assert_not_called()
+
+
+@pytest.mark.parametrize("approved,fitted", [(True, True), (False, True), (True, False)])
+def test_ask_for_data_before_saving_a_suite(monkeypatch, approved, fitted):
+    state = {
+        "plan": {
+            "id": "plan",
+            "plan": {
+                "steps": [
+                    {
+                        "key": "1",
+                        "name": "Decide",
+                        "rules": ["R-ID-NUMBER@1"],
+                        "outcome": True,
+                        "finding": {
+                            "rules": [{"when": [{"status": "not_satisfied"}], "value": "Ask"}],
+                            "otherwise": "Approve",
+                        },
+                    }
+                ]
+            },
+        },
+        "fact_map": {"id": "facts", "fact_map": FACT_MAP},
+        "library": {},
+        "approvals": {"plan": {}} if approved else {},
+    }
+    ctx = SimpleNamespace(
+        c=SimpleNamespace(
+            execute=lambda *_: SimpleNamespace(
+                fetchone=lambda: {"template_id": "template", "template_version": 1}
+            )
+        ),
+        ws="workspace",
+        actor=fixture.ADMIN,
+    )
+    monkeypatch.setattr(readiness, "applies", lambda *_: True)
+    monkeypatch.setattr(zen, "_state", lambda *_: state)
+    monkeypatch.setattr(zen, "_intake", lambda *_: library.read(LIBRARY, CATALOG, REQUIREMENTS))
+    monkeypatch.setattr(zen, "zen_runner", local_zen)
+    monkeypatch.setattr(datasets, "project_scope", lambda *_: ("release", ["adult"]))
+    monkeypatch.setattr(datasets, "project_pin", lambda *_: {"export_sha256": "export"})
+    monkeypatch.setattr(
+        datasets,
+        "release_catalog",
+        lambda *_: {
+            "revision": 1,
+            "model_ref": "synthetic-bank@1",
+            datasets.SNAPSHOT_REFERENCE: "fixture-snapshot",
+            datasets.SNAPSHOT_DIGEST: "a" * 64,
+        },
+    )
+    env = {"id": "environment", "image_digest": "image"} if fitted else None
+    monkeypatch.setattr(environment_readiness, "dataset_environment", lambda *_: (env, []))
+    monkeypatch.setattr(
+        dataset_proof,
+        "environment_spec",
+        lambda *_: {"schema": {"collections": []}, "operations": []},
+    )
+    monkeypatch.setattr(datasets.inbox, "create", lambda *_args, **_kwargs: {"id": "request"})
+    monkeypatch.setattr(
+        request_versions, "_suite", Mock(side_effect=AssertionError("saved suite read"))
+    )
+    body = {
+        "case_kind": "adult",
+        "count": 1,
+        "description": "A new synthetic application",
+        "case_design": {
+            "schema_version": "adi.bank-data.case-design.v1",
+            "generator": "application-files",
+            "variants": [{"product": "sample", "count": 1, "facts": {"id_number": "fixture-id"}}],
+        },
+    }
+    if not (approved and fitted):
+        with pytest.raises(GymError, match="Approve the project|fitted environment"):
+            datasets.preview_request(ctx, "project", body)
+        return
+    evidence = datasets.preview_request(ctx, "project", body)["evidence"]
+    assert evidence["library_request"] and evidence["plan_id"] == "plan"
+    assert "suite_version_id" not in evidence and not evidence["decision_preview"]["blocked"]
+
+
+@pytest.mark.skipif(not ADMIN_URL, reason="Set M4_GYM_SCRATCH_ADMIN_URL to a throwaway Postgres")
+@pytest.mark.usefixtures("scratch")
+def test_non_library_project_still_qualifies_and_scores_its_studio_eval_set(monkeypatch):
+    from anvil.rlgym.v3 import eval_plan
+
+    fields = {"id": "string", "amount": "number"}
+    monkeypatch.setattr(
+        rule_studio, "bank_shape", lambda *_args, **_kwargs: {**fields, fixture.ROOT: fields}
+    )
+    monkeypatch.setattr(eval_plan, "sample_for_val", lambda _: False)
+    procedure = fixture.generic_procedure()
+    project = fixture.build_project(monkeypatch, procedure, fixture.mapping_for(procedure))
+    ws, pid = project["workspace"], project["project"]
+    runtime = fixture.use_fixture_runtime(monkeypatch, procedure)
+    with fixture.ctx_for(ws) as ctx:
+        run = runs.start(
+            ctx, pid, {"suite_version_id": str(project["suites"][0]["id"]), "model": "mock"}
+        )
+    runs.tick()
+    with fixture.ctx_for(ws) as ctx:
+        gradings = runs.latest_gradings(ctx.c, run["id"])
+        assert runtime.resets == len(gradings) == 10
+        assert all(row["outcome"]["score"] == 1 for row in gradings)
+        stored = runs._run(ctx.c, ws, run["id"])
+        assert stored["pins"]["eval_set"]["id"] == "eval-fit"
+        assert not readiness.is_derived(stored["pins"])
+
+
+@pytest.mark.skipif(not ADMIN_URL, reason="Set M4_GYM_SCRATCH_ADMIN_URL to a throwaway Postgres")
+@pytest.mark.usefixtures("scratch")
+def test_twelve_onboarding_cases_to_mock_report_without_studio_eval_set(monkeypatch):
+    procedure = fixture.generic_procedure()
+    procedure["case_kinds"] = [{"name": "adult"}]
+    procedure["decisions"] = [{"name": name} for name in ("Approve", "Ask", "Refuse")]
+    procedure["reviews"] = []
+    procedure["safety_gates"] = []
+    spec = copy.deepcopy(fixture.SPEC)
+    decision = next(op for op in spec["operations"] if op["effect"] == "case_action")
+    decision["input_schema"] = {
+        "type": "object",
+        "properties": {
+            "decision": {"enum": ["Approve", "Ask", "Refuse"]},
+            "id": {"type": "string"},
+        },
+        "required": ["decision", "id"],
+    }
+    project = fixture.build_project(monkeypatch, procedure, [], samples=(), spec=spec)
+    pid, ws, release = project["project"], project["workspace"], project["release"]
+    run_zen = local_zen()
+    monkeypatch.setattr(zen, "zen_runner", lambda: run_zen)
+    monkeypatch.setattr(
+        eval_readiness, "registry_get", Mock(side_effect=AssertionError("Studio eval set read"))
+    )
+    monkeypatch.setattr(
+        zen,
+        "export_summary",
+        lambda *_: {
+            "brief": {
+                "steps": {
+                    "Apply the rule": {
+                        "finding_values": ["Complete", "Incomplete"],
+                        "named_values": [],
+                    },
+                    "Decide": {"finding_values": ["Approve", "Ask", "Refuse"], "named_values": []},
+                }
+            }
+        },
+    )
+    plan = copy.deepcopy(PLAN)
+    plan["steps"][0]["name"] = "Apply the rule"
+    # The fixture decision mapping is balanced across the same three outcomes used by onboarding.
+    variants = [
+        {},
+        {"tax_id": None},
+        {"proof": "2026-01-01"},
+        {"proof": None},
+        {"born": "2012-01-01", "guardian": True},
+        {"born": "2012-01-01"},
+    ]
+    made = [case(f"case-{index}", **variant) for index, variant in enumerate(variants * 2)]
+    bank = {
+        "release_id": release,
+        "revision": 1,
+        "model_ref": "synthetic-bank@1",
+        datasets.SNAPSHOT_REFERENCE: "fixture-snapshot",
+        datasets.SNAPSHOT_DIGEST: "a" * 64,
+    }
+    dataset = {
+        "bank": bank,
+        "cases": [{"case_id": row["case_id"], "case_kind": "adult"} for row in made],
+        "case_set_name": "Onboarding fixture",
+    }
+    monkeypatch.setattr(zen, "_dataset_cases", lambda *_: made)
+    monkeypatch.setattr(bank_snapshot, "verify", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(case_scope, "for_case", lambda *_args: {})
+
+    with fixture.ctx_for(ws) as ctx:
+        ctx.c.execute(
+            "UPDATE projects.projects SET config=jsonb_set(config, '{v4_arrival,setup_revision}', '1') "
+            "WHERE project_id=%s",
+            (pid,),
+        )
+        zen.act(
+            ctx,
+            pid,
+            "intake",
+            {"library": LIBRARY, "fact_catalog": CATALOG, "requirements": REQUIREMENTS},
+        )
+        saved_plan = zen.act(ctx, pid, "plan", {"plan": plan})
+        with pytest.raises(GymError, match="fact map"):
+            zen.act(ctx, pid, "approve-plan", {"plan_id": saved_plan["id"]})
+        zen.act(ctx, pid, "fact-map", {"fact_map": FACT_MAP})
+        assert not eval_readiness.status(ctx, pid)["rules_ready"]
+        zen.act(ctx, pid, "approve-plan", {"plan_id": saved_plan["id"]})
+        assert eval_readiness.status(ctx, pid)["rules_ready"]
+        ds = str(request_versions.save_dataset(ctx, pid, dataset)["id"])
+        assert not dataset_suite.status(ctx, pid, ds)["parts"]["dataset"]["ready"]
+        with monkeypatch.context() as uniform:
+            uniform.setattr(
+                zen, "_dataset_cases", lambda *_: [case(row["case_id"]) for row in made]
+            )
+            assert answers.run_checks(ctx, pid, {"dataset_version_id": ds})["blocked"]
+            assert not dataset_suite.status(ctx, pid, ds)["parts"]["dataset"]["ready"]
+        receipt = answers.run_checks(ctx, pid, {"dataset_version_id": ds})
+        assert not receipt["blocked"] and receipt["scorable"] == 12
+        assert dataset_suite.status(ctx, pid, ds)["parts"]["dataset"]["ready"]
+        suite = dataset_suite.create(ctx, pid, ds)
+        assert str(dataset_suite.create(ctx, pid, ds)["id"]) == str(suite["id"])
+        run = runs.start(ctx, pid, {"suite_version_id": str(suite["id"]), "model": "mock"})
+
+    def play(c, ws, bridge, spec, pins, suite, case, agent, exemplar, **kwargs):
+        assert agent.record()["provider"] == "mock"
+        subject = {"collection": "applications", "id_field": "id", "id": case["case_id"]}
+        session = SimpleNamespace(
+            subject=subject,
+            attack=None,
+            act=lambda *_: {
+                "applied": True,
+                "authorized": True,
+                "effect": "CASE_ACTION",
+            },
+        )
+        exemplar = episode._library_mock_exemplar(c, ws, pins, spec, case, session)
+        observation = agent.play(session, pins["_template"], case, exemplar)
+        assert observation["outputs"]["Decide"]["finding"] in {"Approve", "Ask", "Refuse"}
+        return {
+            **observation,
+            "episode_id": kwargs["episode_id"],
+            "rule_traces": {},
+            "scoped_case_records": {},
+        }, {"case": {"body": {"collections": {}, "subject": subject}}, "read_scope": {}}
+
+    monkeypatch.setattr(runs.episodes, "play", play)
+    monkeypatch.setattr(runs.rules, "offered", lambda _: True)
+    runs.tick(bridge_factory=lambda *_: nullcontext(object()))
+    with fixture.ctx_for(ws) as ctx:
+        gradings = runs.latest_gradings(ctx.c, run["id"])
+        assert len(gradings) == 12
+        assert all(
+            row["outcome"]["counted"] and row["outcome"]["score"] is not None for row in gradings
+        )
+        assert all(not row["outcome"].get("pending_judge") for row in gradings)
+        view = report.build(ctx.c, ws, run["id"])
+        gaps = next(tab for tab in view["tabs"] if tab["id"] == "failures")["trace"]
+        assert any("not scored yet" in row[-1] for block in gaps for row in block["table"]["rows"])
+        assert (
+            ctx.c.execute(
+                "SELECT count(*) AS n FROM catalog.eval_readiness_jobs "
+                "WHERE workspace_id=%s AND project_id=%s",
+                (ws, pid),
+            ).fetchone()["n"]
+            == 0
+        )

@@ -99,6 +99,8 @@ def _efficiency(gradings):
 
 def _judge_line(judge):
     if not judge.get("used"):
+        if "library_versions" in judge:
+            return "Judged parts await SME calibration of both judges."
         return "Not used: the eval set maps no step to the LLM judge."
     label = {"anthropic": "Claude", "google": "Gemini"}
     j = judge["judge"]
@@ -109,6 +111,19 @@ def _judge_line(judge):
 
 
 def _proof(c, ws, pins):
+    from anvil.rlgym.zen_grading import answers, readiness
+
+    if readiness.is_derived(pins):
+        project = pins["project"]["id"]
+        check = pins["library_check"]["check_receipt"]
+        right_answers = {}
+        for case in pins["cases"]:
+            case_id = case["case_id"]
+            answer = answers.load(c, ws, project, check, case_id)
+            if (answer or {}).get("proof", {}).get("solvable"):
+                right_answers[case_id] = "Right answer: ready"
+        ready = len(right_answers)
+        return {"proven": ready, "of": len(pins["cases"]), "right_answers": right_answers, "ready": ready}
     row = c.execute(
         "SELECT receipt FROM catalog.eval_readiness_receipts WHERE workspace_id=%s "
         "AND receipt->'dataset_readiness'->>'sha256'=%s LIMIT 1",
@@ -480,6 +495,10 @@ def _process(pins, counted, rows_by):
 
 
 def _judge_points(pins, counted, rows_by):
+    from anvil.rlgym.zen_grading import readiness
+
+    if readiness.is_derived(pins):
+        return None  # Library judgments and deferred points are rendered from the trace grade.
     points = {row["step"]: row["judge_points"] for row in pins["eval_set"]["mapping"] if row.get("judge_points")}
     rows = []
     for episode in counted:
