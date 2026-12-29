@@ -38,8 +38,8 @@ def validate(entries, plan, rules, write_tools=None):
         seen.add(identity)
 
 
-def obligations(entries, decision, rows):
-    """Resolve plan entries to answer IDs. The first tool labels the obligation in the answer."""
+def obligations(entries, decision, rows, *, excluded=None):
+    """Resolve plan entries to answer IDs. None means a required supporting rule did not apply."""
     applying = [row for row in rows if row["applies"]]
     action_rules = {row["rule"] for row in applying if row["kind"] == "action"}
     obligations = {}
@@ -47,9 +47,10 @@ def obligations(entries, decision, rows):
         triggers = {decision} if entry["trigger"] == "decision" else action_rules
         if entry["value"] not in triggers:
             continue
-        supporting = [row for row in applying if row["kind"] == "case" and row["rule"] in entry["supports"]]
-        complete = {row["rule"] for row in supporting} == set(entry["supports"])
-        rests_on = tuple(row["answer_evaluation"] for row in supporting) if complete else ()
+        supports = set(entry["supports"]).difference(excluded or ())
+        supporting = [row for row in applying if row["kind"] == "case" and row["rule"] in supports]
+        complete = {row["rule"] for row in supporting} == supports
+        rests_on = tuple(row["answer_evaluation"] for row in supporting) if complete else None
         tools = tuple(entry["tools"])
         # A decision and an applicable rule can name the same obligation.
         obligations.setdefault((frozenset(tools), rests_on), (tools, rests_on))

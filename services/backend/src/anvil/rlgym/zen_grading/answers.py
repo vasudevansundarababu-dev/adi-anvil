@@ -103,7 +103,7 @@ def _decision_support(outcome, details, rows, exp, rules):
     return [row["answer_evaluation"] for row, _ in rows]
 
 
-def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins):
+def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins, *, excluded=None):
     """Project a single evaluation into the case-answer contract without another case-table run."""
     case_id = case["case_id"]
     parties = _parties(case, fmap)
@@ -191,9 +191,9 @@ def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins):
     ]
     if mapping:
         required_actions = []
-        for tools, ids in action_map.obligations(mapping, decision, rows):
-            required_actions.append({"action": tools[0], "rests_on": list(ids)})
-            if not ids:
+        for tools, ids in action_map.obligations(mapping, decision, rows, excluded=excluded):
+            required_actions.append({"action": tools[0], "rests_on": list(ids or ())})
+            if ids is None:
                 reasons.append(f"{tools[0]}: the eval plan's supporting rules did not all apply.")
     return {
         "schema": SCHEMA,
@@ -218,6 +218,7 @@ def _party_rule_statuses(intake, plan, fmap, run_zen, unmapped):
         return None
     rules = {rule.key: rule for rule in intake.rules}
     scope = service._status_scope(intake, plan, fmap)
+    excluded = service.known_gap_rules(intake, fmap)
     only = {
         "steps": [
             {
@@ -241,6 +242,7 @@ def _party_rule_statuses(intake, plan, fmap, run_zen, unmapped):
             with_episode=False,
             unmapped=set(unmapped),
             party_details=details,
+            excluded=excluded,
         )
         for item in items:
             case_id = item["case_id"]
@@ -253,6 +255,7 @@ def _party_rule_statuses(intake, plan, fmap, run_zen, unmapped):
                     for entry in details[case_id][key]
                     if entry["party"] == index
                 }
+                statuses.update({key: whole[key] for key in scope if key in excluded})
                 scopes.append((party, statuses))
             for target, statuses in scopes:
                 for fact, entry in entries.items():
@@ -266,7 +269,7 @@ def _party_rule_statuses(intake, plan, fmap, run_zen, unmapped):
     return resolve
 
 
-def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None):
+def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None, *, excluded=None):
     """Dataset-check hook. Keep per-party values out of the ordinary check receipt."""
     from anvil.rlgym.zen_grading import service
 
@@ -319,6 +322,7 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None)
         many=intake.many,
         unmapped=set(unmapped),
         party_details=details,
+        excluded=excluded,
     )
     if details is not None:
         keys = dict.fromkeys(
@@ -340,6 +344,7 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None)
                 exp[case_id],
                 details[case_id],
                 rule_pins,
+                excluded=excluded,
             )
             if case_id in model_pins:
                 batch.documents[case_id]["pins"]["link_model"] = model_pins[case_id]

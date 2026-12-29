@@ -53,7 +53,7 @@ type RuleLine = {
   table?: { content: { inputs: { id: string; name: string }[]; rules: Record<string, string>[]; outputs: { id: string }[] } };
 };
 type FactLine = { fact: string; label: string; availability: string; type: string; rules: number;
-  source: Record<string, unknown> | null; group: 'mapped' | 'needs_canonical_field' | 'run' };
+  source: Record<string, unknown> | null; group: 'mapped' | 'needs_canonical_field' | 'known_gap' | 'run'; reason?: string };
 type ScenarioFact = { id: string; type: string; label: string | null; allowed_values: (string | number | boolean)[] | null };
 type CoverageLine = { rule: string; row: number; status: string; when: string[]; cases: Record<string, number>; total: number };
 type CheckReceipt = {
@@ -595,22 +595,26 @@ function FactsView({ s, admin, busy, act }: ViewProps) {
   const [fmap, setFmap] = useState<unknown>(null);
   const facts = s.facts ?? [];
   const count = (g: string) => facts.filter((f) => f.group === g).length;
-  const label = { mapped: 'Mapped to a bank field', needs_canonical_field: 'Needs a canonical-model field', run: 'Read from the run' };
+  const label = { mapped: 'Mapped to a bank field', needs_canonical_field: 'Needs a canonical-model field', known_gap: 'Known gap', run: 'Read from the run' };
+  const look: Record<string, StatusLook> = {
+    [label.mapped]: 'good', [label.needs_canonical_field]: 'problem',
+    [label.known_gap]: 'proposed', [label.run]: 'proposed',
+  };
   const named = Object.entries(s.export?.brief?.steps ?? {}).flatMap(([step, b]) => b.named_values.map((n) => ({ ...n, step })));
   return <>
-    <p>{count('mapped')} mapped to a bank field · {count('needs_canonical_field')} need a canonical-model field · {count('run')} read from the run</p>
+    <p>{count('mapped')} mapped to a bank field · {count('needs_canonical_field')} need a canonical-model field · {count('known_gap')} known gaps · {count('run')} read from the run</p>
     {s.blockers?.some((b) => b.name === 'Fact map')
-      ? <Message kind="error" title={`Make evals ready is blocked: ${s.blockers.filter((b) => b.name === 'Fact map').length} case facts unmapped`} />
-      : s.library ? <Message kind="information" title="Every case fact the rules use has a source." /> : null}
+      ? <Message kind="error" title="Fact map issues block Make evals ready." />
+      : s.library && !count('known_gap') ? <Message kind="information" title="Every case fact the rules use has a source." /> : null}
     <Table title="Facts the rules use" emptyText="No library yet."
       rows={facts.map((f) => ({ id: f.fact, values: { fact: f.fact, label: f.label, group: label[f.group],
-        rules: f.rules, source: f.source ? `${String(f.source.from)}${f.source.path ? `: ${String(f.source.path)}` : ''}${f.source.method ? `: ${String(f.source.method)}` : ''}` : 'not mapped yet' } }))}
+        rules: f.rules, source: f.source ? `${String(f.source.from)}${f.source.path ? `: ${String(f.source.path)}` : ''}${f.source.method ? `: ${String(f.source.method)}` : ''}` : f.reason ?? 'not mapped yet' } }))}
       columns={[{ id: 'fact', label: 'Fact', searchable: true }, { id: 'label', label: 'Label', searchable: true },
-        { id: 'group', label: 'Where it comes from' }, { id: 'rules', label: 'Rules', number: true }, { id: 'source', label: 'Source' }]}
+        { id: 'group', label: 'Where it comes from' }, { id: 'rules', label: 'Rules', number: true }, { id: 'source', label: 'Source or gap reason' }]}
       filters={[{ columnId: 'group', label: 'Where it comes from', options: Object.values(label) }]}
       draw={(row, column) => column.id === 'group'
-        ? <StatusPill look={row.values.group === label.needs_canonical_field ? 'problem' : row.values.group === label.run ? 'proposed' : 'good'}>{String(row.values.group)}</StatusPill> : undefined}
-      note="A run fact with no source leaves its rule not scored; it is listed here and does not block." />
+        ? <StatusPill look={look[String(row.values.group)]}>{String(row.values.group)}</StatusPill> : undefined}
+      note="Known gaps and unsourced run facts leave their rules out of scoring. A case fact without a source or a saved reason blocks Make evals ready." />
     {named.length > 0 && <Table title="Named values in the Setup brief" emptyText="None."
       rows={named.map((n, k) => ({ id: String(k), values: { name: n.name, value: `${String(n.value)}${n.unit ? ` ${n.unit}` : ''}`, step: n.step, source: n.source } }))}
       columns={[{ id: 'name', label: 'Named value', searchable: true }, { id: 'value', label: 'Value' },
