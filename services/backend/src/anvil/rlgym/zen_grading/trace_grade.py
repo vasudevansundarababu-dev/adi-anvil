@@ -733,3 +733,51 @@ def roll_up(graded, plan, *, case_kind=None, critical_failures=(), efficiency=No
         )
     }
     return rolled
+
+
+# --- from a played episode --------------------------------------------------------------------------------------
+
+
+def episode_from_trace(trace, records_by_step, plan, *, episode_id=None):
+    """The episode the grader reads, from the run's trace and the agent's step records.
+
+    Actions are the applied write-tool calls, with the optional `evaluation_ids` and `items` of their arguments
+    (contract section 5). The decision is the outcome step's finding; the ids it rests on are that record's
+    `evaluation_ids`, else those of the applied write-tool call whose `decision` argument is that finding."""
+    trace = trace or {}
+    actions = []
+    for call in trace.get("actions") or []:
+        if call.get("applied", True) is False:
+            continue
+        arguments = call.get("arguments") or {}
+        actions.append(
+            {
+                "action": call.get("operation_id"),
+                "evaluation_ids": list(arguments.get("evaluation_ids") or []),
+                "items": list(arguments.get("items") or []),
+                "decision": arguments.get("decision"),
+            }
+        )
+    outcome = next((str(s["key"]) for s in plan["steps"] if s.get("outcome")), None)
+    record = (records_by_step or {}).get(outcome) or {}
+    given = record.get("finding")
+    ids = record.get("evaluation_ids")
+    if not ids and given is not None:
+        ids = next((a["evaluation_ids"] for a in actions if a["decision"] == given), [])
+    return {
+        "episode_id": episode_id or trace.get("episode_id"),
+        "actions": [{k: v for k, v in a.items() if k != "decision"} for a in actions],
+        "decision": {"decision": given, "evaluation_ids": list(ids or [])},
+        "timing": trace.get("timing") or {},
+        "refused_calls": trace.get("refused_rule_calls", 0),
+    }
+
+
+def case_inputs(answer):
+    """The whole-case true values the answer holds (rules about the case, not one party), for episode facts that
+    read case facts. Party values stay on each party's row."""
+    out = {}
+    for row in answer["rules"]:
+        if _party_role(row.get("party")) == "case":
+            out.update(row.get("expected_inputs") or {})
+    return out
