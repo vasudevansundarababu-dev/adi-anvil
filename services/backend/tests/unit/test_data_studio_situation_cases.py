@@ -27,7 +27,7 @@ from anvil.rlgym.catalog import (
 from anvil.rlgym.catalog import situation_cases as SC
 from anvil.rlgym.common import Actor, Ctx, GymError
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.zen_grading import service
+from anvil.rlgym.zen_grading import scenario, service
 
 HERE = Path(__file__).resolve().parents[1] / "fixtures" / "studio-fact-maps"
 CATALOG = {item["id"]: item for item in json.loads((HERE / "fact-catalog.json").read_text())["facts"]}
@@ -166,6 +166,23 @@ def test_an_smes_date_range_is_spread_one_date_per_case():
     assert all(s["cases"] == 1 and s["facts"][1]["value"] == "teen_joint" for s in out)
     assert SC.studio_situations(facts, 1)[0]["facts"][0]["value"] == "2009-01-16"
     assert SC.studio_situations(SSN, 5) == [{"facts": SSN, "cases": 5}]
+
+
+def test_catalog_cardinality_controls_situation_lists_without_rewriting_the_input():
+    catalog = {
+        "regions": {"type": "text", "cardinality": "many", "allowed_values": ["north", "south"]},
+        "levels": {"type": "number", "cardinality": "many"},
+        "active": {"type": "boolean", "cardinality": "one"},
+    }
+    facts = [{"fact": "regions", "value": "north", "party": 0},
+             {"fact": "levels", "value": [1, 2]}, {"fact": "active", "value": False}]
+    assert [scenario._typed(item["value"], catalog[item["fact"]]) for item in facts] == [["north"], [1, 2], False]
+    assert SC.studio_situations(facts, 2, catalog=catalog, party_scope=True) == [
+        {"facts": [{**facts[0], "value": ["north"]}, *facts[1:]], "cases": 2},
+    ]
+    assert facts[0]["value"] == "north"
+    with pytest.raises(scenario.ScenarioError, match="allowed values"):
+        scenario._typed(["north", "invalid"], catalog["regions"])
 
 
 def test_snapshot_project_cannot_use_a_new_or_saved_legacy_situation(gym):

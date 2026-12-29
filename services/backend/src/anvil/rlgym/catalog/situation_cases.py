@@ -65,12 +65,14 @@ def check_situation(situation, count):
                     f"{item['fact']}: a date range is {{from, to}}, two dates (YYYY-MM-DD), from not after to")
 
 
-def studio_situations(facts, cases, *, party_scope=False):
+def studio_situations(facts, cases, *, party_scope=False, catalog=None):
     """The situation as Studio takes it: one situation, or one per case when a date fact is a range."""
     def input_for(item, index):
         value = item["value"]
         if isinstance(value, dict):
             value = _spread(value, cases, index)
+        if catalog and catalog.get(item["fact"], {}).get("cardinality") == "many" and not isinstance(value, list):
+            value = [value]
         scope = {"party": item["party"]} if party_scope and "party" in item else {}
         return {"fact": item["fact"], "value": value, **scope}
 
@@ -117,7 +119,7 @@ def preview(fact_map, catalog, situation):
     sent = studio_catalog(fact_map, catalog)
     body = {
         "model": fact_map["model"],
-        "situations": studio_situations(situation["facts"], situation["cases"]),
+        "situations": studio_situations(situation["facts"], situation["cases"], catalog=sent),
         "fact_map": fact_map,
         "catalog": sent,
         "catalog_sha256": jcs_sha256(sent),
@@ -158,7 +160,7 @@ def snapshot_preview(bank, release, kind, fact_map, catalog, situation):
         require(not datasets.PERSONAL_IDENTIFIER.search(str(item["value"])), "VALIDATION_FAILED",
                 f"Provide a synthetic value for {fact}.")
         scoped.append({**item, **({"party": party} if party is not None else {})})
-    situations = studio_situations(scoped, situation["cases"], party_scope=True)
+    situations = studio_situations(scoped, situation["cases"], party_scope=True, catalog=catalog)
     variants = []
     for variant in situations:
         checks = [request_versions._forecast_checks(

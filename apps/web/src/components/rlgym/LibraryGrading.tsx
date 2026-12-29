@@ -34,7 +34,8 @@ type NamedValue = { name: string; value: unknown; unit: string; source: string }
 type BriefStep = { meaning: string; finding_values: string[]; named_values: NamedValue[]; not_in_sop: boolean };
 type Step = { key: string; name?: string; rules: string[]; finding: Finding; outcome?: boolean; asks?: string | null;
   graded: number; judged: number; no_rules: boolean; brief?: BriefStep | null; values_not_in_brief?: string[] };
-type FactValue = string | number | boolean | { from: string; to: string };
+type ScalarFactValue = string | number | boolean;
+type FactValue = ScalarFactValue | ScalarFactValue[] | { from: string; to: string };
 type ExportRequest = { task_id: string | null; situation: number | null; facts: { fact: string; value: FactValue }[];
   cases: number; problems?: string[]; sent?: boolean };
 type ExportIntake = { arrived: string | null; taken: string | null; current?: boolean; by?: string; at?: string;
@@ -56,7 +57,8 @@ type RuleLine = {
 };
 type FactLine = { fact: string; label: string; availability: string; type: string; rules: number;
   source: Record<string, unknown> | null; group: 'mapped' | 'needs_canonical_field' | 'known_gap' | 'run'; reason?: string };
-type ScenarioFact = { id: string; type: string; label: string | null; allowed_values: (string | number | boolean)[] | null };
+type ScenarioFact = { id: string; type: string; label: string | null; allowed_values: ScalarFactValue[] | null;
+  cardinality?: 'one' | 'many' | null };
 type CoverageLine = { rule: string; row: number; status: string; when: string[]; cases: Record<string, number>; total: number };
 type CheckReceipt = {
   dataset_version_id: string; case_kinds: string[]; plan_version: number;
@@ -654,19 +656,20 @@ function FactsView({ s, admin, busy, act }: ViewProps) {
   </>;
 }
 
-type Proposed = { fact: string; label: string; value: string | number | boolean; quote: string };
+type Proposed = { fact: string; label: string; value: FactValue; quote: string };
 type Situation = { facts: { fact: string; value: FactValue }[]; cases: number; case_kind: string; scenario_id?: string;
   source?: 'authoring'; task_id?: string | null };
 
-function ValueControl({ id, fact, value, onChange }: { id: string; fact?: ScenarioFact; value: string | number | boolean;
-  onChange: (v: string | number | boolean) => void }) {
+function ValueControl({ id, fact, value, onChange }: { id: string; fact?: ScenarioFact; value: FactValue;
+  onChange: (v: ScalarFactValue) => void }) {
   if (!fact) return null;
-  if (fact.type === 'boolean') return <PickList id={id} label="Value" value={value === true ? 'yes' : value === false ? 'no' : ''}
+  const selected = Array.isArray(value) ? value[0] : typeof value === 'object' ? value.from : value;
+  if (fact.type === 'boolean') return <PickList id={id} label="Value" value={selected === true ? 'yes' : selected === false ? 'no' : ''}
     onChange={(v) => onChange(v === 'yes')} choices={[{ value: 'yes', label: 'yes' }, { value: 'no', label: 'no' }]} />;
-  if (fact.type === 'number') return <NumberBox id={id} label="Value" value={String(value ?? '')} onChange={(v) => onChange(Number(v))} />;
-  if (fact.allowed_values?.length) return <PickList id={id} label="Value" value={String(value ?? '')} onChange={onChange}
+  if (fact.type === 'number') return <NumberBox id={id} label="Value" value={String(selected ?? '')} onChange={(v) => onChange(Number(v))} />;
+  if (fact.allowed_values?.length) return <PickList id={id} label="Value" value={String(selected ?? '')} onChange={onChange}
     choices={fact.allowed_values.map((v) => ({ value: String(v), label: String(v).replace(/_/g, ' ') }))} />;
-  return <TextBox id={id} label="Value" value={String(value ?? '')} onChange={onChange} />;
+  return <TextBox id={id} label="Value" value={String(selected ?? '')} onChange={onChange} />;
 }
 
 function SolvabilityView({ s, admin, busy, act }: ViewProps) {
@@ -737,7 +740,7 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
       <p>Proposed by {proposal.model?.model ?? 'the in-app model'}{proposal.model?.route === 'mock' ? ' (a local mock, not a real model)' : ''}. Judge each fact.</p>
       {proposal.facts.length === 0 && <Message kind="information" title="No case-model facts recognised. Name documents, the account type or the channel, or build the situation by hand." />}
       {proposal.facts.map((p, i) => <JudgementControl key={`${p.fact}-${i}`} id={`scenario-${i}`} what={p.label}
-        value={String(values[i] ?? p.value)} source={`From your words: “${p.quote}”`} proposed
+        value={valueText(values[i] ?? p.value)} source={`From your words: “${p.quote}”`} proposed
         judgement={judged[i] ?? { choice: '', reason: '' }} onJudge={(j) => setJudged({ ...judged, [i]: j })}
         changeField={<ValueControl id={`scenario-value-${i}`} fact={byId[p.fact]} value={values[i] ?? p.value}
           onChange={(v) => setValues({ ...values, [i]: v })} />}
@@ -754,8 +757,7 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
     </>}
     {(s.export_requests ?? []).length > 0 && <Table title="Data requests from Authoring (the SME's)" emptyText="None."
       rows={(s.export_requests ?? []).map((r, k) => ({ id: String(k), values: {
-        facts: r.facts.map((f) => `${(byId[f.fact]?.label ?? f.fact).replace(/[.]$/, '')}: ${f.value === true ? 'yes' : f.value === false ? 'no'
-          : typeof f.value === 'object' ? `from ${f.value.from} to ${f.value.to}` : String(f.value)}`).join('; '),
+        facts: r.facts.map((f) => `${(byId[f.fact]?.label ?? f.fact).replace(/[.]$/, '')}: ${valueText(f.value)}`).join('; '),
         cases: r.cases, state: r.sent ? 'Sent to Data Studio' : r.problems?.length ? r.problems.join('; ') : 'Not sent yet' } }))}
       columns={[{ id: 'facts', label: 'Situation', searchable: true }, { id: 'cases', label: 'Cases', number: true },
         { id: 'state', label: 'State' }]}
@@ -782,12 +784,18 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
       onRemove={() => setSituations(situations.filter((_, k) => k !== si))} />)}
     {admin && <div className="actions"><Button look="main"
       disabled={busy || !situations.length || situations.some((x) => !x.facts.length)}
-      onClick={async () => { if (await act('send-data-request', { situations })) setSituations([]); }}>
+      onClick={async () => {
+        const typed = situations.map((sit) => ({ ...sit, facts: sit.facts.map((entry) => (
+          byId[entry.fact]?.cardinality === 'many' && typeof entry.value !== 'object'
+            ? { ...entry, value: [entry.value] } : entry
+        )) }));
+        if (await act('send-data-request', { situations: typed })) setSituations([]);
+      }}>
       Send data request ({situations.reduce((a, x) => a + x.cases, 0)} cases)</Button></div>}
   </>;
 }
 
-const valueText = (v: FactValue) => (v === true ? 'yes' : v === false ? 'no'
+const valueText = (v: FactValue): string => (Array.isArray(v) ? v.map(valueText).join(', ') : v === true ? 'yes' : v === false ? 'no'
   : typeof v === 'object' ? `from ${v.from} to ${v.to}` : String(v));
 
 function SituationEditor({ n, situation, facts, onChange, onRemove }: { n: number; situation: Situation; facts: ScenarioFact[];
