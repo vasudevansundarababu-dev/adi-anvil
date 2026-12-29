@@ -708,7 +708,7 @@ def _save_fact_map(ctx, project, body, brief=False):
             "Send the fact map.")
     if brief is False:
         brief = (export_summary(ctx.c, ctx.ws, project) or {}).get("brief")
-    fmap, filled = fill_from_brief(fmap, brief, _intake(state["library"]).catalog)
+    fmap, filled, setup_sources = fill_from_brief(fmap, brief, _intake(state["library"]).catalog)
     problems = facts.check_map(fmap, _intake(state["library"]).catalog, _intake(state["library"]).derived)
     require(not problems, "VALIDATION_FAILED", "; ".join(f"{p['fact']}: {p['problem']}" for p in problems[:5]))
     row = ctx.c.execute(
@@ -716,7 +716,11 @@ def _save_fact_map(ctx, project, body, brief=False):
            VALUES (%s,%s,%s,%s,%s,%s) RETURNING id""",
         (ctx.ws, project, Jsonb(fmap), jcs_sha256(fmap), ctx.actor.id, ctx.actor.name),
     ).fetchone()
-    audit(ctx.c, ctx.ws, ctx.actor, "zen_fact_map.save", project)
+    details = None
+    if setup_sources:
+        details = {"fact_map_id": str(row["id"]), "setup_brief_revision": brief.get("revision"),
+                   "setup_brief_sha256": brief.get("sha256"), "setup_sources": setup_sources}
+    audit(ctx.c, ctx.ws, ctx.actor, "zen_fact_map.save", project, details=details)
     return {"id": str(row["id"]), "from_setup_brief": filled}
 
 
@@ -1058,29 +1062,66 @@ def finding_values_not_in_brief(step, brief):
     return [v for v in dict.fromkeys(used) if v is not None and v not in allowed]
 
 
+def _brief_value(named, name, path):
+    require(isinstance(name, str) and name.strip(), "VALIDATION_FAILED", f"{path}: give the Setup brief value's name.")
+    item = named.get(name)
+    require(item, "VALIDATION_FAILED", f"{path}: the Setup brief has no named value '{name}'.")
+    return item
+
+
+def _brief_source(item):
+    return f"Setup brief: {item['name']}" + (f" ({item['unit']})" if item["unit"] else "")
+
+
+def _setup_value(value):
+    """Keep native brief values and read explicit JSON numbers, booleans, arrays and objects from text."""
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+            # The fact map is canonical JSON. Keep text that does not represent a finite JSON value.
+            json.dumps(decoded, allow_nan=False)
+        except (ValueError, RecursionError):
+            return value
+        if isinstance(decoded, (bool, int, float, list, dict)):
+            return decoded
+    return value
+
+
 def fill_from_brief(fmap, brief, catalog):
-    """A `setup` entry may name a value of the Setup brief ({"from": "setup", "named": "<name>"}); its value is
-    copied from the brief when the map is saved. The brief's time zone goes into the calendar when the map has none."""
+    """Resolve named references in facts and the Setup block before saving the map.
+
+    Facts use their catalog type. The Setup block has no catalog type, so it uses the brief's native or JSON value.
+    The brief's time zone goes into the calendar when the map has none.
+    """
     fmap = copy.deepcopy(fmap)
     filled = []
     named = {v["name"]: v for s in ((brief or {}).get("steps") or {}).values() for v in s["named_values"]}
     for fact_id, entry in fmap["facts"].items():
         if not (isinstance(entry, dict) and entry.get("from") == "setup" and "named" in entry and "value" not in entry):
             continue
-        item = named.get(entry["named"])
-        require(item, "VALIDATION_FAILED", f"{fact_id}: the Setup brief has no named value '{entry['named']}'.")
+        item = _brief_value(named, entry["named"], fact_id)
         require(fact_id in catalog, "VALIDATION_FAILED", f"{fact_id}: not a fact in the catalog.")
         try:
             entry["value"] = scenario._typed(item["value"], catalog[fact_id])
         except scenario.ScenarioError as error:
             raise GymError("VALIDATION_FAILED", f"{fact_id}: the Setup brief's '{item['name']}' is {error}.") from error
-        entry.setdefault("source", f"Setup brief: {item['name']}" + (f" ({item['unit']})" if item["unit"] else ""))
+        entry.setdefault("source", _brief_source(item))
         filled.append(fact_id)
+    setup_sources = {}
+    setup = fmap.get("setup")
+    if isinstance(setup, dict):
+        for key, entry in setup.items():
+            if isinstance(entry, dict) and entry.keys() == {"named"}:
+                path = f"setup.{key}"
+                item = _brief_value(named, entry["named"], path)
+                setup[key] = _setup_value(copy.deepcopy(item["value"]))
+                setup_sources[key] = _brief_source(item)
+                filled.append(path)
     zone = (brief or {}).get("time_zone")
     if zone and not (fmap.get("calendar") or {}).get("time_zone"):
         fmap["calendar"] = {**(fmap.get("calendar") or {}), "time_zone": zone}
         filled.append("calendar.time_zone")
-    return fmap, filled
+    return fmap, filled, setup_sources
 
 
 def _request_problems(item, intake, rule_keys):
@@ -1246,9 +1287,10 @@ def _fact_map_from_export(ctx, project, item, brief):
     if made_for and made_for != jcs_sha256(studio_catalog(fmap, catalog)):
         return {"saved": False, "message": f"The export's fact map was made for catalog {made_for[:12]}…, not the "
                                            "library's; it was not saved."}
-    if state["fact_map"] and state["fact_map"]["fact_map"] == fill_from_brief(fmap, brief, catalog)[0]:
-        return {"saved": False, "unchanged": True, "sha256": item["sha256"]}
     try:
+        if (state["fact_map"] and isinstance(fmap.get("facts"), dict)
+                and state["fact_map"]["fact_map"] == fill_from_brief(fmap, brief, catalog)[0]):
+            return {"saved": False, "unchanged": True, "sha256": item["sha256"]}
         with ctx.c.transaction():
             saved = _save_fact_map(ctx, project, {"fact_map": fmap}, brief=brief)
     except GymError as error:
