@@ -1979,11 +1979,14 @@ def read_run_case(c, ws, suite_version_id, bridge, generation, scope):
 
 def pinned_answer(ctx, run, pin, episode, transcript):
     """The case's answer and the episode's rule traces, when the episode kept traces (rule.run) and the suite's
-    check receipt saved an answer for the case; else (None, None) and the episode is graded as before. The answer
-    is read through answers.load, which verifies its digest."""
+    check receipt saved an answer for the case; else (None, None) and the episode is graded as before. Traces are
+    the rule service's own shape ({evaluation_id: trace}, as `traces()` returns and step 5 seals) or a list. The
+    answer is read through answers.load, which verifies its digest."""
     from anvil.rlgym.zen_grading import answers
 
     traces = (transcript or {}).get("rule_traces")
+    if isinstance(traces, dict):  # the rule service's own shape: {evaluation_id: trace}
+        traces = list(traces.values())
     if not isinstance(traces, list) or not pin.get("check_receipt"):
         return None, None
     answer = answers.load(ctx.c, ctx.ws, run["project_id"], pin["check_receipt"], episode["case_id"])

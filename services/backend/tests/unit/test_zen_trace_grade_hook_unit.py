@@ -253,3 +253,45 @@ def test_answer_made_by_lane_3_grades_a_correct_agent_in_full(monkeypatch):
     )
     assert rolled["graded_by"] == trace_grade.SCHEMA
     assert rolled["outcome"]["passed"] is True and rolled["score"] == 1
+
+
+def test_rule_traces_sealed_as_the_rule_service_dict_are_graded():
+    """Step 5 seals the rule service's traces() as they come: a dict keyed by evaluation id."""
+    ans, traces, trace, records = played()
+    sealed = {t["evaluation_id"]: t for t in traces}
+    connection = Rows(ans)
+    got_answer, got_traces = service.pinned_answer(
+        ctx_for(connection),
+        {"project_id": "p"},
+        {"check_receipt": "r"},
+        {"case_id": "C"},
+        {"rule_traces": sealed},
+    )
+    assert got_answer == ans and got_traces == traces and connection.reads == 1
+    intake = library.read(LIBRARY, CATALOG, REQUIREMENTS)
+    rolled = service.grade_episode(
+        intake,
+        PLAN,
+        FACT_MAP,
+        {"case_id": "C", "case_kind": "adult", "records": {}},
+        records,
+        trace,
+        NoZen(),
+        judge=lambda *a, **k: 1.0,
+        answer=got_answer,
+        rule_traces=got_traces,
+    )
+    assert rolled["graded_by"] == trace_grade.SCHEMA and rolled["score"] == 1
+
+
+def test_sealed_but_empty_traces_are_still_graded_from_traces():
+    """An episode that kept traces but ran no rule is graded from traces: every rule is missing."""
+    ans, _, _, _ = played()
+    got = service.pinned_answer(
+        ctx_for(Rows(ans)),
+        {"project_id": "p"},
+        {"check_receipt": "r"},
+        {"case_id": "C"},
+        {"rule_traces": {}},
+    )
+    assert got == (ans, [])
