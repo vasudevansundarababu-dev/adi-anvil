@@ -138,6 +138,25 @@ def _unmapped(intake, plan, fmap):
     return facts.unmapped(fmap or {"facts": {}}, sorted(needed_facts(intake, plan, fmap)), intake.derived)
 
 
+def known_gap_rules(intake, fmap):
+    """Rules that read a documented bank gap, including through a library definition."""
+    mapped = set(fmap.get("facts") or {})
+    result = {}
+    for rule in intake.rules:
+        dependencies = set(rule.facts)
+        for fact in rule.facts:
+            dependencies.update(_derived_deps(intake, fact, mapped=mapped))
+        gaps = {
+            fact: reason
+            for fact in facts.unmapped(fmap, sorted(dependencies), intake.derived)
+            if intake.catalog[fact]["availability"] == "case_data"
+            and (reason := facts.gap_reason(fmap, fact))
+        }
+        if gaps:
+            result[rule.key] = gaps
+    return result
+
+
 def blockers(c, ws, project, with_judge=True):
     """Why Make evals ready must wait (None when the project grades no library rules)."""
     state = _state(c, ws, project)
@@ -155,27 +174,26 @@ def blockers(c, ws, project, with_judge=True):
     work += [{"name": "Sort", "status": "Blocked", "gap": gap} for gap in sort_check(state)["problems"]]
     intake = _intake(state["library"])
     plan = state["plan"]["plan"] if state["plan"] else None
+    fmap = state["fact_map"]["fact_map"] if state["fact_map"] else {"facts": {}}
     if plan:
         brief = (export_summary(c, ws, project) or {}).get("brief")
         work += [{"name": "Eval plan", "status": "Blocked", "gap": gap} for gap in finding_problems(plan, brief)]
         if with_judge:
             names = {str(s["key"]): s.get("name") or str(s["key"]) for s in plan["steps"]}
-            for key, points in judged_points(plan, {r.key: r for r in intake.rules}).items():
+            excluded = known_gap_rules(intake, fmap)
+            for key, points in judged_points(plan, {r.key: r for r in intake.rules if r.key not in excluded}).items():
                 if calibrated_version(c, ws, project, names[key], points) is None:
                     work.append({"name": "Judge calibration", "status": "Blocked", "gap": (
                         f"Step {key} ({names[key]}): the judged parts of {', '.join(p['id'] for p in points)} need the "
                         "SME's calibration of both judges. Make evals ready sends them for labelling.")})
-    fmap = state["fact_map"]["fact_map"] if state["fact_map"] else {"facts": {}}
     needed = needed_facts(intake, plan, fmap)
     for fact in facts.unmapped(fmap, sorted(needed), intake.derived):
-        if intake.catalog[fact]["availability"] != "case_data":
-            continue  # read from the run: a rule whose run fact has no source is not scored, and is listed
+        if intake.catalog[fact]["availability"] != "case_data" or facts.gap_reason(fmap, fact):
+            continue
         rules = needed[fact]
-        why = ((fmap.get("not_mapped") or {}).get(fact) or {}).get("reason")
         work.append({"name": "Fact map", "field": fact, "status": "Blocked",
                      "gap": f"Case fact {fact} has no source in the fact map (needs a canonical-model field); "
-                            f"{len(rules)} rule(s) need it, e.g. {', '.join(rules[:3])}."
-                            + (f" The map says: {why}" if why else "")})
+                            f"{len(rules)} rule(s) need it, e.g. {', '.join(rules[:3])}."})
     for item in facts.check_map(fmap, intake.catalog, intake.derived):
         work.append({"name": "Fact map", "field": item["fact"], "status": "Blocked", "gap": item["problem"]})
     return work
@@ -305,10 +323,13 @@ def status(ctx, project):
             {"from": "library definition", "rule": intake.derived[f]["defined_by"].get("rule_id")}
             if f in intake.derived else None)
         evidence = intake.catalog[f]["availability"] == "episode_evidence"
+        reason = facts.gap_reason(fmap, f) if not source and not evidence else None
         fact_lines.append({
             "fact": f, "label": intake.catalog[f].get("label") or f, "availability": intake.catalog[f]["availability"],
             "type": intake.catalog[f]["type"], "rules": len(needed[f]), "source": source,
-            "group": "run" if evidence else ("mapped" if source else "needs_canonical_field")})
+            "group": "run" if evidence else ("mapped" if source else
+                                            "known_gap" if reason else "needs_canonical_field"),
+            **({"reason": reason} if reason else {})})
     check = _latest(ctx.c, ctx.ws, "zen_check_receipts", project)
     version = state["plan"]["version"] if state["plan"] else None
     first_version = ctx.c.execute(
@@ -765,12 +786,13 @@ def rule_status_facts(intake, plan, fmap, run_zen, unmapped=frozenset()):
         return None
     scope = _status_scope(intake, plan, fmap)
     rules = {r.key: r for r in intake.rules}
+    excluded = known_gap_rules(intake, fmap)
     only = {"steps": [{"key": "rule-statuses", "rules": scope, "finding": {"rules": [], "otherwise": None},
                        "outcome": True}]}
 
     def apply(items):
         exp = grader.expected(only, rules, intake.catalog, items, run_zen, many=intake.many, with_episode=False,
-                              unmapped=set(unmapped))
+                              unmapped=set(unmapped), excluded=excluded)
         for item in items:
             statuses = {k: v["status"] for k, v in exp[item["case_id"]]["rules"].items()}
             for fact, entry in entries.items():
@@ -834,12 +856,13 @@ def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CO
     """Solvability, row coverage and the constant-answer check for a list of cases (pure but for ZEN)."""
     rules = {r.key: r for r in intake.rules}
     unmapped = _unmapped(intake, plan, fmap)
+    excluded = known_gap_rules(intake, fmap)
     from anvil.rlgym.zen_grading import answers
 
-    items, exp = answers.evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document)
+    items, exp = answers.evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document, excluded=excluded)
     for item in items:
         exp[item["case_id"]]["fact_errors"] = item.get("fact_errors") or []
-    used = {k for k in plan_keys(plan) if k in rules}
+    used = {k for k in plan_keys(plan) if k in rules and k not in excluded}
     rows = {k: compiler.rows_for(rules[k]) for k in sorted(used)}
     kinds = sorted({i["case_kind"] for i in items if i["case_kind"]})
     cov = checks.coverage(rows, exp, kinds)
@@ -849,7 +872,8 @@ def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CO
         "rows_reached": reached.get(k, 0), "rows": len(rows[k])} for k in sorted(used)]
     const = checks.constant_answer(plan, rules, exp, limit)
     return {"solvability": checks.solvability(plan, exp, [f for f in unmapped
-                                                          if intake.catalog[f]["availability"] == "case_data"]),
+                                                          if intake.catalog[f]["availability"] == "case_data"
+                                                          and not facts.gap_reason(fmap, f)]),
             "coverage": cov, "rule_coverage": rule_cover,
             "data_request": checks.data_request_lines(cov), "constant_answer": const,
             "expected": exp, "case_kinds": kinds}
@@ -1779,9 +1803,24 @@ def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, 
 
     With the case's pinned answer (adi.case-answer.v1) the episode is graded from its rule traces instead
     (trace_grade): the case rules are not run again."""
+    excluded = known_gap_rules(intake, fmap)
     if answer is not None:
-        return _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen, answer, rule_traces,
-                                  judge=judge, efficiency=efficiency, critical_failures=critical_failures)
+        # A previously pinned answer may have scored one of these rules. Keep its original scoring.
+        for row in answer["rules"] + answer.get("guidance_rules", []):
+            excluded.pop(row["rule"], None)
+    gaps = [
+        {"step": str(step["key"]), "rule": key, "reason": f"not scored: {fact} has no bank source ({reason})"}
+        for step in plan["steps"]
+        for key in dict.fromkeys(step.get("rules", []))
+        for fact, reason in excluded.get(key, {}).items()
+    ]
+    if answer is not None:
+        rolled = _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen, answer, rule_traces,
+                                    judge=judge, efficiency=efficiency, critical_failures=critical_failures,
+                                    excluded={(g["step"], g["rule"]) for g in gaps})
+        if gaps:
+            rolled["rules_not_scored"] = gaps
+        return rolled
     rules = {r.key: r for r in intake.rules}
     entries = fmap.get("facts") or {}
     episode_entries = {k: v for k, v in entries.items()
@@ -1800,15 +1839,17 @@ def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, 
                   intake.catalog, [run_item], evaluate=getattr(run_zen, "expressions", None))
     item["episode"] = {k: v for k, v in run_item["facts"].items() if k in episode_entries}
     exp = grader.expected(plan, rules, intake.catalog, [item], run_zen, many=intake.many,
-                          unmapped=set(_unmapped(intake, plan, fmap)))[case["case_id"]]
+                          unmapped=set(_unmapped(intake, plan, fmap)), excluded=excluded)[case["case_id"]]
     rolled = grader.grade_case(plan, rules, exp, records_by_step, judge=judge, efficiency=efficiency,
                                case_kind=case["case_kind"], critical_failures=critical_failures, env_rows=env_rows)
     rolled["expected"] = exp
+    if gaps:
+        rolled["rules_not_scored"] = gaps
     return rolled
 
 
 def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen, answer, rule_traces, *,
-                       judge=None, efficiency=None, critical_failures=()):
+                       judge=None, efficiency=None, critical_failures=(), excluded=frozenset()):
     """The trace grader (contract zen-trace-grader.v1): the answer and the traces, plus the episode's own evidence
     for record, action and timing rules (path 3). No rule table runs; ZEN's expression evaluator runs only when the
     fact map works an episode fact out as an expression, as it does today."""
@@ -1834,7 +1875,8 @@ def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen
     graded = trace_grade.grade(answer, rule_traces or [], episode, steps=[str(s["key"]) for s in plan["steps"]],
                                records_by_step=records_by_step, episode_evidence=evidence,
                                rules={r.key: r for r in intake.rules}, catalog=intake.catalog, many=intake.many,
-                               judge=judge, env_rows=env_rows, action_mapping=mapping, action_evidence=action_evidence)
+                               judge=judge, env_rows=env_rows, action_mapping=mapping, action_evidence=action_evidence,
+                               excluded=excluded)
     rolled = trace_grade.roll_up(graded, plan, case_kind=case.get("case_kind"),
                                  critical_failures=critical_failures, efficiency=efficiency)
     rolled["graded_by"] = trace_grade.SCHEMA
@@ -1939,7 +1981,10 @@ def judged_items(c, ws, project):
     state = _state(c, ws, project)
     if not state or not state["plan"]:
         return []
-    rules = {r.key: r for r in _intake(state["library"]).rules}
+    intake = _intake(state["library"])
+    fmap = state["fact_map"]["fact_map"] if state["fact_map"] else {"facts": {}}
+    excluded = known_gap_rules(intake, fmap)
+    rules = {r.key: r for r in intake.rules if r.key not in excluded}
     names = {str(s["key"]): s.get("name") for s in state["plan"]["plan"]["steps"]}
     items = []
     for key, points in judged_points(state["plan"]["plan"], rules).items():

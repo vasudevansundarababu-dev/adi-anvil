@@ -174,7 +174,7 @@ def _could_change(rule, facts, unmapped, many):
 
 
 def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_episode=True,
-             unmapped=frozenset(), party_details=None):
+             unmapped=frozenset(), party_details=None, excluded=None):
     """Expected rule statuses and step findings for each case.
 
     cases: [{"case_id", "case_kind", "facts": {...}, "parties": [{...}], "episode": {...} or None}]
@@ -183,7 +183,8 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
     """
     keys = [k for step in plan["steps"] for k in step.get("rules", []) if k in rules]
     keys = list(dict.fromkeys(keys))
-    nodes = [compiler.table(rules[k], many)[0] for k in keys]
+    excluded = excluded or {}
+    nodes = [compiler.table(rules[k], many)[0] for k in keys if k not in excluded]
     model = compiler.jdm(nodes)
     inputs, index = [], []
     for c in cases:
@@ -195,7 +196,7 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
             # The dataset check's resolved party view is complete. A missing party value must
             # stay missing even if the case view carries the first party's value for that fact.
             inputs.append(party if party_details is not None else {**base, **party})
-    answers = run_zen(model, inputs) if inputs else []
+    answers = run_zen(model, inputs) if nodes and inputs else [{} for _ in inputs]
     by_case = {}
     for (case_id, party), facts, answer in zip(index, inputs, answers):
         by_case.setdefault(case_id, []).append((party, facts, answer))
@@ -205,6 +206,12 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
         details = party_details.setdefault(c["case_id"], {}) if party_details is not None else None
         for key in keys:
             rule, nid = rules[key], compiler.node_id(key)
+            if key in excluded:
+                statuses[key] = {"status": "unmapped", "row": None, "facts": sorted(excluded[key]),
+                                 "kind": rule.kind, "rows_hit": []}
+                if details is not None:
+                    details[key] = []
+                continue
             entries = by_case.get(c["case_id"], [])
             if rule.subject == "party" and len(entries) > 1:
                 entries = [e for e in entries if e[0] is not None]
@@ -303,7 +310,7 @@ def grade_case(plan, rules, exp, records, *, judge=None, efficiency=None, case_k
         key = str(step["key"])
         record = (records or {}).get(key)
         mine = {k: exp["rules"][k] for k in step.get("rules", []) if k in exp["rules"]}
-        # A rule the fact map cannot feed yet ("unmapped", preview only) is not scored.
+        # A rule the fact map cannot feed is not scored.
         mine = {k: v for k, v in mine.items() if v["status"] != "unmapped"}
         deterministic = {k: v for k, v in mine.items() if rules[k].met is not None}
         case_rules = {k: v for k, v in deterministic.items() if rules[k].kind == "case"}

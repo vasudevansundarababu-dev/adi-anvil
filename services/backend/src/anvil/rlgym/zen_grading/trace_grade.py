@@ -196,7 +196,7 @@ def _path1(step, expected, last, by_key, catalog, name_facts, pins):
     return called, values, results
 
 
-def _extras(steps, last, answer):
+def _extras(steps, last, answer, excluded):
     """Calls whose step, rule and party no applying case rule asks for. A call under a step the procedure does not
     have goes to the step the answer gives the rule, else to the last step (it is never free)."""
     applying = {
@@ -218,7 +218,7 @@ def _extras(steps, last, answer):
     rule_step = {r["rule"]: r["step"] for r in answer["rules"]}
     out = {}
     for key, call in last.items():
-        if key in applying or key in graded_elsewhere:
+        if key in applying or key in graded_elsewhere or key[:2] in excluded:
             continue
         step, rule, _ = key
         note = None
@@ -414,6 +414,8 @@ def _decision(answer, episode, by_id):
 
 
 def _mapped_support(cited, needed, answer, by_id, valid):
+    if needed == () and not cited:
+        return True, None  # the action still had to be taken; its supporting rules have known gaps
     if not cited or not needed or any(evaluation not in valid for evaluation in cited):
         return False, "does not cite valid evaluations for this action"
     have = {
@@ -446,20 +448,20 @@ def _match_actions(candidates):
     return {need: index for index, need in owners.items()}
 
 
-def _actions(answer, episode, by_id, *, mapping=None, valid=frozenset()):
+def _actions(answer, episode, by_id, *, mapping=None, valid=frozenset(), excluded=None):
     from anvil.rlgym.zen_grading import action_map
 
     taken = list(episode.get("actions") or [])
     required = answer["required_actions"]
     choices = [(need["action"],) for need in required]
     if mapping:
-        mapped = action_map.obligations(mapping, answer["decision"], answer["rules"])
-        if required != [{"action": tools[0], "rests_on": list(ids)} for tools, ids in mapped]:
+        mapped = action_map.obligations(mapping, answer["decision"], answer["rules"], excluded=excluded)
+        if required != [{"action": tools[0], "rests_on": list(ids or ())} for tools, ids in mapped]:
             raise AnswerError("The case answer's required actions differ from its pinned eval plan.")
         choices = [tools for tools, _ in mapped]
     candidates = []
-    for need, tools in zip(required, choices, strict=True):
-        rests_on = need.get("rests_on")
+    for i, (need, tools) in enumerate(zip(required, choices, strict=True)):
+        rests_on = mapped[i][1] if mapping else need.get("rests_on")
         candidates.append([
             (n, a, *(
                 _mapped_support(a.get("evaluation_ids") or [], rests_on, answer, by_id, valid)
@@ -549,6 +551,7 @@ def grade(
     name_facts=frozenset(),
     action_mapping=None,
     action_evidence=None,
+    excluded=frozenset(),
 ):
     """Grade one episode against its case answer (contract section 6).
 
@@ -570,7 +573,7 @@ def grade(
         calls[key] = calls.get(key, 0) + 1
     order = [str(s) for s in (steps or list(dict.fromkeys(r["step"] for r in answer["rules"])))]
     rule_step = {(r["rule"], _party_id(r["party"])): r["step"] for r in answer["rules"]}
-    extras = _extras(order, last, answer)
+    extras = _extras(order, last, answer, excluded)
     request_items = [i for a in episode.get("actions") or [] for i in (a.get("items") or [])]
 
     def _expected_step(m):
@@ -698,7 +701,8 @@ def grade(
                 for call in step["rules_called"]["right"]
                 if call["evaluation_id"] in correct_results
             )
-    actions = _actions(answer, episode, by_id, mapping=action_mapping, valid=valid)
+    actions = _actions(answer, episode, by_id, mapping=action_mapping, valid=valid,
+                       excluded={rule for _, rule in excluded})
     solved = bool(
         decision["right"]
         and decision["rests_on_valid"]

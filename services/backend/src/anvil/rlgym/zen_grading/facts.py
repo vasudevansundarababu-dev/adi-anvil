@@ -28,8 +28,8 @@ Studio's form of the same file is read too, so one map serves Studio's case gene
 is read once per party, on the party's own rows, as the top-level `party` block says:
 `{"collection": "<party rows>", "key": "<their id>", "links": {"<collection>": "<field holding that id>"}}`.
 `model` names the canonical model pack the map reads (kyc@4); `catalog.facts_sha256` the catalog it was made for.
-A fact the map cannot source may be listed under `not_mapped` with its reason: it is still unmapped (and still
-blocks), and the reason is shown with the gap.
+A case fact the map cannot source may be listed under `not_mapped` with its reason. It is a known gap and the rules
+that need it are left out of scoring.
 
 `{"from": "rule_statuses", "method": "any", "status": [<status>, ...], "scope": "case_rules"}` is a fact the grader
 works out over the case's own rule results, as the library defines it (e.g. "a material concern remains: any
@@ -37,7 +37,7 @@ applicable rule is not satisfied"): true when any of the plan's case-data rules 
 read such a fact, directly or through a derived fact, are left out of the scope, so it never depends on itself, and
 it never reads the agent's run.
 
-A fact with no entry is unmapped. An unmapped fact that a graded rule needs blocks Make evals ready.
+A needed case fact with neither a source nor a saved reason blocks Make evals ready.
 """
 
 import math
@@ -408,6 +408,14 @@ def unmapped(fact_map, needed, derived=None):
     """Needed facts with no source: neither in the map nor defined by the library itself."""
     mapped = set((fact_map.get("facts") or {})) | set(derived or {})
     return [f for f in needed if f not in mapped]
+
+
+def gap_reason(fact_map, fact):
+    """The saved reason for an explicitly unsourced fact."""
+    listed = fact_map.get("not_mapped")
+    entry = listed.get(fact) if isinstance(listed, dict) else None
+    reason = entry.get("reason") if isinstance(entry, dict) else None
+    return (reason.strip() or None) if isinstance(reason, str) else None
 
 
 def _typed(value, item, *, truthy=False):

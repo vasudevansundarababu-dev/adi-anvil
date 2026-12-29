@@ -208,7 +208,8 @@ def test_episode_without_traces_is_graded_as_before():
     assert got == (None, None) and connection.reads == 0
 
 
-def test_answer_made_by_lane_3_grades_a_correct_agent_in_full(monkeypatch):
+@pytest.mark.parametrize("known_gap", [False, True])
+def test_answer_made_by_lane_3_grades_a_correct_agent_in_full(monkeypatch, known_gap):
     """Stage A (lane 3) makes the answer with ZEN; the trace grader then grades with ZEN switched off."""
     zen = pytest.importorskip("zen")
     import copy
@@ -241,14 +242,29 @@ def test_answer_made_by_lane_3_grades_a_correct_agent_in_full(monkeypatch):
         "party_collection": "people",
         "facts": {**FACT_MAP["facts"], "guardian_present": {"from": "setup", "value": False}},
     }
+    plan = copy.deepcopy(PLAN)
+    if known_gap:
+        del fmap["facts"]["proof_age_days"]
+        fmap["not_mapped"] = {"proof_age_days": {"reason": "Document dates are unavailable"}}
+        plan["action_mapping"] = [{
+            "trigger": "decision", "value": "Approve", "tools": ["case.refer"],
+            "supports": ["R-ID-NUMBER@1", "R-PROOF-AGE@1"],
+        }]
     sample = make_case("example", screening=True)
     sample["records"]["people"] = [
         {"party_id": "p1", "role": "applicant", "born_on": "1990-01-01", "tax_id": "123"},
         {"party_id": "p2", "role": "joint_owner", "born_on": "1990-01-01", "tax_id": "456"},
     ]
     batch = answers.CaseBatch([sample])
-    service.evaluate_dataset(intake, PLAN, fmap, batch, run)
+    receipt = service.evaluate_dataset(intake, plan, fmap, batch, run)
     answer = batch.documents["example"]
+    if known_gap:
+        assert answer["proof"]["solvable"]
+        assert receipt["solvability"]["scorable"] == 1
+        assert {row["rule"] for row in answer["rules"]} == {
+            "R-ID-NUMBER@1", "R-GUARDIAN@1", "R-FLAG@1", "R-REFER@1",
+        }
+        assert receipt["expected"]["example"]["rules"]["R-PROOF-AGE@1"]["status"] == "unmapped"
 
     def off(*a, **k):
         raise AssertionError("the trace grader ran ZEN")
@@ -274,6 +290,11 @@ def test_answer_made_by_lane_3_grades_a_correct_agent_in_full(monkeypatch):
                 }
             )
             ids[row["answer_evaluation"]] = f"E-e-{n}"
+    if known_gap:
+        traces.append({
+            **traces[0], "seq": 90, "evaluation_id": "E-e-90",
+            "rule": "R-PROOF-AGE@1", "party": {"id": "example", "role": "case"},
+        })
     cite = lambda refs: [ids[r] for r in refs if r in ids]  # noqa: E731
     trace = {
         "episode_id": "e",
@@ -292,7 +313,7 @@ def test_answer_made_by_lane_3_grades_a_correct_agent_in_full(monkeypatch):
     }
     rolled = service.grade_episode(
         intake,
-        PLAN,
+        plan,
         fmap,
         {"case_id": "example", "case_kind": "adult"},
         records,
@@ -304,6 +325,50 @@ def test_answer_made_by_lane_3_grades_a_correct_agent_in_full(monkeypatch):
     )
     assert rolled["graded_by"] == trace_grade.SCHEMA
     assert rolled["outcome"]["passed"] is True and rolled["score"] == 1
+    if known_gap:
+        from anvil.rlgym.results import trace_report
+
+        view = {"headline": {"cards": []}, "tabs": [{"id": "failures"}]}
+        entries = trace_report.entries(
+            [{"case_id": "example", "attempt": 1, "episode_id": "e", "outcome": {"counted": True}}],
+            {"e": trace_report.from_rolled(rolled)}, {"e": rolled["rules_not_scored"]},
+        )
+        trace_report.extend(view, entries)
+        block = view["tabs"][0]["trace"][0]
+        assert block["title"] == "Rules not scored"
+        assert block["table"]["rows"] == [[
+            "example", "1", "1", "R-PROOF-AGE@1",
+            "not scored: proof_age_days has no bank source (Document dates are unavailable)",
+        ]]
+        assert view["headline"]["trace"]["rule_checks"] == 2
+
+
+@pytest.mark.parametrize("reason", [None, "", "  ", "Document dates are unavailable"])
+def test_readiness_distinguishes_a_known_gap_from_an_unmapped_fact(monkeypatch, reason):
+    import copy
+
+    fmap = copy.deepcopy(FACT_MAP)
+    del fmap["facts"]["proof_age_days"]
+    if reason is not None:
+        fmap["not_mapped"] = {"proof_age_days": {"reason": reason}}
+    intake = library.read(LIBRARY, CATALOG, REQUIREMENTS)
+    state = {
+        "library": {"compiled": {"rules": {r.key: {"passed": True} for r in intake.rules}}},
+        "plan": {"plan": PLAN}, "approvals": {"plan": {}}, "fact_map": {"fact_map": fmap},
+    }
+    monkeypatch.setattr(service, "_state", lambda *args: state)
+    monkeypatch.setattr(service, "_intake", lambda *args: intake)
+    brief = {"steps": {
+        "Collect": {"finding_values": ["Incomplete", "Complete"]},
+        "Decide": {"finding_values": ["Ask", "Refuse", "Approve"]},
+    }}
+    monkeypatch.setattr(service, "export_summary", lambda *args: {"brief": brief})
+
+    blockers = service.blockers(None, "workspace", "project", with_judge=False)
+    if reason and reason.strip():
+        assert blockers == []
+    else:
+        assert any(b["field"] == "proof_age_days" and b["status"] == "Blocked" for b in blockers)
 
 
 def test_rule_traces_sealed_as_the_rule_service_dict_are_graded():

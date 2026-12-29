@@ -49,21 +49,29 @@ def load(c, ws, gradings):
         (ws, refs),
     ).fetchall()
     by_ref = {r["episode_ref"]: from_rolled(r["result"]) for r in rows}
-    return entries(gradings, by_ref)
+    gaps = {
+        r["episode_ref"]: r["result"]["rules_not_scored"]
+        for r in rows
+        if isinstance(r["result"], dict) and r["result"].get("rules_not_scored")
+    }
+    return entries(gradings, by_ref, gaps)
 
 
-def entries(gradings, grades_by_episode):
+def entries(gradings, grades_by_episode, gaps_by_episode=None):
     """Pair each grading row with its trace grade: [{case_id, attempt, counted, grade}], in case and attempt order."""
     out = []
     for g in sorted(gradings, key=lambda g: (g["case_id"], g["attempt"])):
-        grade = grades_by_episode.get(str(g["episode_id"]))
-        if grade:
+        ref = str(g["episode_id"])
+        grade = grades_by_episode.get(ref)
+        gaps = (gaps_by_episode or {}).get(ref)
+        if grade or gaps:
             out.append(
                 {
                     "case_id": g["case_id"],
                     "attempt": g["attempt"],
                     "counted": bool((g.get("outcome") or {}).get("counted")),
                     "grade": grade,
+                    **({"rules_not_scored": gaps} if gaps else {}),
                 }
             )
     return out
@@ -446,8 +454,22 @@ def extend(view, entries_):
     """The view with the trace grader's results added; the same view, unchanged, when no episode has a trace grade."""
     if not entries_:
         return view
-    t = totals(entries_)
     tabs = {tab["id"]: tab for tab in view["tabs"]}
+    gap_rows = [
+        [entry["case_id"], str(entry["attempt"]), gap["step"], gap["rule"], gap["reason"]]
+        for entry in entries_
+        for gap in entry.get("rules_not_scored", [])
+    ]
+    if gap_rows and "failures" in tabs:
+        tabs["failures"].setdefault("trace", []).append({
+            "title": "Rules not scored",
+            "line": "The fact map lists these known gaps.",
+            "table": {"head": ["Case", "Attempt", "Step", "Rule", "Reason"], "rows": gap_rows},
+        })
+    entries_ = [entry for entry in entries_ if entry["grade"]]
+    if not entries_:
+        return view
+    t = totals(entries_)
 
     headline = view["headline"]
     headline["trace"] = {k: v for k, v in t.items()}
