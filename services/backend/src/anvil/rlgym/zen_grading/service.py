@@ -1977,6 +1977,19 @@ def read_run_case(c, ws, suite_version_id, bridge, generation, scope):
     return run_facts.load(bridge, generation, scope, fmap, intake.catalog, needed_facts(intake, plan["plan"], fmap))
 
 
+def pinned_answer(ctx, run, pin, episode, transcript):
+    """The case's answer and the episode's rule traces, when the episode kept traces (rule.run) and the suite's
+    check receipt saved an answer for the case; else (None, None) and the episode is graded as before. The answer
+    is read through answers.load, which verifies its digest."""
+    from anvil.rlgym.zen_grading import answers
+
+    traces = (transcript or {}).get("rule_traces")
+    if not isinstance(traces, list) or not pin.get("check_receipt"):
+        return None, None
+    answer = answers.load(ctx.c, ctx.ws, run["project_id"], pin["check_receipt"], episode["case_id"])
+    return (answer, traces) if answer is not None else (None, None)
+
+
 def run_result(ctx, run, episode, transcript, base, agent_family, clients, configured, *, version=1, run_zen=None,
                load_case=None, deterministic_only=False):
     """Grade a played episode from the bank's library with the eval plan and fact map the run's suite pinned, keep it,
@@ -2026,11 +2039,12 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
         judge = library_judge(ctx.c, ctx.ws, run["project_id"], plan_row["plan"], agent_family, clients, configured,
                               run_ref={"run_id": str(run.get("id")), "episode_id": str(episode["id"]),
                                        "case_id": episode["case_id"]}, settled=settled)
+    answer, rule_traces = pinned_answer(ctx, run, pin, episode, transcript)
     rolled = grade_episode(_intake(lib), plan_row["plan"], fmap["fact_map"], case, step_records(transcript),
                            transcript or {}, run_zen or zen_runner(), judge=judge,
                            efficiency=(transcript or {}).get("efficiency") or {},
                            critical_failures=(base.get("outcome") or {}).get("critical_failures") or [],
-                           labels_document=labels)
+                           labels_document=labels, answer=answer, rule_traces=rule_traces)
     rolled["judge_family"] = None
     for request in rolled.get("judge_requests") or []:
         rolled["judge_family"] = ((request.get("scored_by") or {}).get("judge_family")) or rolled["judge_family"]

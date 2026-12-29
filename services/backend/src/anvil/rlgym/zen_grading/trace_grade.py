@@ -1,7 +1,8 @@
-"""Trace grader: compare an episode's rule traces with the case's pinned answer (contract zen-trace-grader.v1,
+"""Trace grader: compare an episode's rule traces with the case's pinned answer (contract zen-trace-grader.v1.1,
 sections 2, 4, 5 and 6; design GRADER-DESIGN-ZEN-TRACE revision 2, section 5).
 
-The grader never runs a rule table and never calls ZEN. It reads:
+The grader never runs a rule table. Episode facts the fact map writes as expressions are worked out by the caller
+with ZEN's expression evaluator, as grading does today (v1.1, L4-3); this module itself never calls ZEN. It reads:
   - the case answer (adi.case-answer.v1, grading side only, made once by the RL Gym),
   - the episode's rule traces (adi.rule-trace.v1, kept by the rule service),
   - the episode's write-tool calls with their `evaluation_ids`, its decision and its step records,
@@ -26,6 +27,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 SCHEMA = "adi.trace-grade.v1"
+CONTRACT = "zen-trace-grader.v1.1"
 ANSWER_SCHEMA = "adi.case-answer.v1"
 TRACE_SCHEMA = "adi.rule-trace.v1"
 _ABSENT = object()
@@ -260,14 +262,16 @@ def _named(item):
 
 
 def _matches_item(expected, named):
-    if named.get("id") and named["id"] == expected.get("id"):
-        return True
+    party = named.get("party_id")
+    party_ok = party is None or party == _party_id(expected.get("party"))
+    for key in ("id", "fact"):
+        if named.get(key) and named[key] == expected.get("id"):
+            return party_ok
     rule = named.get("rule")
     if not rule:
         return False
     same_rule = rule == expected.get("rule") or rule == str(expected.get("rule", "")).split("@")[0]
-    party = named.get("party_id")
-    return same_rule and (party is None or party == _party_id(expected.get("party")))
+    return same_rule and party_ok
 
 
 def _path2(expected_items, named_items):
@@ -343,7 +347,7 @@ def _path3(rows, rules, episode, catalog, many):
 
 def _path4(step, rows, rules, record, judge, env_rows):
     if not rows or record is None:
-        return [], None, False
+        return [], None, []
     points = [
         {
             "rule": g["rule"],
@@ -368,7 +372,7 @@ def _path4(step, rows, rules, record, judge, env_rows):
             else {}
         ),
     }
-    return [verdict], credit, credit is None
+    return [verdict], credit, [g["rule"] for g in rows] if credit is None else []
 
 
 # --- decision and actions -----------------------------------------------------------------------------------------
@@ -517,10 +521,16 @@ def grade(
     rule_step = {(r["rule"], _party_id(r["party"])): r["step"] for r in answer["rules"]}
     extras = _extras(order, last, answer)
     request_items = [i for a in episode.get("actions") or [] for i in (a.get("items") or [])]
-    item_steps = {
-        m.get("id"): rule_step.get((m.get("rule"), _party_id(m.get("party"))))
-        for m in answer["missing_items"]
-    }
+
+    def _expected_step(m):
+        """A missing item's step (v1.1 L4-5), else the step of its rule for that party (v1)."""
+        return (
+            str(m["step"])
+            if m.get("step") is not None
+            else rule_step.get((m.get("rule"), _party_id(m.get("party"))))
+        )
+
+    item_steps = {m.get("id"): _expected_step(m) for m in answer["missing_items"]}
     first_asking = next(
         (s for s in order if s in item_steps.values()), order[-1] if order else None
     )
@@ -549,11 +559,7 @@ def grade(
             for g in answer.get("guidance_rules") or []
             if g.get("step") == step and g.get("applies")
         ]
-        exp_items = [
-            m
-            for m in answer["missing_items"]
-            if rule_step.get((m.get("rule"), _party_id(m.get("party")))) == step
-        ]
+        exp_items = [m for m in answer["missing_items"] if _expected_step(m) == step]
         record = records_by_step.get(step)
         named = list((record or {}).get("asked_for") or [])
         if not named:
@@ -609,7 +615,6 @@ def grade(
         out_steps.append(
             {
                 "step": step,
-                "party": None,
                 "rules_called": {
                     "right": called["right"],
                     "missing": called["missing"],
@@ -653,7 +658,9 @@ def grade(
         "actions": actions,
         "solved": solved,
         "efficiency": _efficiency(mine, calls, episode),
-        "foreign_traces": sum(1 for t in traces or [] if t.get("episode_id") != episode_id),
+        "foreign_traces": sorted(
+            str(t.get("evaluation_id")) for t in traces or [] if t.get("episode_id") != episode_id
+        ),
         "answer_pins": answer.get("pins"),
     }
 
@@ -679,7 +686,7 @@ def roll_up(graded, plan, *, case_kind=None, critical_failures=(), efficiency=No
         line = line or {
             "parts": {},
             "answer_credit": 1,
-            "pending_judge": False,
+            "pending_judge": [],
             "reason": "matches the answer",
             "result": "pass",
         }

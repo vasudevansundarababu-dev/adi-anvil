@@ -381,7 +381,7 @@ def test_another_episodes_trace_is_not_evidence():
     graded = trace_grade.grade(
         ans, traces + [stolen], episode, steps=["1", "2"], records_by_step=records
     )
-    assert graded["foreign_traces"] == 1
+    assert graded["foreign_traces"] == ["E-ep2-1"]
     assert (
         next(a for a in graded["actions"] if a["action"] == "case.refer")["rests_on_valid"] is False
     )
@@ -506,7 +506,7 @@ def test_guidance_rules_go_to_the_judge_and_wait_for_it():
     seen = []
     graded, rolled = run(judge=lambda key, record, points, **kw: seen.append((key, points)) or None)
     assert seen and seen[0][0] == "2" and seen[0][1][0]["rule"] == "R-NOT-GRADED@1"
-    assert step(graded, "2")["pending_judge"] is True
+    assert step(graded, "2")["pending_judge"] == ["R-NOT-GRADED@1"]
     assert (
         rolled["score"] is None
         and rolled["outcome"]["passed"] is False
@@ -570,3 +570,25 @@ def test_answer_shape_is_checked():
 def test_no_use_case_names_in_the_code():
     text = Path(trace_grade.__file__).read_text()
     assert not re.search(r"\b(K[1-4]|UC[1-4]|KYC|AML|California|CIP|SAR)\b", text, re.IGNORECASE)
+
+
+def test_missing_item_carries_its_own_step_and_party():
+    """v1.1 (L4-5): an item names its step; an item id (a fact) can repeat for another party."""
+    ans, traces, episode, records = play()
+    ans["missing_items"] = [
+        {"id": "id_number", "step": "2", "rule": "R-ID-NUMBER@1", "party": P2, "label": "id"},
+    ]
+    records["2"]["asked_for"] = [{"fact": "id_number", "party": P1}]
+    graded = trace_grade.grade(ans, traces, episode, steps=["1", "2"], records_by_step=records)
+    items = step(graded, "2")["missing_items"]
+    assert items["missing"][0]["party"] == P2 and items["extra"] == [
+        {"fact": "id_number", "party": P1}
+    ]
+    records["2"]["asked_for"] = [{"fact": "id_number", "party": P2}]
+    graded = trace_grade.grade(ans, traces, episode, steps=["1", "2"], records_by_step=records)
+    assert step(graded, "2")["missing_items"]["right"][0]["id"] == "id_number"
+
+
+def test_no_step_level_party():
+    graded, _ = run()
+    assert all("party" not in s for s in graded["steps"])

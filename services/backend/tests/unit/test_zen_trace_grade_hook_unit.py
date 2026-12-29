@@ -98,3 +98,158 @@ def test_hook_unapplied_referral_is_not_done():
     rows = {e["rule"]: e for e in rolled["steps"][1]["trace_grade"]["episode_rules"]}
     assert rows["R-REFER@1"]["right"] is False
     assert rolled["outcome"]["passed"] is False  # a required action not taken: not solved
+
+
+# --- the answer read through lane 3's answers.load ------------------------------------------------------------
+
+
+class Rows:
+    """A connection that serves one saved answer row and counts reads (no database)."""
+
+    def __init__(self, answer, sha256=None):
+        from anvil.rlgym.plugins.contract import jcs_sha256
+
+        self.row = {"answer": answer, "sha256": sha256 or jcs_sha256(answer)}
+        self.reads = 0
+
+    def execute(self, query, params):
+        from types import SimpleNamespace
+
+        assert "catalog.zen_case_answers" in query
+        self.reads += 1
+        return SimpleNamespace(fetchone=lambda: self.row)
+
+
+def ctx_for(connection):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(c=connection, ws="workspace")
+
+
+def test_pinned_answer_is_read_through_answers_load():
+    ans, traces, _, _ = played()
+    connection = Rows(ans)
+    run = {"project_id": "project"}
+    pin = {"check_receipt": "receipt"}
+    got = service.pinned_answer(
+        ctx_for(connection), run, pin, {"case_id": "C"}, {"rule_traces": traces}
+    )
+    assert got == (ans, traces) and connection.reads == 1
+
+
+def test_pinned_answer_with_a_wrong_digest_is_refused():
+    ans, traces, _, _ = played()
+    with pytest.raises(Exception, match="failed verification"):
+        service.pinned_answer(
+            ctx_for(Rows(ans, "0" * 64)),
+            {"project_id": "p"},
+            {"check_receipt": "r"},
+            {"case_id": "C"},
+            {"rule_traces": traces},
+        )
+
+
+def test_episode_without_traces_is_graded_as_before():
+    connection = Rows({})
+    got = service.pinned_answer(
+        ctx_for(connection), {"project_id": "p"}, {"check_receipt": "r"}, {"case_id": "C"}, {}
+    )
+    assert got == (None, None) and connection.reads == 0
+
+
+def test_answer_made_by_lane_3_grades_a_correct_agent_in_full(monkeypatch):
+    """Stage A (lane 3) makes the answer with ZEN; the trace grader then grades with ZEN switched off."""
+    zen = pytest.importorskip("zen")
+    import copy
+
+    from zen_grading_fixture import case as make_case
+
+    from anvil.rlgym.catalog import rule_studio_zen
+    from anvil.rlgym.zen_grading import answers
+
+    engine = zen.ZenEngine()
+
+    def run(jdm, inputs):
+        decision = engine.create_decision(jdm)
+        out = []
+        for row in inputs:
+            reply = decision.evaluate(row, {"trace": True})
+            trace = [
+                {"id": n["id"], "row": n["traceData"]["index"] + 1}
+                for n in reply["trace"].values()
+                if isinstance(n.get("traceData"), dict) and "index" in n["traceData"]
+            ]
+            out.append({"result": reply["result"], "trace": trace})
+        return out
+
+    source = copy.deepcopy(LIBRARY)
+    source["rules"][0]["subject"] = "party"
+    intake = library.read(source, CATALOG, REQUIREMENTS)
+    fmap = {
+        **FACT_MAP,
+        "party_collection": "people",
+        "facts": {**FACT_MAP["facts"], "guardian_present": {"from": "setup", "value": False}},
+    }
+    sample = make_case("example", screening=True)
+    sample["records"]["people"] = [
+        {"party_id": "p1", "role": "applicant", "born_on": "1990-01-01", "tax_id": "123"},
+        {"party_id": "p2", "role": "joint_owner", "born_on": "1990-01-01", "tax_id": "456"},
+    ]
+    batch = answers.CaseBatch([sample])
+    service.evaluate_dataset(intake, PLAN, fmap, batch, run)
+    answer = batch.documents["example"]
+
+    def off(*a, **k):
+        raise AssertionError("the trace grader ran ZEN")
+
+    monkeypatch.setattr(rule_studio_zen, "run", off)
+    traces, ids = [], {}
+    for row in answer["rules"]:
+        if row["applies"] and row["kind"] == "case":
+            n = len(traces) + 1
+            traces.append(
+                {
+                    "schema": "adi.rule-trace.v1",
+                    "evaluation_id": f"E-e-{n}",
+                    "episode_id": "e",
+                    "seq": n,
+                    "step": row["step"],
+                    "rule": row["rule"],
+                    "table_sha256": answer["pins"]["rules"].get(row["rule"]),
+                    "party": row["party"],
+                    "inputs": row["expected_inputs"],
+                    "result": row["expected_result"],
+                    "matched_row": row["matched_row"],
+                }
+            )
+            ids[row["answer_evaluation"]] = f"E-e-{n}"
+    cite = lambda refs: [ids[r] for r in refs if r in ids]  # noqa: E731
+    trace = {
+        "episode_id": "e",
+        "actions": [
+            {"operation_id": a["action"], "arguments": {"evaluation_ids": cite(a["rests_on"])}}
+            for a in answer["required_actions"]
+        ],
+    }
+    records = {
+        "1": {"finding": "Complete"},
+        "2": {
+            "finding": answer["decision"],
+            "flagged": True,
+            "evaluation_ids": cite(answer["decision_rests_on"]),
+        },
+    }
+    rolled = service.grade_episode(
+        intake,
+        PLAN,
+        fmap,
+        {"case_id": "example", "case_kind": "adult"},
+        records,
+        trace,
+        NoZen(),
+        judge=lambda *a, **k: 1.0,
+        answer=answer,
+        rule_traces=traces,
+    )
+    assert rolled["graded_by"] == trace_grade.SCHEMA
+    assert rolled["outcome"]["passed"] is True and rolled["score"] == 1
