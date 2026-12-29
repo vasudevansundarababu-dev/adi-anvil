@@ -215,6 +215,7 @@ def start_container(
     metric_events=None,
     withheld=None,
     deadline_profile=None,
+    probe_catalog=None,
 ):
     """A no-network instance running the qualified image's native server."""
     name = f"rlgym-{label}-{uuid.uuid4().hex[:6]}"
@@ -306,6 +307,15 @@ def start_container(
 
         options, command = episode_deadline_profile.launch_options(deadline_profile, image_id)
         private.extend(options)
+    if probe_catalog is not None:
+        private.extend(
+            [
+                "-e",
+                f"BANK_PROBE_CATALOG_ID={probe_catalog['catalog_id']}",
+                "-e",
+                f"BANK_PROBE_CATALOG_VERSION={probe_catalog['catalog_version']}",
+            ]
+        )
     proc = images._run(
         [
             "run",
@@ -1093,14 +1103,21 @@ def _probe_checks(bridge, env, rec, probe, progress):
     wait = wait_ready(bridge, rec["ready_path"])
     require(not admit(env, rec, wait, content_at_reset=True), "HASH_MISMATCH", "Environment identity differs")
     try:
+        pin = rec.get("environment_service")
+        reported = wait.get("environment_service")
+        if pin is not None and reported != pin:
+            # Older catalog-1 images default to catalog 1 and do not report a probe pin.
+            if reported is not None or pin["catalog_version"] != 1:
+                check("identity", "fail", "environment_service_catalog_mismatch")
         health = bridge.call("GET", rec["health_path"])
         check("health", "pass" if health.get("status") == 200 else "fail")
         loaded, evidence = _content_reset(bridge, probe["block"], probe["sent"])
         check("probe_loaded", "pass" if loaded else "fail", evidence.get("reason"))
         first = bridge.ok("GET", "/state")
         no_write = "Not applicable: this environment has no write tool"
+        write_unavailable = probe.get("write_unavailable")
         if probe["write"] is None:
-            check("write_state", "not applicable", no_write)
+            check("write_state", "not applicable", write_unavailable or no_write)
             dirty = first
         else:
             wrote = bridge.call("POST", "/step", {"action": probe["write"]})
@@ -1115,7 +1132,7 @@ def _probe_checks(bridge, env, rec, probe, progress):
         after = bridge.ok("GET", "/state") if reset else {}
         reset = reset and after["reset_generation"] == dirty["reset_generation"] + 1
         check("reset", "pass" if reset else "fail", evidence.get("reason"))
-        if probe["write"] is None:
+        if probe["write"] is None and not write_unavailable:
             check("state_cleared", "not applicable", no_write)
         else:
             check("state_cleared", "pass" if state(after) == state(first) else "fail")
@@ -1144,7 +1161,12 @@ def qualify(env, qualification=None, *, probe=None, progress=None):
                 else "Studio's image is not in local Docker or the recipe is incomplete",
             }
         ], ("environment_defect" if defect else "infrastructure")
-    container = start_container(f"qual-{images.SAFE.sub('-', env['id'].lower())[:24]}", image_id)
+    options = {}
+    if probe is not None and rec.get("environment_service") is not None:
+        options["probe_catalog"] = rec["environment_service"]
+    container = start_container(
+        f"qual-{images.SAFE.sub('-', env['id'].lower())[:24]}", image_id, **options
+    )
     bridge = None
     try:
         bridge = Bridge(container, rec["port"], time.monotonic() + READY_WAIT_S)

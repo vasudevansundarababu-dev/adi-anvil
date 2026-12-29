@@ -96,8 +96,9 @@ def field_value(value, schema):
 
 
 class Bank:
-    def __init__(self, config):
+    def __init__(self, config, *, probe_catalog=None):
         self.config = config
+        self.probe_catalog = probe_catalog
         self.generation = 0
         self.episode = None
         self.spec = None
@@ -123,17 +124,25 @@ class Bank:
         file = Path(__file__).with_name("catalogs") / "environment-schema.json"
         return {entity["table"]: entity for entity in read_json(file)["entities"]}
 
+    @property
+    def catalog_pin(self):
+        if self.config:
+            return self.config["catalog_id"], self.config["catalog_version"]
+        return self.probe_catalog
+
     @cached_property
     def catalog(self):
-        version = (self.config or {}).get("catalog_version", 1)
+        pin = self.catalog_pin
+        version = pin[1] if pin else 1
         if version not in (1, 3):
-            raise ValueError("The requested catalog version is unavailable")
+            raise Refused("catalog_unavailable")
         file = Path(__file__).with_name("catalogs") / f"curated.v{version}.json"
-        document = read_json(file)
-        if self.config and (document["model"], document["version"]) != (
-            self.config["catalog_id"], self.config["catalog_version"]
-        ):
-            raise ValueError("The requested catalog version is unavailable")
+        try:
+            document = read_json(file)
+        except FileNotFoundError:
+            raise Refused("catalog_unavailable") from None
+        if pin and (document["model"], document["version"]) != pin:
+            raise Refused("catalog_unavailable")
         mapping = read_mapping(file.with_name("tool-api-mapping.csv"))
         return {
             entry["tool_id"]: (entry, tool_route(entry, mapping, self.entities))
@@ -141,10 +150,10 @@ class Bank:
         }
 
     def ready(self):
+        pin = self.catalog_pin
         return {"ready": True, **({"environment_service": {
-            "id": ENGINE_ID, "catalog_id": self.config["catalog_id"],
-            "catalog_version": self.config["catalog_version"],
-        }} if self.config else {})}
+            "id": ENGINE_ID, "catalog_id": pin[0], "catalog_version": pin[1],
+        }} if pin else {})}
 
     def reset(self, content, *, rule_episode_id=None):
         self.rule_episode_id = None
@@ -172,8 +181,9 @@ class Bank:
         spec = content["environment_spec"]["body"]
         if spec["deployment"]["engine_id"] != ENGINE_ID:
             raise Refused("engine_mismatch")
+        catalog = self.catalog
         for operation in spec["operations"]:
-            binding = self.catalog.get(operation["tool_id"])
+            binding = catalog.get(operation["tool_id"])
             if binding is None:
                 raise Refused("unknown_catalog_tool")
             if binding[1] is None:
@@ -676,8 +686,12 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     config = read_json(ROOT / "session.json") if (ROOT / "session.json").is_file() else None
-    bank = Bank(config)
-    bank.catalog  # Validate the selected catalog before readiness.
+    probe_catalog = None
+    if config is None and "BANK_PROBE_CATALOG_VERSION" in os.environ:
+        probe_catalog = (os.environ["BANK_PROBE_CATALOG_ID"], int(os.environ["BANK_PROBE_CATALOG_VERSION"]))
+    bank = Bank(config, probe_catalog=probe_catalog)
+    if probe_catalog is None:
+        bank.catalog  # Validate the normal service catalog before readiness.
     if bank.api:
         bank.api.wait()
         check_gl(bank.api, config)

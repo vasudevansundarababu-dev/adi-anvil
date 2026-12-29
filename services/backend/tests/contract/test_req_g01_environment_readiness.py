@@ -2,6 +2,7 @@
 
 import os
 from contextlib import contextmanager
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -154,6 +155,106 @@ def test_req_g01_admission_still_refuses_missing_or_different_image(monkeypatch)
     assert reason == "environment_defect" and checks[0]["name"] == "identity"
     monkeypatch.setattr(openenv, "local_image_id", lambda _: None)
     assert openenv.qualify(version, probe=probe)[1] == "infrastructure"
+
+
+@pytest.mark.parametrize("local_write", [True, False])
+def test_req_g01_bank_probe_uses_case_owned_write_routes(local_write):
+    entry = published(str(uuid4()), write=True)
+    spec, version = entry["spec"], entry["version"]
+    spec["deployment"]["engine_id"] = "adi-bank-environment"
+    operation = spec["operations"][0]
+    spec["schema"]["collections"].append(
+        {
+            "name": "tenant_record",
+            "primary_key": ["other_id"],
+            "fields": [{"name": "other_id", "type": "string"}],
+        }
+    )
+    spec["operations"] = [
+        {**operation, "operation_id": "external-write", "collections": []},
+        {**operation, "operation_id": "authorized-write", "collections": ["tenant_record"]},
+    ]
+    if local_write:
+        spec["operations"].append(
+            {**operation, "operation_id": "case-write", "collections": ["subject"]}
+        )
+    version["spec_sha256"] = jcs_sha256(spec)
+    probe = environment_probe.make(spec, version)
+    recipe = openenv.recipe(version, content_at_reset=True)
+    checks, failure = openenv._probe_checks(Bridge(probe), version, recipe, probe, lambda _: None)
+    assert failure is None
+    assert [check["name"] for check in checks] == CHECKS
+    if local_write:
+        assert probe["write"]["operation_id"] == "case-write"
+        assert all(check["result"] == "pass" for check in checks)
+
+        class NoOpWrite(Bridge):
+            def call(self, method, path, body=None, timeout=None):
+                response = super().call(method, path, body, timeout)
+                if path == "/step":
+                    self.writes = 0
+                return response
+
+        checks, failure = openenv._probe_checks(
+            NoOpWrite(probe), version, recipe, probe, lambda _: None
+        )
+        assert failure == "environment_defect"
+        assert checks[-1] == {"name": "write_state", "result": "fail"}
+    else:
+        assert probe["write"] is None
+        assert checks[2]["result"] == "not applicable"
+        assert "isolated bank" in checks[2]["evidence"]["reason"]
+        assert all(check["result"] == "pass" for check in checks[3:])
+
+
+@pytest.mark.parametrize(
+    ("version_number", "reported_number", "expected_failure"),
+    [(3, 3, None), (1, None, None), (3, 1, "environment_defect"), (3, None, "environment_defect")],
+)
+def test_req_g01_qualification_uses_only_the_registered_catalog_pin(
+    monkeypatch, version_number, reported_number, expected_failure
+):
+    entry = published(str(uuid4()))
+    version = entry["version"]
+    pin = {
+        "id": "fixture-engine",
+        "catalog_id": "fixture-model@1",
+        "catalog_version": version_number,
+    }
+    version["image_recipe"]["environment_service"] = pin
+    probe = environment_probe.make(entry["spec"], version)
+
+    class CatalogBridge(Bridge):
+        def call(self, method, path, body=None, timeout=None):
+            response = super().call(method, path, body, timeout)
+            if path == "/readyz" and reported_number is not None:
+                response["body"]["environment_service"] = {
+                    **pin,
+                    "catalog_version": reported_number,
+                }
+            return response
+
+        def close(self):
+            pass
+
+    def docker(args, *, timeout):
+        assert timeout == 60
+        assert args[-1] == IMAGE
+        assert args[args.index("--network") + 1] == "none"
+        assert "--mount" not in args
+        assert [args[i + 1] for i, value in enumerate(args) if value == "-e"][1:] == [
+            "BANK_PROBE_CATALOG_ID=fixture-model@1",
+            f"BANK_PROBE_CATALOG_VERSION={version_number}",
+        ]
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(openenv, "local_image_id", lambda _: IMAGE)
+    monkeypatch.setattr(openenv.images, "_run", docker)
+    monkeypatch.setattr(openenv.images, "stop_instance", lambda _: None)
+    monkeypatch.setattr(openenv, "Bridge", lambda *_: CatalogBridge(probe))
+    checks, failure = openenv.qualify(version, probe=probe, progress=lambda _: None)
+    assert failure == expected_failure
+    assert [check["name"] for check in checks] == (["identity"] if expected_failure else CHECKS)
 
 
 @pytest.fixture
