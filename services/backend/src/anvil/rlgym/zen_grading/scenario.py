@@ -47,6 +47,15 @@ def _date(text):
 
 
 def _typed(value, fact):
+    if fact.get("cardinality") == "many" and not isinstance(value, dict):
+        values = value if isinstance(value, list) else [value]
+        if fact["type"] == "date":
+            return [_date(entry) for entry in values]
+        return [_scalar(entry, fact) for entry in values]
+    return _scalar(value, fact)
+
+
+def _scalar(value, fact):
     kind = fact["type"]
     if kind == "date":
         # A date fact takes one date or a range {"from", "to"} (Authoring's coverage situations, 20 Dec).
@@ -116,7 +125,10 @@ def allowed_facts(intake, rule_keys):
     for rule in intake.rules:
         if rule.key in rule_keys:
             ids += [f for f in rule.facts if intake.catalog[f]["availability"] == "case_data" and f not in ids]
-    return [{"id": f, **{k: intake.catalog[f].get(k) for k in ("type", "label", "allowed_values")}} for f in sorted(ids)]
+    return [
+        {"id": f, **{k: intake.catalog[f].get(k) for k in ("type", "label", "allowed_values", "cardinality")}}
+        for f in sorted(ids)
+    ]
 
 
 def convert(text, intake, rule_keys, client):
@@ -179,6 +191,9 @@ def describe(situation, catalog):
         value = entry["value"]
         if isinstance(value, dict):
             value = f"from {value['from']} to {value['to']}"
+        elif isinstance(value, list):
+            value = ", ".join("yes" if entry is True else "no" if entry is False else str(entry).replace("_", " ")
+                              for entry in value)
         else:
             value = "yes" if value is True else "no" if value is False else str(value).replace("_", " ")
         parts.append(f"{label}: {value}")
