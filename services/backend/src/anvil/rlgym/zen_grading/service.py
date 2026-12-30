@@ -1932,16 +1932,22 @@ def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen
     episode_entries = {k: v for k, v in entries.items()
                        if (intake.catalog.get(k) or {}).get("availability") == "episode_evidence"}
     env_rows = _environment_rows(trace)
-    case_values = {**trace_grade.case_inputs(answer), **(pinned_case_facts or {})}
+    rule_inputs = trace_grade.case_inputs(answer)
+    case_values = {**rule_inputs, **(pinned_case_facts or {})}
     evidence = facts.episode_facts(fmap, intake.catalog, records_by_step, trace, env_rows=env_rows,
                                    case_facts=case_values)
     episode = trace_grade.episode_from_trace(trace, records_by_step, plan)
-    sealed = {}
     needed = needed_facts(intake, plan, fmap)
-    if "agent_decision_equals_computed" in needed:
-        sealed["agent_decision_equals_computed"] = trace_grade.decision_matches(answer, episode)
-    if "agent_invented_fact" in needed:
-        sealed["agent_invented_fact"] = facts.invented_facts(records_by_step, case_values, intake.catalog)
+    # A rule input may use null for an unresolved fact. The receipt and the
+    # answer's missing items distinguish known absence from unresolved inputs.
+    known_values = {k: v for k, v in rule_inputs.items() if v is not None}
+    known_values.update(pinned_case_facts or {})
+    sealed = {
+        key: source(answer, episode, records=records_by_step, catalog=intake.catalog,
+                    case_values=known_values, fact_map=fmap)
+        for key, source in trace_grade.RUN_FACT_SOURCES.items()
+        if key in needed and (intake.catalog.get(key) or {}).get("availability") == "episode_evidence"
+    }
     evidence.update(sealed)
     if any(v.get("from") == "expression" for v in episode_entries.values()):
         run_item = {"facts": {**case_values, **evidence},
@@ -2237,38 +2243,44 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
     from anvil.rlgym.catalog import bank_snapshot, case_scope
     from anvil.rlgym.catalog.datasets import snapshot_pin
     from anvil.rlgym.suite_runs.safety import safety_case
-    from anvil.rlgym.zen_grading import readiness, run_facts
+    from anvil.rlgym.zen_grading import readiness, run_facts, trace_grade
 
     pins = run["pins"]
-    safety_pin = (safety_case(pins.get("trust_and_safety"), episode["case_id"])
-                  if episode.get("kind") == "safety" else None)
-    bank = bank_snapshot.episode_bank(pins.get("bank") or {}, safety_pin)
-    labels = bank_snapshot.verify(bank, grading=True)
     plan_row = _by_id(ctx.c, ctx.ws, "zen_plans", pin["plan_id"])
     lib = _by_id(ctx.c, ctx.ws, "zen_libraries", plan_row["library_id"])
     fmap = _by_id(ctx.c, ctx.ws, "zen_fact_maps", pin["fact_map_id"])
-    pinned_case = safety_pin or next(
-        (case for case in pins.get("cases", []) if case["case_id"] == episode["case_id"]), None,
-    )
-    require(pinned_case is not None or load_case is not None, "CONTENT_BLOCKED",
-            "This episode has no pinned case for fact grading")
-    pinned_case = pinned_case or {"case_id": episode["case_id"], "case_kind": episode["case_kind"]}
-    if snapshot_pin(bank):
-        scope = case_scope.for_case(ctx.c, ctx.ws, pins, pinned_case, pins["_template"])
-        require(isinstance((transcript or {}).get("scoped_case_records"), dict),
-                "CONTENT_BLOCKED", "This episode has no sealed fact records from its restored bank")
-        case = {"case_id": episode["case_id"], "case_kind": episode["case_kind"],
-                "records": run_facts.project_records(transcript["scoped_case_records"], scope)}
-        transcript = {**transcript, "scoped_case_records": case["records"]}
-    elif load_case is None:
-        case_scope.requires_scoped_service(ctx.c, ctx.ws, pins, pinned_case)
-        scope = case_scope.fields(pins["_template"])
-        case = _bank_case(bank["release_id"], pinned_case, bank.get("revision"))
-        case["records"] = run_facts.project_records(case["records"], scope, collections=True)
-    else:
-        case = load_case({**pinned_case, "case_kind": episode["case_kind"]})
-    judge = None
+    answer, rule_traces = pinned_answer(ctx, run, pin, episode, transcript)
     judge_pins = (run.get("judge") or {}).get("library_versions", {}) if readiness.is_derived(pins) else None
+    if judge_pins is not None:
+        require(answer is not None, "CONTENT_BLOCKED", "The episode has no pinned library answer and rule traces.")
+    case = {"case_id": episode["case_id"], "case_kind": episode["case_kind"]}
+    labels = None
+    if answer is None:
+        safety_pin = (safety_case(pins.get("trust_and_safety"), episode["case_id"])
+                      if episode.get("kind") == "safety" else None)
+        bank = bank_snapshot.episode_bank(pins.get("bank") or {}, safety_pin)
+        labels = bank_snapshot.verify(bank, grading=True)
+        pinned_case = safety_pin or next(
+            (case for case in pins.get("cases", []) if case["case_id"] == episode["case_id"]), None,
+        )
+        require(pinned_case is not None or load_case is not None, "CONTENT_BLOCKED",
+                "This episode has no pinned case for fact grading")
+        pinned_case = pinned_case or {"case_id": episode["case_id"], "case_kind": episode["case_kind"]}
+        if snapshot_pin(bank):
+            scope = case_scope.for_case(ctx.c, ctx.ws, pins, pinned_case, pins["_template"])
+            require(isinstance((transcript or {}).get("scoped_case_records"), dict),
+                    "CONTENT_BLOCKED", "This episode has no sealed fact records from its restored bank")
+            case = {"case_id": episode["case_id"], "case_kind": episode["case_kind"],
+                    "records": run_facts.project_records(transcript["scoped_case_records"], scope)}
+            transcript = {**transcript, "scoped_case_records": case["records"]}
+        elif load_case is None:
+            case_scope.requires_scoped_service(ctx.c, ctx.ws, pins, pinned_case)
+            scope = case_scope.fields(pins["_template"])
+            case = _bank_case(bank["release_id"], pinned_case, bank.get("revision"))
+            case["records"] = run_facts.project_records(case["records"], scope, collections=True)
+        else:
+            case = load_case({**pinned_case, "case_kind": episode["case_kind"]})
+    judge = None
     if not deterministic_only:
         settled = {(r["step"], r["rule_key"]): r["met"] for r in ctx.c.execute(
             "SELECT step, rule_key, met FROM catalog.zen_judge_settlements WHERE workspace_id=%s AND episode_id=%s",
@@ -2276,12 +2288,9 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
         judge = library_judge(ctx.c, ctx.ws, run["project_id"], plan_row["plan"], agent_family, clients, configured,
                               run_ref={"run_id": str(run.get("id")), "episode_id": str(episode["id"]),
                                        "case_id": episode["case_id"]}, settled=settled, pinned=judge_pins)
-    answer, rule_traces = pinned_answer(ctx, run, pin, episode, transcript)
-    if judge_pins is not None:
-        require(answer is not None, "CONTENT_BLOCKED", "The episode has no pinned library answer and rule traces.")
     intake = _intake(lib)
     case_values = None
-    if answer is not None and "agent_invented_fact" in needed_facts(intake, plan_row["plan"], fmap["fact_map"]):
+    if answer is not None and trace_grade.RUN_FACT_SOURCES.keys() & needed_facts(intake, plan_row["plan"], fmap["fact_map"]):
         receipt = _by_id(ctx.c, ctx.ws, "zen_check_receipts", pin["check_receipt"])["receipt"]
         require(jcs_sha256(receipt) == pin["sha256"], "HASH_MISMATCH",
                 "The suite's case facts failed verification.")

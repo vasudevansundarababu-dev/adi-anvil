@@ -636,12 +636,11 @@ def recorded_facts_disagree(steps, case_facts):
                for key, value in record["facts"].items())
 
 
-def invented_facts(steps, case_facts, catalog):
+def invented_facts(steps, case_facts, catalog, *, parties, party_facts):
     """Compare the agent's recorded facts with the catalog-typed case values."""
     from anvil.rlgym.zen_grading.trace_grade import same_value
 
-    def matches(key, given):
-        expected = case_facts.get(key)
+    def matches(key, given, expected):
         if given is None or expected is None:
             return given is None and expected is None
         item = catalog.get(key) or {}
@@ -665,10 +664,29 @@ def invented_facts(steps, case_facts, catalog):
             unmatched.pop(index)
         return not unmatched
 
-    return any(not matches(key, value)
-               for record in (steps or {}).values()
-               if isinstance(record, dict) and isinstance(record.get("facts"), dict)
-               for key, value in record["facts"].items())
+    def disagrees(record):
+        if not isinstance(record, dict) or not isinstance(record.get("facts"), dict):
+            return False
+        party = record.get("party")
+        party_id = party.get("id") if isinstance(party, dict) else record.get("party_id", party)
+        if party_id is None and len(parties) == 1:
+            party_id = next(iter(parties))
+        own = parties.get(str(party_id), {})
+        for key, value in record["facts"].items():
+            if (catalog.get(key) or {}).get("availability") == "episode_evidence":
+                continue
+            view = own if key in own or key in party_facts else case_facts
+            if key in view and not matches(key, value, view[key]):
+                return True
+        return False
+
+    for step in (steps or {}).values():
+        if not isinstance(step, dict):
+            continue
+        parties_recorded = step.get("parties")
+        if disagrees(step) or (isinstance(parties_recorded, list) and any(map(disagrees, parties_recorded))):
+            return True
+    return False
 
 
 TRACE_METHODS = {
