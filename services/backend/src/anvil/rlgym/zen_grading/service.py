@@ -826,7 +826,8 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
     `statuses` (rule_status_facts) then sets the facts worked out over the case rules' results, and the derived facts
     are worked out again so those that read them see them."""
     out, resolving = [], []
-    collection = fmap.get("party_collection")
+    party_shape = facts.party_shape(fmap)
+    collection = party_shape["collection"] if party_shape else fmap.get("party_collection")
     prepare_script = script_facts.script_compiler(run_zen)
     for case in cases:
         records = case["records"]
@@ -850,6 +851,10 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
                 "fact_errors": errors}
         resolving.append({"facts": item["facts"], "context": {"records": records}})
         parties = (records.get(collection) or []) if collection else []
+        parties = [
+            row for row in ([parties] if isinstance(parties, dict) else parties)
+            if isinstance(row, dict)
+        ]
         if len(parties) > 1:
             item["parties"] = []
             for person in parties:

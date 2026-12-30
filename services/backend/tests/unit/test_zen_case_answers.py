@@ -140,6 +140,35 @@ def test_dataset_check_keeps_each_party_and_their_missing_items_private(mapped, 
     service.evaluate_dataset(intake, plan, fmap, ready, run)
     assert ready.documents["example"]["missing_items"] == []
 
+    # The rule does not read the role. Resolve it on each party's own view.
+    collection = "public.people" if linked else "people"
+    del fmap["party_collection"]
+    fmap["party"] = {"collection": "people", "key": "party_id"}
+    fmap["facts"]["party_role"] = {"from": "field", "path": "people.mapped_role", "party": True}
+    intake.catalog["party_role"] = {"type": "string", "availability": "case_data"}
+    for person, role in zip(sample["records"][collection], ("primary", "joint"), strict=True):
+        person["mapped_role"] = role
+        del person["role"]
+    resolved = answers.CaseBatch([sample], link_model=model)
+    service.evaluate_dataset(intake, plan, fmap, resolved, run)
+    document = resolved.documents["example"]
+    assert document["proof"]["solvable"]
+    assert [
+        row["party"] for row in document["rules"]
+        if row["step"] == "1" and row["rule"] == "R-ID-NUMBER@1"
+    ] == [{"id": "p1", "role": "applicant"}, {"id": "p2", "role": "joint_owner"}]
+
+    del sample["records"][collection][1]["mapped_role"]
+    incomplete = answers.CaseBatch([sample], link_model=model)
+    service.evaluate_dataset(intake, plan, fmap, incomplete, run)
+    assert incomplete.documents["example"]["proof"] == {
+        "solvable": False,
+        "reasons": [
+            "1: R-ID-NUMBER@1 has a party with no valid identity or role.",
+            "2: R-ID-NUMBER@1 has a party with no valid identity or role.",
+        ],
+    }
+
 
 @pytest.mark.parametrize("linked", [False, True])
 def test_answer_storage_writes_the_private_table_with_all_pins(linked):

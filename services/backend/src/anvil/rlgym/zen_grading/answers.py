@@ -25,6 +25,7 @@ PARTY_ROLES = {
     "beneficial_owner",
     "business",
 }
+ROLE_ALIASES = {"primary": "applicant", "joint": "joint_owner"}
 
 
 class CaseBatch(list):
@@ -53,6 +54,15 @@ def _parties(case, fmap):
         for row in records
         if isinstance(row, dict)
     ]
+
+
+def _answer_parties(case, fmap, item):
+    parties = _parties(case, fmap)
+    resolved = item.get("parties") or [item["facts"]] * len(parties)
+    for party, values in zip(parties, resolved, strict=True):
+        role = values.get("party_role", party["role"])
+        party["role"] = ROLE_ALIASES.get(role, role) if isinstance(role, str) else None
+    return parties
 
 
 def _required_operation(rule, fmap, expected_inputs, many):
@@ -104,10 +114,9 @@ def _decision_support(outcome, details, rows, exp, rules):
     return [row["answer_evaluation"] for row, _ in rows]
 
 
-def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins, *, excluded=None):
+def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins, *, parties, excluded=None):
     """Project a single evaluation into the case-answer contract without another case-table run."""
     case_id = case["case_id"]
-    parties = _parties(case, fmap)
     rows, guidance, missing, case_rows = [], [], [], []
     action_rows, reasons = [], []
     mapping = plan.get(action_map.FIELD)
@@ -127,15 +136,12 @@ def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins, *
                     if not parties:
                         reasons.append(f"{step_key}: {key} has no party record.")
                         continue
-                    party = dict(parties[0 if index is None else index])
-                    # An explicitly mapped role can supply a normalized role for this record.
-                    role = check["inputs"].get("party_role") or party["role"]
-                    if not party["id"] or role not in PARTY_ROLES:
+                    party = parties[0 if index is None else index]
+                    if not party["id"] or party["role"] not in PARTY_ROLES:
                         reasons.append(
                             f"{step_key}: {key} has a party with no valid identity or role."
                         )
                         continue
-                    party["role"] = role
                 identity = {"step": step_key, "rule": key, "party": party}
                 expected = RESULT.get(check["raw"])
                 if expected is None or check["status"] == "unmapped":
@@ -346,6 +352,7 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None,
                 exp[case_id],
                 details[case_id],
                 rule_pins,
+                parties=_answer_parties(case, fmap, item),
                 excluded=excluded,
             )
             if case_id in model_pins:
