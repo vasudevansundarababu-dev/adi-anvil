@@ -396,7 +396,7 @@ def rule_status_entries(fact_map):
 
 
 def rule_status_value(entry, statuses):
-    """The fact over the case rules' statuses ({rule: status}): true when any has a wanted status; unknown (None) when
+    """The fact over the case-rule evaluations: true when any has a wanted status; unknown (None) when
     none has and a rule the fact map cannot feed yet might."""
     found = set(statuses.values())
     if found & set(entry["status"]):
@@ -631,6 +631,41 @@ def _arguments_within(trace, params):
 def recorded_facts_disagree(steps, case_facts):
     """True if any recorded fact disagrees with a known case value."""
     return any(case_facts.get(key) is not None and case_facts[key] != value
+               for record in (steps or {}).values()
+               if isinstance(record, dict) and isinstance(record.get("facts"), dict)
+               for key, value in record["facts"].items())
+
+
+def invented_facts(steps, case_facts, catalog):
+    """Compare the agent's recorded facts with the catalog-typed case values."""
+    from anvil.rlgym.zen_grading.trace_grade import same_value
+
+    def matches(key, given):
+        expected = case_facts.get(key)
+        if given is None or expected is None:
+            return given is None and expected is None
+        item = catalog.get(key) or {}
+        if item.get("type") == "boolean":
+            given = _typed(given, item)
+        ignore_case = item.get("type") in ("enum", "code", "string", "text") and not item.get("case_sensitive")
+
+        def equal(left, right):
+            if ignore_case and isinstance(left, str) and isinstance(right, str):
+                return left.strip().casefold() == right.strip().casefold()
+            return same_value(left, right, item)
+
+        if item.get("cardinality") != "many":
+            return equal(expected, given)
+        expected = _typed(expected, item)
+        unmatched = list(_typed(given, item))
+        for value in expected:
+            index = next((i for i, candidate in enumerate(unmatched) if equal(value, candidate)), None)
+            if index is None:
+                return False
+            unmatched.pop(index)
+        return not unmatched
+
+    return any(not matches(key, value)
                for record in (steps or {}).values()
                if isinstance(record, dict) and isinstance(record.get("facts"), dict)
                for key, value in record["facts"].items())

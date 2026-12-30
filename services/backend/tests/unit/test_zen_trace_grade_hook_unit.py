@@ -71,6 +71,53 @@ def test_hook_grades_from_traces_without_zen():
     assert rows["R-FLAG@1"]["right"] is True and rows["R-REFER@1"]["right"] is True
 
 
+@pytest.mark.parametrize("recorded,wrong_decision,expected", [
+    ({"countries": "us", "amount": "10.00", "name": " example "}, False, (True, True)),
+    ({"unavailable": "invented"}, True, (False, False)),
+    ({"countries": ["CA"], "amount": "10.00"}, False, (True, False)),
+    ({"countries": ["US"], "amount": True}, False, (True, False)),
+])
+def test_trace_hook_uses_the_pinned_decision_and_typed_case_facts(recorded, wrong_decision, expected):
+    from copy import deepcopy
+
+    catalog, source, plan = deepcopy(CATALOG), deepcopy(LIBRARY), deepcopy(PLAN)
+    ans, traces, trace, records = played()
+    checks = {
+        "R-DECISION": ("agent_decision_equals_computed", True),
+        "R-RECORD": ("agent_invented_fact", False),
+    }
+    for key, (fact, value) in checks.items():
+        catalog["facts"].append({"id": fact, "type": "boolean", "availability": "episode_evidence"})
+        source["rules"].append({"rule_id": key, "versions": [{
+            "version": 1, "requirement_check": {"kind": "record", "met": {"fact": fact, "op": "eq",
+                                                                        "value": value}},
+        }]})
+        pinned = key + "@1"
+        plan["steps"][1]["rules"].append(pinned)
+        ans["rules"].append({
+            "rule": pinned, "kind": "record", "step": "2", "party": {"id": "C", "role": "case"},
+            "applies": True, "expected_inputs": {}, "expected_result": "missing_information",
+        })
+    catalog["facts"] += [
+        {"id": "countries", "type": "enum", "cardinality": "many", "availability": "case_data"},
+        {"id": "amount", "type": "number", "availability": "case_data"},
+        {"id": "name", "type": "string", "availability": "case_data"},
+    ]
+    records["2"]["facts"] = {**records["2"].get("facts", {}), **recorded}
+    if wrong_decision:
+        records["2"]["finding"] = "Wrong decision"
+    case_values = {"countries": ["US"], "amount": 10, "name": "Example", **{
+        k: v for k, v in records["2"]["facts"].items() if k not in recorded
+    }}
+    rolled = service.grade_episode(
+        library.read(source, catalog, REQUIREMENTS), plan, FACT_MAP,
+        {"case_id": "C", "case_kind": "adult", "records": {}}, records, trace, NoZen(),
+        answer=ans, rule_traces=traces, pinned_case_facts=case_values,
+    )
+    rows = {e["rule"]: e["right"] for e in rolled["steps"][1]["trace_grade"]["episode_rules"]}
+    assert (rows["R-DECISION@1"], rows["R-RECORD@1"]) == expected
+
+
 @pytest.mark.parametrize("mistake", ["wrong_value", "missing_rule", "extra_rule", "no_rule_behind"])
 def test_hook_marks_each_planted_mistake(mistake):
     rolled = grade(mistake)

@@ -396,6 +396,10 @@ def _rests_on(cited, needed_answer_ids, answer, by_id):
     return True, None
 
 
+def decision_matches(answer, episode):
+    return (episode.get("decision") or {}).get("decision") == answer["decision"]
+
+
 def _decision(answer, episode, by_id):
     given = episode.get("decision") or {}
     rests, note = _rests_on(
@@ -404,7 +408,7 @@ def _decision(answer, episode, by_id):
     out = {
         "expected": answer["decision"],
         "given": given.get("decision"),
-        "right": given.get("decision") == answer["decision"],
+        "right": decision_matches(answer, episode),
         "rests_on_valid": rests,
         "evaluation_ids": list(given.get("evaluation_ids") or []),
     }

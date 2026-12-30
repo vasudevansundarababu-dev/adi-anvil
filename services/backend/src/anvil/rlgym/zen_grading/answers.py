@@ -114,7 +114,8 @@ def _decision_support(outcome, details, rows, exp, rules):
     return [row["answer_evaluation"] for row, _ in rows]
 
 
-def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins, *, parties, excluded=None):
+def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins, *,
+              parties, guidance_versions, excluded=None):
     """Project a single evaluation into the case-answer contract without another case-table run."""
     case_id = case["case_id"]
     rows, guidance, missing, case_rows = [], [], [], []
@@ -125,6 +126,13 @@ def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins, *
     for step in plan["steps"]:
         step_key = str(step["key"])
         for key in dict.fromkeys(step.get("rules", [])):
+            if key in guidance_versions:
+                rule = guidance_versions[key]
+                subjects = parties if rule.subject == "party" else [{"id": case_id, "role": "case"}]
+                guidance.extend({"step": step_key, "rule": key, "party": party, "applies": True}
+                                for party in subjects
+                                if party["id"] and party["role"] in PARTY_ROLES | {"case"})
+                continue
             if key not in details:
                 reasons.append(f"{step_key}: {key} has no compiled evaluation.")
                 continue
@@ -155,14 +163,14 @@ def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins, *
                 row = {
                     **identity,
                     "answer_evaluation": evaluation_id,
-                    "kind": rule.kind,
+                    "kind": "record" if check["status"] == "deferred" and rule.kind == "case" else rule.kind,
                     "applies": applies,
                     "expected_inputs": check["inputs"],
                     "expected_result": expected,
                     "matched_row": check["row"],
                 }
                 rows.append(row)
-                if applies and rule.kind == "case":
+                if applies and row["kind"] == "case":
                     case_rows.append((row, check))
                 if check["status"] == "missing_information":
                     missing.extend(
@@ -253,16 +261,19 @@ def _party_rule_statuses(intake, plan, fmap, run_zen, unmapped):
         )
         for item in items:
             case_id = item["case_id"]
-            whole = {key: rule["status"] for key, rule in expected[case_id]["rules"].items()}
+            checks = details[case_id]
+            gaps = {key: expected[case_id]["rules"][key]["status"] for key in scope if key in excluded}
+            whole = {(key, check["party"]): check["status"] for key in scope for check in checks[key]}
+            whole.update(gaps)
             scopes = [(item["facts"], whole)]
             for index, party in enumerate(item.get("parties") or []):
                 statuses = {
                     key: entry["status"]
                     for key in scope
-                    for entry in details[case_id][key]
+                    for entry in checks[key]
                     if entry["party"] == index
                 }
-                statuses.update({key: whole[key] for key in scope if key in excluded})
+                statuses.update(gaps)
                 scopes.append((party, statuses))
             for target, statuses in scopes:
                 for fact, entry in entries.items():
@@ -283,6 +294,9 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None,
     rules = {rule.key: rule for rule in intake.rules}
     batch = cases if isinstance(cases, CaseBatch) else None
     details = {} if batch is not None else None
+    deferred = {
+        key for key, rule in rules.items() if not service.case_rule(intake, rule)
+    } if batch is not None else set()
     model_pins = {}
     if batch is not None and batch.link_model is not None:
         from anvil.rlgym.zen_grading import case_links
@@ -331,6 +345,8 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None,
         unmapped=set(unmapped),
         party_details=details,
         excluded=excluded,
+        with_episode=details is None,
+        deferred=deferred,
     )
     if details is not None:
         keys = dict.fromkeys(
@@ -353,6 +369,7 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None,
                 details[case_id],
                 rule_pins,
                 parties=_answer_parties(case, fmap, item),
+                guidance_versions=intake.guidance,
                 excluded=excluded,
             )
             if case_id in model_pins:

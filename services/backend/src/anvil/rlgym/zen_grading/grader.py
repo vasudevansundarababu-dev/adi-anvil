@@ -174,28 +174,35 @@ def _could_change(rule, facts, unmapped, many):
 
 
 def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_episode=True,
-             unmapped=frozenset(), party_details=None, excluded=None):
+             unmapped=frozenset(), party_details=None, excluded=None, deferred=frozenset()):
     """Expected rule statuses and step findings for each case.
 
     cases: [{"case_id", "case_kind", "facts": {...}, "parties": [{...}], "episode": {...} or None}]
     rules: {key: GradedRule}. run_zen(jdm, inputs) -> [{result, trace}].
     party_details receives private per-party evidence when the answer maker calls this function.
+    deferred identifies path 3 rules whose requirements are evaluated only after the run.
     """
     keys = [k for step in plan["steps"] for k in step.get("rules", []) if k in rules]
     keys = list(dict.fromkeys(keys))
     excluded = excluded or {}
-    nodes = [compiler.table(rules[k], many)[0] for k in keys if k not in excluded]
+    nodes = [compiler.table(rules[k], many)[0] for k in keys if k not in excluded and k not in deferred]
     model = compiler.jdm(nodes)
     inputs, index = [], []
     for c in cases:
         base = {**c.get("facts", {}), **((c.get("episode") or {}) if with_episode else {})}
+        if not with_episode:
+            base = {f: v for f, v in base.items()
+                    if (catalog.get(f) or {}).get("availability") != "episode_evidence"}
         index.append((c["case_id"], None))
         inputs.append(base)
         for n, party in enumerate(c.get("parties") or []):
             index.append((c["case_id"], n))
             # The dataset check's resolved party view is complete. A missing party value must
             # stay missing even if the case view carries the first party's value for that fact.
-            inputs.append(party if party_details is not None else {**base, **party})
+            view = party if party_details is not None else {**base, **party}
+            inputs.append(view if with_episode else {
+                f: v for f, v in view.items() if (catalog.get(f) or {}).get("availability") != "episode_evidence"
+            })
     answers = run_zen(model, inputs) if nodes and inputs else [{} for _ in inputs]
     by_case = {}
     for (case_id, party), facts, answer in zip(index, inputs, answers):
@@ -221,6 +228,17 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
             if details is not None:
                 details[key] = []
             for party, facts, answer in entries:
+                if key in deferred:
+                    # A known false case condition rules it out. Otherwise path 3 decides on the sealed run.
+                    condition_facts = P.facts_of(rule.condition)
+                    applies = (not all(f in facts for f in condition_facts)
+                               or P.evaluate(rule.condition, facts, many) is not False)
+                    details[key].append({
+                        "party": party, "status": "deferred", "row": None, "facts": [],
+                        "raw": "missing" if applies else "not_applicable",
+                        "inputs": {f: facts[f] for f in rule.facts if f in facts},
+                    })
+                    continue
                 raw = (answer.get("result") or {}).get(nid)
                 row = next((t["row"] for t in answer.get("trace", []) if t.get("id") == nid), None)
                 status, blocking = _final(rule, raw, facts, catalog, many, unmapped)
@@ -245,7 +263,8 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
     finputs = []
     for c in cases:
         # A judged-only table checks applicability. It cannot establish a case finding.
-        statuses = {k: v for k, v in out[c["case_id"]]["rules"].items() if rules[k].met is not None}
+        statuses = {k: v for k, v in out[c["case_id"]]["rules"].items()
+                    if rules[k].met is not None and k not in deferred}
         row = {"facts": {k: v for k, v in out[c["case_id"]]["facts"].items()}}
         for step, (node, fields) in zip(plan["steps"], tables):
             row[node["id"]] = counts(statuses, fields, set(step.get("rules", [])))
