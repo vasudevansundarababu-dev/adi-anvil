@@ -68,7 +68,7 @@ def prepare_calibration(ctx, project):
 
 def derived_set(plan_row, intake):
     plan = plan_row["plan"]
-    points = zen.judged_points(plan, {rule.key: rule for rule in intake.rules})
+    points = zen.judged_points(plan, {**intake.guidance, **{rule.key: rule for rule in intake.rules}})
     mapping = [
         {
             "step": step.get("name") or str(step["key"]),

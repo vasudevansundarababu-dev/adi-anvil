@@ -71,6 +71,84 @@ def test_hook_grades_from_traces_without_zen():
     assert rows["R-FLAG@1"]["right"] is True and rows["R-REFER@1"]["right"] is True
 
 
+@pytest.mark.parametrize("recorded,wrong_decision,expected", [
+    ({"party_id": "p2", "facts": {"citizenship": ["CA"]}}, False, (True, True)),
+    ({"facts": {"unread": "verified"}}, False, (True, True)),
+    ({"facts": {"unavailable": "invented"}}, True, (False, False)),
+    ({"party_id": "p1", "facts": {"citizenship": "US"}}, False, (True, True)),
+    ({"party_id": "p2", "facts": {"citizenship": "US"}}, False, (True, False)),
+    ({"facts": {"unknown": "unverified", "agent_invented_fact": True}}, False, (True, True)),
+    ({"facts": {"citizenship": "us", "amount": "10.00", "unread": " VERIFIED "},
+      "party_id": "p1"}, False, (True, True)),
+    ({"facts": {"unread": "wrong"}}, False, (True, False)),
+    ({"facts": {"amount": True}}, False, (True, False)),
+])
+def test_live_grading_uses_the_pinned_decision_and_typed_case_facts(monkeypatch, recorded, wrong_decision, expected):
+    from copy import deepcopy
+    from unittest.mock import Mock
+
+    from anvil.rlgym.catalog import bank_snapshot
+    from anvil.rlgym.plugins.contract import jcs_sha256
+
+    catalog, source, plan, fmap = map(deepcopy, (CATALOG, LIBRARY, PLAN, FACT_MAP))
+    ans, traces, trace, records = played()
+    checks = {
+        "R-DECISION": ("agent_decision_equals_computed", True),
+        "R-RECORD": ("agent_invented_fact", False),
+    }
+    for key, (fact, value) in checks.items():
+        catalog["facts"].append({"id": fact, "type": "boolean", "availability": "episode_evidence"})
+        source["rules"].append({"rule_id": key, "versions": [{
+            "version": 1, "requirement_check": {"kind": "record", "met": {"fact": fact, "op": "eq",
+                                                                        "value": value}},
+        }]})
+        pinned = key + "@1"
+        plan["steps"][1]["rules"].append(pinned)
+        ans["rules"].append({
+            "rule": pinned, "kind": "record", "step": "2", "party": {"id": "C", "role": "case"},
+            "applies": True, "expected_inputs": {}, "expected_result": "missing_information",
+        })
+    catalog["facts"] += [
+        {"id": "citizenship", "type": "enum", "cardinality": "many", "availability": "case_data"},
+        {"id": "amount", "type": "number", "availability": "case_data"},
+        {"id": "unread", "type": "string", "availability": "case_data"},
+        {"id": "unavailable", "type": "string", "availability": "case_data"},
+    ]
+    fmap["facts"]["citizenship"] = {"party": True}
+    case_subject = {"id": "C", "role": "case"}
+    for pid, role, country in (("p1", "applicant", "US"), ("p2", "joint_owner", "CA")):
+        ans["rules"].append({**ans["rules"][0], "applies": False, "answer_evaluation": f"A-{pid}",
+                             "party": {"id": pid, "role": role}, "expected_inputs": {"citizenship": [country]}})
+    ans["missing_items"].append({"step": "2", "id": "unavailable", "party": case_subject,
+                                 "rule": "R-RECORD@1", "label": "Unavailable"})
+    records["2"].update(recorded)
+    if wrong_decision:
+        records["2"]["finding"] = "Wrong decision"
+    receipt = {"expected": {"C": {"facts": {"amount": 10, "unread": "Verified", "citizenship": ["US"]}}}}
+    pin = {"check_receipt": "receipt", "sha256": jcs_sha256(receipt), "plan_id": "plan", "fact_map_id": "map"}
+    stored = {"zen_plans": {"plan": plan, "library_id": "library", "version": 1},
+              "zen_libraries": {"library": source, "fact_catalog": catalog, "requirements": REQUIREMENTS},
+              "zen_fact_maps": {"fact_map": fmap}, "zen_check_receipts": {"receipt": receipt}}
+    monkeypatch.setattr(service, "library_pin", lambda *_: pin)
+    monkeypatch.setattr(service, "_by_id", lambda c, ws, table, row_id: stored[table])
+    monkeypatch.setattr(service, "_store_grading", Mock())
+    verify = Mock(side_effect=AssertionError("Pinned grading reread the snapshot"))
+    load_case = Mock(side_effect=AssertionError("Pinned grading reread the case"))
+    monkeypatch.setattr(bank_snapshot, "verify", verify)
+    connection = Rows(ans)
+    run = {"project_id": "project", "suite_version_id": "suite", "pins": {}}
+    episode = {"id": "episode", "case_id": "C", "case_kind": "adult"}
+    result = service.run_result(ctx_for(connection), run, episode,
+                                {**trace, "outputs": records, "rule_traces": traces},
+                                {"outcome": {}}, None, {}, {}, deterministic_only=True,
+                                run_zen=NoZen(), load_case=load_case)
+    rows = {e["rule"]: e["right"] for e in result["rows"][1]["trace_grade"]["episode_rules"]}
+    assert (rows["R-DECISION@1"], rows["R-RECORD@1"]) == expected
+    assert connection.reads == 1
+    load_case.assert_not_called()
+    verify.assert_not_called()
+
+
 @pytest.mark.parametrize("mistake", ["wrong_value", "missing_rule", "extra_rule", "no_rule_behind"])
 def test_hook_marks_each_planted_mistake(mistake):
     rolled = grade(mistake)

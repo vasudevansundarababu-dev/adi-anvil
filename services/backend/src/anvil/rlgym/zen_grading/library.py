@@ -65,6 +65,7 @@ class Intake:
     problems: list
     all_keys: dict = field(default_factory=dict)  # every rule's key (graded or not) -> title, for association
     derived: dict = field(default_factory=dict)  # the library's own derived facts: id -> {definition, type, defined_by}
+    guidance: dict = field(default_factory=dict)  # exact versions with no requirement
 
     @property
     def many(self):
@@ -98,7 +99,7 @@ def read(library, catalog, requirements=None):
     if not carries and not companion:
         raise IntakeError("No rule carries a requirement check. Add the companion requirements file.")
     rules, ungraded, problems, all_keys = [], [], [], {}
-    used_keys = set()
+    used_keys, guidance = set(), {}
     for rule in library["rules"]:
         rule_id = rule.get("rule_id")
         versions = rule.get("versions") or []
@@ -120,6 +121,15 @@ def read(library, catalog, requirements=None):
             check = inside if inside is not None else beside
             if check is not None:
                 chosen = (item, check)
+            else:
+                text = item.get("text") or rule.get("title") or rule_id
+                guidance[key] = GradedRule(
+                    rule_id, item["version"], rule.get("title", rule_id),
+                    rule.get("subject", "case"), "case", None, None,
+                    f"Does this rule apply, and if so, does the evidence show a violation? "
+                    f"Mark met when it does not apply or the evidence shows no violation. {text}",
+                    text, None,
+                )
         if chosen is None:
             ungraded.append(rule_id)
             continue
@@ -167,6 +177,7 @@ def read(library, catalog, requirements=None):
     intake = Intake(library.get("library_id", ""), version, pinned, rules, ungraded, facts, problems)
     intake.all_keys = all_keys
     intake.derived = derived
+    intake.guidance = guidance
     return intake
 
 

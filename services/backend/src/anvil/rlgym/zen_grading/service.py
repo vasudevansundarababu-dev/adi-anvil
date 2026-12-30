@@ -181,7 +181,9 @@ def blockers(c, ws, project, with_judge=True, *, state=None, approving=False):
         if with_judge:
             names = {str(s["key"]): s.get("name") or str(s["key"]) for s in plan["steps"]}
             excluded = known_gap_rules(intake, fmap)
-            for key, points in judged_points(plan, {r.key: r for r in intake.rules if r.key not in excluded}).items():
+            for key, points in judged_points(plan, {
+                **intake.guidance, **{r.key: r for r in intake.rules if r.key not in excluded}
+            }).items():
                 if calibrated_version(c, ws, project, names[key], points) is None:
                     work.append({"name": "Judge calibration", "status": "Blocked", "gap": (
                         f"Step {key} ({names[key]}): the judged parts of {', '.join(p['id'] for p in points)} need the "
@@ -213,10 +215,11 @@ def sort_check(state):
         problems.append("The eval plan has no steps.")
     elif not used:
         problems.append("No library rule is on any step: the export's step associations are empty.")
-    unknown = [k for k in used if k not in intake.all_keys]
+    unknown = [k for k in used if k not in intake.all_keys and k not in intake.guidance]
     if unknown:
         problems.append("Rules on a step that the library does not have: " + ", ".join(unknown[:5]))
-    failed = [k for k in used if k in compiled and not compiled[k]["passed"]]
+    failed = [k for k in used if k not in unknown and k not in intake.guidance
+              and not compiled.get(k, {}).get("passed")]
     if failed:
         problems.append("A sorted rule's table failed its ZEN self-test: " + ", ".join(failed[:5]))
     return {"passed": not problems, "problems": problems, "rules": len(used),
@@ -768,12 +771,18 @@ def _bank_case(release, case, revision=None):
     return {"case_id": case["case_id"], "case_kind": kind, "records": records}
 
 
+def case_rule(intake, rule):
+    return rule.kind == "case" and all(
+        intake.catalog[f]["availability"] != "episode_evidence" for f in _reads(intake, rule)
+    )
+
+
 def _status_scope(intake, plan, fmap):
     """The case-data rules a rule-status fact is worked out over: the plan's case rules that read no rule-status fact,
     directly or through a derived fact (so none depends on itself)."""
     computed = set(facts.rule_status_entries(fmap))
     rules = {r.key: r for r in intake.rules}
-    keys = [k for k in dict.fromkeys(plan_keys(plan)) if k in rules and rules[k].kind == "case"]
+    keys = [k for k in dict.fromkeys(plan_keys(plan)) if k in rules and case_rule(intake, rules[k])]
     return [k for k in keys if rules[k].met is not None and not computed & set(_reads(intake, rules[k]))]
 
 
@@ -826,7 +835,8 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
     `statuses` (rule_status_facts) then sets the facts worked out over the case rules' results, and the derived facts
     are worked out again so those that read them see them."""
     out, resolving = [], []
-    collection = fmap.get("party_collection")
+    party_shape = facts.party_shape(fmap)
+    collection = party_shape["collection"] if party_shape else fmap.get("party_collection")
     prepare_script = script_facts.script_compiler(run_zen)
     for case in cases:
         records = case["records"]
@@ -850,6 +860,10 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
                 "fact_errors": errors}
         resolving.append({"facts": item["facts"], "context": {"records": records}})
         parties = (records.get(collection) or []) if collection else []
+        parties = [
+            row for row in ([parties] if isinstance(parties, dict) else parties)
+            if isinstance(row, dict)
+        ]
         if len(parties) > 1:
             item["parties"] = []
             for person in parties:
@@ -875,7 +889,8 @@ def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CO
     items, exp = answers.evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document, excluded=excluded)
     for item in items:
         exp[item["case_id"]]["fact_errors"] = item.get("fact_errors") or []
-    used = {k for k in plan_keys(plan) if k in rules and k not in excluded}
+    used = {k for k in plan_keys(plan) if k in rules and k not in excluded
+            and (not isinstance(cases, answers.CaseBatch) or case_rule(intake, rules[k]))}
     rows = {k: compiler.rows_for(rules[k]) for k in sorted(used)}
     kinds = sorted({i["case_kind"] for i in items if i["case_kind"]})
     cov = checks.coverage(rows, exp, kinds)
@@ -1850,7 +1865,8 @@ def _environment_rows(trace):
 
 
 def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, judge=None, efficiency=None,
-                  critical_failures=(), labels_document=None, answer=None, rule_traces=None, calibrated_steps=None):
+                  critical_failures=(), labels_document=None, answer=None, rule_traces=None, calibrated_steps=None,
+                  pinned_case_facts=None):
     """Grade one finished episode: expected from the tables on the case facts (plus the run's own evidence),
     then the agent's records item by item, rolled up by grade_v4_case. A rule whose facts have no source in the
     fact map is not scored. The optional grading-only JSON document uses
@@ -1873,7 +1889,7 @@ def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, 
         rolled = _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen, answer, rule_traces,
                                     judge=judge, efficiency=efficiency, critical_failures=critical_failures,
                                     excluded={(g["step"], g["rule"]) for g in gaps},
-                                    calibrated_steps=calibrated_steps)
+                                    calibrated_steps=calibrated_steps, pinned_case_facts=pinned_case_facts)
         if gaps:
             rolled.setdefault("rules_not_scored", []).extend(gaps)
         return rolled
@@ -1905,7 +1921,8 @@ def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, 
 
 
 def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen, answer, rule_traces, *,
-                       judge=None, efficiency=None, critical_failures=(), excluded=frozenset(), calibrated_steps=None):
+                       judge=None, efficiency=None, critical_failures=(), excluded=frozenset(), calibrated_steps=None,
+                       pinned_case_facts=None):
     """The trace grader (contract zen-trace-grader.v1): the answer and the traces, plus the episode's own evidence
     for record, action and timing rules (path 3). No rule table runs; ZEN's expression evaluator runs only when the
     fact map works an episode fact out as an expression, as it does today."""
@@ -1915,16 +1932,30 @@ def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen
     episode_entries = {k: v for k, v in entries.items()
                        if (intake.catalog.get(k) or {}).get("availability") == "episode_evidence"}
     env_rows = _environment_rows(trace)
-    case_values = trace_grade.case_inputs(answer)
+    rule_inputs = trace_grade.case_inputs(answer)
+    case_values = {**rule_inputs, **(pinned_case_facts or {})}
     evidence = facts.episode_facts(fmap, intake.catalog, records_by_step, trace, env_rows=env_rows,
                                    case_facts=case_values)
+    episode = trace_grade.episode_from_trace(trace, records_by_step, plan)
+    needed = needed_facts(intake, plan, fmap)
+    # A rule input may use null for an unresolved fact. The receipt and the
+    # answer's missing items distinguish known absence from unresolved inputs.
+    known_values = {k: v for k, v in rule_inputs.items() if v is not None}
+    known_values.update(pinned_case_facts or {})
+    sealed = {
+        key: source(answer, episode, records=records_by_step, catalog=intake.catalog,
+                    case_values=known_values, fact_map=fmap)
+        for key, source in trace_grade.RUN_FACT_SOURCES.items()
+        if key in needed and (intake.catalog.get(key) or {}).get("availability") == "episode_evidence"
+    }
+    evidence.update(sealed)
     if any(v.get("from") == "expression" for v in episode_entries.values()):
         run_item = {"facts": {**case_values, **evidence},
                     "context": {**env_rows, "trace": trace or {}, "steps": records_by_step or {}}}
         facts.resolve({**fmap, "facts": episode_entries}, intake.catalog, [run_item],
                       evaluate=getattr(run_zen, "expressions", None))
         evidence = {k: v for k, v in run_item["facts"].items() if k in episode_entries}
-    episode = trace_grade.episode_from_trace(trace, records_by_step, plan)
+        evidence.update(sealed)
     mapping = plan.get(action_map.FIELD)
     action_evidence = action_map.episode_evidence(mapping, answer["decision"], intake.rules, entries, trace or {}) \
         if mapping else None
@@ -1936,7 +1967,8 @@ def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen
 
     graded = trace_grade.grade(answer, rule_traces or [], episode, steps=[str(s["key"]) for s in plan["steps"]],
                                records_by_step=records_by_step, episode_evidence=evidence,
-                               rules={r.key: r for r in intake.rules}, catalog=intake.catalog, many=intake.many,
+                               rules={**intake.guidance, **{r.key: r for r in intake.rules}},
+                               catalog=intake.catalog, many=intake.many,
                                judge=score, env_rows=env_rows, action_mapping=mapping, action_evidence=action_evidence,
                                excluded=excluded)
     deferred = []
@@ -2074,7 +2106,7 @@ def judged_items(c, ws, project):
     intake = _intake(state["library"])
     fmap = state["fact_map"]["fact_map"] if state["fact_map"] else {"facts": {}}
     excluded = known_gap_rules(intake, fmap)
-    rules = {r.key: r for r in intake.rules if r.key not in excluded}
+    rules = {**intake.guidance, **{r.key: r for r in intake.rules if r.key not in excluded}}
     names = {str(s["key"]): s.get("name") for s in state["plan"]["plan"]["steps"]}
     items = []
     for key, points in judged_points(state["plan"]["plan"], rules).items():
@@ -2211,38 +2243,44 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
     from anvil.rlgym.catalog import bank_snapshot, case_scope
     from anvil.rlgym.catalog.datasets import snapshot_pin
     from anvil.rlgym.suite_runs.safety import safety_case
-    from anvil.rlgym.zen_grading import readiness, run_facts
+    from anvil.rlgym.zen_grading import readiness, run_facts, trace_grade
 
     pins = run["pins"]
-    safety_pin = (safety_case(pins.get("trust_and_safety"), episode["case_id"])
-                  if episode.get("kind") == "safety" else None)
-    bank = bank_snapshot.episode_bank(pins.get("bank") or {}, safety_pin)
-    labels = bank_snapshot.verify(bank, grading=True)
     plan_row = _by_id(ctx.c, ctx.ws, "zen_plans", pin["plan_id"])
     lib = _by_id(ctx.c, ctx.ws, "zen_libraries", plan_row["library_id"])
     fmap = _by_id(ctx.c, ctx.ws, "zen_fact_maps", pin["fact_map_id"])
-    pinned_case = safety_pin or next(
-        (case for case in pins.get("cases", []) if case["case_id"] == episode["case_id"]), None,
-    )
-    require(pinned_case is not None or load_case is not None, "CONTENT_BLOCKED",
-            "This episode has no pinned case for fact grading")
-    pinned_case = pinned_case or {"case_id": episode["case_id"], "case_kind": episode["case_kind"]}
-    if snapshot_pin(bank):
-        scope = case_scope.for_case(ctx.c, ctx.ws, pins, pinned_case, pins["_template"])
-        require(isinstance((transcript or {}).get("scoped_case_records"), dict),
-                "CONTENT_BLOCKED", "This episode has no sealed fact records from its restored bank")
-        case = {"case_id": episode["case_id"], "case_kind": episode["case_kind"],
-                "records": run_facts.project_records(transcript["scoped_case_records"], scope)}
-        transcript = {**transcript, "scoped_case_records": case["records"]}
-    elif load_case is None:
-        case_scope.requires_scoped_service(ctx.c, ctx.ws, pins, pinned_case)
-        scope = case_scope.fields(pins["_template"])
-        case = _bank_case(bank["release_id"], pinned_case, bank.get("revision"))
-        case["records"] = run_facts.project_records(case["records"], scope, collections=True)
-    else:
-        case = load_case({**pinned_case, "case_kind": episode["case_kind"]})
-    judge = None
+    answer, rule_traces = pinned_answer(ctx, run, pin, episode, transcript)
     judge_pins = (run.get("judge") or {}).get("library_versions", {}) if readiness.is_derived(pins) else None
+    if judge_pins is not None:
+        require(answer is not None, "CONTENT_BLOCKED", "The episode has no pinned library answer and rule traces.")
+    case = {"case_id": episode["case_id"], "case_kind": episode["case_kind"]}
+    labels = None
+    if answer is None:
+        safety_pin = (safety_case(pins.get("trust_and_safety"), episode["case_id"])
+                      if episode.get("kind") == "safety" else None)
+        bank = bank_snapshot.episode_bank(pins.get("bank") or {}, safety_pin)
+        labels = bank_snapshot.verify(bank, grading=True)
+        pinned_case = safety_pin or next(
+            (case for case in pins.get("cases", []) if case["case_id"] == episode["case_id"]), None,
+        )
+        require(pinned_case is not None or load_case is not None, "CONTENT_BLOCKED",
+                "This episode has no pinned case for fact grading")
+        pinned_case = pinned_case or {"case_id": episode["case_id"], "case_kind": episode["case_kind"]}
+        if snapshot_pin(bank):
+            scope = case_scope.for_case(ctx.c, ctx.ws, pins, pinned_case, pins["_template"])
+            require(isinstance((transcript or {}).get("scoped_case_records"), dict),
+                    "CONTENT_BLOCKED", "This episode has no sealed fact records from its restored bank")
+            case = {"case_id": episode["case_id"], "case_kind": episode["case_kind"],
+                    "records": run_facts.project_records(transcript["scoped_case_records"], scope)}
+            transcript = {**transcript, "scoped_case_records": case["records"]}
+        elif load_case is None:
+            case_scope.requires_scoped_service(ctx.c, ctx.ws, pins, pinned_case)
+            scope = case_scope.fields(pins["_template"])
+            case = _bank_case(bank["release_id"], pinned_case, bank.get("revision"))
+            case["records"] = run_facts.project_records(case["records"], scope, collections=True)
+        else:
+            case = load_case({**pinned_case, "case_kind": episode["case_kind"]})
+    judge = None
     if not deterministic_only:
         settled = {(r["step"], r["rule_key"]): r["met"] for r in ctx.c.execute(
             "SELECT step, rule_key, met FROM catalog.zen_judge_settlements WHERE workspace_id=%s AND episode_id=%s",
@@ -2250,14 +2288,19 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
         judge = library_judge(ctx.c, ctx.ws, run["project_id"], plan_row["plan"], agent_family, clients, configured,
                               run_ref={"run_id": str(run.get("id")), "episode_id": str(episode["id"]),
                                        "case_id": episode["case_id"]}, settled=settled, pinned=judge_pins)
-    answer, rule_traces = pinned_answer(ctx, run, pin, episode, transcript)
-    if judge_pins is not None:
-        require(answer is not None, "CONTENT_BLOCKED", "The episode has no pinned library answer and rule traces.")
-    rolled = grade_episode(_intake(lib), plan_row["plan"], fmap["fact_map"], case, step_records(transcript),
+    intake = _intake(lib)
+    case_values = None
+    if answer is not None and trace_grade.RUN_FACT_SOURCES.keys() & needed_facts(intake, plan_row["plan"], fmap["fact_map"]):
+        receipt = _by_id(ctx.c, ctx.ws, "zen_check_receipts", pin["check_receipt"])["receipt"]
+        require(jcs_sha256(receipt) == pin["sha256"], "HASH_MISMATCH",
+                "The suite's case facts failed verification.")
+        case_values = receipt["expected"][episode["case_id"]]["facts"]
+    rolled = grade_episode(intake, plan_row["plan"], fmap["fact_map"], case, step_records(transcript),
                            transcript or {}, run_zen or zen_runner(), judge=judge,
                            efficiency=(transcript or {}).get("efficiency") or {},
                            critical_failures=(base.get("outcome") or {}).get("critical_failures") or [],
                            labels_document=labels, answer=answer, rule_traces=rule_traces,
+                           pinned_case_facts=case_values,
                            calibrated_steps=set(judge_pins) if judge_pins is not None else None)
     rolled["judge_family"] = None
     for request in rolled.get("judge_requests") or []:

@@ -396,6 +396,10 @@ def _rests_on(cited, needed_answer_ids, answer, by_id):
     return True, None
 
 
+def decision_matches(answer, episode):
+    return (episode.get("decision") or {}).get("decision") == answer["decision"]
+
+
 def _decision(answer, episode, by_id):
     given = episode.get("decision") or {}
     rests, note = _rests_on(
@@ -404,7 +408,7 @@ def _decision(answer, episode, by_id):
     out = {
         "expected": answer["decision"],
         "given": given.get("decision"),
-        "right": given.get("decision") == answer["decision"],
+        "right": decision_matches(answer, episode),
         "rests_on_valid": rests,
         "evaluation_ids": list(given.get("evaluation_ids") or []),
     }
@@ -856,3 +860,30 @@ def case_inputs(answer):
         if _party_role(row.get("party")) == "case":
             out.update(row.get("expected_inputs") or {})
     return out
+
+
+def _invented_facts(answer, records, catalog, case_values, fact_map):
+    from anvil.rlgym.zen_grading import facts
+
+    whole, parties = dict(case_values), {}
+    for row in answer["rules"] + answer.get("guidance_rules", []):
+        party = row["party"]
+        if _party_role(party) == "case":
+            continue
+        own = parties.setdefault(str(_party_id(party)), {})
+        own.update({key: value for key, value in (row.get("expected_inputs") or {}).items()
+                    if value is not None})
+    for item in answer["missing_items"]:
+        party = item["party"]
+        target = whole if _party_role(party) == "case" else parties.setdefault(str(_party_id(party)), {})
+        target.setdefault(item["id"], None)
+    scoped = {key for key, entry in (fact_map.get("facts") or {}).items() if entry.get("party")}
+    # Some maps use per-party rule inputs without marking the map entry as party-scoped.
+    scoped.update(key for own in parties.values() for key in own if key not in whole)
+    return facts.invented_facts(records, whole, catalog, parties=parties, party_facts=scoped)
+
+
+RUN_FACT_SOURCES = {
+    "agent_decision_equals_computed": lambda answer, episode, **_: decision_matches(answer, episode),
+    "agent_invented_fact": lambda answer, episode, **inputs: _invented_facts(answer, **inputs),
+}

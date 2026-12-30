@@ -12,6 +12,31 @@ from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.zen_grading import answers, compiler, library, service
 
 
+def test_stage_a_routes_requirement_free_versions_without_excusing_invalid_requirements():
+    source = copy.deepcopy(LIBRARY)
+    source["rules"] += [
+        {"rule_id": "R-GUIDE", "versions": [
+            {"version": 1, "text": "Consider the documented context."},
+            {"version": 2, "requirement_check": {"kind": "case", "met": {}}},
+        ]},
+    ]
+    intake = library.read(source, CATALOG, REQUIREMENTS)
+    plan = {"steps": [{"key": "end", "outcome": True, "finding": {"otherwise": "Ready"},
+                       "rules": ["R-GUIDE@1", "R-GUIDE@2", "R-FLAG@1"]}]}
+    batch = answers.CaseBatch([case("sample", screening=True)])
+
+    def finding_only(jdm, inputs):
+        assert {n["id"] for n in jdm["nodes"] if n["type"] == "decisionTableNode"} == {"f_end"}
+        return [{"result": {"f_end": "Ready"}} for _ in inputs]
+
+    service.evaluate_dataset(intake, plan, FACT_MAP, batch, finding_only)
+    answer = batch.documents["sample"]
+    assert answer["proof"]["reasons"] == ["end: R-GUIDE@2 has no compiled evaluation."]
+    assert [row["rule"] for row in answer["guidance_rules"]] == ["R-GUIDE@1", "R-FLAG@1"]
+    assert [row["rule"] for row in answer["rules"]] == ["R-FLAG@1"]
+    assert answer["missing_items"] == []
+
+
 @pytest.mark.parametrize("mapped", [False, True])
 @pytest.mark.parametrize("linked", [False, True])
 def test_dataset_check_keeps_each_party_and_their_missing_items_private(mapped, linked):
@@ -139,6 +164,35 @@ def test_dataset_check_keeps_each_party_and_their_missing_items_private(mapped, 
     ready = answers.CaseBatch([sample], link_model=model)
     service.evaluate_dataset(intake, plan, fmap, ready, run)
     assert ready.documents["example"]["missing_items"] == []
+
+    # The rule does not read the role. Resolve it on each party's own view.
+    collection = "public.people" if linked else "people"
+    del fmap["party_collection"]
+    fmap["party"] = {"collection": "people", "key": "party_id"}
+    fmap["facts"]["party_role"] = {"from": "field", "path": "people.mapped_role", "party": True}
+    intake.catalog["party_role"] = {"type": "string", "availability": "case_data"}
+    for person, role in zip(sample["records"][collection], ("primary", "joint"), strict=True):
+        person["mapped_role"] = role
+        del person["role"]
+    resolved = answers.CaseBatch([sample], link_model=model)
+    service.evaluate_dataset(intake, plan, fmap, resolved, run)
+    document = resolved.documents["example"]
+    assert document["proof"]["solvable"]
+    assert [
+        row["party"] for row in document["rules"]
+        if row["step"] == "1" and row["rule"] == "R-ID-NUMBER@1"
+    ] == [{"id": "p1", "role": "applicant"}, {"id": "p2", "role": "joint_owner"}]
+
+    del sample["records"][collection][1]["mapped_role"]
+    incomplete = answers.CaseBatch([sample], link_model=model)
+    service.evaluate_dataset(intake, plan, fmap, incomplete, run)
+    assert incomplete.documents["example"]["proof"] == {
+        "solvable": False,
+        "reasons": [
+            "1: R-ID-NUMBER@1 has a party with no valid identity or role.",
+            "2: R-ID-NUMBER@1 has a party with no valid identity or role.",
+        ],
+    }
 
 
 @pytest.mark.parametrize("linked", [False, True])
