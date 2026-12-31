@@ -268,6 +268,42 @@ def verify(ctx, project_id, command, document, *, delivery=False):
     return package, publication
 
 
+def _task_package_sha256(ctx, project_id, document, raw):
+    project = document["project_id"]
+    digest = jcs_sha256({"project_id": project, "task": raw})
+    authoring = raw["submission"].get("authoring")
+    if document.get("data_requests") or not isinstance(authoring, dict) or "situations" in authoring:
+        return digest
+
+    # A-590 removes coverage from the wire format. If the same approval was already imported, compare
+    # against its original snapshot and keep its pinned digest only for the exact coverage-only projection.
+    prior = ctx.c.execute(
+        """SELECT i.package_sha256, s.document
+             FROM projects.task_imports i
+             JOIN projects.v4_export_snapshots s USING (workspace_id, project_id, export_id)
+            WHERE i.workspace_id=%s AND i.project_id=%s AND i.task_id=%s AND i.revision=%s
+              AND i.package_sha256<>%s""",
+        (ctx.ws, project_id, raw["task_id"], raw["submission_version"], digest),
+    ).fetchone()
+    if prior is None:
+        return digest
+    for saved in prior["document"]["tasks"]:
+        if (saved["task_id"], saved["submission_version"]) != (raw["task_id"], raw["submission_version"]):
+            continue
+        if jcs_sha256({"project_id": project, "task": saved}) != prior["package_sha256"]:
+            return digest
+        saved_authoring = saved["submission"].get("authoring")
+        if not isinstance(saved_authoring, dict) or not isinstance(saved_authoring.get("situations"), list):
+            return digest
+        projected_authoring = dict(saved_authoring)
+        del projected_authoring["situations"]
+        projected_submission = {**saved["submission"], "authoring": projected_authoring}
+        projected = {**saved, "submission": projected_submission, "submission_sha256": jcs_sha256(projected_submission)}
+        if jcs_sha256({"project_id": project, "task": projected}) == digest:
+            return prior["package_sha256"]
+    return digest
+
+
 def pull(ctx, project_id, command, document, *, delivery=False):
     package, publication = verify(ctx, project_id, command, document, delivery=delivery)
     c, ws = ctx.c, ctx.ws
@@ -353,9 +389,7 @@ def pull(ctx, project_id, command, document, *, delivery=False):
                 {
                     "task_id": str(task.task_id),
                     "revision": task.submission_version,
-                    "package_sha256": jcs_sha256(
-                        {"project_id": document["project_id"], "task": raw}
-                    ),
+                    "package_sha256": _task_package_sha256(ctx, project_id, document, raw),
                     "case_selector": {},
                     "actor": {"title": str(task.task_id)},
                     "private": {},

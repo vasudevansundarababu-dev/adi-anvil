@@ -305,6 +305,82 @@ def d77_routes(monkeypatch):
         yield client, {"id": ws, "slug": slug}, f"/api/v1/workspaces/{slug}/v4-export-arrivals"
 
 
+def test_a590_empty_coverage_arrives_and_can_reexport_a_legacy_submission(
+    export_pair, d77_routes, monkeypatch
+):
+    from anvil.rlgym.zen_grading import service as zen
+
+    client, workspace, path = d77_routes
+    incoming, publication = export_pair
+    incoming["workspace"] = workspace["slug"]
+    monkeypatch.setattr(integrations, "studio_v4_publication", lambda _, **_kwargs: publication)
+    monkeypatch.setattr(zen, "on_arrival", lambda *args: None)
+
+    def push(document):
+        digest = jcs_sha256(document)
+        headers = {
+            "Authorization": "Bearer fixture-forge",
+            "Idempotency-Key": digest,
+            "X-ADI-Content-SHA256": digest,
+        }
+        response = client.post(
+            f"{path}/{document['project_id']}/{digest}", content=jcs(document).encode(), headers=headers,
+        )
+        assert response.status_code in (200, 201, 202), response.text
+        arrivals.process(workspace)
+        return next(
+            item for item in client.get(path).json()["data"]["items"] if item["export_sha256"] == digest
+        )
+
+    task = incoming["tasks"][0]
+    task["submission"]["authoring"] = {"assignment": {"title": "Review"}}
+    task["submission_sha256"] = jcs_sha256(task["submission"])
+    incoming["data_requests"] = []
+    incoming["exported_at"] = "2026-12-20T09:00:00.000Z"
+    assert zen.export_data_requests(incoming) == []
+    assert push(incoming)["state"] == "received"
+
+    legacy = deepcopy(incoming)
+    legacy["project_id"] = str(uuid4())
+    legacy_task = legacy["tasks"][0]
+    legacy_task["submission"]["authoring"]["situations"] = [
+        {"facts": [{"fact": "channel", "value": "online"}], "cases": 3}
+    ]
+    legacy_task["submission_sha256"] = jcs_sha256(legacy_task["submission"])
+    legacy["data_requests"] = [{
+        "schema_version": "adi.forge.coverage-situation.v1", "task_id": task["task_id"], "situation": 1,
+        "facts": [{"fact": "channel", "value": "online"}], "cases": 3,
+    }]
+    assert push(legacy)["state"] == "received"
+
+    updated = deepcopy(incoming)
+    updated["project_id"] = legacy["project_id"]
+    updated["exported_at"] = "2026-12-20T10:00:00.000Z"
+    clean = push(updated)
+    assert clean["state"] == "received", clean
+
+    repeated = deepcopy(updated)
+    repeated["exported_at"] = "2026-12-20T11:00:00.000Z"
+    assert push(repeated)["state"] == "received"
+    with common.system_scope(workspace["id"]) as connection:
+        pid = f"prj_{UUID(legacy['project_id']).hex}"
+        actor = Actor(str(uuid4()), "person", "Fixture", "admin")
+        import_row = connection.execute(
+            """SELECT export_id, task_id, revision, package_sha256 FROM projects.task_imports
+                WHERE workspace_id=%s AND project_id=%s""",
+            (workspace["id"], pid),
+        ).fetchone()
+        assert import_row["export_id"] == jcs_sha256(legacy)
+        assert export_v4.approved_submission(connection, workspace["id"], actor, pid, import_row) == legacy_task
+
+    changed = deepcopy(updated)
+    changed["exported_at"] = "2026-12-20T12:00:00.000Z"
+    changed_task = changed["tasks"][0]
+    changed_task["submission"]["authoring"]["assignment"]["title"] = "Changed"
+    changed_task["submission_sha256"] = jcs_sha256(changed_task["submission"])
+    assert push(changed)["state"] == "refused"
+
+
 def test_req_a06_d77_push_refusal_retry_and_deduplication(export_pair, d77_routes, monkeypatch):
     client, workspace, path = d77_routes
     document, publication = export_pair
