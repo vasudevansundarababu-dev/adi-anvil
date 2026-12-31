@@ -9,6 +9,7 @@ from anvil.rlgym.zen_grading import predicate as P
 
 SOURCE = "rule_result"
 COMPARE = "equals_pinned_rule_result"
+MISSING = "missing_information"
 
 
 @dataclass
@@ -189,23 +190,38 @@ def evaluate(rule, items, run_zen, catalog, many):
         )
         if (
             "error" in result
-            or value not in catalog[rule.fact]["allowed_values"]
             or type(row) is not int
             or not 1 <= row <= len(compiled["rows"])
             or value != compiled["rows"][row - 1][1]
         ):
             raise GymError(
                 "CONTENT_BLOCKED",
-                f"Case {item['case_id']}: {rule.fact} could not be resolved by "
-                f"{rule.key} (missing inputs, no matching value, or ZEN error).",
+                f"Case {item['case_id']}: {rule.key} returned an invalid ZEN result for {rule.fact}.",
             )
-        item["facts"][rule.fact] = value
-        item["rule_results"][rule.fact] = {
+        pinned = {
             "rule": rule.key,
             "table_sha256": digest,
             "matched_row": row,
             "value": value,
         }
+        if value is None:
+            # An unknown earlier row prevents a later row from supplying the answer.
+            # With complete inputs, no matching row is a table fault.
+            condition = next(
+                (branch.get("when") for branch in rule.branches
+                 if P.evaluate(branch.get("when"), item["facts"], many) is not False),
+                None,
+            )
+            missing = P.blocking_facts(condition, item["facts"], many)
+            if not missing:
+                raise GymError("CONTENT_BLOCKED", f"Case {item['case_id']}: {rule.key} has no matching value.")
+            pinned.update(status=MISSING, missing_inputs=missing)
+        elif value not in catalog[rule.fact]["allowed_values"]:
+            raise GymError("CONTENT_BLOCKED", f"{rule.key}: {value!r} is outside {rule.fact}'s allowed values.")
+        else:
+            item["facts"][rule.fact] = value
+        item["rule_results"][rule.fact] = pinned
     for item in items:
         if "parent" in item:
-            item["facts"][rule.fact] = item["parent"]["facts"][rule.fact]
+            if rule.fact in item["parent"]["facts"]:
+                item["facts"][rule.fact] = item["parent"]["facts"][rule.fact]

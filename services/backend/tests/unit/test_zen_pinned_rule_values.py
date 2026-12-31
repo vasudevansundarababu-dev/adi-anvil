@@ -11,7 +11,7 @@ from test_zen_trace_grade_hook_unit import NoZen, Rows, ctx_for
 
 from anvil.rlgym.common import GymError
 from anvil.rlgym.suite_runs import rules
-from anvil.rlgym.zen_grading import answers, library, rule_service, service
+from anvil.rlgym.zen_grading import answers, library, rule_service, service, trace_grade
 
 PRODUCER = "R-BAND@1"
 CONSUMER = "R-ACTION-GATE@1"
@@ -270,14 +270,43 @@ def test_block_on_absent_wrong_or_circular_producer(design):
         service.evaluate_dataset(library.read(source, catalog), plan, fmap, [case("C1")], NoZen())
 
 
-def test_unknown_higher_priority_row_blocks_dataset_ready(design, local_zen):
+def test_unknown_higher_priority_row_names_case_and_grades_no_proposal(design, local_zen):
     catalog, source, fmap, plan = design
     _, run_zen = local_zen
-    with pytest.raises(GymError, match="C-missing.*expected_band.*R-BAND@1"):
-        service.evaluate_dataset(
-            library.read(source, catalog),
-            plan,
-            fmap,
-            answers.CaseBatch([case("C-missing", factor_count=4)]),
-            run_zen,
-        )
+    finding = plan["steps"][0]["finding"]
+    finding["rules"].insert(0, {
+        "when": [{"status": "missing_information", "scope": "any"}], "value": "Ask"
+    })
+    batch = answers.CaseBatch([
+        case("C-missing", factor_count=4),
+        case("C-complete", factor_count=4, stop_flag=False, review_ready=True),
+    ])
+    intake = library.read(source, catalog)
+    checked = service.evaluate_dataset(intake, plan, fmap, batch, run_zen)
+    assert not checked["constant_answer"]["blocked"]
+    assert checked["expected"]["C-complete"]["rules"][CONSUMER]["status"] == "satisfied"
+    assert checked["expected"]["C-missing"]["rules"][CONSUMER]["status"] == "missing_information"
+    incomplete = checked["solvability"]["cases"][0]
+    assert incomplete["case_id"] == "C-missing"
+    assert incomplete["missing_facts"] == ["stop_flag"]
+    assert incomplete["outcome"] == "Ask"
+    assert not incomplete["fact_errors"] and incomplete["scorable"]
+    answer = batch.documents["C-missing"]
+    assert answer["proof"]["solvable"]
+    assert answer["rule_results"]["expected_band"]["status"] == "missing_information"
+    assert answer["rule_results"]["expected_band"]["value"] is None
+    assert answer["rules"][0]["expected_result"] == "missing_information"
+    for proposal in (None, "low", "high", "prohibited", "invalid"):
+        evidence = {"proposed_band": proposal} if proposal is not None else {}
+        assert trace_grade.catalog_run_facts(answer, intake.catalog, ["proposal_matches"], evidence) == {
+            "proposal_matches": proposal is None
+        }
+
+
+def test_value_outside_allowed_values_is_a_configuration_fault(design):
+    catalog, source, fmap, plan = design
+    source["rules"][0]["versions"][0]["value_table"]["rows"][0]["value"] = "invalid"
+    intake = library.read(source, catalog)
+    assert "enum" in intake.problems[0]["problem"]
+    with pytest.raises(GymError, match="versioned case value table"):
+        service.evaluate_dataset(intake, plan, fmap, [case("C1")], NoZen())

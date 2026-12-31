@@ -820,7 +820,9 @@ def resolve(fact_map, catalog, items, *, derived=None, evaluate=None, value_rule
     for layer in layers:
         exprs = {f: nodes[f][1] for f in layer if nodes[f][0] == "expression"}
         for f in layer:
-            if nodes[f][0] == "rule_result" and any(f not in item["facts"] for item in items):
+            if nodes[f][0] == "rule_result" and any(
+                "parent" not in item and f not in item.get("rule_results", {}) for item in items
+            ):
                 value_tables.evaluate(nodes[f][1], items, run_zen, catalog, many)
             if nodes[f][0] == "library":
                 for item in items:

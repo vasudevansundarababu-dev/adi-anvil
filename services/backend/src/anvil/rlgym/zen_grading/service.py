@@ -747,6 +747,11 @@ def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CO
         expected = exp[item["case_id"]]
         expected["fact_errors"] = item.get("fact_errors") or []
         if item.get("rule_results"):
+            missing_inputs = {fact for result in item["rule_results"].values()
+                              if result.get("status") == value_rules.MISSING
+                              for fact in result["missing_inputs"]}
+            if missing_inputs:
+                expected["missing_rule_inputs"] = sorted(missing_inputs)
             expected["facts"] = {key: value for key, value in expected["facts"].items()
                                  if key not in item["rule_results"]}
     used = {k for k in plan_keys(plan) if k in rules and k not in excluded

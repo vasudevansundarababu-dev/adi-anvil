@@ -891,12 +891,16 @@ RUN_FACT_SOURCES = {
 
 def _equals_pinned_rule_result(answer, spec, *, evidence, catalog):
     from anvil.rlgym.common import require
+    from anvil.rlgym.zen_grading import value_rules
 
     fact = spec["expected_fact"]
     allowed = catalog[fact]["allowed_values"]
-    expected = ((answer.get("rule_results") or {}).get(fact) or {}).get("value")
-    require(expected in allowed, "CONTENT_BLOCKED", f"The pinned case answer has no valid rule result for {fact}.")
+    pinned = (answer.get("rule_results") or {}).get(fact) or {}
+    expected = pinned.get("value")
     proposal = evidence.get(spec["proposed_fact"])
+    if pinned.get("status") == value_rules.MISSING and expected is None:
+        return proposal is None
+    require(expected in allowed, "CONTENT_BLOCKED", f"The pinned case answer has no valid rule result for {fact}.")
     return isinstance(proposal, str) and proposal == expected
 
 
