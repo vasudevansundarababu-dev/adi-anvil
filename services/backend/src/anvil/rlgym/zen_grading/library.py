@@ -18,6 +18,7 @@ written for one bank, use case or template.
 from dataclasses import dataclass, field
 
 from anvil.rlgym.zen_grading import predicate as P
+from anvil.rlgym.zen_grading import value_rules
 
 FORMATS_WITH_COMPANION = (
     "adi.utility.policy-library.v1",
@@ -66,6 +67,7 @@ class Intake:
     all_keys: dict = field(default_factory=dict)  # every rule's key (graded or not) -> title, for association
     derived: dict = field(default_factory=dict)  # the library's own derived facts: id -> {definition, type, defined_by}
     guidance: dict = field(default_factory=dict)  # exact versions with no requirement
+    value_rules: dict = field(default_factory=dict)  # exact versions producing private Stage A values
 
     @property
     def many(self):
@@ -95,11 +97,12 @@ def read(library, catalog, requirements=None):
         if not isinstance(requirements, dict):
             raise IntakeError("The requirements file must be an object keyed by rule.")
         companion = requirements.get("requirements", requirements)
-    carries = any("requirement_check" in item for rule in library["rules"] for item in rule.get("versions") or [])
+    carries = any("requirement_check" in item or "value_table" in item
+                  for rule in library["rules"] for item in rule.get("versions") or [])
     if not carries and not companion:
         raise IntakeError("No rule carries a requirement check. Add the companion requirements file.")
     rules, ungraded, problems, all_keys = [], [], [], {}
-    used_keys, guidance = set(), {}
+    used_keys, guidance, producers = set(), {}, {}
     for rule in library["rules"]:
         rule_id = rule.get("rule_id")
         versions = rule.get("versions") or []
@@ -119,6 +122,15 @@ def read(library, catalog, requirements=None):
                 problems.append({"rule": key, "problem": "The library and the requirements file differ; "
                                  "the library's own check is used."})
             check = inside if inside is not None else beside
+            if "value_table" in item:
+                try:
+                    if version != FORMAT_WITH_CHECKS or rule.get("subject", "case") != "case" \
+                            or check is not None or item.get("condition") is not None:
+                        raise P.PredicateError("Use a v1.4 case value table with row conditions and no requirement check.")
+                    producers[key] = value_rules.read(key, item["value_table"], facts)
+                except (P.PredicateError, AttributeError, TypeError) as error:
+                    problems.append({"rule": key, "problem": str(error)})
+                continue
             if check is not None:
                 chosen = (item, check)
             else:
@@ -130,8 +142,9 @@ def read(library, catalog, requirements=None):
                     f"Mark met when it does not apply or the evidence shows no violation. {text}",
                     text, None,
                 )
-        if chosen is None:
+        if chosen is None and not any("value_table" in item for item in versions):
             ungraded.append(rule_id)
+        if chosen is None:
             continue
         item, check = chosen
         key = f"{rule_id}@{item['version']}"
@@ -178,6 +191,7 @@ def read(library, catalog, requirements=None):
     intake.all_keys = all_keys
     intake.derived = derived
     intake.guidance = guidance
+    intake.value_rules = producers
     return intake
 
 

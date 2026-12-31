@@ -551,8 +551,32 @@
         },
         "requirement_check": {
           "$ref": "#/$defs/requirementCheck"
+        },
+        "value_table": {
+          "description": "Private Stage A result. Use a case rule, with applicability and precedence expressed by ordered row predicates.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["fact", "rows"],
+          "properties": {
+            "fact": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+            "rows": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 512,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value"],
+                "properties": {
+                  "when": { "$ref": "urn:adi-labs:utility:clause-condition:v1" },
+                  "value": { "type": "string" }
+                }
+              }
+            }
+          }
         }
       },
+      "not": { "required": ["requirement_check", "value_table"] },
       "dependentRequired": {
         "supersedes": [
           "change"
