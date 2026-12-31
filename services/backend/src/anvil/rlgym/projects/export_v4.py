@@ -320,6 +320,7 @@ def pull(ctx, project_id, command, document, *, delivery=False):
             for task in package.tasks
         ],
     }
+    # Existing projects keep their first-open state when a later export updates the project.
     c.execute(
         """INSERT INTO projects.projects(workspace_id,project_id,name,template_id,template_version,spec_sha256,
                  forge_template_id,forge_version,mode,config,state,state_reason)
@@ -327,7 +328,8 @@ def pull(ctx, project_id, command, document, *, delivery=False):
            ON CONFLICT (workspace_id,project_id) DO UPDATE SET
              name=EXCLUDED.name,template_version=EXCLUDED.template_version,spec_sha256=EXCLUDED.spec_sha256,
              forge_template_id=EXCLUDED.forge_template_id,forge_version=EXCLUDED.forge_version,
-             config=projects.projects.config || EXCLUDED.config,state=EXCLUDED.state,state_reason=EXCLUDED.state_reason""",
+             config=projects.projects.config || (EXCLUDED.config - 'v4_first_opened_at'),
+             state=EXCLUDED.state,state_reason=EXCLUDED.state_reason""",
         (
             ws,
             project_id,
@@ -337,7 +339,7 @@ def pull(ctx, project_id, command, document, *, delivery=False):
             template.release_digest,
             str(template.template_id),
             template.version,
-            Jsonb({"v4_arrival": pin}),
+            Jsonb({"v4_arrival": pin, "v4_first_opened_at": None}),
             "Approved export received. Suite checks are pending.",
         ),
     )

@@ -1936,7 +1936,18 @@ def set_evaluator_rule(c, ws, actor, pid, criterion, body):
 # --- views -----------------------------------------------------------------------------------------------------
 
 
-def get_project_row(c, ws, pid):
+def get_project_row(c, ws, pid, *, opened=False):
+    if opened:
+        row = c.execute(
+            """UPDATE projects.projects
+               SET config=jsonb_set(config, '{v4_first_opened_at}', to_jsonb(now()))
+               WHERE workspace_id=%s AND project_id=%s
+                 AND config->'v4_first_opened_at' = 'null'::jsonb
+               RETURNING *""",
+            (ws, pid),
+        ).fetchone()
+        if row:
+            return row
     row = c.execute(
         "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s", (ws, pid)
     ).fetchone()
@@ -2134,6 +2145,9 @@ def project_summary(c, ws, project):
     return {
         **project,
         "archived": archived,
+        "is_new": bool(
+            arrival and "v4_first_opened_at" in binding and binding["v4_first_opened_at"] is None
+        ),
         "template_name": (compiled or {}).get("template_key")
         or (activation or {}).get("name")
         or project["template_id"],
