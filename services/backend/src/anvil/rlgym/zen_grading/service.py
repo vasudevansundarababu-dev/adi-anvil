@@ -1328,9 +1328,6 @@ def finding_problems(plan, brief):
         elif any(v not in allowed for v in used):
             out.append(f"{label}: {', '.join(dict.fromkeys(v for v in used if v not in allowed))} is not among "
                        f"the Setup brief's values ({', '.join(allowed)}).")
-        elif any(v not in used for v in allowed):
-            out.append(f"{label}: the Setup brief's value {', '.join(v for v in allowed if v not in used)} has no "
-                       "result assigned. Assign it, or send it back to Setup.")
     return out
 
 
