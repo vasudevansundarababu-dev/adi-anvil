@@ -2,13 +2,13 @@ from alembic import op
 
 from anvil.config import ROOT
 
-revision = "139"
-down_revision = "138"
+revision = "140"
+down_revision = "139"
 
 
 def upgrade():
     op.get_bind().exec_driver_sql(
-        (ROOT / "services/backend/migrations/139_retired_version_pins.sql").read_text(),
+        (ROOT / "services/backend/migrations/140_retired_version_pins.sql").read_text(),
         execution_options={"no_parameters": True},
     )
 
