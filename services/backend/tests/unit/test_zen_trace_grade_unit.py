@@ -10,11 +10,12 @@ import json
 import random
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from zen_grading_fixture import CATALOG, LIBRARY, PLAN, REQUIREMENTS
+from zen_grading_fixture import CATALOG, LIBRARY, PLAN, REQUIREMENTS, library_v14
 
-from anvil.rlgym.zen_grading import library, trace_grade
+from anvil.rlgym.zen_grading import library, service, trace_grade
 
 P1 = {"id": "P1", "role": "applicant"}
 P2 = {"id": "P2", "role": "joint_owner"}
@@ -241,6 +242,66 @@ def test_correct_agent_gets_full_marks():
     assert all(a["right"] and a["rests_on_valid"] for a in graded["actions"])
     assert graded["solved"] is True
     assert rolled["score"] == 1 and rolled["outcome"]["passed"] is True
+
+
+def test_export_plan_and_trace_grading_allow_a_finding_without_a_condition(monkeypatch):
+    state = {
+        "library": {"id": "lib", "library": library_v14(), "fact_catalog": CATALOG, "requirements": None},
+        "plan": None,
+    }
+    document = {
+        "tasks": [{"steps": [
+            {"key": "1", "name": "Collect", "rules": ["R-ID-NUMBER@1", "R-PROOF-AGE@1"]},
+            {"key": "2", "name": "Decide", "rules": ["R-FLAG@1", "R-REFER@1"]},
+        ]}],
+        "setup_brief": {"content": {"steps": {
+            "Collect": {
+                "findingValues": ["Complete", "Needs review"],
+                "findingMapping": {"rules": [], "otherwise": "Complete"},
+            },
+            "Decide": {
+                "findingValues": ["Ask", "Refer"],
+                "findingMapping": {"rules": [], "otherwise": "Ask"},
+            },
+        }}},
+    }
+
+    def insert_plan(_ctx, _project, _library_id, plan, _source):
+        state["plan"] = {"plan": plan, "version": 1}
+        return state["plan"]
+
+    monkeypatch.setattr(service, "_state", lambda *_: state)
+    monkeypatch.setattr(service, "_outcome_step", lambda *_: "Decide")
+    monkeypatch.setattr(service, "_insert_plan", insert_plan)
+    monkeypatch.setattr(service, "audit", lambda *_, **__: None)
+    ctx = SimpleNamespace(c=None, ws="fixture", actor=None)
+    brief = service.export_brief(document)
+    result = service._sort_from_export(ctx, "fixture", document, brief)
+    assert result["made"] and result["passed"]
+    plan = state["plan"]["plan"]
+    assert plan["steps"][0]["finding"] == {"rules": [], "otherwise": "Complete"}
+    assert service.brief_values(brief, plan["steps"][0]) == ["Complete", "Needs review"]
+
+    expected, traces, episode, records = play()
+    records["1"]["finding"] = "Needs review"
+    records["2"]["evaluation_ids"] = episode["decision"]["evaluation_ids"]
+    graded_rules, catalog, many = rules()
+
+    def grade(records):
+        run = trace_grade.episode_from_trace({}, records, plan, episode_id=episode["episode_id"])
+        run["actions"] = episode["actions"]
+        return trace_grade.grade(
+            expected, traces, run, records_by_step=records, rules=graded_rules, catalog=catalog, many=many,
+            episode_evidence={"agent_flagged": True, "agent_referred": True}, judge=lambda *_, **__: 1.0,
+        )
+
+    graded = grade(records)
+    assert graded["solved"] is True
+    assert step(graded, "1")["answer_credit"] == 1
+    records["2"]["finding"] = "Refer"
+    graded = grade(records)
+    assert graded["decision"]["given"] == "Refer"
+    assert graded["decision"]["right"] is False
 
 
 def test_wrong_value_fails_that_rule_and_reports_the_input():

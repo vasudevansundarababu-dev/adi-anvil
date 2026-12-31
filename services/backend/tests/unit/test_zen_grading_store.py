@@ -443,10 +443,6 @@ def test_finding_values_from_the_brief_and_send_back_to_setup(project):
     assert "to be chosen" in refused.value.message
     with pytest.raises(GymError):  # nothing typed: only the brief's values
         act(mine, "finding", {"plan_id": seen["plan_id"], "step": "2", "values": ["Ask", "Refuse"], "otherwise": "Approve"})
-    with pytest.raises(GymError) as unused:  # every value the brief lists must be assigned to a result
-        act(mine, "finding", {"plan_id": seen["plan_id"], "step": "2", "values": ["Approve", "Approve"],
-                              "otherwise": "Approve"})
-    assert "Refuse" in unused.value.message
     with pytest.raises(GymError):  # an added row is a rule result, nothing else
         act(mine, "finding", {"plan_id": seen["plan_id"], "step": "2", "values": ["Refuse", "Refuse"],
                               "otherwise": "Approve", "added": [{"status": "anything", "value": "Refuse"}]})
@@ -508,8 +504,8 @@ def test_finding_values_from_the_brief_and_send_back_to_setup(project):
     assert got["answered"] == [sent["send_back_id"]] and got["plan_to_brief"]["version"] == before + 1
     seen = status(mine)
     assert seen["send_backs"][0]["state"] == "answered" and seen["approvals"] == {}
-    # The corrected brief adds "Ask" to step 2: it has no result yet, so approval waits until it is assigned.
-    assert any("Ask has no result assigned" in p for p in seen["finding_problems"])
+    # A finding may be listed in Setup before a rule result is assigned to it.
+    assert seen["finding_problems"] == []
     added = act(mine, "finding", {"plan_id": seen["plan_id"], "step": "2", "values": ["Refuse", "Refuse"],
                                   "otherwise": "Approve",
                                   "added": [{"status": "missing_information", "scope": "case", "value": "Ask"}]})
