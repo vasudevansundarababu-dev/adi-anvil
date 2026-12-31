@@ -30,6 +30,13 @@ def _body(*models, limit="0", **extra):
     return {"suite_version_id": SUITE, "attempts": 1, "price_limit_usd": limit, "models": list(models), **extra}
 
 
+def _no_limit(*models, **extra):
+    """The New run screen sends no price limit (owner, 1 Jan 2027): each model's live approval is the limit."""
+    body = _body(*models, **extra)
+    body.pop("price_limit_usd")
+    return body
+
+
 @pytest.fixture
 def pinned(monkeypatch):
     monkeypatch.setattr(runs, "_run_pins", lambda ctx, project, body: dict(PINS))
@@ -46,6 +53,8 @@ def pinned(monkeypatch):
                 "blockers": [], "confirm": "member-confirm", "line": {"provider": "p", "model_id": "m", "live": {}}}
 
     monkeypatch.setattr(live, "preview", preview)
+    monkeypatch.setattr(runs, "_limits_for", lambda ctx, approval_id: approval_id and {
+        "approval_id": approval_id, "per_run_cap_usd": "5.00", "remaining_usd": "40.00", "expires_at": None})
     return calls
 
 
@@ -115,7 +124,7 @@ def test_models_sharing_an_approval_are_checked_together(pinned, monkeypatch):
     (_body(), "Choose 1 to"),
     (_body(SCRIPTED, limit="-1"), "price limit"),
     (_body(SCRIPTED, limit="0.001"), "price limit"),
-    ({"suite_version_id": SUITE, "attempts": 1, "models": [SCRIPTED]}, "price limit"),
+    (_body(SCRIPTED, attempts=10), "Attempts must be 1 to 9"),
 ])
 def test_requests_are_validated(pinned, body, message):
     with pytest.raises(GymError) as refused:

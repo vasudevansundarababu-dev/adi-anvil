@@ -9,7 +9,7 @@ const person = { id: 'user-fixture', name: 'Fixture user', profile: 'admin' };
 const workspacePath = '/api/v1/workspaces/fixture';
 const projectPath = `${workspacePath}/projects/${project}`;
 
-test('Task and Rules are read-only, and Run can save and select a pinned suite', async ({
+test('Task and Rules are read-only, and Run creates a named suite and starts a named run', async ({
   page,
 }) => {
   const projectView = {
@@ -74,7 +74,7 @@ test('Task and Rules are read-only, and Run can save and select a pinned suite',
           },
         });
       case `${projectPath}/dataset-versions`:
-        return respond([{ id: dataset, version: 4, document: { case_set_name: 'Fixture data' } }]);
+        return respond([{ id: dataset, version: 4, document: { case_set_name: 'Fixture data', cases: [{}, {}, {}] } }]);
       case `${projectPath}/dataset-suite`:
         return respond({
           library_graded: true,
@@ -95,23 +95,25 @@ test('Task and Rules are read-only, and Run can save and select a pinned suite',
         });
       case `${projectPath}/dataset-suite/${dataset}`:
         expect(request.method()).toBe('POST');
-        expect(request.postDataJSON()).toEqual({ expected_revision: 0 });
+        expect(request.postDataJSON()).toEqual({ expected_revision: 0, name: 'Fixture suite' });
         saved = true;
         return respond(suite, 201);
       case `${projectPath}/suite-runs`:
         return respond({ runs: [], suites: saved ? [suite] : [] });
       case `${projectPath}/suite-runs/choices`:
         return respond({
-          suites: saved ? [{ id: suite.id, version: 2, dataset_version: 4, cases: 3, case_kinds: ['adult'],
+          suites: saved ? [{ id: suite.id, version: 2, name: 'Fixture suite', dataset_name: 'Fixture data',
+            dataset_version: 4, environment_name: 'environment-fixture v1', cases: 3, case_kinds: ['adult'],
             trust_and_safety: 'Not included in this suite', trust_and_safety_included: false }] : [],
+          max_attempts: 9,
           mock_models: [{ key: 'mock:scripted', label: 'Mock model · scripted (synthetic)',
             mock: { mode: 'scripted' } }],
           live_models: [],
         });
       case `${projectPath}/suite-runs/set-preview`:
-        expect(request.postDataJSON()).toEqual({ suite_version_id: suite.id, attempts: 1, price_limit_usd: '0',
+        expect(request.postDataJSON()).toEqual({ suite_version_id: suite.id, attempts: 2,
           models: [{ mock: { mode: 'scripted' } }] });
-        return respond({ suite_version_id: suite.id, attempts: 1, price_limit_usd: '0.00', total_max_usd: '0.00',
+        return respond({ suite_version_id: suite.id, attempts: 2, price_limit_usd: null, total_max_usd: '0.00',
           paid: false, trust_and_safety: 'Not included in this suite', blockers: [], confirm: 'c'.repeat(64),
           models: [{ key: 'mock:scripted', label: 'Mock model · scripted (synthetic)', paid: false,
             episodes: { cases: 3, safety: 0, total: 3 }, judge: { used: false, label: 'Mock judge (no spend)' },
@@ -119,6 +121,7 @@ test('Task and Rules are read-only, and Run can save and select a pinned suite',
       case `${projectPath}/suite-runs/set`:
         runSuite = request.postDataJSON().suite_version_id;
         expect(request.postDataJSON().confirm).toBe('c'.repeat(64));
+        expect(request.postDataJSON().name).toBe('Fixture run');
         return respond({ run_set: { id: 'set' }, runs: [{ id: 'run-fixture', number: 1 }] }, 201);
       default:
         return route.fulfill({ status: 404, json: { error: { message: url.pathname } } });
@@ -154,27 +157,27 @@ test('Task and Rules are read-only, and Run can save and select a pinned suite',
 
   await page.getByRole('link', { name: 'Back to Project fixture' }).click();
   await sections.getByRole('link', { name: 'Run', exact: true }).click();
+  const views = page.getByRole('navigation', { name: 'Run views' });
+  for (const view of ['Suite', 'Run', 'Result', 'SME review']) {
+    await expect(views.getByRole('link', { name: view, exact: true })).toBeVisible();
+  }
+  await page.getByRole('button', { name: 'Create new suite' }).click();
   const create = page.getByRole('button', { name: 'Create suite', exact: true });
   await expect(create).toBeDisabled();
-  await page.getByLabel('Dataset version', { exact: true }).selectOption(dataset);
+  await page.getByLabel('Suite name', { exact: true }).fill('Fixture suite');
+  await page.getByLabel('Data set', { exact: true }).selectOption(dataset);
   await expect(create).toBeEnabled();
   await create.click();
-  const record = page.locator('details').filter({ hasText: 'Suite version 2' });
-  await record.locator('summary').click();
-  for (const pin of [
-    project,
-    `${task} · r3`,
-    '1 · environment-fixture',
-    `4 · ${dataset}`,
-    '1 · default',
-  ]) {
-    await expect(record.getByText(pin, { exact: true })).toBeVisible();
-  }
-  await expect(page.getByLabel('Suite', { exact: true })).toHaveValue(suite.id);
-  await page.getByLabel('Mock model · scripted (synthetic)').check();
-  await page.getByLabel('Price limit for the run').fill('0');
-  await page.getByRole('button', { name: 'Check run' }).click();
-  await expect(page.getByText('Mock models only: no network call and no spend.')).toBeVisible();
+  const suites = page.getByRole('region', { name: 'Suites' });
+  await expect(suites.getByText('Fixture suite', { exact: true }).first()).toBeVisible();
+  await expect(suites.getByText('environment-fixture v1', { exact: true }).first()).toBeVisible();
+
+  await views.getByRole('link', { name: 'Run', exact: true }).click();
+  await page.getByLabel('Suite', { exact: true }).selectOption(suite.id);
+  await page.getByLabel('Run name', { exact: true }).fill('Fixture run');
+  await page.getByLabel('Number of attempts', { exact: true }).fill('2');
+  await page.getByLabel('Choose Mock model · scripted (synthetic)').first().check();
+  await expect(page.getByText('Estimated cost of the run:')).toBeVisible();
   await page.getByRole('button', { name: 'Start run', exact: true }).click();
   await expect.poll(() => runSuite).toBe(suite.id);
 });

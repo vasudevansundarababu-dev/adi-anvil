@@ -174,6 +174,51 @@ def render(ctx, run_id, revision):
     return {"revision": revision, "pdf_sha256": digest}
 
 
+def _cases_html(c, run_id):
+    """Every graded case of the run: its attempt, result and score, and each step's result with its reason."""
+    from anvil.rlgym.suite_runs import service
+
+    gradings = service.latest_gradings(c, run_id)
+    rows = service.step_rows(c, [g["id"] for g in gradings])
+    by = {}
+    for r in rows:
+        by.setdefault(r["grading_id"], []).append(r)
+    out = ['<section class="page"><h2>Every case</h2>']
+    for g in sorted(gradings, key=lambda x: (x["case_kind"], x["case_id"], x["attempt"])):
+        o = g["outcome"]
+        head = (f"{g['case_id']} · {g['case_kind']} · attempt {g['attempt']} · "
+                + ("passed" if o.get("passed") else "not passed")
+                + (f" · score {o['score']:.2f}" if isinstance(o.get("score"), int | float) else ""))
+        steps = "".join(
+            f"<tr><th>{e(r['step'])}</th><td>{'passed' if r['passed'] else 'failed'}</td><td>{e(r['reason'] or '')}</td></tr>"
+            for r in by.get(g["id"], []))
+        out.append(f"<h3>{e(head)}</h3><table><tbody>{steps}</tbody></table>")
+    out.append("</section>")
+    return "".join(out)
+
+
+def detailed_bytes(ctx, run_id, revision):
+    """The detailed report (owner, 1 Jan 2027): the stored report revision followed by every case, printed on request
+    by the same renderer. Nothing is stored; the standard PDF stays as it is."""
+    from anvil.rlgym.results.service import PDF_RENDERER, _render_file, _renderer_diagnostic
+
+    row = ctx.c.execute(
+        "SELECT view FROM results.v4_reports WHERE workspace_id=%s AND run_id=%s AND revision=%s",
+        (ctx.ws, run_id, revision),
+    ).fetchone()
+    require(row, "NOT_FOUND", "No such report revision")
+    page = html(row["view"]).replace("</body>", _cases_html(ctx.c, run_id) + "</body>")
+    with tempfile.TemporaryDirectory() as folder:
+        source, target = Path(folder, "report.html"), Path(folder, "report.pdf")
+        source.write_text(page, encoding="utf-8")
+        footer = f"{look.RUNNING_HEADER} · run {row['view']['run']['number']} · detailed report · revision {revision}"
+        code, stderr = _render_file(["node", str(PDF_RENDERER), str(source), str(target), footer])
+        if code or not target.exists():
+            raise GymError("VALIDATION_FAILED", "The PDF could not be printed: " + _renderer_diagnostic(stderr))
+        data = target.read_bytes()
+    return data, f"benchmark-run-{row['view']['run']['number']}-r{revision}-detailed.pdf"
+
+
 def pdf_bytes(ctx, run_id, revision):
     row = ctx.c.execute(
         "SELECT pdf,view FROM results.v4_reports WHERE workspace_id=%s AND run_id=%s AND revision=%s",

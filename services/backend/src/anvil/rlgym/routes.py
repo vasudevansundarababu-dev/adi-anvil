@@ -265,11 +265,12 @@ def routes():
         with scope(request, ws) as ctx:
             ctx.actor.require_person()
             require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
-            require(not body or (set(body) == {"expected_revision"} and type(body["expected_revision"]) is int),
+            require(not body or (set(body) <= {"expected_revision", "name"}
+                                 and type(body.get("expected_revision", 0)) is int),
                     "VALIDATION_FAILED", "Pass the expected Trust & Safety revision")
             dataset_safety.lock(ctx, pid)
             return ok(idempotent(ctx, request, body, lambda: dataset_suite.create(
-                ctx, pid, dataset_id, body.get("expected_revision"),
+                ctx, pid, dataset_id, body.get("expected_revision"), name=body.get("name"),
             )), request, 201)
 
     @r.get(W + "/projects/{pid}/dataset-suite/{dataset_id}/trust-safety")
@@ -354,6 +355,29 @@ def routes():
         with scope(request, ws) as ctx:
             return ok(suite_runs.get_run(ctx, run_id), request)
 
+    @r.get(W + "/suite-runs/{run_id}/page")
+    def suite_run_page(ws: str, run_id: UUID, request: Request):
+        """The run page's figures for this run and the models started with it. Reads only."""
+        from anvil.rlgym.suite_runs import stats
+
+        with scope(request, ws) as ctx:
+            return ok(stats.run_page(ctx, run_id), request)
+
+    @r.post(W + "/suite-runs/{run_id}/cancel")
+    def suite_run_cancel(ws: str, run_id: UUID, request: Request, body: dict = Body(default_factory=dict)):
+        from anvil.rlgym.suite_runs import stats
+
+        with scope(request, ws) as ctx:
+            return ok(idempotent(ctx, request, body, lambda: stats.cancel(ctx, run_id)), request)
+
+    @r.get(W + "/suite-runs/{run_id}/charts")
+    def suite_run_charts(ws: str, run_id: UUID, request: Request):
+        """The Result tab's charts (owner's approved A-113 figures), from stored results. Reads only."""
+        from anvil.rlgym.suite_runs import charts
+
+        with scope(request, ws) as ctx:
+            return ok(charts.build(ctx, run_id), request)
+
     @r.get(W + "/suite-runs/{run_id}/report")
     def suite_run_report(ws: str, run_id: UUID, request: Request):
         with scope(request, ws) as ctx:
@@ -371,11 +395,30 @@ def routes():
             return ok(idempotent(ctx, request, body, lambda: suite_pdf.render(ctx, run_id, revision)), request, 201)
 
     @r.get(W + "/suite-runs/{run_id}/report/{revision}/pdf")
-    def suite_run_pdf_get(ws: str, run_id: UUID, revision: int, request: Request):
+    def suite_run_pdf_get(ws: str, run_id: UUID, revision: int, request: Request, detail: str | None = None):
         with scope(request, ws) as ctx:
-            data, name = suite_pdf.pdf_bytes(ctx, run_id, revision)
+            data, name = (suite_pdf.detailed_bytes(ctx, run_id, revision) if detail == "all"
+                          else suite_pdf.pdf_bytes(ctx, run_id, revision))
             return Response(data, media_type="application/pdf",
                             headers={"content-disposition": f'attachment; filename="{name}"'})
+
+    @r.get(W + "/suite-runs/{run_id}/review-picks")
+    def suite_run_review_picks(ws: str, run_id: UUID, request: Request):
+        """SME review: the results the Gym picks (by exception plus a random sample), grouped by case. Reads only."""
+        from anvil.rlgym.suite_runs import review
+
+        with scope(request, ws) as ctx:
+            return ok(review.picks(ctx, run_id), request)
+
+    @r.get(W + "/suite-runs/{run_id}/review-sheet")
+    def suite_run_review_sheet(ws: str, run_id: UUID, request: Request):
+        """The judgement sheet for offline review: one row per picked result, models shown as Agent A, B, C."""
+        from anvil.rlgym.suite_runs import review
+
+        with scope(request, ws) as ctx:
+            data, name = review.sheet(ctx, run_id)
+        return Response(data, media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     @r.post(W + "/suite-runs/{run_id}/reviews", status_code=201)
     def suite_run_review(ws: str, run_id: UUID, request: Request, body: dict = Body(...)):

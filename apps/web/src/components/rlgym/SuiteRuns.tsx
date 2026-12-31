@@ -22,7 +22,7 @@ export type Scores = { cases_graded: number; counted: number; passed: number; so
 export type Run = {
   id: string; number: number; suite_version_id: string; suite_version?: number; state: string; attempts: number;
   agent: { model?: string; model_id?: string; mode?: string; live?: unknown; name?: string; label?: string;
-    run_set?: { id: string; models: string[]; price_limit_usd: string; total_max_usd: string } };
+    run_set?: { id: string; name?: string; models: string[]; price_limit_usd: string | null; total_max_usd: string } };
   progress?: { done?: number; total?: number | null; stage?: string; error?: string }; started_by_name: string;
   created_at: string; scores?: Scores | null;
 };
@@ -303,7 +303,7 @@ function SameSet({ project, run, set }: { project: string; run: string; set: str
   </section>;
 }
 
-function Compare({ base, runs }: { base: string; runs: string[] }) {
+export function Compare({ base, runs }: { base: string; runs: string[] }) {
   const data = useData<Compared>(`${base}/suite-runs/compare?runs=${runs.map(encodeURIComponent).join(',')}`);
   return <Loading data={data.data} error={data.error}>{() => {
     const c = data.data as Compared;
@@ -325,7 +325,7 @@ function Compare({ base, runs }: { base: string; runs: string[] }) {
   }}</Loading>;
 }
 
-function Report({ run }: { run: string }) {
+export function Report({ run }: { run: string }) {
   const { ws, me } = useGym();
   const base = `${wsBase(ws)}/suite-runs/${encodeURIComponent(run)}`;
   const report = useData<Stored>(`${base}/report`);
@@ -444,7 +444,7 @@ function TableOf({ table, open, canOpen }: {
   </table>;
 }
 
-const SERIES = ['#116b5a', '#2860b5', '#ae580b', '#784ca4', '#9c3030'];
+export const SERIES = ['#116b5a', '#2860b5', '#ae580b', '#784ca4', '#9c3030'];
 
 /** Bars drawn as the existing report pages draw their charts; the table under it carries every value. */
 function Bars({ spec }: { spec: ChartSpec }) {
