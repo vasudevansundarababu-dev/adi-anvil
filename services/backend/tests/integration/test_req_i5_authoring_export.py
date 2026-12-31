@@ -94,7 +94,7 @@ def test_req_i5_authoring_export_pulls_canonical_bytes_and_seals_scoped_referenc
     routes = importlib.import_module("anvil.rlgym.routes")
 
     @contextmanager
-    def scoped(request, ws, services=(), people=True):
+    def scoped(request, ws, services=(), people=True, *, project_lifecycle=False):
         with psycopg.connect(dsn, row_factory=dict_row) as conn:
             conn.execute("SET LOCAL ROLE anvil_app")
             set_scope(conn, ws)
@@ -161,3 +161,14 @@ def test_req_i5_authoring_export_pulls_canonical_bytes_and_seals_scoped_referenc
             ).fetchone()["state"]
             == "verified"
         )
+        conn.execute(
+            """INSERT INTO admin.audit_events(workspace_id,actor,actor_kind,action,subject)
+               VALUES (%s,'fixture-admin','person','project.deleted',%s)""",
+            (workspace, gym_project),
+        )
+
+    for path, document in ((base, payload), (base + "/pull", cmd)):
+        refused = app_client.post(path, json=document, headers={"Idempotency-Key": str(uuid4())})
+        assert refused.status_code == 409
+        assert refused.json()["error"]["code"] == "ARCHIVED_SCHEMA"
+    assert len(observed) == 1
