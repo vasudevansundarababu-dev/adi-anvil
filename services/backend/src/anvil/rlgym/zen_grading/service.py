@@ -1218,6 +1218,12 @@ def _sort_from_export(ctx, project, document, brief):
     require(brief, "VALIDATION_FAILED", "The export carries no confirmed Authoring Setup brief.")
     intake = _intake(state["library"])
     latest = {key.split("@")[0]: key for key in intake.all_keys}
+    corrections = {}
+    for rule in state["library"]["library"]["rules"]:
+        key = rule["rule_id"]
+        for version in rule["versions"]:
+            if version.get("correction") is True:
+                corrections[f"{key}@{version['supersedes']}"] = f"{key}@{version['version']}"
     names = {}
     for task in (document or {}).get("tasks") or []:
         for step in task.get("steps") or []:
@@ -1228,6 +1234,8 @@ def _sort_from_export(ctx, project, document, brief):
     for key in sorted(names, key=lambda k: (len(k), k)):
         rules = []
         for rule in found.get(key, []):
+            while rule in corrections:
+                rule = corrections[rule]
             now = rule if rule in intake.all_keys else (latest.get(rule) if "@" not in rule else None)
             if now is None:
                 unknown.append(rule)

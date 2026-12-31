@@ -1,5 +1,11 @@
 # Build status
 
+## Notebook rule corrections · A-578
+
+Authoring sends a published correction over the Forge link. RL Gym executes
+both versions' examples, checks the confirmed transitions against the current
+suite datasets, and saves new suite versions with the publisher's identity.
+The Run tab shows the changes under the affected suite version.
 ## Private Stage A rule values · A-579
 
 Versioned library value tables compile and self-test in ZEN. Dataset ready resolves

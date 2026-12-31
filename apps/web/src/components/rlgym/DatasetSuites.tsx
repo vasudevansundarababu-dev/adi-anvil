@@ -14,7 +14,23 @@ type Part = {
   work?: { name?: string; gap?: string }[];
 };
 type Parts = Record<string, Part>;
-type SuiteVersion = { id: string; version: number; document: Record<string, Part['pin']> };
+type Correction = {
+  marked: string;
+  published_by: { name: string };
+  published_at: string;
+  changed_results: Record<
+    string,
+    {
+      confirmed: { by: string; words: string };
+      cases: { case: string; before: string; after: string }[];
+    }
+  >;
+};
+type SuiteVersion = {
+  id: string;
+  version: number;
+  document: Record<string, Part['pin']> & { 'rule correction'?: Correction };
+};
 type SuiteStatus = {
   library_graded?: boolean;
   parts: Parts;
@@ -226,19 +242,63 @@ function DatasetSuiteParts({ dataset, project }: { dataset: string; project: str
                 <details key={version.id}>
                   <summary>Suite version {version.version}</summary>
                   <dl>
-                    {Object.entries(version.document).map(([name, pin]) => (
-                      <div key={name}>
-                        <dt>{name}</dt>
-                        <dd>{pinText(pin)}</dd>
-                      </div>
-                    ))}
+                    {Object.entries(version.document)
+                      .filter(([name]) => name !== 'rule correction')
+                      .map(([name, pin]) => (
+                        <div key={name}>
+                          <dt>{name}</dt>
+                          <dd>{pinText(pin)}</dd>
+                        </div>
+                      ))}
                   </dl>
+                  {version.document['rule correction'] && (
+                    <CorrectionDetails correction={version.document['rule correction']} />
+                  )}
                 </details>
               ))}
             </>
           );
         }}
       </Loading>
+    </section>
+  );
+}
+
+function CorrectionDetails({ correction }: { correction: Correction }) {
+  return (
+    <section aria-label="Rule correction">
+      <p>
+        Published as {correction.marked} by {correction.published_by.name}{' '}
+        <time dateTime={correction.published_at}>{correction.published_at}</time>
+      </p>
+      {Object.entries(correction.changed_results).map(([rule, change]) => (
+        <details key={rule}>
+          <summary>
+            {rule} · {change.cases.length} changed results
+          </summary>
+          <blockquote>
+            {change.confirmed.words} — {change.confirmed.by}
+          </blockquote>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Case</th>
+                <th scope="col">Before</th>
+                <th scope="col">After</th>
+              </tr>
+            </thead>
+            <tbody>
+              {change.cases.map((row) => (
+                <tr key={row.case}>
+                  <th scope="row">{row.case}</th>
+                  <td>{row.before}</td>
+                  <td>{row.after}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      ))}
     </section>
   );
 }

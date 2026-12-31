@@ -463,7 +463,7 @@ def load(c, workspace, project, receipt_id, case_id):
     return document
 
 
-def run_checks(ctx, project, body):
+def run_checks(ctx, project, body, *, run_zen=None):
     """The manual dataset check retains its normal response and saves answers in its transaction."""
     from anvil.rlgym.zen_grading import service
 
@@ -480,6 +480,6 @@ def run_checks(ctx, project, body):
         batch = loaded if isinstance(loaded, CaseBatch) else CaseBatch(loaded)
         return batch
 
-    receipt = service.act(ctx, project, "checks", body, load_cases=load_cases)
+    receipt = service.act(ctx, project, "checks", body, load_cases=load_cases, run_zen=run_zen)
     save(ctx, project, receipt["id"], batch)
     return receipt

@@ -120,7 +120,7 @@ def status(ctx, project, dataset_id):
     }
 
 
-def create(ctx, project, dataset_id, expected_revision=None, *, request_pin=None):
+def create(ctx, project, dataset_id, expected_revision=None, *, request_pin=None, correction=None, previous_document=None):
     require_writable_project(ctx.c, ctx.ws, project)
     project_row = ctx.c.execute(
         """SELECT name FROM projects.projects
@@ -144,7 +144,7 @@ def create(ctx, project, dataset_id, expected_revision=None, *, request_pin=None
     parts = (_parts(ctx, project, dataset_id) if request_pin is None
              else _parts(ctx, project, dataset_id, request_pin=request_pin))
     for name, part in parts.items():
-        gap = next((w.get("gap") for w in part.get("work") or [] if w.get("gap")), None) if name == "constant answer" \
+        gap = next((w.get("gap") for w in part.get("work") or [] if w.get("gap")), None) if name == "constant answer" or correction \
             else None
         require(part["ready"], "CONFLICT", f"The {name} part needs to be Ready." + (f" {gap}" if gap else ""))
     if safety_pin and safety_pin.get("cases"):
@@ -156,6 +156,12 @@ def create(ctx, project, dataset_id, expected_revision=None, *, request_pin=None
                 ctx.c, ctx.ws, case, plan_id=check["plan_id"], fact_map_id=check["fact_map_id"],
             )
     document = jsonable_encoder({name: part["pin"] for name, part in parts.items()})
+    if previous_document:
+        for name in ("project", "template", "tasks", "environment", "dataset", "scoring profile"):
+            require(document[name] == previous_document.get(name), "CONFLICT",
+                    f"The {name} pin changed since the suite was saved.")
+    if correction:
+        document["rule correction"] = correction
     if safety_pin:
         document[dataset_safety.PART] = safety_pin
     digest = jcs_sha256(document)
