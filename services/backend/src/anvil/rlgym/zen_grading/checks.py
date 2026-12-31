@@ -45,6 +45,19 @@ def coverage(compiled_rows, exp, case_kinds):
     return out
 
 
+def deciding_rule_coverage(keys, expected):
+    """Count case outcomes for each deciding rule. An inapplicable case supplies neither side."""
+    counts = {key: {"rule": key, "passing": 0, "failing_or_missing": 0} for key in keys}
+    for item in expected.values():
+        for key, result in item["rules"].items():
+            if key in counts:
+                if result["status"] == "satisfied":
+                    counts[key]["passing"] += 1
+                elif result["status"] in {"not_satisfied", "missing_information"}:
+                    counts[key]["failing_or_missing"] += 1
+    return list(counts.values())
+
+
 def data_request_lines(lines):
     """Rows no case reaches, as plain data-request lines."""
     return [{"rule": line["rule"], "row": line["row"], "status": line["status"],

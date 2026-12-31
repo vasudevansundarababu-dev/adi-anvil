@@ -80,12 +80,6 @@ def test_unreachable_registry_falls_back_to_the_summary(monkeypatch):
     assert "env-d038@1" not in suites._EDGE_CACHE  # an outage is never cached
 
 
-def test_the_ui_list_is_no_longer_hard_coded():
-    from anvil.config import ROOT
-
-    src = (ROOT / "apps/web/src/components/rlgym/Suites.tsx").read_text()
-    assert "'expired_id', 'screening_hit', 'address_mismatch'" not in src
-    assert "data.edge_catalog" in src
 
 
 class Conn:

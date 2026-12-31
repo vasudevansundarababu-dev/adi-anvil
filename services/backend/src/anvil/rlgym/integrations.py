@@ -645,10 +645,12 @@ def dispatch_once(limit=50, topic=None):
     delivered = 0
     with system_scope() as c:
         rows = c.execute(
-            """SELECT * FROM infra.outbox WHERE published_at IS NULL AND destination <> 'internal' AND attempts < 20
+            """SELECT o.* FROM infra.outbox o WHERE published_at IS NULL AND destination <> 'internal' AND attempts < 20
                AND NOT refused AND (next_attempt_at IS NULL OR next_attempt_at <= now())
                AND topic = COALESCE(%s, topic)
-               ORDER BY created_at LIMIT %s FOR UPDATE SKIP LOCKED""",
+               AND NOT EXISTS (SELECT 1 FROM projects.projects p WHERE p.workspace_id=o.workspace_id
+                   AND p.project_id=o.payload->>'project_id' AND p.state='archived')
+               ORDER BY created_at LIMIT %s FOR UPDATE OF o SKIP LOCKED""",
             (topic, limit),
         ).fetchall()
         for row in rows:

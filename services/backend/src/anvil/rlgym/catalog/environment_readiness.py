@@ -465,8 +465,10 @@ def tick():
         for workspace in all_workspaces(c):
             set_scope(c, workspace["id"])
             jobs = c.execute(
-                """SELECT * FROM catalog.environment_readiness_jobs WHERE workspace_id=%s
-                   AND state IN ('queued','running') ORDER BY updated_at LIMIT 5""",
+                """SELECT j.* FROM catalog.environment_readiness_jobs j
+                   JOIN projects.projects p USING (workspace_id, project_id)
+                   WHERE j.workspace_id=%s AND j.state IN ('queued','running') AND p.state<>'archived'
+                   ORDER BY j.updated_at LIMIT 5""",
                 (workspace["id"],),
             ).fetchall()
             for job in jobs:
@@ -476,10 +478,12 @@ def tick():
                 ).fetchone()["locked"]
                 if locked:
                     refreshed = c.execute(
-                        "SELECT * FROM catalog.environment_readiness_jobs WHERE id=%s",
+                        """SELECT j.* FROM catalog.environment_readiness_jobs j
+                           JOIN projects.projects p USING (workspace_id, project_id)
+                           WHERE j.id=%s AND p.state<>'archived' FOR SHARE OF p""",
                         (job["id"],),
                     ).fetchone()
-                    if refreshed["state"] in ("queued", "running"):
+                    if refreshed and refreshed["state"] in ("queued", "running"):
                         _advance(refreshed)
                     return
 
@@ -494,7 +498,7 @@ def start():
 
     def poll():
         from anvil.rlgym.admin import todo
-        from anvil.rlgym.catalog import custom_code, dataset_requests, eval_readiness
+        from anvil.rlgym.catalog import dataset_requests
 
         while True:
             try:
@@ -512,17 +516,9 @@ def start():
             except Exception as exc:
                 log.warning("Environment readiness worker failed: %s", type(exc).__name__)
             try:
-                eval_readiness.tick(dataset_only=scoped_dispatch)
-            except Exception as exc:
-                log.warning("Evaluation readiness worker failed: %s", type(exc).__name__)
-            try:
                 dataset_requests.tick()
             except Exception as exc:
                 log.warning("Data Studio worker failed: %s", type(exc).__name__)
-            try:
-                custom_code.tick()
-            except Exception as exc:
-                log.warning("Custom code drafting worker failed: %s", type(exc).__name__)
             try:
                 from anvil.rlgym.suite_runs import service as suite_runs
 

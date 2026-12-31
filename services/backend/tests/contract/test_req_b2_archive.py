@@ -22,55 +22,29 @@ RUN = "run-1001"
 BASE = "/api/v1/workspaces/archive-fixture"
 
 MUTATIONS = [
-    ("DELETE", f"suite-versions/{ROW}", {}),
-    ("PATCH", f"suite-versions/{ROW}", {}),
-    ("POST", "actions", {"kind": "rescore", "subject": RUN}),
-    ("POST", "comparisons", {"baseline": RUN, "compared": "run-1002"}),
-    ("POST", "comparisons", {"baseline": "run-1002", "compared": RUN}),
     ("POST", f"episodes/{RUN}-e0001/inbox-items", {}),
     ("POST", "inbox-items", {"project_id": PROJECT}),
     ("POST", "inbox-items", {"suite_version_id": ROW}),
     ("POST", "packages", {"run_ids": ["run-1002", RUN]}),
     ("POST", f"projects/{PROJECT}/exports", {}),
-    ("POST", f"projects/{PROJECT}/suites", {}),
+    ("POST", f"projects/{PROJECT}/dataset-suite/{ROW}", {}),
+    ("POST", f"projects/{PROJECT}/suite-runs", {}),
+    ("POST", f"suite-runs/{ROW}/rescore", {}),
     ("POST", "rule-overrides", {"project_id": PROJECT}),
     ("POST", "rule-overrides/ov-0001/decision", {}),
     ("POST", "rule-overrides/ov-0001/remove", {}),
-    ("POST", "runs", {"project_id": PROJECT, "suite_version_id": ROW}),
-    ("POST", "runs", {"project_id": "prj_active", "suite_version_id": ROW}),
-    ("POST", f"runs/{RUN}/cancel", {}),
     ("POST", f"runs/{RUN}/report/jobs", {}),
     ("POST", f"runs/{RUN}/report/jobs/{ROW}/cancel", {}),
     ("POST", f"runs/{RUN}/report/pdf", {}),
-    ("POST", f"runs/{RUN}/rescore", {}),
     ("POST", f"runs/{RUN}/sme-review-batches", {}),
-    ("POST", f"runs/{RUN}/verification", {}),
     ("POST", "sme-review-batches/smr-0001/decisions", {}),
     ("POST", "sme-review-items/item-fixture/grader-fix", {}),
     ("POST", "sme-review-items/item-fixture/validation-run", {}),
-    *[
-        ("POST", f"suite-versions/{ROW}/{suffix}", {})
-        for suffix in (
-            "bulletin-blind-run",
-            "edge-variants",
-            "edge-variants/sample/recipe",
-            "lookup-run",
-            "more-data",
-            "probe-invents-run",
-            "reference-run",
-            "save",
-            "suggestions/bindings",
-            "ts/approve",
-            "ts/generate",
-            "ts/review",
-        )
-    ],
-    ("POST", "suites/sample/drafts", {"project_id": PROJECT}),
-    ("POST", f"task-imports/{ROW}/reference-confirmation", {}),
     ("PUT", f"episodes/{RUN}-e0001/diagnosis", {}),
     ("PUT", f"episodes/{RUN}-e0001/suspected-cause", {}),
     ("PUT", f"projects/{PROJECT}/evaluator-rules/decision", {}),
 ]
+
 
 
 class Cursor:

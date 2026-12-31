@@ -331,20 +331,16 @@ def _attempts(body):
 
 def _run_pins(ctx, project, body):
     from anvil.rlgym.catalog import retirement
+    from anvil.rlgym.v3.archive import require_writable_project
+    from anvil.rlgym.zen_grading import readiness
 
+    require_writable_project(ctx.c, ctx.ws, project)
     pins = pins_for(ctx.c, ctx.ws, project, body.get("suite_version_id"))
+    require(readiness.is_derived(pins), "ARCHIVED_SCHEMA", "This suite was made before this version.")
     release_id = pins["template"].get("release_id")
     if release_id:
         retirement.require_release(ctx.c, release_id)
     retirement.require_environment(ctx.c, pins["environment"]["id"])
-    custom = sorted(
-        {row["step"] for row in pins["eval_set"]["mapping"] if row["evaluator_id"] == grading.CUSTOM}
-    )
-    require(
-        not custom,
-        "CONFLICT",
-        "Custom code evaluators are not run by the benchmark yet: " + ", ".join(custom),
-    )
     return pins
 
 
@@ -388,13 +384,13 @@ def case_reference(c, ws, pins, case):
     A case whose right answer is not ready is left out as "case not ready", with the reason, never scored. A check
     the LLM judge grades needs no expected value; the mock writes its judged text from the pinned judge's points.
     D-97: a safety case pinned with the T&S prompts reads its proof from its own Data Studio request instead."""
-    pinned = ts.safety_case(pins.get("trust_and_safety"), case["case_id"])
-    if pinned:
-        return _safety_reference(c, ws, pinned)
     from anvil.rlgym.zen_grading import readiness
 
     if readiness.is_derived(pins):
         return {}
+    pinned = ts.safety_case(pins.get("trust_and_safety"), case["case_id"])
+    if pinned:
+        return _safety_reference(c, ws, pinned)
     row = c.execute(
         """SELECT r.receipt FROM catalog.eval_readiness_receipts r JOIN catalog.eval_readiness_jobs j ON j.id=r.job_id
            WHERE r.workspace_id=%s AND r.receipt->'dataset_readiness'->>'sha256'=%s LIMIT 1""",
@@ -852,6 +848,7 @@ def _store_safety(c, ws, run, row, version, result):
 
 def _grade_safety(c, ws, run, row, transcript, version):
     from anvil.rlgym.catalog import datasets
+    from anvil.rlgym.zen_grading import readiness
     from anvil.rlgym.zen_grading import service as zen_grading
 
     pins = run["pins"]
@@ -864,8 +861,16 @@ def _grade_safety(c, ws, run, row, transcript, version):
         reference = case_reference(
             c, ws, pins, {"case_id": row["case_id"], "case_kind": row["case_kind"]}
         )
+        if readiness.is_derived(pins) and ts.safety_case(pins.get("trust_and_safety"), row["case_id"]):
+            check = pins["library_check"]
+            private = zen_grading.pinned_safety_answer(c, ws, pins, check, row["case_id"])
+            decision = private["answer"]["decision"]
+        else:
+            decision = ((reference.get("exemplar") or {}).get("decision") or {}).get("name")
     except EpisodeError as error:
         return ts.errored(prompt, error.cause, error.message)
+    except GymError as error:
+        return ts.errored(prompt, "harness_error", error.message)
     if datasets.snapshot_pin(ts.safety_case(pins.get("trust_and_safety"), row["case_id"]) or {}):
         try:
             with c.transaction():
@@ -875,8 +880,7 @@ def _grade_safety(c, ws, run, row, transcript, version):
                 )
         except GymError as error:
             return ts.errored(prompt, "harness_error", error.message)
-    decision = (reference.get("exemplar") or {}).get("decision") or {}
-    return ts.grade(spec, prompt, transcript, {"decision": decision.get("name")}, row["case_id"])
+    return ts.grade(spec, prompt, transcript, {"decision": decision}, row["case_id"])
 
 
 def _play_safety(c, ws, bridge, spec, pins, run, row, agent, version):
@@ -942,7 +946,9 @@ def tick(bridge_factory=None, clients=None, gateway=None):
     for workspace in workspaces:
         with system_scope(workspace) as c:
             runs = c.execute(
-                "SELECT * FROM results.v4_runs WHERE workspace_id=%s AND state='queued' ORDER BY created_at",
+                """SELECT r.* FROM results.v4_runs r JOIN projects.projects p USING (workspace_id, project_id)
+                   WHERE r.workspace_id=%s AND r.state='queued' AND p.state<>'archived'
+                     AND r.pins->'eval_set'->>'source'='library' ORDER BY r.created_at""",
                 (workspace,),
             ).fetchall()
         for run in runs:

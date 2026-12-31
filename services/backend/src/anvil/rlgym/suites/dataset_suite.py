@@ -86,72 +86,11 @@ def _parts(ctx, project, dataset_id, *, request_pin=None):
             "constant answer": checks,
             "scoring profile": {"ready": True, "pin": DEFAULT_SCORING_PROFILE},
         }
-    evals = (eval_readiness._status(ctx, project, dataset_id, pin) if request_pin is not None
-             else eval_readiness.status(ctx, project, dataset_id))
-    version = evals["version"]
-    job = evals["job"] or {}
-    receipt = job.get("receipt") or {}
-    proof = receipt.get("dataset_readiness") or {}
-    verified = proof.get("receipt") or {}
-    proofs = {entry["case_id"]: entry for entry in verified.get("cases", [])}
-    dataset_ready = bool(
-        data
-        and environment
-        and jcs_sha256(data["document"]) == data["sha256"]
-        and data["document"]["bank"]["release_id"] == release
-        and job.get("sha256") == jcs_sha256(receipt)
-        and proof.get("sha256") == jcs_sha256(verified)
-        and verified.get("export_sha256") == pin["export_sha256"]
-        and verified.get("dataset_sha256") == data["sha256"]
-        and verified.get("environment_id") == environment["id"]
-        and verified.get("environment_digest") == environment["image_digest"]
-        and verified.get("environment_spec_sha256") == environment["spec_sha256"]
-        and {case["case_id"] for case in data["document"]["cases"]} == proofs.keys()
-        and all(
-            entry["answers"] and entry.get("proof_sha256") and not entry["failures"]
-            for entry in proofs.values()
-        )
-    )
-    evals_ready = bool(
-        version
-        and dataset_ready
-        and receipt.get("status") == "Ready"
-        and receipt.get("eval_set_sha256") == version["sha256"]
-        and not receipt.get("work")
-    )
     return {
         "project": {"ready": True, "pin": {"id": project, "export_sha256": pin["export_sha256"]}},
-        "template": {"ready": True, "pin": pin["template"]},
-        "tasks": {"ready": tasks_ready, "pin": tasks},
-        "environment": {"ready": bool(environment), "pin": environment},
-        "dataset": {
-            "ready": dataset_ready,
-            "pin": {
-                **{key: data[key] for key in ("id", "version", "sha256")},
-                "readiness_sha256": proof["sha256"],
-            }
-            if dataset_ready
-            else ({key: data[key] for key in ("id", "version", "sha256")} if data else None),
-        },
-        "eval set": {
-            "ready": evals_ready,
-            "pin": {
-                "id": version["id"], "sha256": version["sha256"],
-                **({"readiness_sha256": job["sha256"]} if receipt.get("mapping") and evals_ready else {}),
-            } if version else None,
-            "work": receipt.get("work", []) if receipt else [],
-        },
-        "scoring profile": {"ready": True, "pin": DEFAULT_SCORING_PROFILE},
-        **_constant_answer_part(ctx, project, dataset_id),
+        "eval set": {"ready": False, "work": [{"gap": "The project has no approved library export."}]},
     }
 
-
-def _constant_answer_part(ctx, project, dataset_id):
-    """A suite of a project graded from the bank's library also needs the constant-answer check to pass."""
-    from anvil.rlgym.zen_grading import service as zen_grading
-
-    part = zen_grading.suite_part(ctx.c, ctx.ws, project, dataset_id) if dataset_id else None
-    return {} if part is None else {"constant answer": part}
 
 
 def status(ctx, project, dataset_id):
@@ -208,6 +147,14 @@ def create(ctx, project, dataset_id, expected_revision=None, *, request_pin=None
         gap = next((w.get("gap") for w in part.get("work") or [] if w.get("gap")), None) if name == "constant answer" \
             else None
         require(part["ready"], "CONFLICT", f"The {name} part needs to be Ready." + (f" {gap}" if gap else ""))
+    if safety_pin and safety_pin.get("cases"):
+        from anvil.rlgym.catalog import dataset_proof
+
+        check = parts["constant answer"]["pin"]
+        for case in safety_pin["cases"]:
+            dataset_proof.safety_answer(
+                ctx.c, ctx.ws, case, plan_id=check["plan_id"], fact_map_id=check["fact_map_id"],
+            )
     document = jsonable_encoder({name: part["pin"] for name, part in parts.items()})
     if safety_pin:
         document[dataset_safety.PART] = safety_pin

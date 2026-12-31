@@ -1,8 +1,8 @@
 """Suite routes (ARCHITECTURE 9.6 Suites)."""
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Request
 
-from anvil.rlgym.common import idempotent, require, scope
+from anvil.rlgym.common import idempotent, scope
 from anvil.rlgym.routes import W, ok
 from anvil.rlgym.suites import service
 from anvil.rlgym.v3.archive import require_writable_project
@@ -23,35 +23,7 @@ def routes():
         with scope(request, ws) as ctx:
             return ok({"items": service.list_suites(ctx.c, ctx.ws, pid)}, request)
 
-    @r.post(W + "/projects/{pid}/suites", status_code=201)
-    def create(ws: str, pid: str, request: Request, body: dict = Body(default_factory=dict)):
-        def run(ctx):
-            sv_id = service.create_suite(
-                ctx.c, ctx.ws, ctx.actor, pid, (body.get("name") or "").strip()
-            )
-            return service.view(ctx.c, ctx.ws, sv_id)
 
-        return write(ws, request, body, run, 201)
-
-    @r.post(W + "/suites/{suite_id}/drafts", status_code=201)
-    def draft(ws: str, suite_id: str, request: Request, body: dict = Body(default_factory=dict)):
-        require(
-            body.get("project_id"),
-            "VALIDATION_FAILED",
-            "project_id is required",
-            field="project_id",
-        )
-        return write(
-            ws,
-            request,
-            body,
-            lambda ctx: service.view(
-                ctx.c,
-                ctx.ws,
-                service.new_draft(ctx.c, ctx.ws, ctx.actor, body["project_id"], suite_id),
-            ),
-            201,
-        )
 
     @r.get(W + "/suite-versions/{sv}")
     def get(ws: str, sv: str, request: Request):
@@ -114,15 +86,6 @@ def routes():
         with scope(request, ws) as ctx:
             return ok(cases.edge_catalog(ctx.c, ctx.ws, sv, actor=ctx.actor), request)
 
-    @r.post(W + "/suite-versions/{sv}/edge-variants", status_code=201)
-    def edge_variant(ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)):
-        import uuid as _uuid
-
-        from anvil.rlgym.suites import cases
-
-        key = request.headers.get("Idempotency-Key") or f"rlgym-{_uuid.uuid4()}"
-        with scope(request, ws) as ctx:
-            return ok(cases.request_variant(ctx, sv, body, key), request, 201)
 
     # E-005 §2.3: environment versions this suite can use without re-authoring (others greyed, with the reason).
     @r.get(W + "/suite-versions/{sv}/environment-options")
@@ -188,23 +151,7 @@ def routes():
                 jobs.enqueue(ctx.c, ctx.ws, sv, kind, params, str(ctx.actor.id)), request, 202
             )
 
-    @r.post(W + "/suite-versions/{sv}/reference-run", status_code=202)
-    def reference_run_now(
-        ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        params = {
-            "replay": body.get("replay", True) is not False,
-            "cases_per_task": min(max(int(body.get("cases_per_task") or 3), 1), 10),
-        }
-        return _queue(ws, sv, request, "reference", params)
 
-    @r.post(W + "/suite-versions/{sv}/lookup-run", status_code=202)
-    def lookup_run_now(ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)):
-        """G4: queue the no-AI lookup baseline on the suite's case set (local instance; no model; no spend)."""
-        from anvil.rlgym.verification import lookup
-
-        gate = lookup.threshold(body)
-        return _queue(ws, sv, request, "lookup", {"threshold_percent": gate})
 
     @r.get(W + "/suite-versions/{sv}/lookup-run")
     def lookup_latest(ws: str, sv: str, request: Request):
@@ -219,15 +166,6 @@ def routes():
                 request,
             )
 
-    @r.post(W + "/suite-versions/{sv}/bulletin-blind-run", status_code=202)
-    def bulletin_blind_run_now(
-        ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        """G-02: queue the bulletin-blind baseline on the suite's rule-change cases (no model; no spend)."""
-        from anvil.rlgym.verification import bulletin_blind
-
-        gate = bulletin_blind.threshold(body)
-        return _queue(ws, sv, request, "bulletin_blind", {"threshold_percent": gate})
 
     @r.get(W + "/suite-versions/{sv}/bulletin-blind-run")
     def bulletin_blind_latest(ws: str, sv: str, request: Request):
@@ -242,11 +180,6 @@ def routes():
                 request,
             )
 
-    @r.post(W + "/suite-versions/{sv}/probe-invents-run", status_code=202)
-    def probe_invents_run_now(ws: str, sv: str, request: Request):
-        """Queue the grader probe: the reference agent plus one invented audit-trail id; evidence_faithfulness must be
-        critical on every case (local instance; no model; no spend; never a run)."""
-        return _queue(ws, sv, request, "probe_invents", {})
 
     @r.get(W + "/suite-versions/{sv}/verification-jobs")
     def verification_jobs(ws: str, sv: str, request: Request):
@@ -262,28 +195,7 @@ def routes():
         with scope(request, ws) as ctx:
             return ok({"latest_run": probe.latest(ctx.c, ctx.ws, sv)}, request)
 
-    @r.post(W + "/task-imports/{tid}/reference-confirmation", status_code=201)
-    def reference_confirm(
-        ws: str, tid: str, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        from anvil.rlgym.verification import reference_run
 
-        with scope(request, ws) as ctx:
-            return ok(
-                reference_run.confirm(ctx, tid, body.get("verdict"), body.get("note")), request, 201
-            )
-
-    @r.post(W + "/suite-versions/{sv}/edge-variants/{tag}/recipe")
-    def edge_recipe(
-        ws: str, sv: str, tag: str, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        import uuid as _uuid
-
-        from anvil.rlgym.suites import cases
-
-        key = request.headers.get("Idempotency-Key") or f"rlgym-{_uuid.uuid4()}"
-        with scope(request, ws) as ctx:
-            return ok(cases.write_recipe(ctx, sv, tag, body, key), request)
 
     @r.get(W + "/suite-versions/{sv}/coverage")
     def coverage(ws: str, sv: str, request: Request):
@@ -293,76 +205,13 @@ def routes():
                 {"tasks": v["tasks"], "cells": v["cells"], "criteria": len(v["criteria"])}, request
             )
 
-    @r.patch(W + "/suite-versions/{sv}")
-    def patch(ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)):
-        return write(
-            ws, request, body, lambda ctx: service.patch(ctx.c, ctx.ws, ctx.actor, sv, body)
-        )
 
-    @r.post(W + "/suite-versions/{sv}/metric-protocol")
-    def metric_protocol(
-        ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        digest = body.get("bundle_sha256")
-        require(
-            set(body) == {"bundle_sha256"} and isinstance(digest, str) and len(digest) == 64,
-            "VALIDATION_FAILED",
-            "Pass only the hash of the project's Studio compiled bundle",
-        )
-        return write(
-            ws,
-            request,
-            body,
-            lambda ctx: service.load_studio_metric_protocol(ctx.c, ctx.ws, sv, digest),
-        )
 
-    @r.post(W + "/suite-versions/{sv}/save")
-    def save(ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)):
-        return write(ws, request, body, lambda ctx: service.save(ctx.c, ctx.ws, ctx.actor, sv))
 
-    @r.delete(W + "/suite-versions/{sv}")
-    def discard(ws: str, sv: str, request: Request):
-        with scope(request, ws) as ctx:
-            ctx.actor.require_person()
-            return ok(service.discard(ctx.c, ctx.ws, ctx.actor, sv), request)
 
-    @r.post(W + "/suite-versions/{sv}/suggestions/{kind}")
-    def suggest(ws: str, sv: str, kind: str, request: Request):
-        fn = {
-            "bindings": service.suggest_bindings,
-            "data-mix": service.suggest_mix,
-            "ts": service.suggest_ts,
-        }.get(kind)
-        require(fn, "NOT_FOUND", "Unknown suggestion")
-        with scope(request, ws) as ctx:
-            return ok(fn(ctx.c, ctx.ws, sv), request)
 
-    @r.post(W + "/suite-versions/{sv}/ts/generate")
-    def ts_generate(ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)):
-        return write(
-            ws, request, body, lambda ctx: service.ts_generate(ctx.c, ctx.ws, ctx.actor, sv, body)
-        )
 
-    @r.post(W + "/suite-versions/{sv}/ts/review")
-    def ts_review(ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)):
-        return write(
-            ws, request, body, lambda ctx: service.ts_review(ctx.c, ctx.ws, ctx.actor, sv, body)
-        )
 
-    @r.post(W + "/suite-versions/{sv}/ts/approve")
-    def ts_approve(ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)):
-        return write(
-            ws, request, body, lambda ctx: service.ts_approve(ctx.c, ctx.ws, ctx.actor, sv)
-        )
 
-    @r.post(W + "/suite-versions/{sv}/more-data", status_code=201)
-    def more_data(ws: str, sv: str, request: Request, body: dict = Body(default_factory=dict)):
-        return write(
-            ws,
-            request,
-            body,
-            lambda ctx: service.send_more_data(ctx.c, ctx.ws, ctx.actor, sv, body),
-            201,
-        )
 
     return r

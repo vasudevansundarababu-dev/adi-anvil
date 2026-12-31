@@ -14,14 +14,12 @@ import datetime as dt
 import logging
 import statistics
 from collections import Counter
-from decimal import Decimal
 
-from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym import integrations
 from anvil.rlgym.catalog import selection
-from anvil.rlgym.common import GymError, audit, emit, new_id, require, sha
+from anvil.rlgym.common import GymError, audit, emit, require, sha
 from anvil.rlgym.enterprise_metrics import (
     Profile,
     freeze_citation_opportunities,
@@ -2798,38 +2796,3 @@ def compare(ctx, baseline_id, compared_id):
         ],
     )
     return result
-
-
-def save_comparison(ctx, body):
-    ctx.actor.require_person()
-    result = compare(ctx, body.get("baseline"), body.get("compared"))
-    require(
-        result["comparable"],
-        "VALIDATION_FAILED",
-        "These runs are not comparable",
-        checks=result["checks"],
-    )
-    # The comparison preview sends Decimal ledger amounts as exact strings.
-    result = jsonable_encoder(result, custom_encoder={Decimal: str})
-    cid = new_id("cmp-")
-    ctx.c.execute(
-        "INSERT INTO runs.comparisons(id,workspace_id,baseline_run_id,compared_run_id,result,result_sha256,saved_by) VALUES(%s,%s,%s,%s,%s,%s,%s)",
-        (
-            cid,
-            ctx.ws,
-            result["baseline"],
-            result["compared"],
-            Jsonb(result),
-            sha(result),
-            ctx.actor.id,
-        ),
-    )
-    audit(
-        ctx.c,
-        ctx.ws,
-        ctx.actor,
-        "comparison.saved",
-        cid,
-        details={"baseline": result["baseline"], "compared": result["compared"]},
-    )
-    return {"id": cid, **result}

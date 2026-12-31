@@ -34,7 +34,15 @@ def environment_spec(c, environment):
     return spec
 
 
-def rules(ctx, project, *, spec=None, environment=None, judgment_refs=None):
+def rules(ctx, project):
+    """Read the approved export and the same library configuration used by Stage A."""
+    from anvil.rlgym.zen_grading import readiness
+
+    pin = datasets.project_pin(ctx, project)
+    return pin["export_sha256"], readiness.require_rules(ctx, project)
+
+
+def legacy_rules(ctx, project, *, spec=None, environment=None, judgment_refs=None):
     pin = datasets.project_pin(ctx, project)
     export, sources = rule_studio.source_rows(ctx, project, pin["export_sha256"])
     approved, gaps, scopes = {}, {}, {}
@@ -411,6 +419,99 @@ def prove_cases(environment, spec, case_inputs, approved, gaps, scopes, progress
     return list(entries.values())
 
 
+def prove_library_cases(environment, spec, case_inputs, config, progress, *, requested_rule=None, expected=None,
+                        source_records=None, run_zen=None):
+    """Derive private Stage A answers, then verify that the environment can load each proven case."""
+    from anvil.rlgym.zen_grading import answers, service, trace_grade
+
+    intake, plan, fmap = (
+        service._intake(config["library"]), config["plan"]["plan"], config["fact_map"]["fact_map"],
+    )
+    batch = answers.CaseBatch([
+        {"case_id": case_id, "case_kind": kind,
+         "records": source_records[case_id] if source_records is not None else block["case"]["body"]["collections"]}
+        for case_id, kind, block, _ in case_inputs
+    ])
+    run_zen = run_zen or service.zen_runner()
+    evaluator = getattr(run_zen, "expressions", None)
+    if hasattr(evaluator, "start"):
+        evaluator.start(fmap.get("expression_budget_s", service.expressions.DEFAULT_BUDGET_S))
+    items, evaluated = answers.evaluate(
+        batch, intake, plan, fmap, run_zen, service._unmapped(intake, plan, fmap),
+        excluded=service.known_gap_rules(intake, fmap),
+    )
+    progress("Working out answers", len(batch))
+    proofs = {}
+    for item in items:
+        case_id = item["case_id"]
+        answer = batch.documents[case_id]
+        trace_grade.check_answer(answer)
+        reasons = answer["proof"]["reasons"]
+        failures = {}
+        if not answer["proof"]["solvable"] or item.get("fact_errors"):
+            failures["rules"] = " ".join(reasons) or "The case facts could not be resolved."
+        if not any(
+            result["status"] in {"satisfied", "not_satisfied", "missing_information"}
+            and service.case_rule(intake, rule)
+            for rule in intake.rules
+        if (result := evaluated[case_id]["rules"].get(rule.key))
+        ):
+            failures.setdefault("rules", "No deciding library rule applies to this case.")
+        if requested_rule:
+            status = evaluated[case_id]["rules"].get(requested_rule, {}).get("status")
+            if status in (None, "unmapped") or expected != {"status": status}:
+                failures[requested_rule] = "The rule result differs from the requested outcome."
+        proofs[case_id] = {"case_id": case_id, "answers": {}, "failures": failures}
+    if not any(not proof["failures"] for proof in proofs.values()):
+        return list(proofs.values()), {}
+    with reference_environment(environment) as bridge:
+        for index, (case_id, _, block, sent) in enumerate(case_inputs, 1):
+            proof = proofs[case_id]
+            if proof["failures"]:
+                continue
+            progress("Proving cases through environment tools", index)
+            try:
+                records, calls, _, _ = _reference_evidence(bridge, spec, block, sent)
+                _facts(records, block["case"]["body"]["subject"], scoped="read_scope" in block)
+            except GymError as error:
+                proof["failures"]["environment"] = error.message
+                continue
+            proof["proof_sha256"] = jcs_sha256({
+                "case_id": case_id, "environment_digest": environment["image_digest"],
+                "environment_spec_sha256": environment["spec_sha256"], "loaded": sent, "calls": calls,
+                "plan_sha256": config["plan"]["sha256"].strip(),
+                "compiled_sha256": config["library"]["compiled_sha256"].strip(),
+                "fact_map_sha256": config["fact_map"]["sha256"].strip(),
+                "answer_sha256": jcs_sha256(batch.documents[case_id]),
+                "facts_sha256": jcs_sha256(evaluated[case_id]["facts"]),
+            })
+    private = {
+        key: {"answer": batch.documents[key], "plan_id": str(config["plan"]["id"]),
+              "fact_map_id": str(config["fact_map"]["id"]), "facts": evaluated[key]["facts"]}
+        for key, proof in proofs.items() if proof.get("proof_sha256")
+    }
+    return list(proofs.values()), private
+
+
+def safety_answer(c, workspace, pinned, *, plan_id, fact_map_id):
+    """The grader's private Stage A answer, bound to the safety pin and the suite's plan."""
+    row = c.execute(
+        """SELECT receipt,sha256 FROM catalog.dataset_request_receipts
+           WHERE workspace_id=%s AND request_id::text=%s""",
+        (workspace, pinned["request_id"]),
+    ).fetchone()
+    require(row and jcs_sha256(row["receipt"]) == row["sha256"].strip(), "HASH_MISMATCH",
+            "The safety case's request receipt failed verification.")
+    receipt = row["receipt"]
+    proof = next((item for item in receipt["cases"] if item["case_id"] == pinned["case_id"]), {})
+    require(proof.get("proof_sha256") == pinned["proof_sha256"] and not proof.get("failures"),
+            "HASH_MISMATCH", "The safety case differs from the proof the suite pinned.")
+    private = (receipt.get("_library_answers") or {}).get(pinned["case_id"])
+    require(private and private["plan_id"] == str(plan_id) and private["fact_map_id"] == str(fact_map_id),
+            "CONTENT_BLOCKED", "The safety case needs a proof for the current library plan and fact map.")
+    return private
+
+
 def _right_answer(bridge, spec, procedure, kind, block, answers, play, generation):
     subject = block["case"]["body"]["subject"]
     try:
@@ -457,7 +558,7 @@ def dataset(ctx, project, data, environment, progress, *, judgment_refs=None, co
     require(jcs_sha256(document) == data["sha256"], "HASH_MISMATCH", "Dataset content differs")
     guard = snapshot_guard(ctx, project, bank)
     spec = environment_spec(ctx.c, environment)
-    export, approved, gaps, scopes = rules(ctx, project, spec=spec, environment=environment,
+    export, approved, gaps, scopes = legacy_rules(ctx, project, spec=spec, environment=environment,
                                           judgment_refs=judgment_refs)
     inputs, unavailable = [], []
     # D-103: the reference play's resets carry the procedure's own names, as the suite's episodes do.

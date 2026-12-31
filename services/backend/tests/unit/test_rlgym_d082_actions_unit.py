@@ -63,9 +63,6 @@ def job(**over):
 
 def test_the_live_call_actions_are_jobs():
     assert set(actions.KINDS) == {
-        "rescore",
-        "evaluator_fix",
-        "evaluator_test",
         "system_probe",
         "key_test",
     }
@@ -77,14 +74,14 @@ def test_the_live_call_actions_are_jobs():
 
 def test_a_new_action_is_queued_and_returned_at_once():
     c = Conn(None, None, job())  # no open job, the savepoint, then the INSERT ... RETURNING
-    out = actions.enqueue(c, "ws", ENGINEER, "rescore", "run-0248", {"reason": "r"})
+    out = actions.enqueue(c, "ws", ENGINEER, "system_probe", "system@1", {"reason": "r"})
     assert out["id"] == "aj-1" and out["state"] == "queued" and not out.get("already_open")
     assert any(s.startswith("INSERT INTO runs.action_jobs") for s, _ in c.sql)
 
 
 def test_a_second_click_returns_the_open_job_not_a_new_one():
     c = Conn(job(state="running"))
-    out = actions.enqueue(c, "ws", ENGINEER, "rescore", "run-0248", {"reason": "another"})
+    out = actions.enqueue(c, "ws", ENGINEER, "system_probe", "system@1", {"reason": "another"})
     assert out["already_open"] is True and out["state"] == "running"
     assert not any("INSERT" in s for s, _ in c.sql)
 
@@ -119,7 +116,7 @@ def test_a_job_runs_as_the_person_who_asked_and_records_its_result(monkeypatch):
         seen.update(actor=ctx.actor.id, ws=ctx.ws, run=run_id, params=params)
         return {"id": run_id, "passes": 3}
 
-    monkeypatch.setitem(actions.KINDS["rescore"], "run", fake_rescore)
+    monkeypatch.setitem(actions.KINDS["system_probe"], "run", fake_rescore)
     monkeypatch.setattr(
         actions, "_actor", lambda c, ws, uid: SimpleNamespace(**{**ENGINEER.__dict__, "id": uid})
     )
@@ -144,17 +141,17 @@ def test_a_job_runs_as_the_person_who_asked_and_records_its_result(monkeypatch):
             return False
 
     monkeypatch.setattr(actions, "system_scope", Scope)
-    assert actions.execute(job()) is True
+    assert actions.execute(job(kind="system_probe")) is True
     assert seen == {"actor": "u-1", "ws": "ws", "run": "run-0248", "params": {"reason": "r"}}
     result, error, _ = finished[0]
-    assert error is None and result["href"] == "/gym/runs/run-0248/report"
+    assert error is None and result["href"] == "/gym/admin/models"
 
 
 def test_a_failed_job_keeps_the_servers_message_and_code(monkeypatch):
     def boom(ctx, run_id, params):
         raise GymError("CONFLICT", "Only a finished run can be re-scored")
 
-    monkeypatch.setitem(actions.KINDS["rescore"], "run", boom)
+    monkeypatch.setitem(actions.KINDS["system_probe"], "run", boom)
     monkeypatch.setattr(actions, "_actor", lambda c, ws, uid: ENGINEER)
     monkeypatch.setattr(
         actions, "_workspace", lambda c, ws: {"id": ws, "slug": "s", "name": "n", "tier": None}
@@ -177,7 +174,7 @@ def test_a_failed_job_keeps_the_servers_message_and_code(monkeypatch):
             return False
 
     monkeypatch.setattr(actions, "system_scope", Scope)
-    assert actions.execute(job()) is False
+    assert actions.execute(job(kind="system_probe")) is False
     assert finished[0][1:] == ("Only a finished run can be re-scored", "CONFLICT")
 
 

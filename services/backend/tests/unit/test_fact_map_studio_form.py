@@ -41,13 +41,13 @@ class Cursor:
 
 
 def _save(monkeypatch, fmap):
-    """The RL Admin's upload on the library grading screen ("Save fact map"), through the service."""
+    """Validate and save the map carried by the export."""
     monkeypatch.setattr(service, "_state", lambda c, ws, project: {"library": {}})
     monkeypatch.setattr(service, "_intake", lambda row: SimpleNamespace(catalog=CATALOG, derived={}))
     monkeypatch.setattr(service, "export_summary", lambda c, ws, project: None)
     monkeypatch.setattr(service, "audit", lambda *a, **k: None)
     cursor = Cursor()
-    saved = service.act(Ctx(cursor, {"id": "ws-1"}, ADMIN), "prj_k1", "fact-map", {"fact_map": fmap})
+    saved = service._save_fact_map(Ctx(cursor, {"id": "ws-1"}, ADMIN), "prj_k1", {"fact_map": fmap}, brief=None)
     return saved, cursor.inserted
 
 

@@ -91,7 +91,7 @@ def problems(fact_map, catalog, facts):
     out = []
     model = fact_map.get("model")
     if not (isinstance(model, str) and re.fullmatch(MODEL, model)):
-        out.append("The fact map does not name the canonical model pack its cases are made on (model, e.g. kyc@4).")
+        out.append("The fact map does not name the canonical model pack and version.")
     sent = studio_catalog(fact_map, catalog)
     made_for = (fact_map.get("catalog") or {}).get("facts_sha256")
     if not made_for:
@@ -140,8 +140,7 @@ def snapshot_preview(bank, release, kind, fact_map, catalog, situation):
     model = bank["model_ref"]
     grading_model = fact_map.get("model") or ""
     require(isinstance(grading_model, str) and grading_model.split("@")[0] == model.split("@")[0],
-            "CONFLICT", "This situation cannot use the legacy generator because the saved dataset uses the snapshot bank. "
-            "Save a fact map for the snapshot bank.")
+            "CONFLICT", "The Authoring export needs a fact map for this snapshot bank.")
     require(bank.get("release_id") == release and datasets.snapshot_pin(bank), "HASH_MISMATCH",
             "The saved dataset does not pin this release's snapshot")
     found = problems(fact_map, catalog, situation["facts"])

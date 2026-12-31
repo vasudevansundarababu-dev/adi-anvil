@@ -25,7 +25,6 @@ from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import Actor, Ctx, GymError, require, system_scope
-from anvil.rlgym.v3.archive import require_writable_runs
 
 log = logging.getLogger(__name__)
 
@@ -35,32 +34,10 @@ class JobCtx(Ctx):
     job_id: str | None = None
 
 
-def _rescore(ctx, run_id, params):
-    from anvil.rlgym.runs import service
-
-    require_writable_runs(ctx.c, ctx.ws, run_id)
-    return service.rescore(ctx, run_id, params)
 
 
-def _evaluator_fix(ctx, cid, params):
-    from anvil.rlgym.catalog import evaluators
-
-    return evaluators.create_fix_version(ctx.c, ctx.ws, ctx.actor, cid, params)
 
 
-def _evaluator_test(ctx, cid, params):
-    from anvil.rlgym.catalog import evaluators
-
-    require(params.get("version"), "VALIDATION_FAILED", "version is required", field="version")
-    return evaluators.run_known_case_tests(
-        ctx.c,
-        ctx.ws,
-        ctx.actor,
-        cid,
-        params["version"],
-        blocks=params.get("blocks"),
-        expected_values_from=params.get("expected_values_from"),
-    )
 
 
 def _system_probe(ctx, subject, params):
@@ -83,9 +60,6 @@ def _key_test(ctx, key_id, params):
 
 
 KINDS = {
-    "rescore": {"run": _rescore, "label": "Re-score"},
-    "evaluator_fix": {"run": _evaluator_fix, "label": "New evaluator version"},
-    "evaluator_test": {"run": _evaluator_test, "label": "Known-case tests"},
     "system_probe": {"run": _system_probe, "label": "Test now"},
     "key_test": {"run": _key_test, "label": "Key test"},
 }
@@ -285,9 +259,9 @@ def _workspaces():
 def claim(ws):
     with system_scope(ws) as c:
         row = c.execute(
-            """SELECT * FROM runs.action_jobs WHERE workspace_id=%s AND state='queued'
+            """SELECT * FROM runs.action_jobs WHERE workspace_id=%s AND state='queued' AND kind=ANY(%s)
                ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED""",
-            (ws,),
+            (ws, list(KINDS)),
         ).fetchone()
         if not row:
             return None

@@ -189,44 +189,8 @@ def test_missing_fact_means_ask_naming_the_item():
     assert exp["c3"]["rules"]["R-GUARDIAN@1"]["status"] == "not_applicable"
 
 
-@needs_zen
-def test_grader_compares_items_finding_and_asked_list():
-    from anvil.rlgym.zen_grading import service
-
-    item = intake()
-    c1 = case("c1", tax_id=None)
-    good = {"1": {"finding": "Incomplete", "rules": {"R-ID-NUMBER": "missing_information",
-                                                     "R-PROOF-AGE": "satisfied"},
-                  "asked_for": [{"rule_id": "R-ID-NUMBER"}]},
-            "2": {"finding": "Ask", "flagged": True, "asked_for": ["id_number"]}}
-    rolled = service.grade_episode(item, PLAN, FACT_MAP, c1, good, {}, run_zen(),
-                                   efficiency={"tokens_in": 10, "cost_usd": 0.5},
-                                   judge=lambda step, record, points: 1)
-    assert rolled["outcome"]["passed"] is True and rolled["score"] == 1
-    assert rolled["efficiency"] == {"tokens_in": 10, "cost_usd": 0.5}, "efficiency is reported beside the score"
-    assert rolled["judge_requests"][0]["points"][0]["point"] == "whether the reason fits"
-    bare = {**good, "2": {"finding": "Ask", "flagged": True, "asked_for": []}}
-    worse = service.grade_episode(item, PLAN, FACT_MAP, c1, bare, {}, run_zen())
-    assert worse["outcome"]["passed"] is False, "a bare Ask with no list fails"
-    assert "asked for 0/1" in next(r for r in worse["steps"] if r["step"] == "2")["reason"]
-    wrong = {**good, "2": {"finding": "Ask", "flagged": True, "asked_for": ["id_number", "applicant_age"]}}
-    assert service.grade_episode(item, PLAN, FACT_MAP, c1, wrong, {}, run_zen())["outcome"]["passed"] is False, \
-        "naming an item that is not missing fails too"
 
 
-@needs_zen
-def test_scores_tally_and_cost_never_changes_them():
-    from anvil.rlgym.zen_grading import service
-
-    item = intake()
-    record = {"1": {"finding": "Complete", "rules": {}}, "2": {"finding": "Approve", "flagged": True}}
-    a = service.grade_episode(item, PLAN, FACT_MAP, case("c3"), record, {}, run_zen(), efficiency={"cost_usd": 0})
-    b = service.grade_episode(item, PLAN, FACT_MAP, case("c3"), record, {}, run_zen(), efficiency={"cost_usd": 99})
-    assert a["score"] == b["score"] and a["outcome"] == b["outcome"]
-    assert sum(r["credit"] for r in a["steps"]) == a["process"]["credit"]
-    assert round(sum(s["credit"] for s in a["skills"].values()), 9) == round(a["process"]["credit"], 9)
-    unfinished = service.grade_episode(item, PLAN, FACT_MAP, case("c3"), {"1": record["1"]}, {}, run_zen())
-    assert unfinished["outcome"]["passed"] is False, "finishing the case counts"
 
 
 @needs_zen

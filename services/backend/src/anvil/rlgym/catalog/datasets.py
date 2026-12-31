@@ -49,10 +49,6 @@ def latest_bank(ctx, project):
     return (row or {}).get("bank") or {}
 
 
-def require_legacy_situation_bank(ctx, project):
-    bank = latest_bank(ctx, project)
-    require(bank.get("model_ref") != "synthetic-bank@1", "CONFLICT",
-            "This situation cannot use the legacy generator because the saved dataset uses the snapshot bank.")
 
 
 def project_pin(ctx, project_id):
@@ -225,44 +221,27 @@ def browse_case(ctx, project_id, case_id, kind, revision):
 
 
 def case_checks(ctx, project_id, revision):
+    """Expose proof availability without returning the grader's private answer."""
     rows = ctx.c.execute(
-        """SELECT r.receipt,r.sha256 FROM catalog.eval_readiness_receipts r
-           JOIN catalog.eval_readiness_jobs j ON j.id=r.job_id AND j.workspace_id=r.workspace_id
-           WHERE j.workspace_id=%s AND j.project_id=%s
-             AND COALESCE(r.receipt->'dataset_readiness',r.receipt->'case_checks') IS NOT NULL
-           ORDER BY j.created_at DESC,j.id DESC""",
-        (ctx.ws, project_id),
-    ).fetchall()
-    checks = {}
-    for row in rows:
-        body = row["receipt"]
-        proof = body.get("dataset_readiness") or body.get("case_checks")
-        if (not proof or proof["receipt"]["bank_revision"] != revision
-                or jcs_sha256(body) != row["sha256"]
-                or jcs_sha256(proof["receipt"]) != proof["sha256"]):
-            continue
-        for case in proof["receipt"]["cases"]:
-            checks.setdefault(case["case_id"], case)
-    additions = ctx.c.execute(
-        """SELECT r.receipt,r.sha256 FROM catalog.dataset_request_receipts r
-           JOIN catalog.dataset_request_jobs j ON j.request_id=r.request_id AND j.workspace_id=r.workspace_id
-           WHERE j.workspace_id=%s AND j.project_id=%s AND r.receipt->'added'->>'revision'=%s
-           ORDER BY j.created_at DESC""",
+        """SELECT DISTINCT ON (a.case_id) a.case_id, a.sha256 AS proof_sha256
+           FROM catalog.zen_case_answers a
+           JOIN catalog.zen_check_receipts r ON r.id=a.check_receipt_id AND r.workspace_id=a.workspace_id
+           JOIN catalog.dataset_versions d ON d.id=r.dataset_version_id AND d.workspace_id=a.workspace_id
+           WHERE a.workspace_id=%s AND a.project_id=%s AND d.document->'bank'->>'revision'=%s
+             AND a.answer->'proof'->>'solvable'='true'
+           ORDER BY a.case_id,r.created_at DESC,r.id DESC""",
         (ctx.ws, project_id, str(revision)),
     ).fetchall()
-    for row in additions:
-        if jcs_sha256(row["receipt"]) != row["sha256"]:
-            continue
-        for case in row["receipt"]["cases"]:
-            checks.setdefault(case["case_id"], case)
-    return checks
+    return {row["case_id"]: row for row in rows}
+
 
 
 def request_history(ctx, project_id):
     project_scope(ctx, project_id)
     requests = ctx.c.execute(
         """SELECT i.id,i.summary,i.evidence - 'situation_request' - 'snapshot_situation' AS evidence,i.sent_at,j.state,
-                  j.progress - 'append' - 'cases' AS progress,r.receipt
+                  j.progress - 'append' - 'cases' - '_library_answers' AS progress,
+                  r.receipt - '_library_answers' AS receipt
            FROM catalog.inbox_items i LEFT JOIN catalog.dataset_request_jobs j ON j.request_id=i.id
            LEFT JOIN catalog.dataset_request_receipts r ON r.request_id=i.id
            WHERE i.workspace_id=%s AND i.project_id=%s AND i.kind='more_data'
@@ -280,7 +259,6 @@ def request_history(ctx, project_id):
 
 def preview_request(ctx, project_id, body):
     from anvil.rlgym.catalog import dataset_proof, environment_readiness
-    from anvil.rlgym.zen_grading import readiness
     from anvil.rlgym.zen_grading import service as zen
 
     release, kinds = project_scope(ctx, project_id)
@@ -305,11 +283,7 @@ def preview_request(ctx, project_id, body):
     environment, missing = environment_readiness.dataset_environment(ctx, release)
     require(environment, "CONTENT_BLOCKED", f"Missing environment tools: {', '.join(missing)}"
             if missing else "Make a fitted environment ready before requesting data")
-    library = readiness.applies(ctx.c, ctx.ws, project_id)
-    if library:
-        state = zen._state(ctx.c, ctx.ws, project_id)
-        require(state and "plan" in state["approvals"], "CONFLICT",
-                "Approve the project's eval plan before requesting data.")
+    _, state = dataset_proof.rules(ctx, project_id)
     spec = dataset_proof.environment_spec(ctx.c, environment)
     records = body.get("required_records", [])
     tools = body.get("required_tools", [])
@@ -333,13 +307,12 @@ def preview_request(ctx, project_id, body):
             and not PERSONAL_IDENTIFIER.search(str(expected))),
         "VALIDATION_FAILED", "Supply an approved rule and a synthetic expected outcome together",
     )
-    if requested_rule and library:
+    if requested_rule:
         require(requested_rule in zen.plan_keys(state["plan"]["plan"]), "CONTENT_BLOCKED",
                 "The approved eval plan does not use this rule.")
-    elif requested_rule:
-        _, approved, gaps, scopes = dataset_proof.rules(ctx, project_id, spec=spec, environment=environment)
-        require(requested_rule in approved and kind in scopes[requested_rule], "CONTENT_BLOCKED",
-                gaps.get(requested_rule) or "The project does not cite this rule")
+        require(set(expected) == {"status"} and expected["status"] in
+                ("satisfied", "not_satisfied", "missing_information", "not_applicable"),
+                "VALIDATION_FAILED", "Choose a rule result for the request.")
     preview_id = str(uuid4())
     situation = body.get("situation")
     append = None
@@ -359,11 +332,9 @@ def preview_request(ctx, project_id, body):
         situation_cases.check_situation(situation, count)
         fact_map, fact_catalog = situation_cases.project_map(ctx, project_id)
         bank = latest_bank(ctx, project_id)
-        if bank.get("model_ref") == "synthetic-bank@1":
-            append, studio_body = situation_cases.snapshot_preview(bank, release, kind, fact_map, fact_catalog, situation)
-            studio_sha = jcs_sha256(append["snapshot_situation"])
-        else:
-            studio_body, studio_sha = situation_cases.preview(fact_map, fact_catalog, situation)
+        require(snapshot_pin(bank), "CONTENT_BLOCKED", "Select a pinned snapshot before requesting cases.")
+        append, studio_body = situation_cases.snapshot_preview(bank, release, kind, fact_map, fact_catalog, situation)
+        studio_sha = jcs_sha256(append["snapshot_situation"])
         preview = {"sha256": studio_sha, "records": None}
     else:
         preview = integrations.registry_get(
@@ -404,8 +375,6 @@ def preview_request(ctx, project_id, body):
         "estimated_seconds": 10 + 5 * count,
     }
     if situation is not None:
-        if not append:
-            evidence.update(situation_request=studio_body, situation_request_sha256=studio_sha)
         evidence.update(situation=situation_cases.summary(studio_body),
                         source="authoring" if body.get("source") == "authoring" else "rl_gym")
     if append:
@@ -538,10 +507,6 @@ def save(ctx, project_id, body):
         details={"project_id": project_id},
     )
     emit(ctx.c, ctx.ws, "dataset.saved", str(saved["id"]), {"project_id": project_id})
-    if snapshot_pin(catalog):
-        from anvil.rlgym.zen_grading.service import refresh_private_cases
-
-        refresh_private_cases(ctx, project_id, saved["id"])
     return saved
 
 

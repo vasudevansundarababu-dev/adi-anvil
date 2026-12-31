@@ -310,6 +310,9 @@ def admit(ctx, project, digest):
             )
             command = export_v3.PullRequest(authoring_project_id=project, export_sha256=digest)
             export_v4.pull(ctx, pid, command, document, delivery=True)
+            from anvil.rlgym.zen_grading import service as zen
+
+            zen.on_arrival(ctx.c, ctx.workspace, pid, document, digest)
     except GymError as exc:
         if exc.status >= 500:
             ctx.c.execute(
@@ -338,13 +341,6 @@ def admit(ctx, project, digest):
                WHERE workspace_id=%s AND authoring_project_id=%s AND export_sha256=%s""",
             params,
         )
-        # Read on arrival (owner, 20 Dec 2026): the library, catalog, fact map, Setup brief and data requests, under
-        # the person who pressed Export. Its result shows on the library tab; it never refuses the export.
-        from anvil.rlgym.zen_grading import service as zen
-
-        zen.on_arrival(ctx.c, ctx.workspace, pid, document, digest)
-
-
 PEER = Actor("adi-forge", "service", "ADI Forge")
 
 
@@ -384,6 +380,8 @@ def process(workspace):
         work = c.execute(
             """SELECT authoring_project_id, export_sha256 FROM projects.v4_export_arrivals a
                WHERE workspace_id=%s AND refusal IS NULL AND retry_after <= now()
+                 AND NOT EXISTS (SELECT 1 FROM projects.projects p WHERE p.workspace_id=a.workspace_id
+                    AND p.project_id='prj_' || replace(a.authoring_project_id::text,'-','') AND p.state='archived')
                  AND NOT EXISTS (SELECT 1 FROM projects.project_exports e WHERE e.workspace_id=a.workspace_id
                     AND e.project_id='prj_' || replace(a.authoring_project_id::text,'-','')
                     AND e.export_id=a.export_sha256)
