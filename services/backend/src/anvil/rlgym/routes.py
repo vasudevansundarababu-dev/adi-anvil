@@ -312,6 +312,25 @@ def routes():
             ctx.c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"suite-run:{ctx.ws}:{pid}",))
             return ok(idempotent(ctx, request, body, lambda: suite_runs.start(ctx, pid, body)), request, 201)
 
+    @r.get(W + "/projects/{pid}/suite-runs/choices")
+    def suite_runs_choices(ws: str, pid: str, request: Request):
+        """The run screen's suites (with their Trust & Safety part), mock models and registered models. Reads only."""
+        with scope(request, ws) as ctx:
+            return ok(suite_runs.run_choices(ctx, pid), request)
+
+    @r.post(W + "/projects/{pid}/suite-runs/set-preview")
+    def suite_runs_set_preview(ws: str, pid: str, request: Request, body: dict = Body(...)):
+        """One or more models on a suite: episodes, judge, the most it may cost against the price limit. Reads only."""
+        with scope(request, ws) as ctx:
+            return ok(suite_runs.preview_set(ctx, pid, body), request)
+
+    @r.post(W + "/projects/{pid}/suite-runs/set", status_code=201)
+    def suite_runs_set_start(ws: str, pid: str, request: Request, body: dict = Body(...)):
+        """Start one run per confirmed model; they play side by side."""
+        with scope(request, ws) as ctx:
+            ctx.c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"suite-run:{ctx.ws}:{pid}",))
+            return ok(idempotent(ctx, request, body, lambda: suite_runs.start_set(ctx, pid, body)), request, 201)
+
     @r.post(W + "/projects/{pid}/suite-runs/live-preview")
     def suite_runs_live_preview(ws: str, pid: str, request: Request, body: dict = Body(...)):
         """What a live model run would be and cost, for the person to confirm (G1). Reads only."""
@@ -323,6 +342,12 @@ def routes():
         with scope(request, ws) as ctx:
             ids = [UUID(item) for item in runs.split(",") if item]
             return ok(suite_compare.compare(ctx, pid, ids), request)
+
+    @r.get(W + "/suite-runs")
+    def suite_runs_workspace(ws: str, request: Request):
+        """Every project's current suite runs, for the top-bar Runs page. Reads only."""
+        with scope(request, ws) as ctx:
+            return ok({"items": suite_runs.list_workspace_runs(ctx)}, request)
 
     @r.get(W + "/suite-runs/{run_id}")
     def suite_run_get(ws: str, run_id: UUID, request: Request):

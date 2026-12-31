@@ -7,7 +7,7 @@ import pytest
 
 from anvil.rlgym.live import agent
 from anvil.rlgym.results.episodes import _terminal_note
-from anvil.rlgym.v3 import governed_worker, owner_paid
+from anvil.rlgym.v3 import governed_worker
 
 
 def completion(text="", finish_reason=None):
@@ -107,8 +107,6 @@ def test_refusal_note_shows_what_was_actually_asked_only_to_admin():
 
 
 def test_scoped_transport_or_integrity_errors_still_propagate_and_never_manufacture_a_grade():
-    import pytest
-
     from anvil.rlgym.common import GymError
 
     gate = accepted_gate()
@@ -131,10 +129,7 @@ def test_reply_limit_after_an_accepted_plan_returns_a_scored_terminal(monkeypatc
     assert provider.call_count == 2
 
 
-@pytest.mark.parametrize("owner_scope", [True, False])
-def test_owner_final_guidance_explains_native_route_codes_without_case_answer(
-    monkeypatch, owner_scope
-):
+def test_final_guidance_explains_native_route_codes_without_case_answer(monkeypatch):
     from anvil.rlgym.v3.observed_checks import RecordedChecks
 
     bound = Mock()
@@ -161,9 +156,7 @@ def test_owner_final_guidance_explains_native_route_codes_without_case_answer(
         Mock(),
         binding={
             "environment": {"version": "env", "seed_snapshot_sha256": "sha"},
-            "release_sha256": owner_paid.MANIFEST_PINS["release_sha256"]
-            if owner_scope
-            else "other",
+            "release_sha256": "other",
         },
         artifact={
             "domains": {"case": domain},
@@ -189,5 +182,6 @@ def test_owner_final_guidance_explains_native_route_codes_without_case_answer(
     assert "List the native route codes actually executed in disposition.routes" in assignment
     assert 'without the "route:" tool prefix' in assignment
     assert "Put the explanation in disposition.rationale" in assignment
-    assert ("To pass the case" in assignment) is owner_scope
+    # A-597: the extra pass guidance applied only to the removed pinned pilot release.
+    assert "To pass the case" not in assignment
     assert "case-specific-answer" not in assignment

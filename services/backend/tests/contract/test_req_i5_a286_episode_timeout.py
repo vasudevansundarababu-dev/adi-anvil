@@ -125,7 +125,7 @@ def test_late_model_reply_cannot_reach_the_plan_gate(monkeypatch):
     gate.intercept.assert_not_called()
 
 
-def test_mismatched_owner_duration_refuses_before_gateway_is_constructed(monkeypatch):
+def test_removed_pilot_deadline_refuses_before_gateway_is_constructed(monkeypatch):
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -145,7 +145,8 @@ def test_mismatched_owner_duration_refuses_before_gateway_is_constructed(monkeyp
     model = {"system_id": "local_model", "version": 2, "live": {"temporary": True}}
     run = {"episode_timeout_s": 600, "execution_mode": "live"}
     manifest = {"models": [model], "episode_deadline_profile": {"wall_seconds": 120}}
-    with pytest.raises(GymError, match="owner-selected pinned deadline"):
+    # A-597: a run sealed with the removed pinned pilot deadline cannot start new episodes.
+    with pytest.raises(GymError, match="removed pinned pilot deadline"):
         worker._execute_governed(
             "workspace",
             {"system_id": "local_model", "system_version": 2},

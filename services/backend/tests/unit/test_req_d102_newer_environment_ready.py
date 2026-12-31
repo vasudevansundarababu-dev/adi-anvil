@@ -74,7 +74,7 @@ class Ctx:
 def project(monkeypatch):
     state = {"ready": ready(V1)}
     monkeypatch.setattr(er, "_projects", lambda ctx, project_id=None: [{"project_id": "prj-1", "release_id": "rel-1"}])
-    monkeypatch.setattr(er, "_options", lambda c, release: ([V1, V2], []))
+    monkeypatch.setattr(er, "_options", lambda c, release, **_: ([V1, V2], []))
     monkeypatch.setattr(er, "_ready", lambda ctx, choices: state["ready"])
     monkeypatch.setattr(er, "audit", lambda *args, **kwargs: None)
     return state

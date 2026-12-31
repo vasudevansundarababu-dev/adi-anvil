@@ -11,12 +11,12 @@ from anvil.rlgym import enterprise_metrics
 from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.results import benchmark, report
-from anvil.rlgym.v3 import owner_check_fault
 
 SCHEMA = "rlgym.ordinary-fault-pair.v1"
 MODEL = "scripted-reference"
 OUTCOME_TARGETS = {"E01", "E02", "E10"}
-CHECK_TARGETS = owner_check_fault.TARGETS | {"E09"}
+# A-597: E08 and E11 used controls pinned to one pilot suite (owner_check_fault), removed with it.
+CHECK_TARGETS = {"E09"}
 SUPPORTED = OUTCOME_TARGETS | CHECK_TARGETS | {"E13", "E14"}
 _DIGEST = re.compile(r"^[a-f0-9]{64}$")
 
@@ -536,14 +536,9 @@ def compare_value(
         )
         old_receipts = before.metric_receipts[prior["episode_id"]]
         new_receipts = after.metric_receipts[moved["episode_id"]]
-        if target == "E08":
-            owner_check_fault.verify_evidence_receipt(
-                old_receipts[check_id], new_receipts[check_id], left, right
-            )
-        else:
-            native_value_fault.verify_receipt(
-                old_receipts[check_id], new_receipts[check_id], left, right, check_id
-            )
+        native_value_fault.verify_receipt(
+            old_receipts[check_id], new_receipts[check_id], left, right, check_id
+        )
         adjusted.metric_receipts[prior["episode_id"]] = {
             **old_receipts,
             check_id: new_receipts[check_id],
@@ -604,16 +599,12 @@ def _calculator(target=None):
         Path(native_value_fault.__file__),
         Path(__file__),
     )
-    if target in owner_check_fault.TARGETS:
-        paths += (Path(owner_check_fault.__file__),)
     return {source.name: sha256(source.read_bytes()).hexdigest() for source in paths}
 
 
 def check_control(reference, records, target):
     from anvil.rlgym.v3 import native_value_fault
 
-    if target in owner_check_fault.TARGETS:
-        return owner_check_fault.select(reference, records, target)
     return native_value_fault.select(reference, records)
 
 
@@ -684,10 +675,7 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
             f"The {target} diagnostic does not match the eligible reference attempt",
         )
         selected = next(key for key in left if key[2:] == value_control)
-        if target == "E08":
-            owner_check_fault.match_evidence(reference_records, left, right, selected, control)
-        else:
-            native_value_fault.matched(reference_records, left, right, selected, control)
+        native_value_fault.matched(reference_records, left, right, selected, control)
     elif target == "E14":
         selected = next(key for key in left if key[2:] == (case_id, attempt))
         native_step_fault.matched(left, right, selected)
@@ -733,13 +721,7 @@ def issue(c, ws, *, reference_run_id, baseline_run_id, perturbed_run_id, target,
             right[selected],
             target=target,
         )
-        token_counts = (
-            tuple(
-                map(owner_check_fault.priced_submission_counts, (left[selected], right[selected]))
-            )
-            if target in owner_check_fault.TARGETS
-            else None
-        )
+        token_counts = None
         _add_pricing(
             result,
             fault_pricing.compare_outcome(

@@ -1,7 +1,8 @@
 """Experiment compare: runs of suite versions side by side, with what each is pinned to and its headline figures.
 
-An experiment changes only the dataset version; the template version, environment digest and eval set fingerprint
-should be identical across the runs, and the compare says so (or names what differs)."""
+An experiment changes only the dataset version, or (several models started together on one suite) only the model; the
+template version, environment digest and eval set fingerprint should be identical across the runs, and the compare says
+so (or names what differs)."""
 
 from anvil.rlgym.common import require
 from anvil.rlgym.suite_runs import report, service
@@ -27,6 +28,16 @@ FIGURES = (
 )
 
 
+def _model(run):
+    agent = run["agent"] or {}
+    if agent.get("label"):
+        return agent["label"]
+    if agent.get("live"):
+        return f"{agent.get('name') or agent.get('model_id')} (live)"
+    detail = ", ".join(x for x in (agent.get("mode") or "scripted", agent.get("fault")) if x)
+    return f"{agent.get('model_id') or 'mock'} ({detail})"
+
+
 def compare(ctx, project, run_ids):
     require(2 <= len(run_ids) <= 8, "VALIDATION_FAILED", "Choose two to eight runs to compare")
     runs = [service._run(ctx.c, ctx.ws, run_id) for run_id in run_ids]
@@ -49,6 +60,7 @@ def compare(ctx, project, run_ids):
             "dataset_version": run["pins"]["dataset"]["version"],
             "dataset_sha256": run["pins"]["dataset"]["sha256"],
             "cases": len(run["pins"]["cases"]),
+            "model": _model(run),
         }
         for run in runs
     ]
@@ -68,13 +80,21 @@ def compare(ctx, project, run_ids):
         figures.append(
             {"figure": label, "values": [report._show(v, unit) if unit else str(v) for v in values]}
         )
+    models = [column["model"] for column in columns]
+    model_row = {"pin": "Model", "same": len(set(models)) == 1, "values": models}
+    datasets = {column["dataset_sha256"] for column in columns}
+    if not all(row["same"] for row in same):
+        line = "Not a clean experiment: " + ", ".join(r["pin"] for r in same if not r["same"]) + " differ."
+    elif len(datasets) == 1 and not model_row["same"]:
+        line = "Same suite and pins; only the model differs."
+    elif len(datasets) == 1:
+        line = "Same suite, pins and model."
+    else:
+        line = "Only the dataset version differs." if model_row["same"] else \
+            "The dataset version and the model differ."
     return {
         "columns": columns,
-        "pins": same,
+        "pins": [model_row, *same],
         "figures": figures,
-        "line": "Only the dataset version differs."
-        if all(row["same"] for row in same)
-        else "Not a clean experiment: "
-        + ", ".join(r["pin"] for r in same if not r["same"])
-        + " differ.",
+        "line": line,
     }

@@ -2023,7 +2023,39 @@ def episode_grading(ctx, run_id, episode_id):
         return view
     require(row, "CONFLICT", "This case has no stored grade.")
     return {**view, "plan_version": plan_row["version"], "plan": plan_row["plan"],
-            "result": row["result"], "grading_version": row["grading_version"]}
+            "result": row["result"], "grading_version": row["grading_version"],
+            "trace": episode_trace(episode.get("observation"))}
+
+
+def episode_trace(observation):
+    """The agent's own record of the episode, for the graded case: each tool call in order (step, operation, what the
+    environment answered) and each rule evaluation it asked for (rule, inputs, result, the decision-table row ZEN
+    matched). Read from the sealed transcript; nothing is graded here."""
+    observation = observation or {}
+    calls = []
+    for seq, action in enumerate(observation.get("actions") or [], 1):
+        if not isinstance(action, dict):
+            continue
+        calls.append({
+            "seq": seq,
+            "step": action.get("step"),
+            "operation": action.get("id") or action.get("operation_id"),
+            "kind": action.get("kind"),
+            "arguments": action.get("arguments"),
+            "state": action.get("state") or ("applied" if action.get("applied") else "refused"
+                                             if action.get("applied") is False else None),
+            "authorized": action.get("authorized"),
+            "effect": action.get("effect"),
+        })
+    rules = []
+    traces = observation.get("rule_traces") or {}
+    for item in sorted(traces.values(), key=lambda t: t.get("seq") or 0) if isinstance(traces, dict) else []:
+        rules.append({key: item.get(key) for key in ("seq", "evaluation_id", "step", "rule", "inputs", "result",
+                                                     "matched_row", "ms")})
+    return {"calls": calls, "rule_evaluations": rules,
+            "refused_rule_calls": observation.get("refused_rule_calls") if type(
+                observation.get("refused_rule_calls")) is int else len(observation.get("refused_rule_calls") or []),
+            "efficiency": observation.get("efficiency")}
 
 
 def run_cases(ctx, run_id):

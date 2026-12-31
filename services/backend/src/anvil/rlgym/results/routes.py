@@ -55,20 +55,16 @@ def routes():
         render_scope: Literal["summary", "failed", "all"] = "summary",
     ):
         from anvil.rlgym.results import gate9, gate9_certificate
-        from anvil.rlgym.v3 import owner_paid
-
         with scope(request, ws) as ctx:
             d = report.Data(ctx.c, ctx.ws, run_id)
             view = service.benchmark_view(d, render_scope, report_presentation=True)
             summary = view
             if benchmark._ordinary_rehearsal(d.manifest) and (
                 render_scope != "summary"
-                or view["presentation_revision"] == "enterprise-benchmark.v3"
                 or "pass_explanations" in view
             ):
                 summary = service.benchmark_view(d, "summary")
             progress = gate9.project(d, summary)
-            coverage = owner_paid.report_disclosure(d)
             if progress is not None:
                 certificate = gate9_certificate.verify_current(d, summary, progress)
                 if certificate:
@@ -79,13 +75,9 @@ def routes():
                         if blocker != "approved_pass_missing"
                     ]
                     progress["certificate_sha256"] = certificate["receipt_sha256"]
-                if coverage:
-                    progress["scoring_note"] += f" {owner_paid.disclosure_note()}"
             header = view["header"]
             if progress is not None:
                 header = {**header, "scoring": progress["scoring_note"]}
-            elif coverage:
-                header = {**header, "scoring": owner_paid.disclosure_note()}
             return ok(
                 {
                     "header": header,
@@ -94,7 +86,6 @@ def routes():
                     "view": view,
                     "view_sha256": report.view_sha(view),
                     **({"gate9": progress} if progress is not None else {}),
-                    **({"paired_control_disclosure": coverage} if coverage else {}),
                 },
                 request,
             )

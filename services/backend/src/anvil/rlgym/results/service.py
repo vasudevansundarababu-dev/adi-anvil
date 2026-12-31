@@ -256,22 +256,21 @@ def uc1_report_revision():
 def benchmark_view(d, export_scope="summary", *, report_presentation=False):
     """Return the exact immutable view shared by the API and PDF renderer."""
     from anvil.rlgym.results import efficiency, enterprise_view, governed, skills
-    from anvil.rlgym.v3 import fault_receipts, owner_paid
+    from anvil.rlgym.v3 import fault_receipts
 
     # Keep the original canonical view for already-sealed Gate 9 certificates.
-    owner_report = report_presentation and str(d.manifest.get("suite", {}).get("id")) == owner_paid.SUITE_ID
     pass_report = report_presentation and report.is_uc1_pass_report(d.manifest)
     rows = benchmark.index(d)
     view = {
         "schema": "enterprise-report.v1",
         "presentation_revision": (
             uc1_report_revision() if pass_report
-            else "enterprise-benchmark.v3" if owner_report else "enterprise-benchmark.v2"
+            else "enterprise-benchmark.v2"
         ),
         "agent_skills": skills.benchmark_profile(d),
         "scope": export_scope,
         "header": report.header(d, frozen_scoring_note=True),
-        "benchmark": benchmark.scorecard(d, rows, case_range=owner_report),
+        "benchmark": benchmark.scorecard(d, rows),
         "skills": (d.pass_row.get("skill_profile") or {}).get("profile", {}),
         "criteria": {},
     }
