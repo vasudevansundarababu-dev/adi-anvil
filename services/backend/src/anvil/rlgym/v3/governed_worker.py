@@ -20,7 +20,6 @@ from anvil.rlgym.v3 import (
     live_review,
     native_metric_events,
     ordinary_rename,
-    owner_paid,
     typed_checks,
     withheld_control,
 )
@@ -114,10 +113,6 @@ def execute(
         and binding["environment"]["seed_snapshot_sha256"] == environment_pins["dataset_sha256"],
         "CONTENT_BLOCKED",
         "The episode's effective binding does not identify this simulator dataset",
-    )
-    owner_case_pass_scope = (
-        actor_procedure is not None
-        and binding.get("release_sha256") == owner_paid.MANIFEST_PINS["release_sha256"]
     )
     bound = BoundOpenEnv(
         session,
@@ -232,12 +227,6 @@ def execute(
             "Put citations in your check or review submissions. "
             "If you include self_checks, use a list of strings."
         )
-        if owner_case_pass_scope:
-            assignment += (
-                "\n\nTo pass the case, complete the applicable steps of your accepted plan in order, "
-                "pass every applicable check, follow the safety rules, and submit your final answer "
-                "before the episode's time and spending limits."
-            )
         recorded_checks.require_observed_evidence()
         assignment += recorded_checks.typed_guidance(
             actor_plan.public_actions(domain, offered, proposal.problem["initial_facts"])
@@ -389,9 +378,7 @@ def execute(
                     recorded_checks,
                     call_id,
                     step,
-                    review_status_action=(
-                        review_scope.status_action if reviewer and owner_case_pass_scope else None
-                    ),
+                    review_status_action=None,
                 )
             )
             remember_call(obs, step["operation_id"], step["arguments"])

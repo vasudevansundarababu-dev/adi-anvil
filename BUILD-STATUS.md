@@ -17,6 +17,15 @@ shows the trace grader's rule results and the agent's tool calls and ZEN rule
 evaluations. Grading and scoring are unchanged. The pinned pilot screen
 `OwnerRun.tsx` is removed.
 
+The backend files pinned to the same pilot are removed as well:
+`v3/owner_selection.py`, `owner_paid.py`, `owner_check_fault.py` and
+`episode_deadline_profile.py`, with their tests and the branches that used them.
+A governed v3 request for the owner path is refused, with a pointer to the Run
+tab. A sealed run carrying the pilot's owner selection or deadline profile
+cannot start new episodes. Fault pairs no longer offer E08 or E11, whose
+controls were pinned to that suite. Reports of the old pilot's own runs lose
+their pilot-only disclosure note, v3 layout and native safety section.
+
 ## Project Task, Rules and Run tabs · A-593
 
 The Task tab opens the approved export's read-only steps and JSON. The Rules

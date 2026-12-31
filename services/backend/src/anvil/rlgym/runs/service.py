@@ -273,7 +273,7 @@ def admission_check(ctx, body):
     if body.get("owner_selection") is True:
         from anvil.rlgym.v3 import governed_run
 
-        return governed_run._check(False, "Editable selections require the saved owner suite")
+        return governed_run._check(False, "This pinned pilot run path was removed. Start the run from the project's Run tab.")
     sv = None
     if body.get("suite_version_id"):
         try:

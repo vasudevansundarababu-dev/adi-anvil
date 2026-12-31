@@ -531,8 +531,11 @@ def prepare_runs(ws):
 
 def _lane_caps(ws, m):
     """E-017 fairness: the per-run cap of each live model's approval in the run (one entry per lane)."""
-    if m.get("owner_selection") is True:
-        return {model["system_id"]: model["live"]["run_allocation_usd"] for model in m["models"]}
+    require(
+        m.get("owner_selection") is not True,
+        "CONTENT_BLOCKED",
+        "This run used the removed pinned pilot path and cannot start new episodes",
+    )
     ids = [(x.get("live") or {}).get("approval_id") for x in m.get("models") or []]
     ids = [i for i in ids if i]
     if not ids:
@@ -556,19 +559,12 @@ def lanes_on():
 
 def _start_openenv(c, ws, manifest, label, env, image, at_reset):
     options = {}
-    if deadline_profile := manifest.get("episode_deadline_profile"):
-        from anvil.rlgym.v3 import episode_deadline_profile
-
-        require(
-            manifest.get("governed_v3") and manifest.get("execution_mode") == "live",
-            "CONTENT_BLOCKED",
-            "The episode deadline profile requires a governed live run",
-        )
-        expected = episode_deadline_profile.build(
-            ws, manifest["suite"]["id"], env, deadline_profile["wall_seconds"]
-        )
-        episode_deadline_profile.verify_echo(expected, deadline_profile)
-        options["deadline_profile"] = deadline_profile
+    # A-597: the pinned pilot episode deadline profile was removed; a run sealed with one cannot start new episodes.
+    require(
+        not manifest.get("episode_deadline_profile"),
+        "CONTENT_BLOCKED",
+        "This run used the removed pinned pilot deadline profile and cannot start new episodes",
+    )
     if manifest.get("governed_v3"):
         from anvil.rlgym.v3 import governed_worker, native_metric_events, withheld_control
 
@@ -805,6 +801,12 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
     from anvil.rlgym.live.agent import LiveCaller
     from anvil.rlgym.v3 import governed_worker
 
+    require(
+        not manifest.get("episode_deadline_profile") and manifest.get("owner_selection") is not True,
+        "CONTENT_BLOCKED",
+        "This run used the removed pinned pilot deadline profile and cannot start new episodes",
+    )
+
     started = time.monotonic()
     deadline = started + run["episode_timeout_s"]
     model = next(
@@ -821,7 +823,6 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
     caller = None
     resolved_grading = None
     governed_deadline = False
-    deadline_profile = manifest.get("episode_deadline_profile")
     if live:
         if not governed_worker.provider_available([model]):
             raise GymError(
@@ -831,16 +832,6 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
             resolved_grading = governed_worker.resolve_live_grading(
                 c, ws, episode, manifest, (instance or {}).get("env")
             )
-        if deadline_profile is not None:
-            require(
-                isinstance(deadline_profile, dict)
-                and type(deadline_profile.get("wall_seconds")) is int
-                and run["episode_timeout_s"] == deadline_profile["wall_seconds"]
-                and resolved_grading.actor_procedure,
-                "CONTENT_BLOCKED",
-                "The governed episode must use the owner-selected pinned deadline",
-            )
-            governed_deadline = True
 
         def before_dispatch(reservation):
             with system_scope(ws) as c:
@@ -868,11 +859,7 @@ def _execute_governed(ws, episode, run, manifest, instance, actor, session_facto
             instance["container"],
             openenv.recipe(instance["env"], True),
             deadline,
-            **(
-                {"governed_deadline": True, "deadline_profile": deadline_profile}
-                if governed_deadline
-                else {}
-            ),
+            **({"governed_deadline": True} if governed_deadline else {}),
             **(
                 {"metric_events_bound": True}
                 if resolved_grading

@@ -18,7 +18,6 @@ from anvil.rlgym.v3 import (
     narrative_rubric,
     ordinary_grader,
     ordinary_query_replays,
-    owner_paid,
 )
 from anvil.rlgym.v3.governed_run import fixture_approved, proposed_model
 
@@ -288,7 +287,7 @@ def qualification_digest(inputs, scope, bundle_sha256, registry_sha256):
     )
 
 
-def preflight_suite(inputs, scope, compiled, registry_sha256, *, owner_review=False):
+def preflight_suite(inputs, scope, compiled, registry_sha256):
     """Validate all selected private grants before the live run can be admitted."""
     order = [row["case_id"] for row in (scope or {}).get("cases", ())]
     bundle = compiled["bundle_sha256"]
@@ -315,8 +314,6 @@ def preflight_suite(inputs, scope, compiled, registry_sha256, *, owner_review=Fa
         "The complete ordered suite needs verified ordinary compiled grading authority",
     )
     execution_capabilities(registry_sha256)
-    if owner_review:
-        owner_paid.rule_verifiers()
 
     @lru_cache(maxsize=None)
     def read_snapshot(digest):
@@ -333,7 +330,7 @@ def preflight_suite(inputs, scope, compiled, registry_sha256, *, owner_review=Fa
             truth,
             protected,
             read_snapshot=read_snapshot,
-            owner_review=owner_review,
+            owner_review=False,
             reset=reset,
         )
     return qualification_digest(inputs, scope, bundle, registry_sha256)
@@ -440,8 +437,9 @@ def resolve(c, ws, episode, manifest, environment, inputs, binding):
     case_id = episode["case_id"]
     case, protected, truth, problem = _private_case(inputs, case_id, compiled["bundle_sha256"])
     reset = _verified_reset(inputs, case, mapping)
-    owner_review = owner_paid.is_live_scope(ws, manifest)
-    verifiers = owner_paid.rule_verifiers() if owner_review else {}
+    # A-597: only the removed pinned pilot suite used the owner review scope.
+    owner_review = False
+    verifiers = {}
     snapshots, review = _evaluator_sources(
         compiled,
         tables,

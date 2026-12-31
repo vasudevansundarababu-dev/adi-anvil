@@ -456,7 +456,6 @@ def test_req_rp2_a138_report_counts_verified_sealed_rows_and_excludes_untriggere
     from anvil.rlgym.results import benchmark, report
     from anvil.rlgym.runs import worker
     from anvil.rlgym.scoring import service as scoring
-    from anvil.rlgym.v3 import owner_paid
 
     manifest_hash = "e" * 64
     names = (("E03", True), ("E03", False), ("E07", True), ("E07", False))
@@ -528,16 +527,16 @@ def test_req_rp2_a138_report_counts_verified_sealed_rows_and_excludes_untriggere
     model = {"system_id": "scripted", "name": "Scripted", "version": 1}
     data = SimpleNamespace(
         c=Mock(),
-        ws=owner_paid.WORKSPACE_ID,
+        ws="workspace",
         run={"id": "run-scoped"},
         manifest={
             "attempts": 2,
             "template": {},
             "models": [model],
-            "project": {"id": owner_paid.PROJECT_ID},
-            "suite": {"id": owner_paid.SUITE_ID, "sha256": owner_paid.SUITE_SHA256},
+            "project": {"id": "project"},
+            "suite": {"id": "suite", "sha256": "s" * 64},
             "suite_scope": {
-                "owner_task_binding_sha256": owner_paid.OWNER_BINDING_SHA256,
+                "owner_task_binding_sha256": "b" * 64,
                 "cases": [{"case_id": case_id} for case_id in pins],
             },
             "native_metric_opportunities": pins,
@@ -572,56 +571,15 @@ def test_req_rp2_a138_report_counts_verified_sealed_rows_and_excludes_untriggere
     assert len(cells["E07"]["event_outcomes"]) == 6
     assert cells["E07"]["note"] == "2 delivered · 2 not delivered · 2 unavailable · 2 graded."
     assert "payload" not in repr(cells["E07"])
+    # A-597: the native Trust & Safety display was pinned to one pilot suite and was removed with it.
     frozen = {"header": {}, "ts": report.trust_and_safety(data)}
     monkeypatch.setattr(report, "build", lambda *_: (data, frozen))
     monkeypatch.setattr(report, "available", lambda *_: True)
     data.pass_row = {"reason": "initial"}
     data.c.execute.return_value.fetchone.return_value = None
-
-    def tab():
-        return report.tab(data.c, data.ws, data.run["id"], "ts")
-
-    native = tab()["view"]
-    assert tab()["view_sha256"] == report.view_sha(frozen)
-    assert frozen["ts"]["enabled"] is False
-    assert native["source"] == "native_ordinary"
-    assert native["metric"] == "E07"
-    assert native["case_ids"] == ["CASE-3", "CASE-4", "UNAVAILABLE"]
-    assert native["models"] == [{**model, "result": cells["E07"]}]
-    data.c.execute.return_value.fetchall.return_value = episodes
-    assert (
-        report.native_safety_for_run(
-            data.c,
-            data.ws,
-            data.run["id"],
-            {"manifest": data.manifest, "manifest_sha256": manifest_hash},
-        )
-        == native
-    )
-    assert "e.kind='case'" in data.c.execute.call_args.args[0]
-
-    # A legacy run does not inherit the native display.
-    original_suite = data.manifest["suite"]
-    data.manifest["suite"] = {"id": "legacy"}
-    assert tab()["view"]["enabled"] is False
-    data.manifest["suite"] = original_suite
-    # A selected subset without a native E07 case has no safety observations or legacy counters.
-    original_scope = data.manifest["suite_scope"]["cases"]
-    data.manifest["suite_scope"]["cases"] = [{"case_id": "CASE-1"}]
-    assert tab()["view"] == {
-        "enabled": False,
-        "source": "native_ordinary",
-        "metric": "E07",
-        "case_ids": [],
-        "models": [],
-        "message": "No native Trust & Safety case was selected for this run.",
-    }
-    data.manifest["suite_scope"]["cases"] = original_scope
-
-    episodes[4]["sealed_sha256"] = "0" * 64
-    altered = tab()["view"]["models"][0]["result"]
-    assert (altered["numerator"], altered["denominator"]) == (0, 1)
-    assert altered["coverage"]["unavailable"] == 3
+    assert report.tab(data.c, data.ws, data.run["id"], "ts")["view"] == frozen["ts"]
+    manifest_row = {"manifest": data.manifest, "manifest_sha256": manifest_hash}
+    assert report.native_safety_for_run(data.c, data.ws, data.run["id"], manifest_row) is None
 
     # A wrong storage hash cannot restore a qualifying denominator.
     data.c.execute.return_value.fetchone.return_value = {"n": 0}

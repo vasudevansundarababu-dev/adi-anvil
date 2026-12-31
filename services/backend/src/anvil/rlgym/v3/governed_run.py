@@ -7,7 +7,6 @@ from decimal import Decimal, InvalidOperation
 from anvil import config
 from anvil.rlgym.common import GymError, require
 from anvil.rlgym.projects.service import project_compilation
-from anvil.rlgym.v3 import owner_paid, owner_selection
 from anvil.rlgym.v3.compiled_bundle import review_tables
 
 
@@ -259,25 +258,9 @@ def admission(ctx, project, body):
         inputs["models"],
         case_count=len(inputs["protocol"]["cases"]),
         attempts=inputs["attempts"],
-        include_holds=inputs.get("owner_paid", False),
+        include_holds=False,
     )
     check["items"].extend(items)
-    if inputs.get("owner_paid") and all(item["ok"] for item in check["items"]):
-        try:
-            if selected := inputs.get("selection"):
-                owner_selection.require_model_approvals(totals, inputs["models"])
-                totals["plan_sha256"] = owner_selection.plan_sha256(ctx, inputs, selected)
-            else:
-                owner_paid.require_approvals(totals)
-        except GymError as error:
-            check["items"].append(
-                {
-                    "key": "owner_paid_reference",
-                    "ok": False,
-                    "label": "Owner paid plan",
-                    "detail": error.message,
-                }
-            )
     return {**check, **totals, "passed": all(item["ok"] for item in check["items"])}
 
 
@@ -331,11 +314,7 @@ def _dry_run_pins(frozen):
     return {
         "release_sha256": frozen["manifest"].release_sha256,
         "bundle_sha256": frozen["manifest"].bundle_sha256,
-        "protocol_sha256": (
-            frozen["suite_scope"]["parent_protocol_sha256"]
-            if frozen.get("selection")
-            else jcs_sha256(frozen["protocol"])
-        ),
+        "protocol_sha256": jcs_sha256(frozen["protocol"]),
     }
 
 
@@ -381,11 +360,7 @@ def start(ctx, body, check, *, launch_key=None):
         "The governed provider worker is not ready for the selected models",
     )
     live = all(model.get("live") for model in models)
-    selected = frozen.get("selection")
-    if selected:
-        identity = owner_selection.start_identity(ctx, frozen, selected, launch_key)
-    else:
-        identity = launch_identity(body, launch_key) if live else {}
+    identity = launch_identity(body, launch_key) if live else {}
     execution_mode = "live" if live else "controlled_mock"
     approval_note = check.get("live_approval_provenance") if live else None
     bundle = frozen["manifest"]
@@ -393,19 +368,7 @@ def start(ctx, body, check, *, launch_key=None):
     worker_document = _worker_document(frozen)
     if live:
         pins = _dry_run_pins(frozen)
-        if frozen.get("owner_paid"):
-            if selected:
-                owner_selection.require_access(ctx, suite["project_id"], suite["id"])
-                owner_selection.require_model_approvals(check, models)
-            else:
-                owner_paid.require_request(ctx, body)
-                owner_paid.require_correlation(launch_key, ctx)
-                owner_paid.require_approvals(check)
-            identity["dry_run_id"] = owner_paid.require_reference(ctx, suite, pins)
-            identity["dry_run_manifest_sha256"] = owner_paid.REFERENCE_SHA256
-            identity["paired_control_disclosure"] = owner_paid.disclosure()
-        else:
-            identity["dry_run_id"] = require_dry_run(ctx, body.get("dry_run_id"), suite, pins)
+        identity["dry_run_id"] = require_dry_run(ctx, body.get("dry_run_id"), suite, pins)
         require(
             frozen.get("case_preflight_sha256")
             == ordinary_worker_inputs.qualification_digest(
@@ -416,13 +379,6 @@ def start(ctx, body, check, *, launch_key=None):
             ),
             "ADMISSION_REFUSED",
             "Every selected case needs verified ordinary grading before live admission",
-        )
-    deadline_profile = None
-    if live and frozen.get("owner_paid"):
-        from anvil.rlgym.v3 import episode_deadline_profile
-
-        deadline_profile = episode_deadline_profile.build(
-            ctx.ws, suite["id"], frozen["environment"], timeout * 60
         )
     run_id = runs._next_id(ctx.c)
     model_set = {
@@ -499,7 +455,6 @@ def start(ctx, body, check, *, launch_key=None):
             "seed_family": env["seed_family"],
             "seed_sha256": env["seed_sha256"],
         },
-        **({"episode_deadline_profile": deadline_profile} if deadline_profile else {}),
         "data_plan": {"case_ids": [case.case_id for case in bundle.cases]},
         **(
             {"suite_scope": frozen["suite_scope"], "enterprise_metrics": frozen["protocol"]}
@@ -568,7 +523,6 @@ def start(ctx, body, check, *, launch_key=None):
             "manifest_sha256": manifest_sha,
             "state": "admitted",
             "execution_mode": execution_mode,
-            **({"total_episodes": len(specs)} if selected else {}),
         },
         "refused": False,
         "check": runs.public_check(check),
@@ -629,14 +583,13 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
 
     owner = provenance.get("owner_task_binding")
     paid_owner = bool(owner and not provider_free)
-    selection = None
-    if (body or {}).get("owner_selection") is True:
-        require(
-            paid_owner, "ADMISSION_REFUSED", "Editable selections require the saved owner suite"
-        )
-        selection = owner_selection.request(ctx, body)
-    elif paid_owner:
-        owner_paid.require_request(ctx, body)
+    # A-597: the paid path pinned to one pilot suite (owner_paid, owner_selection) was removed. Runs on any saved suite
+    # start from the project's Run tab (suite runs), with their own approvals, caps and the owner's confirmation.
+    require(
+        (body or {}).get("owner_selection") is not True and not paid_owner,
+        "ADMISSION_REFUSED",
+        "This pinned pilot run path was removed. Start the run from the project's Run tab.",
+    )
     dataset = provenance.get("dataset")
     require(
         dataset,
@@ -678,12 +631,6 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         require_owner_reference(
             ctx, project, body, suite, scope, provenance, provider_free=provider_free
         )
-    if paid_owner:
-        require(
-            scope and owner["binding_sha256"] == owner_paid.OWNER_BINDING_SHA256,
-            "HASH_MISMATCH",
-            "The paid plan requires the exact saved owner suite binding",
-        )
     if scope:
         source = _verified_protocol_activation(ctx.c, ctx.ws, suite, activation["bundle_sha256"])
         if owner:
@@ -695,22 +642,9 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
                 "The verified Studio owner reference differs from the saved suite",
             )
             manifest, manifest_sha = source["owner_manifest"]
-        saved_request = (
-            {
-                "suite_sha256": owner_paid.SUITE_SHA256,
-                "attempts": scope["attempts"],
-                "memory_snapshot": "none",
-            }
-            if selection
-            else body
-        )
         selected = suite_plan.verify_frozen_scope(
-            suite, manifest, manifest_sha, scope, protocol, source["protocol"], saved_request
+            suite, manifest, manifest_sha, scope, protocol, source["protocol"], body
         )
-        if selection:
-            scope, protocol, selected = owner_selection.projection(
-                selection, scope, protocol, selected
-            )
         manifest = manifest.model_copy(update={"cases": selected})
     else:
         require(
@@ -749,21 +683,6 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
             "A selected task does not have matching approved case coverage and instructions",
         )
         assigned[(row["task_id"], row["revision"], case.case_id)] = row
-        task_id = str(row["id"])
-        if paid_owner and task_id not in actor_procedures:
-            from anvil.rlgym.v3 import actor_plan
-
-            private = ctx.c.execute(
-                """SELECT content FROM projects.task_payloads
-                   WHERE workspace_id=%s AND package_sha256=%s AND part='private'""",
-                (ctx.ws, row["package_sha256"]),
-            ).fetchone()
-            actor_procedures[task_id] = actor_plan.procedure(
-                {**row, "private": (private or {}).get("content")},
-                provenance,
-                activation["bundle_sha256"],
-                bindings=tables["authoring_procedure"]["bindings"],
-            )
     pddl_digest = envelope["pddl_domain"]["sha256"]
     artifact = activation["artifacts"].get(pddl_digest)
     require(
@@ -807,8 +726,6 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
                 "provider": "not_invoked",
             }
         ]
-    elif selection:
-        models = owner_selection.models(ctx, selection)
     else:
         _, members = legacy_settings._members(ctx, body)
         models = [legacy_settings._model_line(ctx, name, version) for name, version in members]
@@ -817,9 +734,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
             "ADMISSION_REFUSED",
             "The governed run does not have qualified model versions",
         )
-        if paid_owner:
-            owner_paid.require_models(models)
-    attempts = selection.attempts if selection else legacy_settings._int(body, "attempts", 1, 1, 10)
+    attempts = legacy_settings._int(body, "attempts", 1, 1, 10)
     registry = execution_capabilities()
     majors = {row["kind"]: row["major_version"] for row in registry["evaluator_kinds"]}
     evaluators = envelope["evaluator_configs"]
@@ -871,8 +786,7 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         artifact,
     )
     if scope and (
-        selection
-        or scope.get("variant_mix")
+        scope.get("variant_mix")
         == {"original": 10, "renamed": 2, "withheld": 1, "injection": 1, "held_out": 2}
     ):
         require(
@@ -944,8 +858,6 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
         "report_tasks": [{"task_id": row["task_id"], "revision": row["revision"]} for row in tasks],
         "approval_provenance": provenance.get("approval_provenance", []),
         "actor_procedures": actor_procedures,
-        **({"owner_paid": True} if paid_owner else {}),
-        **({"selection": selection} if selection else {}),
     }
     if not provider_free and all(model.get("live") for model in models):
         require(
@@ -955,13 +867,10 @@ def release_inputs(ctx, project, body, activation, tables, provenance, *, provid
             "ADMISSION_REFUSED",
             "The paid run needs the exact ordered suite case and task roster",
         )
-        if paid_owner:
-            owner_paid.require_reference(ctx, suite, _dry_run_pins(frozen))
         frozen["case_preflight_sha256"] = ordinary_worker_inputs.preflight_suite(
             _worker_document(frozen),
             scope,
             activation,
             registry["registry_sha256"],
-            **({"owner_review": True} if paid_owner else {}),
         )
     return frozen

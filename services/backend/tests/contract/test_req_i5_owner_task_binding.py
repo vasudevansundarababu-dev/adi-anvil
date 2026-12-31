@@ -269,7 +269,8 @@ def test_paid_owner_scope_is_held_before_loading_historical_run_inputs():
     from anvil.rlgym.v3.governed_run import release_inputs
 
     source = {"owner_task_binding": {"binding_sha256": "1" * 64}}
-    with pytest.raises(GymError, match="limited to its provider-free reference"):
+    # A-597: the pinned pilot paid path was removed; a paid run on an owner binding is refused before anything loads.
+    with pytest.raises(GymError, match="pinned pilot run path was removed"):
         release_inputs(None, None, None, None, None, source)
 
 
