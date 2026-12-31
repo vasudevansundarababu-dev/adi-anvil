@@ -74,11 +74,7 @@ export function LibraryGrading({ project, view }: { project: string; view: 'rule
       const s = status.data!;
       if (view === 'rules') {
         const { received, executed, failures } = s.rule_status ?? { received: 0, executed: 0, failures: [] };
-        return <>
-          <p role="status">{received} rules received, {executed} compiled and executed, {failures.length} failed</p>
-          {failures.length > 0 && <ul>{failures.map(({ rule, reason }) =>
-            <li key={rule}><RuleNotebookLink rule={rule} /> · {reason}</li>)}</ul>}
-        </>;
+        return <p role="status">{received} rules received, {executed} compiled and executed, {failures.length} failed</p>;
       }
       if (view === 'calibration') {
         if (!admin || !s.steps?.some((step) => step.judged > 0)) return null;
@@ -100,6 +96,7 @@ export function LibraryGrading({ project, view }: { project: string; view: 'rule
         {admin && !!s.steps?.length && <SendBackForm s={s} busy={busy} act={act} />}
       </>;
     }}</Loading>
+    {view === 'rules' && <RuleNotebookLink />}
   </section>;
 }
 

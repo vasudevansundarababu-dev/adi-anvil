@@ -2,6 +2,7 @@
 
 import { Fragment, useState } from 'react';
 import { Button } from '../../../vendor/screen-parts/src/ui';
+import { PickList } from '../../../vendor/screen-parts/src/controls/choices';
 import { Message } from '../../../vendor/screen-parts/src/widgets/message';
 import { Tabs } from '../../../vendor/screen-parts/src/widgets/tabs';
 import { send, when, wsBase } from './api';
@@ -47,11 +48,11 @@ type Compared = {
 
 const TAB_IDS = ['outcome', 'process', 'skills', 'efficiency', 'failures', 'scorecard'];
 
-export function SuiteRuns({ project }: { project: string }) {
+export function SuiteRuns({ project, initialSuite }: { project: string; initialSuite: string }) {
   const { ws, me } = useGym();
   const base = `${wsBase(ws)}/projects/${encodeURIComponent(project)}`;
   const runs = useData<{ runs: Run[]; suites: { id: string; version: number }[] }>(`${base}/suite-runs`);
-  const [suite, setSuite] = useState('');
+  const [suite, setSuite] = useState(initialSuite);
   const [attempts, setAttempts] = useState(1);
   const [open, setOpen] = useState<string | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
@@ -81,10 +82,8 @@ export function SuiteRuns({ project }: { project: string }) {
     {issue && <Message kind="error" title={issue} />}
     <Loading data={runs.data} error={runs.error}>{() => <>
       {me.profile === 'admin' && <div className="row">
-        <label>Suite version <select value={suite} onChange={(event) => setSuite(event.target.value)}>
-          <option value="">Choose a saved suite version</option>
-          {runs.data?.suites.map((s) => <option key={s.id} value={s.id}>Suite version {s.version}</option>)}
-        </select></label>
+        <PickList id="run-suite-version" label="Suite version" value={suite} onChange={setSuite}
+          choices={(runs.data?.suites ?? []).map((s) => ({ value: s.id, label: `Suite version ${s.version}` }))} />
         <label>Attempts per case <input type="number" min={1} max={10} value={attempts}
           onChange={(event) => setAttempts(Number(event.target.value) || 1)} /></label>
         <Button look="main" disabled={!suite || pending} onClick={() => void start()}>Start mock run</Button>

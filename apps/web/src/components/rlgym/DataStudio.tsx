@@ -358,7 +358,7 @@ export function DataStudio({ project }: { project: string }) {
             {me.profile === 'admin' && <Button look="main" type="submit"
               disabled={pending || active.length < 10}>Save dataset version</Button>}
           </form>
-          <Link href={`/gym/projects/${encodeURIComponent(project)}/suites`}>View suites</Link>
+          <Link href={`/gym/projects/${encodeURIComponent(project)}/run`}>View suites</Link>
         </>;
       }}</Loading>
     </section>
