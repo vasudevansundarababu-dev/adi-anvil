@@ -1,12 +1,13 @@
 """Grader: each case's expected step results from the rule tables, then the agent's record item by item.
 
-The eval plan (the RL Admin's approved sort plus the bank's finding values from Setup) is data:
+The eval plan associates rules with procedure steps and marks the outcome step.
+Historical plans may also carry a finding table and a missing-information scope:
 
     {"steps": [{"key": "1", "name": "...", "rules": ["RULE@1", ...],
                 "finding": {"rules": [{"when": [{"status": "missing_information", "scope": "step"}],
                                        "value": "<bank's finding value>"}, ...],
                             "otherwise": "<bank's finding value>"},
-                "outcome": false,              # true on the step whose finding is the case's outcome
+                "outcome": false,              # true on the procedure's outcome step
                 "asks": "step" | "case" | null}]}  # whose missing items the step must name
 
 Rule statuses (final): satisfied, not_satisfied, not_applicable, missing_information (a case fact the
@@ -54,9 +55,6 @@ def check_plan(plan, rule_keys, catalog=None):
             if key not in rule_keys:
                 problems.append(f"Step {step.get('key')}: {key} is not a compiled rule.")
         finding = step.get("finding") or {}
-        # A value may be null: still to be chosen from the Setup brief (blocked until chosen, never graded).
-        if finding and "otherwise" not in finding:
-            problems.append(f"Step {step.get('key')}: the finding needs an 'otherwise' value.")
         for rule in finding.get("rules", []):
             for cond in rule.get("when", []):
                 if _is_fact_cond(cond):

@@ -204,8 +204,6 @@ def _party_rule_statuses(intake, plan, fmap, run_zen, unmapped):
             {
                 "key": "rule-statuses",
                 "rules": scope,
-                "finding": {"otherwise": None},
-                "outcome": True,
             }
         ]
     }
