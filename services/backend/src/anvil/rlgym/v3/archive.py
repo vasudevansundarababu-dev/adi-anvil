@@ -2,7 +2,9 @@
 
 from uuid import UUID
 
-from anvil.rlgym.common import GymError
+from psycopg.errors import ForeignKeyViolation
+
+from anvil.rlgym.common import GymError, audit, require
 
 _PROJECT = "SELECT project_id FROM projects.projects WHERE workspace_id=%s AND project_id=%s"
 _RUN = "SELECT project_id FROM runs.runs WHERE workspace_id=%s AND id=%s"
@@ -52,8 +54,11 @@ def _require_writable(c, ws, query, identity, uuid_key=False):
             return  # The existing handler still validates malformed identifiers.
     # query is selected only from the static SQL above. Both sides of the lookup are workspace-scoped.
     archived = c.execute(
-        f"""SELECT 1 FROM projects.projects
-            WHERE workspace_id=%s AND state='archived' AND project_id IN ({query})""",
+        f"""WITH locked AS MATERIALIZED (
+                SELECT state FROM projects.projects
+                WHERE workspace_id=%s AND project_id IN ({query}) FOR NO KEY UPDATE
+            )
+            SELECT 1 FROM locked WHERE state='archived'""",
         (ws, ws, identity),
     ).fetchone()
     if archived:
@@ -81,3 +86,90 @@ def check_path(ctx, request):
     if entity:
         key, query, uuid_key = entity
         _require_writable(ctx.c, ctx.ws, query, request.path_params.get(key), uuid_key)
+
+
+def archive_project(c, ws, actor, pid):
+    actor.require_person()
+    require(actor.profile == "admin", "FORBIDDEN", "Only an Admin can archive a project")
+    project = c.execute(
+        """SELECT name, state FROM projects.projects
+           WHERE workspace_id=%s AND project_id=%s FOR UPDATE""",
+        (ws, pid),
+    ).fetchone()
+    require(project, "NOT_FOUND", "Project not found")
+    if project["state"] == "archived":
+        return {"project_id": pid, "state": "archived"}
+    work = c.execute(
+        """SELECT EXISTS (
+               SELECT 1 FROM runs.runs WHERE workspace_id=%(ws)s AND project_id=%(pid)s
+                 AND state IN ('admitted','running')
+               UNION ALL
+               SELECT 1 FROM results.v4_runs WHERE workspace_id=%(ws)s AND project_id=%(pid)s
+                 AND state IN ('queued','running')
+               UNION ALL
+               SELECT 1 FROM results.report_jobs j JOIN runs.runs r
+                 ON r.id=j.run_id AND r.workspace_id=j.workspace_id
+                 WHERE r.workspace_id=%(ws)s AND r.project_id=%(pid)s AND j.state IN ('queued','running')
+               UNION ALL
+               SELECT 1 FROM runs.action_jobs j JOIN runs.runs r
+                 ON r.id=j.subject AND r.workspace_id=j.workspace_id
+                 WHERE r.workspace_id=%(ws)s AND r.project_id=%(pid)s
+                   AND j.kind IN ('rescore','draft_rescore') AND j.state IN ('queued','running')
+               UNION ALL
+               SELECT 1 FROM verification.jobs j JOIN suites.suite_versions s ON s.id=j.suite_version_id
+                 WHERE s.workspace_id=%(ws)s AND s.project_id=%(pid)s AND j.workspace_id=s.workspace_id
+                   AND j.state IN ('queued','running')
+               UNION ALL
+               SELECT 1 FROM catalog.dataset_request_jobs WHERE workspace_id=%(ws)s AND project_id=%(pid)s
+                 AND state IN ('queued','running')
+               UNION ALL
+               SELECT 1 FROM catalog.environment_readiness_jobs WHERE workspace_id=%(ws)s AND project_id=%(pid)s
+                 AND state IN ('queued','running')
+               UNION ALL
+               SELECT 1 FROM catalog.eval_readiness_jobs WHERE workspace_id=%(ws)s AND project_id=%(pid)s
+                 AND state IN ('queued','running')
+               UNION ALL
+               SELECT 1 FROM catalog.rule_studio_jobs WHERE workspace_id=%(ws)s AND project_id=%(pid)s
+                 AND state IN ('queued','running')
+               UNION ALL
+               SELECT 1 FROM catalog.custom_evaluator_jobs j JOIN catalog.custom_evaluators e
+                 ON e.id=j.evaluator_id AND e.workspace_id=j.workspace_id
+                 WHERE e.workspace_id=%(ws)s AND e.project_id=%(pid)s AND j.state IN ('queued','running')
+           ) AS pending""",
+        {"ws": ws, "pid": pid},
+    ).fetchone()
+    require(
+        not work["pending"],
+        "CONFLICT",
+        "Finish the project's queued or running work before archiving",
+    )
+    # Suites inherit the project lifecycle. Saved suite versions keep their immutable pins.
+    c.execute(
+        """UPDATE projects.projects SET state='archived', state_reason='Archived by an Admin'
+           WHERE workspace_id=%s AND project_id=%s""",
+        (ws, pid),
+    )
+    audit(c, ws, actor, "project.archived", pid, details={"name": project["name"]})
+    return {"project_id": pid, "state": "archived"}
+
+
+def delete_project(c, actor, pid):
+    actor.require_person()
+    require(actor.profile == "admin", "FORBIDDEN", "Only an Admin can delete a project")
+    try:
+        result = c.execute(
+            "SELECT projects.delete_archived_project(%s, %s) AS outcome",
+            (pid, UUID(actor.id)),
+        ).fetchone()["outcome"]
+    except ForeignKeyViolation:
+        raise GymError(
+            "CONFLICT", "A kept record still uses this project or one of its records"
+        ) from None
+    require(result != "missing", "NOT_FOUND", "Project not found")
+    require(result != "active", "CONFLICT", "Archive this project before deleting it")
+    require(
+        result != "in_use",
+        "CONFLICT",
+        "A kept record still uses this project or one of its records",
+    )
+    return {"project_id": pid, "deleted": True}

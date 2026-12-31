@@ -773,6 +773,13 @@ def _replace_rule(c, table, keycol, row, **changes):
 
 
 def reselect_project(c, ws, project, trigger=None):
+    if project["state"] != "archived":
+        project = c.execute(
+            "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR NO KEY UPDATE",
+            (ws, project["project_id"]),
+        ).fetchone()
+        if project is None:
+            return None
     if project["state"] == "archived":
         return {
             "project_id": project["project_id"],
@@ -1045,7 +1052,8 @@ def compiled_project_state(c, ws, project):
 
 def refresh_state(c, ws, pid):
     project = c.execute(
-        "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s", (ws, pid)
+        "SELECT * FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR NO KEY UPDATE",
+        (ws, pid),
     ).fetchone()
     if project["state"] == "archived":
         return "archived"
