@@ -249,12 +249,12 @@ def _append_snapshot(c, job, evidence):
         _record(job, {"stage": "Checking the recorded cases", "added": added, "completed": 1, "total": 3})
     receipt = {"added": added, "cases": []}
     try:
-        document = request_versions.dataset_document(ctx, project, evidence, added)
         with c.transaction():
             c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"dataset:{ctx.ws}:{project}",))
             dataset_safety.lock(ctx, project)
             c.execute("SELECT 1 FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR UPDATE",
                       (ctx.ws, project))
+            document = request_versions.dataset_document(ctx, project, evidence, added)
             row = request_versions.save_dataset(ctx, project, document)
             receipt.update(dataset=jsonable_encoder(row), cases=[
                 {"case_id": case_id, "answers": {}, "failures": {}} for case_id in added["case_ids"]

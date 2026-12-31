@@ -213,7 +213,8 @@ def test_old_gates_are_outside_library_status(monkeypatch, gate):
 
 
 @pytest.mark.parametrize("approved,fitted", [(True, True), (False, True), (True, False)])
-def test_ask_for_data_before_saving_a_suite(monkeypatch, approved, fitted):
+@pytest.mark.parametrize("requested_facts", [{}, {"id_number": "fixture-id"}])
+def test_ask_for_data_before_saving_a_suite(monkeypatch, approved, fitted, requested_facts):
     state = {
         "plan": {
             "id": "plan",
@@ -280,7 +281,7 @@ def test_ask_for_data_before_saving_a_suite(monkeypatch, approved, fitted):
         "case_design": {
             "schema_version": "adi.bank-data.case-design.v1",
             "generator": "application-files",
-            "variants": [{"product": "sample", "count": 1, "facts": {"id_number": "fixture-id"}}],
+            "variants": [{"product": "sample", "count": 1, "facts": requested_facts}],
         },
     }
     if not (approved and fitted):
@@ -290,6 +291,10 @@ def test_ask_for_data_before_saving_a_suite(monkeypatch, approved, fitted):
     evidence = datasets.preview_request(ctx, "project", body)["evidence"]
     assert evidence["library_request"] and evidence["plan_id"] == "plan"
     assert "suite_version_id" not in evidence and "decision_preview" not in evidence
+    assert evidence["studio_design"]["schema_version"] == "adi.bank-data.situation-input.v1"
+    [situation] = evidence["studio_design"]["situations"]
+    assert situation["product"] == "sample" and situation["cases"] == 1
+    assert {item["fact"]: item["value"] for item in situation["facts"]} == requested_facts
 
 
 
