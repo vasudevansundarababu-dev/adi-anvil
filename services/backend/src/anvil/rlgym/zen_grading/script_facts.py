@@ -1,20 +1,14 @@
 """Compile and evaluate fact-map function nodes using the grading ZEN runner."""
 
+from anvil.rlgym.common import GymError
 from anvil.rlgym.zen_grading import compiler, fact_expr
 from anvil.rlgym.zen_grading.facts import FactMapError, _check_expr
 
 
 def _offline_runner():
-    from anvil.rlgym.common import GymError
     from anvil.rlgym.zen_grading.service import zen_runner
 
-    def run(jdm, inputs):
-        try:
-            return zen_runner()(jdm, inputs)
-        except GymError as error:
-            raise FactMapError(str(error)) from error
-
-    return run
+    return zen_runner()
 
 
 def compile_script(entry, run_zen=None):
@@ -39,8 +33,13 @@ def compile_script(entry, run_zen=None):
 
     model = compiler.jdm([{"id": "script", "name": "Fact script", "type": "functionNode",
                            "position": {"x": 300, "y": 0}, "content": {"source": source}}])
-    run = run_zen if run_zen is not None else _offline_runner()
-    results = run(model, [example["input"] for example in examples])
+    try:
+        run = run_zen if run_zen is not None else _offline_runner()
+        results = run(model, [example["input"] for example in examples])
+    except GymError as error:
+        if run_zen is not None:
+            raise
+        raise FactMapError(str(error)) from error
     if len(results) != len(examples):
         raise FactMapError("ZEN returned incomplete fact-script self-test results.")
     for example, result in zip(examples, results, strict=True):
@@ -54,9 +53,12 @@ def compile_script(entry, run_zen=None):
     def evaluate(records, setup):
         values = {name: fact_expr.evaluate(expression, records, setup) for name, expression in inputs.items()}
         results = run(model, [values])
-        if len(results) != 1:
-            raise FactMapError("ZEN returned an incomplete fact-script result.")
-        return _output(results[0], output)
+        try:
+            if len(results) != 1:
+                raise FactMapError("ZEN returned an incomplete fact-script result.")
+            return _output(results[0], output)
+        except FactMapError as error:
+            raise GymError("CONTENT_BLOCKED", str(error)) from error
 
     return evaluate
 

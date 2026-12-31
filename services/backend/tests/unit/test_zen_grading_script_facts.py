@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 from zen_grading_fixture import zen_available
 
+from anvil.rlgym.common import GymError
 from anvil.rlgym.zen_grading import facts, service
 
 needs_zen = pytest.mark.skipif(not zen_available(), reason="The offline ZEN verifier image is not built here")
@@ -67,6 +68,17 @@ def test_missing_or_incomplete_zen_script_examples_are_refused_without_execution
     assert "example" in facts.check_map(fact_map, CATALOG)[0]["problem"]
     with pytest.raises(facts.FactMapError, match="example"):
         facts.case_facts(fact_map, CATALOG, {})
+
+
+def test_a_zen_script_runtime_error_refuses_case_facts(fact_map):
+    def run(jdm, inputs):
+        if len(inputs) == 3:
+            return [{"result": {"matches": True}}, {"result": {"matches": False}}, {"result": {}}]
+        return [{"error": "function execution failed"}]
+
+    case = {"case_id": "failed", "case_kind": "fixture", "records": {}}
+    with pytest.raises(GymError, match="function execution failed"):
+        service._case_inputs(SimpleNamespace(catalog=CATALOG, derived=[]), fact_map, [case], run_zen=run)
 
 
 @needs_zen

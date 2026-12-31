@@ -45,7 +45,7 @@ def zen_runner(invoke=None, batch=400):
         return out
 
     run.image = manifest["image"]
-    run.expressions = expressions.zen_expressions(invoke)  # derived facts written as ZEN expressions (data)
+    run.expressions = expressions.zen_expressions(invoke, manifest=manifest)
     return run
 
 
