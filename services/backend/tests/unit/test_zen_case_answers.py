@@ -223,7 +223,8 @@ def test_answer_storage_writes_the_private_table_with_all_pins(linked):
         "schema": answers.SCHEMA,
         "case_id": "sample",
         "pins": {"rules": {"R@1": "b" * 64}},
-        "decision": "Ask",
+        "rules": [],
+        "missing_items": [],
     }
     model_pin = {"ref": "fixture@2", "sha256": "c" * 64}
     if linked:
@@ -243,4 +244,5 @@ def test_answer_storage_writes_the_private_table_with_all_pins(linked):
         "rules": {"R@1": "b" * 64},
         **({"link_model": model_pin} if linked else {}),
     }
+    assert "decision" not in answer.obj
     assert digest == jcs_sha256(answer.obj)
