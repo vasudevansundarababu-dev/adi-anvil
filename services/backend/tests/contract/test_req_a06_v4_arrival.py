@@ -615,11 +615,14 @@ def _zen_fixture():
     return module
 
 
-def test_req_a06_a_full_export_with_its_catalog_map_and_exporter_is_read_on_arrival(export_pair, d77_routes,
-                                                                                     monkeypatch):
+@pytest.mark.parametrize("already_received", [False, True], ids=["fresh", "re-export"])
+def test_req_a06_a_full_export_with_its_catalog_map_and_exporter_is_read_on_arrival(
+    export_pair, d77_routes, monkeypatch, already_received
+):
     """The export as Authoring's builder makes it (adi-praxis#170, v4ExportBody): rule_library with its catalog
     {name, sha256, document} and fact_map {sha256, map}, and exported_by {id, name, role}. It passes the wire format,
     is received, and is read on arrival under the exporter (admit -> pull -> on_arrival), with no Take."""
+    from anvil.rlgym.zen_grading import readiness
     from anvil.rlgym.zen_grading import service as zen
 
     fixture = _zen_fixture()
@@ -633,7 +636,8 @@ def test_req_a06_a_full_export_with_its_catalog_map_and_exporter_is_read_on_arri
     fmap = deepcopy(fixture.FACT_MAP)
     fmap["catalog"] = {"facts_sha256": jcs_sha256({f["id"]: f for f in catalog["facts"] if f["id"] in fmap["facts"]})}
     document["rule_library"] = {
-        "source_project_id": str(uuid4()), "revision": 2, "export_id": str(uuid4()), "sha256": jcs_sha256(library),
+        "source_project_id": document["project_id"], "revision": 2, "export_id": str(uuid4()),
+        "sha256": jcs_sha256(library),
         "library": library,
         "catalog": {"name": "fixture.facts@1", "sha256": jcs_sha256(catalog), "document": catalog},
         "fact_map": {"sha256": jcs_sha256(fmap), "map": fmap},
@@ -649,14 +653,31 @@ def test_req_a06_a_full_export_with_its_catalog_map_and_exporter_is_read_on_arri
     export_v4.Package.model_validate(document)  # the wire format takes every agreed field
     digest = jcs_sha256(document)
     headers = {"Authorization": "Bearer fixture-forge", "Idempotency-Key": digest, "X-ADI-Content-SHA256": digest}
-    assert client.post(f"{path}/{document['project_id']}/{digest}", content=jcs(document).encode(),
-                       headers=headers).status_code in (200, 201, 202)
+    url = f"{path}/{document['project_id']}/{digest}"
+    content = jcs(document).encode()
+    assert client.post(url, content=content, headers=headers).status_code == 202
     monkeypatch.setattr(integrations, "studio_v4_publication", lambda _, **_kwargs: publication)
     monkeypatch.setattr(zen, "_outcome_step", lambda ctx, project: "Decide")
-    arrivals.process(workspace)
+    if already_received:
+        blockers = readiness.rule_blockers
+        with monkeypatch.context() as old:
+            old.setattr(readiness, "rule_blockers", lambda *args, **kwargs: [
+                *blockers(*args, **kwargs), {"name": "Decision mapping", "gap": "Save an outcome finding."},
+            ])
+            arrivals.process(workspace)
+    else:
+        arrivals.process(workspace)
     states = {i["export_sha256"]: i for i in client.get(path).json()["data"]["items"]}
     assert states[digest]["state"] == "received", states[digest]
     pid = f"prj_{UUID(document['project_id']).hex}"
+    if already_received:
+        with common.system_scope(workspace["id"]) as c:
+            before = zen._state(c, workspace["id"], pid)
+            assert "plan" not in before["approvals"]
+        first = client.post(url, content=content, headers=headers)
+        assert first.status_code == 202, first.text
+        second = client.post(url, content=content, headers=headers)
+        assert second.status_code == 202 and second.json()["data"] == first.json()["data"]
     with common.system_scope(workspace["id"]) as c:
         intake = c.execute("SELECT * FROM catalog.zen_export_intakes WHERE workspace_id=%s AND project_id=%s",
                            (workspace["id"], pid)).fetchone()
@@ -668,6 +689,9 @@ def test_req_a06_a_full_export_with_its_catalog_map_and_exporter_is_read_on_arri
     assert result["library"] == "read" and result["catalog"]["from"] == "export"
     assert result["fact_map"]["saved"] and result["sort"]["made"] and result["sort"]["passed"]
     assert all("finding" not in step for step in state["plan"]["plan"]["steps"])
+    assert state["approvals"]["plan"]["actor_name"] == "Fixture PM"
+    if already_received:
+        assert state["plan"]["id"] == before["plan"]["id"]
     assert state["fact_map"]["actor_name"] == "Fixture PM" and state["library"]["actor_name"] == "Fixture PM"
     assert event["actor"] == document["exported_by"]["id"] and event["actor_kind"] == "person"  # never a service
 

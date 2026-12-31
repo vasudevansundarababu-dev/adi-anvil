@@ -158,7 +158,12 @@ def receive(ctx, project, digest, header, key, raw):
         "The V4 export belongs to a different project or workspace",
     )
     name = document.get("project_name")
-    return queue(ctx, project, digest, raw, name if isinstance(name, str) else None)
+    result = queue(ctx, project, digest, raw, name if isinstance(name, str) else None)
+    if result["state"] == "received":
+        from anvil.rlgym.zen_grading import service as zen
+
+        zen.resume_arrival_approval(ctx.c, ctx.workspace, gym_project_id(project), digest)
+    return result
 
 
 def list_arriving(ctx):

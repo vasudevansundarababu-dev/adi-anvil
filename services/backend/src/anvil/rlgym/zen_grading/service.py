@@ -639,12 +639,11 @@ def rule_status_facts(intake, plan, fmap, run_zen, unmapped=frozenset()):
     scope = _status_scope(intake, plan, fmap)
     rules = {r.key: r for r in intake.rules}
     excluded = known_gap_rules(intake, fmap)
-    only = {"steps": [{"key": "rule-statuses", "rules": scope, "finding": {"rules": [], "otherwise": None},
-                       "outcome": True}]}
+    only = {"steps": [{"key": "rule-statuses", "rules": scope}]}
 
     def apply(items):
         exp = grader.expected(only, rules, intake.catalog, items, run_zen, many=intake.many, with_episode=False,
-                              unmapped=set(unmapped), excluded=excluded)
+                              unmapped=set(unmapped), excluded=excluded, rule_results_only=True)
         for item in items:
             statuses = {k: v["status"] for k, v in exp[item["case_id"]]["rules"].items()}
             for fact, entry in entries.items():
@@ -1244,8 +1243,7 @@ def _sort_from_export(ctx, project, document, brief):
     return {"made": True, "version": made["version"], **sort_check(_state(ctx.c, ctx.ws, project))}
 
 
-def on_arrival(c, workspace, project, document, digest, run_zen=None):
-    """Validate and save the derived configuration in the export's admission transaction."""
+def _exporter_context(c, workspace, document):
     person = (document or {}).get("exported_by")
     require(isinstance(person, dict) and isinstance(person.get("id"), str) and person["id"]
             and isinstance(person.get("name"), str) and person["name"].strip(), "VALIDATION_FAILED",
@@ -1254,10 +1252,37 @@ def on_arrival(c, workspace, project, document, digest, run_zen=None):
 
     # Recorded with the exporter's Authoring role as the export sends it, never assumed.
     role = person.get("role") if isinstance(person.get("role"), str) and person["role"] else None
-    ctx = Ctx(c, workspace, Actor(person["id"], "person", person["name"].strip(), role))
+    return Ctx(c, workspace, Actor(person["id"], "person", person["name"].strip(), role))
+
+
+def on_arrival(c, workspace, project, document, digest, run_zen=None):
+    """Validate and save the derived configuration in the export's admission transaction."""
+    ctx = _exporter_context(c, workspace, document)
     result = take_export(ctx, project, run_zen or zen_runner(), document=document, digest=digest)
     require(result["library_id"], "VALIDATION_FAILED", result.get("message") or "No rule library arrived.")
     return result
+
+
+def resume_arrival_approval(c, workspace, project, digest):
+    """Finish an already received export's approval when Authoring resends it."""
+    from anvil.rlgym.zen_grading import readiness
+
+    ws = workspace["id"]
+    state = _state(c, ws, project)
+    if not state or not state["plan"] or "plan" in state["approvals"]:
+        return None
+    arrived = _arrived(c, ws, project)
+    if not arrived or arrived["export_id"] != digest:
+        return None
+    intake = _latest(c, ws, "zen_export_intakes", project)
+    plan = state["plan"]
+    if (not intake or intake["export_sha256"] != digest or intake["library_id"] != plan["library_id"]
+            or plan["source"] != "authoring" or intake["result"].get("sort", {}).get("version") != plan["version"]):
+        return None
+    if readiness.rule_blockers(c, ws, project, state, approving=True):
+        return None
+    ctx = _exporter_context(c, workspace, arrived["document"])
+    return _approve(ctx, project, "plan", {"plan_id": str(plan["id"])})
 
 
 def export_summary(c, ws, project):
