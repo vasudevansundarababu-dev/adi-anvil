@@ -1,5 +1,13 @@
 # Build status
 
+## Application review environment · A-577
+
+The application catalog selects the available tools and trims the four application reads.
+Scoped grading reads retain case and evidence checks and project only the requested fields,
+even when a reader needs other tables internally. A disposable restore returned all three
+scoped sources and exercised the trimmed reads. The environment and Studio model await
+owner review. The A-577 checkpoint records the local image, draft branches and verification.
+
 ## ZEN trace grader rule service · A-542
 
 The episode-scoped `rule.run` callback verifies the suite's compiled-table pins,

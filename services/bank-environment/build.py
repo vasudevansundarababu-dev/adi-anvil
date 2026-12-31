@@ -63,8 +63,8 @@ def copy_catalogs(studio, schema, destination):
             raise ValueError(f"The published route differs from the mapping for {tool['tool_id']}")
     for name in ("curated.v1.json", "raw.v2.json", "environment-schema.json"):
         shutil.copyfile(studio / name, destination / name)
-    if (studio / "curated.v3.json").is_file():
-        shutil.copyfile(studio / "curated.v3.json", destination / "curated.v3.json")
+    for path in studio.glob("curated.v*.json"):
+        shutil.copyfile(path, destination / path.name)
     for name in ("curated-tools.openapi.json", "environment-service.openapi.json", "tool-api-mapping.csv"):
         shutil.copyfile(schema / name, destination / name)
 
@@ -86,8 +86,10 @@ def build(studio, schema, tag):
         models.mkdir()
         for name in ("sqlquery.py", "names.py"):
             shutil.copyfile(simulator / name, context / name)
-        for name in ("name-variants.v1.json", "synthetic-bank.v1.json"):
-            shutil.copyfile(simulator / "domain_models" / name, models / name)
+        names = simulator / "domain_models" / "name-variants.v1.json"
+        shutil.copyfile(names, models / names.name)
+        for path in (simulator / "domain_models").glob("synthetic-bank.v*.json"):
+            shutil.copyfile(path, models / path.name)
         for name in ("Dockerfile", "server.py", "fineract.py", "routing.py", "reads.py", "query_views.py"):
             shutil.copyfile(HERE / name, context / name)
         image = context / "image.id"
@@ -118,6 +120,8 @@ def catalog_spec(studio, schema, version=1):
     for tool in catalog["tools"]:
         route = tool_route(tool, mapping, entities)
         if route is None:
+            if catalog.get("project_scoped_reads"):
+                raise ValueError(f"No case-scoped route for {tool['tool_id']}")
             continue
         method, name, _ = route
         body = (tool.get("request_body") or {}).get("content", {}).get("application/json", {}).get("schema", {})
@@ -164,7 +168,8 @@ def catalog_spec(studio, schema, version=1):
                             "columns": {key: key, registration["name"]: registration["name"]}})
         query["query_projections"] = projections
     return f"{catalog['model']}/{catalog['version']}", {
-        "schema_version": "adi.utility.environment.v2", "key": "bank-tools", "title": "Bank tools",
+        "schema_version": "adi.utility.environment.v2", "key": catalog.get("key", "bank-tools"),
+        "title": catalog.get("label", "Bank tools") if "key" in catalog else "Bank tools",
         "input": {"record_type": "case", "input_contract": {"type": "object"}},
         "schema": {"collections": collections}, "operations": operations,
         "runtime": {
@@ -188,7 +193,7 @@ def main():
     parser.add_argument("--tag", default=TAG)
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--studio-record", type=Path)
-    parser.add_argument("--catalog-version", type=int, choices=(1, 3), default=1)
+    parser.add_argument("--catalog-version", type=int, default=1)
     args = parser.parse_args()
     receipt = build(args.studio_catalogs, args.schema_api, args.tag)
     with args.receipt.open("x", encoding="utf-8") as stream:

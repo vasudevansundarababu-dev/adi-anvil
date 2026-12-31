@@ -131,10 +131,13 @@ class Bank:
         return self.probe_catalog
 
     @cached_property
-    def catalog(self):
-        pin = self.catalog_pin
+    def catalog_document(self):
+        return self.load_catalog(self.catalog_pin)
+
+    @staticmethod
+    def load_catalog(pin):
         version = pin[1] if pin else 1
-        if version not in (1, 3):
+        if type(version) is not int or version < 1:
             raise Refused("catalog_unavailable")
         file = Path(__file__).with_name("catalogs") / f"curated.v{version}.json"
         try:
@@ -143,11 +146,29 @@ class Bank:
             raise Refused("catalog_unavailable") from None
         if pin and (document["model"], document["version"]) != pin:
             raise Refused("catalog_unavailable")
-        mapping = read_mapping(file.with_name("tool-api-mapping.csv"))
+        return document
+
+    def catalog_bindings(self, document):
+        mapping = read_mapping(Path(__file__).with_name("catalogs") / "tool-api-mapping.csv")
         return {
             entry["tool_id"]: (entry, tool_route(entry, mapping, self.entities))
             for entry in document["tools"]
         }
+
+    @cached_property
+    def catalog(self):
+        return self.catalog_bindings(self.catalog_document)
+
+    @cached_property
+    def fact_catalog(self):
+        pin = self.catalog_document.get("fact_reader_catalog")
+        if not pin:
+            return self.catalog
+        return {**self.catalog_bindings(self.load_catalog(tuple(pin))), **self.catalog}
+
+    @property
+    def bank_model(self):
+        return self.catalog_document.get("read_model", self.catalog_document["model"])
 
     def ready(self):
         pin = self.catalog_pin
@@ -159,7 +180,7 @@ class Bank:
         self.rule_episode_id = None
         if rule_episode_id is not None and (
             not isinstance(rule_episode_id, str) or not rule_episode_id
-            or (self.config or {}).get("catalog_version") != 3
+            or RULE_RUN not in self.catalog
         ):
             raise Refused("invalid_rule_episode")
         selected, echo = {}, {}
@@ -362,14 +383,18 @@ class Bank:
                 raise Refused("invalid_tool_arguments")
             if "enum" in field and value not in field["enum"]:
                 raise Refused("invalid_tool_arguments")
-        self.require_tool_scope(tool, binding)
+        schema = tool["output_schema"]
+        method, name, route = binding
+        if (self.read_scope is not None and self.catalog_document.get("project_scoped_reads")
+                and method == "GET" and (isinstance(route, (dict, tuple)) or name)):
+            schema = self.scoped_output(schema, collection=name, derived_scope=tool.get("derived_scope"))
+        else:
+            self.require_tool_scope(tool, binding)
         if "case_id" in arguments and arguments["case_id"] != self.case_id:
             raise Refused("outside_task_scope")
-        method, name, route = binding
         effect = "read" if method == "GET" else "write"
         if operation["effect"] != effect:
             raise Refused("backend_operation_unavailable")
-        schema = tool["output_schema"]
         reads = BankReads(self)
         if isinstance(route, dict):
             return reads.dispatch(route, schema, arguments)
@@ -390,9 +415,9 @@ class Bank:
             return reads.reports(schema, arguments)
         if name is None:
             if isinstance(route, tuple) and len(route) == 2:
-                return self.read_data_table(*route, tool["output_schema"], arguments)
+                return self.read_data_table(*route, schema, arguments)
             if isinstance(route, tuple):
-                return self.read_satellite(*route, tool["output_schema"], arguments)
+                return self.read_satellite(*route, schema, arguments)
             return self.clock_operation(method, arguments)
         field = scope_field(name)
         if field in arguments and arguments[field] != self.scope.get(field):
@@ -433,6 +458,24 @@ class Bank:
         return {"collection": name, "records": [
             self.project(name, row, items or schema) for row in rows[offset:offset + PAGE_SIZE]
         ], **({"next_page": page + 1 if len(rows) > offset + PAGE_SIZE else None} if items else {})}
+
+    def scoped_output(self, schema, *, collection=None, derived_scope=None):
+        properties = schema.get("properties", {})
+        items = properties.get("items")
+        if items is not None:
+            return {**schema, "properties": {**properties, "items": {
+                **items, "items": self.scoped_output(
+                    items["items"], collection=collection, derived_scope=derived_scope,
+                ),
+            }}}
+        allowed = {name: field for name, field in properties.items()
+                   if field.get("x-source", f"env.{collection}.{name}") in self.read_scope}
+        if not allowed:
+            raise Refused("outside_task_scope")
+        if derived_scope and set(derived_scope) <= self.read_scope:
+            allowed.update({name: field for name, field in properties.items()
+                            if field.get("x-source", "").startswith("derived:")})
+        return {**schema, "properties": allowed}
 
     def read_data_table(self, table, parent, schema, arguments):
         if self.api is None:

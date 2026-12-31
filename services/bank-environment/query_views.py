@@ -11,8 +11,9 @@ from reads import READERS, BankReads, Refused
 
 
 @cache
-def bank_entities():
-    path = Path(__file__).with_name("domain_models") / "synthetic-bank.v1.json"
+def bank_entities(model="synthetic-bank@1"):
+    name, version = model.split("@")
+    path = Path(__file__).with_name("domain_models") / f"{name}.v{version}.json"
     return json.loads(path.read_bytes())["entities"]
 
 
@@ -40,7 +41,7 @@ def library_rows(bank, table):
 
 
 def schema_for(bank, table=None):
-    entities = [*bank_entities(), *bank.entities.values()]
+    entities = [*bank_entities(getattr(bank, "bank_model", "synthetic-bank@1")), *bank.entities.values()]
     result = []
     for entity in entities:
         if table is not None and table not in {entity["name"], f"{entity['schema']}.{entity['table']}"}:
@@ -149,7 +150,8 @@ def scoped_rows(bank, requested, *, grading=False):
                 seen[table][key] = row
     # Use the same joins as the case tools. The SQL engine receives no API handle or database connection.
     special_sources = seen.keys() & requested
-    for name, (tool, binding) in bank.catalog.items():
+    catalog = getattr(bank, "fact_catalog", bank.catalog) if grading else bank.catalog
+    for name, (tool, binding) in catalog.items():
         if binding is None:
             continue
         mapping = binding[2]
@@ -209,16 +211,31 @@ def scoped_rows(bank, requested, *, grading=False):
             continue
         if not isinstance(mapping, dict):
             continue
+        if grading and READERS[name] == "record_search":
+            continue  # A duplicate-search result is not a source row.
         tables = set(mapping["tables"].split(" ; "))
         if requested.isdisjoint(tables - special_sources if bank.read_scope is not None else tables):
             continue
         args = {param["name"]: selectors[param["name"]] for param in tool["parameters"]
                 if param["name"] in selectors and selectors[param["name"]] is not None}
+        party_key = next((param["name"] for param in tool["parameters"]
+                          if param["name"] in ("party_id", "from_party_id", "applicant_id")), None)
+        arguments = [{**args, party_key: party} for party in sorted(reader.parties())] if grading and party_key else [args]
+        required = {param["name"] for param in tool["parameters"] if param.get("required")}
+        if grading and READERS[name] == "product":
+            required.discard("product_id")  # The reader resolves it from the authorized application.
+        if grading and (not arguments or required - arguments[0].keys()):
+            continue
+        sources = []
         try:
-            bank.require_reads(tables=tables - {"env.case_record"})
-            sources = getattr(reader, READERS[name])(mapping, args)
+            # A fact read authorizes the requested paths up front. Additional tables
+            # in a curated route are internal joins, never additional output.
+            if not grading:
+                bank.require_reads(tables=tables - {"env.case_record"})
+            for arguments_for_row in arguments:
+                route = {**mapping, "fact_sources": tables & requested} if grading else mapping
+                sources.extend(getattr(reader, READERS[name])(route, arguments_for_row))
         except (KeyError, URLError, TimeoutError, Refused):
-            # A query may still use the other sources if a dataset does not carry this optional table.
             continue
         if bank.read_scope is not None:
             for table in tables & requested:
