@@ -16,6 +16,7 @@ from decimal import Decimal, InvalidOperation
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym.common import (
+    Actor,
     Ctx,
     GymError,
     all_workspaces,
@@ -326,12 +327,15 @@ def start(ctx, project, body, extra=None):
     return _summary(run)
 
 
+MAX_ATTEMPTS = 9  # owner, 1 Jan 2027: "1-9 is fine"
+
+
 def _attempts(body):
     attempts = body.get("attempts", 1)
     require(
-        type(attempts) is int and 1 <= attempts <= 10,
+        type(attempts) is int and 1 <= attempts <= MAX_ATTEMPTS,
         "VALIDATION_FAILED",
-        "Attempts must be 1 to 10",
+        f"Attempts must be 1 to {MAX_ATTEMPTS}",
     )
     return attempts
 
@@ -729,7 +733,7 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
     bridge_factory = bridge_factory or environment_bridge
     with system_scope(ws) as c:
         c.execute(
-            "UPDATE results.v4_runs SET state='running',progress=%s WHERE id=%s",
+            "UPDATE results.v4_runs SET state='running',progress=%s WHERE id=%s AND state IN ('queued','running')",
             (Jsonb({"done": 0, "total": None, "stage": "Starting"}), run["id"]),
         )
         queued = c.execute(
@@ -740,7 +744,7 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
     total = len(queued)
     with system_scope(ws) as c:
         c.execute(
-            "UPDATE results.v4_runs SET progress=%s WHERE id=%s",
+            "UPDATE results.v4_runs SET progress=%s WHERE id=%s AND state='running'",
             (Jsonb({"done": 0, "total": total, "stage": "Playing and grading cases"}), run["id"]),
         )
     try:
@@ -749,6 +753,10 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
             judge_fn = _judge_fn(c, ws, run, judge, clients, configured)
             graded_with = _graded_with(run, pins, judge)
             for done, row in enumerate(queued, 1):
+                # A cancelled run starts no new episode (stats.cancel marks it failed with who cancelled it).
+                if c.execute("SELECT state FROM results.v4_runs WHERE id=%s", (run["id"],)).fetchone()["state"] \
+                        != "running":
+                    return
                 agent.episode_id = str(row["id"])
                 live.at_episode(clients, row["id"])
                 if row["kind"] == "safety":
@@ -814,11 +822,13 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
                 _store(c, ws, run, row, 1, result, graded_with, run["started_by"])
                 _episode_done(c, ws, run, done, total)
             complete_pending_judges(c, ws, run, clients)
-            c.execute(
+            graded = c.execute(
                 "UPDATE results.v4_runs SET state='graded',finished_at=clock_timestamp(),progress=%s "
-                "WHERE id=%s",
+                "WHERE id=%s AND state='running' RETURNING id",
                 (Jsonb({"done": total, "total": total, "stage": "Graded"}), run["id"]),
-            )
+            ).fetchone()
+        if graded:
+            auto_report(run)
     except (
         Exception
     ) as failure:  # the run fails in plain words; finished episodes keep their results
@@ -827,20 +837,49 @@ def play_run(run, bridge_factory=None, clients=None, gateway=None):
         with system_scope(ws) as c:
             c.execute(
                 "UPDATE results.v4_runs SET state='failed',finished_at=clock_timestamp(),progress=%s "
-                "WHERE id=%s",
+                "WHERE id=%s AND state<>'failed'",
                 (Jsonb({"stage": "Failed", "error": message}), run["id"]),
             )
+
+
+def _model_label(run):
+    agent = run["agent"] or {}
+    if agent.get("label"):
+        return agent["label"]
+    if agent.get("live"):
+        return f"{agent.get('name') or agent.get('model_id')} (live)"
+    return f"{agent.get('model_id') or 'mock'} ({agent.get('mode') or 'scripted'})"
 
 
 def _episode_done(c, ws, run, done, total):
     """Record progress and commit, so the run screen sees each graded episode as it lands (live progress and running
     scores). A run that fails later keeps the episodes it finished. The workspace scope is set again after the commit."""
     c.execute(
-        "UPDATE results.v4_runs SET progress=%s WHERE id=%s",
+        "UPDATE results.v4_runs SET progress=%s WHERE id=%s AND state='running'",
         (Jsonb({"done": done, "total": total, "stage": "Playing and grading cases"}), run["id"]),
     )
     c.commit()
     set_scope(c, ws)
+
+
+def auto_report(run):
+    """Owner, 1 Jan 2027: the report and its PDF are made automatically when a run is graded, written as the person
+    who started the run. A failure here never changes the run; the report can still be written by hand."""
+    from anvil.rlgym.suite_runs import pdf as suite_pdf
+    from anvil.rlgym.suite_runs import report as suite_report
+
+    ws = run["workspace_id"]
+    try:
+        with system_scope(ws) as c:
+            workspace = c.execute("SELECT id, slug FROM admin.workspaces WHERE id=%s", (ws,)).fetchone()
+            ctx = Ctx(c, workspace, Actor(str(run["started_by"]), "person", run["started_by_name"], "admin"))
+            row = suite_report.write(ctx, run["id"])
+            revision = row["revision"]
+        with system_scope(ws) as c:
+            ctx = Ctx(c, workspace, Actor(str(run["started_by"]), "person", run["started_by_name"], "admin"))
+            suite_pdf.render(ctx, run["id"], revision)
+    except Exception as failure:  # noqa: BLE001 - the run is graded either way
+        log.warning("Report for suite run %s was not written automatically: %s", run["id"], type(failure).__name__)
 
 
 def _store_safety(c, ws, run, row, version, result):
@@ -1039,15 +1078,37 @@ def list_runs(ctx, project):
            WHERE s.workspace_id=%s AND s.project_id=%s AND s.state='saved' ORDER BY s.version DESC""",
         (ctx.ws, project),
     ).fetchall()
-    scores = running_scores(ctx.c, [row["id"] for row in rows])
+    ids = [row["id"] for row in rows]
+    scores = running_scores(ctx.c, ids)
+    extras = run_extras(ctx.c, ids)
     return {
         "runs": [
             {**_summary(row), "suite_version": row["pins"]["dataset"].get("version"),
-             "scores": scores.get(row["id"])}
+             "scores": scores.get(row["id"]), **extras.get(row["id"], {})}
             for row in rows
         ],
         "suites": suites,
     }
+
+
+def run_extras(c, run_ids):
+    """For the run list: the suite's name, the records the run plays (case and safety episodes, attempts included),
+    and the latest report revision with a PDF, when there is one."""
+    if not run_ids:
+        return {}
+    rows = c.execute(
+        """SELECT r.id, s.name AS suite_name,
+                  (SELECT count(*) FROM results.v4_episodes e WHERE e.run_id=r.id AND e.kind='case') AS case_episodes,
+                  (SELECT count(*) FROM results.v4_episodes e WHERE e.run_id=r.id AND e.kind='safety') AS safety_episodes,
+                  (SELECT max(revision) FROM results.v4_reports p WHERE p.run_id=r.id AND p.pdf_sha256 IS NOT NULL)
+                    AS pdf_revision
+           FROM results.v4_runs r LEFT JOIN suites.suite_versions s ON s.id=r.suite_version_id
+           WHERE r.id=ANY(%s)""",
+        (list(run_ids),),
+    ).fetchall()
+    return {row["id"]: {"suite_name": row["suite_name"],
+                        "records": {"cases": row["case_episodes"], "safety": row["safety_episodes"]},
+                        "pdf_revision": row["pdf_revision"]} for row in rows}
 
 
 def list_workspace_runs(ctx, limit=500):
@@ -1141,7 +1202,7 @@ def run_choices(ctx, project):
     listed = list_runs(ctx, project)["suites"]
     suites = []
     for row in listed:
-        entry = {"id": str(row["id"]), "version": row["version"]}
+        entry = {"id": str(row["id"]), "version": row["version"], **_suite_labels(ctx.c, ctx.ws, row["id"])}
         try:
             pins = pins_for(ctx.c, ctx.ws, project, row["id"])
             case_kinds = sorted({case["case_kind"] for case in pins["cases"]})
@@ -1151,30 +1212,90 @@ def run_choices(ctx, project):
                 case_kinds=case_kinds,
                 trust_and_safety=_safety_setup(pins.get("trust_and_safety")),
                 trust_and_safety_included=bool(pins.get("trust_and_safety")),
+                safety_episodes_per_attempt=live._episodes(pins, 1)[1],
             )
         except GymError as error:
             entry["problem"] = error.message
         suites.append(entry)
     models = ctx.c.execute(
-        """SELECT DISTINCT ON (s.system_id) s.system_id, s.name, v.version, v.provider, v.model_id
+        """SELECT DISTINCT ON (s.system_id) s.system_id, s.name, v.version, v.provider, v.model_id, v.hf_revision
            FROM systems.systems s JOIN systems.system_versions v USING (workspace_id, system_id)
            WHERE s.workspace_id=%s AND s.enabled AND v.provider<>'mock'
            ORDER BY s.system_id, v.version DESC""",
         (ctx.ws,),
     ).fetchall()
+    from anvil.rlgym.live import approvals
+
+    approved = []
+    for m in models:
+        # Owner, 1 Jan 2027: only models with an active live approval are offered for a run.
+        found = approvals.find(ctx.c, ctx.ws, m["provider"], m["model_id"], "agent", m.get("hf_revision"))
+        if found:
+            approved.append({**m, "approval": _approval_limits(ctx.c, ctx.ws, found)})
     return {
         "suites": suites,
         "mock_models": MOCK_CHOICES,
+        "max_attempts": MAX_ATTEMPTS,
         "live_models": [
             {"key": f"{m['system_id']}@{m['version']}", "system_id": m["system_id"], "version": m["version"],
-             "label": f"{m['name']} · {m['provider']} {m['model_id']} · version {m['version']}"}
-            for m in models
+             "label": f"{m['name']} · {m['provider']} {m['model_id']} · version {m['version']}",
+             "approval": m["approval"]}
+            for m in approved
         ],
     }
 
 
+def _limits_for(ctx, approval_id):
+    """The New run screen's "approved limit left" for a paid model's live approval; None without one."""
+    if not approval_id:
+        return None
+    found = ctx.c.execute(
+        "SELECT * FROM systems.live_approvals WHERE workspace_id=%s AND id=%s", (ctx.ws, approval_id)
+    ).fetchone()
+    return _approval_limits(ctx.c, ctx.ws, found) if found else None
+
+
+def _approval_limits(c, ws, approval):
+    """What is left of a live approval: its id, per-run cap and what remains of its total cap (spent and held taken
+    off). Reads only."""
+    from anvil.rlgym.live import approvals
+
+    left = Decimal(str(approval["total_cap_usd"])) - (
+        approvals.spent(c, ws, approval["id"]) + approvals.held(c, ws, approval["id"]))
+    return {"approval_id": approval["id"], "per_run_cap_usd": _money(approval["per_run_cap_usd"]),
+            "remaining_usd": _money(max(left, Decimal(0))), "expires_at": approval.get("expires_at")}
+
+
+def _suite_labels(c, ws, suite_version_id):
+    """The names the Suite tab shows: the suite's name, its data set's name and version, the fixed environment, and
+    the Trust & Safety name. Read from the saved suite; nothing is verified here (pins_for does that)."""
+    row = c.execute(
+        """SELECT s.name, s.created_at, p.document, d.version AS dataset_version,
+                  d.document->>'case_set_name' AS dataset_name, e.contract_id, e.version AS environment_version
+           FROM suites.suite_versions s JOIN suites.dataset_pins p ON p.suite_version_id=s.id
+           LEFT JOIN catalog.dataset_versions d ON d.id=p.dataset_version_id
+           LEFT JOIN catalog.environment_versions e ON e.id=p.document->'environment'->>'id'
+           WHERE s.workspace_id=%s AND s.id=%s""",
+        (ws, suite_version_id),
+    ).fetchone()
+    if not row:
+        return {}
+    safety = (row["document"] or {}).get("Trust & Safety") or {}
+    return {
+        "name": row["name"],
+        "created_at": row["created_at"],
+        "dataset_name": row["dataset_name"],
+        "environment_name": f"{row['contract_id']} v{row['environment_version']}" if row["contract_id"] else None,
+        "trust_and_safety_name": safety.get("name"),
+    }
+
+
 def _price_limit(body):
+    """Optional since 1 Jan 2027 (owner: the price-limit field is removed; each model's live approval limit is used).
+    When given, the most the run may cost must fit it."""
     value = body.get("price_limit_usd")
+    if value is None:
+        return None
     try:
         limit = Decimal(str(value)) if type(value) in {int, float, str} and str(value).strip() else None
     except InvalidOperation:
@@ -1243,9 +1364,10 @@ def preview_set(ctx, project, body):
         seen.pop("confirm_for", None)
         name = seen["model"].get("name") or seen["model"].get("model_id") or member["model"]["system_id"]
         total += Decimal(seen["estimate"]["total_max_usd"])
+        limits = _limits_for(ctx, seen["model"].get("approval_id"))
         rows.append({"key": member["model"]["system_id"], "label": f"{name} (live, paid)", "paid": True,
-                     "member": member, **{k: seen[k] for k in ("model", "episodes", "judge", "estimate", "blockers",
-                                                               "confirm")}})
+                     "member": member, "limits": limits,
+                     **{k: seen[k] for k in ("model", "episodes", "judge", "estimate", "blockers", "confirm")}})
         blockers += [f"{name}: {b}" for b in seen["blockers"]]
         # Several models can draw on one approval (the judge, above all): their estimates are checked together.
         for use, approval_id, provider, model_id, usd in (
@@ -1269,16 +1391,17 @@ def preview_set(ctx, project, body):
             except GymError as error:
                 blockers.append(f"Approval {approval_id} ({slot['use']}), for the chosen models together: "
                                 f"{error.message}")
-    if total > limit:
+    if limit is not None and total > limit:
         blockers.append(f"The most this run may cost (${_money(total)}) is above the price limit (${limit:.2f}). "
                         "Raise the limit or choose fewer models, cases or attempts")
     paid = any(row["paid"] for row in rows)
     summary = {
         "suite_version_id": pins["suite_version_id"],
         "attempts": attempts,
-        "price_limit_usd": f"{limit:.2f}",
+        "price_limit_usd": None if limit is None else f"{limit:.2f}",
         "models": [{k: row[k] for k in ("key", "label", "paid", "episodes", "judge", "estimate")}
-                   | ({"confirm": row["confirm"]} if row["paid"] else {}) for row in rows],
+                   | ({"confirm": row["confirm"], "limits": row.get("limits"),
+                       "blockers": row.get("blockers", [])} if row["paid"] else {}) for row in rows],
         "total_max_usd": _money(total),
         "paid": paid,
     }
@@ -1309,8 +1432,12 @@ def start_set(ctx, project, body):
     )
     require(not seen["paid"] or body.get("paid_confirmed") is True, "CONFLICT",
             "Tick the confirmation that this run makes paid model calls")
+    run_name = body.get("name")
+    require(run_name is None or (isinstance(run_name, str) and 1 <= len(run_name.strip()) <= 80),
+            "VALIDATION_FAILED", "Give the run a name of 1 to 80 characters")
     run_set = {"id": str(uuid4()), "models": [m["label"] for m in seen["models"]],
-               "price_limit_usd": seen["price_limit_usd"], "total_max_usd": seen["total_max_usd"]}
+               "price_limit_usd": seen["price_limit_usd"], "total_max_usd": seen["total_max_usd"],
+               **({"name": run_name.strip()} if run_name else {})}
     started = []
     for member, row in zip(_members(body), seen["models"], strict=True):
         request = {"suite_version_id": seen["suite_version_id"], "attempts": seen["attempts"]}

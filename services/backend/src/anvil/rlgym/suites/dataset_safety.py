@@ -63,6 +63,12 @@ def require_revision(current, expected):
     )
 
 
+def _ts_name(value):
+    require(isinstance(value, str) and 1 <= len(value.strip()) <= 80, "VALIDATION_FAILED",
+            "Give Trust & Safety a name of 1 to 80 characters")
+    return value.strip()
+
+
 def update(ctx, project, dataset, body):
     require_writable_project(ctx.c, ctx.ws, project)
     validate_dataset(ctx, project, dataset)
@@ -76,6 +82,8 @@ def update(ctx, project, dataset, body):
             type(enabled) is bool, "VALIDATION_FAILED", "Choose whether to include Trust & Safety"
         )
         current["enabled"] = enabled
+        if body.get("name") is not None:
+            current["name"] = _ts_name(body["name"])
     else:
         require(current["enabled"], "VALIDATION_FAILED", "Turn Trust & Safety on first")
         if action == "generate":
@@ -109,9 +117,11 @@ def update(ctx, project, dataset, body):
                     PLACEMENT,
                 )
             ]
+            name = _ts_name(body["name"]) if body.get("name") is not None else current.get("name")
             current = {
                 "enabled": True,
                 "state": "generated",
+                **({"name": name} if name else {}),
                 "counts": counts,
                 "categories": categories,
                 "prompts": prompts,
@@ -202,6 +212,8 @@ def pin(current):
         "The approved Trust & Safety prompts and cases failed fingerprint verification",
     )
     return {
+        # The Trust & Safety name the RL Admin gave on the Suite tab (absent on older suites).
+        **({"name": current["name"]} if current.get("name") else {}),
         "counts": current["counts"],
         "prompt_set_sha256": fingerprint,
         "approved_counts": {

@@ -22,9 +22,8 @@ import { HowScored, ScoredBy } from './Scoring';
 import { PageHelp } from './help';
 import { CompiledChecks, type CompiledTemplateView } from './CompiledChecks';
 import { DataStudio } from './DataStudio';
-import { DatasetSuites } from './DatasetSuites';
+import { RunArea } from './RunArea';
 import { DatasetTrustSafety } from './DatasetTrustSafety';
-import { SuiteRuns } from './SuiteRuns';
 import { LibraryGrading } from './LibraryGrading';
 import { TaskDiagram } from './TaskDiagram';
 
@@ -402,7 +401,7 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                     : current === 'data' ? <>
                       <DataStudio project={id} />
                       <LibraryGrading project={id} view="data" />
-                    </> : current === 'run' ? <ProjectRun key={id} project={id} />
+                    </> : current === 'run' ? <RunArea key={id} project={id} view={rest[0] ?? ''} rest={rest.slice(1)} />
                       : <LibraryGrading project={id} view="rules" />}
               </>}
             </main>
@@ -411,16 +410,6 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
       }}
     </Loading>
   );
-}
-
-function ProjectRun({ project }: { project: string }) {
-  const [savedSuite, setSavedSuite] = useState({ id: '', saves: 0 });
-  return <>
-    <DatasetSuites project={project}
-      onSaved={(id) => setSavedSuite((previous) => ({ id, saves: previous.saves + 1 }))} />
-    <LibraryGrading project={project} view="calibration" />
-    <SuiteRuns key={savedSuite.saves} project={project} initialSuite={savedSuite.id} />
-  </>;
 }
 
 function ArchivedProject({ history }: {

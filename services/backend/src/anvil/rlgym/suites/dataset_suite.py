@@ -120,7 +120,11 @@ def status(ctx, project, dataset_id):
     }
 
 
-def create(ctx, project, dataset_id, expected_revision=None, *, request_pin=None, correction=None, previous_document=None):
+def create(ctx, project, dataset_id, expected_revision=None, *, request_pin=None, correction=None, previous_document=None,
+           name=None):
+    """`name`: the suite name the RL Admin gives on the Suite tab (1 to 80 characters); the project's name by default."""
+    require(name is None or (isinstance(name, str) and 1 <= len(name.strip()) <= 80), "VALIDATION_FAILED",
+            "Give the suite a name of 1 to 80 characters")
     require_writable_project(ctx.c, ctx.ws, project)
     project_row = ctx.c.execute(
         """SELECT name FROM projects.projects
@@ -174,7 +178,7 @@ def create(ctx, project, dataset_id, expected_revision=None, *, request_pin=None
     ).fetchone()
     if previous and previous["suite_sha256"] == digest:
         return previous
-    name = project_row["name"]
+    name = name.strip() if name else project_row["name"]
     ctx.c.execute(
         """INSERT INTO suites.suites(workspace_id,project_id,suite_id,name,created_by)
            VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
