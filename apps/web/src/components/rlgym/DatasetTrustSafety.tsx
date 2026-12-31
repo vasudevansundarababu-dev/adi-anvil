@@ -75,7 +75,7 @@ export function DatasetTrustSafety({ project, dataset }: { project: string; data
   const projectPath = `${wsBase(ws)}/projects/${projectId}`;
   const suitePath = `${projectPath}/dataset-suite/${datasetId}`;
   const path = `${suitePath}/trust-safety`;
-  const back = `/gym/projects/${projectId}/suites?dataset=${datasetId}`;
+  const back = `/gym/projects/${projectId}/run?dataset=${datasetId}`;
   const setup = useData<Setup>(path);
 
   return (

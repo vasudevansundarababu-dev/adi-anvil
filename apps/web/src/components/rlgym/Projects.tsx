@@ -390,22 +390,20 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                 </div>
               </section>
               {archived ? <ArchivedProject history={p.history} /> : <>
-                <Tabs current={['rules', 'data', 'run'].includes(current) ? current : 'rules'}
+                <Tabs current={['tasks', 'rules', 'data', 'run'].includes(current) ? current : 'rules'}
                   items={[
+                    { key: 'tasks', label: 'Task', href: `${base}/tasks` },
                     { key: 'rules', label: 'Rules', href: `${base}/rules` },
                     { key: 'data', label: 'Data', href: `${base}/data` },
                     { key: 'run', label: 'Run', href: `${base}/run` },
                   ]} />
-                {current === 'tasks' && tasksReadable ? <TasksTab project={id} />
+                {current === 'tasks' ? (tasksReadable ? <TasksTab project={id} /> : null)
                   : current === 'exports' ? <ExportsTab project={id} />
                     : current === 'data' ? <>
                       <DataStudio project={id} />
                       <LibraryGrading project={id} view="data" />
-                    </> : current === 'run' ? <>
-                      <DatasetSuites key={id} project={id} />
-                      <LibraryGrading project={id} view="calibration" />
-                      <SuiteRuns project={id} />
-                    </> : <LibraryGrading project={id} view="rules" />}
+                    </> : current === 'run' ? <ProjectRun key={id} project={id} />
+                      : <LibraryGrading project={id} view="rules" />}
               </>}
             </main>
           </div>
@@ -413,6 +411,16 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
       }}
     </Loading>
   );
+}
+
+function ProjectRun({ project }: { project: string }) {
+  const [savedSuite, setSavedSuite] = useState({ id: '', saves: 0 });
+  return <>
+    <DatasetSuites project={project}
+      onSaved={(id) => setSavedSuite((previous) => ({ id, saves: previous.saves + 1 }))} />
+    <LibraryGrading project={project} view="calibration" />
+    <SuiteRuns key={savedSuite.saves} project={project} initialSuite={savedSuite.id} />
+  </>;
 }
 
 function ArchivedProject({ history }: {
@@ -564,12 +572,11 @@ function TaskDetail({ project, taskId }: { project: string; taskId: string }) {
               <Badge state={data.task.state} />
               <span className="badge immut">Immutable</span>
             </div>
-            {/* D-94: the diagram is the default view; the D-92 JSON stays under Data. */}
             <Tabs
               current={view === 'data' ? 'data' : 'diagram'}
               items={[
-                { key: 'diagram', label: 'Diagram', href: viewHref('diagram') },
-                { key: 'data', label: 'Data', href: viewHref('data') },
+                { key: 'diagram', label: 'Steps', href: viewHref('diagram') },
+                { key: 'data', label: 'JSON', href: viewHref('data') },
               ]}
             />
             {view === 'data' ? (

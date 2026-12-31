@@ -1,5 +1,12 @@
 # Build status
 
+## Project Task, Rules and Run tabs · A-593
+
+The Task tab opens the approved export's read-only steps and JSON. The Rules
+tab shows the execution counts and opens the configured Rule notebook. Run
+shows saved suite versions with their pinned inputs and selects the returned
+version after suite creation. The existing suite and run admission checks apply.
+
 ## Per-rule case grading · A-589b
 
 New Authoring exports build an eval plan from the released steps and approved

@@ -4,13 +4,15 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { Button } from '../../../vendor/screen-parts/src/ui';
+import { PickList } from '../../../vendor/screen-parts/src/controls/choices';
 import { Message } from '../../../vendor/screen-parts/src/widgets/message';
 import { send, wsBase } from './api';
 import { Loading, useData, useGym } from './ui';
 
+type TaskPin = { task_id: string; revision: number };
 type Part = {
   ready: boolean;
-  pin: Record<string, unknown> | unknown[] | null;
+  pin: Record<string, unknown> | TaskPin[] | null;
   work?: { name?: string; gap?: string }[];
 };
 type Parts = Record<string, Part>;
@@ -32,34 +34,38 @@ type SuiteVersion = {
   document: Record<string, Part['pin']> & { 'rule correction'?: Correction };
 };
 type SuiteStatus = {
-  library_graded?: boolean;
   parts: Parts;
   versions: SuiteVersion[];
   safety: { enabled: boolean; revision: number };
 };
 const safetyPart = 'Trust & Safety';
-const fields = ['key', 'version', 'id', 'image_digest', 'sha256'];
+const fields = ['key', 'version', 'id', 'release_id', 'image_digest', 'sha256', 'export_sha256'];
 
 function pinText(pin: Part['pin']) {
   if (!pin) return 'Unavailable';
-  if (Array.isArray(pin)) return `${pin.length} approved tasks`;
+  if (Array.isArray(pin))
+    return pin.map((task) => `${task.task_id} · r${task.revision}`).join(', ');
   if (typeof pin.prompt_set_sha256 === 'string') return pin.prompt_set_sha256;
-  return fields
-    .filter((field) => pin[field] != null)
-    .map((field) => String(pin[field]))
-    .join(' · ');
+  return (
+    fields
+      .filter((field) => pin[field] != null)
+      .map((field) => String(pin[field]))
+      .join(' · ') || 'Unavailable'
+  );
 }
 
-export function DatasetSuites({ project }: { project: string }) {
+type Props = { project: string; onSaved: (id: string) => void };
+
+export function DatasetSuites({ project, onSaved }: Props) {
   const dataset = useSearchParams().get('dataset') ?? '';
-  return <DatasetSuiteParts key={dataset} dataset={dataset} project={project} />;
+  return <DatasetSuiteParts key={dataset} dataset={dataset} project={project} onSaved={onSaved} />;
 }
 
-function DatasetSuiteParts({ dataset, project }: { dataset: string; project: string }) {
+function DatasetSuiteParts({ dataset, project, onSaved }: Props & { dataset: string }) {
   const { ws, me, refreshTodo } = useGym();
   const router = useRouter();
   const base = `${wsBase(ws)}/projects/${encodeURIComponent(project)}`;
-  const page = `/gym/projects/${encodeURIComponent(project)}/suites`;
+  const page = `/gym/projects/${encodeURIComponent(project)}/run`;
   const suitePath = `${base}/dataset-suite/${encodeURIComponent(dataset)}`;
   const [issue, setIssue] = useState('');
   const [pending, setPending] = useState(false);
@@ -83,7 +89,8 @@ function DatasetSuiteParts({ dataset, project }: { dataset: string; project: str
     try {
       const revision = { expected_revision: safety.revision };
       if (enabled === undefined) {
-        await send('POST', suitePath, revision);
+        const saved = await send<{ id: string }>('POST', suitePath, revision);
+        onSaved(saved.id);
       } else {
         setUpdatedSafety(
           await send<SuiteStatus['safety']>('POST', `${suitePath}/trust-safety`, {
@@ -116,54 +123,29 @@ function DatasetSuiteParts({ dataset, project }: { dataset: string; project: str
       </Link>
       <Loading data={inputs.data} error={inputs.error}>
         {() => (
-          <label>
-            Dataset version{' '}
-            <select
-              value={dataset}
-              disabled={pending}
-              onChange={(event) => chooseDataset(event.target.value)}
-            >
-              <option value="">Choose a saved dataset version</option>
-              {inputs.data?.map((row) => (
-                <option key={row.id} value={row.id}>
-                  Version {row.version} · {row.document.case_set_name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <PickList
+            id="suite-dataset-version"
+            label="Dataset version"
+            value={dataset}
+            offReason={pending ? 'Saving suite settings…' : undefined}
+            onChange={chooseDataset}
+            choices={(inputs.data ?? []).map((row) => ({
+              value: row.id,
+              label: `Version ${row.version} · ${row.document.case_set_name}`,
+            }))}
+          />
         )}
       </Loading>
       {issue && <Message kind="error" title={issue} />}
       <Loading data={suites.data} error={suites.error}>
         {() => {
           const parts = Object.entries(suites.data?.parts ?? {});
-          const library = suites.data?.library_graded;
-          const visibleParts = library ? parts.filter(([name]) => name === safetyPart) : parts;
-          const missing = parts.filter(
-            ([name, part]) => !part.ready && name !== safetyPart && name !== 'constant answer',
-          );
+          const visibleParts = parts.filter(([name]) => name !== 'constant answer');
           const admin = me.profile === 'admin';
           const disabled = !dataset || pending || !safety;
           const safetyReady = !updating && suites.data?.parts[safetyPart]?.ready;
           return (
             <>
-              {library && (
-                <>
-                  <h4>Create suite and run</h4>
-                  {missing.length > 0 && (
-                    <ul>
-                      {missing.map(([name, part]) => (
-                        <li key={name}>
-                          {part.work
-                            ?.map((item) => item.gap)
-                            .filter(Boolean)
-                            .join(' ') || `Make ${name} ready.`}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </>
-              )}
               <table>
                 <thead>
                   <tr>
@@ -235,9 +217,8 @@ function DatasetSuiteParts({ dataset, project }: { dataset: string; project: str
                   Create suite
                 </Button>
               )}
-              {library && suites.data?.versions.length ? (
-                <Link href={`/gym/projects/${encodeURIComponent(project)}/runs`}>Open Runs</Link>
-              ) : null}
+              <h4>Saved suites</h4>
+              {!suites.data?.versions.length && <p>No saved suites.</p>}
               {suites.data?.versions.map((version) => (
                 <details key={version.id}>
                   <summary>Suite version {version.version}</summary>
