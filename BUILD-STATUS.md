@@ -26,6 +26,11 @@ cannot start new episodes. Fault pairs no longer offer E08 or E11, whose
 controls were pinned to that suite. Reports of the old pilot's own runs lose
 their pilot-only disclosure note, v3 layout and native safety section.
 
+The top-bar Runs page lists every project's current suite runs first, then the
+archived runs. Each entry shows its project, model, suite version, live
+progress and running scores, and links to its run page and its project's Run
+tab. Workspace members can read it, as they can the archived list.
+
 ## Project Task, Rules and Run tabs · A-593
 
 The Task tab opens the approved export's read-only steps and JSON. The Rules

@@ -1050,6 +1050,24 @@ def list_runs(ctx, project):
     }
 
 
+def list_workspace_runs(ctx, limit=500):
+    """Every project's current suite runs, newest first, for the top-bar Runs page: the same summary, suite version and
+    running scores as a project's Run tab, with the project's name. Workspace members read it, as the archived run
+    list. Reads only."""
+    rows = ctx.c.execute(
+        """SELECT r.*, p.name AS project_name, p.state AS project_state
+           FROM results.v4_runs r JOIN projects.projects p USING (workspace_id, project_id)
+           WHERE r.workspace_id=%s ORDER BY r.created_at DESC LIMIT %s""",
+        (ctx.ws, limit),
+    ).fetchall()
+    scores = running_scores(ctx.c, [row["id"] for row in rows])
+    return [
+        {**_summary(row), "project_name": row["project_name"], "project_state": row["project_state"],
+         "suite_version": row["pins"]["dataset"].get("version"), "scores": scores.get(row["id"])}
+        for row in rows
+    ]
+
+
 def get_run(ctx, run_id):
     run = _run(ctx.c, ctx.ws, run_id)
     return {

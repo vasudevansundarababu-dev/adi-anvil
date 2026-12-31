@@ -343,6 +343,12 @@ def routes():
             ids = [UUID(item) for item in runs.split(",") if item]
             return ok(suite_compare.compare(ctx, pid, ids), request)
 
+    @r.get(W + "/suite-runs")
+    def suite_runs_workspace(ws: str, request: Request):
+        """Every project's current suite runs, for the top-bar Runs page. Reads only."""
+        with scope(request, ws) as ctx:
+            return ok({"items": suite_runs.list_workspace_runs(ctx)}, request)
+
     @r.get(W + "/suite-runs/{run_id}")
     def suite_run_get(ws: str, run_id: UUID, request: Request):
         with scope(request, ws) as ctx:

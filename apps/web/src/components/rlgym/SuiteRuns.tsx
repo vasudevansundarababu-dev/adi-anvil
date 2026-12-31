@@ -17,9 +17,9 @@ import { GradedCases } from './GradedCase';
  *  side, graded from one table of step results, and the report.
  *  The screen shows what the server's report view says, in the order it gives; the PDF prints the same view. */
 
-type Scores = { cases_graded: number; counted: number; passed: number; solved: number; mean_score: number | null;
+export type Scores = { cases_graded: number; counted: number; passed: number; solved: number; mean_score: number | null;
   safety_graded?: number };
-type Run = {
+export type Run = {
   id: string; number: number; suite_version_id: string; suite_version?: number; state: string; attempts: number;
   agent: { model?: string; model_id?: string; mode?: string; live?: unknown; name?: string; label?: string;
     run_set?: { id: string; models: string[]; price_limit_usd: string; total_max_usd: string } };
@@ -56,10 +56,10 @@ type Compared = {
 
 const TAB_IDS = ['outcome', 'process', 'skills', 'efficiency', 'failures', 'scorecard'];
 
-const ACTIVE = new Set(['queued', 'running']);
+export const ACTIVE = new Set(['queued', 'running']);
 
 /** Poll a run list or a run while it is queued or running, so progress and running scores move on screen. */
-function usePolling(active: boolean, reload: () => void, every = 3000) {
+export function usePolling(active: boolean, reload: () => void, every = 3000) {
   useEffect(() => {
     if (!active) return;
     const timer = setInterval(reload, every);
@@ -67,13 +67,13 @@ function usePolling(active: boolean, reload: () => void, every = 3000) {
   }, [active, reload, every]);
 }
 
-function modelLabel(run: Run) {
+export function modelLabel(run: Run) {
   if (run.agent.label) return run.agent.label;
   return run.agent.live ? `${run.agent.name ?? run.agent.model_id} (live)`
     : `${run.agent.model ?? 'mock'}${run.agent.mode ? ` (${run.agent.mode})` : ''}`;
 }
 
-function progressText(run: Run) {
+export function progressText(run: Run) {
   const p = run.progress ?? {};
   if (run.state === 'queued') return 'Queued';
   if (run.state === 'failed') return `Failed${p.error ? `: ${p.error}` : ''}`;
@@ -81,7 +81,7 @@ function progressText(run: Run) {
   return p.total ? `${p.stage ?? 'Running'}: ${p.done ?? 0} of ${p.total} episodes` : (p.stage ?? 'Running');
 }
 
-function scoreText(s?: Scores | null) {
+export function scoreText(s?: Scores | null) {
   if (!s || (!s.cases_graded && !s.safety_graded)) return 'Nothing graded yet';
   const mean = s.mean_score === null ? '—' : s.mean_score.toFixed(2);
   return `${s.passed} of ${s.counted} counted cases passed · decision right ${s.solved} · mean case score ${mean}`

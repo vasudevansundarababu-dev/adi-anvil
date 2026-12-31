@@ -206,3 +206,22 @@ def test_models_run_together_are_compared_by_model(monkeypatch):
     assert side["pins"][0] == {"pin": "Model", "same": False,
                                "values": ["Mock model · scripted", "Mock model · wrong answer"]}
     assert [c["model"] for c in side["columns"]] == ["Mock model · scripted", "Mock model · wrong answer"]
+
+
+def test_the_top_bar_lists_every_projects_current_runs_with_running_scores(monkeypatch):
+    rows = [{"id": "run-2", "number": 2, "project_id": "prj-b", "project_name": "B", "project_state": "active",
+             "suite_version_id": SUITE, "state": "running", "attempts": 1, "agent": {"label": "Mock"}, "judge": {},
+             "progress": {"done": 3, "total": 18}, "started_by_name": "RL Admin", "created_at": "t2",
+             "pins": {"dataset": {"version": 4}}},
+            {"id": "run-1", "number": 1, "project_id": "prj-a", "project_name": "A", "project_state": "active",
+             "suite_version_id": SUITE, "state": "graded", "attempts": 1, "agent": {"label": "Mock"}, "judge": {},
+             "progress": {}, "started_by_name": "RL Admin", "created_at": "t1", "pins": {"dataset": {"version": 1}}}]
+    seen = []
+    ctx = SimpleNamespace(ws="ws", actor=ADMIN, c=SimpleNamespace(execute=lambda sql, params: seen.append(
+        (sql, params)) or SimpleNamespace(fetchall=lambda: rows)))
+    monkeypatch.setattr(runs, "running_scores", lambda c, ids: {"run-2": {"cases_graded": 3}})
+    items = runs.list_workspace_runs(ctx)
+    assert [(i["id"], i["project_name"], i["suite_version"]) for i in items] == [("run-2", "B", 4), ("run-1", "A", 1)]
+    assert items[0]["scores"] == {"cases_graded": 3} and items[1]["scores"] is None
+    assert "r.workspace_id=%s" in seen[0][0] and seen[0][1][0] == "ws"  # this workspace's runs only
+    assert "pins" not in items[0]  # the summary, not the pins
