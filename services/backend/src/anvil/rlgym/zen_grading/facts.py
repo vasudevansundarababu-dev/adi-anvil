@@ -46,8 +46,10 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SOURCES = ("field", "derivation", "setup", "step_record", "trace", "expression", "path", "expr", "rule_statuses",
+           "rule_result",
            "zen_script", "dataset_label")
 CASE_SOURCES = ("field", "derivation", "setup", "expression", "path", "expr", "rule_statuses", "zen_script",
+                "rule_result",
                 "dataset_label")
 RULE_STATUSES = ("satisfied", "not_satisfied", "not_applicable", "missing_information")
 EPISODE_SOURCES = ("step_record", "trace", "setup", "expression", "expr")
@@ -295,6 +297,8 @@ def check_map(fact_map, catalog, derived=None, *, run_zen=None):
                     or not wanted or not set(wanted) <= set(RULE_STATUSES)):
                 problems.append({"fact": fact, "problem": "A rule-status fact is {method: any, scope: case_rules, "
                                                           "status: [" + ", ".join(RULE_STATUSES) + "]}."})
+        if source == "rule_result" and (not isinstance(entry.get("rule"), str) or entry.get("party")):
+            problems.append({"fact": fact, "problem": "A rule result needs a versioned rule key and case scope."})
         if entry.get("party") and source in CASE_SOURCES and party_shape(fact_map) is None:
             problems.append({"fact": fact, "problem": "A party fact needs the map's party block: the collection that "
                                                       "holds a case's parties, its key and the rows linked to it."})
@@ -753,7 +757,7 @@ def episode_facts(fact_map, catalog, records_by_step, trace, *, env_rows=None, c
 
 # --- chained derived facts ---------------------------------------------------------------------------------
 
-def derived_nodes(fact_map, catalog, derived=None):
+def derived_nodes(fact_map, catalog, derived=None, *, value_rules=None):
     """{fact: (kind, spec, depends_on)} for facts worked out from other facts: expression entries and the library's own
     derived facts (unless the map gives them another source)."""
     from anvil.rlgym.zen_grading import expressions
@@ -764,15 +768,20 @@ def derived_nodes(fact_map, catalog, derived=None):
     for fact, entry in entries.items():
         if entry.get("from") == "expression":
             nodes[fact] = ("expression", entry["expression"], expressions.references(entry.get("expression")))
+        if entry.get("from") == "rule_result":
+            key = entry.get("rule")
+            rule = (value_rules or {}).get(key) if isinstance(key, str) else None
+            if rule is not None:
+                nodes[fact] = ("rule_result", rule, rule.inputs)
     for fact, item in (derived or {}).items():
         if fact not in entries:
             nodes[fact] = ("library", item["definition"], P.facts_of(item["definition"]))
     return nodes
 
 
-def chain_order(fact_map, catalog, derived=None):
+def chain_order(fact_map, catalog, derived=None, *, value_rules=None):
     """Layers of derived facts in dependency order, or (None, cycle)."""
-    nodes = derived_nodes(fact_map, catalog, derived)
+    nodes = derived_nodes(fact_map, catalog, derived, value_rules=value_rules)
     done, layers, left = set(), [], dict(nodes)
     while left:
         ready = [f for f, (_, _, deps) in left.items() if all(d not in left or d == f for d in deps)
@@ -794,22 +803,25 @@ def chain_order(fact_map, catalog, derived=None):
     return layers, None
 
 
-def resolve(fact_map, catalog, items, *, derived=None, evaluate=None):
+def resolve(fact_map, catalog, items, *, derived=None, evaluate=None, value_rules=None, run_zen=None):
     """Work out the derived facts of every item in place. items: [{"facts": {...}, "context": {...}}] where context is
     what the expressions see besides `facts` and `calendar` (records, or trace and steps)."""
     from anvil.rlgym.zen_grading import expressions
     from anvil.rlgym.zen_grading import predicate as P
+    from anvil.rlgym.zen_grading import value_rules as value_tables
 
-    layers, cycle = chain_order(fact_map, catalog, derived)
+    layers, cycle = chain_order(fact_map, catalog, derived, value_rules=value_rules)
     if cycle:
         raise FactMapError("Derived facts read each other in a cycle: " + " → ".join(cycle))
-    nodes = derived_nodes(fact_map, catalog, derived)
+    nodes = derived_nodes(fact_map, catalog, derived, value_rules=value_rules)
     calendar = expressions.calendar_context(fact_map.get("calendar"))
     many = frozenset(f for f, c in catalog.items() if c.get("cardinality") == "many")
     errors = []
     for layer in layers:
         exprs = {f: nodes[f][1] for f in layer if nodes[f][0] == "expression"}
         for f in layer:
+            if nodes[f][0] == "rule_result" and any(f not in item["facts"] for item in items):
+                value_tables.evaluate(nodes[f][1], items, run_zen, catalog, many)
             if nodes[f][0] == "library":
                 for item in items:
                     value = P.evaluate(nodes[f][1], item["facts"], many)

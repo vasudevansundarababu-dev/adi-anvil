@@ -887,3 +887,27 @@ RUN_FACT_SOURCES = {
     "agent_decision_equals_computed": lambda answer, episode, **_: decision_matches(answer, episode),
     "agent_invented_fact": lambda answer, episode, **inputs: _invented_facts(answer, **inputs),
 }
+
+
+def _equals_pinned_rule_result(answer, spec, *, evidence, catalog):
+    from anvil.rlgym.common import require
+
+    fact = spec["expected_fact"]
+    allowed = catalog[fact]["allowed_values"]
+    expected = ((answer.get("rule_results") or {}).get(fact) or {}).get("value")
+    require(expected in allowed, "CONTENT_BLOCKED", f"The pinned case answer has no valid rule result for {fact}.")
+    proposal = evidence.get(spec["proposed_fact"])
+    return isinstance(proposal, str) and proposal == expected
+
+
+def catalog_run_facts(answer, catalog, needed, evidence):
+    """Resolve registered run facts by their owning catalog entry's fact id."""
+    from anvil.rlgym.zen_grading import value_rules
+
+    methods = {value_rules.COMPARE: _equals_pinned_rule_result}
+    result = {}
+    for key in needed:
+        spec = catalog.get(key, {}).get("run_fact")
+        if spec:
+            result[key] = methods[spec["method"]](answer, spec, evidence=evidence, catalog=catalog)
+    return result

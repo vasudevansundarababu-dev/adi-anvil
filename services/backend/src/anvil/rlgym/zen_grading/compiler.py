@@ -93,7 +93,11 @@ def rows_for(rule, limit=512):
 def table(rule, many=frozenset(), limit=512):
     """The rule's ZEN decision-table node and its rows (as literals, for display and coverage)."""
     rows = rows_for(rule, limit)
-    nid = node_id(rule.key)
+    return decision_node(rule.key, rows, many), rows
+
+
+def decision_node(key, rows, many, *, output="status"):
+    nid = node_id(key)
     columns = []  # (fact, occurrence)
     for literals, _ in rows:
         count = {}
@@ -112,13 +116,13 @@ def table(rule, many=frozenset(), limit=512):
             cells[f"{nid}_i{columns.index((atom['fact'], count[atom['fact']]))}"] = P.cell(atom, many)
         zen_rows.append({"_id": f"{nid}_{k}", **cells, f"{nid}_s": json.dumps(status)})
     node = {
-        "id": nid, "name": rule.key, "type": "decisionTableNode", "position": {"x": 300, "y": 0},
+        "id": nid, "name": key, "type": "decisionTableNode", "position": {"x": 300, "y": 0},
         "content": {"hitPolicy": "first", "inputs": inputs,
-                    "outputs": [{"id": f"{nid}_s", "name": "status", "field": nid}],
+                    "outputs": [{"id": f"{nid}_s", "name": output, "field": nid}],
                     "rules": zen_rows, "passThrough": False, "inputField": None, "outputPath": None,
                     "executionMode": "single"},
     }
-    return node, rows
+    return node
 
 
 def jdm(nodes):
@@ -180,6 +184,10 @@ def vectors(rule, rows, many=frozenset()):
     row does not fire first. The example kept is the first whose predicted row is the aimed row.
     """
     everything = P.atoms(rule.condition) + P.atoms(rule.met)
+    return test_vectors(rows, everything, many, lambda sample: reference_status(rule, sample, many))
+
+
+def test_vectors(rows, everything, many, reference):
     bases, out, seen = [{}], [], set()
     for k, (literals, _) in enumerate(rows):
         own = example(literals, everything, many)
@@ -193,7 +201,7 @@ def vectors(rule, rows, many=frozenset()):
         if key in seen:
             continue
         seen.add(key)
-        out.append({"row": k + 1, "input": facts, "status": reference_status(rule, facts, many)})
+        out.append({"row": k + 1, "input": facts, "status": reference(facts)})
     # A "can't decide" row needs a fact cleared on top of an example that otherwise decides.
     hit = {first_row(rows, v["input"], many) for v in out}
     names = list(dict.fromkeys(a["fact"] for a in everything))
@@ -209,10 +217,10 @@ def vectors(rule, rows, many=frozenset()):
                 if key not in seen:
                     seen.add(key)
                     hit.add(k)
-                    out.append({"row": k, "input": facts, "status": reference_status(rule, facts, many)})
+                    out.append({"row": k, "input": facts, "status": reference(facts)})
                 break
     if "{}" not in seen:
-        out.append({"row": None, "input": {}, "status": reference_status(rule, {}, many)})
+        out.append({"row": None, "input": {}, "status": reference({})})
     return out
 
 
