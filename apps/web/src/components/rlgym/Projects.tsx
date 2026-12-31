@@ -86,16 +86,61 @@ function SuggestedAction({ actions }: { actions: any[] }) {
   );
 }
 
+type FailedArrival = {
+  authoring_project_id: string;
+  export_sha256: string;
+  label: string;
+  message: string | null;
+};
+
 export function ProjectsList() {
-  const { ws } = useGym();
+  const { ws, me } = useGym();
   const [q, setQ] = useState('');
   const [state, setState] = useState('');
-  const params = new URLSearchParams({ ...(q ? { q } : {}), ...(state ? { state } : {}) });
-  const { data, error, reload } = useData<any>(`${wsBase(ws)}/projects?${params}`);
-  const list = useClientList<any>(data?.items, {
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<GymApiError | null>(null);
+  const params = new URLSearchParams({ include_failed_arrivals: 'true' });
+  if (q) params.set('q', q);
+  if (state) params.set('state', state);
+  const { data, error, reload } = useData<{
+    items: any[];
+    failed_arrivals: FailedArrival[];
+    link_error: string | null;
+  }>(`${wsBase(ws)}/projects?${params}`);
+  const rows = [
+    ...(data?.failed_arrivals ?? []).map((arrival) => ({ kind: 'arrival' as const, arrival })),
+    ...(data?.items ?? []).map((project) => ({ kind: 'project' as const, project })),
+  ];
+  const list = useClientList(rows, {
     name: 'projects',
-    text: (p) => `${p.name} ${p.project_id}`,
+    text: (row) =>
+      row.kind === 'arrival'
+        ? `${row.arrival.label} ${row.arrival.authoring_project_id}`
+        : `${row.project.name} ${row.project.project_id}`,
   });
+
+  useEffect(() => {
+    const timer = window.setInterval(reload, 5_000);
+    return () => window.clearInterval(timer);
+  }, [reload]);
+
+  async function retry(arrival: FailedArrival) {
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      await send(
+        'POST',
+        `${wsBase(ws)}/v4-export-arrivals/${arrival.authoring_project_id}/${arrival.export_sha256}/retry`,
+        {},
+      );
+      reload();
+    } catch (e) {
+      setRetryError(e as GymApiError);
+    } finally {
+      setRetrying(false);
+    }
+  }
+
   return (
     <main className="page">
       <div className="toolbar">
@@ -114,11 +159,13 @@ export function ProjectsList() {
             <option value="blocked">Blocked</option>
             <option value="revoked">Revoked</option>
             <option value="archived">Archived</option>
+            <option value="failed">Export failed</option>
           </select>
         </label>
       </div>
       <PageHelp page="projects" />
-      <Arriving refreshProjects={reload} />
+      {data?.link_error && <Message kind="warning" title={data.link_error} />}
+      <Failure error={retryError} />
       <Loading data={data} error={error}>
         {() => (
           <div className="table-wrap">
@@ -136,67 +183,40 @@ export function ProjectsList() {
                 </tr>
               </thead>
               <tbody>
-                {data.items.length === 0 && (
+                {list.visible.length === 0 && (
                   <tr>
                     <td colSpan={8} style={{ textAlign: 'left' }}>
-                      No {state || ''} projects.
+                      {state === 'failed'
+                        ? 'No failed exports.'
+                        : `No ${state ? `${state} ` : ''}projects.`}
                     </td>
                   </tr>
                 )}
-                {list.visible.map((p: any) => (
-                  <tr key={p.project_id}>
-                    <td>
-                      <Link className="link" href={`/gym/projects/${p.project_id}`}>
-                        {p.name}
-                      </Link>{' '}
-                      {p.test_only && <Badge state="draft" label="TEST" />}
-                      <small>Project ID {p.project_id}</small>
-                    </td>
-                    <td>
-                      <Badge
-                        state="progress"
-                        label={p.mode === 'single_agent' ? 'Single agent' : 'Multi agent'}
-                      />
-                    </td>
-                    <td>
-                      {p.template_name}
-                      <small>Template ID {p.template_id}</small>
-                      {!p.archived && <ProjectVersion project={p} />}
-                    </td>
-                    <td>
-                      {p.environments.map((e: any) => (
-                        <div key={e.alias}>
-                          <Env ok={e.ok} label={e.label} />
-                        </div>
-                      ))}
-                    </td>
-                    <td>
-                      <Link href={`/gym/projects/${p.project_id}/tasks`}>{p.tasks} tasks</Link>
-                    </td>
-                    <td>
-                      <Badge state={p.archived ? 'archived' : p.state} />
-                    </td>
-                    <td>
-                      {p.last_export ? (
-                        <>
-                          {p.last_export.export_id} · {when(p.last_export.received_at)}
-                          <small>
-                            {p.last_export.new_count} new · {p.last_export.superseding_count}{' '}
-                            superseding · {p.last_export.unchanged_count} unchanged
-                            {p.last_export.map_attached_count
-                              ? ` · ${p.last_export.map_attached_count} map attached`
-                              : ''}
-                          </small>
-                        </>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                    <td>
-                      <SuggestedAction actions={p.suggested_actions} />
-                    </td>
-                  </tr>
-                ))}
+                {list.visible.map((row) =>
+                  row.kind === 'arrival' ? (
+                    <tr key={`${row.arrival.authoring_project_id}/${row.arrival.export_sha256}`}>
+                      <td>{row.arrival.label}</td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>—</td>
+                      <td>
+                        <Badge state="failed" label="Export failed" />
+                        {row.arrival.message && <small>{row.arrival.message}</small>}
+                      </td>
+                      <td>—</td>
+                      <td>
+                        {me.profile === 'admin' && (
+                          <Button disabled={retrying} onClick={() => void retry(row.arrival)}>
+                            Retry
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ) : (
+                    <ProjectRow key={row.project.project_id} project={row.project} />
+                  ),
+                )}
               </tbody>
             </table>
             {list.pager}
@@ -207,77 +227,70 @@ export function ProjectsList() {
   );
 }
 
-type Arrival = {
-  authoring_project_id: string;
-  export_sha256: string;
-  project_id: string | null;
-  label: string;
-  state: 'received' | 'receiving' | 'refused' | 'replaced';
-  message: string | null;
-};
-
-function Arriving({ refreshProjects }: { refreshProjects: () => void }) {
-  const { ws, me } = useGym();
-  const path = `${wsBase(ws)}/v4-export-arrivals`;
-  const { data, error, reload } = useData<{ items: Arrival[]; link_error: string | null }>(path);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [failure, setFailure] = useState<GymApiError | null>(null);
-  const received = data?.items.filter((item) => item.state === 'received').map((item) => item.export_sha256).join(',');
-  useEffect(() => {
-    const timer = window.setInterval(reload, 5_000);
-    return () => window.clearInterval(timer);
-  }, [reload]);
-  useEffect(() => {
-    if (received) refreshProjects();
-  }, [received, refreshProjects]);
-
-  async function retry(item: Arrival) {
-    setBusy(item.export_sha256);
-    setFailure(null);
-    try {
-      await send('POST', `${path}/${item.authoring_project_id}/${item.export_sha256}/retry`, {});
-      reload();
-    } catch (e) {
-      setFailure(e as GymApiError);
-    } finally {
-      setBusy(null);
-    }
-  }
-
+function ProjectRow({ project: p }: { project: any }) {
   return (
-    <section className="card" aria-labelledby="arriving-title">
-      <h3 id="arriving-title">Arriving</h3>
-      {data?.link_error && <Message kind="warning" title={data.link_error} />}
-      <Failure error={failure} />
-      <Loading data={data} error={error}>
-        {() => data?.items.length ? (
-          <ul>
-            {data.items.map((item) => (
-              <li className="row" key={item.export_sha256}>
-                {item.project_id && item.state === 'received'
-                  ? <Link className="link" href={`/gym/projects/${item.project_id}`}>{item.label}</Link>
-                  : <span>{item.label}</span>}
-                <Badge
-                  state={{ received: 'ready', receiving: 'progress', refused: 'blocked', replaced: 'superseded' }[item.state]}
-                  label={{ received: 'Received', receiving: 'Receiving', refused: 'Refused',
-                    replaced: 'Replaced by a newer export' }[item.state]}
-                />
-                {item.message && <span>{item.message}</span>}
-                {item.state === 'refused' && me.profile === 'admin' &&
-                  <Button disabled={busy !== null} onClick={() => void retry(item)}>Retry</Button>}
-              </li>
-            ))}
-          </ul>
-        ) : <small>No exports have arrived yet.</small>}
-      </Loading>
-    </section>
+    <tr>
+      <td>
+        <Link className="link" href={`/gym/projects/${p.project_id}`}>
+          {p.name}
+        </Link>{' '}
+        {p.test_only && <Badge state="draft" label="TEST" />}
+        <small>Project ID {p.project_id}</small>
+      </td>
+      <td>
+        <Badge
+          state="progress"
+          label={p.mode === 'single_agent' ? 'Single agent' : 'Multi agent'}
+        />
+      </td>
+      <td>
+        {p.template_name}
+        <small>Template ID {p.template_id}</small>
+        {!p.archived && <ProjectVersion project={p} />}
+      </td>
+      <td>
+        {p.environments.map((e: any) => (
+          <div key={e.alias}>
+            <Env ok={e.ok} label={e.label} />
+          </div>
+        ))}
+      </td>
+      <td>
+        <Link href={`/gym/projects/${p.project_id}/tasks`}>{p.tasks} tasks</Link>
+      </td>
+      <td>
+        {p.is_new && <Badge state="progress" label="New" />}{' '}
+        <Badge state={p.archived ? 'archived' : p.state} />
+      </td>
+      <td>
+        {p.last_export ? (
+          <>
+            {p.last_export.export_id} · {when(p.last_export.received_at)}
+            <small>
+              {p.last_export.new_count} new · {p.last_export.superseding_count} superseding ·{' '}
+              {p.last_export.unchanged_count} unchanged
+              {p.last_export.map_attached_count
+                ? ` · ${p.last_export.map_attached_count} map attached`
+                : ''}
+            </small>
+          </>
+        ) : (
+          '—'
+        )}
+      </td>
+      <td>
+        <SuggestedAction actions={p.suggested_actions} />
+      </td>
+    </tr>
   );
 }
 
 export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: string[] }) {
   const router = useRouter();
   const { ws, me } = useGym();
-  const project = useData<any>(`${wsBase(ws)}/projects/${id}`);
+  const path = `${wsBase(ws)}/projects/${id}`;
+  // useData fetches on mount, after navigation. A prefetched route does not count as opened.
+  const project = useData<any>(`${path}?opened=true`);
   const [lifecycleError, setLifecycleError] = useState('');
   const [savingLifecycle, setSavingLifecycle] = useState(false);
   const base = `/gym/projects/${id}`;
@@ -289,7 +302,6 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
     setSavingLifecycle(true);
     setLifecycleError('');
     try {
-      const path = `${wsBase(ws)}/projects/${id}`;
       if (deleting) {
         await send('DELETE', path, {});
         router.replace('/gym/projects');

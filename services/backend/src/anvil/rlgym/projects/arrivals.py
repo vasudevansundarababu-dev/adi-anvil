@@ -176,7 +176,20 @@ def list_arriving(ctx):
     return rows
 
 
-def _arriving(ctx):
+def failed_arrivals(ctx, q=None):
+    rows = _arriving(ctx, failed_only=True)
+    if not rows:
+        return []
+    replaced = replaced_arrivals(ctx.c, ctx.ws)
+    needle = (q or "").casefold()
+    return [
+        row for row in rows
+        if (row["authoring_project_id"], row["export_sha256"]) not in replaced
+        and (needle in row["label"].casefold() or needle in str(row["authoring_project_id"]))
+    ]
+
+
+def _arriving(ctx, *, failed_only=False):
     return ctx.c.execute(
         """SELECT a.authoring_project_id, a.export_sha256, p.project_id,
                   COALESCE(a.project_name, p.name, a.authoring_project_id::text) AS label,
@@ -188,9 +201,9 @@ def _arriving(ctx):
              AND p.project_id='prj_' || replace(a.authoring_project_id::text,'-','')
            LEFT JOIN projects.project_exports e ON e.workspace_id=p.workspace_id
              AND e.project_id=p.project_id AND e.export_id=a.export_sha256
-           WHERE a.workspace_id=%s
-           ORDER BY (e.receipt IS NULL) DESC, a.updated_at DESC, a.export_sha256 LIMIT 100""",
-        (ctx.ws,),
+           WHERE a.workspace_id=%s AND (NOT %s OR (a.refusal IS NOT NULL AND e.receipt IS NULL))
+           ORDER BY (e.receipt IS NULL) DESC, a.updated_at DESC, a.export_sha256 LIMIT %s""",
+        (ctx.ws, failed_only, None if failed_only else 100),
     ).fetchall()
 
 
@@ -211,7 +224,11 @@ def _order(document, discovered_at):
     """Which of two exports of a project is newer: by what the export itself says (its Setup revision, then when it
     was made), and only where an export doesn't say, by when the RL Gym found it."""
     if isinstance(document, dict):
-        revision = ((document.get("setup") or {}).get("revision"))
+        setup = document.get("setup") or {}
+        brief = document.get("setup_brief")
+        if isinstance(setup, dict) and not setup.get("confirmed") and isinstance(brief, dict):
+            setup = brief
+        revision = setup.get("revision") if isinstance(setup, dict) else None
         made = document.get("exported_at")
         if isinstance(revision, int):
             return (0, revision, str(made or ""), discovered_at)

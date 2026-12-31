@@ -60,7 +60,8 @@ class Fineract:
 
     def attachment(self, client_id, document_id, max_bytes):
         path = f"/clients/{client_id}/documents/{document_id}/attachment"
-        with urlopen(Request(self.url + path, headers=self.headers), timeout=10) as reply:
+        headers = {**self.headers, "Accept": "*/*"}
+        with urlopen(Request(self.url + path, headers=headers), timeout=10) as reply:
             data = reply.read(max_bytes + 1)
         if len(data) > max_bytes:
             raise ValueError("Attachment exceeds the response limit")

@@ -44,6 +44,14 @@ def read_mapping(path):
 def tool_route(tool, mapping, entities):
     if tool["tool_id"] == RULE_RUN and tool["backend"]["backend"] == "rlgym_rule_service":
         return "POST", None, RULE_RUN
+    if tool.get("route_from_catalog"):
+        backend = tool["backend"]
+        return route_for({
+            "tool": tool["tool_id"], "backend": backend["backend"],
+            "tables": " ; ".join(backend["tables"]),
+            "operations": " ; ".join(backend["operations"]),
+            "savings_only": backend.get("savings_only", False),
+        }, entities)
     return route_for(mapping[tool["tool_id"]], entities)
 
 
