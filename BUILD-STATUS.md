@@ -1,5 +1,12 @@
 # Build status
 
+## Notebook rule corrections · A-578
+
+Authoring sends a published correction over the Forge link. RL Gym executes
+both versions' examples, checks the confirmed transitions against the current
+suite datasets, and saves new suite versions with the publisher's identity.
+The Run tab shows the changes under the affected suite version.
+
 ## ZEN trace grader rule service · A-542
 
 The episode-scoped `rule.run` callback verifies the suite's compiled-table pins,

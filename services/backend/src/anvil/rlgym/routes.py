@@ -403,6 +403,18 @@ def routes():
 
         return await run_in_threadpool(receive)
 
+    @r.post(W + "/rule-corrections/{authoring_id}/{digest}")
+    def receive_rule_correction(
+        ws: str, authoring_id: UUID, digest: export_v3.Digest, request: Request, body: dict = Body(...)
+    ):
+        from anvil.rlgym.zen_grading import corrections
+
+        arrivals.require_push_link(ws)
+        with scope(request, ws, services=FORGE, people=False) as ctx:
+            require(request.headers.get("Idempotency-Key") == digest, "VALIDATION_FAILED",
+                    "The idempotency key must be the correction set SHA-256.")
+            return ok(corrections.receive(ctx, authoring_id, digest, body), request)
+
     @r.get(W + "/v4-export-arrivals")
     def list_v4_arrivals(ws: str, request: Request):
         with scope(request, ws) as ctx:
