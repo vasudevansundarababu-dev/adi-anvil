@@ -4,7 +4,7 @@ from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
-from anvil.rlgym.catalog import datasets
+from anvil.rlgym.catalog import datasets, situation_cases
 from anvil.rlgym.common import audit, emit, require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.zen_grading import facts as fact_sources
@@ -31,23 +31,30 @@ def _suite(ctx, project, identity):
     return row
 
 
+def _readback_expression(entry):
+    source = fact_sources._case_source(entry)
+    if source == "expr":
+        return (entry.get("compute") or {}).get("expr") or entry.get("expr")
+    if source == "field" and entry.get("pick", "first") == "first" and not entry.get("where"):
+        return {"first": {"values": entry["path"]}}
+    return None
+
+
+def _situation_inputs(fact_map, values, party=None):
+    inputs = []
+    for name, value in values.items():
+        expression = _readback_expression(fact_map["facts"].get(name) or {})
+        inputs.append({"fact": name, "value": value, **({"party": party} if party is not None else {}),
+                       **({"expression": expression} if isinstance(expression, dict) else {})})
+    return inputs
+
+
 def _forecast_checks(fact_map, supplied, party=None):
-    """Translate already-mapped facts into read-only checks against Studio's planned rows."""
-    result, forecast = [], {}
-    for name, value in supplied.items():
-        entry = fact_map["facts"].get(name) or {}
-        source = fact_sources._case_source(entry)
-        if source == "expr":
-            expression = (entry.get("compute") or {}).get("expr") or entry.get("expr")
-        elif source == "field" and entry.get("pick", "first") == "first" and not entry.get("where"):
-            expression = {"first": {"values": entry["path"]}}
-        else:
-            expression = None
-        require(isinstance(expression, dict), "CONFLICT", f"The generator cannot verify preview fact {name}")
-        result.append({"fact": name, "expression": expression, "value": value,
-                       **({"party": party} if party is not None else {})})
-        forecast[name] = value
-    return result, forecast
+    """Require expressions for the original single-situation preview route."""
+    inputs = _situation_inputs(fact_map, supplied, party)
+    for item in inputs:
+        require("expression" in item, "CONFLICT", f"The generator cannot verify preview fact {item['fact']}")
+    return inputs, supplied.copy()
 
 
 def preview(ctx, project, body, release, kind, count):
@@ -84,18 +91,12 @@ def preview(ctx, project, body, release, kind, count):
             and receipt["receipt"].get("scoring_profile") == grading.scoring_profile_pin()), "CONFLICT",
             "The suite needs checks for the current approved plan, fact map and scoring profile")
     intake = grading._intake(state["library"])
-    plan = state["plan"]["plan"]
     fact_map = state["fact_map"]["fact_map"]
-    needed = {name for name in grading.needed_facts(intake, plan, fact_map)
-              if intake.catalog[name]["availability"] == "case_data"}
-    fixed = {name: entry["value"] for name, entry in fact_map["facts"].items()
-             if fact_sources._case_source(entry) == "setup"}
-    required = needed - fixed.keys() - set(intake.derived)
-    party_fields = {name for name in required if (fact_map["facts"].get(name) or {}).get("party")}
+    fixed = {name for name, entry in fact_map["facts"].items() if fact_sources._case_source(entry) == "setup"}
     expected = receipt["receipt"]["expected"] if receipt else {}
     require(not source or expected.keys() == {case["case_id"] for case in source["document"]["cases"]}, "HASH_MISMATCH",
             "The suite checks do not cover the exact dataset")
-    variants = []
+    situations = []
     for item in design["variants"]:
         require(isinstance(item, dict) and set(item) <= {"product", "scenario", "count", "facts", "parties"}
                 and isinstance(item.get("product"), str) and 0 < len(item["product"]) <= 80
@@ -111,40 +112,73 @@ def preview(ctx, project, body, release, kind, count):
                     for fields in [facts, *parties] for name in fields),
                 "VALIDATION_FAILED", "Provide only case-data facts from the project catalog")
         provided = set(facts).union(*(party.keys() for party in parties))
-        party_missing = party_fields - set.intersection(*(set(party) for party in parties)) if parties else party_fields
-        missing = sorted((required - party_fields - facts.keys()) | party_missing)
-        require(not missing, "CONFLICT", f"The case preview needs these case facts: {', '.join(missing)}")
         require(not provided.intersection(fixed), "VALIDATION_FAILED", "The design cannot override Setup values")
-        checks_to_load, _ = _forecast_checks(fact_map, facts)
+        require(len(parties) <= 20, "VALIDATION_FAILED", "Provide at most 20 parties")
+        inputs = _situation_inputs(fact_map, facts)
         for party, values in enumerate(parties):
-            party_checks, _ = _forecast_checks(fact_map, values, party)
-            checks_to_load.extend(party_checks)
-        require(checks_to_load, "VALIDATION_FAILED", "Provide the case facts that describe the proposed variant")
-        variants.append({**{key: item[key] for key in ("product", "scenario", "count") if key in item},
-                         "fact_checks": checks_to_load, **({"party_count": len(parties)} if parties else {})})
-    require(sum(variant["count"] for variant in variants) == count, "VALIDATION_FAILED",
+            inputs.extend(_situation_inputs(fact_map, values, party))
+        situations.append({"product": item["product"], "cases": item["count"], "facts": inputs,
+                           **({"scenario": item["scenario"]} if item.get("scenario") else {}),
+                           **({"party_count": len(parties)} if parties else {})})
+    require(sum(situation["cases"] for situation in situations) == count, "VALIDATION_FAILED",
             "Variant counts must add up to the request count")
     return {
         **({"suite_version_id": str(source["id"]), "dataset_sha256": source["sha256"]} if source else {}),
         **({"library_request": True} if library else {}),
         "plan_id": str(state["plan"]["id"]), "fact_map_id": str(state["fact_map"]["id"]),
         "bank_revision": latest["revision"], "snapshot_manifest_sha256": latest["snapshot_manifest_sha256"],
-        "case_design": design, "studio_design": {**design, "variants": variants},
+        "case_design": design, "studio_design": {
+            "schema_version": "adi.bank-data.situation-input.v1", "generator": design["generator"],
+            "catalog_sha256": jcs_sha256(situation_cases.studio_catalog(fact_map, intake.catalog)),
+            "situations": situations,
+        },
     }
 
 
+def _previous_request_dataset(ctx, project, release):
+    row = ctx.c.execute(
+        """SELECT latest.document, latest.sha256 FROM (
+               SELECT id, document, sha256 FROM catalog.dataset_versions
+               WHERE workspace_id=%s AND project_id=%s ORDER BY version DESC LIMIT 1
+           ) latest
+           JOIN catalog.dataset_request_receipts r ON r.workspace_id=%s
+             AND r.receipt->'dataset'->>'id'=latest.id::text
+           JOIN catalog.inbox_items i ON i.id=r.request_id AND i.workspace_id=r.workspace_id
+             AND i.project_id=%s
+           WHERE i.evidence->>'release_id'=%s AND i.evidence->>'library_request'='true'
+             AND i.evidence->'studio_design'->>'schema_version'='adi.bank-data.situation-input.v1'
+             AND NOT (i.evidence ? 'suite_version_id')""",
+        (ctx.ws, project, ctx.ws, project, release),
+    ).fetchone()
+    if row:
+        require(jcs_sha256(row["document"]) == row["sha256"], "HASH_MISMATCH",
+                "The previous request's dataset failed verification")
+        return row["document"]
+    return None
+
+
 def dataset_document(ctx, project, evidence, added):
+    release = evidence["release_id"]
     if evidence.get("library_request") and not evidence.get("suite_version_id"):
-        original = {"cases": [], "case_set_name": f"Data request for {evidence['case_kind']}"[:80],
-                    "sampling_seed": 20261121, "stratify_by": ["application_type"], "check_share": 15, "test_share": 15}
+        original = _previous_request_dataset(ctx, project, release) if (
+            evidence.get("studio_design", {}).get("schema_version") == "adi.bank-data.situation-input.v1"
+        ) else None
+        original = original or {"cases": [], "case_set_name": f"Data request for {evidence['case_kind']}"[:80],
+                                "sampling_seed": 20261121, "stratify_by": ["application_type"],
+                                "check_share": 15, "test_share": 15}
     else:
         source = _suite(ctx, project, evidence["suite_version_id"])
         require(source["sha256"] == evidence["dataset_sha256"], "HASH_MISMATCH", "The pinned dataset changed")
         original = source["document"]
-    release = evidence["release_id"]
-    bank = datasets.release_catalog(release, [evidence["case_kind"]], revision=added["revision"])
+    kinds = {evidence["case_kind"], *(case["case_kind"] for case in original["cases"])}
+    bank = datasets.release_catalog(release, sorted(kinds), revision=added["revision"], include_withdrawn=True)
     require(datasets.snapshot_pin(bank) == datasets.snapshot_pin(added)
             and datasets.snapshot_pin(added), "HASH_MISMATCH", "Studio's receipt differs from the recorded snapshot")
+    previous = original.get("bank") or {}
+    if previous.get("revision", 0) > added["revision"]:
+        bank = datasets.release_catalog(release, sorted(kinds), revision=previous["revision"], include_withdrawn=True)
+        require(datasets.snapshot_pin(bank) == datasets.snapshot_pin(previous), "HASH_MISMATCH",
+                "The newer dataset's snapshot differs from its saved pin")
     return _with_added_cases(original, bank, evidence, added)
 
 
