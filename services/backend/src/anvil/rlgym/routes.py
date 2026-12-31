@@ -45,6 +45,8 @@ from anvil.rlgym.suite_runs import report as suite_report
 from anvil.rlgym.suite_runs import service as suite_runs
 from anvil.rlgym.suites import dataset_safety, dataset_suite, safety_data, trust_safety
 from anvil.rlgym.v3.archive import (
+    archive_project,
+    delete_project,
     require_writable_project,
     require_writable_runs,
     require_writable_suite,
@@ -546,6 +548,22 @@ def routes():
                     ).fetchall(),
                 }
             return ok(summary, request)
+
+    @r.post(W + "/projects/{pid}/archive")
+    def project_archive(ws: str, pid: str, request: Request):
+        with scope(request, ws, project_lifecycle=True) as ctx:
+            return ok(
+                idempotent(ctx, request, {}, lambda: archive_project(ctx.c, ctx.ws, ctx.actor, pid)),
+                request,
+            )
+
+    @r.delete(W + "/projects/{pid}")
+    def project_delete(ws: str, pid: str, request: Request):
+        with scope(request, ws, project_lifecycle=True) as ctx:
+            return ok(
+                idempotent(ctx, request, {}, lambda: delete_project(ctx.c, ctx.actor, pid)),
+                request,
+            )
 
     @r.get(W + "/projects/{pid}/tasks")
     def project_tasks(

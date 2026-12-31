@@ -165,7 +165,7 @@ def _session_identity(request):
 
 
 @contextmanager
-def scope(request: Request, slug: str, services=(), people=True):
+def scope(request: Request, slug: str, services=(), people=True, *, project_lifecycle=False):
     """Authenticate the caller, check workspace membership, open one scoped transaction."""
     from anvil.rlgym.admin import personal_tokens
     from anvil.rlgym.v3.archive import check_path
@@ -211,7 +211,8 @@ def scope(request: Request, slug: str, services=(), people=True):
                 member["binding_approver"],
             ),
         )
-        check_path(ctx, request)
+        if not project_lifecycle:
+            check_path(ctx, request)
         c.execute(
             "UPDATE admin.users SET last_seen_at=now() WHERE workspace_id=%s AND id=%s",
             (ws["id"], user["id"]),
