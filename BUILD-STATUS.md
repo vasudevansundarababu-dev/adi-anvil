@@ -1,5 +1,13 @@
 # Build status
 
+## Dataset episode reset · A-585
+
+Registered tool selections that support task-library reads receive the approved
+project export's policy and SOP fields with a verified reset digest. Clock wait
+uses the pinned case time and a seven-day simulated horizon. Catalogs 3 and 4
+retain their previous reset behavior. The disposable A-584 image verified the
+library reads, clock boundary, and older catalog resets.
+
 ## Notebook rule corrections · A-578
 
 Authoring sends a published correction over the Forge link. RL Gym executes

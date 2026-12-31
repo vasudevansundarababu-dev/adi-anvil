@@ -18,7 +18,7 @@ agreed rename in draft 2 is one edit (as runs/library_pin.py does for the librar
 
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from anvil.rlgym.common import GymError
@@ -61,6 +61,12 @@ RESET_PARTS = (
 # names travel, never the template or a right answer, and only for a spec that has such a tool.
 PROCEDURE_LISTS = ("decisions", "reviews", "safety_gates")
 ENVELOPE_PARTS = ("environment_spec", "case", "library_revision")
+LIBRARY_TOOLS = {"policy.read": "env.library_policies", "sop.read": "env.library_sops"}
+POLICY_FIELDS = ("rule_id", "title", "issuer", "kind", "jurisdiction")
+POLICY_VERSION_FIELDS = ("version", "text", "text_sha256", "supersedes")
+SOP_FIELDS = ("sop_id", "version", "title", "text", "text_sha256", "effective_from", "jurisdiction")
+# Match the simulated bank clock's maximum elapsed wait.
+MAX_CLOCK_WAIT = timedelta(days=7)
 
 
 # --- RFC 8785 JCS ------------------------------------------------------------------------------------------------
@@ -873,8 +879,77 @@ def load_dataset_episode(c, workspace, manifest, case_id, template=None, *, bind
         scope = case_scope.for_case(c, workspace, pin["suite"], case, template or {})
     else:
         case_scope.requires_scoped_service(c, workspace, pin["suite"], case)
+    service = registry.environment_service(registered.get("version") or {})
+    # Earlier Synthetic Bank catalogs offered these names with the legacy dataset reset.
+    legacy = service and service["catalog_id"] == "synthetic-bank@1" and service["catalog_version"] < 5
+    operations = {op["tool_id"]: op for op in spec["operations"] if "tool_id" in op} if service and not legacy else {}
+    fields = library_read_fields(operations)
+    library = None
+    if fields:
+        project = pin["suite"]["project"]
+        approved = case_scope.approved_export(c, workspace, project["id"], project["export_sha256"])
+        library = dataset_library(approved, fields)
     payload = datasets.records(bank["release_id"], case["case_kind"], case_id, revision)
-    return dataset_reset(env, spec, payload, case_id, pin["version"], revision, template, read_scope=scope)
+    return dataset_reset(
+        env, spec, payload, case_id, pin["version"], revision, template, read_scope=scope,
+        library_revision=library, library_fields=fields, clock_wait="clock.wait" in operations,
+    )
+
+
+def library_read_fields(operations):
+    """Read only library fields declared by the selected tools in the pinned spec."""
+    fields = {}
+    for tool, table in LIBRARY_TOOLS.items():
+        schema = (operations.get(tool) or {}).get("output_schema") or {}
+        properties = schema.get("properties", {}).get("items", {}).get("items", {}).get("properties", {})
+        for name, field in properties.items():
+            source = field.get("x-source", f"{table}.{name}")
+            if isinstance(source, str) and source.startswith(f"{table}."):
+                column = source.removeprefix(f"{table}.")
+                if re.fullmatch(r"[a-zA-Z0-9_]+", column):
+                    fields.setdefault(table, set()).add(column)
+    return fields
+
+
+def _library_values(row, fields, allowed):
+    return {key: row[key] for key in fields if key in allowed and type(row.get(key)) in (str, int)}
+
+
+def dataset_library(approved, fields):
+    """Verify the source library, then hash the projection the environment is allowed to serve."""
+    from anvil.rlgym.common import require
+
+    part = approved.get("rule_library") or {}
+    source = part.get("library")
+    require(isinstance(source, dict), "CONTENT_BLOCKED", "The approved export has no task library")
+    require(
+        part.get("source_project_id") == approved.get("project_id")
+        and content_sha256(source) == part.get("sha256"),
+        "HASH_MISMATCH", "The approved task library failed verification",
+    )
+    require(part.get("export_id") and type(part.get("revision")) is int,
+            "CONTENT_BLOCKED", "The approved task library has no revision identity")
+    body = {}
+    if allowed := fields.get(LIBRARY_TOOLS["policy.read"]):
+        body["rules"] = []
+        for rule in source.get("rules", []):
+            if rule.get("kind") == "regulation" or rule.get("access_scope") == "restricted":
+                continue
+            versions = []
+            for version in rule["versions"]:
+                if version.get("access_scope") == "restricted":
+                    continue
+                row = _library_values(version, POLICY_VERSION_FIELDS, allowed)
+                effective = _library_values(
+                    version.get("effective") or {}, ("from", "mode"),
+                    {key.removeprefix("effective_") for key in allowed if key.startswith("effective_")},
+                )
+                versions.append({**row, "effective": effective})
+            body["rules"].append({**_library_values(rule, POLICY_FIELDS, allowed), "versions": versions})
+    if allowed := fields.get(LIBRARY_TOOLS["sop.read"]):
+        body["sops"] = [_library_values(sop, SOP_FIELDS, allowed) for sop in source.get("sops", [])
+                        if sop.get("access_scope") != "restricted"]
+    return {"id": part["export_id"], "version": part["revision"], "sha256": content_sha256(body), "body": body}
 
 
 def dataset_case_body(spec, payload, case_id):
@@ -905,7 +980,10 @@ def procedure_names(spec, template):
     }
 
 
-def dataset_reset(env, spec, payload, case_id, version, bank_revision, template=None, *, read_scope=None):
+def dataset_reset(
+    env, spec, payload, case_id, version, bank_revision, template=None, *, read_scope=None,
+    library_revision=None, library_fields=None, clock_wait=False,
+):
     """Build the same reset for a dataset episode and its independent scripted check. With the case's `template`, its
     procedure names go with the reset (D-103), so the environment version itself names no template's."""
     from anvil.rlgym.common import require
@@ -915,14 +993,27 @@ def dataset_reset(env, spec, payload, case_id, version, bank_revision, template=
     profile = payload["profile"] if spec.get("profile_map") else None
     require(not spec.get("profile_map") or profile, "CONTENT_BLOCKED", "The case has no operating profile")
     clock = None
-    if clock_field := spec["input"].get("clock_field"):
+    clock_field = spec["input"].get("clock_field")
+    if clock_field or clock_wait:
         root, key = case_body["subject"]["collection"], case_body["subject"]["id_field"]
         subject = next(row for row in case_body["collections"][root] if row.get(key) == case_id)
-        timestamp = subject.get(clock_field.partition(".")[2])
+        timestamp = subject.get(clock_field.partition(".")[2] if clock_field else "clock_now")
         zone = (profile or {}).get("time_zone")
-        if timestamp and zone:
+        if clock_wait:
+            try:
+                zone = ZoneInfo(zone or "UTC")
+                now = datetime.fromisoformat(timestamp)
+                instant = (now if now.tzinfo else now.replace(tzinfo=zone)).astimezone(timezone.utc)
+                horizon = instant + MAX_CLOCK_WAIT
+            except (ValueError, TypeError, OverflowError, ZoneInfoNotFoundError):
+                raise GymError("CONTENT_BLOCKED", "The pinned case has no valid simulated clock start") from None
+            clock = {"now": instant.isoformat(), "time_zone": zone.key, "horizon": horizon.isoformat()}
+        elif timestamp and zone:
             local = datetime.fromisoformat(timestamp).astimezone(ZoneInfo(zone)).replace(tzinfo=None)
             clock = {"now": local.isoformat(timespec="seconds"), "time_zone": zone}
+    if library_fields:
+        for table in LIBRARY_TOOLS.values():
+            case_body["collections"].pop(table.split(".")[1], None)
     if read_scope is not None:
         allowed = {}
         for path in read_scope:
@@ -933,12 +1024,17 @@ def dataset_reset(env, spec, payload, case_id, version, bank_revision, template=
             name: [{key: value for key, value in row.items() if key in allowed[name]} for row in rows]
             for name, rows in case_body["collections"].items() if name in allowed
         }
+        if library_fields:
+            read_scope = sorted(set(read_scope) | {
+                f"{table}.{column}" for table, columns in library_fields.items() for column in columns
+            })
     return reset_content(
         {"id": env["id"], "version": env["version"], "sha256": env["spec_sha256"], "body": spec},
         {"id": case_id, "version": version, "sha256": jcs_sha256(case_body), "body": case_body},
         [{"id": profile["entity"], "version": bank_revision + 1, "sha256": jcs_sha256(profile), "body": profile}]
         if profile else None,
         clock=clock,
+        library_revision=library_revision,
         procedure=procedure_names(spec, template),
         read_scope=read_scope,
     )
