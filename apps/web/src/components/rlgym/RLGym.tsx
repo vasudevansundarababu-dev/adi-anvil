@@ -138,7 +138,7 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
     </main>
   );
   else if (section === 'projects' && parts[1])
-    body = <ProjectPage id={parts[1]} tab={parts[2] ?? 'tasks'} rest={parts.slice(3)} />;
+    body = <ProjectPage id={parts[1]} tab={parts[2] ?? 'rules'} rest={parts.slice(3)} />;
   else if (section === 'projects') body = <ProjectsList />;
   else if (section === 'runs') body = <Runs parts={parts.slice(1)} />;
   else if (section === 'suite-runs' && parts[1] && parts[2] === 'episodes' && parts[3])

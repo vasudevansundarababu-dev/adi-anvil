@@ -1,14 +1,12 @@
 'use client';
 
-import Link from 'next/link';
 import { Fragment, useEffect, useState } from 'react';
 import { Message } from '../../../vendor/screen-parts/src/widgets/message';
-import { wsBase } from './api';
-import { Badge, Failure, useData, useGym } from './ui';
+import { RuleNotebookLink } from './RuleNotebookLink';
 
 // D-94: a pictorial view of one arrived V4 task. Steps are process boxes, a step whose result is a decision is a
 // diamond, and the template's decisions are the outcomes at the end. Order comes only from `needs_first` (the
-// backend groups steps into layers); each step carries the SME's approved text and the Rule Studio rules it uses.
+// backend groups steps into layers); each step carries the SME's approved text and the rules it uses.
 
 type Ref = { kind: 'step' | 'decision'; name: string };
 type Step = {
@@ -26,31 +24,12 @@ export type Procedure = {
   case_kinds: { name: string }[];
   agents: null;
 };
-type Rule = { reference: string; steps: string[]; status: string; gap?: string; source?: { document: string; section: string | null } };
-type Mapping = { step: string | null; field: string | null; evaluator_id: number; name: string | null; version: number | null; reference?: string; gap: string | null };
 type Open = { kind: 'step' | 'decision' | 'case'; name: string } | null;
 
 const words = (text: string) => text.replace(/_/g, ' ');
 
-function ruleTone(status: string) {
-  if (status === 'Ready, reused' || status === 'Approved') return 'ready';
-  if (status === 'Blocked') return 'blocked';
-  return 'draft';
-}
-
-function RuleChip({ name, rule, href }: { name: string; rule?: Rule; href: string }) {
-  return (
-    <span className="flow-rule">
-      <Link className="link" href={href}>{name}</Link>
-      {rule ? <Badge state={ruleTone(rule.status)} label={rule.status} /> : null}
-    </span>
-  );
-}
-
 type View = {
   byName: Map<string, Step>;
-  ruleOf: Map<string, Rule>;
-  ruleHref: (name: string) => string;
   reviews: Procedure['reviews'];
   gates: Procedure['safety_gates'];
   open: Open;
@@ -98,20 +77,15 @@ function StepNode({ name, view }: { name: string; view: View }) {
       </button>
       {step.rule_refs?.length ? (
         <div className="flow-rules" aria-label={`Rules on ${name}`}>
-          {step.rule_refs.map((ref) => <RuleChip key={ref} name={ref} rule={view.ruleOf.get(ref)} href={view.ruleHref(ref)} />)}
+          {step.rule_refs.map((ref) => <RuleNotebookLink key={ref} rule={ref} />)}
         </div>
       ) : null}
     </div>
   );
 }
 
-export function TaskDiagram({ project, data }: { project: string; data: any }) {
-  const { ws, me } = useGym();
+export function TaskDiagram({ data }: { data: any }) {
   const procedure: Procedure | null = data.procedure;
-  const admin = me.profile === 'admin';
-  const api = `${wsBase(ws)}/projects/${encodeURIComponent(project)}`;
-  const rules = useData<{ rules: Rule[] }>(admin && procedure ? `${api}/rule-studio` : null);
-  const evals = useData<{ version: { mapping: Mapping[] } | null }>(admin && procedure ? `${api}/eval-readiness` : null);
   const [open, setOpen] = useState<Open>(null);
   useEffect(() => {
     if (!open) return;
@@ -125,18 +99,15 @@ export function TaskDiagram({ project, data }: { project: string; data: any }) {
 
   const sme: Record<string, string> | null = data.private?.submission?.procedure ?? null;
   const byName = new Map(procedure.steps.map((step) => [step.name, step]));
-  const ruleOf = new Map((rules.data?.rules ?? []).map((rule) => [rule.reference, rule]));
-  const ruleHref = (name: string) => `/gym/projects/${encodeURIComponent(project)}/rules/${encodeURIComponent(name)}`;
   const reviewsBefore = (ref: Ref) => procedure.reviews.filter((r) => same(r.before, ref));
   const gatesOn = (ref: Ref) => procedure.safety_gates.filter((g) => same(g.forbids, ref));
-  const view: View = { byName, ruleOf, ruleHref, reviews: procedure.reviews, gates: procedure.safety_gates, open, setOpen };
+  const view: View = { byName, reviews: procedure.reviews, gates: procedure.safety_gates, open, setOpen };
   const smeText = (key: string) =>
     sme === null ? <small>Only an RL Admin or RL Engineer can read the SME&rsquo;s approved text.</small>
       : sme[key] ? <blockquote style={{ whiteSpace: 'pre-wrap' }}>{sme[key]}</blockquote>
         : <small>The approved submission has no text for this.</small>;
 
   const openStep = open?.kind === 'step' ? byName.get(open.name) : undefined;
-  const mapping = evals.data?.version?.mapping ?? [];
 
   return (
     <div className="flow-board">
@@ -153,8 +124,6 @@ export function TaskDiagram({ project, data }: { project: string; data: any }) {
         <span><i className="flow-key outcome" /> Decision reached</span>
         <span>Steps side by side have no order between them.</span>
       </div>
-      {admin && <Failure error={rules.error} />}
-      {!admin && <small>Rule status and evals are shown to RL Admins.</small>}
       <div className="flow-track">
         <div className="flow-branches">
           {(procedure.case_kinds.length ? procedure.case_kinds : [{ name: 'Case' }]).map((kind) => (
@@ -237,41 +206,13 @@ export function TaskDiagram({ project, data }: { project: string; data: any }) {
                 <h4>Rules</h4>
                 {openStep.rule_refs?.length ? (
                   <ul>
-                    {openStep.rule_refs.map((ref) => {
-                      const rule = ruleOf.get(ref);
-                      return (
-                        <li key={ref}>
-                          <RuleChip name={ref} rule={rule} href={ruleHref(ref)} />
-                          {rule?.source && <small>{rule.source.document}{rule.source.section ? ` · ${rule.source.section}` : ''}</small>}
-                          {rule?.gap && <small>{rule.gap}</small>}
-                        </li>
-                      );
-                    })}
+                    {openStep.rule_refs.map((ref) => <li key={ref}><RuleNotebookLink rule={ref} /></li>)}
                   </ul>
                 ) : <small>This step uses no rule.</small>}
                 <h4>Reads (bank fields)</h4>
                 {openStep.reads.length ? <ul>{openStep.reads.map((field) => <li key={field}><code>{field}</code></li>)}</ul>
                   : <small>This step reads no bank field.</small>}
-                <h4>Evals</h4>
-                {!admin ? <small>Evals are shown to RL Admins.</small>
-                  : evals.error ? <Failure error={evals.error} />
-                    : !evals.data ? <p className="wait">Loading…</p>
-                      : !evals.data.version ? <small>No eval set is saved for this release yet.</small>
-                        : (() => {
-                          const rows = mapping.filter((row) => row.step === openStep.name);
-                          return rows.length ? (
-                            <ul>
-                              {rows.map((row, index) => (
-                                <li key={index}>
-                                  {row.name ? `${row.name} v${row.version}` : `Evaluator ${row.evaluator_id}`}
-                                  {[row.field, row.reference].filter(Boolean).length ? ` · ${[row.field, row.reference].filter(Boolean).join(' · ')}` : ''}
-                                  <small>{row.gap ?? 'Mapped'}</small>
-                                </li>
-                              ))}
-                            </ul>
-                          ) : <small>The eval set maps nothing to this step.</small>;
-                        })()}
-                {admin && <Link className="link" href={`/gym/projects/${encodeURIComponent(project)}/evals`}>Open Evals and scoring</Link>}
+
               </>
             )}
             {open.kind === 'decision' && (

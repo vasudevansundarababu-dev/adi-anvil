@@ -1,9 +1,8 @@
 """Deterministic grading, per project: library intake, compile, the eval plan and its associations, fact map,
 checks, scenarios and data requests, and grading.
 
-Every write is a new append-only row under the signed-in person's name (principle 13). The eval plan is versioned:
-the RL Admin's associations (an existing library rule added to, removed from or moved between steps) each make the
-next version, and both approvals (eval plan, sort) are for one version. A suite pins the plan and fact map through
+The approved Authoring export supplies the rule associations, finding mapping and fact map. Arrival verifies them
+and records approval of the resulting plan under the exporter's name. A suite pins the plan and fact map through
 its checks receipt, so later changes never move a suite already made. No model converts a rule or grades a step; the
 in-app model only proposes facts for "Describe a scenario", and a rule's judged part goes to the LLM judge of a
 different family from the agent (principle 10).
@@ -12,7 +11,6 @@ different family from the agent (principle 10).
 import collections
 import copy
 import json
-from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
@@ -27,15 +25,9 @@ from anvil.rlgym.zen_grading import (
     facts,
     grader,
     library,
-    phase_f,
     scenario,
     script_facts,
 )
-
-ADMIN_ACTIONS = ("take-export", "finding", "action-mapping", "send-back", "intake", "plan", "plan-from-export", "associate", "disassociate", "move", "approve-plan", "fact-map",
-                 "checks", "prepare-calibration", "describe-scenario", "review-scenario", "send-data-request", "grade")
-APPROVALS = {"approve-plan": "plan"}  # the sort is checked automatically (owner, 20 Dec 2026): sort_check
-
 
 # --- ZEN --------------------------------------------------------------------------------------------------
 
@@ -157,7 +149,7 @@ def known_gap_rules(intake, fmap):
     return result
 
 
-def blockers(c, ws, project, with_judge=True, *, state=None, approving=False):
+def blockers(c, ws, project, with_judge=True, *, state=None, approving=False, brief=None):
     """Why Make evals ready must wait (None when the project grades no library rules)."""
     state = state or _state(c, ws, project)
     if state is None:
@@ -170,13 +162,14 @@ def blockers(c, ws, project, with_judge=True, *, state=None, approving=False):
                      "gap": f"{len(failed)} rule tables failed their ZEN self-test: {', '.join(failed[:5])}"})
     if state["plan"] is None or (not approving and "plan" not in state["approvals"]):
         work.append({"name": "Eval plan", "status": "Blocked",
-                     "gap": "The RL Admin has not approved the eval plan for the current version."})
+                     "gap": "The current Authoring export has not produced an approved eval plan."})
     work += [{"name": "Sort", "status": "Blocked", "gap": gap} for gap in sort_check(state)["problems"]]
     intake = _intake(state["library"])
     plan = state["plan"]["plan"] if state["plan"] else None
     fmap = state["fact_map"]["fact_map"] if state["fact_map"] else {"facts": {}}
     if plan:
-        brief = (export_summary(c, ws, project) or {}).get("brief")
+        if brief is None:
+            brief = (export_summary(c, ws, project) or {}).get("brief")
         work += [{"name": "Eval plan", "status": "Blocked", "gap": gap} for gap in finding_problems(plan, brief)]
         if with_judge:
             names = {str(s["key"]): s.get("name") or str(s["key"]) for s in plan["steps"]}
@@ -203,11 +196,10 @@ def blockers(c, ws, project, with_judge=True, *, state=None, approving=False):
 
 def sort_check(state):
     """The sort is the SME's step-rule associations from the export (owner, 20 Dec 2026): checked automatically, no
-    approval click. It passes when the project has an eval plan with steps and at least one rule on them, every rule on
-    a step is a rule of the library, and every graded rule on a step passes its ZEN self-test."""
+    approval click. It verifies that the plan has steps and at least one association, and that the library contains
+    each associated rule."""
     if not state or state["plan"] is None:
         return {"passed": False, "problems": ["No eval plan yet: it is made from the export's step associations."]}
-    compiled = state["library"]["compiled"]["rules"]
     intake = _intake(state["library"])
     used = list(dict.fromkeys(plan_keys(state["plan"]["plan"])))
     problems = []
@@ -218,10 +210,6 @@ def sort_check(state):
     unknown = [k for k in used if k not in intake.all_keys and k not in intake.guidance]
     if unknown:
         problems.append("Rules on a step that the library does not have: " + ", ".join(unknown[:5]))
-    failed = [k for k in used if k not in unknown and k not in intake.guidance
-              and not compiled.get(k, {}).get("passed")]
-    if failed:
-        problems.append("A sorted rule's table failed its ZEN self-test: " + ", ".join(failed[:5]))
     return {"passed": not problems, "problems": problems, "rules": len(used),
             "steps": len(state["plan"]["plan"].get("steps") or [])}
 
@@ -245,6 +233,13 @@ def suite_part(c, ws, project, dataset_version_id):
         return {"ready": False, "work": [{"gap": "Run the solvability and constant-answer checks on this dataset."}]}
     if row["blocked"]:
         return {"ready": False, "work": [{"gap": row["receipt"]["constant_answer"]["reason"]}]}
+    coverage = row["receipt"].get("deciding_rule_coverage")
+    if coverage is None:
+        return {"ready": False, "work": [{"gap": "Run the dataset check to verify deciding rule coverage."}]}
+    incomplete = [rule["rule"] for rule in coverage if not (rule["passing"] and rule["failing_or_missing"])]
+    if incomplete:
+        return {"ready": False, "work": [{"gap": "Deciding rules need both a passing case and a failing or missing "
+                                               f"case: {', '.join(incomplete)}."}]}
     scoring, limit = constant_answer_limit()
     if row["receipt"].get("scoring_profile") != scoring or row["receipt"]["constant_answer"].get("limit") != limit:
         return {"ready": False, "work": [{"gap": "The scoring profile's constant-answer limit changed since the checks "
@@ -341,6 +336,17 @@ def status(ctx, project):
         "SELECT min(version) AS v FROM catalog.zen_plans WHERE workspace_id=%s AND project_id=%s",
         (ctx.ws, project)).fetchone()["v"]
     return {
+        "rule_status": {
+            "received": len(compiled["rules"]),
+            "executed": sum(v["passed"] for v in compiled["rules"].values()),
+            "failures": [
+                {"rule": key, "reason": result.get("error") or next(
+                    (failure["error"] for failure in result.get("failures", []) if failure.get("error")),
+                    "ZEN self-test produced an unexpected result.",
+                )}
+                for key, result in compiled["rules"].items() if not result["passed"]
+            ],
+        },
         "library": {"id": str(lib["id"]), "library_id": intake.library_id, "schema_version": lib["schema_version"],
                     "fact_catalog": intake.fact_catalog, "graded": len(intake.rules),
                     "ungraded": len(intake.ungraded), "problems": intake.problems, "sha256": lib["sha256"].strip(),
@@ -363,6 +369,7 @@ def status(ctx, project):
         "facts": fact_lines,
         "unmapped": [line["fact"] for line in fact_lines if not line["source"]],
         "scenario_facts": scenario.allowed_facts(intake, set(keys)),
+        "case_kinds": _project_case_kinds(ctx, project),
         "blockers": (readiness.rule_blockers(ctx.c, ctx.ws, project, state)
                      if plan else blockers(ctx.c, ctx.ws, project)),
         "checks": check["receipt"] if check else None,
@@ -385,27 +392,8 @@ def status(ctx, project):
 def act(ctx, project, action, body, *, run_zen=None, load_cases=None, model=None, send_request=None, case_kinds=None):
     ctx.actor.require_person()
     require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
-    require(action in ADMIN_ACTIONS, "NOT_FOUND", "Unknown action")
-    if action == "take-export":
-        return take_export(ctx, project, run_zen or zen_runner())
-    if action == "finding":
-        return _choose_finding(ctx, project, body)
-    if action == "action-mapping":
-        return _save_action_mapping(ctx, project, body)
     if action == "send-back":
         return _send_back(ctx, project, body)
-    if action == "intake":
-        return _intake_library(ctx, project, body, run_zen or zen_runner())
-    if action == "plan":
-        return _save_plan(ctx, project, body)
-    if action == "plan-from-export":
-        return _plan_from_export(ctx, project)
-    if action in ("associate", "disassociate", "move"):
-        return _associate(ctx, project, action, body)
-    if action in APPROVALS:
-        return _approve(ctx, project, APPROVALS[action], body)
-    if action == "fact-map":
-        return _save_fact_map(ctx, project, body)
     if action == "checks":
         return _run_checks(ctx, project, body, run_zen or zen_runner(), load_cases or _dataset_cases)
     if action == "prepare-calibration":
@@ -414,11 +402,9 @@ def act(ctx, project, action, body, *, run_zen=None, load_cases=None, model=None
         return readiness.prepare_calibration(ctx, project)
     if action == "describe-scenario":
         return _describe(ctx, project, body, model)
-    if action == "review-scenario":
-        return review_scenario(ctx, project, body, run_zen=run_zen)
     if action == "send-data-request":
         return _send_data_request(ctx, project, body, send_request, case_kinds)
-    return _grade(ctx, project, body, run_zen or zen_runner())
+    raise GymError("NOT_FOUND", "Unknown action")
 
 
 def compile_library(intake, run_zen):
@@ -464,86 +450,7 @@ def _insert_plan(ctx, project, lib_id, plan, source):
         (ctx.ws, project, lib_id, _next_version(ctx.c, ctx.ws, project), source, Jsonb(plan), jcs_sha256(plan),
          ctx.actor.id, ctx.actor.name),
     ).fetchone()
-    datasets = ctx.c.execute(
-        """SELECT DISTINCT ON (document->'bank'->>'snapshot_manifest_sha256') id
-           FROM catalog.dataset_versions WHERE workspace_id=%s AND project_id=%s
-           AND document->'bank' ? 'snapshot_manifest_sha256'
-           ORDER BY document->'bank'->>'snapshot_manifest_sha256', version DESC""",
-        (ctx.ws, project),
-    ).fetchall()
-    if datasets:
-        intake = _intake(_by_id(ctx.c, ctx.ws, "zen_libraries", lib_id))
-        for dataset in datasets:
-            phase_f.refresh(ctx, project, {**row, "plan": plan}, intake, dataset["id"], None)
     return row
-
-
-def _review_dataset(value):
-    try:
-        return str(UUID(value))
-    except (ValueError, TypeError, AttributeError) as error:
-        raise GymError("VALIDATION_FAILED", "Choose a dataset version.") from error
-
-
-def refresh_private_cases(ctx, project, dataset_id, *, run_zen=None):
-    state = _state(ctx.c, ctx.ws, project)
-    if not state or not state["plan"]:
-        return {}
-    return phase_f.refresh(ctx, project, state["plan"], _intake(state["library"]), dataset_id, run_zen)
-
-
-def scenario_review(ctx, project, dataset_id, *, run_zen=None):
-    ctx.actor.require_person()
-    require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
-    dataset_id = _review_dataset(dataset_id)
-    state = _state(ctx.c, ctx.ws, project)
-    if not state or not state["plan"]:
-        return {}
-    plan = state["plan"]
-    result = phase_f.report(ctx, project, plan["id"], plan["plan"], _intake(state["library"]), dataset_id, run_zen)
-    if not result:
-        return {}
-    reviews = phase_f.decisions(ctx, project, plan["id"], dataset_id)
-    return {**result, "plan_id": str(plan["id"]),
-            "variations": [{**row, **reviews.get(row["id"], {})} for row in result["variations"]]}
-
-
-def review_scenario(ctx, project, body, *, run_zen=None):
-    ctx.actor.require_person()
-    require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
-    dataset_id = _review_dataset(body.get("dataset_version_id"))
-    variation_id, decision = body.get("variation_id"), body.get("decision")
-    require(isinstance(variation_id, str) and decision in ("approved", "rejected"),
-            "VALIDATION_FAILED", "Choose a candidate and a review decision.")
-    state = _state(ctx.c, ctx.ws, project)
-    require(state and state["plan"] and str(state["plan"]["id"]) == body.get("plan_id"),
-            "CONFLICT", "The plan changed. Refresh scenario review.")
-    plan = state["plan"]
-    result = phase_f.refresh(ctx, project, plan, _intake(state["library"]), dataset_id, run_zen)
-    require(any(row["id"] == variation_id and row["verdict"] == "candidate new scenario"
-                for row in result.get("variations", [])), "NOT_FOUND", "No such candidate variation.")
-    return phase_f.decide(ctx, project, plan["id"], dataset_id, variation_id, decision)
-
-
-def _save_plan(ctx, project, body):
-    """The draft sort and the bank's finding values, uploaded (or taken from the Authoring export)."""
-    state = _state(ctx.c, ctx.ws, project)
-    require(state, "CONFLICT", "Read the rule library first.")
-    plan = body.get("plan")
-    require(isinstance(plan, dict), "VALIDATION_FAILED", "Send the eval plan.")
-    intake = _intake(state["library"])
-    problems = grader.check_plan(plan, set(intake.all_keys), intake.catalog)
-    require(not problems, "VALIDATION_FAILED", "; ".join(problems[:5]))
-    brief = (export_summary(ctx.c, ctx.ws, project) or {}).get("brief")
-    if brief:  # finding values come only from the Setup brief: an upload may leave them to choose, never invent one
-        plan, _ = to_brief(plan, brief)
-    if action_map.FIELD in plan:
-        action_map.validate(plan[action_map.FIELD], plan, {r.key: r.kind for r in intake.rules},
-                            _write_tools(ctx, project))
-    source = "authoring" if body.get("source") == "authoring" else "uploaded"
-    row = _insert_plan(ctx, project, state["library"]["id"], plan, source)
-    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.save", project, details={"version": row["version"]})
-    return {"id": str(row["id"]), "version": row["version"]}
 
 
 def _write_tools(ctx, project):
@@ -566,26 +473,6 @@ def _write_tools(ctx, project):
     return {op["operation_id"] for op in spec["operations"] if op["effect"] == "write"}
 
 
-def _save_action_mapping(ctx, project, body):
-    ctx.c.execute(
-        "SELECT 1 FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR NO KEY UPDATE",
-        (ctx.ws, project),
-    )
-    state = _state(ctx.c, ctx.ws, project)
-    require(state and state["plan"] and str(state["plan"]["id"]) == body.get("plan_id"),
-            "CONFLICT", "The eval plan changed. Reload it before saving required actions.")
-    current = state["plan"]["plan"]
-    entries = body.get(action_map.FIELD)
-    intake = _intake(state["library"])
-    action_map.validate(entries, current, {r.key: r.kind for r in intake.rules},
-                        _write_tools(ctx, project) if entries else set())
-    plan = {**current, action_map.FIELD: entries}
-    made = _insert_plan(ctx, project, state["library"]["id"], plan, "finding")
-    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.action_mapping", project,
-          details={"version": made["version"], "entries": len(entries)})
-    return {"id": str(made["id"]), "version": made["version"]}
-
-
 def export_associations(document):
     """The SME tasks' step associations in an Authoring export: {step key: [rule@version, ...]}, the union over tasks.
 
@@ -605,80 +492,7 @@ def export_associations(document):
     return dict(out)
 
 
-def _plan_from_export(ctx, project, document=None):
-    """Apply the SME tasks' step associations from the arrived Authoring export, as the next eval-plan version."""
-    state = _state(ctx.c, ctx.ws, project)
-    require(state and state["plan"], "CONFLICT", "Save the draft sort first; the export's associations are added to it.")
-    if document is None:
-        row = _arrived(ctx.c, ctx.ws, project)
-        document = row["document"] if row else None
-    found = export_associations(document)
-    require(found, "NOT_FOUND", "The arrived export carries no step associations for its tasks.")
-    intake = _intake(state["library"])
-    latest = {key.split("@")[0]: key for key in intake.all_keys}
-    plan = copy.deepcopy(state["plan"]["plan"])
-    steps = {str(s["key"]): s for s in plan["steps"]}
-    added, unknown = 0, []
-    for step_key, rules in found.items():
-        if step_key not in steps:
-            unknown.append(f"step {step_key}")
-            continue
-        for rule in rules:
-            # The SME may cite an earlier version; the step carries the rule as the library grades it now.
-            key = rule if rule in intake.all_keys else latest.get(rule.split("@")[0])
-            if key is None:
-                unknown.append(rule)
-            elif key not in steps[step_key]["rules"]:
-                steps[step_key]["rules"].append(key)
-                added += 1
-    require(added, "CONFLICT", "The export's associations are already in the eval plan."
-            + (f" Not in this library or procedure: {', '.join(unknown[:5])}" if unknown else ""))
-    made = _insert_plan(ctx, project, state["library"]["id"], plan, "authoring")
-    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.from_export", project, details={"added": added, "version": made["version"]})
-    return {"id": str(made["id"]), "version": made["version"], "added": added, "not_found": unknown}
-
-
-def _associate(ctx, project, action, body):
-    """Add an existing library rule to a step, remove it, or move it between steps. Never creates or edits a rule."""
-    state = _state(ctx.c, ctx.ws, project)
-    require(state and state["plan"], "CONFLICT", "Save the draft sort first.")
-    require(str(state["plan"]["id"]) == body.get("plan_id"), "CONFLICT",
-            "The eval plan changed; reload and check it.")
-    intake = _intake(state["library"])
-    key = body.get("rule")
-    require(key in intake.all_keys, "VALIDATION_FAILED", "Choose a rule from the project's library.")
-    plan = copy.deepcopy(state["plan"]["plan"])
-    steps = {str(s["key"]): s for s in plan["steps"]}
-    source, target = body.get("from_step"), body.get("to_step")
-    if action == "associate":
-        target = body.get("step")
-        require(target in steps, "VALIDATION_FAILED", "Choose a step of this project.")
-        require(key not in steps[target]["rules"], "CONFLICT", "The rule is already on this step.")
-        steps[target]["rules"].append(key)
-        source = None
-    elif action == "disassociate":
-        source = body.get("step")
-        require(source in steps and key in steps[source]["rules"], "CONFLICT", "The rule is not on this step.")
-        steps[source]["rules"].remove(key)
-        target = None
-    else:
-        require(source in steps and key in steps[source]["rules"], "CONFLICT", "The rule is not on that step.")
-        require(target in steps and target != source, "VALIDATION_FAILED", "Choose another step of this project.")
-        require(key not in steps[target]["rules"], "CONFLICT", "The rule is already on that step.")
-        steps[source]["rules"].remove(key)
-        steps[target]["rules"].append(key)
-    row = _insert_plan(ctx, project, state["library"]["id"], plan, "association")
-    ctx.c.execute(
-        """INSERT INTO catalog.zen_plan_changes (plan_id,from_plan_id,workspace_id,project_id,action,rule_key,from_step,
-             to_step,actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-        (row["id"], state["plan"]["id"], ctx.ws, project, action, key, source, target, ctx.actor.id, ctx.actor.name),
-    )
-    audit(ctx.c, ctx.ws, ctx.actor, f"zen_plan.{action}", project,
-          details={"rule": key, "from_step": source, "to_step": target, "version": row["version"]})
-    return {"id": str(row["id"]), "version": row["version"]}
-
-
-def _approve(ctx, project, kind, body):
+def _approve(ctx, project, kind, body, *, brief=None):
     state = _state(ctx.c, ctx.ws, project)
     require(state and state["plan"], "CONFLICT", "Save the draft sort first.")
     require(str(state["plan"]["id"]) == body.get("plan_id"), "CONFLICT", "The eval plan changed; reload and check it.")
@@ -686,7 +500,7 @@ def _approve(ctx, project, kind, body):
     if kind == "plan":
         from anvil.rlgym.zen_grading import readiness
 
-        work = readiness.rule_blockers(ctx.c, ctx.ws, project, state, approving=True)
+        work = readiness.rule_blockers(ctx.c, ctx.ws, project, state, approving=True, brief=brief)
         require(not work, "CONFLICT", " ".join(item["gap"] for item in work))
         plan = state["plan"]["plan"]
         if plan.get(action_map.FIELD):
@@ -730,11 +544,21 @@ def _save_fact_map(ctx, project, body, brief=False):
 def _ready_state(ctx, project):
     state = _state(ctx.c, ctx.ws, project)
     require(state and "plan" in state["approvals"], "CONFLICT",
-            "The RL Admin has not approved the eval plan for the current version.")
+            "The current Authoring export has not produced an approved eval plan.")
     problems = sort_check(state)["problems"]
     require(not problems, "CONFLICT", " ".join(problems))
-    require(state["fact_map"], "CONFLICT", "Save the project's fact map first.")
+    require(state["fact_map"], "CONFLICT", "The approved Authoring export must carry a valid fact map.")
     return state
+
+
+def _project_case_kinds(ctx, project):
+    from anvil.rlgym.catalog import datasets
+
+    try:
+        _, kinds = datasets.project_scope(ctx, project)
+    except GymError:
+        return []
+    return sorted(kinds)
 
 
 def _dataset_cases(ctx, project, dataset_version_id):
@@ -894,6 +718,8 @@ def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CO
     rows = {k: compiler.rows_for(rules[k]) for k in sorted(used)}
     kinds = sorted({i["case_kind"] for i in items if i["case_kind"]})
     cov = checks.coverage(rows, exp, kinds)
+    deciding = sorted({key for key in plan_keys(plan) if key in rules and case_rule(intake, rules[key])})
+    deciding_rule_coverage = checks.deciding_rule_coverage(deciding, exp)
     reached = collections.Counter(line["rule"] for line in cov if line["total"])
     rule_cover = [{"rule": k, "kind": rules[k].kind, "cases": sum(
         1 for item in exp.values() if item["rules"].get(k, {}).get("status") not in (None, "not_applicable", "unmapped")),
@@ -902,7 +728,7 @@ def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CO
     return {"solvability": checks.solvability(plan, exp, [f for f in unmapped
                                                           if intake.catalog[f]["availability"] == "case_data"
                                                           and not facts.gap_reason(fmap, f)]),
-            "coverage": cov, "rule_coverage": rule_cover,
+            "coverage": cov, "rule_coverage": rule_cover, "deciding_rule_coverage": deciding_rule_coverage,
             "data_request": checks.data_request_lines(cov), "constant_answer": const,
             "expected": exp, "case_kinds": kinds}
 
@@ -1046,6 +872,8 @@ def export_brief(document):
         steps[name] = {"meaning": str(item.get("meaning") or ""),
                        "finding_values": [str(v) for v in item.get("findingValues") or []],
                        "named_values": named, "not_in_sop": bool(item.get("notInSop"))}
+        if "findingMapping" in item:
+            steps[name]["finding_mapping"] = item["findingMapping"]
     routing = content.get("routing") if isinstance(content.get("routing"), dict) else {}
     return {"revision": brief.get("revision"), "sha256": brief.get("content_sha256"),
             "confirmed": brief.get("confirmed"), "steps": steps, "time_zone": routing.get("timeZone"),
@@ -1245,23 +1073,26 @@ def take_export(ctx, project, run_zen, *, document=None, digest=None):
                     result = {"export_library_sha256": result["export_library_sha256"], "library": "refused",
                               "message": error.message}
     if library_id is not None:
-        state = _state(ctx.c, ctx.ws, project)
-        earlier = ctx.c.execute(
-            """SELECT * FROM catalog.zen_plans WHERE workspace_id=%s AND project_id=%s ORDER BY version DESC LIMIT 1""",
-            (ctx.ws, project)).fetchone()
-        if state["plan"] is None and earlier is not None:
-            result["plan"] = _carry_plan(ctx, project, earlier, library_id, _intake(state["library"]))
-        # The sort is the SME's step associations (owner, 20 Dec 2026): the plan is made or updated from them.
         result["sort"] = _sort_from_export(ctx, project, document, brief)
         if isinstance(part.get("fact_map"), dict):
             result["fact_map"] = _fact_map_from_export(ctx, project, part["fact_map"], brief)
+        else:
+            result["fact_map"] = {"saved": False, "message": "The Authoring export carries no fact map."}
+        map_result = result["fact_map"]
+        require(map_result.get("saved") or map_result.get("unchanged"), "VALIDATION_FAILED",
+                map_result.get("message") or "The Authoring fact map was refused.")
+        from anvil.rlgym.zen_grading import readiness
+
+        state = _state(ctx.c, ctx.ws, project)
+        work = readiness.rule_blockers(ctx.c, ctx.ws, project, state, approving=True, brief=brief)
+        map_gaps = [item["gap"] for item in work if item["name"] == "Fact map"]
+        require(not map_gaps, "VALIDATION_FAILED", " ".join(map_gaps))
+        if not work and "plan" not in state["approvals"]:
+            result["approval"] = _approve(ctx, project, "plan", {"plan_id": str(state["plan"]["id"])}, brief=brief)
     if brief:
         answered = _answered_by(ctx.c, ctx.ws, project, brief)
         if answered:
             result["answered"] = answered
-        moved = _plan_to_brief(ctx, project, brief, force=bool(answered))
-        if moved:
-            result["plan_to_brief"] = moved
     result.update(steps=len((brief or {}).get("steps") or {}), data_requests=len(requests))
     row = _record_export(ctx, project, digest, library_id, brief, requests, result)
     return {"id": str(row["id"]), "library_id": str(library_id) if library_id else None, **result}
@@ -1332,23 +1163,11 @@ def _outcome_step(ctx, project):
 
 
 def _sort_from_export(ctx, project, document, brief):
-    """The eval plan from the SME tasks' steps and their rule associations in the export. A project with no plan gets
-    one: the export's steps, each with its associated rules at the version the library grades, the procedure's
-    finishing step carrying the case's outcome, and every finding value still to choose from the Setup brief (the RL
-    Admin assigns them and approves the plan). A project with a plan gets the associations it lacks, as a new
-    version. Then the sort is checked (sort_check)."""
+    """Build a new plan from the approved task associations and confirmed Setup findings."""
     state = _state(ctx.c, ctx.ws, project)
     found = export_associations(document)
-    if not found:
-        return {"made": False, "message": "The export carries no step associations.", **sort_check(state)}
-    if state["plan"] is not None:
-        try:
-            with ctx.c.transaction():
-                added = _plan_from_export(ctx, project, document=document)
-        except GymError as error:
-            return {"made": False, "message": error.message, **sort_check(_state(ctx.c, ctx.ws, project))}
-        return {"made": False, "added": added["added"], "version": added["version"],
-                **sort_check(_state(ctx.c, ctx.ws, project))}
+    require(found, "VALIDATION_FAILED", "The export carries no step associations.")
+    require(brief, "VALIDATION_FAILED", "The export carries no confirmed Authoring Setup brief.")
     intake = _intake(state["library"])
     latest = {key.split("@")[0]: key for key in intake.all_keys}
     names = {}
@@ -1361,68 +1180,53 @@ def _sort_from_export(ctx, project, document, brief):
     for key in sorted(names, key=lambda k: (len(k), k)):
         rules = []
         for rule in found.get(key, []):
-            now = rule if rule in intake.all_keys else latest.get(rule.split("@")[0])
+            now = rule if rule in intake.all_keys else (latest.get(rule) if "@" not in rule else None)
             if now is None:
                 unknown.append(rule)
             elif now not in rules:
                 rules.append(now)
-        steps.append({"key": key, "name": names[key], "rules": rules,
-                      "finding": {"rules": [], "otherwise": None}, "outcome": names[key] == outcome})
+        name = names[key]
+        mapping = brief["steps"].get(name, {}).get("finding_mapping")
+        require(isinstance(mapping, dict) and isinstance(mapping.get("rules"), list)
+                and isinstance(mapping.get("otherwise"), str) and mapping["otherwise"], "VALIDATION_FAILED",
+                f"Step {key} ({name}): confirm its finding mapping and fallback in Authoring Setup.")
+        conditions = mapping["rules"]
+        require(all(isinstance(row, dict) and row.get("status") in grader.FINAL
+                    and row.get("scope") in grader.SCOPES and isinstance(row.get("value"), str)
+                    for row in conditions), "VALIDATION_FAILED",
+                f"Step {key} ({name}): each finding condition needs a rule result, scope and Setup value.")
+        require(len({(row["status"], row["scope"]) for row in conditions}) == len(conditions),
+                "VALIDATION_FAILED", f"Step {key} ({name}): a rule result and scope is assigned twice.")
+        findings = [{"when": [{"status": row["status"], "scope": row["scope"]}], "value": row["value"]}
+                    for row in conditions]
+        steps.append({"key": key, "name": name, "rules": rules,
+                      "finding": {"rules": findings, "otherwise": mapping["otherwise"]},
+                      "outcome": name == outcome})
+    require(not unknown, "VALIDATION_FAILED", f"Rules absent from the approved library: {', '.join(unknown)}")
     plan = {"steps": steps}
-    problems = grader.check_plan(plan, set(intake.all_keys), intake.catalog)
-    if problems:
-        return {"made": False, "message": "; ".join(problems[:3]), **sort_check(state)}
+    problems = grader.check_plan(plan, set(intake.all_keys), intake.catalog) + finding_problems(plan, brief)
+    require(not problems, "VALIDATION_FAILED", " ".join(problems))
+    if state["plan"] and state["plan"]["plan"] == plan:
+        return {"made": False, "version": state["plan"]["version"], **sort_check(state)}
     made = _insert_plan(ctx, project, state["library"]["id"], plan, "authoring")
     audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.from_export", project, details={"version": made["version"]})
-    return {"made": True, "version": made["version"], "not_found": unknown, **sort_check(_state(ctx.c, ctx.ws, project))}
+    return {"made": True, "version": made["version"], **sort_check(_state(ctx.c, ctx.ws, project))}
 
 
 def on_arrival(c, workspace, project, document, digest, run_zen=None):
-    """The export is read when it arrives, with no Take button (owner, 20 Dec 2026): what Take does, recorded under
-    the person who pressed Export in Authoring (the export's exported_by), never under a service. An export that
-    does not name its exporter is left for the RL Admin to take. A failure is shown on the library tab and never
-    refuses the export itself."""
+    """Validate and save the derived configuration in the export's admission transaction."""
     person = (document or {}).get("exported_by")
-    if not (isinstance(person, dict) and isinstance(person.get("id"), str) and person["id"]
-            and isinstance(person.get("name"), str) and person["name"].strip()):
-        return None
+    require(isinstance(person, dict) and isinstance(person.get("id"), str) and person["id"]
+            and isinstance(person.get("name"), str) and person["name"].strip(), "VALIDATION_FAILED",
+            "The export must name the person who exported the approved Authoring task.")
     from anvil.rlgym.common import Actor, Ctx
 
     # Recorded with the exporter's Authoring role as the export sends it, never assumed.
     role = person.get("role") if isinstance(person.get("role"), str) and person["role"] else None
     ctx = Ctx(c, workspace, Actor(person["id"], "person", person["name"].strip(), role))
-    try:
-        with c.transaction():
-            return take_export(ctx, project, run_zen or zen_runner(), document=document, digest=digest)
-    except Exception as error:  # noqa: BLE001 - whatever fails here is shown on the tab, never stops the arrival
-        message = error.message if isinstance(error, GymError) else "The export could not be read and tested."
-        result = {"library": "refused", "message": message, "on_arrival": True}
-        row = _record_export(ctx, project, digest, None, export_brief(document), export_data_requests(document),
-                             result)
-        return {"id": str(row["id"]), **result}
-
-
-def _carry_plan(ctx, project, plan_row, library_id, intake):
-    """A new library keeps the project's eval plan: the same steps, findings and rules, each rule at the version the
-    new library grades (by rule id). A rule the new library no longer has is listed. The approvals are not carried."""
-    latest = {key.split("@")[0]: key for key in intake.all_keys}
-    plan, dropped = copy.deepcopy(plan_row["plan"]), []
-    for step in plan["steps"]:
-        kept = []
-        for key in step.get("rules", []):
-            now = key if key in intake.all_keys else latest.get(key.split("@")[0])
-            if now is None:
-                dropped.append(key)
-            elif now not in kept:
-                kept.append(now)
-        step["rules"] = kept
-    problems = grader.check_plan(plan, set(intake.all_keys), intake.catalog)
-    if problems:
-        return {"carried": False, "message": "; ".join(problems[:3])}
-    made = _insert_plan(ctx, project, library_id, plan, "authoring")
-    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.carried", project,
-          details={"from_version": plan_row["version"], "version": made["version"], "dropped": dropped})
-    return {"carried": True, "from_version": plan_row["version"], "version": made["version"], "dropped": dropped}
+    result = take_export(ctx, project, run_zen or zen_runner(), document=document, digest=digest)
+    require(result["library_id"], "VALIDATION_FAILED", result.get("message") or "No rule library arrived.")
+    return result
 
 
 def export_summary(c, ws, project):
@@ -1472,92 +1276,6 @@ def finding_problems(plan, brief):
             out.append(f"{label}: the Setup brief's value {', '.join(v for v in allowed if v not in used)} has no "
                        "result assigned. Assign it, or send it back to Setup.")
     return out
-
-
-def to_brief(plan, brief):
-    """The plan with every finding value the brief does not list for its step set to null (to choose)."""
-    plan, changed = copy.deepcopy(plan), False
-    for step in plan.get("steps") or []:
-        allowed = brief_values(brief, step)
-        finding = step.setdefault("finding", {"rules": [], "otherwise": None})
-        for row in finding.get("rules") or []:
-            if row.get("value") is not None and row["value"] not in allowed:
-                row["value"], changed = None, True
-        if finding.get("otherwise") is not None and finding["otherwise"] not in allowed:
-            finding["otherwise"], changed = None, True
-        if changed and finding.get("assigned"):
-            finding["assigned"] = [a for a in finding["assigned"] if a.get("value") in allowed]
-    return plan, changed
-
-
-def _plan_to_brief(ctx, project, brief, force=False):
-    """A new Setup brief: the current eval plan moves to its values as the next version (needs approval again)."""
-    state = _state(ctx.c, ctx.ws, project)
-    if not state or not state["plan"]:
-        return None
-    plan, changed = to_brief(state["plan"]["plan"], brief)
-    if not changed and not force:
-        return None
-    made = _insert_plan(ctx, project, state["library"]["id"], plan, "setup_brief")
-    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.to_setup_brief", project,
-          details={"from_version": state["plan"]["version"], "version": made["version"]})
-    return {"from_version": state["plan"]["version"], "version": made["version"],
-            "to_choose": sum(v is None for st in plan["steps"] for v in _finding_slots(st))}
-
-
-RESULTS = ("satisfied", "not_satisfied", "missing_information", "not_applicable")
-
-
-def _choose_finding(ctx, project, body):
-    """The RL Admin assigns each of the Setup brief's values for a step to a rule result (owner, 20 Dec): every value
-    the brief lists must be used, none can be typed, and who assigned each value and when is kept on the plan version.
-
-    body: {plan_id, step, values: [one per existing row], otherwise, added?: [{status, scope?, value}]}. An added row
-    is a rule result of the step (all satisfied, not satisfied, information missing, not applicable), for a brief with
-    more values than the draft sort has rows; nothing else about the step changes."""
-    from datetime import UTC, datetime
-
-    state = _state(ctx.c, ctx.ws, project)
-    require(state and state["plan"], "CONFLICT", "Save the draft sort first.")
-    require(str(state["plan"]["id"]) == body.get("plan_id"), "CONFLICT", "The eval plan changed; reload and check it.")
-    brief = (export_summary(ctx.c, ctx.ws, project) or {}).get("brief")
-    require(brief, "CONFLICT", "No Setup brief has arrived from Authoring yet.")
-    plan = copy.deepcopy(state["plan"]["plan"])
-    step = next((s for s in plan["steps"] if str(s["key"]) == str(body.get("step"))), None)
-    require(step, "VALIDATION_FAILED", "Choose a step of this project.")
-    allowed = brief_values(brief, step)
-    require(allowed, "CONFLICT", "The Setup brief gives this step no finding values; send it back to Setup.")
-    values, otherwise, added = body.get("values"), body.get("otherwise"), body.get("added") or []
-    finding = step["finding"]
-    require(isinstance(values, list) and len(values) == len(finding.get("rules") or []), "VALIDATION_FAILED",
-            "Assign one value to each row of the finding.")
-    require(isinstance(added, list) and all(
-        isinstance(a, dict) and a.get("status") in RESULTS and a.get("scope", "step") in grader.SCOPES for a in added),
-        "VALIDATION_FAILED", "An added row is a rule result: all satisfied, not satisfied, information missing or "
-                             "not applicable.")
-    chosen = [*values, *(a.get("value") for a in added), otherwise]
-    require(all(v in allowed for v in chosen), "VALIDATION_FAILED",
-            f"Assign the Setup brief's values only: {', '.join(allowed)}.")
-    unused = [v for v in allowed if v not in chosen]
-    require(not unused, "VALIDATION_FAILED",
-            f"Every value the Setup brief lists must be assigned to a result; not yet: {', '.join(unused)}. "
-            "If a value fits no result, send it back to Setup.")
-    for row, value in zip(finding["rules"], values, strict=True):
-        row["value"] = value
-    for a in added:
-        finding["rules"].append({"when": [{"status": a["status"], "scope": a.get("scope", "step")}],
-                                 "value": a["value"]})
-    finding["otherwise"] = otherwise
-    at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    who = {"by": ctx.actor.name, "by_id": ctx.actor.id, "at": at}
-    finding["assigned"] = [{"row": i, "value": r["value"], **who} for i, r in enumerate(finding["rules"])] + [
-        {"row": "otherwise", "value": otherwise, **who}]
-    problems = grader.check_plan(plan, set(_intake(state["library"]).all_keys), _intake(state["library"]).catalog)
-    require(not problems, "VALIDATION_FAILED", "; ".join(problems[:3]))
-    made = _insert_plan(ctx, project, state["library"]["id"], plan, "finding")
-    audit(ctx.c, ctx.ws, ctx.actor, "zen_plan.finding", project,
-          details={"step": step["key"], "version": made["version"], "added_rows": len(added)})
-    return {"id": str(made["id"]), "version": made["version"]}
 
 
 # --- "Send back to Setup": pushed to Authoring (owner, 20 Dec) -------------------------------------------------
@@ -1865,58 +1583,24 @@ def _environment_rows(trace):
 
 
 def grade_episode(intake, plan, fmap, case, records_by_step, trace, run_zen, *, judge=None, efficiency=None,
-                  critical_failures=(), labels_document=None, answer=None, rule_traces=None, calibrated_steps=None,
-                  pinned_case_facts=None):
-    """Grade one finished episode: expected from the tables on the case facts (plus the run's own evidence),
-    then the agent's records item by item, rolled up by grade_v4_case. A rule whose facts have no source in the
-    fact map is not scored. The optional grading-only JSON document uses
-    {"cases": {case_id: {"labels": {fact_id: {"value": value}}}}}.
-
-    With the case's pinned answer (adi.case-answer.v1) the episode is graded from its rule traces instead
-    (trace_grade): the case rules are not run again."""
+                  critical_failures=(), answer=None, rule_traces=None, calibrated_steps=None, pinned_case_facts=None):
+    """Grade a finished episode against its pinned answer and rule traces."""
+    require(answer is not None, "CONTENT_BLOCKED", "The episode has no pinned library answer and rule traces.")
     excluded = known_gap_rules(intake, fmap)
-    if answer is not None:
-        # A previously pinned answer may have scored one of these rules. Keep its original scoring.
-        for row in answer["rules"] + answer.get("guidance_rules", []):
-            excluded.pop(row["rule"], None)
+    for row in answer["rules"] + answer.get("guidance_rules", []):
+        excluded.pop(row["rule"], None)
     gaps = [
         {"step": str(step["key"]), "rule": key, "reason": f"not scored: {fact} has no bank source ({reason})"}
         for step in plan["steps"]
         for key in dict.fromkeys(step.get("rules", []))
         for fact, reason in excluded.get(key, {}).items()
     ]
-    if answer is not None:
-        rolled = _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen, answer, rule_traces,
-                                    judge=judge, efficiency=efficiency, critical_failures=critical_failures,
-                                    excluded={(g["step"], g["rule"]) for g in gaps},
-                                    calibrated_steps=calibrated_steps, pinned_case_facts=pinned_case_facts)
-        if gaps:
-            rolled.setdefault("rules_not_scored", []).extend(gaps)
-        return rolled
-    rules = {r.key: r for r in intake.rules}
-    entries = fmap.get("facts") or {}
-    episode_entries = {k: v for k, v in entries.items()
-                       if (intake.catalog.get(k) or {}).get("availability") == "episode_evidence"}
-    case_map = {**fmap, "facts": {k: v for k, v in entries.items() if k not in episode_entries}}
-    item = _case_inputs(intake, case_map, [case], getattr(run_zen, "expressions", None),
-                        rule_status_facts(intake, plan, fmap, run_zen, _unmapped(intake, plan, fmap)), run_zen=run_zen,
-                        labels_document=labels_document)[0]
-    env_rows = _environment_rows(trace)
-    episode = facts.episode_facts(fmap, intake.catalog, records_by_step, trace, env_rows=env_rows,
-                                  case_facts=item["facts"])
-    context = {**env_rows, "trace": trace or {}, "steps": records_by_step or {},
-               "records": {**case["records"], **env_rows}}
-    run_item = {"facts": {**item["facts"], **episode}, "context": context}
-    facts.resolve({**fmap, "facts": episode_entries},
-                  intake.catalog, [run_item], evaluate=getattr(run_zen, "expressions", None))
-    item["episode"] = {k: v for k, v in run_item["facts"].items() if k in episode_entries}
-    exp = grader.expected(plan, rules, intake.catalog, [item], run_zen, many=intake.many,
-                          unmapped=set(_unmapped(intake, plan, fmap)), excluded=excluded)[case["case_id"]]
-    rolled = grader.grade_case(plan, rules, exp, records_by_step, judge=judge, efficiency=efficiency,
-                               case_kind=case["case_kind"], critical_failures=critical_failures, env_rows=env_rows)
-    rolled["expected"] = exp
+    rolled = _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen, answer, rule_traces,
+                                judge=judge, efficiency=efficiency, critical_failures=critical_failures,
+                                excluded={(g["step"], g["rule"]) for g in gaps},
+                                calibrated_steps=calibrated_steps, pinned_case_facts=pinned_case_facts)
     if gaps:
-        rolled["rules_not_scored"] = gaps
+        rolled.setdefault("rules_not_scored", []).extend(gaps)
     return rolled
 
 
@@ -1992,29 +1676,6 @@ def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen
         rolled["rules_not_scored"] = deferred
     rolled["graded_by"] = trace_grade.SCHEMA
     return rolled
-
-
-def _grade(ctx, project, body, run_zen):
-    """Grade one agent record set for one case (a check by hand; suite runs use episode_grading)."""
-    from anvil.rlgym.judge import families
-
-    state = _ready_state(ctx, project)
-    case = body.get("case")
-    require(isinstance(case, dict) and isinstance(case.get("records"), dict), "VALIDATION_FAILED",
-            "Send the case and its bank records.")
-    from anvil.rlgym.suite_runs.service import MOCK_JUDGES, judge_clients
-
-    intake = _intake(state["library"])
-    agent_family = body.get("agent_family")
-    # Judged parts go through the LLM-judge path to the judge of the other family (the mock judge: no live call).
-    judge = library_judge(ctx.c, ctx.ws, project, state["plan"]["plan"], agent_family, judge_clients(), MOCK_JUDGES,
-                          run_ref={"manual": True, "case_id": case["case_id"]}) if agent_family else None
-    rolled = grade_episode(intake, state["plan"]["plan"], state["fact_map"]["fact_map"], case,
-                           body.get("records") or {}, body.get("trace") or {}, run_zen,
-                           efficiency=body.get("efficiency"), judge=judge)
-    rolled["judge_family"] = families.judge_family_for(agent_family) if agent_family else None
-    return {"id": _store_grading(ctx, project, state["plan"]["id"], state["fact_map"]["id"], case["case_id"],
-                                 body.get("episode_ref"), rolled), **rolled}
 
 
 def _store_grading(ctx, project, plan_id, fact_map_id, case_id, episode_ref, rolled, version=1):
@@ -2216,6 +1877,16 @@ def read_run_case(c, ws, suite_version_id, bridge, generation, scope):
     return run_facts.load(bridge, generation, scope, fmap, intake.catalog, needed_facts(intake, plan["plan"], fmap))
 
 
+def pinned_safety_answer(c, ws, pins, pin, case_id):
+    from anvil.rlgym.catalog import dataset_proof
+    from anvil.rlgym.suite_runs.safety import safety_case
+
+    pinned = safety_case(pins.get("trust_and_safety"), case_id)
+    if pinned:
+        return dataset_proof.safety_answer(c, ws, pinned, plan_id=pin["plan_id"], fact_map_id=pin["fact_map_id"])
+    return {}
+
+
 def pinned_answer(ctx, run, pin, episode, transcript):
     """The case's answer and the episode's rule traces, when the episode kept traces (rule.run) and the suite's
     check receipt saved an answer for the case; else (None, None) and the episode is graded as before. Traces are
@@ -2228,22 +1899,23 @@ def pinned_answer(ctx, run, pin, episode, transcript):
         traces = list(traces.values())
     if not isinstance(traces, list) or not pin.get("check_receipt"):
         return None, None
-    answer = answers.load(ctx.c, ctx.ws, run["project_id"], pin["check_receipt"], episode["case_id"])
+    private = pinned_safety_answer(ctx.c, ctx.ws, run["pins"], pin, episode["case_id"]) \
+        if episode.get("kind") == "safety" else {}
+    answer = private.get("answer") or answers.load(
+        ctx.c, ctx.ws, run["project_id"], pin["check_receipt"], episode["case_id"],
+    )
     return (answer, traces) if answer is not None else (None, None)
 
 
 def run_result(ctx, run, episode, transcript, base, agent_family, clients, configured, *, version=1, run_zen=None,
-               load_case=None, deterministic_only=False):
+               deterministic_only=False):
     """Grade a played episode from the bank's library with the eval plan and fact map the run's suite pinned, keep it,
     and return the run's official result. `base` is the eval set's own result: its critical failures stand (a case
     with one scores zero); an errored episode keeps `base`. None when the suite is not graded from the library."""
     pin = library_pin(ctx.c, ctx.ws, run["suite_version_id"])
     if pin is None or base.get("error"):
         return None
-    from anvil.rlgym.catalog import bank_snapshot, case_scope
-    from anvil.rlgym.catalog.datasets import snapshot_pin
-    from anvil.rlgym.suite_runs.safety import safety_case
-    from anvil.rlgym.zen_grading import readiness, run_facts, trace_grade
+    from anvil.rlgym.zen_grading import readiness, trace_grade
 
     pins = run["pins"]
     plan_row = _by_id(ctx.c, ctx.ws, "zen_plans", pin["plan_id"])
@@ -2251,35 +1923,8 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
     fmap = _by_id(ctx.c, ctx.ws, "zen_fact_maps", pin["fact_map_id"])
     answer, rule_traces = pinned_answer(ctx, run, pin, episode, transcript)
     judge_pins = (run.get("judge") or {}).get("library_versions", {}) if readiness.is_derived(pins) else None
-    if judge_pins is not None:
-        require(answer is not None, "CONTENT_BLOCKED", "The episode has no pinned library answer and rule traces.")
+    require(answer is not None, "CONTENT_BLOCKED", "The episode has no pinned library answer and rule traces.")
     case = {"case_id": episode["case_id"], "case_kind": episode["case_kind"]}
-    labels = None
-    if answer is None:
-        safety_pin = (safety_case(pins.get("trust_and_safety"), episode["case_id"])
-                      if episode.get("kind") == "safety" else None)
-        bank = bank_snapshot.episode_bank(pins.get("bank") or {}, safety_pin)
-        labels = bank_snapshot.verify(bank, grading=True)
-        pinned_case = safety_pin or next(
-            (case for case in pins.get("cases", []) if case["case_id"] == episode["case_id"]), None,
-        )
-        require(pinned_case is not None or load_case is not None, "CONTENT_BLOCKED",
-                "This episode has no pinned case for fact grading")
-        pinned_case = pinned_case or {"case_id": episode["case_id"], "case_kind": episode["case_kind"]}
-        if snapshot_pin(bank):
-            scope = case_scope.for_case(ctx.c, ctx.ws, pins, pinned_case, pins["_template"])
-            require(isinstance((transcript or {}).get("scoped_case_records"), dict),
-                    "CONTENT_BLOCKED", "This episode has no sealed fact records from its restored bank")
-            case = {"case_id": episode["case_id"], "case_kind": episode["case_kind"],
-                    "records": run_facts.project_records(transcript["scoped_case_records"], scope)}
-            transcript = {**transcript, "scoped_case_records": case["records"]}
-        elif load_case is None:
-            case_scope.requires_scoped_service(ctx.c, ctx.ws, pins, pinned_case)
-            scope = case_scope.fields(pins["_template"])
-            case = _bank_case(bank["release_id"], pinned_case, bank.get("revision"))
-            case["records"] = run_facts.project_records(case["records"], scope, collections=True)
-        else:
-            case = load_case({**pinned_case, "case_kind": episode["case_kind"]})
     judge = None
     if not deterministic_only:
         settled = {(r["step"], r["rule_key"]): r["met"] for r in ctx.c.execute(
@@ -2290,16 +1935,19 @@ def run_result(ctx, run, episode, transcript, base, agent_family, clients, confi
                                        "case_id": episode["case_id"]}, settled=settled, pinned=judge_pins)
     intake = _intake(lib)
     case_values = None
-    if answer is not None and trace_grade.RUN_FACT_SOURCES.keys() & needed_facts(intake, plan_row["plan"], fmap["fact_map"]):
-        receipt = _by_id(ctx.c, ctx.ws, "zen_check_receipts", pin["check_receipt"])["receipt"]
-        require(jcs_sha256(receipt) == pin["sha256"], "HASH_MISMATCH",
-                "The suite's case facts failed verification.")
-        case_values = receipt["expected"][episode["case_id"]]["facts"]
+    if trace_grade.RUN_FACT_SOURCES.keys() & needed_facts(intake, plan_row["plan"], fmap["fact_map"]):
+        if episode.get("kind") == "safety":
+            case_values = pinned_safety_answer(ctx.c, ctx.ws, pins, pin, case["case_id"]).get("facts")
+        if case_values is None:
+            receipt = _by_id(ctx.c, ctx.ws, "zen_check_receipts", pin["check_receipt"])["receipt"]
+            require(jcs_sha256(receipt) == pin["sha256"], "HASH_MISMATCH",
+                    "The suite's case facts failed verification.")
+            case_values = receipt["expected"][episode["case_id"]]["facts"]
     rolled = grade_episode(intake, plan_row["plan"], fmap["fact_map"], case, step_records(transcript),
                            transcript or {}, run_zen or zen_runner(), judge=judge,
                            efficiency=(transcript or {}).get("efficiency") or {},
                            critical_failures=(base.get("outcome") or {}).get("critical_failures") or [],
-                           labels_document=labels, answer=answer, rule_traces=rule_traces,
+                           answer=answer, rule_traces=rule_traces,
                            pinned_case_facts=case_values,
                            calibrated_steps=set(judge_pins) if judge_pins is not None else None)
     rolled["judge_family"] = None
@@ -2316,39 +1964,40 @@ def step_records(observation):
     return {str(step): value for step, value in outputs.items() if isinstance(value, dict)}
 
 
-def episode_grading(ctx, run_id, episode_id, *, run_zen=None, load_case=None):
+def episode_grading(ctx, run_id, episode_id):
     """Runs -> run -> case: the grader's result per step and rule against the agent's record, graded with the eval
     plan and fact map the run's suite pinned. SME review opens this page. The grading is written when the run is
-    graded (the run's official result); a case of a run graded before that is graded once, never twice."""
-    from anvil.rlgym.suite_runs import service as suite_runs
-
+    graded (the run's official result)."""
     ctx.actor.require_person()  # read-only: any member may open it, as SME review does
-    run = ctx.c.execute("SELECT * FROM results.v4_runs WHERE workspace_id=%s AND id=%s", (ctx.ws, run_id)).fetchone()
+    from anvil.rlgym.zen_grading import readiness
+
+    run = ctx.c.execute(
+        """SELECT r.*,p.state AS project_state FROM results.v4_runs r
+           JOIN projects.projects p USING (workspace_id, project_id) WHERE r.workspace_id=%s AND r.id=%s""",
+        (ctx.ws, run_id),
+    ).fetchone()
     require(run, "NOT_FOUND", "No such run")
     episode = ctx.c.execute("SELECT * FROM results.v4_episodes WHERE run_id=%s AND id=%s AND kind='case'",
                             (run["id"], episode_id)).fetchone()
     require(episode, "NOT_FOUND", "No such case in this run")
+    view = {"run": {"id": str(run["id"]), "number": run["number"]}, "case_id": episode["case_id"],
+            "case_kind": episode["case_kind"],
+            "archived": run["project_state"] == "archived" or not readiness.is_derived(run["pins"])}
     pin = library_pin(ctx.c, ctx.ws, run["suite_version_id"])
+    if view["archived"] and not pin:
+        return view
     require(pin, "NOT_FOUND", "This run's suite is not graded from the bank's library.")
     plan_row = _by_id(ctx.c, ctx.ws, "zen_plans", pin["plan_id"])
 
-    def kept():
-        return ctx.c.execute(
-            """SELECT * FROM catalog.zen_gradings WHERE workspace_id=%s AND episode_ref=%s AND plan_id=%s
-                 AND fact_map_id=%s ORDER BY grading_version DESC LIMIT 1""",
-            (ctx.ws, str(episode["id"]), pin["plan_id"], pin["fact_map_id"])).fetchone()
-
-    row = kept()
-    if row is None:
-        require(episode["state"] == "played", "CONFLICT", "This case has not been played yet.")
-        # A read never makes a paid call: a live run's case is graded only by its worker or a confirmed re-score.
-        require(not suite_runs.live.is_live(run), "CONFLICT", "This case is not graded yet.")
-        clients, configured = suite_runs.judges(run)
-        run_result(ctx, run, episode, episode["observation"] or {}, {"outcome": {}}, suite_runs.live.agent_family(run),
-                   clients, configured, run_zen=run_zen, load_case=load_case)
-        row = kept()
-    return {"run": {"id": str(run["id"]), "number": run["number"]}, "case_id": episode["case_id"],
-            "case_kind": episode["case_kind"], "plan_version": plan_row["version"], "plan": plan_row["plan"],
+    row = ctx.c.execute(
+        """SELECT * FROM catalog.zen_gradings WHERE workspace_id=%s AND episode_ref=%s AND plan_id=%s
+            AND fact_map_id=%s ORDER BY grading_version DESC LIMIT 1""",
+        (ctx.ws, str(episode["id"]), pin["plan_id"], pin["fact_map_id"]),
+    ).fetchone()
+    if view["archived"] and not row:
+        return view
+    require(row, "CONFLICT", "This case has no stored grade.")
+    return {**view, "plan_version": plan_row["version"], "plan": plan_row["plan"],
             "result": row["result"], "grading_version": row["grading_version"]}
 
 

@@ -1,12 +1,10 @@
-from copy import deepcopy
-from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
 import pytest
 from test_req_v4_rule_bank import decision, draft
 
-from anvil.rlgym.catalog import dataset_proof, rule_bank_check, rule_studio
+from anvil.rlgym.catalog import rule_bank_check, rule_studio
 from anvil.rlgym.common import GymError
 
 KINDS = ["review"]
@@ -92,40 +90,6 @@ def scope_draft(code):
     return {**draft(jdm), "examples": examples}
 
 
-def test_req_i4_d88_old_approval_is_blocked_for_readiness_and_can_retry(monkeypatch):
-    row = {"reference": "scope", "case_kinds": KINDS, "source": {"text_sha256": "digest"}}
-    receipt = {"passed": True, "engine": ENGINE["image"]}
-    latest = {
-        "id": uuid4(), "approved_by": "Original reviewer", "draft": scope_draft("NB-US"),
-        "receipt": receipt, "decision_sha256": "old-decision",
-    }
-    ctx = SimpleNamespace(c=None, ws=uuid4())
-    original = deepcopy(latest)
-    monkeypatch.setattr(rule_studio.eval_readiness, "_project", lambda *_: SCOPE)
-    monkeypatch.setattr(rule_studio.datasets, "project_pin", lambda *_: SCOPE)
-    monkeypatch.setattr(rule_studio, "source_rows", lambda *_: ("export", [deepcopy(row)]))
-    monkeypatch.setattr(rule_studio, "_selected", lambda *_: ("export", row, latest))
-    monkeypatch.setattr(rule_studio, "_active", lambda *_: None)
-    monkeypatch.setattr(rule_studio, "_latest", lambda *_: latest)
-    monkeypatch.setattr(rule_studio, "latest_approval", lambda *_, **__: latest)
-    monkeypatch.setattr(rule_studio, "bank_shape", lambda *_, **__: SHAPE)
-    monkeypatch.setattr(rule_studio, "require_writable_project", lambda *_: None)
-    monkeypatch.setattr(rule_studio, "_enqueue", lambda *args, **_: args[-2])
-    monkeypatch.setattr(rule_bank_check, "read", lambda *_, **__: BANK)
-    monkeypatch.setattr(rule_studio.rule_studio_zen, "engine", lambda: ENGINE)
-    monkeypatch.setattr(rule_studio.rule_studio_zen, "run", evaluate([{"accept": False}] * 30))
-    result, = rule_studio.status(ctx, "project")["rules"]
-    assert result["status"] == "Blocked"
-    assert result["revision"]["approved_by"] == "Original reviewer"
-    assert result["gap"].startswith('This value never occurs in the bank: "NB-US"')
-    with pytest.raises(GymError, match=result["gap"]):
-        rule_studio.act(ctx, "project", "approve", {}, "approval")
-    assert rule_studio.act(ctx, "project", "convert", {}, "retry") == "convert"
-
-    monkeypatch.setattr(rule_studio, "registered", lambda *_: (latest["draft"]["jdm"], ENGINE))
-    _, approved, gaps, _ = dataset_proof.rules(ctx, "project")
-    assert approved == {} and gaps == {"scope": result["gap"]}
-    assert latest == original
 
 
 def test_req_i5_d88_conversion_sends_only_value_sets_and_saves_real_case_summary(monkeypatch):

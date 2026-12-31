@@ -135,13 +135,14 @@ def test_live_grading_uses_the_pinned_decision_and_typed_case_facts(monkeypatch,
     verify = Mock(side_effect=AssertionError("Pinned grading reread the snapshot"))
     load_case = Mock(side_effect=AssertionError("Pinned grading reread the case"))
     monkeypatch.setattr(bank_snapshot, "verify", verify)
+    monkeypatch.setattr(service, "_bank_case", load_case)
     connection = Rows(ans)
     run = {"project_id": "project", "suite_version_id": "suite", "pins": {}}
     episode = {"id": "episode", "case_id": "C", "case_kind": "adult"}
     result = service.run_result(ctx_for(connection), run, episode,
                                 {**trace, "outputs": records, "rule_traces": traces},
                                 {"outcome": {}}, None, {}, {}, deterministic_only=True,
-                                run_zen=NoZen(), load_case=load_case)
+                                run_zen=NoZen())
     rows = {e["rule"]: e["right"] for e in result["rows"][1]["trace_grade"]["episode_rules"]}
     assert (rows["R-DECISION@1"], rows["R-RECORD@1"]) == expected
     assert connection.reads == 1
@@ -278,7 +279,7 @@ def test_pinned_answer_with_a_wrong_digest_is_refused():
         )
 
 
-def test_episode_without_traces_is_graded_as_before():
+def test_episode_without_traces_does_not_load_the_answer():
     connection = Rows({})
     got = service.pinned_answer(
         ctx_for(connection), {"project_id": "p"}, {"check_receipt": "r"}, {"case_id": "C"}, {}

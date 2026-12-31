@@ -1,9 +1,8 @@
 """Private, revision-bound checks for labelled cases and scenario review."""
 
-from psycopg.types.json import Jsonb
 
 from anvil.rlgym.catalog import bank_snapshot, datasets, tenant_scan
-from anvil.rlgym.common import audit, require
+from anvil.rlgym.common import require
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.zen_grading import compiler, facts, predicate
 
@@ -243,37 +242,3 @@ def report(ctx, project, plan_id, plan, intake, dataset_id, run_zen):
             "The snapshot repeats a labelled case across files.")
     catalog, variations = _scenarios(files, rules, model, run_zen, truth=truth)
     return {"labelled_cases": labels, "catalog": catalog, "variations": variations}
-
-
-def refresh(ctx, project, plan_row, intake, dataset_id, run_zen):
-    result = report(ctx, project, plan_row["id"], plan_row["plan"], intake, dataset_id, run_zen)
-    if result:
-        ctx.c.execute(
-            """INSERT INTO catalog.zen_private_case_checks
-               (workspace_id, project_id, plan_id, dataset_version_id, report)
-               VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
-            (ctx.ws, project, plan_row["id"], dataset_id, Jsonb(result)),
-        )
-    return result
-
-
-def decisions(ctx, project, plan_id, dataset_id):
-    rows = ctx.c.execute(
-        """SELECT variation_id, decision, actor_name FROM catalog.zen_scenario_reviews
-           WHERE workspace_id=%s AND project_id=%s AND plan_id=%s AND dataset_version_id=%s""",
-        (ctx.ws, project, plan_id, dataset_id),
-    ).fetchall()
-    return {row["variation_id"]: {"decision": row["decision"], "by": row["actor_name"]} for row in rows}
-
-
-def decide(ctx, project, plan_id, dataset_id, variation_id, decision):
-    row = ctx.c.execute(
-        """INSERT INTO catalog.zen_scenario_reviews
-           (workspace_id, project_id, plan_id, dataset_version_id, variation_id, decision, actor_id, actor_name)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING variation_id""",
-        (ctx.ws, project, plan_id, dataset_id, variation_id, decision, ctx.actor.id, ctx.actor.name),
-    ).fetchone()
-    require(row, "CONFLICT", "This variation already has a review decision.")
-    audit(ctx.c, ctx.ws, ctx.actor, "zen_scenario.review", project,
-          details={"dataset_version_id": dataset_id, "plan_id": str(plan_id), "decision": decision})
-    return {"decision": decision}

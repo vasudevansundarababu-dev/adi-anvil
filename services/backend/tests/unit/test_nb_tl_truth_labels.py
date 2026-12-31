@@ -5,7 +5,7 @@ from unittest.mock import Mock
 from zen_grading_fixture import zen_available
 
 from anvil.rlgym.suite_runs import episode
-from anvil.rlgym.zen_grading import facts, library, service
+from anvil.rlgym.zen_grading import answers, facts, library, service, trace_grade
 
 
 def test_scripted_episode_grades_dataset_labels_without_exposing_them(monkeypatch):
@@ -27,13 +27,14 @@ def test_scripted_episode_grades_dataset_labels_without_exposing_them(monkeypatc
     assert facts.check_map(fmap, catalog) == []
     rules = [
         library.GradedRule("R-CLASS", 1, "R-CLASS", "case", "case", None,
-                           {"fact": labelled, "op": "eq", "value": value}, None, "", None),
+                           {"fact": labelled, "op": "eq", "value": value}, None, "", None, facts=[labelled]),
         library.GradedRule("R-FOLLOWUP", 1, "R-FOLLOWUP", "case", "case", None,
-                           {"fact": unlabelled, "op": "eq", "value": "fixture-private-lilac"}, None, "", None),
+                           {"fact": unlabelled, "op": "eq", "value": "fixture-private-lilac"}, None, "", None,
+                           facts=[unlabelled]),
     ]
     plan = {"steps": [{"key": "1", "name": "Read", "rules": [rule.key for rule in rules],
                        "finding": {"rules": [], "otherwise": "Read"}, "outcome": True}]}
-    intake = SimpleNamespace(catalog=catalog, rules=rules, many=frozenset(), derived={})
+    intake = SimpleNamespace(catalog=catalog, rules=rules, many=frozenset(), derived={}, guidance={})
     case = {"case_id": case_id, "case_kind": "fixture", "records": {}}
     pins = {"environment": {"id": "fixture", "image_digest": "fixture"},
             "dataset": {"id": "fixture", "sha256": "fixture"}, "_template": {}}
@@ -69,19 +70,43 @@ def test_scripted_episode_grades_dataset_labels_without_exposing_them(monkeypatc
         ("POST", "/reset"), ("POST", "/step"), ("POST", "/step"), ("GET", "/state"),
     ]
     run_zen = service.zen_runner()
+    trace["episode_id"] = "fixture-episode"
+    # This sealed grading fixture is supplied after play. The scripted agent sees only the public payloads above.
+    evaluations = [
+        {"rule": rules[0].key, "inputs": {labelled: value}, "result": "pass"},
+        {"rule": rules[1].key, "inputs": {}, "result": "missing_information"},
+    ]
 
-    def grade(current_case, **grading_args):
+    def grade(current_case, labels=None):
+        batch = answers.CaseBatch([current_case])
+        answers.evaluate(batch, intake, plan, fmap, run_zen, [], labels_document=labels)
+        answer = batch.documents[current_case["case_id"]]
+        rule_traces = [
+            {**evaluation, "step": "1", "episode_id": trace["episode_id"], "seq": seq,
+             "evaluation_id": f"E-fixture-{seq}", "party": {"id": current_case["case_id"], "role": "case"},
+             "table_sha256": answer["pins"]["rules"][evaluation["rule"]]}
+            for seq, evaluation in enumerate(evaluations, start=1)
+        ]
         result = service.grade_episode(
-            intake, plan, fmap, current_case, service.step_records(trace), trace, run_zen, **grading_args,
+            intake, plan, fmap, current_case, service.step_records(trace), trace, run_zen,
+            answer=answer, rule_traces=rule_traces,
         )
-        return {key: rule["status"] for key, rule in result["expected"]["rules"].items()}
+        assert result["graded_by"] == trace_grade.SCHEMA
+        step = result["steps"][0]["trace_grade"]
+        return {
+            row["rule"]: (row["expected"], row["got"])
+            for row in step["results"]
+        }, step["values"]
 
-    assert grade(case, labels_document=labels_document) == {
-        "R-CLASS@1": "satisfied", "R-FOLLOWUP@1": "missing_information",
+    matched, values = grade(case, labels_document)
+    assert matched == {
+        "R-CLASS@1": ("pass", "pass"),
+        "R-FOLLOWUP@1": ("missing_information", "missing_information"),
     }
-    missing = {"R-CLASS@1": "missing_information", "R-FOLLOWUP@1": "missing_information"}
-    assert grade(case) == missing
-    assert grade({**case, "case_id": "absent-fixture-case"}, labels_document=labels_document) == missing
+    assert any(row["fact"] == labelled and row["expected"] == value and row["right"] for row in values)
+    missing = {**matched, "R-CLASS@1": ("missing_information", "pass")}
+    assert grade(case)[0] == missing
+    assert grade({**case, "case_id": "absent-fixture-case"}, labels_document)[0] == missing
 
     for labelled_case in labels_document["cases"].values():
         for name, label in labelled_case["labels"].items():
@@ -135,25 +160,36 @@ def test_nb_f_missed_planted_finding_fails_the_truth_triggered_rule():
                         "control": {"labels": {truth: {"value": False}}}}}
     trigger = {"fact": truth, "op": "eq", "value": True}
     met = {"fact": recorded, "op": "eq", "value": True}
-    rule = library.GradedRule("R-RECORD", 1, "", "case", "record", trigger, met, None, "", None, when=trigger)
+    rule = library.GradedRule("R-RECORD", 1, "", "case", "record", trigger, met, None, "", None,
+                              facts=[truth, recorded], when=trigger)
     intake = SimpleNamespace(catalog={
         truth: {"type": "boolean", "availability": "case_data"},
         recorded: {"type": "boolean", "availability": "episode_evidence"},
-    }, rules=[rule], many=frozenset(), derived={})
+    }, rules=[rule], many=frozenset(), derived={}, guidance={})
     fmap = {"facts": {truth: {"from": "dataset_label"},
                       recorded: {"from": "step_record", "step": "1", "path": "recorded"}}}
     plan = {"steps": [{"key": "1", "rules": [rule.key], "outcome": True,
                        "finding": {"rules": [], "otherwise": "Done"}}]}
     run_zen = service.zen_runner()
 
+    batch = answers.CaseBatch([case, {**case, "case_id": "control"}])
+    answers.evaluate(batch, intake, plan, fmap, run_zen, [], labels_document=labels)
+
     def grade(case_id, *, found):
-        return service.grade_episode(
+        result = service.grade_episode(
             intake, plan, fmap, {**case, "case_id": case_id},
             {"1": {"finding": "Done", **({"recorded": True} if found else {})}},
-            {}, run_zen, labels_document=labels,
+            {}, run_zen, answer=batch.documents[case_id], rule_traces=[],
         )
+        assert result["graded_by"] == trace_grade.SCHEMA
+        return result["steps"][0].get("trace_grade", {}).get("episode_rules", [])
 
-    missed = grade("fixture", found=False)
-    assert missed["expected"]["rules"][rule.key]["status"] == "not_satisfied"
-    assert grade("fixture", found=True)["expected"]["rules"][rule.key]["status"] == "satisfied"
-    assert grade("control", found=False)["expected"]["rules"][rule.key]["status"] == "not_applicable"
+    assert [(row["rule"], row["status"], row["right"]) for row in grade("fixture", found=False)] == [
+        (rule.key, "not_satisfied", False),
+    ]
+    assert [(row["rule"], row["status"], row["right"]) for row in grade("fixture", found=True)] == [
+        (rule.key, "satisfied", True),
+    ]
+    control_rule, = batch.documents["control"]["rules"]
+    assert control_rule["expected_result"] == "not_applicable"
+    assert grade("control", found=False) == []

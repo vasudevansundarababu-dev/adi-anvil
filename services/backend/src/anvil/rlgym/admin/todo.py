@@ -71,7 +71,7 @@ def backfill_arrived(c, ws):
 
     arrivals = c.execute(
         """SELECT project_id,name,config->'v4_arrival' AS pin FROM projects.projects p
-           WHERE workspace_id=%s AND config ? 'v4_arrival'
+           WHERE workspace_id=%s AND state<>'archived' AND config ? 'v4_arrival'
              AND NOT EXISTS (SELECT 1 FROM admin.notifications n
                 WHERE n.workspace_id=p.workspace_id AND n.project_id=p.project_id
                   AND n.kind='v4_environment')""",

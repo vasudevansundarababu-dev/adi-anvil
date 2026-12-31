@@ -1,10 +1,7 @@
 """Rule Studio reads the confirmed Setup from the arrived export and versions decisions by exact text."""
 
 import logging
-import os
 import re
-import threading
-import time
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -850,23 +847,6 @@ def tick():
             return
 
 
-def start():
-    global _started
-    if _started or os.environ.get("RLGYM_V2") != "1":
-        return
-    _started = True
-
-    def loop():
-        while True:
-            try:
-                tick()
-            except Exception as error:
-                log.warning("Rule Studio worker failed: %s", type(error).__name__)
-            time.sleep(2)
-
-    threading.Thread(target=loop, name="rlgym-rule-studio", daemon=True).start()
-
-
 def _registered(c, ws, draft_id, text_sha256, decision_sha256):
     pin = c.execute(
         """SELECT d.draft,d.receipt,d.receipt_sha256,d.decision_sha256,r.decision_sha256 AS registered_sha256
@@ -900,75 +880,6 @@ def registered(c, ws, draft_id, text_sha256, decision_sha256):
     return draft["jdm"], manifest
 
 
-def qualify_suite(ctx, project, kind, dataset_sha256, cases, *, invoke=None):
-    """Check a suite's complete, pinned vector set before it can use a candidate or reused rule.
-
-    The suite supplies the already selected cases and the independently established facts and
-    expected results. Only counts and identifiers leave the suite's private check receipt.
-    """
-    pin = eval_readiness._project(ctx, project)
-    export, rows = source_rows(ctx, project, pin["export_sha256"])
-    source = next((row.get("source") for row in rows if row["reference"] == kind), None)
-    require(source, "CONFLICT", "The suite has no confirmed text for this rule.")
-    digest = source["text_sha256"]
-    ctx.c.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-        (f"rule-studio:{ctx.ws}:{digest}",),
-    )
-    latest = _latest(ctx.c, ctx.ws, digest, project, export)
-    require(not _active(ctx.c, ctx.ws, digest), "CONFLICT", "Wait for the ongoing rule checks.")
-    require(
-        latest and latest["receipt"]["passed"], "CONFLICT", "Convert the rule before suite checks."
-    )
-    shape = bank_shape(ctx, project, pin)
-    inputs = latest["receipt"].get("rule_inputs", {})
-    gap = binding_gap(latest["draft"], rule_chain.input_shape(shape, inputs))
-    require(not gap, "CONFLICT", gap)
-    rule = next(row for row in rows if row["reference"] == kind)
-    real = bank_checks(ctx, pin, shape, project=project)(latest, rule["case_kinds"])
-    require(real["passed"], "CONFLICT", real["reason"])
-    require(
-        cases and len({row["name"] for row in cases}) == len(cases),
-        "VALIDATION_FAILED",
-        "Suite verification requires one vector per selected case.",
-    )
-    case_sha = jcs_sha256(cases)
-    keys = (ctx.ws, project, export, dataset_sha256)
-    existing = ctx.c.execute(
-        """SELECT r.draft_id,r.cases_sha256,r.receipt,r.receipt_sha256
-           FROM catalog.rule_studio_suite_receipts r JOIN catalog.rule_studio_drafts d ON d.id=r.draft_id
-           WHERE r.workspace_id=%s AND r.project_id=%s AND r.export_id=%s AND r.dataset_sha256=%s
-             AND d.rule_sha256=%s
-           ORDER BY r.created_at DESC,r.draft_id DESC LIMIT 1""",
-        (*keys, digest),
-    ).fetchone()
-    if existing:
-        require(
-            existing["cases_sha256"] == case_sha,
-            "HASH_MISMATCH",
-            "The suite cases changed under the same pin.",
-        )
-        if existing["draft_id"] == latest["id"]:
-            return existing
-    jdm = latest["draft"]["jdm"]
-    manifest = rule_studio_zen.engine()
-    require(
-        jcs_sha256(jdm) == latest["decision_sha256"]
-        and latest["receipt"]["engine"] == manifest["image"],
-        "HASH_MISMATCH",
-        "The decision or ZEN image differs from the qualified draft.",
-    )
-    return _save_suite_proof(
-        ctx.c,
-        (*keys[:3], latest["id"], dataset_sha256),
-        _suite_inputs(ctx.c, ctx.ws, inputs, cases, invoke=invoke),
-        case_sha,
-        latest["decision_sha256"],
-        manifest,
-        jdm,
-        invoke=invoke,
-        vectors=cases,
-    )
 
 
 def _save_suite_proof(c, keys, cases, case_sha, decision_sha, manifest, jdm, *, invoke=None, vectors=None):

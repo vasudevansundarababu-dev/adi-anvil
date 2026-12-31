@@ -215,8 +215,6 @@ app.include_router(rlgym_suite_routes())
 
 from anvil.rlgym.actions import start_action_runner  # noqa: E402
 from anvil.rlgym.runs.routes import routes as rlgym_run_routes  # noqa: E402
-from anvil.rlgym.runs.worker import start_runner  # noqa: E402
-from anvil.rlgym.verification.jobs import start_verification_runner  # noqa: E402
 
 app.include_router(rlgym_run_routes())
 
@@ -246,7 +244,7 @@ async def gym_error(request, exc):
 
 @app.on_event("startup")
 def rlgym_startup():
-    from anvil.rlgym.catalog import environment_readiness, registry, rule_studio
+    from anvil.rlgym.catalog import environment_readiness, registry
     from anvil.rlgym.projects import arrivals
     from anvil.rlgym.results import jobs as report_jobs
 
@@ -254,12 +252,9 @@ def rlgym_startup():
     arrivals.start()
     registry.start_catchup()
     environment_readiness.start()
-    rule_studio.start()
     from anvil.rlgym.judge import link as judge_link
 
     judge_link.start()
-    start_runner()
-    start_verification_runner()
     start_action_runner()
     report_jobs.start()
 

@@ -78,13 +78,21 @@ def tick(transport=None):
         for workspace in all_workspaces(c):
             set_scope(c, workspace["id"])
             for batch in c.execute(
-                """SELECT * FROM catalog.judge_batches WHERE workspace_id=%s AND state='pending' AND attempts < 20
-                   ORDER BY created_at LIMIT 20""",
+                """SELECT b.* FROM catalog.judge_batches b
+                   JOIN catalog.judge_sets s ON s.id=b.set_id AND s.workspace_id=b.workspace_id
+                   JOIN catalog.judge_versions v ON v.id=s.judge_version_id AND v.workspace_id=b.workspace_id
+                   JOIN projects.projects p ON p.workspace_id=v.workspace_id AND p.project_id=v.project_id
+                   WHERE b.workspace_id=%s AND b.state='pending' AND b.attempts < 20 AND p.state<>'archived'
+                   ORDER BY b.created_at LIMIT 20""",
                 (workspace["id"],),
             ).fetchall():
                 push(c, batch, transport)
             for batch in c.execute(
-                """SELECT b.* FROM catalog.judge_batches b WHERE b.workspace_id=%s AND b.state='delivered'
+                """SELECT b.* FROM catalog.judge_batches b
+                   JOIN catalog.judge_sets s ON s.id=b.set_id AND s.workspace_id=b.workspace_id
+                   JOIN catalog.judge_versions v ON v.id=s.judge_version_id AND v.workspace_id=b.workspace_id
+                   JOIN projects.projects p ON p.workspace_id=v.workspace_id AND p.project_id=v.project_id
+                   WHERE b.workspace_id=%s AND b.state='delivered' AND p.state<>'archived'
                    AND (SELECT count(*) FROM catalog.judge_labels l WHERE l.batch_id=b.id)
                        < jsonb_array_length(b.request->'items')
                    ORDER BY b.created_at""",

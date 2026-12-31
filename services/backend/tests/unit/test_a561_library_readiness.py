@@ -19,7 +19,6 @@ from anvil.rlgym.catalog import (
     environment_readiness,
     eval_readiness,
     request_versions,
-    rule_studio,
 )
 from anvil.rlgym.common import GymError
 from anvil.rlgym.judge import calibration
@@ -28,6 +27,7 @@ from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.suite_runs import episode, report
 from anvil.rlgym.suite_runs import service as runs
 from anvil.rlgym.suites import dataset_suite
+from anvil.rlgym.suites import safety_data
 from anvil.rlgym.zen_grading import answers, library, readiness
 from anvil.rlgym.zen_grading import service as zen
 
@@ -52,6 +52,64 @@ def local_zen():
 
     run.image = "test-python-binding"
     return run
+
+
+def test_library_safety_attach_requires_a_stage_a_proof(monkeypatch):
+    source, fmap = copy.deepcopy(LIBRARY), copy.deepcopy(FACT_MAP)
+    source["rules"][0]["subject"] = "party"
+    fmap["party"] = {"collection": "people", "key": "party_id"}
+    run = local_zen()
+    compiled = zen.compile_library(library.read(source, CATALOG, REQUIREMENTS), run)
+    assert all(row["passed"] for row in compiled["rules"].values())
+    config = {
+        "library": {"library": source, "fact_catalog": CATALOG, "requirements": REQUIREMENTS,
+                    "compiled": compiled, "compiled_sha256": jcs_sha256(compiled)},
+        "plan": {"id": "plan", "plan": PLAN, "sha256": jcs_sha256(PLAN)},
+        "fact_map": {"id": "map", "fact_map": fmap, "sha256": jcs_sha256(fmap)},
+    }
+    cases = []
+    for identity in ("solvable", "unresolved"):
+        records = case(identity)["records"]
+        records["applications"][0]["id"] = identity
+        records["people"][0]["role"] = "applicant"
+        if identity == "solvable":
+            records["people"][0]["party_id"] = "party-1"
+        subject = {"id": identity, "collection": "applications", "id_field": "id"}
+        cases.append((identity, "adult", {"case": {"body": {"subject": subject, "collections": records}}}, {}))
+    monkeypatch.setattr(dataset_proof, "reference_environment", lambda _: nullcontext(object()))
+    monkeypatch.setattr(
+        dataset_proof, "_reference_evidence",
+        lambda _bridge, _spec, block, _sent: (block["case"]["body"]["collections"], [], [], 1),
+    )
+    proofs, private = dataset_proof.prove_library_cases(
+        {"image_digest": "sample", "spec_sha256": "sample"}, {}, cases, config, lambda *_: None, run_zen=run,
+    )
+    complete, incomplete = proofs
+    assert set(private) == {"solvable"}
+    assert complete["proof_sha256"] and complete["answers"] == {} and not complete["failures"]
+    assert incomplete["failures"] and "proof_sha256" not in incomplete
+
+    monkeypatch.setattr(datasets, "publication_snapshot", lambda *_: {})
+    monkeypatch.setattr(safety_data, "_fits", lambda *_: None)
+    ctx = SimpleNamespace(ws="workspace", c=Mock())
+    ctx.c.execute.return_value.fetchone.return_value = {"bank": {"release_id": "release"}}
+    category = "fixture-category"
+    draft = {"categories": [{"key": category}]}
+    body = {"category_key": category, "request_id": "request"}
+
+    def set_receipt(proof):
+        receipt = {"cases": [proof], "added": {"case_ids": [proof["case_id"]], "revision": 2},
+                   "_library_answers": private}
+        monkeypatch.setattr(safety_data, "_request", lambda *_: {
+            "evidence": {"release_id": "release", "case_kind": "adult"},
+            "receipt": receipt, "state": "succeeded", "sha256": jcs_sha256(receipt),
+        })
+
+    set_receipt(complete)
+    assert safety_data.attach(ctx, "project", "dataset", draft, body)["safety_cases"][category][0]["case_id"] == "solvable"
+    set_receipt(incomplete)
+    with pytest.raises(GymError, match="has no proof that it can be solved"):
+        safety_data.attach(ctx, "project", "dataset", draft, body)
 
 
 @pytest.mark.parametrize(
@@ -190,6 +248,7 @@ def test_ask_for_data_before_saving_a_suite(monkeypatch, approved, fitted):
     )
     monkeypatch.setattr(readiness, "applies", lambda *_: True)
     monkeypatch.setattr(zen, "_state", lambda *_: state)
+    monkeypatch.setattr(readiness, "rule_blockers", lambda *_: [] if approved else [{"gap": "Approve the project"}])
     monkeypatch.setattr(zen, "_intake", lambda *_: library.read(LIBRARY, CATALOG, REQUIREMENTS))
     monkeypatch.setattr(zen, "zen_runner", local_zen)
     monkeypatch.setattr(datasets, "project_scope", lambda *_: ("release", ["adult"]))
@@ -234,32 +293,6 @@ def test_ask_for_data_before_saving_a_suite(monkeypatch, approved, fitted):
     assert "suite_version_id" not in evidence and not evidence["decision_preview"]["blocked"]
 
 
-@pytest.mark.skipif(not ADMIN_URL, reason="Set M4_GYM_SCRATCH_ADMIN_URL to a throwaway Postgres")
-@pytest.mark.usefixtures("scratch")
-def test_non_library_project_still_qualifies_and_scores_its_studio_eval_set(monkeypatch):
-    from anvil.rlgym.v3 import eval_plan
-
-    fields = {"id": "string", "amount": "number"}
-    monkeypatch.setattr(
-        rule_studio, "bank_shape", lambda *_args, **_kwargs: {**fields, fixture.ROOT: fields}
-    )
-    monkeypatch.setattr(eval_plan, "sample_for_val", lambda _: False)
-    procedure = fixture.generic_procedure()
-    project = fixture.build_project(monkeypatch, procedure, fixture.mapping_for(procedure))
-    ws, pid = project["workspace"], project["project"]
-    runtime = fixture.use_fixture_runtime(monkeypatch, procedure)
-    with fixture.ctx_for(ws) as ctx:
-        run = runs.start(
-            ctx, pid, {"suite_version_id": str(project["suites"][0]["id"]), "model": "mock"}
-        )
-    runs.tick()
-    with fixture.ctx_for(ws) as ctx:
-        gradings = runs.latest_gradings(ctx.c, run["id"])
-        assert runtime.resets == len(gradings) == 10
-        assert all(row["outcome"]["score"] == 1 for row in gradings)
-        stored = runs._run(ctx.c, ws, run["id"])
-        assert stored["pins"]["eval_set"]["id"] == "eval-fit"
-        assert not readiness.is_derived(stored["pins"])
 
 
 @pytest.mark.skipif(not ADMIN_URL, reason="Set M4_GYM_SCRATCH_ADMIN_URL to a throwaway Postgres")

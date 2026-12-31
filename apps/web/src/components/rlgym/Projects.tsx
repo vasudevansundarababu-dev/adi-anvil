@@ -6,7 +6,6 @@ import { Fragment, useEffect, useState } from 'react';
 import { Button } from '../../../vendor/screen-parts/src/ui';
 import { Message } from '../../../vendor/screen-parts/src/widgets/message';
 import { GymApiError, HELD_VERSIONS, at, send, short, when, wsBase } from './api';
-import { SuiteEditor, SuitesTab } from './Suites';
 import {
   Badge,
   Env,
@@ -22,12 +21,10 @@ import {
 import { HowScored, ScoredBy } from './Scoring';
 import { PageHelp } from './help';
 import { CompiledChecks, type CompiledTemplateView } from './CompiledChecks';
-import { EvalReadiness } from './EvalReadiness';
 import { DataStudio } from './DataStudio';
 import { DatasetSuites } from './DatasetSuites';
 import { DatasetTrustSafety } from './DatasetTrustSafety';
 import { SuiteRuns } from './SuiteRuns';
-import { RuleStudio } from './RuleStudio';
 import { LibraryGrading } from './LibraryGrading';
 import { TaskDiagram } from './TaskDiagram';
 
@@ -164,7 +161,7 @@ export function ProjectsList() {
                     <td>
                       {p.template_name}
                       <small>Template ID {p.template_id}</small>
-                      <ProjectVersion project={p} />
+                      {!p.archived && <ProjectVersion project={p} />}
                     </td>
                     <td>
                       {p.environments.map((e: any) => (
@@ -177,7 +174,7 @@ export function ProjectsList() {
                       <Link href={`/gym/projects/${p.project_id}/tasks`}>{p.tasks} tasks</Link>
                     </td>
                     <td>
-                      <Badge state={p.state} />
+                      <Badge state={p.archived ? 'archived' : p.state} />
                     </td>
                     <td>
                       {p.last_export ? (
@@ -306,27 +303,16 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
       setSavingLifecycle(false);
     }
   }
-  // D-108: the task page and the suite editor return before the tabs, so they carry their own help box.
-  if (tab === 'tasks' && rest[0])
-    return (
-      <>
-        <PageHelp page="project-tasks" />
-        <TaskDetail project={id} taskId={rest[0]} />
-      </>
-    );
-  if (tab === 'suites' && rest[0] === 'trust-safety' && rest[1])
-    return <DatasetTrustSafety key={`${id}/${rest[1]}`} project={id} dataset={rest[1]} />;
-  if (tab === 'suites' && rest[0])
-    return (
-      <>
-        <PageHelp page="project-suites" />
-        <SuiteEditor project={id} id={rest[0]} step={rest[1] ?? 'bindings'} />
-      </>
-    );
   return (
     <Loading data={project.data} error={project.error}>
       {() => {
         const p = project.data;
+        const archived = p.archived;
+        const current = ['suites', 'runs'].includes(tab) ? 'run' : tab === 'data-studio' ? 'data' : tab;
+        if (!archived && current === 'run' && rest[0] === 'trust-safety' && rest[1])
+          return <DatasetTrustSafety key={`${id}/${rest[1]}`} project={id} dataset={rest[1]} />;
+        if (current === 'tasks' && rest[0] && !archived)
+          return <TaskDetail project={id} taskId={rest[0]} />;
         const inactive = p.state === 'revoked' || p.state === 'blocked';
         // D-90: an arrived V4 project is 'blocked' only while its suite checks are pending; its tasks stay readable.
         const tasksReadable = !inactive || (Boolean(p.config?.v4_arrival) && p.state === 'blocked');
@@ -339,15 +325,10 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                 <div className="between">
                   <div className="row">
                     <h3>{p.name}</h3>
-                    <Badge state={p.state} />
+                    <Badge state={archived ? 'archived' : p.state} />
                     {p.test_only && <Badge state="draft" label="TEST" />}
                     <small>Project · from Authoring</small>
                   </div>
-                  {p.state === 'ready' && (
-                    <Link className="button primary" href={`/gym/runs/new?project=${p.project_id}`}>
-                      Run benchmark
-                    </Link>
-                  )}
                   {me.profile === 'admin' && (
                     <button type="button" className="button" disabled={savingLifecycle}
                       onClick={() => changeLifecycle(p.name, p.state === 'archived')}>
@@ -390,57 +371,56 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                     <span>
                       <small>Current binding</small>
                       <Hash value={p.config.bundle_sha256} />
-                      <ProjectVersion project={p} />
-                      <Link href={`${base}/exports`}>View Authoring export and rebind history</Link>
+                      {!archived && <><ProjectVersion project={p} />
+                        <Link href={`${base}/exports`}>View Authoring export and rebind history</Link></>}
                     </span>
                   )}
                 </div>
               </section>
-              <Tabs
-                current={tab}
-                items={[
-                  { key: 'tasks', label: 'Tasks', href: `${base}/tasks` },
-                  ...(p.config?.v4_arrival && me.profile === 'admin'
-                    ? [{ key: 'evals', label: 'Evals and scoring', href: `${base}/evals` }]
-                    : []),
-                  ...(p.config?.v4_arrival && ['admin', 'rl_engineer'].includes(me.profile)
-                    ? [{ key: 'rules', label: 'Rule Studio', href: `${base}/rules` }]
-                    : []),
-                  ...(p.config?.v4_arrival && ['admin', 'rl_engineer'].includes(me.profile)
-                    ? [{ key: 'library', label: 'Evals from the rule library', href: `${base}/library` }]
-                    : []),
-                  // D-91: V4 projects pin the environment by Make environment ready and the evals by the eval set
-                  // version, so the older per-run selection rules do not apply to them.
-                  ...(p.config?.v4_arrival ? [] : [{
-                    key: 'selection-rules',
-                    label: p.config?.bundle_sha256 ? 'Scoring' : 'Selection rules',
-                    href: `${base}/selection-rules`,
-                    badge: p.overrides_waiting,
-                  }]),
-                  { key: 'suites', label: 'Suites', href: `${base}/suites` },
-                  ...(p.config?.v4_arrival ? [{ key: 'data-studio', label: 'Data Studio', href: `${base}/data-studio` }] : []),
-                  { key: 'runs', label: 'Runs', href: `${base}/runs` },
-                  { key: 'exports', label: 'Exports', href: `${base}/exports` },
-                ]}
-              />
-              <PageHelp page={`project-${tab}`} />
-              {tab === 'tasks' && tasksReadable && <TasksTab project={id} />}
-              {tab === 'evals' && p.config?.v4_arrival && <EvalReadiness project={id} />}
-              {tab === 'rules' && p.config?.v4_arrival && <RuleStudio project={id} kind={rest[0]} />}
-              {tab === 'library' && p.config?.v4_arrival && <LibraryGrading project={id} />}
-              {tab === 'selection-rules' && !p.config?.v4_arrival && (
-                <SelectionRules project={id} reloadProject={project.reload} />
-              )}
-              {tab === 'exports' && <ExportsTab project={id} />}
-              {tab === 'suites' && (p.config?.v4_arrival ? <DatasetSuites key={id} project={id} /> : <SuitesTab project={id} />)}
-              {tab === 'data-studio' && p.config?.v4_arrival && <DataStudio project={id} />}
-              {tab === 'runs' && (p.config?.v4_arrival ? <SuiteRuns project={id} /> : <RunsTab project={id} />)}
+              {archived ? <ArchivedProject history={p.history} /> : <>
+                <Tabs current={['rules', 'data', 'run'].includes(current) ? current : 'rules'}
+                  items={[
+                    { key: 'rules', label: 'Rules', href: `${base}/rules` },
+                    { key: 'data', label: 'Data', href: `${base}/data` },
+                    { key: 'run', label: 'Run', href: `${base}/run` },
+                  ]} />
+                {current === 'tasks' && tasksReadable ? <TasksTab project={id} />
+                  : current === 'exports' ? <ExportsTab project={id} />
+                    : current === 'data' ? <>
+                      <DataStudio project={id} />
+                      <LibraryGrading project={id} view="data" />
+                    </> : current === 'run' ? <>
+                      <DatasetSuites key={id} project={id} />
+                      <LibraryGrading project={id} view="calibration" />
+                      <SuiteRuns project={id} />
+                    </> : <LibraryGrading project={id} view="rules" />}
+              </>}
             </main>
           </div>
         );
       }}
     </Loading>
   );
+}
+
+function ArchivedProject({ history }: {
+  history?: { datasets: {id: string; version: number; name: string}[];
+    suites: {id: string; version: number; name: string}[];
+    runs: {id: string; name: string; format: string}[] };
+}) {
+  return <section>
+    <Message kind="information" title="Archived · made before this version" />
+    {history?.datasets.length ? <><h3>Datasets</h3><ul>
+      {history.datasets.map((row) => <li key={row.id}>{row.name} · version {row.version}</li>)}
+    </ul></> : null}
+    {history?.suites.length ? <><h3>Suites</h3><ul>
+      {history.suites.map((row) => <li key={row.id}>{row.name} · version {row.version ?? 'draft'}</li>)}
+    </ul></> : null}
+    {history?.runs.length ? <><h3>Runs</h3><ul>
+      {history.runs.map((row) => <li key={row.id}>{row.format === 'legacy'
+        ? <Link href={`/gym/runs/${row.id}`}>{row.name}</Link> : `Run ${row.name}`}</li>)}
+    </ul></> : null}
+  </section>;
 }
 
 function TasksTab({ project }: { project: string }) {
@@ -590,7 +570,7 @@ function TaskDetail({ project, taskId }: { project: string; taskId: string }) {
                 )}
               </section>
             ) : (
-              <TaskDiagram project={project} data={data} />
+              <TaskDiagram data={data} />
             )}
           </main>
         </div>

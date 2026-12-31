@@ -1,13 +1,11 @@
 import json
 from hashlib import sha256
-from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 from zen_grading_fixture import zen_available
 
 from anvil.rlgym.catalog import bank_snapshot, datasets
-from anvil.rlgym.common import Actor, GymError
+from anvil.rlgym.common import GymError
 from anvil.rlgym.zen_grading import compiler, library, phase_f, service
 
 
@@ -69,25 +67,3 @@ def test_snapshot_sidecars_are_verified_and_private_to_review_and_calibration(tm
     (snapshot / labelled_path).write_text("{}")
     with pytest.raises(GymError, match="failed verification"):
         bank_snapshot.review_files(bank)
-
-
-def test_scenario_verdicts_come_from_zen_and_review_requires_a_person():
-    assert zen_available()
-    rule = library.GradedRule("R-READY", 1, "", "case", "case", None, eq("ready", True), None, "", None)
-    files = {"labels/scenarios/catalog.json": {"use_cases": {"fixture": {"scenarios": [
-        {"scenario_id": "known", "rule_id": "R-READY", "rule_key": rule.key, "title": "Ready"},
-    ]}}}, "labels/scenarios/variations.json": [
-        {"id": "clean", "asked_for": "known", "facts": {"ready": True}},
-        {"id": "variation", "asked_for": "known", "facts": {"ready": False}},
-        {"id": "candidate", "use_case": "fixture", "facts": {"ready": False}},
-    ]}
-    catalog, variations = phase_f._scenarios(files, [rule], compiler.jdm([compiler.table(rule)[0]]), service.zen_runner())
-    assert [x["scenario_id"] for x in catalog] == ["known"]
-    assert [x["verdict"] for x in variations] == ["clean", "variation", "candidate new scenario"]
-    for kind, profile in [("service", "admin"), ("person", "rl_engineer")]:
-        c = Mock()
-        ctx = SimpleNamespace(c=c, actor=Actor("actor", kind, "Fixture actor", profile))
-        with pytest.raises(GymError) as error:
-            service.review_scenario(ctx, "fixture", {})
-        assert error.value.code == "FORBIDDEN"
-        c.execute.assert_not_called()

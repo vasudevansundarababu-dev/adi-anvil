@@ -63,7 +63,6 @@ def test_a_bad_page_is_a_validation_error():
     "module,route",
     [
         ("anvil.rlgym.routes", '"/catalog/environments"'),
-        ("anvil.rlgym.routes", '"/catalog/evaluators"'),
         ("anvil.rlgym.routes", '"/templates"'),
         ("anvil.rlgym.systems.routes", '"/systems"'),
         ("anvil.rlgym.systems.routes", '"/live/approvals"'),
@@ -91,7 +90,7 @@ def test_approvals_filter_by_state_and_keys_stay_masked():
     assert "service.list_keys(" in body and "secret" not in body.replace("secrets", "")
 
 
-def test_the_six_pages_have_search_pager_and_url_state():
+def test_the_five_pages_have_search_pager_and_url_state():
     web = Path(__file__).resolve().parents[4] / "apps/web/src/components/rlgym"
     ui = (web / "ui.tsx").read_text()
     assert "export function Pager(" in ui and "export function useListQuery(" in ui
@@ -99,7 +98,7 @@ def test_the_six_pages_have_search_pager_and_url_state():
     models = (web / "Models.tsx").read_text()
     live = (web / "Live.tsx").read_text()
     for name, src, count in (
-        ("Admin (environments, evaluators, templates)", admin, 3),
+        ("Admin (environments, templates)", admin, 2),
         ("Models (models, keys)", models, 2),
         ("Live approvals", live, 1),
     ):

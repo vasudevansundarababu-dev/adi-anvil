@@ -16,8 +16,8 @@ def applies(c, ws, project):
     )
 
 
-def rule_blockers(c, ws, project, state, *, approving=False):
-    work = zen.blockers(c, ws, project, with_judge=False, state=state, approving=approving) or []
+def rule_blockers(c, ws, project, state, *, approving=False, brief=None):
+    work = zen.blockers(c, ws, project, with_judge=False, state=state, approving=approving, brief=brief) or []
     if not state or not state["fact_map"]:
         work.append({"name": "Fact map", "gap": "Save the project's fact map."})
     plan = (state or {}).get("plan")

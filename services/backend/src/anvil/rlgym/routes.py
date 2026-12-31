@@ -18,14 +18,11 @@ from anvil.rlgym.catalog import (
     dataset_requests,
     datasets,
     environment_readiness,
-    eval_readiness,
     evaluators,
     grading_link_models,
     inbox,
     registry,
-    rule_studio,
     selection,
-    standard_evaluators,
     templates,
     verifier,
 )
@@ -42,7 +39,6 @@ from anvil.rlgym.common import (
 from anvil.rlgym.plugins.contract import jcs
 from anvil.rlgym.projects import arrivals, export_v3, export_v4
 from anvil.rlgym.projects import service as projects
-from anvil.rlgym.scoring.basic_registry import version_registry
 from anvil.rlgym.suite_runs import compare as suite_compare
 from anvil.rlgym.suite_runs import pdf as suite_pdf
 from anvil.rlgym.suite_runs import report as suite_report
@@ -529,12 +525,29 @@ def routes():
     @r.get(W + "/projects/{pid}")
     def project_get(ws: str, pid: str, request: Request):
         with scope(request, ws) as ctx:
-            return ok(
-                projects.project_summary(
-                    ctx.c, ctx.ws, projects.get_project_row(ctx.c, ctx.ws, pid)
-                ),
-                request,
-            )
+            summary = projects.project_summary(ctx.c, ctx.ws, projects.get_project_row(ctx.c, ctx.ws, pid))
+            if summary["archived"]:
+                summary["history"] = {
+                    "datasets": ctx.c.execute(
+                        """SELECT id,version,document->>'case_set_name' AS name FROM catalog.dataset_versions
+                           WHERE workspace_id=%s AND project_id=%s ORDER BY version DESC""",
+                        (ctx.ws, pid),
+                    ).fetchall(),
+                    "suites": ctx.c.execute(
+                        """SELECT id,version,name FROM suites.suite_versions
+                           WHERE workspace_id=%s AND project_id=%s ORDER BY version DESC""",
+                        (ctx.ws, pid),
+                    ).fetchall(),
+                    "runs": ctx.c.execute(
+                        """SELECT id::text,name,'legacy' AS format FROM runs.runs
+                           WHERE workspace_id=%s AND project_id=%s
+                           UNION ALL
+                           SELECT id::text,number::text,'library' FROM results.v4_runs
+                           WHERE workspace_id=%s AND project_id=%s""",
+                        (ctx.ws, pid, ctx.ws, pid),
+                    ).fetchall(),
+                }
+            return ok(summary, request)
 
     @r.post(W + "/projects/{pid}/archive")
     def project_archive(ws: str, pid: str, request: Request):
@@ -696,58 +709,6 @@ def routes():
             data = idempotent(ctx, request, body, enqueue)
             return ok(data, request, 202)
 
-    @r.get(W + "/projects/{pid}/eval-readiness")
-    def eval_readiness_status(ws: str, pid: str, request: Request, dataset_id: UUID | None = None):
-        with scope(request, ws) as ctx:
-            return ok(eval_readiness.status(ctx, pid, dataset_id), request)
-
-    @r.post(W + "/projects/{pid}/eval-readiness", status_code=202)
-    def make_evals_ready(
-        ws: str, pid: str, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        with scope(request, ws) as ctx:
-
-            def enqueue():
-                require(set(body) <= {"dataset_version_id"}, "VALIDATION_FAILED",
-                        "Choose a saved dataset version")
-                try:
-                    dataset = UUID(body["dataset_version_id"]) if body.get("dataset_version_id") else None
-                except (ValueError, TypeError, AttributeError):
-                    require(False, "VALIDATION_FAILED", "Choose a saved dataset version")
-                return eval_readiness.enqueue(ctx, pid, dataset, latest="dataset_version_id" not in body)
-
-            key = request.headers.get("idempotency-key")
-            if key and len(key) <= 200:
-                ctx.c.execute(
-                    "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-                    (f"eval-ready:{ctx.ws}:{ctx.actor.id}:{pid}:{key}",),
-                )
-            return ok(idempotent(ctx, request, body, enqueue), request, 202)
-
-    @r.get(W + "/projects/{pid}/rule-studio")
-    def rule_studio_status(ws: str, pid: str, request: Request):
-        with scope(request, ws) as ctx:
-            require(ctx.actor.profile in ("admin", "rl_engineer"), "FORBIDDEN", "RL Admin or RL Engineer only")
-            return ok(rule_studio.status(ctx, pid), request)
-
-    @r.post(W + "/projects/{pid}/rule-studio/{action}")
-    def rule_studio_action(ws: str, pid: str, action: str, request: Request, body: dict):
-        with scope(request, ws) as ctx:
-            if action == "convert-fixed":
-                ctx.actor.require_person()
-                require(ctx.actor.profile in ("admin", "rl_engineer"), "FORBIDDEN", "RL Admin or RL Engineer only")
-            else:
-                require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
-            key = request.headers.get("idempotency-key")
-            if key and len(key) <= 200:
-                ctx.c.execute(
-                    "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-                    (f"rule-action:{ctx.ws}:{ctx.actor.id}:{pid}:{action}:{key}",),
-                )
-            return ok(idempotent(ctx, request, body, lambda: rule_studio.act(
-                ctx, pid, action, body, key
-            )), request)
-
     @r.get(W + "/projects/{pid}/zen-grading")
     def zen_grading_status(ws: str, pid: str, request: Request):
         from anvil.rlgym.zen_grading import service as zen_grading
@@ -755,13 +716,6 @@ def routes():
         with scope(request, ws) as ctx:
             require(ctx.actor.profile in ("admin", "rl_engineer"), "FORBIDDEN", "RL Admin or RL Engineer only")
             return ok(zen_grading.status(ctx, pid), request)
-
-    @r.get(W + "/projects/{pid}/zen-grading/scenario-review")
-    def zen_scenario_review(ws: str, pid: str, dataset_version_id: str, request: Request):
-        from anvil.rlgym.zen_grading import service as zen_grading
-
-        with scope(request, ws) as ctx:
-            return ok(zen_grading.scenario_review(ctx, pid, dataset_version_id), request)
 
     @r.post(W + "/projects/{pid}/zen-grading/{action}")
     def zen_grading_action(ws: str, pid: str, action: str, request: Request, body: dict):
@@ -772,12 +726,6 @@ def routes():
             require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
             if action == "checks":
                 return ok(idempotent(ctx, request, body, lambda: answers.run_checks(ctx, pid, body)), request)
-            key = request.headers.get("idempotency-key")
-            if action == "review-scenario" and key and len(key) <= 200:
-                ctx.c.execute(
-                    "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-                    (f"scenario-review:{ctx.ws}:{ctx.actor.id}:{pid}:{key}",),
-                )
             return ok(idempotent(ctx, request, body, lambda: zen_grading.act(ctx, pid, action, body)), request)
 
     @r.get(W + "/suite-runs/{run_id}/zen-cases")
@@ -966,23 +914,6 @@ def routes():
         with scope(request, ws) as ctx:
             return ok({"items": inbox.list_items(ctx.c, ctx.ws, kind, state, template_id)}, request)
 
-    # --- evaluators (A-06 and Admin → Evaluators) -------------------------------------------------------------------
-    @r.post(W + "/evaluators", status_code=201)
-    def evaluator_create(ws: str, request: Request, body: dict = Body(default_factory=dict)):
-        with scope(request, ws, services=STUDIO, people=False) as ctx:
-
-            def run():
-                row, created = evaluators.create_from_studio(ctx.c, ctx.ws, ctx.actor, body)
-                return {
-                    "id": row["id"],
-                    "version": row["version"],
-                    "state": row["state"],
-                    "config_sha256": row["config_sha256"],
-                    "created": created,
-                }
-
-            return ok(idempotent(ctx, request, body, run), request, 201)
-
     # --- D-082: actions that make live calls run as background jobs -----------------------------------------------
     @r.post(W + "/actions", status_code=202)
     def action_start(ws: str, request: Request, body: dict = Body(default_factory=dict)):
@@ -1023,85 +954,6 @@ def routes():
         with scope(request, ws) as ctx:
             return ok(actions.get_job(ctx.c, ctx.ws, job_id), request)
 
-    @r.post(W + "/evaluators/{cid}/test")
-    def evaluator_test(
-        ws: str, cid: str, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        with scope(request, ws, services=STUDIO) as ctx:
-            require(
-                body.get("version"), "VALIDATION_FAILED", "version is required", field="version"
-            )
-            return ok(
-                idempotent(
-                    ctx,
-                    request,
-                    body,
-                    lambda: evaluators.run_known_case_tests(
-                        ctx.c,
-                        ctx.ws,
-                        ctx.actor,
-                        cid,
-                        body["version"],
-                        blocks=body.get("blocks"),
-                        expected_values_from=body.get("expected_values_from"),
-                    ),
-                ),
-                request,
-            )
-
-    @r.post(W + "/evaluators/{cid}/versions", status_code=201)
-    def evaluator_fix(ws: str, cid: str, request: Request, body: dict = Body(default_factory=dict)):
-        with scope(request, ws) as ctx:
-            return ok(
-                idempotent(
-                    ctx,
-                    request,
-                    body,
-                    lambda: evaluators.create_fix_version(ctx.c, ctx.ws, ctx.actor, cid, body),
-                ),
-                request,
-                201,
-            )
-
-    @r.post(W + "/evaluators/{cid}/deprecate")
-    def evaluator_deprecate(
-        ws: str, cid: str, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        with scope(request, ws) as ctx:
-            return ok(
-                idempotent(
-                    ctx,
-                    request,
-                    body,
-                    lambda: evaluators.deprecate(
-                        ctx.c, ctx.ws, ctx.actor, cid, body.get("version"), body.get("reason")
-                    ),
-                ),
-                request,
-            )
-
-    @r.get(W + "/evaluators/{cid}/impact")
-    def evaluator_impact(ws: str, cid: str, version: int, request: Request):
-        with scope(request, ws, services=STUDIO) as ctx:
-            return ok(evaluators.impact(ctx.c, ctx.ws, cid, version), request)
-
-    @r.post(W + "/evaluators/{cid}/revoke")
-    def evaluator_revoke(
-        ws: str, cid: str, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        with scope(request, ws) as ctx:
-            return ok(
-                idempotent(
-                    ctx,
-                    request,
-                    body,
-                    lambda: evaluators.revoke(
-                        ctx.c, ctx.ws, ctx.actor, cid, body.get("version"), body.get("reason")
-                    ),
-                ),
-                request,
-            )
-
     @r.get(W + "/catalog/execution-capabilities")
     def execution_capabilities(
         ws: str,
@@ -1111,219 +963,11 @@ def routes():
         with scope(request, ws, services=STUDIO):
             return ok(evaluators.execution_capabilities(sha256), request)
 
-    @r.get(W + "/catalog/evaluators")
-    def evaluator_list(
-        ws: str,
-        request: Request,
-        q: str | None = None,
-        state: str | None = None,
-        page: int | None = None,
-    ):
-        with scope(request, ws, services=STUDIO) as ctx:
-            # B: one page (searched by list_configurations), "used by" read for that page only.
-            out = paginate(evaluators.list_configurations(ctx.c, ctx.ws, q, state), page)
-            out["standard_evaluators"] = (
-                standard_evaluators.cards(ctx) if ctx.actor.kind == "person" else version_registry()
-            )
-            if "page" in out:
-                out["page"]["q"] = q or None
-            for row in out["items"]:
-                row["used_by"] = ctx.c.execute(
-                    """SELECT p.project_id, p.name FROM projects.evaluator_selection_rules r JOIN projects.projects p USING (workspace_id, project_id)
-                       WHERE r.workspace_id=%s AND r.configuration_id=%s AND r.valid_to IS NULL AND r.resolved_version=%s""",
-                    (ctx.ws, row["id"], row["version"]),
-                ).fetchall()
-            return ok(out, request)
-
-    @r.post(W + "/catalog/evaluators/confirm-examples")
-    def confirm_evaluator_examples(ws: str, request: Request, body: dict):
-        with scope(request, ws) as ctx:
-            ctx.actor.require_person()
-            require(ctx.actor.profile == "admin", "FORBIDDEN", "RL Admin only")
-            key = request.headers.get("idempotency-key")
-            if key and len(key) <= 200:
-                ctx.c.execute(
-                    "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-                    (f"confirm-evaluator-examples:{ctx.ws}:{ctx.actor.id}:{key}",),
-                )
-            return ok(idempotent(ctx, request, body, lambda: standard_evaluators.confirm(ctx, body)), request)
-
-    @r.get(W + "/catalog/evaluators/{cid}/versions/{version}")
-    def evaluator_get(ws: str, cid: str, version: int, request: Request):
-        with scope(request, ws, services=STUDIO) as ctx:
-            row = evaluators.get_version(ctx.c, ctx.ws, cid, version)
-            fw = ctx.c.execute(
-                "SELECT * FROM catalog.framework_versions WHERE id=%s",
-                (row["framework_version_id"],),
-            ).fetchone()
-            receipts = ctx.c.execute(
-                """SELECT * FROM catalog.qualification_receipts WHERE workspace_id=%s AND subject_kind='evaluator_configuration' AND subject_id=%s
-                   AND subject_version=%s ORDER BY issued_at DESC""",
-                (ctx.ws, cid, str(version)),
-            ).fetchall()
-            history = ctx.c.execute(
-                """SELECT version, state, state_reason, replaced_by_version, created_by, fix_of_version, fix_reason, created_at, config_sha256
-                   FROM catalog.evaluator_configurations WHERE workspace_id=%s AND id=%s ORDER BY version""",
-                (ctx.ws, cid),
-            ).fetchall()
-            used = ctx.c.execute(
-                """SELECT p.project_id, p.name, r.kind, r.resolved_version FROM projects.evaluator_selection_rules r
-                   JOIN projects.projects p USING (workspace_id, project_id) WHERE r.workspace_id=%s AND r.configuration_id=%s AND r.valid_to IS NULL""",
-                (ctx.ws, cid),
-            ).fetchall()
-            known = {
-                k: {"case_id": v.get("case_id"), "expect": v.get("expect")}
-                for k, v in row["known_cases"].items()
-            }
-            return ok(
-                {
-                    **row,
-                    "known_cases": known,
-                    "framework": fw,
-                    "receipts": receipts,
-                    "history": history,
-                    "used_by": used,
-                    "source_template_name": evaluators.source_template_name(
-                        ctx.c,
-                        ctx.ws,
-                        row.get("source_template_id"),
-                        row.get("source_template_version"),
-                    ),
-                },
-                request,
-            )
-
-    @r.get(W + "/evaluators/plugins")
-    def plugin_list(ws: str, request: Request, all: bool = False):
-        """Qualified verifier plug-in versions with their settings schema (Studio draws S7 forms from it)."""
-        from anvil.rlgym.plugins import service as plugins
-
-        with scope(request, ws, services=STUDIO) as ctx:
-            return ok(
-                {"items": plugins.list_plugins(ctx.c, qualified_only=not all, ws=ctx.ws)}, request
-            )
-
-    @r.post(W + "/evaluators/plugins", status_code=201)
-    def plugin_install(ws: str, request: Request, body: dict = Body(default_factory=dict)):
-        from anvil.rlgym.plugins import service as plugins
-
-        with scope(request, ws) as ctx:
-            manifest = body.get("manifest") or body
-            return ok(
-                idempotent(ctx, request, body, lambda: plugins.install(ctx, manifest)), request, 201
-            )
-
-    @r.post(W + "/evaluators/plugins/{pid}/{version}/test")
-    def plugin_test(
-        ws: str, pid: str, version: str, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        from anvil.rlgym.plugins import service as plugins
-
-        with scope(request, ws) as ctx:
-            return ok(
-                idempotent(ctx, request, body, lambda: plugins.test(ctx, pid, version)), request
-            )
-
-    @r.post(W + "/evaluators/plugins/{pid}/{version}/{target}")
-    def plugin_state(
-        ws: str,
-        pid: str,
-        version: str,
-        target: str,
-        request: Request,
-        body: dict = Body(default_factory=dict),
-    ):
-        """Deprecate or revoke a plug-in version (impact report: GET /frameworks/{framework_version_id}/impact)."""
-        from anvil.rlgym.plugins import service as plugins
-
-        require(target in ("deprecate", "revoke"), "NOT_FOUND", "Unknown action")
-        with scope(request, ws) as ctx:
-            row = plugins.get_row(ctx.c, pid, version)
-            return ok(
-                idempotent(
-                    ctx,
-                    request,
-                    body,
-                    lambda: evaluators.framework_state(
-                        ctx.c,
-                        ctx.ws,
-                        ctx.actor,
-                        row["id"],
-                        "deprecated" if target == "deprecate" else "revoked",
-                        body.get("reason"),
-                    ),
-                ),
-                request,
-            )
-
     @r.get(W + "/catalog/rubrics")
     def rubric_registry(ws: str, request: Request):
         """The rubrics a Rubric verifier block may name (Studio's validate refuses others). Mock judge locally."""
         with scope(request, ws, services=STUDIO):
             return ok({"rubrics": verifier.RUBRICS}, request)
-
-    @r.get(W + "/catalog/frameworks")
-    def framework_list(ws: str, request: Request, q: str | None = None, state: str | None = None):
-        with scope(request, ws, services=STUDIO) as ctx:
-            sql, params = (
-                """SELECT f.*, (SELECT count(*) FROM catalog.evaluator_configurations e WHERE e.workspace_id=%s
-                               AND e.framework_version_id=f.id AND e.state<>'revoked') AS configurations
-                             FROM catalog.framework_versions f WHERE true""",
-                [ctx.ws],
-            )
-            if q:
-                sql += " AND (f.id ILIKE %s OR f.runtime_id ILIKE %s)"
-                params += [f"%{q}%"] * 2
-            if state:
-                sql += " AND f.state=%s"
-                params.append(state)
-            return ok(
-                {
-                    "items": ctx.c.execute(
-                        sql + " ORDER BY f.runtime_id, f.version", params
-                    ).fetchall()
-                },
-                request,
-            )
-
-    @r.get(W + "/frameworks/{fid}/impact")
-    def framework_impact(ws: str, fid: str, request: Request):
-        with scope(request, ws) as ctx:
-            return ok(evaluators.framework_impact(ctx.c, ctx.ws, fid), request)
-
-    @r.post(W + "/frameworks/{fid}/deprecate")
-    def framework_deprecate(
-        ws: str, fid: str, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        with scope(request, ws) as ctx:
-            return ok(
-                idempotent(
-                    ctx,
-                    request,
-                    body,
-                    lambda: evaluators.framework_state(
-                        ctx.c, ctx.ws, ctx.actor, fid, "deprecated", body.get("reason")
-                    ),
-                ),
-                request,
-            )
-
-    @r.post(W + "/frameworks/{fid}/revoke")
-    def framework_revoke(
-        ws: str, fid: str, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        with scope(request, ws) as ctx:
-            return ok(
-                idempotent(
-                    ctx,
-                    request,
-                    body,
-                    lambda: evaluators.framework_state(
-                        ctx.c, ctx.ws, ctx.actor, fid, "revoked", body.get("reason")
-                    ),
-                ),
-                request,
-            )
 
     # --- templates (A-03) ------------------------------------------------------------------------------------------
     @r.post(W + "/templates/validate")
@@ -1546,101 +1190,6 @@ def routes():
                 {"selects": pick["id"] if pick else None, "code": code, "reason": reason}, request
             )
 
-
-    # --- custom code (M3; EVALS-DESIGN section 5) -------------------------------------------------------------------
-    from anvil.rlgym.catalog import custom_code
-
-    C = W + "/custom-evaluators"
-
-    @r.get(C + "/needs")
-    def custom_needs(ws: str, request: Request):
-        with scope(request, ws) as ctx:
-            return ok(custom_code.needs(ctx), request)
-
-    @r.post(C, status_code=201)
-    def custom_create(ws: str, request: Request, body: dict = Body(default_factory=dict)):
-        with scope(request, ws) as ctx:
-            return ok(
-                idempotent(ctx, request, body, lambda: custom_code.create(ctx, body)), request, 201
-            )
-
-    @r.get(C + "/{eid}")
-    def custom_view(ws: str, eid: UUID, request: Request):
-        with scope(request, ws) as ctx:
-            return ok(custom_code.view(ctx, eid), request)
-
-    @r.post(C + "/{eid}/redraft", status_code=202)
-    def custom_redraft(
-        ws: str, eid: UUID, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        with scope(request, ws) as ctx:
-            return ok(
-                idempotent(ctx, request, body, lambda: custom_code.redraft(ctx, eid, body)),
-                request,
-                202,
-            )
-
-    @r.post(C + "/{eid}/drafts", status_code=202)
-    def custom_save_edits(
-        ws: str, eid: UUID, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        with scope(request, ws) as ctx:
-            return ok(
-                idempotent(ctx, request, body, lambda: custom_code.save_edits(ctx, eid, body)),
-                request,
-                202,
-            )
-
-    @r.post(C + "/{eid}/versions/{version}/checks")
-    def custom_checks(ws: str, eid: UUID, version: int, request: Request):
-        with scope(request, ws) as ctx:
-            return ok(custom_code.run_checks(ctx, eid, version), request)
-
-    @r.post(C + "/{eid}/versions/{version}/approval")
-    def custom_approve(
-        ws: str, eid: UUID, version: int, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        with scope(request, ws) as ctx:
-            return ok(
-                idempotent(ctx, request, body, lambda: custom_code.approve(ctx, eid, version)),
-                request,
-            )
-
-    @r.post(C + "/{eid}/versions/{version}/code-review")
-    def custom_review(
-        ws: str, eid: UUID, version: int, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        with scope(request, ws) as ctx:
-            return ok(
-                idempotent(ctx, request, body, lambda: custom_code.review_code(ctx, eid, version)),
-                request,
-            )
-
-    @r.post(C + "/{eid}/versions/{version}/example-confirmations")
-    def custom_confirmations(
-        ws: str, eid: UUID, version: int, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        # Authoring relays each SME's own confirmation, under the SME's name (as with SME review decisions).
-        with scope(request, ws, services=("adi-forge",), people=False) as ctx:
-            return ok(custom_code.confirm_examples(ctx, eid, version, body), request)
-
-    @r.get(C + "/{eid}/versions/{version}/notebook.ipynb")
-    def custom_notebook(ws: str, eid: UUID, version: int, request: Request):
-        with scope(request, ws) as ctx:
-            document = custom_code.notebook(ctx, eid, version)
-        name = f"custom-evaluator-{str(eid)[:8]}-v{version}.ipynb"
-        return Response(
-            json.dumps(document, indent=1),
-            media_type="application/x-ipynb+json",
-            headers={"content-disposition": f'attachment; filename="{name}"'},
-        )
-
-    @r.post(C + "/{eid}/versions/{version}/notebook/run")
-    def custom_notebook_run(
-        ws: str, eid: UUID, version: int, request: Request, body: dict = Body(default_factory=dict)
-    ):
-        with scope(request, ws) as ctx:
-            return ok(custom_code.notebook_run(ctx, eid, version, body), request)
 
     # ---- M4: LLM judges (wording), calibration and approval. All M4 routes are in this one block. ----
     from anvil.rlgym.judge import calibration as judge_calibration

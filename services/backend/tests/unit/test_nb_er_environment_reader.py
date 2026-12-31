@@ -13,7 +13,7 @@ from anvil.rlgym.judge.service import judge_text
 from anvil.rlgym.plugins.contract import jcs, jcs_sha256
 from anvil.rlgym.suite_runs import episode
 from anvil.rlgym.suite_runs.mock_agent import EpisodeError
-from anvil.rlgym.zen_grading import fact_expr, facts, library, service
+from anvil.rlgym.zen_grading import answers, fact_expr, facts, library, service, trace_grade
 
 
 def action(operation_id, *, applied=True, output=None, **arguments):
@@ -173,26 +173,34 @@ def test_scripted_k1_snapshot_replay_feeds_rules_and_mock_judge(monkeypatch):
         assert session.observation == {"ready": True, "reset_generation": 7}
         act = session.act("handoff.send", {"queue": "Blue Desk"})
         assert act["output"] == {"status": "completed"}
-        return {"actions": [act], "outputs": {"1": {"finding": "Complete", "rationale": "Forwarded for review"}}}
+        return {"actions": [act], "outputs": {"1": {
+            "finding": "Complete", "rationale": "Forwarded for review", "evaluation_ids": ["E-replay-1"],
+        }}}
 
     case = {"case_id": "example", "case_kind": "person", "records": {"input": [{"internal": "fixture-bank-field"}]}}
     pins = {"environment": {"id": "fixture", "image_digest": "fixture"},
             "dataset": {"id": "fixture", "sha256": "fixture"}, "_template": {}}
     transcript, _ = episode.play(None, "fixture", bridge, {}, pins, "fixture", case, SimpleNamespace(play=play), None)
+    transcript["episode_id"] = "replay"
     assert bridge.calls == [("POST", "/reset"), ("POST", "/step"), ("GET", "/state")]
     assert transcript["end_snapshot"] == {"env.handoffs": [{"queue": "Blue Desk"}]}
     kept = json.loads(jcs(transcript))
     assert jcs_sha256(kept) == jcs_sha256(transcript)
     assert jcs_sha256({**kept, "end_snapshot": {}}) != jcs_sha256(kept)
-    catalog = {"sent": {"type": "boolean", "availability": "episode_evidence"},
+    catalog = {"handoff_required": {"type": "boolean", "availability": "case_data"},
+               "sent": {"type": "boolean", "availability": "episode_evidence"},
                "route": {"type": "string", "availability": "episode_evidence"},
                "span": {"type": "number", "availability": "episode_evidence"}}
     fmap = {"facts": {
+        "handoff_required": {"from": "setup", "value": True},
         "sent": {"from": "expr", "expr": {"exists": {"rows": "env__handoffs"}}},
         "route": {"from": "expression", "expression": 'env__handoffs[0].queue'},
         "span": {"from": "trace", "method": "argument_span", "parameters": {"operation": "handoff.send"}},
     }}
     rules = [
+        library.GradedRule("R-HANDOFF", 1, "R-HANDOFF", "case", "case", None,
+                           {"fact": "handoff_required", "op": "eq", "value": True}, None, "", None,
+                           facts=["handoff_required"]),
         library.GradedRule("R-ROW", 1, "R-ROW", "case", "action", None,
                            {"fact": "sent", "op": "eq", "value": True}, "Names the receiving desk", "", None),
         library.GradedRule("R-ROUTE", 1, "R-ROUTE", "case", "action", None,
@@ -202,9 +210,17 @@ def test_scripted_k1_snapshot_replay_feeds_rules_and_mock_judge(monkeypatch):
     ]
     plan = {"steps": [{"key": "1", "name": "Decide", "rules": [r.key for r in rules],
                        "finding": {"rules": [], "otherwise": "Complete"}, "outcome": True}]}
-    intake = SimpleNamespace(catalog=catalog, rules=rules, many=frozenset(), derived={})
+    intake = SimpleNamespace(catalog=catalog, rules=rules, many=frozenset(), derived={}, guidance={})
     runner = service.zen_runner()
     assert facts.check_map(fmap, catalog) == []
+    batch = answers.CaseBatch([case])
+    answers.evaluate(batch, intake, plan, fmap, runner, [])
+    answer = batch.documents[case["case_id"]]
+    rule_traces = [{
+        "schema": "adi.rule-trace.v1", "evaluation_id": "E-replay-1", "episode_id": "replay", "seq": 1,
+        "step": "1", "rule": "R-HANDOFF@1", "table_sha256": answer["pins"]["rules"]["R-HANDOFF@1"],
+        "party": {"id": case["case_id"], "role": "case"}, "inputs": {"handoff_required": True}, "result": "pass",
+    }]
     seen = []
     client = MagicMock()
     client.record.return_value = {"provider": "mock", "model": "fixture"}
@@ -238,16 +254,23 @@ def test_scripted_k1_snapshot_replay_feeds_rules_and_mock_judge(monkeypatch):
                                   {"google": client}, {"google": client.record()})
 
     def grade(trace):
-        return service.grade_episode(intake, plan, fmap, case, service.step_records(trace), trace, runner, judge=judge)
+        result = service.grade_episode(
+            intake, plan, fmap, case, service.step_records(trace), trace, runner,
+            judge=judge, answer=answer, rule_traces=rule_traces,
+        )
+        assert result["graded_by"] == trace_grade.SCHEMA
+        return result["steps"][0]["trace_grade"]
 
     previous = grade({k: v for k, v in kept.items() if k != "end_snapshot"})
     replay = grade(kept)
-    assert previous["expected"]["rules"]["R-ROW@1"]["status"] == "not_satisfied"
-    assert previous["expected"]["rules"]["R-ROUTE@1"]["status"] == "not_satisfied"
-    assert replay["expected"]["rules"]["R-ROW@1"]["status"] == "satisfied"
-    assert replay["expected"]["rules"]["R-ROUTE@1"]["status"] == "satisfied"
-    assert replay["expected"]["rules"]["R-SPAN@1"]["status"] == "not_satisfied"
-    assert previous["judge_requests"][0]["credit"] == 0
-    assert replay["judge_requests"][0]["credit"] == 1
+    assert {row["rule"]: row["status"] for row in previous["episode_rules"]} == {
+        "R-ROW@1": "not_satisfied", "R-ROUTE@1": "not_satisfied", "R-SPAN@1": "not_satisfied",
+    }
+    assert {row["rule"]: row["status"] for row in replay["episode_rules"]} == {
+        "R-ROW@1": "satisfied", "R-ROUTE@1": "satisfied", "R-SPAN@1": "not_satisfied",
+    }
+    assert [row["evaluation_id"] for row in replay["rules_called"]["right"]] == ["E-replay-1"]
+    assert previous["guidance"][0]["credit"] == 0
+    assert replay["guidance"][0]["credit"] == 1
     assert len(seen) == 6
     assert all("env__handoffs" in user for user in seen[3:])

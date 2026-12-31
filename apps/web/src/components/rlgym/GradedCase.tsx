@@ -1,5 +1,7 @@
 'use client';
 
+import { RuleNotebookLink } from './RuleNotebookLink';
+
 import Link from 'next/link';
 import { useState } from 'react';
 import { Button } from '../../../vendor/screen-parts/src/ui';
@@ -18,8 +20,11 @@ type StepRow = { step: string; passed: boolean; reason: string; pending_judge?: 
   performed?: { rule: string; status: string }[];
   expected: { finding: string; missing: Record<string, string[]> };
   actual: { finding: string | null; asked_for?: unknown } };
-type Graded = {
-  run: { id: string; number: number }; case_id: string; case_kind: string; plan_version: number;
+type CaseIdentity = {
+  run: { id: string; number: number }; case_id: string; case_kind: string; archived?: boolean;
+};
+type Graded = CaseIdentity & {
+  plan_version: number;
   plan: { steps: { key: string; name?: string; outcome?: boolean }[] };
   result: { outcome: { solved: boolean; passed: boolean }; score: number | null; process: { credit: number; available: number };
     efficiency: Record<string, unknown>; judge_family: string | null; steps: StepRow[];
@@ -70,10 +75,14 @@ export function GradedCases({ run }: { run: string }) {
 
 export function GradedCase({ run, episode }: { run: string; episode: string }) {
   const { ws } = useGym();
-  const data = useData<Graded>(`${wsBase(ws)}/suite-runs/${encodeURIComponent(run)}/episodes/${encodeURIComponent(episode)}/zen-grading`);
+  const data = useData<Graded | CaseIdentity>(`${wsBase(ws)}/suite-runs/${encodeURIComponent(run)}/episodes/${encodeURIComponent(episode)}/zen-grading`);
   return <main aria-label="Graded case">
     <Loading data={data.data} error={data.error}>{() => {
-      const g = data.data as Graded;
+      const g = data.data;
+      if (!g) return null;
+      if (!('result' in g)) return <Message kind="information" title="Archived · made before this version">
+        {g.case_id} · {g.case_kind}
+      </Message>;
       const names = Object.fromEntries(g.plan.steps.map((s) => [String(s.key), s.name ?? '']));
       const outcome = g.plan.steps.find((s) => s.outcome);
       const decision = g.result.steps.find((s) => s.step === String(outcome?.key));
@@ -81,6 +90,7 @@ export function GradedCase({ run, episode }: { run: string; episode: string }) {
       const done = g.result.steps.flatMap((s) => s.performed ?? []);
       return <>
         <h3>Graded run {g.run.number} · {g.case_id} ({g.case_kind})</h3>
+        {g.archived && <Message kind="information" title="Archived · made before this version" />}
         <p>Runs → run → case. The grader's result comes from the bank's rules in ZEN on this case's facts; nobody wrote the
           answer. Eval plan v{g.plan_version}, as the run's suite pinned it.</p>
         <Message kind={g.result.outcome.passed ? 'information' : 'error'}
@@ -100,7 +110,8 @@ export function GradedCase({ run, episode }: { run: string; episode: string }) {
         </Message>
         {missing.length > 0 && <Table title="Items the agent must ask for" emptyText="Nothing is missing."
           rows={missing.map(([rule, facts]) => ({ id: rule, values: { rule, facts: facts.join(', ') || 'the item' } }))}
-          columns={[{ id: 'rule', label: 'Rule that requires it', searchable: true }, { id: 'facts', label: 'Not in the case', searchable: true }]} />}
+          columns={[{ id: 'rule', label: 'Rule that requires it', searchable: true }, { id: 'facts', label: 'Not in the case', searchable: true }]}
+          draw={(row, column) => column.id === 'rule' ? <RuleNotebookLink rule={String(row.values.rule)} /> : undefined} />}
         {g.result.steps.map((s) => <section key={s.step} aria-label={`Step ${s.step}`}>
           <h4>{s.step}. {names[s.step]} · {s.pending_judge ? 'waiting for the judge' : s.passed ? 'passed' : 'failed'}</h4>
           {s.pending_judge && <p>{(() => {
@@ -119,7 +130,8 @@ export function GradedCase({ run, episode }: { run: string; episode: string }) {
             columns={[{ id: 'rule', label: 'Rule', searchable: true }, { id: 'on', label: 'Graded on' },
               { id: 'grader', label: 'Grader (ZEN)' }, { id: 'agent', label: 'Agent recorded' }, { id: 'match', label: '' }]}
             filters={[{ columnId: 'match', label: 'Result', options: ['Match', 'Miss'] }]}
-            draw={(row, column) => column.id === 'grader' ? pill(String(row.values.grader))
+            draw={(row, column) => column.id === 'rule' ? <RuleNotebookLink rule={String(row.values.rule)} />
+              : column.id === 'grader' ? pill(String(row.values.grader))
               : column.id === 'match' ? <StatusPill look={row.values.match === 'Match' ? 'good' : 'problem'}>{String(row.values.match)}</StatusPill> : undefined} />}
         </section>)}
       </>;

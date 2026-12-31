@@ -21,7 +21,6 @@ from anvil.rlgym.runs.content import dataset_reset
 
 
 def refine(ctx, project, body, key):
-    from anvil.rlgym.zen_grading import readiness
     from anvil.rlgym.zen_grading import service as zen
 
     release, kinds = datasets.project_scope(ctx, project)
@@ -33,14 +32,9 @@ def refine(ctx, project, body, key):
     environment, _ = environment_readiness.dataset_environment(ctx, release)
     require(environment, "CONTENT_BLOCKED", "Make a fitted environment ready before requesting data")
     spec = dataset_proof.environment_spec(ctx.c, environment)
-    if readiness.applies(ctx.c, ctx.ws, project):
-        state = zen._state(ctx.c, ctx.ws, project)
-        require(state and "plan" in state["approvals"], "CONFLICT", "Approve the project's eval plan.")
-        export = datasets.project_pin(ctx, project)["export_sha256"]
-        approved = zen.plan_keys(state["plan"]["plan"])
-    else:
-        export, approved, _, _ = dataset_proof.rules(ctx, project, spec=spec, environment=environment)
-    require(approved, "CONTENT_BLOCKED", "Waits for rule approval")
+    export, config = dataset_proof.rules(ctx, project)
+    approved = zen.plan_keys(config["plan"]["plan"])
+    require(approved, "CONTENT_BLOCKED", "The approved export assigns no rules.")
     return rule_studio._authoring_post(
         "data-request-refinements",
         {
@@ -63,14 +57,13 @@ def enqueue(ctx, project, request_id):
     require(request and request["evidence"].get("export_sha256"), "NOT_FOUND",
             "Create a Data Studio preview before making cases")
     evidence = request["evidence"]
+    require("situation_request" not in evidence, "ARCHIVED_SCHEMA", "This request was made before this version.")
     if "studio_design" in evidence:
         require(evidence["requested_by_id"] == ctx.actor.id, "FORBIDDEN", "Confirm your own data request")
         refusal = evidence["decision_preview"]["reason"]
         require(not refusal, "CONFLICT", refusal or "The request exceeds the constant-answer limit")
     elif "snapshot_situation" in evidence:
         require(evidence["requested_by_id"] == ctx.actor.id, "FORBIDDEN", "Confirm your own data request")
-    elif "situation_request" in evidence:
-        datasets.require_legacy_situation_bank(ctx, project)
     job = ctx.c.execute(
         """INSERT INTO catalog.dataset_request_jobs
            (request_id,workspace_id,project_id,actor_id,actor_name,actor_profile)
@@ -129,7 +122,9 @@ def _prove(c, job, actor, evidence):
             and environment["image_digest"] == evidence["environment_digest"], "CONFLICT",
             "The qualified environment changed. Preview again.")
     spec = dataset_proof.environment_spec(c, environment)
-    export, approved, gaps, scopes = dataset_proof.rules(ctx, project, spec=spec, environment=environment)
+    c.execute("SELECT 1 FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR SHARE",
+              (workspace, project))
+    export, config = dataset_proof.rules(ctx, project)
     require(export == evidence["export_sha256"], "CONFLICT", "The approved export changed. Preview again.")
     path = f"/v4/publications/{UUID(release)}/case-previews/{UUID(evidence['preview_id'])}"
     _record(job, {"stage": "Making rows", "completed": 0, "total": 4})
@@ -151,15 +146,13 @@ def _prove(c, job, actor, evidence):
         _record(job, {"stage": f"{stage} ({count}/{len(cases)})",
                       "completed": 3 if stage.startswith("Proving") else 2, "total": 4})
 
-    proofs = dataset_proof.prove_cases(environment, spec, cases, approved, gaps, scopes, progress, ctx=ctx)
-    ref, expected = evidence["rule"], evidence["expected"]
-    refused = {}
-    for proof in proofs:
-        failure = proof["failures"]
-        if ref and proof["answers"].get(ref, {}).get("answer") != expected:
-            failure = {**failure, ref: "The rule answer differs from the requested outcome"}
-        if failure or not proof.get("proof_sha256"):
-            refused[proof["case_id"]] = failure or {"proof": "No scripted proof"}
+    proofs, private = dataset_proof.prove_library_cases(
+        environment, spec, cases, config, progress,
+        requested_rule=evidence.get("rule"), expected=evidence.get("expected"),
+        source_records={case_id: row["records"] for case_id, row in preview["cases"].items()},
+    )
+    refused = {proof["case_id"]: proof["failures"] or {"proof": "No solvability proof"}
+               for proof in proofs if proof["failures"] or not proof.get("proof_sha256")}
     if refused:
         return None, {"refused": refused, "cases": proofs}
     body = {
@@ -167,37 +160,7 @@ def _prove(c, job, actor, evidence):
         "count": evidence["count"], "preview_sha256": preview["sha256"],
         "proof_sha256": {entry["case_id"]: entry["proof_sha256"] for entry in proofs},
     }
-    return {"path": path + "/append", "body": body}, {"cases": proofs}
-
-
-def _situation(c, job, evidence):
-    """A situation request: the confirmed body goes to Studio's fact-driven generator, which appends the cases and
-    reads each one back. A lost reply is retried with the same key, so Studio returns the same cases."""
-    from anvil.rlgym.catalog import situation_cases
-
-    project, workspace = job["project_id"], job["workspace_id"]
-    actor = Actor(job["actor_id"], "person", job["actor_name"], job["actor_profile"])
-    ctx = Ctx(c, {"id": workspace}, actor)
-    release, kinds = datasets.project_scope(ctx, project)
-    require(release == evidence["release_id"] and evidence["case_kind"] in kinds,
-            "CONFLICT", "The request no longer matches the released procedure")
-    require(datasets.project_pin(ctx, project)["export_sha256"] == evidence["export_sha256"], "CONFLICT",
-            "The approved export changed. Preview again.")
-    datasets.require_legacy_situation_bank(ctx, project)
-    _record(job, {"stage": "Studio is making the cases", "completed": 1, "total": 2})
-    try:
-        added = situation_cases.append(release, evidence, actor,
-                                       jcs_sha256([str(workspace), job["request_id"], "situation-cases"]))
-    except GymError as error:
-        if error.code == "REGISTRY_UNAVAILABLE" or (error.details or {}).get("studio_code") == "PLATFORM_UNAVAILABLE":
-            _record(job, _later({"stage": "Waiting for Studio to confirm the cases", "completed": 1, "total": 2}))
-            return
-        _record(job, {"stage": "Cases refused", "completed": 2, "total": 2},
-                {"refused": {"request": error.message}})
-        return
-    receipt = {"cases": added.get("cases") or [],
-               "added": {"case_ids": added["case_ids"], "revision": added["revision"]}}
-    _record(job, {"stage": "Cases added", "completed": 2, "total": 2}, receipt)
+    return {"path": path + "/append", "body": body}, {"cases": proofs, "_library_answers": private}
 
 
 def _advance(c, job):
@@ -212,12 +175,12 @@ def _advance(c, job):
         _append_snapshot(c, job, evidence)
         return
     if evidence.get("situation_request"):
-        _situation(c, job, evidence)
+        _record(job, {"stage": "Request archived"}, {"refused": {"request": "This request was made before this version."}})
         return
     previous = job["progress"]
     append = previous.get("append")
     if append:
-        receipt = {"cases": previous["cases"]}
+        receipt = {"cases": previous["cases"], "_library_answers": previous.get("_library_answers", {})}
     else:
         actor = Actor(job["actor_id"], "person", job["actor_name"], job["actor_profile"])
         append, receipt = _prove(c, job, actor, evidence)
@@ -225,7 +188,7 @@ def _advance(c, job):
             _record(job, {"stage": "Cases refused", "completed": 4, "total": 4}, receipt)
             return
         previous = {"stage": "Appending proven cases", "completed": 3, "total": 4,
-                    "append": append, "cases": receipt["cases"]}
+                    "append": append, **receipt}
         # Store the exact body before the peer call. A lost reply or worker restart
         # replays the same proof and the same bank idempotency key.
         _record(job, previous)
@@ -244,9 +207,8 @@ def _advance(c, job):
 def _append_snapshot(c, job, evidence):
     from fastapi.encoders import jsonable_encoder
 
-    from anvil.rlgym.catalog import bank_snapshot, eval_readiness, request_versions
+    from anvil.rlgym.catalog import request_versions
     from anvil.rlgym.suites import dataset_safety
-    from anvil.rlgym.zen_grading import answers, whole_case
     from anvil.rlgym.zen_grading import service as grading
 
     actor = Actor(job["actor_id"], "person", job["actor_name"], job["actor_profile"])
@@ -289,9 +251,6 @@ def _append_snapshot(c, job, evidence):
             return
         _record(job, {"stage": "Checking the recorded cases", "added": added, "completed": 1, "total": 3})
     receipt = {"added": added, "cases": []}
-    def progress(update):
-        _record(job, {"stage": update["stage"], "added": added, "completed": 1, "total": 3})
-
     try:
         document = request_versions.dataset_document(ctx, project, evidence, added)
         with c.transaction():
@@ -299,46 +258,14 @@ def _append_snapshot(c, job, evidence):
             dataset_safety.lock(ctx, project)
             c.execute("SELECT 1 FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR UPDATE",
                       (ctx.ws, project))
-            if evidence.get("library_request"):
-                row = request_versions.save_dataset(ctx, project, document)
-                receipt.update(dataset=jsonable_encoder(row), cases=[
-                    {"case_id": case_id, "answers": {}, "failures": {}} for case_id in added["case_ids"]
-                ])
-                _save_outcome(c, job, {"stage": "Dataset saved. Make it ready to create a suite.",
-                                      "completed": 3, "total": 3}, receipt)
-                return
-            next_version = c.execute(
-                """SELECT coalesce(max(version),0)+1 AS version FROM catalog.dataset_versions
-                   WHERE workspace_id=%s AND project_id=%s""", (ctx.ws, project),
-            ).fetchone()["version"]
-            data = {"version": next_version, "document": document, "sha256": jcs_sha256(document)}
-            version, check, bank_cases = eval_readiness.check_confirmed_request(ctx, project, data, progress)
-            proof = check.get("dataset_readiness") or check.get("case_checks") or {}
-            new_ids = set(added["case_ids"])
-            proven = [row for row in (proof.get("receipt") or {}).get("cases", []) if row["case_id"] in new_ids]
-            receipt["cases"] = [
-                {"case_id": row["case_id"], "proof_sha256": row.get("proof_sha256"),
-                 "answers": {}, "failures": row.get("failures") or {}}
-                for row in proven
-            ]
-            reason = next((item["gap"] for item in check.get("work", []) if item.get("gap")), check["reason"])
-            require(check["status"] == "Ready", "CONFLICT", reason)
-            require({row["case_id"] for row in receipt["cases"]} == new_ids
-                    and all(row.get("proof_sha256") and not row.get("failures") for row in receipt["cases"]),
-                    "CONFLICT", "Some of the added cases have no solvability proof.")
-            labels = bank_snapshot.verify(document["bank"], grading=True)
-            answer_batch = (
-                whole_case.read(ctx, project, document) if datasets.snapshot_pin(document["bank"])
-                else answers.CaseBatch(bank_cases)
-            )
-            checked = grading.check_case_mix(ctx, project, answer_batch, grading.zen_runner(), labels_document=labels)
-            constant = checked[1]["constant_answer"]
-            require(not constant["blocked"], "CONFLICT", constant["reason"] or "The resulting mix exceeds the limit")
-            receipt.update(request_versions.write(ctx, project, document, (version, check), checked,
-                                                   evidence["suite_version_id"], answer_batch=answer_batch))
-            _save_outcome(c, job, {"stage": "Suite version saved", "completed": 3, "total": 3}, receipt)
+            row = request_versions.save_dataset(ctx, project, document)
+            receipt.update(dataset=jsonable_encoder(row), cases=[
+                {"case_id": case_id, "answers": {}, "failures": {}} for case_id in added["case_ids"]
+            ])
+            _save_outcome(c, job, {"stage": "Dataset saved. Make it ready to create a suite.",
+                                  "completed": 3, "total": 3}, receipt)
     except GymError as error:
-        _record(job, {"stage": "Suite version refused", "completed": 3, "total": 3},
+        _record(job, {"stage": "Dataset version refused", "completed": 3, "total": 3},
                 {**receipt, "refused": {"request": error.message}})
 
 
@@ -366,8 +293,8 @@ def _append_snapshot_situation(c, job, evidence):
     added = job["progress"].get("added")
     if not added:
         bank = datasets.latest_bank(ctx, project)
-        require(bank.get("model_ref") == "synthetic-bank@1" and bank.get("release_id") == release
-                and datasets.snapshot_pin(bank), "CONFLICT", "The project no longer uses the confirmed snapshot bank.")
+        require(bank.get("release_id") == release and datasets.snapshot_pin(bank),
+                "CONFLICT", "The project no longer uses the confirmed snapshot bank.")
         _record(job, {"stage": "Studio is making the cases", "completed": 0, "total": 2})
         try:
             added = integrations.registry_post(
@@ -402,10 +329,11 @@ def tick():
         for workspace in all_workspaces(c):
             set_scope(c, workspace["id"])
             job = c.execute(
-                """SELECT * FROM catalog.dataset_request_jobs
-                   WHERE workspace_id=%s AND state IN ('queued','running')
-                     AND coalesce((progress->>'retry_after')::timestamptz, '-infinity') <= now()
-                   ORDER BY created_at LIMIT 1""",
+                """SELECT j.* FROM catalog.dataset_request_jobs j
+                   JOIN projects.projects p USING (workspace_id, project_id)
+                   WHERE j.workspace_id=%s AND j.state IN ('queued','running') AND p.state<>'archived'
+                     AND coalesce((j.progress->>'retry_after')::timestamptz, '-infinity') <= now()
+                   ORDER BY j.created_at LIMIT 1""",
                 (workspace["id"],),
             ).fetchone()
             if not job:
@@ -417,8 +345,10 @@ def tick():
             if not locked["ok"]:
                 continue
             job = c.execute(
-                """SELECT * FROM catalog.dataset_request_jobs WHERE request_id=%s
-                   AND state IN ('queued','running')""",
+                """SELECT j.* FROM catalog.dataset_request_jobs j
+                   JOIN projects.projects p USING (workspace_id, project_id)
+                   WHERE j.request_id=%s AND j.state IN ('queued','running') AND p.state<>'archived'
+                   FOR SHARE OF p""",
                 (job["request_id"],),
             ).fetchone()
             if not job:

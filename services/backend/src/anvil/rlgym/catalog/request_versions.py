@@ -3,14 +3,12 @@
 from collections import Counter
 from uuid import UUID
 
-from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 
-from anvil.rlgym.catalog import datasets, eval_readiness
+from anvil.rlgym.catalog import datasets
 from anvil.rlgym.common import audit, emit, require
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.suites import dataset_safety, dataset_suite
-from anvil.rlgym.zen_grading import answers, checks, grader, readiness
+from anvil.rlgym.zen_grading import checks, grader, readiness
 from anvil.rlgym.zen_grading import facts as fact_sources
 from anvil.rlgym.zen_grading import service as grading
 
@@ -73,11 +71,10 @@ def preview(ctx, project, body, release, kind, count):
     if source:
         bank = source["document"]["bank"]
         base_pin = datasets.publication_snapshot(release, kind, bank["revision"])
-        require(bank["release_id"] == release and bank.get("model_ref") == "synthetic-bank@1"
-                and base_pin and base_pin == datasets.snapshot_pin(bank),
+        require(bank["release_id"] == release and base_pin and base_pin == datasets.snapshot_pin(bank),
                 "CONFLICT", "Choose a suite on the project's verified snapshot bank")
     latest = datasets.release_catalog(release, [kind])
-    require(latest["model_ref"] == "synthetic-bank@1" and datasets.snapshot_pin(latest), "HASH_MISMATCH",
+    require(datasets.snapshot_pin(latest), "HASH_MISMATCH",
             "Studio did not return the current bank snapshot")
     design = body["case_design"]
     require(isinstance(design, dict) and set(design) == {"schema_version", "generator", "variants"}
@@ -186,7 +183,7 @@ def dataset_document(ctx, project, evidence, added):
         original = source["document"]
     release = evidence["release_id"]
     bank = datasets.release_catalog(release, [evidence["case_kind"]], revision=added["revision"])
-    require(bank["model_ref"] == "synthetic-bank@1" and datasets.snapshot_pin(bank) == datasets.snapshot_pin(added)
+    require(datasets.snapshot_pin(bank) == datasets.snapshot_pin(added)
             and datasets.snapshot_pin(added), "HASH_MISMATCH", "Studio's receipt differs from the recorded snapshot")
     return _with_added_cases(original, bank, evidence, added)
 
@@ -194,7 +191,7 @@ def dataset_document(ctx, project, evidence, added):
 def situation_dataset_document(ctx, project, evidence, added, original):
     release, kinds = datasets.project_scope(ctx, project)
     old = original["bank"]
-    require(old["release_id"] == release and old["model_ref"] == "synthetic-bank@1" and datasets.snapshot_pin(old),
+    require(old["release_id"] == release and datasets.snapshot_pin(old),
             "CONFLICT", "The project no longer uses the confirmed snapshot lineage.")
     require(added["revision"] == evidence["snapshot_situation"]["bank_revision"] + 1
             and datasets.snapshot_pin(added) == datasets.publication_snapshot(
@@ -244,25 +241,6 @@ def _with_added_cases(original, bank, evidence, added):
     return {**original, "bank": bank, "cases": cases}
 
 
-def _retain_safety(ctx, project, dataset, source):
-    expected = source["suite"].get(dataset_safety.PART)
-    if not expected:
-        return None
-    revisions = ctx.c.execute(
-        """SELECT document FROM suites.dataset_safety_revisions
-           WHERE workspace_id=%s AND project_id=%s AND dataset_version_id=%s ORDER BY revision DESC""",
-        (ctx.ws, project, source["dataset_version_id"]),
-    ).fetchall()
-    approved = next((row["document"] for row in revisions if dataset_safety.pin(row["document"]) == expected), None)
-    require(approved, "CONFLICT", "The source suite's approved Trust & Safety set could not be verified")
-    ctx.c.execute(
-        """INSERT INTO suites.dataset_safety_revisions
-           (workspace_id,project_id,dataset_version_id,revision,document,actor_id)
-           VALUES (%s,%s,%s,1,%s,%s)""", (ctx.ws, project, dataset, Jsonb(approved), ctx.actor.id),
-    )
-    return 1
-
-
 def save_dataset(ctx, project, document):
     digest = jcs_sha256(document)
     row = ctx.c.execute(
@@ -275,16 +253,3 @@ def save_dataset(ctx, project, document):
     audit(ctx.c, ctx.ws, ctx.actor, "dataset.saved", str(row["id"]), details={"project_id": project})
     emit(ctx.c, ctx.ws, "dataset.saved", str(row["id"]), {"project_id": project})
     return row
-
-
-def write(ctx, project, document, readiness, checked, original_suite, *, answer_batch=None):
-    """The caller holds the request's savepoint. Any failed gate rolls all three writes back."""
-    row = save_dataset(ctx, project, document)
-    checks_pin = grading.store_checks(ctx, project, str(row["id"]), checked)
-    if answer_batch is not None:
-        answers.save(ctx, project, checks_pin["id"], answer_batch)
-    receipt_sha256 = eval_readiness.record_confirmed_request(ctx, project, row["id"], *readiness)
-    safety = _retain_safety(ctx, project, row["id"], _suite(ctx, project, original_suite))
-    suite = dataset_suite.create(ctx, project, row["id"], safety, request_pin=datasets.project_pin(ctx, project))
-    return jsonable_encoder({"dataset": row, "suite": suite, "eval_readiness_sha256": receipt_sha256,
-                             "checks_sha256": checks_pin["sha256"], "source_suite_id": original_suite})

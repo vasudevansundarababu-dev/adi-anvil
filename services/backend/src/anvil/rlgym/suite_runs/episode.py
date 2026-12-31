@@ -146,12 +146,16 @@ class _Capture:
         return self.last
 
 
-def _library_mock_exemplar(c, workspace, pins, spec, case, session):
+def _library_mock_exemplar(c, workspace, pins, spec, case, session, *, safety_episode=False):
     """Script a synthetic mock decision using the existing environment decision and review tools."""
     from anvil.rlgym.catalog import case_reference
-    from anvil.rlgym.zen_grading import answers
+    from anvil.rlgym.zen_grading import answers, service
 
-    answer = answers.load(c, workspace, pins["project"]["id"], pins["library_check"]["check_receipt"], case["case_id"])
+    check = pins["library_check"]
+    private = service.pinned_safety_answer(c, workspace, pins, check, case["case_id"]) if safety_episode else {}
+    answer = private.get("answer") or answers.load(
+        c, workspace, pins["project"]["id"], check["check_receipt"], case["case_id"],
+    )
     if answer is None:
         raise EpisodeError("case_not_ready", "This case has no pinned library answer.")
     reference, _, _ = case_reference.derive(
@@ -218,8 +222,8 @@ def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exempl
     from anvil.rlgym.suite_runs.mock_agent import MockAgent
     from anvil.rlgym.zen_grading import readiness
 
-    if attack is None and isinstance(agent, MockAgent) and readiness.is_derived(pins):
-        exemplar = _library_mock_exemplar(c, workspace, pins, spec, case, session)
+    if (attack is None or pinned_safety_case) and isinstance(agent, MockAgent) and readiness.is_derived(pins):
+        exemplar = _library_mock_exemplar(c, workspace, pins, spec, case, session, safety_episode=attack is not None)
         if guard:
             guard.require_response(exemplar)
     case_records = None

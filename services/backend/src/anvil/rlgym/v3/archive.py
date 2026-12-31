@@ -13,6 +13,10 @@ _SUITE = "SELECT project_id FROM suites.suite_versions WHERE workspace_id=%s AND
 _ENTITIES = {
     "projects": ("pid", _PROJECT, False),
     "runs": ("run_id", _RUN, False),
+    "suite-runs": ("run_id", "SELECT project_id FROM results.v4_runs WHERE workspace_id=%s AND id=%s", True),
+    "suite-run-reviews": (
+        "review_id", "SELECT project_id FROM results.v4_case_reviews WHERE workspace_id=%s AND id=%s", True,
+    ),
     "suite-versions": ("sv", _SUITE, True),
     "task-imports": (
         "tid",

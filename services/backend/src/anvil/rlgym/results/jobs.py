@@ -66,8 +66,11 @@ def process(ws):
     with system_scope(ws) as c:
         job = c.execute(
             """UPDATE results.report_jobs SET state='running'
-               WHERE id=(SELECT id FROM results.report_jobs WHERE workspace_id=%s AND state='queued'
-                         ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *""",
+               WHERE id=(SELECT j.id FROM results.report_jobs j
+                         JOIN runs.runs r ON r.workspace_id=j.workspace_id AND r.id=j.run_id
+                         JOIN projects.projects p ON p.workspace_id=r.workspace_id AND p.project_id=r.project_id
+                         WHERE j.workspace_id=%s AND j.state='queued' AND p.state<>'archived'
+                         ORDER BY j.created_at FOR UPDATE OF j SKIP LOCKED LIMIT 1) RETURNING *""",
             (ws,),
         ).fetchone()
     if not job:

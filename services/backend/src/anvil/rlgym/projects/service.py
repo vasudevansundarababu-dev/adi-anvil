@@ -2117,6 +2117,10 @@ def project_summary(c, ws, project):
     ).fetchone()["n"]
     binding = project.get("config") or {}
     arrival = binding.get("v4_arrival")
+    archived = project["state"] == "archived" or not arrival or not c.execute(
+        "SELECT 1 FROM catalog.zen_plans WHERE workspace_id=%s AND project_id=%s LIMIT 1",
+        (ws, project["project_id"]),
+    ).fetchone()
     compiled = None
     if binding.get("bundle_sha256"):
         compiled = c.execute(
@@ -2129,6 +2133,7 @@ def project_summary(c, ws, project):
         project = {**project, "state": state, "state_reason": reason}
     return {
         **project,
+        "archived": archived,
         "template_name": (compiled or {}).get("template_key")
         or (activation or {}).get("name")
         or project["template_id"],
@@ -2151,7 +2156,7 @@ def project_summary(c, ws, project):
             )
         }
         | {"map_attached_count": int((last["receipt"] or {}).get("map_attached") or 0)},
-        "suggested_actions": suggested_actions(c, ws, project),
+        "suggested_actions": [] if archived else suggested_actions(c, ws, project),
     }
 
 
@@ -2160,13 +2165,16 @@ def list_projects(c, ws, q=None, state=None):
     if q:
         sql += " AND (name ILIKE %s OR project_id ILIKE %s)"
         params += [f"%{q}%", f"%{q}%"]
-    if state:
+    if state and state != "archived":
         sql += " AND (state=%s OR config ? 'bundle_sha256')"
         params.append(state)
     summaries = [
         project_summary(c, ws, p) for p in c.execute(sql + " ORDER BY name", params).fetchall()
     ]
-    return [project for project in summaries if not state or project["state"] == state]
+    return [
+        project for project in summaries
+        if not state or ("archived" if project["archived"] else project["state"]) == state
+    ]
 
 
 def tasks(c, ws, pid, q=None, state=None):

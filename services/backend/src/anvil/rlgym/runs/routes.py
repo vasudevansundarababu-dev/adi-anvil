@@ -3,78 +3,15 @@ read endpoints with its client key; it can never start, cancel or re-score."""
 
 from fastapi import APIRouter, Body, Request
 
-from anvil.rlgym.common import GymError, idempotent, require, scope
+from anvil.rlgym.common import idempotent, scope
 from anvil.rlgym.routes import W, ok
 from anvil.rlgym.runs import service
-from anvil.rlgym.v3 import dry_run
-from anvil.rlgym.v3.archive import (
-    require_writable_project,
-    require_writable_runs,
-    require_writable_suite,
-)
 
 READERS = ("studio",)
 
 
 def routes():
     r = APIRouter()
-
-    @r.get(W + "/runs/owner-selection")
-    def owner_selection_options(ws: str, request: Request, project_id: str, suite_version_id: str):
-        from anvil.rlgym.v3.owner_selection import options
-
-        with scope(request, ws) as ctx:
-            ctx.actor.require_person()
-            return ok(options(ctx, project_id, suite_version_id), request)
-
-    @r.post(W + "/runs/admission-check")
-    def admission_check(ws: str, request: Request, body: dict = Body(default_factory=dict)):
-        # A read: it changes nothing (no probe, no build), so it needs no Idempotency-Key.
-        with scope(request, ws) as ctx:
-            ctx.actor.require_person()
-            require(
-                type(body.get("dry_run", False)) is bool,
-                "VALIDATION_FAILED",
-                "dry_run must be a boolean",
-            )
-            if body.get("dry_run"):
-                check = dry_run.admission(ctx, body)
-                return ok(
-                    {key: value for key, value in check.items() if not key.startswith("_")}, request
-                )
-            return ok(service.public_check(service.admission_check(ctx, body)), request)
-
-    @r.post(W + "/runs", status_code=201)
-    def start(ws: str, request: Request, body: dict = Body(default_factory=dict)):
-        with scope(request, ws) as ctx:
-            ctx.actor.require_person()
-            require(
-                type(body.get("dry_run", False)) is bool,
-                "VALIDATION_FAILED",
-                "dry_run must be a boolean",
-            )
-            if body.get("dry_run"):
-                result = idempotent(ctx, request, body, lambda: dry_run.start_api(ctx, body))
-                return ok(result, request, 201)
-            require_writable_project(ctx.c, ctx.ws, body.get("project_id"))
-            require_writable_suite(ctx.c, ctx.ws, body.get("suite_version_id"))
-            result = idempotent(
-                ctx,
-                request,
-                body,
-                lambda: service.start(ctx, body, launch_key=request.headers.get("idempotency-key")),
-            )
-        # The refused run is committed above with its reasons; the caller still gets ADMISSION_REFUSED.
-        if result["refused"]:
-            raise GymError(
-                "ADMISSION_REFUSED",
-                "Admission refused; every failing item is listed",
-                {
-                    "run_id": result["run"]["id"],
-                    "items": [i for i in result["check"]["items"] if not i["ok"]],
-                },
-            )
-        return ok(result, request, 201)
 
     @r.get(W + "/runs")
     def runs(
@@ -101,18 +38,6 @@ def routes():
             service._run(ctx, run_id)  # the same access check as the run page
             return ok({"report": verification.latest(ctx.c, ctx.ws, run_id)}, request)
 
-    @r.post(W + "/runs/{run_id}/verification")
-    def verification_build(ws: str, run_id: str, request: Request):
-        from anvil.rlgym.verification import service as verification
-
-        with scope(request, ws) as ctx:
-            ctx.actor.require_person()
-            service._run(ctx, run_id)
-            return ok(
-                {"report": verification.build(ctx.c, ctx.ws, run_id, requested_by=ctx.actor.id)},
-                request,
-            )
-
     @r.get(W + "/runs/{run_id}/episodes")
     def episodes(
         ws: str,
@@ -133,36 +58,6 @@ def routes():
                 request,
             )
 
-    @r.post(W + "/runs/{run_id}/cancel")
-    def cancel(ws: str, run_id: str, request: Request, body: dict = Body(default_factory=dict)):
-        with scope(request, ws) as ctx:
-            return ok(
-                idempotent(ctx, request, body, lambda: service.cancel(ctx, run_id, body)), request
-            )
-
-    @r.post(W + "/runs/{run_id}/rescore")
-    def rescore(ws: str, run_id: str, request: Request, body: dict = Body(default_factory=dict)):
-        with scope(request, ws) as ctx:
-            return ok(
-                idempotent(ctx, request, body, lambda: service.rescore(ctx, run_id, body)), request
-            )
-
-    @r.get(W + "/comparisons")
-    def compare(ws: str, request: Request, baseline: str = "", compared: str = ""):
-        with scope(request, ws) as ctx:
-            return ok(service.compare(ctx, baseline, compared), request)
-
-    @r.post(W + "/comparisons", status_code=201)
-    def save_comparison(ws: str, request: Request, body: dict = Body(default_factory=dict)):
-        with scope(request, ws) as ctx:
-            require_writable_runs(ctx.c, ctx.ws, body.get("baseline"), body.get("compared"))
-            return ok(
-                idempotent(ctx, request, body, lambda: service.save_comparison(ctx, body)),
-                request,
-                201,
-            )
-
-    # E-017: Admin → Runner (maximum lanes at once, provider pacing).
     @r.get(W + "/runner-settings")
     def runner_settings(ws: str, request: Request):
         with scope(request, ws) as ctx:

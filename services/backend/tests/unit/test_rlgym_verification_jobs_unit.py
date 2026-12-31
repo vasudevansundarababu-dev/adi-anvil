@@ -64,11 +64,6 @@ def test_routes_queue_jobs_and_list_them():
         assert name not in src
 
 
-def test_the_api_starts_the_verification_thread_and_recovers_interrupted_jobs():
-    from anvil import api
-
-    assert "start_verification_runner" in inspect.getsource(api)
-    assert "interrupted" in inspect.getsource(jobs.recover)
 
 
 def test_the_pages_poll_the_job():
