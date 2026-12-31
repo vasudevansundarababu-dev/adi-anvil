@@ -265,6 +265,8 @@ def replaced(c, ws, project, digest):
 
 def retry(ctx, project, digest):
     pid = gym_project_id(project)
+    lock(ctx, project)
+    require_writable_project(ctx.c, ctx.ws, pid)
     require(
         not export_v3.receipt(ctx.c, ctx.ws, pid, digest),
         "CONFLICT",
@@ -396,6 +398,9 @@ def process(workspace):
         work = c.execute(
             """SELECT authoring_project_id, export_sha256 FROM projects.v4_export_arrivals a
                WHERE workspace_id=%s AND refusal IS NULL AND retry_after <= now()
+                 AND NOT EXISTS (SELECT 1 FROM projects.projects p WHERE p.workspace_id=a.workspace_id
+                    AND p.project_id='prj_' || replace(a.authoring_project_id::text,'-','')
+                    AND p.state='archived')
                  AND NOT EXISTS (SELECT 1 FROM projects.project_exports e WHERE e.workspace_id=a.workspace_id
                     AND e.project_id='prj_' || replace(a.authoring_project_id::text,'-','')
                     AND e.export_id=a.export_sha256)

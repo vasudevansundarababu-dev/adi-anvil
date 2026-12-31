@@ -984,7 +984,9 @@ def reselect_all(c, ws, trigger=None):
     for project in c.execute(
         "SELECT * FROM projects.projects WHERE workspace_id=%s ORDER BY project_id", (ws,)
     ).fetchall():
-        out.append(reselect_project(c, ws, project, trigger))
+        selected = reselect_project(c, ws, project, trigger)
+        if selected is not None:
+            out.append(selected)
     return out
 
 
