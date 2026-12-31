@@ -590,3 +590,96 @@ def test_req_a06_a_full_export_with_its_catalog_map_and_exporter_is_read_on_arri
     assert result["fact_map"]["saved"] and result["sort"]["made"] and result["sort"]["passed"]
     assert state["fact_map"]["actor_name"] == "Fixture PM" and state["library"]["actor_name"] == "Fixture PM"
     assert event["actor"] == document["exported_by"]["id"] and event["actor_kind"] == "person"  # never a service
+
+
+def test_req_a06_projects_table_tracks_first_open_and_current_failed_exports(
+    export_pair, d77_routes, monkeypatch
+):
+    from anvil.rlgym.zen_grading import service as zen
+
+    # This fixture tests the Projects table and receipt flow. The full export test covers ZEN intake.
+    monkeypatch.setattr(zen, "on_arrival", lambda *args: None)
+    client, workspace, arrival_path = d77_routes
+    projects_path = f"/api/v1/workspaces/{workspace['slug']}/projects"
+    table_path = projects_path + "?include_failed_arrivals=true"
+    document, publication = export_pair
+    document["workspace"] = workspace["slug"]
+    document["setup"]["confirmed"] = None
+    document["setup_brief"] = {
+        "revision": 1,
+        "confirmed": {"by": "Fixture Admin", "at": "2026-12-20T07:00:00.000Z"},
+        "content": {},
+        "content_sha256": jcs_sha256({}),
+    }
+
+    def push(name, revision, exported_at):
+        doc = deepcopy(document)
+        doc["project_name"] = name
+        doc["setup_brief"]["revision"] = revision
+        doc["exported_at"] = exported_at
+        digest = jcs_sha256(doc)
+        url = f"{arrival_path}/{doc['project_id']}/{digest}"
+        response = client.post(
+            url, content=jcs(doc).encode(),
+            headers={
+                "Authorization": "Bearer fixture-forge",
+                "Idempotency-Key": digest,
+                "X-ADI-Content-SHA256": digest,
+            },
+        )
+        assert response.status_code == 202
+        return digest, url
+
+    invalid = deepcopy(publication)
+    invalid["receipt"]["authoring"]["template_version_id"] = str(uuid4())
+    monkeypatch.setattr(integrations, "studio_v4_publication", lambda _, **kwargs: invalid)
+    older, _ = push("Older export", 1, "2026-12-20T10:00:00.000Z")
+    assert client.get(table_path).json()["data"]["failed_arrivals"] == []
+    arrivals.process(workspace)
+    failures = client.get(table_path + "&state=failed").json()["data"]["failed_arrivals"]
+    assert [row["export_sha256"] for row in failures] == [older]
+    assert "does not match" in failures[0]["message"]
+    assert client.get(table_path + "&q=unrelated").json()["data"]["failed_arrivals"] == []
+
+    current, _ = push("Current project", 2, "2026-12-20T09:00:00.000Z")
+    monkeypatch.setattr(integrations, "studio_v4_publication", lambda _, **kwargs: publication)
+    arrivals.process(workspace)
+    table = client.get(table_path).json()["data"]
+    assert table["failed_arrivals"] == []
+    assert len(table["items"]) == 1
+    project = table["items"][0]
+    assert (project["name"], project["last_export"]["export_id"], project["is_new"]) == (
+        "Current project", current, True,
+    )
+    project_path = f"{projects_path}/{project['project_id']}"
+    assert client.get(project_path).json()["data"]["is_new"]
+    open_url = project_path + "?opened=true"
+    assert client.get(open_url, headers={"Authorization": "Bearer fixture-forge"}).status_code == 403
+    opened = client.get(open_url, headers={"X-Fixture-Engineer": "yes"}).json()["data"]
+    assert not opened["is_new"]
+    opened_at = opened["config"]["v4_first_opened_at"]
+    assert opened_at and client.get(open_url).json()["data"]["config"]["v4_first_opened_at"] == opened_at
+    assert not client.get(table_path).json()["data"]["items"][0]["is_new"]
+
+    newer, retry_url = push("Updated project", 3, "2026-12-20T08:00:00.000Z")
+    monkeypatch.setattr(integrations, "studio_v4_publication", lambda _, **kwargs: invalid)
+    arrivals.process(workspace)
+    table = client.get(table_path).json()["data"]
+    assert [row["export_sha256"] for row in table["failed_arrivals"]] == [newer]
+    assert table["items"][0]["last_export"]["export_id"] == current
+    assert client.post(
+        retry_url + "/retry", json={}, headers={"X-Fixture-Engineer": "yes"},
+    ).status_code == 403
+    monkeypatch.setattr(integrations, "studio_v4_publication", lambda _, **kwargs: publication)
+    assert client.post(
+        retry_url + "/retry", json={}, headers={"Idempotency-Key": "retry-later-setup"},
+    ).status_code == 202
+    arrivals.process(workspace)
+    table = client.get(table_path).json()["data"]
+    assert table["failed_arrivals"] == []
+    assert len(table["items"]) == 1
+    project = table["items"][0]
+    assert (project["name"], project["last_export"]["export_id"], project["is_new"]) == (
+        "Updated project", newer, False,
+    )
+    assert project["config"]["v4_first_opened_at"] == opened_at

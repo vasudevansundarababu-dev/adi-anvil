@@ -517,15 +517,29 @@ def routes():
             )
 
     @r.get(W + "/projects")
-    def project_list(ws: str, request: Request, q: str | None = None, state: str | None = None):
+    def project_list(
+        ws: str,
+        request: Request,
+        q: str | None = None,
+        state: str | None = None,
+        include_failed_arrivals: bool = False,
+    ):
         with scope(request, ws) as ctx:
-            rows = projects.list_projects(ctx.c, ctx.ws, q, state)
-            return ok({"items": rows, "total": len(rows)}, request)
+            failed_only = include_failed_arrivals and state == "failed"
+            rows = [] if failed_only else projects.list_projects(ctx.c, ctx.ws, q, state)
+            data = {"items": rows, "total": len(rows)}
+            if include_failed_arrivals:
+                data["failed_arrivals"] = (
+                    arrivals.failed_arrivals(ctx, q) if not state or failed_only else []
+                )
+                data["link_error"] = arrivals.link_error(ws)
+            return ok(data, request)
 
     @r.get(W + "/projects/{pid}")
-    def project_get(ws: str, pid: str, request: Request):
+    def project_get(ws: str, pid: str, request: Request, opened: bool = False):
         with scope(request, ws) as ctx:
-            summary = projects.project_summary(ctx.c, ctx.ws, projects.get_project_row(ctx.c, ctx.ws, pid))
+            project = projects.get_project_row(ctx.c, ctx.ws, pid, opened=opened)
+            summary = projects.project_summary(ctx.c, ctx.ws, project)
             if summary["archived"]:
                 summary["history"] = {
                     "datasets": ctx.c.execute(
