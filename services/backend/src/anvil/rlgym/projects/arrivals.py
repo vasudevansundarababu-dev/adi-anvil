@@ -104,7 +104,15 @@ def lock(ctx, project):
 
 def queue(ctx, project, digest, raw=None, name=None):
     lock(ctx, project)
-    prior = export_v3.receipt(ctx.c, ctx.ws, gym_project_id(project), digest)
+    pid = gym_project_id(project)
+    require_writable_project(ctx.c, ctx.ws, pid)
+    deleted = ctx.c.execute(
+        """SELECT 1 FROM admin.audit_events
+           WHERE workspace_id=%s AND subject=%s AND action='project.deleted'""",
+        (ctx.ws, pid),
+    ).fetchone()
+    require(not deleted, "ARCHIVED_SCHEMA", "This project was permanently deleted")
+    prior = export_v3.receipt(ctx.c, ctx.ws, pid, digest)
     row = ctx.c.execute(
         """INSERT INTO projects.v4_export_arrivals(workspace_id,authoring_project_id,export_sha256,export_bytes,project_name)
            VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING export_sha256""",
@@ -257,6 +265,8 @@ def replaced(c, ws, project, digest):
 
 def retry(ctx, project, digest):
     pid = gym_project_id(project)
+    lock(ctx, project)
+    require_writable_project(ctx.c, ctx.ws, pid)
     require(
         not export_v3.receipt(ctx.c, ctx.ws, pid, digest),
         "CONFLICT",
@@ -370,7 +380,11 @@ def discover(workspace):
         with system_scope(workspace["id"]) as c:
             ctx = Ctx(c, workspace, PEER)
             for command in exports:
-                queue(ctx, command.authoring_project_id, command.export_sha256)
+                try:
+                    queue(ctx, command.authoring_project_id, command.export_sha256)
+                except GymError as exc:
+                    if exc.code != "ARCHIVED_SCHEMA":
+                        raise
         if not next_cursor:
             return
         require(
@@ -384,6 +398,9 @@ def process(workspace):
         work = c.execute(
             """SELECT authoring_project_id, export_sha256 FROM projects.v4_export_arrivals a
                WHERE workspace_id=%s AND refusal IS NULL AND retry_after <= now()
+                 AND NOT EXISTS (SELECT 1 FROM projects.projects p WHERE p.workspace_id=a.workspace_id
+                    AND p.project_id='prj_' || replace(a.authoring_project_id::text,'-','')
+                    AND p.state='archived')
                  AND NOT EXISTS (SELECT 1 FROM projects.project_exports e WHERE e.workspace_id=a.workspace_id
                     AND e.project_id='prj_' || replace(a.authoring_project_id::text,'-','')
                     AND e.export_id=a.export_sha256)

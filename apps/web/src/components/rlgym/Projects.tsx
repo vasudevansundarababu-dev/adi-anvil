@@ -278,9 +278,34 @@ function Arriving({ refreshProjects }: { refreshProjects: () => void }) {
 }
 
 export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: string[] }) {
+  const router = useRouter();
   const { ws, me } = useGym();
   const project = useData<any>(`${wsBase(ws)}/projects/${id}`);
+  const [lifecycleError, setLifecycleError] = useState('');
+  const [savingLifecycle, setSavingLifecycle] = useState(false);
   const base = `/gym/projects/${id}`;
+  async function changeLifecycle(name: string, deleting: boolean) {
+    const message = deleting
+      ? `Permanently delete "${name}" and its suites, datasets, case answers, check receipts, runs and gradings? This cannot be undone.`
+      : `Archive "${name}" and its suites? They will become read-only and can no longer run.`;
+    if (!window.confirm(message)) return;
+    setSavingLifecycle(true);
+    setLifecycleError('');
+    try {
+      const path = `${wsBase(ws)}/projects/${id}`;
+      if (deleting) {
+        await send('DELETE', path, {});
+        router.replace('/gym/projects');
+      } else {
+        await send('POST', `${path}/archive`, {});
+        project.reload();
+      }
+    } catch (error) {
+      setLifecycleError(error instanceof Error ? error.message : 'The project action failed.');
+    } finally {
+      setSavingLifecycle(false);
+    }
+  }
   // D-108: the task page and the suite editor return before the tabs, so they carry their own help box.
   if (tab === 'tasks' && rest[0])
     return (
@@ -323,7 +348,14 @@ export function ProjectPage({ id, tab, rest }: { id: string; tab: string; rest: 
                       Run benchmark
                     </Link>
                   )}
+                  {me.profile === 'admin' && (
+                    <button type="button" className="button" disabled={savingLifecycle}
+                      onClick={() => changeLifecycle(p.name, p.state === 'archived')}>
+                      {p.state === 'archived' ? 'Delete project' : 'Archive project'}
+                    </button>
+                  )}
                 </div>
+                {lifecycleError && <p role="alert">{lifecycleError}</p>}
                 {inactive ? (
                   <p role="status">{p.state_reason || 'This project is inactive.'}</p>
                 ) : p.state_reason ? (
