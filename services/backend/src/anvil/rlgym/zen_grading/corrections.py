@@ -135,6 +135,37 @@ def _verify_examples(old, new, replacements, runner):
             ), "VALIDATION_FAILED", f"{new_key}: a self-test result changes under the equivalent values.")
 
 
+def _numeric_controls(value):
+    if isinstance(value, dict):
+        return {key: controls for key, item in value.items()
+                if (controls := _numeric_controls(item)) is not None} or None
+    if isinstance(value, list):
+        return {index: controls for index, item in enumerate(value)
+                if (controls := _numeric_controls(item)) is not None} or None
+    if type(value) in (int, float):
+        return value
+    return None
+
+
+def _check_fact_map(old, new, corrected_facts):
+    for key in ("setup", "calendar", "case_kinds", "party", "party_collection"):
+        require(old.get(key) == new.get(key), "VALIDATION_FAILED",
+                f"The fact map changes {key}. Send this through the task.")
+    before, after = old["facts"], new["facts"]
+    for fact in before.keys() | after.keys():
+        left, right = before.get(fact), after.get(fact)
+        if left == right:
+            continue
+        require(fact in corrected_facts, "VALIDATION_FAILED",
+                f"The fact map changes {fact}, which no corrected rule reads.")
+        old_script_numbers = re.findall(r"\d+(?:[.,]\d+)?", (left or {}).get("script") or "")
+        new_script_numbers = re.findall(r"\d+(?:[.,]\d+)?", (right or {}).get("script") or "")
+        require((left or {}).get("from") != "setup" and (right or {}).get("from") != "setup"
+                and _numeric_controls(left) == _numeric_controls(right)
+                and old_script_numbers == new_script_numbers,
+                "VALIDATION_FAILED", f"The fact map changes a Setup binding or number for {fact}.")
+
+
 def _revised_library(state, body):
     row = state["library"]
     library = deepcopy(row["library"])
@@ -345,6 +376,11 @@ def receive(peer, authoring_id, digest, body, run_zen=None):
     incoming_map = body.get("fact_map")
     if incoming_map is not None:
         zen._save_fact_map(ctx, project, {"fact_map": incoming_map})
+        changed_map = zen._state(ctx.c, ctx.ws, project)["fact_map"]["fact_map"]
+        corrected = set(replacements.values())
+        intake = zen._intake(zen._state(ctx.c, ctx.ws, project)["library"])
+        inputs = {fact for rule in intake.rules if rule.key in corrected for fact in zen._reads(intake, rule)}
+        _check_fact_map(state["fact_map"]["fact_map"], changed_map, inputs)
     zen._approve(ctx, project, "plan", {"plan_id": str(plan["id"])})
     current = zen._state(ctx.c, ctx.ws, project)
     confirmed = {rule: {entry["case"]: (entry["before"], entry["after"]) for entry in data["cases"]}

@@ -70,3 +70,16 @@ def test_dataset_comparison_requires_the_exact_transition_and_keeps_other_rules_
     shifted["case"]["rules"]["R-OTHER@1"]["status"] = "not_satisfied"
     with pytest.raises(GymError, match="R-OTHER"):
         corrections._verify_dataset_changes(before, shifted, {first: second}, confirmed)
+
+
+def test_fact_map_cannot_change_thresholds_or_unrelated_bindings():
+    current = {"facts": {"amount": {"from": "field", "path": "case.amount"},
+                         "window": {"from": "expr", "expr": {"const": 30}}}}
+    amended = deepcopy(current)
+    amended["facts"]["amount"]["path"] = "case.corrected_amount"
+    corrections._check_fact_map(current, amended, {"amount"})
+    amended["facts"]["window"]["expr"]["const"] = 1
+    with pytest.raises(GymError, match="no corrected rule reads"):
+        corrections._check_fact_map(current, amended, {"amount"})
+    with pytest.raises(GymError, match="Setup binding or number"):
+        corrections._check_fact_map(current, amended, {"amount", "window"})
