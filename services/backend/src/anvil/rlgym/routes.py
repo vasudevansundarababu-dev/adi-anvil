@@ -47,6 +47,7 @@ from anvil.rlgym.suites import dataset_safety, dataset_suite, safety_data, trust
 from anvil.rlgym.v3.archive import (
     archive_project,
     delete_project,
+    require_exportable_project,
     require_writable_project,
     require_writable_runs,
     require_writable_suite,
@@ -450,7 +451,8 @@ def routes():
     def receive_export(
         ws: str, pid: str, request: Request, body: dict = Body(default_factory=dict)
     ):
-        with scope(request, ws, services=FORGE, people=False) as ctx:
+        with scope(request, ws, services=FORGE, people=False, project_lifecycle=True) as ctx:
+            require_exportable_project(ctx.c, ctx.ws, pid)
             current = ctx.c.execute(
                 "SELECT config FROM projects.projects WHERE workspace_id=%s AND project_id=%s",
                 (ctx.ws, pid),
@@ -492,13 +494,14 @@ def routes():
         body: export_v3.PullRequest,
         pid: Annotated[str, Path(pattern=r"^prj_[a-z0-9]{4,40}$")],
     ):
-        with scope(request, ws) as ctx:
+        with scope(request, ws, project_lifecycle=True) as ctx:
             ctx.actor.require_person()
             require(
                 ctx.actor.profile == "admin",
                 "FORBIDDEN",
                 "Only a workspace Admin may bind a project",
             )
+            require_exportable_project(ctx.c, ctx.ws, pid)
             result = idempotent(
                 ctx,
                 request,
@@ -587,7 +590,7 @@ def routes():
     def project_delete(ws: str, pid: str, request: Request):
         with scope(request, ws, project_lifecycle=True) as ctx:
             return ok(
-                idempotent(ctx, request, {}, lambda: delete_project(ctx.c, ctx.actor, pid)),
+                idempotent(ctx, request, {}, lambda: delete_project(ctx.c, ctx.ws, ctx.actor, pid)),
                 request,
             )
 
