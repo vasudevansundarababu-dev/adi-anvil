@@ -34,7 +34,7 @@ def fields(template, submission=None):
     return sorted(path for path in outer if path.rsplit(".", 1)[0] in selected)
 
 
-def approved_tasks(c, workspace, project, export):
+def approved_export(c, workspace, project, export):
     snapshot = c.execute(
         """SELECT document FROM projects.v4_export_snapshots
            WHERE workspace_id=%s AND project_id=%s AND export_id=%s""",
@@ -42,8 +42,12 @@ def approved_tasks(c, workspace, project, export):
     ).fetchone()
     require(snapshot and jcs_sha256(snapshot["document"]) == export,
             "HASH_MISMATCH", "The approved Scope export failed verification")
-    return {(task["task_id"], task["submission_version"]): task["submission"]
-            for task in snapshot["document"]["tasks"]}
+    return snapshot["document"]
+
+
+def approved_tasks(c, workspace, project, export):
+    document = approved_export(c, workspace, project, export)
+    return {(task["task_id"], task["submission_version"]): task["submission"] for task in document["tasks"]}
 
 
 def task_binding(case, approved):
