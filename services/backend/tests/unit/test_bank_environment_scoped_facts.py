@@ -84,3 +84,23 @@ def test_bank_timestamps_accept_fineract_datetime_arrays():
     assert reads["normalized"]({"received_at": [2026, 12, 5, 12, 30, 4, 123000000]}) == {
         "received_at": "2026-12-05T12:30:04.123000"
     }
+
+
+@pytest.mark.parametrize(("stored", "expected"), [("true", True), ("false", False)])
+def test_relationship_reader_serves_custodian_answer_as_boolean(monkeypatch, stored, expected):
+    reads = runpy.run_path(str(SERVICE / "reads.py"))
+    bank = SimpleNamespace(api=None, scope={"subject_party_id": "minor"}, case_id="app")
+    reader = reads["BankReads"](bank)
+    clients = {"minor": 1, "custodian": 2}
+    monkeypatch.setattr(reader, "parties", lambda: set(clients))
+    monkeypatch.setattr(reader, "client", lambda party: {"id": clients[party]})
+    monkeypatch.setattr(
+        reader,
+        "data_table",
+        lambda *_: [
+            {"related_client_id": 2, "custodian_is_parent_or_guardian": stored},
+            {"related_client_id": 3, "custodian_is_parent_or_guardian": "false"},
+        ],
+    )
+    (frame,) = reader.relationships({}, {"from_party_id": "minor"})
+    assert frame["public.dt_relationship"]["custodian_is_parent_or_guardian"] is expected

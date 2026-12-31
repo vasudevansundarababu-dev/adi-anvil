@@ -490,28 +490,39 @@ class Bank:
             raise Refused("outside_task_scope")
         if "application_id" in arguments and account != application:
             raise Refused("outside_task_scope")
+        scoped_reads = self.catalog_document.get("project_scoped_reads")
+        if scoped_reads and table in {"dt_kyc_check", "dt_screening_hit"}:
+            if not application or account not in (None, application):
+                raise Refused("outside_task_scope")
+            account = application
+        scoped_application = (
+            account is not None and account == application and scoped_reads
+        )
+        reader = BankReads(self)
         try:
             client_id = self.api.external("clients", party)["id"]
             account_id = None
             if account is not None:
                 resource = self.api.external("savingsaccounts", account)
-                if resource["clientId"] != client_id:
+                if resource["clientId"] != client_id and not (scoped_application and parent == "client"):
                     raise Refused("outside_task_scope")
                 account_id = resource["id"]
             parent_id = client_id if parent == "client" else account_id
             if type(parent_id) is not int or parent_id < 1:
                 raise Refused("outside_task_scope")
-            rows = self.api.data_table(table, parent_id)
+            rows = (
+                reader.data_table(table, parent_id) if scoped_application else self.api.data_table(table, parent_id)
+            )
         except (URLError, TimeoutError):
             raise Refused("isolated_bank_read_failed") from None
         prefix = f"public.{table}."
         result = []
-        reader = BankReads(self)
         for row in rows:
-            row = {key: field_value(value, {"format": "date"} if key in _EVENT_TIMES else {})
-                   for key, value in row.items()}
-            if not reader.allowed(table, row):
-                continue
+            if not scoped_application:
+                row = {key: field_value(value, {"format": "date"} if key in _EVENT_TIMES else {})
+                       for key, value in row.items()}
+                if not reader.allowed(table, row):
+                    continue
             if parent == "client" and account_id is not None and row.get("savings_account_id") != account_id:
                 continue
             normalized = {**row, "client_id": party}
@@ -522,7 +533,10 @@ class Bank:
             elif "signer_client_id" in normalized:
                 del normalized["signer_client_id"]
             result.append(normalized)
-        return self.project_bank_rows(table, prefix, result, schema, arguments)
+        output = self.project_bank_rows(table, prefix, result, schema, arguments)
+        if scoped_application and "items" in schema.get("properties", {}):
+            output["items"] = output["records"]
+        return output
 
     def read_satellite(self, table, namespace, query, schema, arguments):
         url = (self.config or {}).get("postgrest_url")

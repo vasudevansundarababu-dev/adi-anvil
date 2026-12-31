@@ -379,6 +379,10 @@ class BankReads:
         for row in self.data_table("dt_relationship", client["id"]):
             to = related.get(row.get("related_client_id"))
             if to and arguments.get("to_party_id", to) == to:
+                # Fineract's Boolean Data Table columns may arrive as text.
+                status = row.get("custodian_is_parent_or_guardian")
+                if status in ("true", "false"):
+                    row["custodian_is_parent_or_guardian"] = status == "true"
                 rows.append({"public.dt_relationship": {**row, "client_id": party, "related_client_id": to}})
         return rows
 

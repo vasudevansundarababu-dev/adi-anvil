@@ -191,9 +191,16 @@ def scoped_rows(bank, requested, *, grading=False):
                 continue
             rows = {}
             try:
+                application_id = None
+                if (table in {"dt_disclosure_ack", "dt_kyc_check", "dt_screening_hit"}
+                        and getattr(bank, "catalog_document", {}).get("project_scoped_reads")):
+                    _, application = reader.application_account(selectors["application_id"], savings_only=True)
+                    application_id = application["id"]
                 for party in sorted(reader.parties()):
                     if parent == "client":
                         ids = [reader.client(party)["id"]]
+                    elif application_id is not None:
+                        ids = [application_id]
                     else:
                         ids = []
                         for external in reader.accounts(party):
@@ -202,6 +209,9 @@ def scoped_rows(bank, requested, *, grading=False):
                                 ids.append(account["id"])
                     for id_ in ids:
                         for row in reader.data_table(table, id_):
+                            if (application_id is not None and parent == "client"
+                                    and row.get("savings_account_id") != application_id):
+                                continue
                             if row.get("document_id") is not None and reader.denied_document(row["document_id"]):
                                 continue
                             rows[json.dumps(row, sort_keys=True, default=str)] = row
