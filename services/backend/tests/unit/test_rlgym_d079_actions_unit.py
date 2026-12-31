@@ -62,7 +62,6 @@ def test_no_component_writes_around_the_client():
 
 
 QUIET = {
-    ("OwnerRun.tsx", "admission-check"),  # the owner form also recomputes admission
     ("RLGym.tsx", "auth/logout"),  # the page navigates away
 }
 

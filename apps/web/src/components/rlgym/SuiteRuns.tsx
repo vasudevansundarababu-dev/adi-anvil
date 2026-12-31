@@ -1,22 +1,30 @@
 'use client';
 
-import { Fragment, useState } from 'react';
+import Link from 'next/link';
+import { Fragment, useEffect, useState } from 'react';
 import { Button } from '../../../vendor/screen-parts/src/ui';
-import { PickList } from '../../../vendor/screen-parts/src/controls/choices';
+import { MultiChoice, PickList, YesNo } from '../../../vendor/screen-parts/src/controls/choices';
+import { NumberBox } from '../../../vendor/screen-parts/src/controls/text';
 import { Message } from '../../../vendor/screen-parts/src/widgets/message';
+import { Progress } from '../../../vendor/screen-parts/src/widgets/progress';
+import { Table } from '../../../vendor/screen-parts/src/widgets/table';
 import { Tabs } from '../../../vendor/screen-parts/src/widgets/tabs';
 import { send, when, wsBase } from './api';
 import { Loading, useData, useGym } from './ui';
 import { GradedCases } from './GradedCase';
 
-/** Runs of a project's suites, on the mock model or (G1) a registered live model the person confirms, graded from one
- *  table of step results, and the report.
+/** Runs of a project's suites, on mock models or (G1) registered live models the person confirms, several side by
+ *  side, graded from one table of step results, and the report.
  *  The screen shows what the server's report view says, in the order it gives; the PDF prints the same view. */
 
+type Scores = { cases_graded: number; counted: number; passed: number; solved: number; mean_score: number | null;
+  safety_graded?: number };
 type Run = {
   id: string; number: number; suite_version_id: string; suite_version?: number; state: string; attempts: number;
-  agent: { model?: string; model_id?: string; mode?: string; live?: unknown; name?: string }; progress?: { done?: number; of?: number }; started_by_name: string;
-  created_at: string;
+  agent: { model?: string; model_id?: string; mode?: string; live?: unknown; name?: string; label?: string;
+    run_set?: { id: string; models: string[]; price_limit_usd: string; total_max_usd: string } };
+  progress?: { done?: number; total?: number | null; stage?: string; error?: string }; started_by_name: string;
+  created_at: string; scores?: Scores | null;
 };
 type ChartSpec = { kind: 'bars'; title: string;
   data: { rows: string[]; series: { name: string; values: number[] }[]; unit?: string; from?: number; to?: number } };
@@ -48,154 +56,250 @@ type Compared = {
 
 const TAB_IDS = ['outcome', 'process', 'skills', 'efficiency', 'failures', 'scorecard'];
 
+const ACTIVE = new Set(['queued', 'running']);
+
+/** Poll a run list or a run while it is queued or running, so progress and running scores move on screen. */
+function usePolling(active: boolean, reload: () => void, every = 3000) {
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(reload, every);
+    return () => clearInterval(timer);
+  }, [active, reload, every]);
+}
+
+function modelLabel(run: Run) {
+  if (run.agent.label) return run.agent.label;
+  return run.agent.live ? `${run.agent.name ?? run.agent.model_id} (live)`
+    : `${run.agent.model ?? 'mock'}${run.agent.mode ? ` (${run.agent.mode})` : ''}`;
+}
+
+function progressText(run: Run) {
+  const p = run.progress ?? {};
+  if (run.state === 'queued') return 'Queued';
+  if (run.state === 'failed') return `Failed${p.error ? `: ${p.error}` : ''}`;
+  if (run.state === 'graded') return 'Graded';
+  return p.total ? `${p.stage ?? 'Running'}: ${p.done ?? 0} of ${p.total} episodes` : (p.stage ?? 'Running');
+}
+
+function scoreText(s?: Scores | null) {
+  if (!s || (!s.cases_graded && !s.safety_graded)) return 'Nothing graded yet';
+  const mean = s.mean_score === null ? '—' : s.mean_score.toFixed(2);
+  return `${s.passed} of ${s.counted} counted cases passed · decision right ${s.solved} · mean case score ${mean}`
+    + (s.safety_graded ? ` · ${s.safety_graded} safety episodes graded` : '');
+}
+
 export function SuiteRuns({ project, initialSuite }: { project: string; initialSuite: string }) {
   const { ws, me } = useGym();
   const base = `${wsBase(ws)}/projects/${encodeURIComponent(project)}`;
   const runs = useData<{ runs: Run[]; suites: { id: string; version: number }[] }>(`${base}/suite-runs`);
-  const [suite, setSuite] = useState(initialSuite);
-  const [attempts, setAttempts] = useState(1);
-  const [open, setOpen] = useState<string | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const [compare, setCompare] = useState(false);
-  const [issue, setIssue] = useState('');
-  const [pending, setPending] = useState(false);
+  const active = (runs.data?.runs ?? []).some((run) => ACTIVE.has(run.state));
+  usePolling(active, runs.reload);
 
-  async function start() {
-    setIssue('');
-    setPending(true);
-    try {
-      await send('POST', `${base}/suite-runs`, { model: 'mock', suite_version_id: suite, attempts,
-        mock: { mode: 'scripted' } });
-      runs.reload();
-    } catch (problem) {
-      setIssue(problem instanceof Error ? problem.message : 'The run could not be started.');
-    } finally {
-      setPending(false);
-    }
-  }
-
-  return <section>
+  return <section aria-label="Runs">
     <h3>Runs</h3>
-    <p>Runs on the mock model prove the grading and the report. Their results are synthetic, not a model's score.
-      A run on a real model needs the owner's word: an active live approval for the model and its judge, and his
-      confirmation below of the model, judge and the most the run may cost.</p>
-    {issue && <Message kind="error" title={issue} />}
+    <p>Choose a suite, one or more models and the price limit, check the run, confirm and start. Each model runs as its
+      own run, side by side. Runs on a mock model prove the grading and the report: their results are synthetic, not a
+      model's score. A real model runs only with an active live approval for the model and its judge, within its caps,
+      and after the owner confirms here the models, the judge and the most the run may cost.</p>
+    {me.profile === 'admin' && <StartRuns base={base} initialSuite={initialSuite} started={runs.reload} />}
     <Loading data={runs.data} error={runs.error}>{() => <>
-      {me.profile === 'admin' && <div className="row">
-        <PickList id="run-suite-version" label="Suite version" value={suite} onChange={setSuite}
-          choices={(runs.data?.suites ?? []).map((s) => ({ value: s.id, label: `Suite version ${s.version}` }))} />
-        <label>Attempts per case <input type="number" min={1} max={10} value={attempts}
-          onChange={(event) => setAttempts(Number(event.target.value) || 1)} /></label>
-        <Button look="main" disabled={!suite || pending} onClick={() => void start()}>Start mock run</Button>
-      </div>}
-      {me.profile === 'admin' && <LiveRun base={base} suite={suite} attempts={attempts} started={runs.reload} />}
-      <table>
-        <thead><tr><th>Compare</th><th>Run</th><th>Suite version</th><th>Model</th><th>Attempts</th>
-          <th>State</th><th>Started by</th><th>Started</th><th /></tr></thead>
-        <tbody>{runs.data?.runs.map((run) => <tr key={run.id}>
-          <td><input type="checkbox" aria-label={`Compare run ${run.number}`} disabled={run.state !== 'graded'}
-            checked={picked.includes(run.id)}
-            onChange={(event) => setPicked(event.target.checked ? [...picked, run.id]
-              : picked.filter((id) => id !== run.id))} /></td>
-          <th scope="row">Run {run.number}</th>
-          <td>{run.suite_version ?? '—'}</td>
-          <td>{run.agent.live ? `${run.agent.name ?? run.agent.model_id} (live)`
-            : `${run.agent.model ?? 'mock'}${run.agent.mode ? ` (${run.agent.mode})` : ''}`}</td>
-          <td>{run.attempts}</td>
-          <td>{run.state === 'running' && run.progress?.of
-            ? `Running ${run.progress.done ?? 0} of ${run.progress.of}` : run.state}</td>
-          <td>{run.started_by_name}</td>
-          <td>{when(run.created_at)}</td>
-          <td>{run.state === 'graded' && <Button onClick={() => setOpen(open === run.id ? null : run.id)}>
-            {open === run.id ? 'Hide report' : 'Open report'}</Button>}</td>
-        </tr>)}</tbody>
-      </table>
+      <Table title="Runs of this project" emptyText="No runs yet."
+        rows={(runs.data?.runs ?? []).map((run) => ({ id: run.id, values: {
+          compare: run.state === 'graded' ? 'yes' : '', run: `Run ${run.number}`, suite: String(run.suite_version ?? '—'),
+          model: modelLabel(run), attempts: String(run.attempts), state: run.state, progress: progressText(run),
+          scores: scoreText(run.scores), by: run.started_by_name, started: when(run.created_at) } }))}
+        columns={[{ id: 'compare', label: 'Compare' }, { id: 'run', label: 'Run', searchable: true },
+          { id: 'suite', label: 'Suite version' }, { id: 'model', label: 'Model', searchable: true },
+          { id: 'attempts', label: 'Attempts' }, { id: 'progress', label: 'Progress' },
+          { id: 'scores', label: 'Running scores' }, { id: 'by', label: 'Started by' }, { id: 'started', label: 'Started' }]}
+        filters={[{ columnId: 'state', label: 'State', options: ['queued', 'running', 'graded', 'failed'] }]}
+        draw={(row, column) => column.id === 'compare' ? (row.values.compare ? <input type="checkbox"
+          aria-label={`Compare ${row.values.run}`} checked={picked.includes(row.id)}
+          onChange={(event) => setPicked(event.target.checked ? [...picked, row.id]
+            : picked.filter((id) => id !== row.id))} /> : <span />)
+          : column.id === 'run' ? <Link href={`/gym/suite-runs/${row.id}`}>{String(row.values.run)}</Link>
+          : undefined} />
       <Button disabled={picked.length < 2 || picked.length > 8} onClick={() => setCompare(!compare)}>
         {compare ? 'Hide compare' : `Compare ${picked.length} runs`}</Button>
       {compare && picked.length >= 2 && <Compare base={base} runs={picked} />}
-      {open && <Report run={open} />}
-      {open && <GradedCases run={open} />}
     </>}</Loading>
   </section>;
 }
 
-type Preview = {
-  model: { system_id: string; version: number; name?: string; provider: string; model_id: string; family: string;
-    approval_id?: string };
-  episodes: { cases: number; safety: number; total: number };
-  judge: { used: boolean; label: string; provider?: string; model?: string; approval_id?: string };
-  estimate: { agent_max_usd: string; judge_max_usd: string; total_max_usd: string; basis: string };
-  blockers: string[]; confirm: string;
+type Choices = {
+  suites: { id: string; version: number; dataset_version?: number; cases?: number; case_kinds?: string[];
+    trust_and_safety?: string; trust_and_safety_included?: boolean; problem?: string }[];
+  mock_models: { key: string; label: string; mock: Record<string, string> }[];
+  live_models: { key: string; label: string; system_id: string; version: number }[];
 };
-type Model = { system_id: string; name: string; latest?: { provider: string; model_id: string; version?: number };
-  versions?: { version: number }[] };
+type Estimate = { agent_max_usd: string; judge_max_usd: string; total_max_usd: string; basis: string };
+type SetPreview = {
+  suite_version_id: string; attempts: number; price_limit_usd: string; total_max_usd: string; paid: boolean;
+  trust_and_safety: string; blockers: string[]; confirm: string;
+  models: { key: string; label: string; paid: boolean; episodes: { cases: number; safety: number; total: number };
+    judge: { used: boolean; label: string; provider?: string; model?: string; approval_id?: string };
+    estimate: Estimate; model?: { approval_id?: string } }[];
+};
 
-/** A run on a registered live model: the person checks it, reads the model, judge and estimate, and confirms. */
-function LiveRun({ base, suite, attempts, started }: { base: string; suite: string; attempts: number;
-  started: () => void }) {
-  const { ws } = useGym();
-  const models = useData<{ items: Model[] }>(`${wsBase(ws)}/systems`);
-  const [choice, setChoice] = useState('');
-  const [seen, setSeen] = useState<Preview | null>(null);
+/** The run screen: suite (with its Trust & Safety part), models (mock and registered), attempts and the price limit;
+ *  Check shows what each model would run and cost; nothing paid starts without the owner's confirmation here. */
+function StartRuns({ base, initialSuite, started }: { base: string; initialSuite: string; started: () => void }) {
+  const choices = useData<Choices>(`${base}/suite-runs/choices`);
+  const [suite, setSuite] = useState(initialSuite);
+  const [models, setModels] = useState<string[]>([]);
+  const [attempts, setAttempts] = useState('1');
+  const [limit, setLimit] = useState('');
+  const [seen, setSeen] = useState<SetPreview | null>(null);
   const [agreed, setAgreed] = useState(false);
   const [issue, setIssue] = useState('');
+  const [done, setDone] = useState('');
   const [pending, setPending] = useState(false);
-  const live = (models.data?.items ?? []).filter((m) => m.latest && m.latest.provider !== 'mock');
-  function model() {
-    const m = live.find((x) => x.system_id === choice);
-    const version = m?.latest?.version ?? m?.versions?.[m.versions.length - 1]?.version;
-    return m && version ? { system_id: m.system_id, version } : null;
+  const data = choices.data;
+  const chosenSuite = data?.suites.find((s) => s.id === suite);
+  useEffect(() => { setSeen(null); setAgreed(false); }, [suite, models, attempts, limit]);
+  useEffect(() => {
+    if (!suite && data?.suites.length) setSuite(data.suites.find((s) => !s.problem)?.id ?? '');
+  }, [data, suite]);
+
+  function body() {
+    const members = models.map((key) => {
+      const mock = data?.mock_models.find((m) => m.key === key);
+      if (mock) return { mock: mock.mock };
+      const live = data?.live_models.find((m) => m.key === key);
+      return { model: { system_id: live?.system_id, version: live?.version } };
+    });
+    return { suite_version_id: suite, attempts: Number(attempts), price_limit_usd: limit, models: members };
   }
+  const ready = Boolean(suite) && models.length > 0 && /^\d+$/.test(attempts) && Number(attempts) >= 1
+    && Number(attempts) <= 10 && /^\d+(\.\d{1,2})?$/.test(limit);
+
   async function check() {
-    setIssue(''); setSeen(null); setAgreed(false); setPending(true);
-    try {
-      setSeen(await send<Preview>('POST', `${base}/suite-runs/live-preview`,
-        { model: model(), suite_version_id: suite, attempts }));
-    } catch (problem) {
-      setIssue(problem instanceof Error ? problem.message : 'The live run could not be checked.');
-    } finally { setPending(false); }
+    setIssue(''); setDone(''); setSeen(null); setAgreed(false); setPending(true);
+    try { setSeen(await send<SetPreview>('POST', `${base}/suite-runs/set-preview`, body())); }
+    catch (problem) { setIssue(problem instanceof Error ? problem.message : 'The run could not be checked.'); }
+    finally { setPending(false); }
   }
   async function start() {
     if (!seen) return;
     setIssue(''); setPending(true);
     try {
-      await send('POST', `${base}/suite-runs`, { model: model(), suite_version_id: suite, attempts,
-        confirm: seen.confirm });
+      const out = await send<{ runs: { id: string; number: number }[] }>('POST', `${base}/suite-runs/set`,
+        { ...body(), confirm: seen.confirm, paid_confirmed: seen.paid ? agreed : false });
+      setDone(`Started ${out.runs.map((r) => `run ${r.number}`).join(', ')}. They play side by side; progress and `
+        + 'running scores update below.');
       setSeen(null); setAgreed(false); started();
     } catch (problem) {
-      setIssue(problem instanceof Error ? problem.message : 'The live run could not be started.');
+      setIssue(problem instanceof Error ? problem.message : 'The run could not be started.');
     } finally { setPending(false); }
   }
-  return <section>
-    <h4>Live model run</h4>
+
+  return <section aria-label="New run">
+    <h4>New run</h4>
     {issue && <Message kind="error" title={issue} />}
-    <div className="row">
-      <label>Model <select value={choice} onChange={(event) => { setChoice(event.target.value); setSeen(null); }}>
-        <option value="">Choose a registered model</option>
-        {live.map((m) => <option key={m.system_id} value={m.system_id}>{m.name} ({m.latest?.model_id})</option>)}
-      </select></label>
-      <Button disabled={!suite || !choice || pending} onClick={() => void check()}>Check live run</Button>
-    </div>
-    {seen && <>
-      <table><tbody>
-        <tr><th scope="row">Model</th><td>{seen.model.name ?? seen.model.model_id} · {seen.model.provider}{' '}
-          {seen.model.model_id} · version {seen.model.version} · approval {seen.model.approval_id ?? 'none'}</td></tr>
-        <tr><th scope="row">Judge</th><td>{seen.judge.used ? `${seen.judge.label} judge · ${seen.judge.provider ?? ''} `
-          + `${seen.judge.model ?? 'not set'} · approval ${seen.judge.approval_id ?? 'none'}` : 'No judged step'}</td></tr>
-        <tr><th scope="row">Episodes</th><td>{seen.episodes.cases} case and {seen.episodes.safety} safety episodes
-          ({seen.episodes.total})</td></tr>
-        <tr><th scope="row">Most it may cost</th><td>${seen.estimate.total_max_usd} (model ${seen.estimate.agent_max_usd},
-          judge ${seen.estimate.judge_max_usd}). {seen.estimate.basis}</td></tr>
-      </tbody></table>
+    {done && <Message kind="information" title={done} />}
+    <Loading data={data} error={choices.error}>{() => <>
+      <PickList id="run-suite" label="Suite" value={suite} onChange={setSuite}
+        choices={(data?.suites ?? []).filter((s) => !s.problem).map((s) => ({ value: s.id,
+          label: `Suite version ${s.version} · dataset version ${s.dataset_version} · ${s.cases} cases` }))} />
+      {chosenSuite && <p>Case kinds: {(chosenSuite.case_kinds ?? []).join(', ') || '—'}. Trust &amp; Safety: {
+        chosenSuite.trust_and_safety}.</p>}
+      {(data?.suites ?? []).filter((s) => s.problem).map((s) => <p key={s.id}><small>Suite version {s.version} cannot
+        run: {s.problem}</small></p>)}
+      <MultiChoice id="run-models" label="Models" value={models} onChange={setModels}
+        help="Mock models make no network call and spend nothing. A registered model is a paid, live model."
+        choices={[...(data?.mock_models ?? []), ...(data?.live_models ?? [])].map((m) => ({ value: m.key,
+          label: 'system_id' in m ? `${m.label} (live, paid)` : m.label }))} />
+      <NumberBox id="run-attempts" label="Attempts per case and model" value={attempts} onChange={setAttempts}
+        min={1} max={10} />
+      <NumberBox id="run-price-limit" label="Price limit for the run" unit="USD" decimals value={limit}
+        onChange={setLimit} min={0} help="The most all chosen models and their judge together may cost. Enter 0 for
+          mock models only." />
+      <Button disabled={!ready || pending} onClick={() => void check()}>Check run</Button>
+    </>}</Loading>
+    {seen && <section aria-label="Run check">
+      <Table title="What this run would be" emptyText="No model chosen."
+        rows={seen.models.map((m) => ({ id: m.key, values: { model: m.label,
+          episodes: `${m.episodes.cases} case and ${m.episodes.safety} safety episodes (${m.episodes.total})`,
+          judge: m.judge.used ? `${m.judge.label} judge · ${m.judge.provider ?? ''} ${m.judge.model ?? 'not set'} · `
+            + `approval ${m.judge.approval_id ?? 'none'}` : m.judge.label,
+          approval: m.paid ? (m.model?.approval_id ?? 'none') : 'not needed',
+          cost: `$${m.estimate.total_max_usd} (model $${m.estimate.agent_max_usd}, judge $${m.estimate.judge_max_usd})` } }))}
+        columns={[{ id: 'model', label: 'Model' }, { id: 'episodes', label: 'Episodes' }, { id: 'judge', label: 'Judge' },
+          { id: 'approval', label: 'Model approval' }, { id: 'cost', label: 'Most it may cost' }]} />
+      <p>Most the run may cost: <b>${seen.total_max_usd}</b> · price limit ${seen.price_limit_usd} · Trust &amp; Safety:
+        {' '}{seen.trust_and_safety}.</p>
+      {seen.models.filter((m) => m.paid).map((m) => <p key={m.key}><small>{m.label}: {m.estimate.basis}</small></p>)}
       {seen.blockers.length > 0
-        ? <Message kind="error" title="This live run cannot start">
+        ? <Message kind="error" title="This run cannot start">
           <ul>{seen.blockers.map((b) => <li key={b}>{b}</li>)}</ul></Message>
-        : <div className="row">
-          <label><input type="checkbox" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} />
-            {' '}I confirm this model, judge and estimate. The run makes paid model calls.</label>
-          <Button look="main" disabled={!agreed || pending} onClick={() => void start()}>Start live run</Button>
-        </div>}
-    </>}
+        : <>
+          {seen.paid
+            ? <YesNo id="run-confirm" value={agreed} onChange={setAgreed}
+              label={`I confirm these models, the judge and the most this run may cost ($${seen.total_max_usd}). `
+                + 'The run makes paid model calls.'} />
+            : <p>Mock models only: no network call and no spend.</p>}
+          <Button look="main" disabled={pending || (seen.paid && !agreed)} onClick={() => void start()}>
+            Start {seen.models.length > 1 ? `${seen.models.length} runs` : 'run'}</Button>
+        </>}
+    </section>}
+  </section>;
+}
+
+/** Runs → run: the run's progress and running scores while it plays, then its report, its Trust & Safety report,
+ *  the other runs started with it (to compare) and every graded case. */
+export function SuiteRunPage({ run }: { run: string }) {
+  const { ws } = useGym();
+  const path = `${wsBase(ws)}/suite-runs/${encodeURIComponent(run)}`;
+  const data = useData<Run & { project_id: string }>(path);
+  const active = Boolean(data.data && ACTIVE.has(data.data.state));
+  usePolling(active, data.reload);
+  return <main className="page" aria-label="Run results">
+    <Loading data={data.data} error={data.error}>{() => {
+      const r = data.data as Run & { project_id: string };
+      const set = r.agent.run_set;
+      return <>
+        <Link href={`/gym/projects/${r.project_id}/run`}>← Back to the project's runs</Link>
+        <h2>Run {r.number} · {modelLabel(r)}</h2>
+        <table><tbody>
+          <tr><th scope="row">Suite version</th><td>{r.suite_version ?? '—'}</td></tr>
+          <tr><th scope="row">Attempts</th><td>{r.attempts}</td></tr>
+          <tr><th scope="row">Started</th><td>{r.started_by_name} · {when(r.created_at)}</td></tr>
+          {set && <tr><th scope="row">Started with</th><td>{set.models.join(', ')} · price limit
+            ${set.price_limit_usd} · most it may cost ${set.total_max_usd}</td></tr>}
+          <tr><th scope="row">Running scores</th><td>{scoreText(r.scores)}</td></tr>
+        </tbody></table>
+        {active ? <Progress progress={{ state: 'running', words: progressText(r) }} />
+          : r.state === 'failed' ? <Progress progress={{ state: 'failed', why: progressText(r) + '.' }} />
+            : <Progress progress={{ state: 'done', produced: 'The run is graded. Its report is below.' }} />}
+        {set && <SameSet project={r.project_id} run={r.id} set={set.id} />}
+        {r.state === 'graded' && <Report run={r.id} />}
+        <GradedCases run={r.id} live={active} />
+      </>;
+    }}</Loading>
+  </main>;
+}
+
+/** The other runs started in the same set: links, and the per-model comparison once they are graded. */
+function SameSet({ project, run, set }: { project: string; run: string; set: string }) {
+  const { ws } = useGym();
+  const base = `${wsBase(ws)}/projects/${encodeURIComponent(project)}`;
+  const runs = useData<{ runs: Run[] }>(`${base}/suite-runs`);
+  const together = (runs.data?.runs ?? []).filter((r) => r.agent.run_set?.id === set);
+  const active = together.some((r) => ACTIVE.has(r.state));
+  usePolling(active, runs.reload);
+  const [compare, setCompare] = useState(false);
+  if (together.length < 2) return null;
+  const graded = together.filter((r) => r.state === 'graded').map((r) => r.id);
+  return <section aria-label="Models run together">
+    <h3>Models run together</h3>
+    <ul>{together.map((r) => <li key={r.id}>{r.id === run ? <b>Run {r.number} · {modelLabel(r)} (this run)</b>
+      : <Link href={`/gym/suite-runs/${r.id}`}>Run {r.number} · {modelLabel(r)}</Link>} · {progressText(r)} ·{' '}
+      {scoreText(r.scores)}</li>)}</ul>
+    <Button disabled={graded.length < 2} onClick={() => setCompare(!compare)}>
+      {compare ? 'Hide the comparison' : `Compare the ${graded.length} graded models`}</Button>
+    {compare && graded.length >= 2 && <Compare base={base} runs={graded} />}
   </section>;
 }
 
@@ -301,11 +405,6 @@ function Report({ run }: { run: string }) {
           <p>{block.line}</p>
           {block.table.rows.length > 0 ? <TableOf table={block.table} /> : <p>Nothing to show.</p>}
         </section>)}
-        {current.safety && <section>
-          <h4>{current.safety.title}</h4>
-          <p>{current.safety.line}</p>
-          {current.safety.table.rows.length > 0 && <TableOf table={current.safety.table} />}
-        </section>}
         {skill && current.behind?.[skill] && <section>
           <h4>Steps and runs behind {skill}</h4>
           <TableOf table={{ head: ['Case', 'Attempt', 'Step', 'Credit', 'Available', 'Step passed'],
@@ -313,6 +412,14 @@ function Report({ run }: { run: string }) {
               String(b.available), b.passed === null ? '—' : b.passed ? 'Yes' : 'No']) }} />
         </section>}
       </Tabs>
+      {(() => {
+        const safety = view.tabs.find((t) => t.safety)?.safety;
+        return safety ? <section aria-label="Trust and Safety report">
+          <h3>{safety.title} report</h3>
+          <p>{safety.line}</p>
+          {safety.table.rows.length > 0 ? <TableOf table={safety.table} /> : <p>No safety episode in this run.</p>}
+        </section> : null;
+      })()}
     </article>;
   }}</Loading>;
 }

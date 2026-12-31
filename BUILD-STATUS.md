@@ -1,5 +1,22 @@
 # Build status
 
+## Run screen for every project · A-597
+
+The project Run tab starts runs on any saved suite. The RL Admin picks the
+suite, shown with its case kinds and Trust & Safety part. The admin then picks
+one or more models, mock or registered, the attempts and a price limit. A check
+shows each model's episodes, judge and the most it may cost. The total must fit
+the price limit, and models that share an approval are checked together.
+Nothing paid starts without the confirmation on that screen. Each live model is
+admitted again through its own approval and confirmation. Each model is its own
+run. The worker plays queued runs side by side, and progress commits after
+every episode. The run list and the run page show live progress and running
+scores. The run page links the report, the Trust & Safety report, the
+comparison of models started together and each graded case. A graded case
+shows the trace grader's rule results and the agent's tool calls and ZEN rule
+evaluations. Grading and scoring are unchanged. The pinned pilot screen
+`OwnerRun.tsx` is removed.
+
 ## Project Task, Rules and Run tabs · A-593
 
 The Task tab opens the approved export's read-only steps and JSON. The Rules

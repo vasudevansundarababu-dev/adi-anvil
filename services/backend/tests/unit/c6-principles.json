@@ -43,7 +43,6 @@
     [".agents/skills/run-rlgym-benchmark/references/gym.md", "uc1", "440ed0143393d3537357", 1],
     ["apps/web/src/components/rlgym/EnterpriseBenchmark.tsx", "aml uc1", "b2967e4332f098f44e15", 1],
     ["apps/web/src/components/rlgym/NativeSafety.tsx", "uc1", "9e77feb33c892255039e", 1],
-    ["apps/web/src/components/rlgym/OwnerRun.tsx", "uc1", "4abbb3d6967c48346c5b", 1],
     ["apps/web/src/components/rlgym/Report.tsx", "k1", "11ec579c29b1d4cb98a9", 2],
     ["apps/web/src/components/rlgym/Report.tsx", "k2", "53e446663021df50c15e", 2],
     ["apps/web/src/components/rlgym/Report.tsx", "k3", "29341cfb9e6056c34a06", 2],

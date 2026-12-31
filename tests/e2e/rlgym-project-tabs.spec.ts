@@ -99,12 +99,27 @@ test('Task and Rules are read-only, and Run can save and select a pinned suite',
         saved = true;
         return respond(suite, 201);
       case `${projectPath}/suite-runs`:
-        if (request.method() === 'POST') {
-          runSuite = request.postDataJSON().suite_version_id;
-          expect(request.postDataJSON().model).toBe('mock');
-          return respond({ id: 'run-fixture' }, 201);
-        }
         return respond({ runs: [], suites: saved ? [suite] : [] });
+      case `${projectPath}/suite-runs/choices`:
+        return respond({
+          suites: saved ? [{ id: suite.id, version: 2, dataset_version: 4, cases: 3, case_kinds: ['adult'],
+            trust_and_safety: 'Not included in this suite', trust_and_safety_included: false }] : [],
+          mock_models: [{ key: 'mock:scripted', label: 'Mock model · scripted (synthetic)',
+            mock: { mode: 'scripted' } }],
+          live_models: [],
+        });
+      case `${projectPath}/suite-runs/set-preview`:
+        expect(request.postDataJSON()).toEqual({ suite_version_id: suite.id, attempts: 1, price_limit_usd: '0',
+          models: [{ mock: { mode: 'scripted' } }] });
+        return respond({ suite_version_id: suite.id, attempts: 1, price_limit_usd: '0.00', total_max_usd: '0.00',
+          paid: false, trust_and_safety: 'Not included in this suite', blockers: [], confirm: 'c'.repeat(64),
+          models: [{ key: 'mock:scripted', label: 'Mock model · scripted (synthetic)', paid: false,
+            episodes: { cases: 3, safety: 0, total: 3 }, judge: { used: false, label: 'Mock judge (no spend)' },
+            estimate: { agent_max_usd: '0.00', judge_max_usd: '0.00', total_max_usd: '0.00', basis: '' } }] });
+      case `${projectPath}/suite-runs/set`:
+        runSuite = request.postDataJSON().suite_version_id;
+        expect(request.postDataJSON().confirm).toBe('c'.repeat(64));
+        return respond({ run_set: { id: 'set' }, runs: [{ id: 'run-fixture', number: 1 }] }, 201);
       default:
         return route.fulfill({ status: 404, json: { error: { message: url.pathname } } });
     }
@@ -155,7 +170,11 @@ test('Task and Rules are read-only, and Run can save and select a pinned suite',
   ]) {
     await expect(record.getByText(pin, { exact: true })).toBeVisible();
   }
-  await expect(page.getByLabel('Suite version', { exact: true })).toHaveValue(suite.id);
-  await page.getByRole('button', { name: 'Start mock run' }).click();
+  await expect(page.getByLabel('Suite', { exact: true })).toHaveValue(suite.id);
+  await page.getByLabel('Mock model · scripted (synthetic)').check();
+  await page.getByLabel('Price limit for the run').fill('0');
+  await page.getByRole('button', { name: 'Check run' }).click();
+  await expect(page.getByText('Mock models only: no network call and no spend.')).toBeVisible();
+  await page.getByRole('button', { name: 'Start run', exact: true }).click();
   await expect.poll(() => runSuite).toBe(suite.id);
 });

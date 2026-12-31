@@ -12,6 +12,7 @@ import Runs from './Runs';
 import { BrandLockup, PRODUCT, pageTitle } from './Brand';
 import { ActivityBar } from './Activity';
 import { GradedCase } from './GradedCase';
+import { SuiteRunPage } from './SuiteRuns';
 
 type Me = {
   id: string;
@@ -59,6 +60,7 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
       'suite-runs': 'Graded case',
     };
     const first = parts[0] ?? 'home';
+    if (first === 'suite-runs' && !parts[2]) names['suite-runs'] = 'Run';
     const page = [names[first] ?? 'Not found', parts[1] && first !== 'admin' ? parts[1] : '']
       .filter(Boolean)
       .join(' ');
@@ -143,6 +145,7 @@ export default function RLGym({ enabled }: { enabled: boolean }) {
   else if (section === 'runs') body = <Runs parts={parts.slice(1)} />;
   else if (section === 'suite-runs' && parts[1] && parts[2] === 'episodes' && parts[3])
     body = <GradedCase run={parts[1]} episode={parts[3]} />;
+  else if (section === 'suite-runs' && parts[1] && !parts[2]) body = <SuiteRunPage run={parts[1]} />;
   else if (section === 'admin') body = <Admin parts={parts.slice(1)} />;
   else
     body = (
