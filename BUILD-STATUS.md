@@ -6,6 +6,17 @@ Authoring sends a published correction over the Forge link. RL Gym executes
 both versions' examples, checks the confirmed transitions against the current
 suite datasets, and saves new suite versions with the publisher's identity.
 The Run tab shows the changes under the affected suite version.
+## Private Stage A rule values · A-579
+
+Versioned library value tables compile and self-test in ZEN. Dataset ready resolves
+their case-level output before consumer rules and saves each result with its rule
+version, table digest and matched row in the private answer. Run grading compares
+the episode's proposed value with the verified pinned answer. Agent calls to consumer
+rules use the value the agent submits.
+
+Offline synthetic proofs cover all four enum values, missing and circular sources,
+an undecidable table, and correct, wrong and absent episode proposals. The bank's
+rating table and matching catalog and fact-map entries are supplied by the Rule notebook.
 ## Application review environment · A-577
 
 The application catalog selects the available tools and trims the four application reads.

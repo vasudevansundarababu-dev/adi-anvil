@@ -287,10 +287,18 @@ def _party_rule_statuses(intake, plan, fmap, run_zen, unmapped):
     return resolve
 
 
+def refuse_value_configuration(cases, problems):
+    if problems:
+        case_names = ", ".join(str(case["case_id"]) for case in cases[:5])
+        require(False, "CONTENT_BLOCKED", f"Cases {case_names}: "
+                + " ".join(f"{fact}: {problem}" for fact, problem in problems.items()))
+
+
 def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None, *, excluded=None):
     """Dataset-check hook. Keep per-party values out of the ordinary check receipt."""
-    from anvil.rlgym.zen_grading import service
+    from anvil.rlgym.zen_grading import service, value_rules
 
+    refuse_value_configuration(cases, value_rules.configuration(intake, fmap, service.needed_facts(intake, plan, fmap)))
     rules = {rule.key: rule for rule in intake.rules}
     batch = cases if isinstance(cases, CaseBatch) else None
     details = {} if batch is not None else None
@@ -374,6 +382,8 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None,
             )
             if case_id in model_pins:
                 batch.documents[case_id]["pins"]["link_model"] = model_pins[case_id]
+            if item.get("rule_results"):
+                batch.documents[case_id]["rule_results"] = item["rule_results"]
     return items, exp
 
 

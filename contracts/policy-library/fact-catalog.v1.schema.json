@@ -63,6 +63,21 @@
           "description": "case_data: known before the episode (resolved at admission). episode_evidence: known only from what happened (resolved after the episode from sealed evidence).",
           "enum": ["case_data", "episode_evidence"]
         },
+        "grading_source": {
+          "description": "A private case-level value produced by a versioned library value table in Stage A.",
+          "const": "rule_result"
+        },
+        "run_fact": {
+          "description": "Comparison between a sealed episode fact and a value in the private Stage A answer.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["method", "expected_fact", "proposed_fact"],
+          "properties": {
+            "method": { "const": "equals_pinned_rule_result" },
+            "expected_fact": { "$ref": "#/$defs/factId" },
+            "proposed_fact": { "$ref": "#/$defs/factId" }
+          }
+        },
         "source": {
           "description": "Environment catalogs only: where each case's value is read. A case_data fact reads a field of the case's root record or a related collection; an episode_evidence fact reads a verifier-blocks evidence path.",
           "type": "object",

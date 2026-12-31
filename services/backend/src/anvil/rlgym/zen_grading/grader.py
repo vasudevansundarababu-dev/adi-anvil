@@ -209,6 +209,9 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
         by_case.setdefault(case_id, []).append((party, facts, answer))
     out = {}
     for c in cases:
+        missing_results = {fact: result["missing_inputs"]
+                           for fact, result in (c.get("rule_results") or {}).items()
+                           if result.get("status") == "missing_information"}
         statuses = {}
         details = party_details.setdefault(c["case_id"], {}) if party_details is not None else None
         for key in keys:
@@ -246,6 +249,9 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
                 if open_facts:
                     # Preview only: a fact the fact map has no source for could change this rule's result.
                     status, blocking = "unmapped", open_facts
+                missing_inputs = sorted({dep for fact in rule.facts for dep in missing_results.get(fact, [])})
+                if missing_inputs:
+                    raw, row, status, blocking = "missing", None, "missing_information", missing_inputs
                 per.append({"party": party, "status": status, "row": row, "facts": blocking})
                 if details is not None:
                     details[key].append({
