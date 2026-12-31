@@ -24,6 +24,7 @@ _SATELLITES = {
     "payments": ("payment_message",),
     "reference": ("calendar_day", "country"),
 }
+_DOCUMENT_PREFIXES = ("tenant/content/documents/", "tenant/content/clients/", "tenant/content/savings/")
 
 
 def _docker(args, *, source=None, output=None, timeout=120):
@@ -138,6 +139,8 @@ def restore(bank, guard, *, database_only=False):
             return
 
         documents = directory / "tenant/content/documents"
+        if not documents.is_dir() and any((documents.parent / entity).is_dir() for entity in ("clients", "savings")):
+            documents = documents.parent
         documents.mkdir(parents=True, exist_ok=True)
         content = f"/bank-content/{tenant}/documents"
         require("," not in str(documents), "CONTENT_BLOCKED", "Invalid document staging path")
@@ -204,7 +207,7 @@ def environment(environment, bank, guard):
             "username": "mifos", "password": "password",
             "bank_clock": manifest["bank_clock"], "office": manifest["office"],
             "document_hashes": [file["sha256"] for file in manifest["files"]
-                                if documents_scanned and file["path"].startswith("tenant/content/documents/")],
+                                if documents_scanned and file["path"].startswith(_DOCUMENT_PREFIXES)],
             "case_file_hashes": {file["path"]: file["sha256"] for file in manifest["files"]
                                  if file["path"].startswith("case-files/")},
             "time_zone": (manifest.get("fineract") or {}).get("tenant_timezone", "UTC"),
@@ -226,7 +229,9 @@ def environment(environment, bank, guard):
         bridge = openenv.Bridge(name, recipe["port"], time.monotonic() + 900)
         cleanup.callback(bridge.close)
         checked = CheckedBridge(bridge, guard)
-        checked.rule_container = name if metadata["catalog_version"] == 3 else None
+        checked.rule_container = name if metadata["catalog_version"] == 3 or any(
+            operation["operation_id"] == "rule.run" for operation in environment.get("operations", [])
+        ) else None
         deadline = time.monotonic() + 165
         readiness = None
         while time.monotonic() < deadline and images.instance_alive(name):

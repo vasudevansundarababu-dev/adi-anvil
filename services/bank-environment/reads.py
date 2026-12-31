@@ -4,7 +4,7 @@ import base64
 import hashlib
 import json
 import re
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -59,9 +59,13 @@ _FILTER = re.compile(r"[\w:@. -]+", re.ASCII)
 
 
 def date_value(value):
-    if (isinstance(value, list) and len(value) == 3
-            and all(type(item) is int for item in value)):
+    if not isinstance(value, list) or not all(type(item) is int for item in value):
+        return value
+    if len(value) == 3:
         return date(*value).isoformat()
+    if 5 <= len(value) <= 7:
+        microseconds = value[6] // 1000 if len(value) == 7 else 0
+        return datetime(*value[:6], microsecond=microseconds).isoformat()
     return value
 
 
@@ -147,12 +151,12 @@ class BankReads:
                     accounts[str(external)] = collection
         return accounts
 
-    def account(self, external_id, party=None):
+    def account(self, external_id, party=None, *, savings_only=False):
         if not isinstance(external_id, str) or not external_id:
             raise Refused("outside_task_scope")
         party = party or self.subject
         client = self.client(party)
-        collection = self.accounts(party).get(external_id)
+        collection = "savingsaccounts" if savings_only else self.accounts(party).get(external_id)
         if collection is None and external_id == self.scope.get("application_id"):
             for candidate in ("savingsaccounts", "loans"):
                 try:
@@ -169,6 +173,11 @@ class BankReads:
         if not self.allowed(collection, self.account_columns(raw, external_id, party)):
             raise Refused("outside_task_scope")
         return collection, raw
+
+    def application_account(self, external_id, party=None, *, savings_only=False):
+        if external_id != self.scope.get("application_id"):
+            raise Refused("outside_task_scope")
+        return self.account(external_id, party, savings_only=savings_only)
 
     @staticmethod
     def account_columns(raw, external_id, party):
@@ -195,7 +204,9 @@ class BankReads:
     def tables(self, mapping, parent, id_, **extra):
         pattern = re.escape(parent) + r"\)"
         names = re.findall(r"datatable=(dt_[a-z_0-9]+), apptableId=" + pattern, mapping["operations"])
-        return {f"public.{name}": [{**row, **extra} for row in self.data_table(name, id_)] for name in names}
+        sources = mapping.get("fact_sources")
+        return {f"public.{name}": [{**row, **extra} for row in self.data_table(name, id_)] for name in names
+                if sources is None or f"public.{name}" in sources}
 
     def satellite(self, namespace, table, filters, *, order):
         url = (self.bank.config or {}).get("postgrest_url")
@@ -326,27 +337,37 @@ class BankReads:
         sources["env.case_record"] = self.case
         sources.update({name: self.latest(rows) for name, rows in
                         self.tables(mapping, "client id", client_id, client_id=party).items()})
+        fact_sources = mapping.get("fact_sources")
         for table, extra, order in (("risk_rating_history", (), "effective_from.desc,rating_id"),
                                     ("exemption", (), "designated_on.desc,exemption_id"),
                                     ("prior_filing", (("kind", "eq.DOEP"),), "filed_at.desc,filing_id")):
-            if f"PostgREST GET /{table}?" in mapping["operations"]:
+            if (f"PostgREST GET /{table}?" in mapping["operations"]
+                    and (fact_sources is None or f"compliance.{table}" in fact_sources)):
                 rows = self.satellite("compliance", table, [self.eq("client_id", client_id), *extra], order=order)
                 sources[f"compliance.{table}"] = next(rows, {})
-        if "retrieveAllClientAddresses" in mapping["operations"]:
+        if ("retrieveAllClientAddresses" in mapping["operations"]
+                and (fact_sources is None or "public.m_address" in fact_sources)):
             addresses = self.addresses_for(raw)
             sources["public.m_address"] = addresses[0] if addresses else {}
-        if "retrieveAllClientIdentifiers" in mapping["operations"]:
-            ids = self.api.get(f"/clients/{client_id}/identifiers")
-            sources["public.m_client_identifier"] = next((
-                {"document_key": row.get("documentKey")} for row in ids
-                if self.allowed("m_client_identifier", row) and not self.denied_document(row["id"])
-                and str(self.value(row.get("documentType"), {}) or "").lower() in {"ein", "ssn", "tin", "tax id"}
-            ), {})
+        if ("retrieveAllClientIdentifiers" in mapping["operations"]
+                and (fact_sources is None or "public.m_client_identifier" in fact_sources)):
+            sources["public.m_client_identifier"] = self.tax_identifier(client_id, include_itin=mapping.get("savings_only", False))
         profile = sources.get("public.dt_kyc_profile", {})
         cash, volume = profile.get("expected_monthly_cash"), profile.get("expected_monthly_volume")
         if cash is not None and volume:
             sources["derived"] = {"expected_cash_ratio": Decimal(str(cash)) / Decimal(str(volume))}
         return [sources]
+
+    def tax_identifier(self, client_id, *, include_itin=False):
+        kinds = {"ein", "ssn", "tin", "tax id"}
+        if include_itin:
+            kinds.add("itin")
+        for row in self.api.get(f"/clients/{client_id}/identifiers"):
+            kind = str(self.value(row.get("documentType"), {}) or "").lower()
+            if (kind in kinds
+                    and self.allowed("m_client_identifier", row) and not self.denied_document(row["id"])):
+                return {"document_key": row.get("documentKey"), "document_type_id": kind}
+        return {}
 
     def relationships(self, mapping, arguments):
         party = self.party(arguments)
@@ -358,6 +379,10 @@ class BankReads:
         for row in self.data_table("dt_relationship", client["id"]):
             to = related.get(row.get("related_client_id"))
             if to and arguments.get("to_party_id", to) == to:
+                # Fineract's Boolean Data Table columns may arrive as text.
+                status = row.get("custodian_is_parent_or_guardian")
+                if status in ("true", "false"):
+                    row["custodian_is_parent_or_guardian"] = status == "true"
                 rows.append({"public.dt_relationship": {**row, "client_id": party, "related_client_id": to}})
         return rows
 
@@ -409,10 +434,8 @@ class BankReads:
 
     def applications(self, mapping, arguments):
         application = arguments["application_id"]
-        if application != self.scope.get("application_id"):
-            raise Refused("outside_task_scope")
         party = self.party(arguments)
-        kind, raw = self.account(application, party)
+        kind, raw = self.application_account(application, party, savings_only=mapping.get("savings_only", False))
         if kind != "savingsaccounts":
             raise Refused("backend_operation_unavailable")
         table = "dt_application_form" if mapping["tool"] == "application_forms.list" else "dt_restriction_notice"
@@ -443,31 +466,44 @@ class BankReads:
                 for row in rows or ([{}] if table == "dt_bank_entity" else [])]
 
     def product(self, mapping, arguments):
-        requested = arguments["product_id"]
-        for external in sorted(self.accounts(self.subject)):
-            kind, account = self.account(external)
+        requested = arguments.get("product_id")
+        application = self.scope.get("application_id")
+        accounts = (
+            [self.application_account(application, savings_only=True)] if requested is None
+            else (self.account(external) for external in sorted(self.accounts(self.subject)))
+        )
+        for kind, account in accounts:
             product_id = account.get("savingsProductId", account.get("loanProductId"))
-            if product_id is None or str(product_id) != requested:
+            if product_id is None or requested is not None and str(product_id) != requested:
                 continue
+            requested = str(product_id)
             if kind == "loans":
                 raw = self.api.get(f"/loanproducts/{product_id}")
                 return [{"public.m_savings_product": {"id": requested, "name": raw.get("name"),
                          "currency_code": (raw.get("currency") or {}).get("code")},
                          "public.m_product_loan": {"max_number_of_repayments": raw.get("maxNumberOfRepayments")}}]
             raw = self.api.get(f"/savingsproducts/{product_id}")
-            detail = self.latest(self.data_table("dt_product_detail", product_id))
+            detail = (self.latest(self.data_table("dt_product_detail", product_id))
+                      if "public.dt_product_detail" in mapping.get("fact_sources", {"public.dt_product_detail"}) else {})
+            deposit_type = raw.get("depositType")
+            if mapping.get("fact_sources") is not None:
+                # Fineract's savings-account response also carries the linked product's deposit classification.
+                deposit_type = deposit_type if deposit_type is not None else account.get("depositType")
+                if isinstance(deposit_type, dict):
+                    deposit_type = deposit_type.get("id")
             return [{"public.m_savings_product": {"id": requested, "name": raw.get("name"),
                      "currency_code": (raw.get("currency") or {}).get("code"),
                      "nominal_annual_interest_rate": raw.get("nominalAnnualInterestRate"),
-                     "deposit_type_enum": raw.get("depositType")}, "public.dt_product_detail": detail}]
+                     "deposit_type_enum": deposit_type}, "public.dt_product_detail": detail}]
         raise Refused("outside_task_scope")
 
     def account_detail(self, mapping, arguments):
         application = mapping["tool"] == "application.read"
         external = arguments["application_id" if application else "account_id"]
-        if application and external != self.scope.get("application_id"):
-            raise Refused("outside_task_scope")
-        kind, account = self.account(external)
+        savings_only = mapping.get("savings_only", False)
+        kind, account = (
+            self.application_account(external, savings_only=savings_only) if application else self.account(external)
+        )
         status = account.get("status") or {}
         if application and not status.get("submittedAndPendingApproval"):
             return []
@@ -476,6 +512,8 @@ class BankReads:
         result = {"public.m_savings_account": native, "public.m_client": {
             "office_id": client.get("officeId"), "legal_form_enum": client.get("legalForm"),
         }}
+        if application and "retrieveAllClientIdentifiers" in mapping["operations"]:
+            result["public.m_client_identifier"] = self.tax_identifier(client["id"], include_itin=True)
         if kind == "loans":
             result["public.m_loan"] = native
         else:
@@ -654,7 +692,9 @@ class BankReads:
                 identity = alias or str(doc)
                 if requested is not None and requested != identity and not (explicit and requested == str(doc)):
                     continue
-                metadata = self.api.get(f"/clients/{client_id}/documents/{doc}")
+                fact_sources = mapping.get("fact_sources")
+                metadata = (self.api.get(f"/clients/{client_id}/documents/{doc}")
+                            if fact_sources is None or "public.m_document" in fact_sources else {})
                 identifier = identifier or {}
                 sources = {
                     "public.dt_identity_document": row,
@@ -702,6 +742,11 @@ class BankReads:
     def transactions(self, mapping, arguments):
         operation = mapping["tool"]
         party = self.party(arguments)
+        if operation == "funding.read" and mapping.get("savings_only"):
+            application = self.scope.get("application_id")
+            _, account = self.application_account(application, party, savings_only=True)
+            return [{"public.dt_funding": row, "env.case_record": self.case}
+                    for row in self.data_table("dt_funding", account["id"])]
         external_ids = [arguments["account_id"]] if "account_id" in arguments else sorted(self.accounts(party))
         if operation == "funding.read" and self.scope.get("application_id"):
             external_ids = [self.scope["application_id"]]
@@ -781,10 +826,8 @@ class BankReads:
 
     def record_search(self, mapping, arguments):
         application = arguments["application_id"]
-        if application != self.scope.get("application_id"):
-            raise Refused("outside_task_scope")
         party = self.party(arguments)
-        self.account(application, party)
+        self.application_account(application, party, savings_only=mapping.get("savings_only", False))
         client = self.client(party)
 
         def identifiers(id_):
