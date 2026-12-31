@@ -38,9 +38,8 @@ type RequestEntry = { id: string; summary: string; sent_at: string;
     cases?: SituationCase[] };
   evidence: {
     description?: string; requested_by?: string; requested_role?: string; records?: Record<string, number> | null;
-    decision_preview?: { blocked: boolean; reason: string | null; limit: number;
-      answers: { answer: string; share: number; decision_right: number; cases: number }[] };
     preview_id?: string; estimated_seconds?: number; rule?: string; expected?: unknown;
+    library_request?: boolean;
     situation?: { model: string; catalog_sha256: string;
       situations: { facts: { fact: string; value: unknown }[]; cases: number }[] };
   };
@@ -228,15 +227,7 @@ export function DataStudio({ project }: { project: string }) {
             </section>}
             {entry.evidence.estimated_seconds && <p>Estimated time about {entry.evidence.estimated_seconds} seconds</p>}
             {entry.evidence.rule && <p>{entry.evidence.rule} · {JSON.stringify(entry.evidence.expected)}</p>}
-            {entry.evidence.decision_preview && <section aria-label="Projected decisions">
-              <p>Projected decisions · {(entry.evidence.decision_preview.limit * 100).toLocaleString()}% limit</p>
-              <ul>{entry.evidence.decision_preview.answers.map((answer) => <li key={answer.answer}>
-                {answer.answer} · {answer.decision_right} of {answer.cases} · {(answer.share * 100).toLocaleString()}%
-              </li>)}</ul>
-              {entry.evidence.decision_preview.reason && <Message kind="error"
-                title={entry.evidence.decision_preview.reason} />}
-            </section>}
-            {!entry.state && entry.evidence.estimated_seconds && !entry.evidence.decision_preview?.blocked &&
+            {!entry.state && entry.evidence.estimated_seconds &&
               <Button disabled={pending} onClick={() => void act(
                 `/data-studio/requests/${encodeURIComponent(entry.id)}/make`, {},
               )}>Make the cases</Button>}
@@ -251,16 +242,16 @@ export function DataStudio({ project }: { project: string }) {
                 href={`/gym/projects/${encodeURIComponent(project)}/library?step=dataset`}>Make dataset ready</Link>
             </p>}
             {!!entry.receipt?.cases?.length && <table>
-              <thead><tr><th>Case</th><th>{entry.evidence.decision_preview ? 'Solvability' : 'Facts as asked and as read back from the bank'}</th>
-                {!entry.evidence.decision_preview && <th>Rows added</th>}</tr></thead>
+              <thead><tr><th>Case</th><th>{entry.evidence.library_request ? 'Solvability' : 'Facts as asked and as read back from the bank'}</th>
+                {!entry.evidence.library_request && <th>Rows added</th>}</tr></thead>
               <tbody>{entry.receipt.cases.map((made) => <tr key={made.case_id}>
                 <td>{made.case_id}</td>
-                <td>{entry.evidence.decision_preview
+                <td>{entry.evidence.library_request
                   ? made.proof_sha256 ? 'Proven solvable' : Object.values(made.failures ?? {}).join(' · ')
                     || 'Waiting for Dataset ready'
                   : (made.checks ?? []).map((check) =>
                   `${check.fact}: ${shown(check.asked)} → ${shown(check.read_back)} ${check.ok ? '✓' : '✗'}`).join(' · ')}</td>
-                {!entry.evidence.decision_preview && <td>{Object.entries(made.rows ?? {}).map(([kind, count]) => `${kind} ${count}`).join(' · ')}</td>}
+                {!entry.evidence.library_request && <td>{Object.entries(made.rows ?? {}).map(([kind, count]) => `${kind} ${count}`).join(' · ')}</td>}
               </tr>)}</tbody>
             </table>}
             {Object.entries(entry.receipt?.refused ?? {}).map(([caseId, reason]) =>

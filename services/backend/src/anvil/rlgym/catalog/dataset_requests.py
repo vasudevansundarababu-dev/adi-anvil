@@ -60,8 +60,6 @@ def enqueue(ctx, project, request_id):
     require("situation_request" not in evidence, "ARCHIVED_SCHEMA", "This request was made before this version.")
     if "studio_design" in evidence:
         require(evidence["requested_by_id"] == ctx.actor.id, "FORBIDDEN", "Confirm your own data request")
-        refusal = evidence["decision_preview"]["reason"]
-        require(not refusal, "CONFLICT", refusal or "The request exceeds the constant-answer limit")
     elif "snapshot_situation" in evidence:
         require(evidence["requested_by_id"] == ctx.actor.id, "FORBIDDEN", "Confirm your own data request")
     job = ctx.c.execute(
@@ -215,7 +213,7 @@ def _append_snapshot(c, job, evidence):
     ctx = Ctx(c, {"id": job["workspace_id"]}, actor)
     project = job["project_id"]
     release, kinds = datasets.project_scope(ctx, project)
-    require(actor.id == evidence["requested_by_id"] and not evidence["decision_preview"]["blocked"],
+    require(actor.id == evidence["requested_by_id"],
             "FORBIDDEN", "This preview cannot make cases")
     require(release == evidence["release_id"] and evidence["case_kind"] in kinds
             and datasets.project_pin(ctx, project)["export_sha256"] == evidence["export_sha256"],
@@ -226,8 +224,7 @@ def _append_snapshot(c, job, evidence):
             "The qualified environment changed. Preview again.")
     require(evidence["count"] <= datasets.request_limit(), "VALIDATION_FAILED", "The request exceeds the case limit")
     state = grading._ready_state(ctx, project)
-    require(str(state["plan"]["id"]) == evidence["plan_id"] and str(state["fact_map"]["id"]) == evidence["fact_map_id"]
-            and grading.constant_answer_limit()[1] == evidence["decision_preview"]["limit"],
+    require(str(state["plan"]["id"]) == evidence["plan_id"] and str(state["fact_map"]["id"]) == evidence["fact_map_id"],
             "CONFLICT", "The evaluation plan changed. Preview again.")
 
     added = job["progress"].get("added")

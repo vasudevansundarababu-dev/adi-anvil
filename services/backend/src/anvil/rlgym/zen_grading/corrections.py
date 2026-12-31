@@ -397,7 +397,7 @@ def receive(peer, authoring_id, digest, body, run_zen=None):
         require(old and jcs_sha256(old["receipt"]) == original["sha256"],
                 "HASH_MISMATCH", "The previous dataset check failed verification.")
         fresh = answers.run_checks(ctx, project, {"dataset_version_id": dataset}, run_zen=runner)
-        require(not fresh["blocked"], "CONFLICT", fresh["reason"] or "The constant-answer check blocked the correction.")
+        require(not fresh["blocked"], "CONFLICT", fresh["reason"] or "Dataset solvability blocked the correction.")
         new = zen._by_id(ctx.c, ctx.ws, "zen_check_receipts", fresh["id"])
         ready = zen.suite_part(ctx.c, ctx.ws, project, dataset)
         require(ready["ready"], "CONFLICT", " ".join(item["gap"] for item in ready.get("work", [])))

@@ -1,5 +1,14 @@
 # Build status
 
+## Per-rule case grading · A-589b
+
+New Authoring exports build an eval plan from the released steps and approved
+rule associations. Dataset ready pins per-rule inputs, results and missing
+information. Suite admission checks deciding rule coverage. The disposition
+call and recording count as process evidence, and the outcome step supplies the
+outcome result. Library-derived safety episodes report their rule results
+alongside the safety detectors.
+
 ## Dataset episode reset · A-585
 
 Registered tool selections that support task-library reads receive the approved

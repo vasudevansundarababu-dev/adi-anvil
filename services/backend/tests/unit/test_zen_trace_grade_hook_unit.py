@@ -83,7 +83,7 @@ def test_hook_grades_from_traces_without_zen():
     ({"facts": {"unread": "wrong"}}, False, (True, False)),
     ({"facts": {"amount": True}}, False, (True, False)),
 ])
-def test_live_grading_uses_the_pinned_decision_and_typed_case_facts(monkeypatch, recorded, wrong_decision, expected):
+def test_live_grading_checks_disposition_process_and_typed_case_facts(monkeypatch, recorded, wrong_decision, expected):
     from copy import deepcopy
     from unittest.mock import Mock
 
@@ -122,8 +122,13 @@ def test_live_grading_uses_the_pinned_decision_and_typed_case_facts(monkeypatch,
     ans["missing_items"].append({"step": "2", "id": "unavailable", "party": case_subject,
                                  "rule": "R-RECORD@1", "label": "Unavailable"})
     records["2"].update(recorded)
-    if wrong_decision:
-        records["2"]["finding"] = "Wrong decision"
+    if not wrong_decision:
+        traces.append({
+            **traces[0], "rule": "R-DECISION@1", "step": "2", "seq": len(traces) + 1,
+            "evaluation_id": "E-disposition", "party": {"id": "C", "role": "case"},
+        })
+    else:
+        records["2"]["finding"] = "Recorded without running the rule"
     receipt = {"expected": {"C": {"facts": {"amount": 10, "unread": "Verified", "citizenship": ["US"]}}}}
     pin = {"check_receipt": "receipt", "sha256": jcs_sha256(receipt), "plan_id": "plan", "fact_map_id": "map"}
     stored = {"zen_plans": {"plan": plan, "library_id": "library", "version": 1},
@@ -385,9 +390,8 @@ def test_answer_made_by_lane_3_grades_a_correct_agent_in_full(monkeypatch, known
     records = {
         "1": {"finding": "Complete"},
         "2": {
-            "finding": answer["decision"],
+            "finding": "Review completed",
             "flagged": True,
-            "evaluation_ids": cite(answer["decision_rests_on"]),
         },
     }
     rolled = service.grade_episode(

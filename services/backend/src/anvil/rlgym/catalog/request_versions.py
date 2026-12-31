@@ -1,6 +1,5 @@
 """Case mix and version admission for the person who confirmed a bank request."""
 
-from collections import Counter
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
@@ -8,8 +7,8 @@ from psycopg.types.json import Jsonb
 from anvil.rlgym.catalog import datasets
 from anvil.rlgym.common import audit, emit, require
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.zen_grading import checks, grader, readiness
 from anvil.rlgym.zen_grading import facts as fact_sources
+from anvil.rlgym.zen_grading import readiness
 from anvil.rlgym.zen_grading import service as grading
 
 
@@ -30,19 +29,6 @@ def _suite(ctx, project, identity):
             and row["suite"]["dataset"]["sha256"] == row["sha256"], "HASH_MISMATCH",
             "The saved suite and dataset do not match")
     return row
-
-
-def projection(previous, requested, limit):
-    total = sum(previous.values()) + sum(requested.values())
-    answers = [{"answer": key, "decision_right": previous.get(key, 0) + requested.get(key, 0), "cases": total}
-               for key in sorted(previous.keys() | requested.keys())]
-    for answer in answers:
-        answer["share"] = answer["decision_right"] / total if total else 0
-    worst = max(answers, key=lambda row: row["share"], default=None)
-    reason = (f"{worst['decision_right']} of {total} cases would have the decision '{worst['answer']}'. "
-              f"The limit is {limit:.0%}. Ask for a more varied mix."
-              if worst and worst["share"] > limit else None)
-    return {"answers": answers, "limit": limit, "reason": reason, "blocked": reason is not None}
 
 
 def _forecast_checks(fact_map, supplied, party=None):
@@ -93,11 +79,9 @@ def preview(ctx, project, body, release, kind, count):
         (ctx.ws, project, source["dataset_version_id"],
          (source["suite"].get("constant answer") or {}).get("check_receipt")),
     ).fetchone() if source else None
-    scoring, limit = grading.constant_answer_limit()
     require(not source or (receipt and jcs_sha256(receipt["receipt"]) == receipt["sha256"]
             and receipt["plan_id"] == state["plan"]["id"] and receipt["fact_map_id"] == state["fact_map"]["id"]
-            and receipt["receipt"].get("scoring_profile") == scoring
-            and receipt["receipt"]["constant_answer"]["limit"] == limit), "CONFLICT",
+            and receipt["receipt"].get("scoring_profile") == grading.scoring_profile_pin()), "CONFLICT",
             "The suite needs checks for the current approved plan, fact map and scoring profile")
     intake = grading._intake(state["library"])
     plan = state["plan"]["plan"]
@@ -108,15 +92,11 @@ def preview(ctx, project, body, release, kind, count):
              if fact_sources._case_source(entry) == "setup"}
     required = needed - fixed.keys() - set(intake.derived)
     party_fields = {name for name in required if (fact_map["facts"].get(name) or {}).get("party")}
-    outcomes = checks.outcome_values(plan)
-    step = next(str(row["key"]) for row in plan["steps"] if row.get("outcome"))
     expected = receipt["receipt"]["expected"] if receipt else {}
     require(not source or expected.keys() == {case["case_id"] for case in source["document"]["cases"]}, "HASH_MISMATCH",
             "The suite checks do not cover the exact dataset")
-    before = [entry["steps"][step]["finding"] for entry in expected.values()]
-    require(all(decision in outcomes for decision in before), "CONFLICT", "The suite has unresolved decisions")
-    variants, planned, weights = [], [], {}
-    for index, item in enumerate(design["variants"]):
+    variants = []
+    for item in design["variants"]:
         require(isinstance(item, dict) and set(item) <= {"product", "scenario", "count", "facts", "parties"}
                 and isinstance(item.get("product"), str) and 0 < len(item["product"]) <= 80
                 and type(item.get("count")) is int and 0 < item["count"] <= count
@@ -133,43 +113,23 @@ def preview(ctx, project, body, release, kind, count):
         provided = set(facts).union(*(party.keys() for party in parties))
         party_missing = party_fields - set.intersection(*(set(party) for party in parties)) if parties else party_fields
         missing = sorted((required - party_fields - facts.keys()) | party_missing)
-        require(not missing, "CONFLICT", f"The decision preview needs these case facts: {', '.join(missing)}")
+        require(not missing, "CONFLICT", f"The case preview needs these case facts: {', '.join(missing)}")
         require(not provided.intersection(fixed), "VALIDATION_FAILED", "The design cannot override Setup values")
-        checks_to_load, forecast = _forecast_checks(fact_map, facts)
-        party_forecasts = []
+        checks_to_load, _ = _forecast_checks(fact_map, facts)
         for party, values in enumerate(parties):
-            party_checks, party_facts = _forecast_checks(fact_map, values, party)
+            party_checks, _ = _forecast_checks(fact_map, values, party)
             checks_to_load.extend(party_checks)
-            party_forecasts.append(party_facts)
         require(checks_to_load, "VALIDATION_FAILED", "Provide the case facts that describe the proposed variant")
-        identity = str(index)
         variants.append({**{key: item[key] for key in ("product", "scenario", "count") if key in item},
                          "fact_checks": checks_to_load, **({"party_count": len(parties)} if parties else {})})
-        planned.append({"case_id": identity, "case_kind": kind,
-                        "facts": {**fixed, **forecast, **(party_forecasts[0] if party_forecasts else {})},
-                        "parties": party_forecasts})
-        weights[identity] = item["count"]
-    require(sum(weights.values()) == count, "VALIDATION_FAILED", "Variant counts must add up to the request count")
-    run = grading.zen_runner()
-    contexts = [{"facts": part} for item in planned for part in (item["facts"], *item["parties"])]
-    fact_sources.resolve(fact_map, intake.catalog, contexts, derived=intake.derived,
-                         evaluate=getattr(run, "expressions", None))
-    calculated = grader.expected(plan, {rule.key: rule for rule in intake.rules}, intake.catalog,
-                                 planned, run, many=intake.many)
-    added = Counter()
-    for identity, item in calculated.items():
-        decision = item["steps"][step]["finding"]
-        require(decision in outcomes, "CONFLICT", "The project's rules could not resolve a proposed decision")
-        added[decision] += weights[identity]
-    require(sum(added.values()) == count, "CONFLICT", "A proposed variant has no decision")
-    preview = projection(Counter(before), {**dict.fromkeys(outcomes, 0), **added}, limit)
+    require(sum(variant["count"] for variant in variants) == count, "VALIDATION_FAILED",
+            "Variant counts must add up to the request count")
     return {
         **({"suite_version_id": str(source["id"]), "dataset_sha256": source["sha256"]} if source else {}),
         **({"library_request": True} if library else {}),
         "plan_id": str(state["plan"]["id"]), "fact_map_id": str(state["fact_map"]["id"]),
         "bank_revision": latest["revision"], "snapshot_manifest_sha256": latest["snapshot_manifest_sha256"],
         "case_design": design, "studio_design": {**design, "variants": variants},
-        "decision_preview": {**preview, "blocked": False, "reason": None} if library else preview,
     }
 
 

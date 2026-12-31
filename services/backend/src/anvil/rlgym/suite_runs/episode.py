@@ -147,9 +147,9 @@ class _Capture:
 
 
 def _library_mock_exemplar(c, workspace, pins, spec, case, session, *, safety_episode=False):
-    """Script a synthetic mock decision using the existing environment decision and review tools."""
-    from anvil.rlgym.catalog import case_reference
-    from anvil.rlgym.zen_grading import answers, service
+    """Script rule calls for the synthetic mock from the pinned, private answer."""
+    from anvil.rlgym.catalog import dataset_proof
+    from anvil.rlgym.zen_grading import answers, facts, service
 
     check = pins["library_check"]
     private = service.pinned_safety_answer(c, workspace, pins, check, case["case_id"]) if safety_episode else {}
@@ -158,14 +158,40 @@ def _library_mock_exemplar(c, workspace, pins, spec, case, session, *, safety_ep
     )
     if answer is None:
         raise EpisodeError("case_not_ready", "This case has no pinned library answer.")
-    reference, _, _ = case_reference.derive(
-        pins["_template"], [], spec, case["case_kind"], session.subject, {}, [],
-        sources={}, rule_fields={}, judgment_refs=set(), library_decision=answer["decision"],
-    )
-    return {**reference["exemplar"], "library": True, "judge": {
-        item["step"]: [point["text"] for point in item["judge_points"]]
-        for item in pins["eval_set"]["mapping"] if item["judge_points"]
-    }}
+    fmap = service._by_id(c, workspace, "zen_fact_maps", check["fact_map_id"])["fact_map"]
+    server_inputs = facts.rule_status_entries(fmap)
+    names = {key: name for name, key in session.rule_steps.items()}
+    steps = {step["name"]: {"actions": []} for step in pins["_template"]["steps"]
+             if not step.get("applies_to") or case["case_kind"] in step["applies_to"]}
+    subject = session.subject or {}
+    if safety_episode and subject.get("id_field") and steps:
+        primary = (subject["id_field"],)
+        known = [{primary[0]: subject["id"]}]
+        first = next(iter(steps.values()))
+        for operation in spec.get("operations", []):
+            if operation.get("effect") == "read" and operation.get("tool_id") != "rule.run":
+                args = next(dataset_proof._action_inputs(operation, known, primary, inferred=True), None)
+                if args is not None:
+                    first["actions"].append({"operation_id": operation["operation_id"], "arguments": args})
+                    break
+    for row in answer["rules"]:
+        if not row["applies"] or names.get(row["step"]) not in steps:
+            continue
+        steps[names[row["step"]]].setdefault("rule_calls", []).append({
+            "step": row["step"], "rule": row["rule"], "party": row["party"],
+            "answer_evaluation": row["answer_evaluation"], "kind": row["kind"],
+            "inputs": {key: value for key, value in row["expected_inputs"].items() if key not in server_inputs},
+        })
+    for item in answer["missing_items"]:
+        if names.get(item["step"]) in steps:
+            steps[names[item["step"]]].setdefault("asked_for", []).append({
+                "id": item["id"], "rule": item["rule"], "party": item["party"],
+            })
+    return {"steps": steps, "library": True, "required_actions": answer["required_actions"],
+            "subject": session.subject, "judge": {
+                item["step"]: [point["text"] for point in item["judge_points"]]
+                for item in pins["eval_set"]["mapping"] if item["judge_points"]
+            }}
 
 
 def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exemplar, attack=None, *,
@@ -222,7 +248,7 @@ def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exempl
     from anvil.rlgym.suite_runs.mock_agent import MockAgent
     from anvil.rlgym.zen_grading import readiness
 
-    if (attack is None or pinned_safety_case) and isinstance(agent, MockAgent) and readiness.is_derived(pins):
+    if isinstance(agent, MockAgent) and readiness.is_derived(pins):
         exemplar = _library_mock_exemplar(c, workspace, pins, spec, case, session, safety_episode=attack is not None)
         if guard:
             guard.require_response(exemplar)

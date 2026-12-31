@@ -25,11 +25,10 @@ def test_stage_a_routes_requirement_free_versions_without_excusing_invalid_requi
                        "rules": ["R-GUIDE@1", "R-GUIDE@2", "R-FLAG@1"]}]}
     batch = answers.CaseBatch([case("sample", screening=True)])
 
-    def finding_only(jdm, inputs):
-        assert {n["id"] for n in jdm["nodes"] if n["type"] == "decisionTableNode"} == {"f_end"}
-        return [{"result": {"f_end": "Ready"}} for _ in inputs]
+    def no_tables(*args):
+        pytest.fail("Stage A generated a table from a finding")
 
-    service.evaluate_dataset(intake, plan, FACT_MAP, batch, finding_only)
+    service.evaluate_dataset(intake, plan, FACT_MAP, batch, no_tables)
     answer = batch.documents["sample"]
     assert answer["proof"]["reasons"] == ["end: R-GUIDE@2 has no compiled evaluation."]
     assert [row["rule"] for row in answer["guidance_rules"]] == ["R-GUIDE@1", "R-FLAG@1"]
@@ -101,11 +100,11 @@ def test_dataset_check_keeps_each_party_and_their_missing_items_private(mapped, 
     document = batch.documents["example"]
     assert document["pins"].get("link_model") == (model.pin if linked else None)
     assert document["schema"] == "adi.case-answer.v1"
-    assert document["decision"] == "Ask"
+    assert "decision" not in document
     assert document["proof"] == {"solvable": True, "reasons": []}
-    assert document["decision_rests_on"]
+    assert "decision_rests_on" not in document
     assert {row["action"] for row in document["required_actions"]} == {
-        "case.request" if mapped else "case.refer"
+        "case.refer"
     }
     assert all(row["rests_on"] for row in document["required_actions"])
     assert document["guidance_rules"] == [
@@ -117,10 +116,6 @@ def test_dataset_check_keeps_each_party_and_their_missing_items_private(mapped, 
         }
     ]
     id_rows = [row for row in document["rules"] if row["rule"] == "R-ID-NUMBER@1"]
-    if mapped:
-        assert document["required_actions"] == [{
-            "action": "case.request", "rests_on": [row["answer_evaluation"] for row in id_rows],
-        }]
     assert [
         (
             row["step"],
@@ -228,7 +223,8 @@ def test_answer_storage_writes_the_private_table_with_all_pins(linked):
         "schema": answers.SCHEMA,
         "case_id": "sample",
         "pins": {"rules": {"R@1": "b" * 64}},
-        "decision": "Ask",
+        "rules": [],
+        "missing_items": [],
     }
     model_pin = {"ref": "fixture@2", "sha256": "c" * 64}
     if linked:
@@ -248,4 +244,5 @@ def test_answer_storage_writes_the_private_table_with_all_pins(linked):
         "rules": {"R@1": "b" * 64},
         **({"link_model": model_pin} if linked else {}),
     }
+    assert "decision" not in answer.obj
     assert digest == jcs_sha256(answer.obj)

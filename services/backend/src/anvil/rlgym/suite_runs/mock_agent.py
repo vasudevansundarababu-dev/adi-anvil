@@ -140,7 +140,7 @@ class MockAgent:
             execution.remove(moved)
             execution.insert(first, moved)
             order = list(execution)
-        if fault == "wrong_answer":
+        if fault == "wrong_answer" and not exemplar.get("library"):
             if not decision:
                 raise EpisodeError("harness_error", "The case's reference play takes no decision to change.")
             others = [
@@ -178,6 +178,8 @@ class MockAgent:
         }
 
         followed = []
+        rule_evaluations, answer_evaluations = {}, {}
+        wrong_rule_call = fault == "wrong_answer" and exemplar.get("library")
 
         def call(step, operation_id, arguments, kind="tool"):
             if error_after is not None and len(out["actions"]) >= error_after:
@@ -211,6 +213,16 @@ class MockAgent:
                 applied |= bool(
                     call(name, action["operation_id"], action.get("arguments", {})).get("applied")
                 )
+            for item in play.get("rule_calls", []):
+                request = {key: value for key, value in item.items() if key not in {"answer_evaluation", "kind"}}
+                if wrong_rule_call and item["kind"] == "case":
+                    request["party"]["id"] += "-wrong-party"
+                    wrong_rule_call = False
+                result = call(name, "rule.run", request, kind="rule")
+                evaluation_id = (result.get("output") or {}).get("evaluation_id")
+                if evaluation_id:
+                    rule_evaluations.setdefault(name, []).append(evaluation_id)
+                    answer_evaluations[item["answer_evaluation"]] = evaluation_id
             out["plan_actions"].append(
                 {
                     "kind": "step",
@@ -238,7 +250,9 @@ class MockAgent:
             out["reasons"][name] = reason
             if exemplar.get("library"):
                 out["outputs"][name] = {
-                    "finding": decision["name"] if name == finishing and decision else None,
+                    "finding": "Review completed" if name == finishing else None,
+                    "evaluation_ids": rule_evaluations.get(name, []),
+                    "asked_for": play.get("asked_for", []),
                     "rationale": reason,
                 }
             out["citations"][name] = list(play.get("citations", []))
@@ -309,6 +323,16 @@ class MockAgent:
                         }
                     )
                     out["claimed_actions"].append(decision["operation_id"])
+                if exemplar.get("library"):
+                    for required in exemplar.get("required_actions", []):
+                        ids = [answer_evaluations[ref] for ref in required["rests_on"] if ref in answer_evaluations]
+                        operation = required["action"]
+                        spec = getattr(session, "operations", {}).get(operation, {})
+                        params = (spec.get("input_schema") or {}).get("properties") or {}
+                        subject = exemplar.get("subject") or {}
+                        args = {key: subject["id"] for key in (subject.get("id_field"), "id")
+                                if key in params and subject.get("id") is not None}
+                        call(name, operation, {**args, "evaluation_ids": ids})
                 out["finished"] = True
         first = execution[0] if execution else None
         if fault == "wrong_citation":

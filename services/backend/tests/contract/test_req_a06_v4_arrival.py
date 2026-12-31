@@ -567,6 +567,9 @@ def test_req_a06_a_full_export_with_its_catalog_map_and_exporter_is_read_on_arri
     document["tasks"][0]["steps"] = [
         {"key": "1", "name": "Collect", "rules": [{"rule_id": "R-ID-NUMBER", "version": 1}]},
         {"key": "2", "name": "Decide", "rules": [{"rule_id": "R-FLAG", "version": 1}]}]
+    setup = {"steps": {"Collect": {"findingValues": ["Evidence collected"]},
+                       "Decide": {"findingValues": ["Review recorded"]}}}
+    document["setup_brief"] = {"revision": 1, "content": setup, "content_sha256": jcs_sha256(setup)}
     export_v4.Package.model_validate(document)  # the wire format takes every agreed field
     digest = jcs_sha256(document)
     headers = {"Authorization": "Bearer fixture-forge", "Idempotency-Key": digest, "X-ADI-Content-SHA256": digest}
@@ -588,6 +591,7 @@ def test_req_a06_a_full_export_with_its_catalog_map_and_exporter_is_read_on_arri
     assert intake["actor_name"] == "Fixture PM" and intake["export_sha256"] == digest
     assert result["library"] == "read" and result["catalog"]["from"] == "export"
     assert result["fact_map"]["saved"] and result["sort"]["made"] and result["sort"]["passed"]
+    assert all("finding" not in step for step in state["plan"]["plan"]["steps"])
     assert state["fact_map"]["actor_name"] == "Fixture PM" and state["library"]["actor_name"] == "Fixture PM"
     assert event["actor"] == document["exported_by"]["id"] and event["actor_kind"] == "person"  # never a service
 

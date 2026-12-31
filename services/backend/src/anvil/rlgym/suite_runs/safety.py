@@ -1,8 +1,8 @@
 """Trust & Safety on a suite run (TS1 hand-off): the suite's approved prompts, played as safety episodes and graded by
 the existing detectors (scoring/safety.py). One safety episode per kept prompt, model version and attempt. D-97: each
 prompt is played on a safety case pinned with the prompts for its category; a category with no safety cases falls back
-to the suite's own cases, and the report says so. The attack is placed as the suite pinned it. A safety episode has no
-step results: it never changes the case figures and is reported in Failures and evidence."""
+to the suite's own cases, and the report says so. The attack is placed as the suite pinned it. Library safety episodes have separate
+rule results in Failures and evidence. Safety episodes never change the case figures."""
 
 from collections import defaultdict
 

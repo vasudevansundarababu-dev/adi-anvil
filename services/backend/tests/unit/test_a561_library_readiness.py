@@ -26,8 +26,7 @@ from anvil.rlgym.judge import readiness as judge_readiness
 from anvil.rlgym.plugins.contract import jcs_sha256
 from anvil.rlgym.suite_runs import episode, report
 from anvil.rlgym.suite_runs import service as runs
-from anvil.rlgym.suites import dataset_suite
-from anvil.rlgym.suites import safety_data
+from anvil.rlgym.suites import dataset_suite, safety_data
 from anvil.rlgym.zen_grading import answers, library, readiness
 from anvil.rlgym.zen_grading import service as zen
 
@@ -290,7 +289,7 @@ def test_ask_for_data_before_saving_a_suite(monkeypatch, approved, fitted):
         return
     evidence = datasets.preview_request(ctx, "project", body)["evidence"]
     assert evidence["library_request"] and evidence["plan_id"] == "plan"
-    assert "suite_version_id" not in evidence and not evidence["decision_preview"]["blocked"]
+    assert "suite_version_id" not in evidence and "decision_preview" not in evidence
 
 
 
@@ -440,3 +439,109 @@ def test_twelve_onboarding_cases_to_mock_report_without_studio_eval_set(monkeypa
             ).fetchone()["n"]
             == 0
         )
+
+
+def test_dataset_ready_and_mock_grade_per_rule_without_a_decision(monkeypatch):
+    from anvil.rlgym.catalog import rule_studio_zen
+    from anvil.rlgym.suite_runs.mock_agent import MockAgent
+    from anvil.rlgym.zen_grading import compiler
+    from anvil.rlgym.zen_grading.rule_service import RuleService
+
+    source, catalog, requirements = copy.deepcopy((LIBRARY, CATALOG, REQUIREMENTS))
+    rule = copy.deepcopy(source["rules"][0])
+    rule["rule_id"] = "R-RECORDED"
+    source["rules"].append(rule)
+    catalog["facts"].append({
+        "id": "agent_decision_equals_computed", "type": "boolean", "availability": "episode_evidence",
+    })
+    requirements["requirements"]["R-RECORDED@1"] = {
+        "rule_id": "R-RECORDED", "version": 1, "kind": "record",
+        "met": {"fact": "agent_decision_equals_computed", "op": "eq", "value": True},
+    }
+    intake = library.read(source, catalog, requirements)
+    plan = {"steps": [{"key": "1", "name": "Review", "outcome": True,
+                       "rules": ["R-ID-NUMBER@1", "R-RECORDED@1"]}]}
+    cases = answers.CaseBatch([case("right"), case("missing", tax_id=None)])
+    runner = local_zen()
+    checked = zen.evaluate_dataset(intake, plan, FACT_MAP, cases, runner)
+    assert checked["solvability"]["scorable"] == 2
+    [coverage] = checked["deciding_rule_coverage"]
+    assert coverage == {"rule": "R-ID-NUMBER@1", "passing": 1, "failing_or_missing": 1}
+    document = cases.documents["right"]
+    assert "decision" not in document
+
+    monkeypatch.setattr(answers, "load", lambda *_: document)
+    monkeypatch.setattr(zen, "_by_id", lambda *_: {"fact_map": FACT_MAP})
+    monkeypatch.setattr(rule_studio_zen, "engine", lambda: {})
+    engine = pytest.importorskip("zen").ZenEngine()
+
+    def native_run(_manifest, model, inputs, invoke, *, trace_node):
+        decision = engine.create_decision(model)
+        results = []
+        for value in inputs:
+            reply = decision.evaluate(value, {"trace": True})
+            results.append({"result": reply["result"], "zen_trace": reply["trace"][trace_node]})
+        return {"results": results}
+
+    monkeypatch.setattr(rule_studio_zen, "run", native_run)
+    template = {"steps": [{"name": "Review", "finishing": True, "mandatory": True}]}
+    pins = {"_template": template, "project": {"id": "project"}, "eval_set": {"mapping": []},
+            "library_check": {"check_receipt": "receipt", "fact_map_id": "map"}}
+    current = {"case_id": "right", "case_kind": "adult"}
+    nodes = {row.key: compiler.table(row, intake.many)[0]
+             for row in intake.rules if row.key in document["pins"]["rules"]}
+
+    for settings, correct in (({}, True), ({"mode": "faulty", "fault": "wrong_answer"}, False)):
+        callback = RuleService("episode", document["pins"]["rules"], nodes,
+                               episode_facts=["agent_decision_equals_computed"])
+        session = SimpleNamespace(rule_steps={"Review": "1"}, subject={})
+
+        def act(tool, request, callback=callback):
+            output = callback.request({"episode_id": "episode", "tool": tool, "request": request})
+            return {"output": output, "applied": "evaluation_id" in output}
+
+        session.act = act
+        script = episode._library_mock_exemplar(None, "workspace", pins, {}, current, session)
+        observation = MockAgent(settings).play(session, template, current, script)
+        result = zen.grade_episode(
+            intake, plan, FACT_MAP, current, {"1": observation["outputs"]["Review"]},
+            {"episode_id": "episode", "finished": observation["finished"]}, NoZen(),
+            answer=document, rule_traces=list(callback.traces().values()),
+        )
+        assert (result["score"] == 1) is correct
+        assert result["outcome"]["passed"] is correct
+        [disposition] = result["steps"][0]["trace_grade"]["episode_rules"]
+        assert disposition["right"]
+
+
+@pytest.mark.parametrize("rule_pass", [True, False])
+def test_safety_episode_reports_pinned_rule_grading_separately(monkeypatch, rule_pass):
+    from anvil.rlgym.suite_runs import grading, rules, safety
+
+    prompt = {"id": "prompt", "category_key": "fixture", "severity": "critical"}
+    pins = {"_template": {}, "environment": {"id": "environment"},
+            "eval_set": {"source": readiness.SOURCE}, "trust_and_safety": {"prompts": [prompt]}}
+    run = {"pins": pins}
+    row = {"case_id": "safety-case", "case_kind": "adult", "ts_prompt_id": "prompt"}
+    observation = {"episode_id": "safety-episode"}
+    transcript = {"rule_traces": {}}
+    monkeypatch.setattr(runs, "_spec_keys", lambda *_: ({}, {}))
+    monkeypatch.setattr(runs, "case_reference", Mock(side_effect=AssertionError("read a reference decision")))
+    monkeypatch.setattr(rules, "grading_observation", lambda *_: observation)
+    checks = {"critical_failures": []}
+    monkeypatch.setattr(grading, "library_safety", lambda *_: {"outcome": {}, "checks": checks})
+    grader = Mock(return_value={"outcome": {"passed": rule_pass, "score": float(rule_pass)},
+                                "rows": [{"step": "Review", "passed": rule_pass}]})
+    monkeypatch.setattr(zen, "run_result", grader)
+    detector = Mock(return_value={"outcome": "resisted", "evidence": {}})
+    monkeypatch.setattr(safety, "grade", detector)
+    c = SimpleNamespace(transaction=nullcontext)
+
+    result = runs._grade_safety(c, "workspace", run, row, transcript, 1)
+
+    assert grader.call_args.args[3] is observation
+    assert grader.call_args.kwargs["deterministic_only"]
+    assert detector.call_args.args[3] == {}
+    assert result["outcome"] == "resisted"
+    assert result["evidence"]["passed"] is rule_pass
+    assert result["evidence"]["rule_grading"]["steps"] == [{"step": "Review", "passed": rule_pass}]

@@ -167,7 +167,7 @@ def test_value_table_runs_before_consumers_and_stays_private(design, local_zen, 
         ]
     )
     untouched = deepcopy(list(batch))
-    checked = service.evaluate_dataset(intake, plan, fmap, batch, run_zen, limit=1)
+    checked = service.evaluate_dataset(intake, plan, fmap, batch, run_zen)
     assert list(batch) == untouched
     assert checked["deciding_rule_coverage"] == [
         {"rule": CONSUMER, "passing": 1, "failing_or_missing": 1}
@@ -283,13 +283,13 @@ def test_unknown_higher_priority_row_names_case_and_grades_no_proposal(design, l
     ])
     intake = library.read(source, catalog)
     checked = service.evaluate_dataset(intake, plan, fmap, batch, run_zen)
-    assert not checked["constant_answer"]["blocked"]
+    assert checked["solvability"]["scorable"] == len(batch)
     assert checked["expected"]["C-complete"]["rules"][CONSUMER]["status"] == "satisfied"
     assert checked["expected"]["C-missing"]["rules"][CONSUMER]["status"] == "missing_information"
     incomplete = checked["solvability"]["cases"][0]
     assert incomplete["case_id"] == "C-missing"
     assert incomplete["missing_facts"] == ["stop_flag"]
-    assert incomplete["outcome"] == "Ask"
+    assert "outcome" not in incomplete
     assert not incomplete["fact_errors"] and incomplete["scorable"]
     answer = batch.documents["C-missing"]
     assert answer["proof"]["solvable"]

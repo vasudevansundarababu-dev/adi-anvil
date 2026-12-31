@@ -39,7 +39,7 @@ const VERBS: [RegExp, string][] = [
   [/\/zen-grading\/move$/, 'Move rule to another step'],
   [/\/zen-grading\/approve-plan$/, 'Approve eval plan'],
   [/\/zen-grading\/fact-map$/, 'Save fact map'],
-  [/\/zen-grading\/checks$/, 'Solvability and constant-answer check'],
+  [/\/zen-grading\/checks$/, 'Solvability and deciding rule coverage'],
   [/\/zen-grading\/describe-scenario$/, 'Convert scenario to facts'],
   [/\/zen-grading\/send-data-request$/, 'Send data request'],
   [/\/zen-grading\/grade$/, 'Grade a case'],
