@@ -1,6 +1,66 @@
 """Snapshot the references a project releases before the deletion removes them."""
 
-from anvil.rlgym.common import emit
+from anvil.rlgym.catalog.registry import registry_id
+from anvil.rlgym.common import all_workspaces, emit, set_scope, system_scope
+
+CLEARANCE_TOPIC = "studio.version_clearance"
+
+
+def _still_pinned(c, workspace, subject):
+    if subject.startswith("retirement:environment:"):
+        identity = subject.removeprefix("retirement:environment:")
+        return c.execute(
+            """SELECT 1 FROM suites.suite_versions
+               WHERE workspace_id=%s AND planned_on_env_version=%s
+               UNION ALL SELECT 1 FROM suites.suite_bindings
+               WHERE workspace_id=%s AND pinned_version_id=%s LIMIT 1""",
+            (workspace, identity, workspace, identity),
+        ).fetchone()
+    key, version = subject.removeprefix("retirement:template:").rsplit("@", 1)
+    return c.execute(
+        """SELECT 1 FROM projects.projects
+           WHERE workspace_id=%s AND template_id=%s AND template_version::text=%s
+           UNION ALL SELECT 1 FROM projects.project_template_moves m JOIN projects.projects p
+           USING (workspace_id, project_id)
+           WHERE m.workspace_id=%s AND p.template_id=%s AND m.from_version::text=%s
+           UNION ALL SELECT 1 FROM projects.v4_export_snapshots
+           WHERE workspace_id=%s AND document #>> '{template,key}'=%s
+             AND document #>> '{template,version}'=%s LIMIT 1""",
+        (workspace, key, version, workspace, key, version, workspace, key, version),
+    ).fetchone()
+
+
+def enqueue_version_clearances():
+    """One signed assertion per Studio retirement across this Gym's workspace scopes."""
+    with system_scope() as c:
+        c.execute("SELECT pg_advisory_xact_lock(hashtextextended('studio-version-clearance', 0))")
+        events = c.execute(
+            """SELECT latest.subject, latest.event_id FROM (
+                   SELECT DISTINCT ON (subject) subject, event_id, payload
+                   FROM catalog.registry_events
+                   WHERE registry=%s AND type='version.registered' AND subject LIKE 'retirement:%%'
+                     AND payload->>'source'='studio' AND payload->'data' ? 'retired'
+                   ORDER BY subject, seq DESC
+               ) latest
+               WHERE latest.payload #> '{data,retired}' = 'true'::jsonb
+                 AND NOT EXISTS (SELECT 1 FROM infra.outbox WHERE topic=%s AND key=latest.event_id)""",
+            (registry_id(), CLEARANCE_TOPIC),
+        ).fetchall()
+        workspaces = all_workspaces(c) if events else []
+        for event in events:
+            pinned = False
+            for workspace in workspaces:
+                set_scope(c, workspace["id"])
+                if _still_pinned(c, workspace["id"], event["subject"]):
+                    pinned = True
+                    break
+            if not pinned:
+                emit(c, None, CLEARANCE_TOPIC, event["event_id"], {
+                    "schema": "adi.version-clearance.v1",
+                    "source": "rlgym",
+                    "subject": event["subject"],
+                    "retirement_id": event["event_id"],
+                }, destination="studio")
 
 
 def snapshot(c, ws, pid):

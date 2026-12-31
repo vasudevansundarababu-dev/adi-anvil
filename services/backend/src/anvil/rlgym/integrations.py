@@ -550,6 +550,7 @@ DESTINATIONS = {
     "forge.setup_send_back": ("forge", "/api/v1/integrations/rl-gym/setup-send-backs"),
     "forge.pins_released": ("forge", "/api/v1/integrations/rl-gym/pins-released"),
     "studio.pins_released": ("studio", "/api/v1/registry/pins-released/rlgym"),
+    "studio.version_clearance": ("studio", "/api/v1/registry/version-clearance/rlgym"),
 }
 
 
@@ -578,7 +579,7 @@ def deliver(row):
     body = row["payload"]["data"]
     dest = row["destination"]
     topic = row["topic"]
-    if topic in ("studio.pins_released", "forge.pins_released"):
+    if topic in ("studio.pins_released", "forge.pins_released", "studio.version_clearance"):
         key = "RLGYM_STUDIO_URL" if dest == "studio" else "RLGYM_FORGE_URL"
         if not os.environ.get(key) or not os.environ.get("RLGYM_REGISTRY_WEBHOOK_SECRET"):
             raise RuntimeError("The pin release needs a configured peer and signing secret.")
@@ -750,7 +751,13 @@ def start_dispatcher(interval=1.5):
     _started = True
 
     def loop():
+        from anvil.rlgym.v3.pin_release import enqueue_version_clearances
+
         while True:
+            try:
+                enqueue_version_clearances()
+            except Exception as exc:
+                log.warning("version clearance pass failed: %s", type(exc).__name__)
             try:
                 dispatch_once()
             except Exception as exc:  # keep the loop alive; the outbox keeps the work

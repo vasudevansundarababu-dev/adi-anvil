@@ -121,11 +121,14 @@ async def validation_error(request, exc):
 
 @app.exception_handler(IntegrityError)
 async def integrity_error(request, exc):
+    message = "Conflicting or invalid scoped record"
+    if exc.diag.constraint_name == "studio_version_retired":
+        message = "This Studio version is retired. Choose an active version."
     return JSONResponse(
         {
             "error": {
                 "code": "conflict",
-                "message": "Conflicting or invalid scoped record",
+                "message": message,
                 "retryable": False,
                 "request_id": request.state.request_id,
             }

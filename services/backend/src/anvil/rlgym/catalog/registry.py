@@ -243,6 +243,8 @@ def apply_event(c, ev, via):
     data = ev["data"]
     seq = int(data["seq"])
     reg = registry_id()
+    if ev["type"] == "version.registered" and "retired" in data:
+        c.execute("SELECT pg_advisory_xact_lock(hashtextextended('studio-version-clearance', 0))")
     if c.execute(
         "SELECT 1 FROM catalog.registry_events WHERE registry=%s AND seq=%s", (reg, seq)
     ).fetchone():
