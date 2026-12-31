@@ -159,7 +159,7 @@ def totals(entries_):
         ],
         0,
     )
-    decisions = rests = actions = actions_valid = unrequired = 0
+    decisions = rests = historical_decisions = actions = actions_valid = unrequired = 0
     eff = {"rule_calls": 0, "repeat_calls": 0, "refused_calls": 0}
     counted = [x for x in entries_ if x["counted"]]
     for x in counted:
@@ -168,6 +168,7 @@ def totals(entries_):
             for k, n in step_counts(s).items():
                 t[k] += n
         d = g.get("decision") or {}
+        historical_decisions += bool(d)
         decisions += bool(d.get("right"))
         rests += bool(d.get("rests_on_valid"))
         for a in g.get("actions") or []:
@@ -185,8 +186,8 @@ def totals(entries_):
         "rule_checks": checks,
         "rules_right_rate": _pct(t["rules_right"], checks),
         "values_right_rate": _pct(t["values_right"], t["values"]),
-        "decisions_right": decisions,
-        "decisions_rest_on_valid": rests,
+        **({"decisions_right": decisions, "decisions_rest_on_valid": rests,
+            "historical_decisions": historical_decisions} if historical_decisions else {}),
         "actions_required": actions,
         "actions_right_and_valid": actions_valid,
         "actions_not_required": unrequired,
@@ -352,24 +353,24 @@ def values_block(entries_):
 
 
 def decision_block(entries_):
-    """Per case: the decision and each action, and whether each rests on a valid evaluation."""
+    """Actions and their evaluation citations, including decision evidence from older reports."""
     rows = []
     for x in entries_:
         g = x["grade"]
-        d = g.get("decision") or {}
-        rows.append(
-            [
-                x["case_id"],
-                str(x["attempt"]),
-                "Decision",
-                value(d.get("given")),
-                value(d.get("expected")),
-                _yes(d.get("right")),
-                _yes(d.get("rests_on_valid")),
-                ", ".join(d.get("evaluation_ids") or []) or "—",
-                d.get("note") or "—",
-            ]
-        )
+        if d := g.get("decision"):
+            rows.append(
+                [
+                    x["case_id"],
+                    str(x["attempt"]),
+                    "Decision",
+                    value(d.get("given")),
+                    value(d.get("expected")),
+                    _yes(d.get("right")),
+                    _yes(d.get("rests_on_valid")),
+                    ", ".join(d.get("evaluation_ids") or []) or "—",
+                    d.get("note") or "—",
+                ]
+            )
         for a in g.get("actions") or []:
             rows.append(
                 [
@@ -384,10 +385,11 @@ def decision_block(entries_):
                     a.get("note") or "—",
                 ]
             )
+    historical = any(row[2] == "Decision" for row in rows)
     return {
-        "title": "Decision and actions, and the evaluations they rest on",
-        "line": "A decision or action passes only when it points to this episode's own evaluations that it rests "
-        "on; an id the tool never issued fails.",
+        "title": ("Decision and actions, and the evaluations they rest on" if historical
+                  else "Actions and supporting evaluations"),
+        "line": "Supporting evaluation IDs must come from this episode.",
         "table": {
             "head": [
                 "Case",
@@ -487,12 +489,12 @@ def extend(view, entries_):
             _show(t["values_right_rate"]),
             "",
         ],
-        [
+        *([[
             "Decisions resting on a valid evaluation",
-            f"{t['decisions_rest_on_valid']} of {t['episodes']}",
-            _show(_pct(t["decisions_rest_on_valid"], t["episodes"])),
+            f"{t['decisions_rest_on_valid']} of {t['historical_decisions']}",
+            _show(_pct(t["decisions_rest_on_valid"], t["historical_decisions"])),
             "",
-        ],
+        ]] if t.get("historical_decisions") else []),
         [
             "Required actions right and resting on a valid evaluation",
             f"{t['actions_right_and_valid']} of {t['actions_required']}",

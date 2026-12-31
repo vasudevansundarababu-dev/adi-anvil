@@ -138,7 +138,7 @@ def test_from_rolled_gives_back_the_section_6_grade():
     grade, rolled = graded("wrong_value")
     back = trace_report.from_rolled(rolled)
     assert back["schema"] == "adi.trace-grade.v1" and back["case_id"] == grade["case_id"]
-    assert back["decision"] == grade["decision"] and back["actions"] == grade["actions"]
+    assert "decision" not in back and back["actions"] == grade["actions"]
     assert back["efficiency"] == grade["efficiency"]
     assert [s["step"] for s in back["steps"]] == [s["step"] for s in grade["steps"]]
     for mine, theirs in zip(back["steps"], grade["steps"], strict=True):
@@ -164,8 +164,7 @@ def test_counts_for_the_five_scripted_agents():
         t["rule_checks"]
         == t["rules_right"] + t["rules_wrong"] + t["rules_missing"] + t["rules_extra"]
     )
-    assert t["decisions_right"] == 5  # every agent says Ask ...
-    assert t["decisions_rest_on_valid"] == 3  # ... but two do not rest on the evaluations they need
+    assert "decisions_right" not in t and "decisions_rest_on_valid" not in t
 
 
 def test_process_tab_gets_a_series_and_a_by_step_table():
@@ -296,23 +295,14 @@ def test_missing_items_counted_and_named():
 # --- decision and actions, and what they rest on ------------------------------------------------------------------------
 
 
-def test_decision_and_actions_show_whether_they_rest_on_a_valid_evaluation():
+def test_actions_show_whether_they_rest_on_a_valid_evaluation():
     view = trace_report.extend(base_view(), entries_for(None, "no_rule_behind"))
-    head, rows = cells(view, "failures", "Decision and actions, and the evaluations they rest on")
-    lines = [dict(zip(head, r, strict=True)) for r in rows]
-    good = next(x for x in lines if x["Case"] == "C-1" and x["What"] == "Decision")
-    bad = next(x for x in lines if x["Case"] == "C-2" and x["What"] == "Decision")
-    assert (good["Right"], good["Rests on a valid evaluation"]) == ("Yes", "Yes") and good[
-        "Evaluation ids"
-    ] != "—"
-    assert (bad["Right"], bad["Rests on a valid evaluation"], bad["Note"]) == (
-        "Yes",
-        "No",
-        "no evaluation behind it",
-    )
-    assert all(x["Rests on a valid evaluation"] == "No" for x in lines if x["Case"] == "C-2")
-    cards = {c[0]: c for c in view["headline"]["cards"]}
-    assert cards["Decisions resting on a valid evaluation"][1:3] == ["1 of 2", "50%"]
+    head, rows = cells(view, "failures", "Actions and supporting evaluations")
+    lines = [dict(zip(head, row, strict=True)) for row in rows]
+    assert all(line["What"] == "Required action" for line in lines)
+    assert all(line["Rests on a valid evaluation"] == "Yes" for line in lines if line["Case"] == "C-1")
+    assert all(line["Rests on a valid evaluation"] == "No" for line in lines if line["Case"] == "C-2")
+    assert "Decisions resting on a valid evaluation" not in [card[0] for card in view["headline"]["cards"]]
 
 
 def test_an_action_not_required_is_listed():
@@ -329,7 +319,7 @@ def test_an_action_not_required_is_listed():
         }
     )
     view = trace_report.extend(base_view(), trace_report.entries(gradings("C-1"), {"e0": grade}))
-    _, rows = cells(view, "failures", "Decision and actions, and the evaluations they rest on")
+    _, rows = cells(view, "failures", "Actions and supporting evaluations")
     assert [
         "C-1",
         "1",
@@ -356,7 +346,6 @@ def test_headline_keeps_every_card_and_adds_the_counts():
     assert names == [
         "Rules run right (traces)",
         "Input values right (traces)",
-        "Decisions resting on a valid evaluation",
         "Required actions right and resting on a valid evaluation",
     ]
 
@@ -454,7 +443,7 @@ def test_run_pdf_prints_the_trace_blocks_in_each_tab():
             "Rule calls and time (from the rule traces)",
             "Rules, values and missing items, by case and step",
             "Input values and results, per party",
-            "Decision and actions, and the evaluations they rest on",
+            "Actions and supporting evaluations",
         )
         if t in page
     ]

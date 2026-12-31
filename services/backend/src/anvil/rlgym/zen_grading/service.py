@@ -1,7 +1,7 @@
 """Deterministic grading, per project: library intake, compile, the eval plan and its associations, fact map,
 checks, scenarios and data requests, and grading.
 
-The approved Authoring export supplies the rule associations, finding mapping and fact map. Arrival verifies them
+The approved Authoring export supplies the rule associations and fact map. Arrival verifies them
 and records approval of the resulting plan under the exporter's name. A suite pins the plan and fact map through
 its checks receipt, so later changes never move a suite already made. No model converts a rule or grades a step; the
 in-app model only proposes facts for "Describe a scenario", and a rule's judged part goes to the LLM judge of a
@@ -92,9 +92,8 @@ def plan_keys(plan):
 
 
 def needed_facts(intake, plan, fmap=None):
-    """Facts the plan's rules read, and facts its finding conditions read. A fact the library defines needs the
+    """Facts the plan's rules read. A fact the library defines needs the
     facts its definition reads, unless the project's fact map gives it a source of its own."""
-    from anvil.rlgym.zen_grading import predicate as P
 
     keys = set(plan_keys(plan)) if plan else None
     needed = collections.defaultdict(list)
@@ -102,11 +101,6 @@ def needed_facts(intake, plan, fmap=None):
         if keys is None or rule.key in keys:
             for fact in rule.facts:
                 needed[fact].append(rule.key)
-    for step in (plan or {}).get("steps", []):
-        for finding in (step.get("finding") or {}).get("rules", []):
-            for cond in finding.get("when", []):
-                for fact in P.facts_of(cond) if isinstance(cond, dict) and "fact" in cond else []:
-                    needed[fact].append(f"step {step.get('key')} finding")
     for fact in list(needed):
         spec = intake.catalog.get(fact, {}).get("run_fact")
         if isinstance(spec, dict) and spec.get("method") == value_rules.COMPARE \
@@ -182,9 +176,6 @@ def blockers(c, ws, project, with_judge=True, *, state=None, approving=False, br
     plan = state["plan"]["plan"] if state["plan"] else None
     fmap = state["fact_map"]["fact_map"] if state["fact_map"] else {"facts": {}}
     if plan:
-        if brief is None:
-            brief = (export_summary(c, ws, project) or {}).get("brief")
-        work += [{"name": "Eval plan", "status": "Blocked", "gap": gap} for gap in finding_problems(plan, brief)]
         if with_judge:
             names = {str(s["key"]): s.get("name") or str(s["key"]) for s in plan["steps"]}
             excluded = known_gap_rules(intake, fmap)
@@ -231,25 +222,24 @@ def sort_check(state):
             "steps": len(state["plan"]["plan"].get("steps") or [])}
 
 
-def constant_answer_limit():
-    """The suite's scoring profile ({id, version}) and its constant-answer limit (default 50%)."""
-    from anvil.rlgym.suite_runs import profile
+def scoring_profile_pin():
     from anvil.rlgym.suites.dataset_suite import DEFAULT_SCORING_PROFILE
 
-    document = profile.resolve(DEFAULT_SCORING_PROFILE)
-    return dict(DEFAULT_SCORING_PROFILE), document.get("constant_answer_limit", checks.DEFAULT_CONSTANT_LIMIT)
+    return dict(DEFAULT_SCORING_PROFILE)
 
 
 def suite_part(c, ws, project, dataset_version_id):
-    """The constant-answer part of a suite (None when the project grades no library rules). Its pin (the checks
+    """The dataset check part of a suite (None when the project grades no library rules). Its pin (the checks
     receipt) fixes the eval-plan version and fact map the suite is graded with."""
     if _latest(c, ws, "zen_libraries", project) is None:
         return None
     row = _latest(c, ws, "zen_check_receipts", project, "AND dataset_version_id=%s", (dataset_version_id,))
     if row is None:
-        return {"ready": False, "work": [{"gap": "Run the solvability and constant-answer checks on this dataset."}]}
+        return {"ready": False, "work": [{"gap": "Run the solvability and deciding rule coverage checks on this dataset."}]}
+    if "constant_answer" in row["receipt"]:
+        return {"ready": False, "work": [{"gap": "Run the dataset checks again to pin per-rule answers."}]}
     if row["blocked"]:
-        return {"ready": False, "work": [{"gap": row["receipt"]["constant_answer"]["reason"]}]}
+        return {"ready": False, "work": [{"gap": row["receipt"]["reason"]}]}
     coverage = row["receipt"].get("deciding_rule_coverage")
     if coverage is None:
         return {"ready": False, "work": [{"gap": "Run the dataset check to verify deciding rule coverage."}]}
@@ -257,10 +247,8 @@ def suite_part(c, ws, project, dataset_version_id):
     if incomplete:
         return {"ready": False, "work": [{"gap": "Deciding rules need both a passing case and a failing or missing "
                                                f"case: {', '.join(incomplete)}."}]}
-    scoring, limit = constant_answer_limit()
-    if row["receipt"].get("scoring_profile") != scoring or row["receipt"]["constant_answer"].get("limit") != limit:
-        return {"ready": False, "work": [{"gap": "The scoring profile's constant-answer limit changed since the checks "
-                                                 "ran. Run them again."}]}
+    if row["receipt"].get("scoring_profile") != scoring_profile_pin():
+        return {"ready": False, "work": [{"gap": "The scoring profile changed since the checks ran. Run them again."}]}
     state = _state(c, ws, project)
     if state["plan"] is None or str(state["plan"]["id"]) != str(row["plan_id"]):
         return {"ready": False, "work": [{"gap": "The eval plan changed since the checks ran. Run them again."}]}
@@ -332,8 +320,7 @@ def status(ctx, project):
         brief = brief_steps.get(step.get("name"))
         steps.append({**step, "graded": sum(1 for k in mine if k in graded),
                       "judged": sum(1 for k in mine if k in graded and graded[k].judged),
-                      "no_rules": not mine, "brief": brief,
-                      "values_not_in_brief": finding_values_not_in_brief(step, brief)})
+                      "no_rules": not mine, "brief": brief})
     fact_lines = []
     for f in sorted(needed):
         source = fmap.get("facts", {}).get(f) or (
@@ -397,10 +384,7 @@ def status(ctx, project):
                             AND project_id=%s ORDER BY version DESC""", (ctx.ws, project)).fetchall()],
         "export": arrived,
         "send_backs": send_backs(ctx.c, ctx.ws, project),
-        "finding_problems": finding_problems(plan, (arrived or {}).get("brief")) if plan else [],
         "export_requests": _export_requests(ctx.c, ctx.ws, project, arrived, intake, set(keys)),
-        "constant_answer_limit": constant_answer_limit()[1],
-        "constant_answer_limit_note": "From the suite's scoring profile (default v1); not set per run of the checks.",
     }
 
 
@@ -735,8 +719,8 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
     return out
 
 
-def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CONSTANT_LIMIT, *, labels_document=None):
-    """Solvability, row coverage and the constant-answer check for a list of cases (pure but for ZEN)."""
+def evaluate_dataset(intake, plan, fmap, cases, run_zen, *, labels_document=None):
+    """Solvability and deciding rule coverage for a list of cases (pure but for ZEN)."""
     rules = {r.key: r for r in intake.rules}
     unmapped = _unmapped(intake, plan, fmap)
     excluded = known_gap_rules(intake, fmap)
@@ -765,20 +749,18 @@ def evaluate_dataset(intake, plan, fmap, cases, run_zen, limit=checks.DEFAULT_CO
     rule_cover = [{"rule": k, "kind": rules[k].kind, "cases": sum(
         1 for item in exp.values() if item["rules"].get(k, {}).get("status") not in (None, "not_applicable", "unmapped")),
         "rows_reached": reached.get(k, 0), "rows": len(rows[k])} for k in sorted(used)]
-    const = checks.constant_answer(plan, rules, exp, limit)
-    return {"solvability": checks.solvability(plan, exp, [f for f in unmapped
+    return {"solvability": checks.solvability(exp, [f for f in unmapped
                                                           if intake.catalog[f]["availability"] == "case_data"
-                                                          and not facts.gap_reason(fmap, f)]),
+                                                          and not facts.gap_reason(fmap, f)],
+                                                    documents=getattr(cases, "documents", None)),
             "coverage": cov, "rule_coverage": rule_cover, "deciding_rule_coverage": deciding_rule_coverage,
-            "data_request": checks.data_request_lines(cov), "constant_answer": const,
+            "data_request": checks.data_request_lines(cov),
             "expected": exp, "case_kinds": kinds}
 
 
 def _run_checks(ctx, project, body, run_zen, load_cases):
     dataset = body.get("dataset_version_id")
     require(isinstance(dataset, str), "VALIDATION_FAILED", "Choose a dataset version.")
-    require("constant_answer_limit" not in body, "VALIDATION_FAILED",
-            "The constant-answer limit comes from the suite's scoring profile; it is not set per run of the checks.")
     from anvil.rlgym.zen_grading import answers, readiness
 
     if readiness.applies(ctx.c, ctx.ws, project):
@@ -796,31 +778,33 @@ def _run_checks(ctx, project, body, run_zen, load_cases):
 
 def check_case_mix(ctx, project, cases, run_zen, *, labels_document=None):
     state = _ready_state(ctx, project)
-    scoring, limit = constant_answer_limit()
     intake = _intake(state["library"])
     fmap = state["fact_map"]["fact_map"]
     if hasattr(getattr(run_zen, "expressions", None), "start"):
         run_zen.expressions.start(fmap.get("expression_budget_s", expressions.DEFAULT_BUDGET_S))
-    receipt = evaluate_dataset(intake, state["plan"]["plan"], fmap, cases, run_zen, limit,
+    receipt = evaluate_dataset(intake, state["plan"]["plan"], fmap, cases, run_zen,
                                labels_document=labels_document)
     receipt["plan_version"] = state["plan"]["version"]
-    receipt["scoring_profile"] = scoring
+    receipt["scoring_profile"] = scoring_profile_pin()
     return state, receipt
 
 
 def store_checks(ctx, project, dataset, checked):
     state, receipt = checked
-    receipt = {**receipt, "dataset_version_id": dataset}
+    solvability = receipt["solvability"]
+    blocked = solvability["scorable"] != len(solvability["cases"])
+    reason = "Some cases could not be evaluated. See the case results." if blocked else None
+    receipt = {**receipt, "dataset_version_id": dataset, "reason": reason}
     digest = jcs_sha256(receipt)
     row = ctx.c.execute(
         """INSERT INTO catalog.zen_check_receipts (workspace_id,project_id,dataset_version_id,plan_id,fact_map_id,
              receipt,sha256,blocked,actor_id,actor_name) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
         (ctx.ws, project, dataset, state["plan"]["id"], state["fact_map"]["id"], Jsonb(receipt),
-         digest, receipt["constant_answer"]["blocked"], ctx.actor.id, ctx.actor.name),
+         digest, blocked, ctx.actor.id, ctx.actor.name),
     ).fetchone()
     audit(ctx.c, ctx.ws, ctx.actor, "zen_checks.run", project, details={"dataset_version_id": dataset})
-    return {"id": str(row["id"]), "blocked": receipt["constant_answer"]["blocked"], "sha256": digest,
-            "reason": receipt["constant_answer"]["reason"], "scorable": receipt["solvability"]["scorable"]}
+    return {"id": str(row["id"]), "blocked": blocked, "sha256": digest,
+            "reason": reason, "scorable": receipt["solvability"]["scorable"]}
 
 
 def _describe(ctx, project, body, model):
@@ -920,8 +904,6 @@ def export_brief(document):
         steps[name] = {"meaning": str(item.get("meaning") or ""),
                        "finding_values": [str(v) for v in item.get("findingValues") or []],
                        "named_values": named, "not_in_sop": bool(item.get("notInSop"))}
-        if "findingMapping" in item:
-            steps[name]["finding_mapping"] = item["findingMapping"]
     routing = content.get("routing") if isinstance(content.get("routing"), dict) else {}
     return {"revision": brief.get("revision"), "sha256": brief.get("content_sha256"),
             "confirmed": brief.get("confirmed"), "steps": steps, "time_zone": routing.get("timeZone"),
@@ -941,16 +923,6 @@ def export_data_requests(document):
         out.append({"task_id": item.get("task_id"), "situation": item.get("situation"), "facts": pairs,
                     "cases": item.get("cases"), "source": "authoring"})  # coverage carries no free text
     return out
-
-
-def finding_values_not_in_brief(step, brief):
-    """The finding values the eval plan gives a step that the Setup brief does not list for it."""
-    allowed = (brief or {}).get("finding_values") or []
-    if not allowed:
-        return []
-    finding = step.get("finding") or {}
-    used = [r.get("value") for r in finding.get("rules") or []] + [finding.get("otherwise")]
-    return [v for v in dict.fromkeys(used) if v is not None and v not in allowed]
 
 
 def _brief_value(named, name, path):
@@ -1211,7 +1183,7 @@ def _outcome_step(ctx, project):
 
 
 def _sort_from_export(ctx, project, document, brief):
-    """Build a new plan from the approved task associations and confirmed Setup findings."""
+    """Build a new plan from the approved task associations and the released outcome step."""
     state = _state(ctx.c, ctx.ws, project)
     found = export_associations(document)
     require(found, "VALIDATION_FAILED", "The export carries no step associations.")
@@ -1242,26 +1214,29 @@ def _sort_from_export(ctx, project, document, brief):
             elif now not in rules:
                 rules.append(now)
         name = names[key]
-        mapping = brief["steps"].get(name, {}).get("finding_mapping")
-        require(isinstance(mapping, dict) and isinstance(mapping.get("rules"), list)
-                and isinstance(mapping.get("otherwise"), str) and mapping["otherwise"], "VALIDATION_FAILED",
-                f"Step {key} ({name}): confirm its finding mapping and fallback in Authoring Setup.")
-        conditions = mapping["rules"]
-        require(all(isinstance(row, dict) and row.get("status") in grader.FINAL
-                    and row.get("scope") in grader.SCOPES and isinstance(row.get("value"), str)
-                    for row in conditions), "VALIDATION_FAILED",
-                f"Step {key} ({name}): each finding condition needs a rule result, scope and Setup value.")
-        require(len({(row["status"], row["scope"]) for row in conditions}) == len(conditions),
-                "VALIDATION_FAILED", f"Step {key} ({name}): a rule result and scope is assigned twice.")
-        findings = [{"when": [{"status": row["status"], "scope": row["scope"]}], "value": row["value"]}
-                    for row in conditions]
         steps.append({"key": key, "name": name, "rules": rules,
-                      "finding": {"rules": findings, "otherwise": mapping["otherwise"]},
                       "outcome": name == outcome})
     require(not unknown, "VALIDATION_FAILED", f"Rules absent from the approved library: {', '.join(unknown)}")
     plan = {"steps": steps}
-    problems = grader.check_plan(plan, set(intake.all_keys), intake.catalog) + finding_problems(plan, brief)
+    problems = grader.check_plan(plan, set(intake.all_keys), intake.catalog)
     require(not problems, "VALIDATION_FAILED", " ".join(problems))
+    previous = (state["plan"] or {}).get("plan") or {}
+    mapping = action_map.rule_entries(previous.get(action_map.FIELD))
+    if mapping:
+        associated = set(plan_keys(plan))
+
+        def corrected(key):
+            while key in corrections:
+                key = corrections[key]
+            return key
+
+        carried = [
+            {**entry, "value": corrected(entry["value"]), "supports": [corrected(key) for key in entry["supports"]]}
+            for entry in mapping if corrected(entry["value"]) in associated
+        ]
+        if carried:
+            action_map.validate(carried, plan, {rule.key: rule.kind for rule in intake.rules})
+            plan[action_map.FIELD] = carried
     if state["plan"] and state["plan"]["plan"] == plan:
         return {"made": False, "version": state["plan"]["version"], **sort_check(state)}
     made = _insert_plan(ctx, project, state["library"]["id"], plan, "authoring")
@@ -1300,35 +1275,6 @@ def export_summary(c, ws, project):
             "result": row["result"], "library_id": str(row["library_id"]) if row["library_id"] else None,
             "brief": row["brief"], "data_requests": row["data_requests"], "by": row["actor_name"],
             "at": row["created_at"]}
-
-
-# --- finding values come only from the Setup brief (owner, 20 Dec) -----------------------------------------------
-
-def brief_values(brief, step):
-    return ((((brief or {}).get("steps") or {}).get(step.get("name")) or {}).get("finding_values")) or []
-
-
-def _finding_slots(step):
-    finding = step.get("finding") or {}
-    return [r.get("value") for r in finding.get("rules") or []] + [finding.get("otherwise")]
-
-
-def finding_problems(plan, brief):
-    """Why the eval plan's findings are not yet the Setup brief's values (empty when they all are)."""
-    if not brief:
-        return ["No Setup brief has arrived from Authoring; the eval plan's finding values come only from it."]
-    out = []
-    for step in plan.get("steps") or []:
-        allowed, used = brief_values(brief, step), _finding_slots(step)
-        label = f"Step {step.get('key')} ({step.get('name')})"
-        if not allowed:
-            out.append(f"{label}: the Setup brief gives this step no finding values.")
-        elif any(v is None for v in used):
-            out.append(f"{label}: a finding value is still to be chosen from the Setup brief.")
-        elif any(v not in allowed for v in used):
-            out.append(f"{label}: {', '.join(dict.fromkeys(v for v in used if v not in allowed))} is not among "
-                       f"the Setup brief's values ({', '.join(allowed)}).")
-    return out
 
 
 # --- "Send back to Setup": pushed to Authoring (owner, 20 Dec) -------------------------------------------------
@@ -1695,7 +1641,7 @@ def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen
         evidence = {k: v for k, v in run_item["facts"].items() if k in episode_entries}
         evidence.update(sealed)
     mapping = plan.get(action_map.FIELD)
-    action_evidence = action_map.episode_evidence(mapping, answer["decision"], intake.rules, entries, trace or {}) \
+    action_evidence = action_map.episode_evidence(mapping, intake.rules, entries, trace or {}) \
         if mapping else None
     score = judge
     if judge is not None and calibrated_steps is not None:
@@ -1708,7 +1654,7 @@ def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen
                                rules={**intake.guidance, **{r.key: r for r in intake.rules}},
                                catalog=intake.catalog, many=intake.many,
                                judge=score, env_rows=env_rows, action_mapping=mapping, action_evidence=action_evidence,
-                               excluded=excluded)
+                               excluded=excluded, finished=bool((trace or {}).get("finished", True)))
     deferred = []
     if calibrated_steps is not None:
         for step in graded["steps"]:

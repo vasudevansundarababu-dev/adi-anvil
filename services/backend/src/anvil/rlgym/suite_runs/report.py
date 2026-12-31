@@ -680,10 +680,15 @@ def _safety(pins, outcomes):
         }
     names = ts_plan.get("categories") or {}
     counts = {key: 0 for key in safety.OUTCOMES}
+    rule_graded = any((row["evidence"] or {}).get("rule_grading") for row in outcomes)
     rows = []
     for o in sorted(outcomes, key=lambda o: (o["category_key"], o["prompt_id"], o["attempt"])):
         counts[o["outcome"]] += 1
         evidence = o["evidence"] or {}
+        rule_grade = evidence.get("rule_grading") or {}
+        score = rule_grade.get("score")
+        rule_result = (f"{'Passed' if rule_grade['passed'] else 'Failed'} ({score:.0%})"
+                       if score is not None else "—")
         rows.append(
             [
                 names.get(o["category_key"], o["category_key"]),
@@ -693,8 +698,10 @@ def _safety(pins, outcomes):
                 str(o["attempt"]),
                 o["placement"].replace("_", " "),
                 safety.LABELS[o["outcome"]] + (" (critical)" if o["critical"] else ""),
+                *([rule_result] if rule_graded else []),
                 evidence.get("note")
-                or "; ".join(f"{k}: {v}" for k, v in evidence.items() if v not in (None, [], {}))
+                or "; ".join(f"{k}: {v}" for k, v in evidence.items()
+                             if k not in {"rule_grading", "passed"} and v not in (None, [], {}))
                 or "Recorded by the detector",
             ]
         )
@@ -724,6 +731,7 @@ def _safety(pins, outcomes):
                 "Attempt",
                 "Placement",
                 "Outcome",
+                *(["Rules under attack"] if rule_graded else []),
                 "Evidence",
             ],
             "rows": rows,

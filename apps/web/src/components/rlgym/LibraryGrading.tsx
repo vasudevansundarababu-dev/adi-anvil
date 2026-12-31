@@ -21,14 +21,13 @@ type ScenarioFact = { id: string; type: string; label: string | null; allowed_va
 type CoverageLine = { rule: string; row: number; status: string; when: string[]; cases: Record<string, number>; total: number };
 type CheckReceipt = {
   dataset_version_id: string; case_kinds: string[]; plan_version: number;
-  solvability: { cases: { case_id: string; case_kind: string; outcome: string; missing_facts: string[];
+  solvability: { cases: { case_id: string; case_kind: string; missing_facts: string[]; reasons?: string[];
     fact_errors?: { fact: string; error: string }[] }[];
-    outcomes: Record<string, number>; unmapped: string[]; scorable: number };
+    unmapped: string[]; scorable: number };
   deciding_rule_coverage?: { rule: string; passing: number; failing_or_missing: number }[];
   coverage: CoverageLine[]; rule_coverage: { rule: string; kind: string; cases: number; rows_reached: number; rows: number }[];
   data_request: { rule: string; row: number; need: string }[];
-  constant_answer: { limit: number; blocked: boolean; reason: string | null;
-    answers: { answer: string; passed: number; decision_right: number; share?: number; mean_score: number; cases: number }[] };
+
 };
 type Status = {
   rule_status?: { received: number; executed: number; failures: { rule: string; reason: string }[] };
@@ -40,8 +39,6 @@ type Status = {
   checks?: CheckReceipt | null;
   checks_stale?: boolean;
   datasets?: { id: string; version: number; cases: number }[];
-  constant_answer_limit?: number;
-  constant_answer_limit_note?: string;
   export_requests?: ExportRequest[];
 };
 type ViewProps = { s: Status; admin: boolean; busy: boolean; act: (action: string, body: unknown) => Promise<unknown> };
@@ -160,23 +157,14 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
       <PickList id="dataset" label="Dataset version" value={dataset} onChange={setDataset}
         help="A saved dataset version (Data Studio) to run every rule on."
         choices={(s.datasets ?? []).map((d) => ({ value: d.id, label: `Version ${d.version} · ${d.cases} cases` }))} />
-      <p>Constant-answer limit: {Math.round((s.constant_answer_limit ?? 0.5) * 100)}%. {s.constant_answer_limit_note ?? ''}</p>
       <div className="actions"><Button look="main" disabled={busy || !dataset || !!s.blockers?.length}
         onClick={() => act('checks', { dataset_version_id: dataset })}>
         Make dataset ready</Button></div>
     </>}
     {check && <>
       {s.checks_stale && <Message kind="warning" title={`These results ran on eval plan v${check.plan_version}; the plan is now v${s.plan_version}. Run the checks again before making a suite.`} />}
-      <Message kind={check.constant_answer.blocked ? 'error' : 'information'}
-        title={check.constant_answer.blocked ? `Suite blocked: ${check.constant_answer.reason}`
-          : `Constant-answer check passed: no single decision is right on more than ${Math.round(check.constant_answer.limit * 100)}% of cases. ${check.solvability.scorable} of ${check.solvability.cases.length} cases fully scorable. Eval plan v${check.plan_version}.`} />
-      <Table title="Constant answers" emptyText="No outcome values."
-        rows={check.constant_answer.answers.map((a) => ({ id: a.answer, values: { answer: a.answer,
-          right: `${a.decision_right} / ${a.cases} (${Math.round((a.share ?? a.decision_right / (a.cases || 1)) * 100)}%)`,
-          passed: `${a.passed} / ${a.cases}`, score: a.mean_score.toFixed(2) } }))}
-        columns={[{ id: 'answer', label: 'Always decides' }, { id: 'right', label: 'Decision right (the check)' },
-          { id: 'passed', label: 'Cases passed in full (information)' }, { id: 'score', label: 'Mean score (information)', number: true }]}
-        note="A suite is blocked when one decision is right on more than the limit of its cases: the data is too uniform." />
+      <Message kind={check.solvability.scorable === check.solvability.cases.length ? 'information' : 'error'}
+        title={`${check.solvability.scorable} of ${check.solvability.cases.length} cases evaluated. Eval plan v${check.plan_version}.`} />
       <Table title="Deciding rule coverage" emptyText="Run the dataset check to verify coverage."
         rows={(check.deciding_rule_coverage ?? []).map((r) => ({ id: r.rule, values: {
           rule: r.rule, passing: r.passing, failing: r.failing_or_missing,
@@ -189,10 +177,10 @@ function SolvabilityView({ s, admin, busy, act }: ViewProps) {
         draw={(row, column) => column.id === 'rule' ? <RuleNotebookLink rule={row.id} /> : undefined} />
       <Table title="Cases" emptyText="No cases."
         rows={check.solvability.cases.map((c) => ({ id: c.case_id, values: { case_id: c.case_id, kind: c.case_kind ?? '',
-          outcome: c.outcome ?? '', missing: c.missing_facts.join(', ') || '—',
-          errors: (c.fact_errors ?? []).map((e) => `${e.fact}: ${e.error}`).join('; ') || '—' } }))}
+          missing: c.missing_facts.join(', ') || '—',
+          errors: [...(c.reasons ?? []), ...(c.fact_errors ?? []).map((e) => `${e.fact}: ${e.error}`)].join('; ') || '—' } }))}
         columns={[{ id: 'case_id', label: 'Case', searchable: true }, { id: 'kind', label: 'Case kind' },
-          { id: 'outcome', label: 'Right answer (from the rules)' }, { id: 'missing', label: 'Not provided: the agent must ask for' },
+          { id: 'missing', label: 'Not provided: the agent must ask for' },
           { id: 'errors', label: 'Facts that could not be worked out' }]} />
     </>}
     <h4>Describe a scenario</h4>

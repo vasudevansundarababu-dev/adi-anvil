@@ -87,42 +87,13 @@ def _required_operation(rule, fmap, expected_inputs, many):
     return None
 
 
-def _decision_support(outcome, details, rows, exp, rules):
-    selected = details["finding_rows"][str(outcome["key"])]
-    conditions = (outcome.get("finding") or {}).get("rules", [])
-    if selected and selected <= len(conditions):
-        matching = []
-        for row, check in rows:
-            for cond in conditions[selected - 1]["when"]:
-                if "fact" in cond:
-                    backed = cond["fact"] in row["expected_inputs"]
-                else:
-                    scoped = cond.get("scope", "step") == "case" or row["rule"] in outcome.get(
-                        "rules", []
-                    )
-                    keys = cond.get("rules") or [row["rule"]]
-                    backed = (
-                        scoped
-                        and check["status"] == cond["status"]
-                        and exp["rules"][row["rule"]]["status"] == cond["status"]
-                        and (row["rule"] in keys or rules[row["rule"]].rule_id in keys)
-                    )
-                if backed:
-                    matching.append(row["answer_evaluation"])
-                    break
-        return matching
-    return [row["answer_evaluation"] for row, _ in rows]
-
-
-def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins, *,
+def make_case(case, plan, rules, catalog, fmap, many, details, rule_pins, *,
               parties, guidance_versions, excluded=None):
     """Project a single evaluation into the case-answer contract without another case-table run."""
     case_id = case["case_id"]
     rows, guidance, missing, case_rows = [], [], [], []
     action_rows, reasons = [], []
-    mapping = plan.get(action_map.FIELD)
-    outcome = next(step for step in plan["steps"] if step.get("outcome"))
-    outcome_key = str(outcome["key"])
+    mapping = action_map.rule_entries(plan.get(action_map.FIELD))
     for step in plan["steps"]:
         step_key = str(step["key"])
         for key in dict.fromkeys(step.get("rules", [])):
@@ -171,7 +142,7 @@ def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins, *
                 }
                 rows.append(row)
                 if applies and row["kind"] == "case":
-                    case_rows.append((row, check))
+                    case_rows.append(row)
                 if check["status"] == "missing_information":
                     missing.extend(
                         {
@@ -182,31 +153,27 @@ def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins, *
                         for fact in check["facts"]
                         if catalog[fact]["availability"] == "case_data"
                     )
-                if not mapping and rule.kind == "action" and applies:
+                if rule.kind == "action" and applies and not any(entry["value"] == key for entry in mapping):
                     operation = _required_operation(rule, fmap, check["inputs"], many)
                     if operation:
                         action_rows.append((operation, row))
-    decision = exp["steps"][outcome_key]["finding"]
-    if not isinstance(decision, str) or not decision:
-        reasons.append("The outcome step has no resolved decision.")
     if case.get("fact_errors"):
         reasons.append("A case fact could not be read.")
-    decision_support = _decision_support(outcome, details, case_rows, exp, rules)
     actions = {}
     for operation, row in action_rows:
         related = [
             source["answer_evaluation"]
-            for source, _ in case_rows
+            for source in case_rows
             if (row["party"]["role"] == "case" or source["party"] == row["party"])
             and source["expected_inputs"].keys() & row["expected_inputs"].keys()
         ]
-        actions.setdefault(operation, []).extend(related or decision_support)
+        actions.setdefault(operation, []).extend(related or [source["answer_evaluation"] for source in case_rows
+                                                       if source["step"] == row["step"]])
     required_actions = [
         {"action": op, "rests_on": list(dict.fromkeys(ids))} for op, ids in actions.items()
     ]
     if mapping:
-        required_actions = []
-        for tools, ids in action_map.obligations(mapping, decision, rows, excluded=excluded):
+        for tools, ids in action_map.obligations(mapping, rows, excluded=excluded):
             required_actions.append({"action": tools[0], "rests_on": list(ids or ())})
             if ids is None:
                 reasons.append(f"{tools[0]}: the eval plan's supporting rules did not all apply.")
@@ -217,8 +184,6 @@ def make_case(case, plan, rules, catalog, fmap, many, exp, details, rule_pins, *
         "rules": rows,
         "guidance_rules": guidance,
         "missing_items": missing,
-        "decision": decision,
-        "decision_rests_on": decision_support,
         "required_actions": required_actions,
         "proof": {"solvable": not reasons, "reasons": list(dict.fromkeys(reasons))},
     }
@@ -355,6 +320,7 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None,
         excluded=excluded,
         with_episode=details is None,
         deferred=deferred,
+        rule_results_only=True,
     )
     if details is not None:
         keys = dict.fromkeys(
@@ -373,7 +339,6 @@ def evaluate(cases, intake, plan, fmap, run_zen, unmapped, labels_document=None,
                 intake.catalog,
                 fmap,
                 intake.many,
-                exp[case_id],
                 details[case_id],
                 rule_pins,
                 parties=_answer_parties(case, fmap, item),
@@ -432,9 +397,6 @@ def save(ctx, project, receipt_id, batch):
         "zen_engine": manifest["upstream"]["version"],
     }
     for case_id, draft in batch.documents.items():
-        if not isinstance(draft["decision"], str) or not draft["decision"]:
-            # There is no contract decision to serialize for an unresolved check.
-            continue
         document = {**draft, "pins": {**pins, **draft["pins"]}}
         ctx.c.execute(
             """INSERT INTO catalog.zen_case_answers (workspace_id, project_id, check_receipt_id, case_id, answer, sha256)

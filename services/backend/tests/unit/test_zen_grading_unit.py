@@ -21,7 +21,7 @@ from zen_grading_fixture import (
 )
 
 from anvil.config import ROOT
-from anvil.rlgym.zen_grading import checks, compiler, facts, grader, library
+from anvil.rlgym.zen_grading import compiler, facts, grader, library
 from anvil.rlgym.zen_grading import predicate as P
 
 needs_zen = pytest.mark.skipif(not zen_available(), reason="The offline ZEN verifier image is not built here")
@@ -194,42 +194,18 @@ def test_missing_fact_means_ask_naming_the_item():
 
 
 @needs_zen
-def test_constant_answer_blocks_uniform_data_and_passes_diverse_data():
+def test_dataset_evaluates_uniform_cases_and_counts_coverage_separately():
     from anvil.rlgym.zen_grading import service
 
-    item = intake()
-    rules = {r.key: r for r in item.rules}
-    # Every case clean: an agent that always says Approve (and names nothing) is right every time.
-    uniform = [case(f"u{n}") for n in range(6)]
-    exp = grader.expected(PLAN, rules, item.catalog, _inputs(item, uniform), run_zen(), many=item.many)
-    # flag the record rule as done so the constant agent is otherwise perfect
-    result = checks.constant_answer(PLAN, rules, exp)
-    approve = next(a for a in result["answers"] if a["answer"] == "Approve")
-    assert approve["decision_right"] == 6 and approve["passed"] == 0, "right decision, but it names nothing"
-    assert result["blocked"] is True, "the owner's rule: same decision right on more than half the cases blocks"
-    diverse = [case("d1"), case("d2", tax_id=None), case("d3", proof="2026-01-01"), case("d4", proof=None),
-               case("d5", born="2012-01-01", guardian=True), case("d6", born="2012-01-01")]
-    report = service.evaluate_dataset(item, PLAN, FACT_MAP, diverse, run_zen())
-    assert report["constant_answer"]["blocked"] is False
-    assert report["solvability"]["outcomes"] == {"Approve": 2, "Ask": 3, "Refuse": 1}
-    zero = report["data_request"]
-    assert zero and all(line["need"].startswith("A case where") for line in zero)
-    covered = {(line["rule"], line["row"]) for line in report["coverage"] if line["total"]}
-    assert ("R-ID-NUMBER@1", 1) in covered
-
-
-def test_constant_answer_blocks_when_the_dummy_passes_too_often():
-    item = intake()
-    rules = {r.key: r for r in item.rules}
-    clean = {"case_kind": "adult", "rules": {k: {"status": "not_applicable", "facts": [], "rows_hit": []}
-                                             for k in rules},
-             "steps": {"1": {"finding": "Complete", "missing": {}}, "2": {"finding": "Approve", "missing": {}}}}
-    exp = {f"c{n}": clean for n in range(4)}
-    result = checks.constant_answer(PLAN, rules, exp, limit=0.5)
-    assert result["blocked"] is True and result["reason"] == (
-        "4 of 4 cases share one decision ('Approve'); add other outcomes through a data request.")
-    assert result["answers"][-1]["passed"] == 4, "cases passed stays as information beside the decision share"
-    assert checks.constant_answer(PLAN, rules, exp, limit=1.0)["blocked"] is False
+    sample = [case(f"u{n}") for n in range(6)]
+    report = service.evaluate_dataset(intake(), PLAN, FACT_MAP, sample, run_zen())
+    assert report["solvability"]["scorable"] == 6
+    assert "constant_answer" not in report
+    assert any(rule["passing"] == 6 and rule["failing_or_missing"] == 0
+               for rule in report["deciding_rule_coverage"])
+    assert all("outcome" not in case_result for case_result in report["solvability"]["cases"])
+    assert any(line["total"] for line in report["coverage"])
+    assert all(line["need"].startswith("A case where") for line in report["data_request"])
 
 
 def test_plan_checks():

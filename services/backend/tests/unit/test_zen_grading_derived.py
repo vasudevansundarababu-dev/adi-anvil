@@ -165,8 +165,9 @@ def test_a_mapped_derived_fact_does_not_need_its_definition_inputs():
     lib["derived_facts"] = [{"id": "flag", "type": "boolean", "defined_by": {"rule_id": "R-FLAG", "version": 1},
                              "definition": {"fact": "hidden_input", "op": "eq", "value": True}}]
     plan = copy.deepcopy(PLAN)
-    plan["steps"][1]["finding"]["rules"].insert(0, {"when": [{"fact": "flag", "op": "eq", "value": True}], "value": "X"})
-    intake = library.read(lib, cat, REQUIREMENTS)
+    requirements = copy.deepcopy(REQUIREMENTS)
+    requirements["requirements"]["R-ID-NUMBER@1"]["met"] = {"fact": "flag", "op": "eq", "value": True}
+    intake = library.read(lib, cat, requirements)
     assert "hidden_input" in service.needed_facts(intake, plan), "the library's definition is used: its input is needed"
     mapped = {**FACT_MAP, "facts": {**FACT_MAP["facts"], "flag": {"from": "setup", "value": False}}}
     assert "hidden_input" not in service.needed_facts(intake, plan, mapped), "the map gives it a source of its own"
@@ -342,9 +343,7 @@ def test_export_brief_and_requests_are_read_generically():
     asks = service.export_data_requests(document)
     assert len(asks) == 1 and asks[0]["facts"] == [{"fact": "f", "value": 1}] and asks[0]["source"] == "authoring"
 
-    step = {"finding": {"rules": [{"value": "Yes"}, {"value": "Maybe"}], "otherwise": "No"}}
-    assert service.finding_values_not_in_brief(step, brief["steps"]["Step A"]) == ["Maybe"]
-    assert service.finding_values_not_in_brief(step, None) == []
+    assert brief["steps"]["Step A"]["finding_values"] == ["Yes", "No"]
 
     catalog = {"limit_days": {"type": "number"}}
     fmap, filled, sources = service.fill_from_brief(

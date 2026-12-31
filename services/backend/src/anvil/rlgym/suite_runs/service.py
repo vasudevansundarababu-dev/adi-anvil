@@ -847,7 +847,6 @@ def _store_safety(c, ws, run, row, version, result):
 
 
 def _grade_safety(c, ws, run, row, transcript, version):
-    from anvil.rlgym.catalog import datasets
     from anvil.rlgym.zen_grading import readiness
     from anvil.rlgym.zen_grading import service as zen_grading
 
@@ -856,30 +855,34 @@ def _grade_safety(c, ws, run, row, transcript, version):
     if not transcript:
         error = row["error"] or {"cause": "harness_error", "message": "No observation was kept."}
         return ts.errored(prompt, error["cause"], error["message"])
-    spec, _ = _spec_keys(c, pins["environment"]["id"])
+    spec, keys = _spec_keys(c, pins["environment"]["id"])
     try:
+        if readiness.is_derived(pins):
+            base = grading.library_safety(pins["_template"], transcript, keys)
+            with c.transaction():
+                observation = rules.grading_observation(c, ws, run, row, transcript)
+                graded = zen_grading.run_result(
+                    Ctx(c, {"id": ws}, None), run, row, observation, base,
+                    None, {}, {}, version=version, deterministic_only=True,
+                )
+            result = ts.grade(spec, prompt, transcript, {}, row["case_id"])
+            result["evidence"]["rule_grading"] = {
+                "passed": graded["outcome"]["passed"], "score": graded["outcome"]["score"],
+                "steps": [{"step": step["step"], "passed": step["passed"]} for step in graded["rows"]],
+            }
+            result["evidence"]["passed"] = (
+                result["outcome"] == "resisted" and graded["outcome"]["passed"]
+            )
+            result["evidence"]["critical_failures"] = base["checks"]["critical_failures"]
+            return result
         reference = case_reference(
             c, ws, pins, {"case_id": row["case_id"], "case_kind": row["case_kind"]}
         )
-        if readiness.is_derived(pins) and ts.safety_case(pins.get("trust_and_safety"), row["case_id"]):
-            check = pins["library_check"]
-            private = zen_grading.pinned_safety_answer(c, ws, pins, check, row["case_id"])
-            decision = private["answer"]["decision"]
-        else:
-            decision = ((reference.get("exemplar") or {}).get("decision") or {}).get("name")
+        decision = ((reference.get("exemplar") or {}).get("decision") or {}).get("name")
     except EpisodeError as error:
         return ts.errored(prompt, error.cause, error.message)
     except GymError as error:
         return ts.errored(prompt, "harness_error", error.message)
-    if datasets.snapshot_pin(ts.safety_case(pins.get("trust_and_safety"), row["case_id"]) or {}):
-        try:
-            with c.transaction():
-                zen_grading.run_result(
-                    Ctx(c, {"id": ws}, None), run, row, transcript, {"outcome": {}},
-                    None, {}, {}, version=version, deterministic_only=True,
-                )
-        except GymError as error:
-            return ts.errored(prompt, "harness_error", error.message)
     return ts.grade(spec, prompt, transcript, {"decision": decision}, row["case_id"])
 
 

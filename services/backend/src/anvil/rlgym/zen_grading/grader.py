@@ -55,7 +55,7 @@ def check_plan(plan, rule_keys, catalog=None):
                 problems.append(f"Step {step.get('key')}: {key} is not a compiled rule.")
         finding = step.get("finding") or {}
         # A value may be null: still to be chosen from the Setup brief (blocked until chosen, never graded).
-        if "otherwise" not in finding:
+        if finding and "otherwise" not in finding:
             problems.append(f"Step {step.get('key')}: the finding needs an 'otherwise' value.")
         for rule in finding.get("rules", []):
             for cond in rule.get("when", []):
@@ -174,7 +174,7 @@ def _could_change(rule, facts, unmapped, many):
 
 
 def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_episode=True,
-             unmapped=frozenset(), party_details=None, excluded=None, deferred=frozenset()):
+             unmapped=frozenset(), party_details=None, excluded=None, deferred=frozenset(), rule_results_only=False):
     """Expected rule statuses and step findings for each case.
 
     cases: [{"case_id", "case_kind", "facts": {...}, "parties": [{...}], "episode": {...} or None}]
@@ -263,7 +263,9 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
                 {f for p in per if p["status"] == "missing_information" for f in p["facts"]} or set(worst["facts"])),
                 "kind": rule.kind, "rows_hit": sorted({p["row"] for p in per if p["row"]})}
         out[c["case_id"]] = {"case_kind": c.get("case_kind"), "rules": statuses, "facts": c.get("facts", {})}
-    # finding tables: one ZEN run over all cases
+    if party_details is not None or rule_results_only:
+        return out
+    # Historical record grading can still read a previously pinned finding table.
     tables = [finding_table(step, many) for step in plan["steps"]]
     fmodel = compiler.jdm([t[0] for t in tables])
     finputs = []
@@ -277,11 +279,6 @@ def expected(plan, rules, catalog, cases, run_zen, *, many=frozenset(), with_epi
         finputs.append(row)
     fanswers = run_zen(fmodel, finputs) if finputs else []
     for c, answer in zip(cases, fanswers):
-        if party_details is not None:
-            party_details[c["case_id"]]["finding_rows"] = {
-                str(step["key"]): next((t["row"] for t in answer.get("trace", []) if t.get("id") == node["id"]), None)
-                for step, (node, _) in zip(plan["steps"], tables)
-            }
         exp = out[c["case_id"]]
         exp["steps"] = {}
         for step, (node, _) in zip(plan["steps"], tables):

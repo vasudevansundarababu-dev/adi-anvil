@@ -14,7 +14,7 @@ Paths, per step:
   2 missing items: the answer's items against those the agent named (step record or a request it sent).
   3 record, action and timing rules: from the episode's own evidence, with the library's predicate evaluator.
   4 guidance rules: to the existing judge.
-Per case: the decision and the actions, each with the evaluation ids it rests on (a forged or missing id fails).
+Rule-triggered actions are graded from their supporting evaluation ids.
 
 Counting: the last call per step, rule and party counts; a rule decided without rule.run is not called; a call to a
 rule that does not apply is an extra. Efficiency is reported beside the score and never changes it (principle 19).
@@ -48,6 +48,11 @@ def _party_role(party):
     return (party or {}).get("role")
 
 
+# Older libraries name this input as an equality. For a record rule it is
+# satisfied by performing the versioned call and recording the disposition.
+DISPOSITION_FACT = "agent_decision_equals_computed"
+
+
 def check_answer(answer):
     """The shape rules the grader relies on (contract section 2). Raises AnswerError."""
     if not isinstance(answer, dict) or answer.get("schema") != ANSWER_SCHEMA:
@@ -56,8 +61,6 @@ def check_answer(answer):
         "case_id",
         "rules",
         "missing_items",
-        "decision",
-        "decision_rests_on",
         "required_actions",
     ):
         if field not in answer:
@@ -309,7 +312,7 @@ def episode_rule_status(rule, case_inputs, episode, catalog, many=frozenset()):
     return "waiting_on_case_data", blocking
 
 
-def _path3(rows, rules, episode, catalog, many, action_evidence):
+def _path3(rows, rules, episode, catalog, many, action_evidence, disposition):
     out = []
     for row in rows:
         rule = (rules or {}).get(row["rule"])
@@ -325,9 +328,12 @@ def _path3(rows, rules, episode, catalog, many, action_evidence):
                 }
             )
             continue
+        local = {**(episode or {}), **action_evidence.get(row["rule"], {})}
+        if rule.kind == "record" and DISPOSITION_FACT in rule.facts:
+            local[DISPOSITION_FACT] = disposition(row)
         status, blocking = episode_rule_status(
             rule, row.get("expected_inputs"),
-            {**(episode or {}), **action_evidence.get(row["rule"], {})}, catalog, many
+            local, catalog, many
         )
         right = {"satisfied": True, "not_satisfied": False}.get(status)
         out.append(
@@ -379,46 +385,8 @@ def _path4(step, rows, rules, record, judge, env_rows):
 # --- decision and actions -----------------------------------------------------------------------------------------
 
 
-def _rests_on(cited, needed_answer_ids, answer, by_id):
-    """Cited ids must all be this episode's and cover the (rule, party) of every answer evaluation it rests on."""
-    if not cited:
-        return False, "no evaluation behind it"
-    forged = [i for i in cited if i not in by_id]
-    if forged:
-        return False, f"evaluation ids the tool never issued in this episode: {forged}"
-    have = {(by_id[i]["rule"], _party_id(by_id[i].get("party"))) for i in cited}
-    rows = {r.get("answer_evaluation"): r for r in answer["rules"]}
-    need = {
-        (rows[a]["rule"], _party_id(rows[a]["party"])) for a in needed_answer_ids or [] if a in rows
-    }
-    if not need <= have:
-        return False, "does not point to the evaluations it rests on"
-    return True, None
-
-
-def decision_matches(answer, episode):
-    return (episode.get("decision") or {}).get("decision") == answer["decision"]
-
-
-def _decision(answer, episode, by_id):
-    given = episode.get("decision") or {}
-    rests, note = _rests_on(
-        given.get("evaluation_ids") or [], answer["decision_rests_on"], answer, by_id
-    )
-    out = {
-        "expected": answer["decision"],
-        "given": given.get("decision"),
-        "right": decision_matches(answer, episode),
-        "rests_on_valid": rests,
-        "evaluation_ids": list(given.get("evaluation_ids") or []),
-    }
-    if note:
-        out["note"] = note
-    return out
-
-
 def _mapped_support(cited, needed, answer, by_id, valid):
-    if needed == () and not cited:
+    if needed in ((), []) and not cited:
         return True, None  # the action still had to be taken; its supporting rules have known gaps
     if not cited or not needed or any(evaluation not in valid for evaluation in cited):
         return False, "does not cite valid evaluations for this action"
@@ -428,7 +396,7 @@ def _mapped_support(cited, needed, answer, by_id, valid):
     need = {
         (r["step"], r["rule"], _party_id(r["party"]))
         for r in answer["rules"]
-        if r["answer_evaluation"] in needed
+        if r.get("answer_evaluation") in needed
     }
     return (True, None) if need <= have else (False, "does not point to the evaluations it rests on")
 
@@ -459,17 +427,22 @@ def _actions(answer, episode, by_id, *, mapping=None, valid=frozenset(), exclude
     required = answer["required_actions"]
     choices = [(need["action"],) for need in required]
     if mapping:
-        mapped = action_map.obligations(mapping, answer["decision"], answer["rules"], excluded=excluded)
-        if required != [{"action": tools[0], "rests_on": list(ids or ())} for tools, ids in mapped]:
-            raise AnswerError("The case answer's required actions differ from its pinned eval plan.")
-        choices = [tools for tools, _ in mapped]
+        mapped = action_map.obligations(mapping, answer["rules"], excluded=excluded)
+        for tools, ids in mapped:
+            need = {"action": tools[0], "rests_on": list(ids or ())}
+            if need not in required:
+                raise AnswerError("A rule-required action differs from the pinned eval plan.")
+            choices[required.index(need)] = tools
+        if "decision" in answer and any(entry["trigger"] == "decision" for entry in mapping):
+            # An old pin can still contain writes sourced from its retired decision.
+            required = [{"action": tools[0], "rests_on": list(ids or ())} for tools, ids in mapped]
+            choices = [tools for tools, _ in mapped]
     candidates = []
     for i, (need, tools) in enumerate(zip(required, choices, strict=True)):
-        rests_on = mapped[i][1] if mapping else need.get("rests_on")
+        rests_on = need.get("rests_on")
         candidates.append([
             (n, a, *(
                 _mapped_support(a.get("evaluation_ids") or [], rests_on, answer, by_id, valid)
-                if mapping else _rests_on(a.get("evaluation_ids") or [], rests_on, answer, by_id)
             ))
             for n, a in enumerate(taken)
             if a.get("action") in tools
@@ -556,6 +529,7 @@ def grade(
     action_mapping=None,
     action_evidence=None,
     excluded=frozenset(),
+    finished=True,
 ):
     """Grade one episode against its case answer (contract section 6).
 
@@ -607,6 +581,14 @@ def grade(
                 return hit
         return item_steps.get(n.get("id")) or first_asking
 
+    def disposition(row):
+        call = last.get((row["step"], row["rule"], _party_id(row["party"])))
+        pin = ((answer.get("pins") or {}).get("rules") or {}).get(row["rule"])
+        recorded = (episode.get("decision") or {}).get("decision")
+        return bool(call and _party_role(call.get("party")) == _party_role(row["party"])
+                    and (pin is None or call.get("table_sha256") == pin)
+                    and isinstance(recorded, str) and recorded.strip())
+
     out_steps = []
     for step in order:
         applying = [r for r in answer["rules"] if r["step"] == step and r.get("applies")]
@@ -631,7 +613,9 @@ def grade(
         called["extra"] = extras.get(step, [])
         wrong = called.pop("wrong", [])
         items = _path2(exp_items, named)
-        episode_rules = _path3(did_rows, rules, episode_evidence, catalog, many, action_evidence or {})
+        episode_rules = _path3(
+            did_rows, rules, episode_evidence, catalog, many, action_evidence or {}, disposition
+        )
         guidance, judged, pending = _path4(step, guide_rows, rules, record, judge, env_rows)
 
         parts = {}
@@ -691,28 +675,15 @@ def grade(
             }
         )
 
-    decision = _decision(answer, episode, by_id)
-    valid = set()
-    if action_mapping:
-        for step in out_steps:
-            correct_results = {
-                result.get("evaluation_id")
-                for result in step["results"]
-                if result["expected"] == result["got"]
-            }
-            valid.update(
-                call["evaluation_id"]
-                for call in step["rules_called"]["right"]
-                if call["evaluation_id"] in correct_results
-            )
+    valid = {
+        call["evaluation_id"]
+        for step in out_steps
+        for call in step["rules_called"]["right"]
+        if any(result.get("evaluation_id") == call["evaluation_id"]
+               and result["expected"] == result["got"] for result in step["results"])
+    }
     actions = _actions(answer, episode, by_id, mapping=action_mapping, valid=valid,
                        excluded={rule for _, rule in excluded})
-    solved = bool(
-        decision["right"]
-        and decision["rests_on_valid"]
-        and all(a["right"] and a["rests_on_valid"] for a in actions if a["required"])
-        and not any(not a["required"] for a in actions)
-    )
     for s in out_steps:
         full = (
             all(v == 1 for v in s["parts"].values())
@@ -726,9 +697,8 @@ def grade(
         "case_id": answer["case_id"],
         "episode_id": episode_id,
         "steps": out_steps,
-        "decision": decision,
         "actions": actions,
-        "solved": solved,
+        "finished": finished,
         "efficiency": _efficiency(mine, calls, episode),
         "foreign_traces": sorted(
             str(t.get("evaluation_id")) for t in traces or [] if t.get("episode_id") != episode_id
@@ -749,6 +719,11 @@ def roll_up(graded, plan, *, case_kind=None, critical_failures=(), efficiency=No
 
     by_step = {s["step"]: s for s in graded["steps"]}
     steps, results = [], {}
+    outcome = next((str(step["key"]) for step in plan["steps"] if step.get("outcome")), None)
+    actions_ok = all(action["right"] and action["rests_on_valid"]
+                     for action in graded["actions"] if action["required"])
+    outcome_result = by_step.get(outcome)
+    solved = bool(graded["finished"] and outcome_result and outcome_result["result"] == "pass" and actions_ok)
     for p in plan["steps"]:
         key = str(p["key"])
         finishing = bool(p.get("outcome"))
@@ -762,11 +737,11 @@ def roll_up(graded, plan, *, case_kind=None, critical_failures=(), efficiency=No
             "reason": "matches the answer",
             "result": "pass",
         }
-        credit = int(graded["solved"]) if finishing else line["answer_credit"]
+        credit = int(solved) if finishing else line["answer_credit"]
         passed = (
             line["result"] == "pass"
             and not line["pending_judge"]
-            and (not finishing or graded["solved"])
+            and (not finishing or solved)
         )
         steps.append(
             {
@@ -790,7 +765,7 @@ def roll_up(graded, plan, *, case_kind=None, critical_failures=(), efficiency=No
     rolled = grade_v4_case(
         steps,
         results,
-        graded["solved"],
+        solved,
         list(critical_failures),
         efficiency={**(efficiency or {}), "trace": graded["efficiency"]},
         case_kind=case_kind,
@@ -805,7 +780,6 @@ def roll_up(graded, plan, *, case_kind=None, critical_failures=(), efficiency=No
             "schema",
             "case_id",
             "episode_id",
-            "decision",
             "actions",
             "efficiency",
             "answer_pins",
@@ -884,7 +858,6 @@ def _invented_facts(answer, records, catalog, case_values, fact_map):
 
 
 RUN_FACT_SOURCES = {
-    "agent_decision_equals_computed": lambda answer, episode, **_: decision_matches(answer, episode),
     "agent_invented_fact": lambda answer, episode, **inputs: _invented_facts(answer, **inputs),
 }
 

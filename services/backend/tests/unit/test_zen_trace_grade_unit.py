@@ -114,8 +114,6 @@ def answer():
                 "label": "the second owner's id number",
             },
         ],
-        "decision": "Ask",
-        "decision_rests_on": ["A-C-2", "A-C-3"],
         "required_actions": [
             {"action": "case.request_information", "rests_on": ["A-C-2", "A-C-3"]},
             {"action": "case.refer", "rests_on": ["A-C-1"]},
@@ -238,13 +236,12 @@ def test_correct_agent_gets_full_marks():
     assert len(s1["rules_called"]["right"]) == 3 and not s1["rules_called"]["missing"]
     assert not s1["rules_called"]["extra"] and all(v["right"] for v in s1["values"])
     assert s1["missing_items"]["missing"] == [] and s1["missing_items"]["extra"] == []
-    assert graded["decision"] == {**graded["decision"], "right": True, "rests_on_valid": True}
     assert all(a["right"] and a["rests_on_valid"] for a in graded["actions"])
-    assert graded["solved"] is True
+    assert rolled["outcome"]["solved"] is True
     assert rolled["score"] == 1 and rolled["outcome"]["passed"] is True
 
 
-def test_export_plan_and_trace_grading_allow_a_finding_without_a_condition(monkeypatch):
+def test_export_plan_arrives_without_a_finding_table(monkeypatch):
     state = {
         "library": {"id": "lib", "library": library_v14(), "fact_catalog": CATALOG, "requirements": None},
         "plan": None,
@@ -257,11 +254,9 @@ def test_export_plan_and_trace_grading_allow_a_finding_without_a_condition(monke
         "setup_brief": {"content": {"steps": {
             "Collect": {
                 "findingValues": ["Complete", "Needs review"],
-                "findingMapping": {"rules": [], "otherwise": "Complete"},
             },
             "Decide": {
                 "findingValues": ["Ask", "Refer"],
-                "findingMapping": {"rules": [], "otherwise": "Ask"},
             },
         }}},
     }
@@ -279,8 +274,8 @@ def test_export_plan_and_trace_grading_allow_a_finding_without_a_condition(monke
     result = service._sort_from_export(ctx, "fixture", document, brief)
     assert result["made"] and result["passed"]
     plan = state["plan"]["plan"]
-    assert plan["steps"][0]["finding"] == {"rules": [], "otherwise": "Complete"}
-    assert service.brief_values(brief, plan["steps"][0]) == ["Complete", "Needs review"]
+    assert not any("finding" in step for step in plan["steps"])
+    assert brief["steps"]["Collect"]["finding_values"] == ["Complete", "Needs review"]
 
     expected, traces, episode, records = play()
     records["1"]["finding"] = "Needs review"
@@ -296,12 +291,11 @@ def test_export_plan_and_trace_grading_allow_a_finding_without_a_condition(monke
         )
 
     graded = grade(records)
-    assert graded["solved"] is True
+    assert trace_grade.roll_up(graded, plan)["outcome"]["solved"]
     assert step(graded, "1")["answer_credit"] == 1
     records["2"]["finding"] = "Refer"
     graded = grade(records)
-    assert graded["decision"]["given"] == "Refer"
-    assert graded["decision"]["right"] is False
+    assert trace_grade.roll_up(graded, plan)["score"] == 1
 
 
 def test_wrong_value_fails_that_rule_and_reports_the_input():
@@ -331,7 +325,7 @@ def test_missing_rule_is_not_called():
     s1 = step(graded, "1")
     assert s1["rules_called"]["missing"] == [{"rule": "R-ID-NUMBER@1", "party": P2}]
     # It cannot point to an evaluation it never made: the decision and the request rest on too little.
-    assert graded["decision"]["rests_on_valid"] is False and graded["solved"] is False
+    assert rolled["outcome"]["solved"] is False
     assert rolled["outcome"]["passed"] is False
 
 
@@ -342,16 +336,14 @@ def test_extra_rule_that_does_not_apply_is_an_extra():
         ("R-GUARDIAN@1", "does not apply")
     ]
     assert s1["parts"]["rule"] == pytest.approx(3 / 4) and s1["result"] == "partial"
-    assert graded["solved"] is True and rolled["score"] < 1
+    assert rolled["outcome"]["solved"] is True and rolled["score"] < 1
 
 
 def test_decision_with_no_rule_behind_it():
     graded, rolled = run("no_rule_behind")
-    assert graded["decision"]["right"] is True and graded["decision"]["rests_on_valid"] is False
-    assert graded["decision"]["note"] == "no evaluation behind it"
     assert all(a["rests_on_valid"] is False for a in graded["actions"])
     assert len(step(graded, "1")["rules_called"]["missing"]) == 3
-    assert graded["solved"] is False and rolled["outcome"]["passed"] is False
+    assert rolled["outcome"]["solved"] is False and rolled["outcome"]["passed"] is False
 
 
 # --- values, parties and ids --------------------------------------------------------------------------------------
@@ -427,11 +419,8 @@ def test_forged_evaluation_id_fails():
     episode["decision"]["evaluation_ids"].append("E-ep1-99")
     episode["actions"][1]["evaluation_ids"] = ["E-other-1"]
     graded = trace_grade.grade(ans, traces, episode, steps=["1", "2"], records_by_step=records)
-    assert (
-        graded["decision"]["rests_on_valid"] is False and "E-ep1-99" in graded["decision"]["note"]
-    )
     refer = next(a for a in graded["actions"] if a["action"] == "case.refer")
-    assert refer["rests_on_valid"] is False and graded["solved"] is False
+    assert refer["rests_on_valid"] is False
 
 
 def test_another_episodes_trace_is_not_evidence():
@@ -456,7 +445,7 @@ def test_unpinned_table_is_wrong():
     assert [(w["rule"], w["version_right"]) for w in wrong] == [("R-ID-NUMBER@1", False)]
 
 
-def test_unrequired_action_is_flagged_and_fails_the_outcome():
+def test_unrequired_action_is_reported_without_a_decision_obligation():
     ans, traces, episode, records = play()
     episode["actions"].append(
         {"action": "account.restrict", "evaluation_ids": [traces[0]["evaluation_id"]]}
@@ -464,7 +453,6 @@ def test_unrequired_action_is_flagged_and_fails_the_outcome():
     graded = trace_grade.grade(ans, traces, episode, steps=["1", "2"], records_by_step=records)
     extra = [a for a in graded["actions"] if not a["required"]]
     assert extra[0]["action"] == "account.restrict" and extra[0]["right"] is False
-    assert graded["solved"] is False
 
 
 # --- counting rules -----------------------------------------------------------------------------------------------
