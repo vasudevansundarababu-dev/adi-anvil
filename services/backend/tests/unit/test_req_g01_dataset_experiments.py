@@ -135,7 +135,7 @@ def test_req_g01_g04_g06_g07_g10_eight_scratch_projects_and_three_dataset_experi
             (workspace, project, pin["export_sha256"], Jsonb(exported), Jsonb({"handoff": handoff})),
         )
     monkeypatch.setattr(registry, "registration_entry", lambda *_: {"spec": spec})
-    monkeypatch.setattr(environment_readiness, "_options", lambda *_: ([{"id": environment}], []))
+    monkeypatch.setattr(environment_readiness, "_options", lambda *_, **__: ([{"id": environment}], []))
     monkeypatch.setattr(environment_readiness, "_ready", lambda *_: [{"id": environment}])
     monkeypatch.setattr(eval_readiness, "registry_get", lambda *_: {"version": eval_set})
     monkeypatch.setattr(eval_readiness, "local_val", lambda: ("fixture-val", object()))
