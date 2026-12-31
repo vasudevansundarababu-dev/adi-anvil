@@ -548,6 +548,8 @@ DESTINATIONS = {
     "forge.export_receipt": ("forge", "/api/v1/integrations/rl-gym/export-receipts"),
     "forge.v4_export_receipt": ("forge", "/api/v1/integrations/rl-gym/export-receipts"),
     "forge.setup_send_back": ("forge", "/api/v1/integrations/rl-gym/setup-send-backs"),
+    "forge.pins_released": ("forge", "/api/v1/integrations/rl-gym/pins-released"),
+    "studio.pins_released": ("studio", "/api/v1/registry/pins-released/rlgym"),
 }
 
 
@@ -575,6 +577,17 @@ def wire_payload(topic, payload):
 def deliver(row):
     body = row["payload"]["data"]
     dest = row["destination"]
+    topic = row["topic"]
+    if topic in ("studio.pins_released", "forge.pins_released"):
+        key = "RLGYM_STUDIO_URL" if dest == "studio" else "RLGYM_FORGE_URL"
+        if not os.environ.get(key) or not os.environ.get("RLGYM_REGISTRY_WEBHOOK_SECRET"):
+            raise RuntimeError("The pin release needs a configured peer and signing secret.")
+        if dest == "studio" and not os.environ.get("RLGYM_ANVIL_KEY"):
+            raise RuntimeError("The Studio pin release needs the RL Gym registry key.")
+        if dest == "forge":
+            from anvil.rlgym.projects.arrivals import require_authoring_link
+
+            require_authoring_link()
     if body.get("_base"):
         base = loopback(
             body["_base"]
@@ -590,6 +603,10 @@ def deliver(row):
         if row["topic"] == "evaluator.event"
         else json.dumps(payload).encode()
     )
+    if row["topic"] == "forge.pins_released":
+        from anvil.rlgym.plugins.contract import jcs
+
+        raw = jcs(payload).encode()
     ts = str(int(time.time()))
     headers = _headers(
         {
@@ -605,7 +622,7 @@ def deliver(row):
             and not body.get("_base")
             and path == DESTINATIONS["forge.export_receipt"][1]
         )
-        or row["topic"] == "forge.setup_send_back",
+        or row["topic"] in ("forge.setup_send_back", "forge.pins_released"),
     )
     if row["topic"] == "forge.setup_send_back":
         # "Send back to Setup" (adi.rlgym.setup-send-back.v1): one id per send-back, so a retry is the same message.

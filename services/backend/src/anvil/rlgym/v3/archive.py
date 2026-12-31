@@ -5,6 +5,7 @@ from uuid import UUID
 from psycopg.errors import ForeignKeyViolation
 
 from anvil.rlgym.common import GymError, audit, require
+from anvil.rlgym.v3 import pin_release
 
 _PROJECT = "SELECT project_id FROM projects.projects WHERE workspace_id=%s AND project_id=%s"
 _RUN = "SELECT project_id FROM runs.runs WHERE workspace_id=%s AND id=%s"
@@ -71,6 +72,24 @@ def _require_writable(c, ws, query, identity, uuid_key=False):
 
 def require_writable_project(c, ws, pid):
     _require_writable(c, ws, _PROJECT, pid)
+
+
+def lock_project_export(c, ws, pid):
+    c.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+        (f"v3-export:{ws}:{pid}",),
+    )
+
+
+def require_exportable_project(c, ws, pid):
+    lock_project_export(c, ws, pid)
+    require_writable_project(c, ws, pid)
+    deleted = c.execute(
+        """SELECT 1 FROM admin.audit_events
+           WHERE workspace_id=%s AND subject=%s AND action='project.deleted'""",
+        (ws, pid),
+    ).fetchone()
+    require(not deleted, "ARCHIVED_SCHEMA", "This project was permanently deleted")
 
 
 def require_writable_runs(c, ws, *run_ids):
@@ -157,9 +176,11 @@ def archive_project(c, ws, actor, pid):
     return {"project_id": pid, "state": "archived"}
 
 
-def delete_project(c, actor, pid):
+def delete_project(c, ws, actor, pid):
     actor.require_person()
     require(actor.profile == "admin", "FORBIDDEN", "Only an Admin can delete a project")
+    lock_project_export(c, ws, pid)
+    snapshot = pin_release.snapshot(c, ws, pid)
     try:
         result = c.execute(
             "SELECT projects.delete_archived_project(%s, %s) AS outcome",
@@ -176,4 +197,6 @@ def delete_project(c, actor, pid):
         "CONFLICT",
         "A kept record still uses this project or one of its records",
     )
+    if snapshot:
+        pin_release.enqueue(c, ws, snapshot["notice"])
     return {"project_id": pid, "deleted": True}

@@ -23,7 +23,11 @@ from anvil.rlgym.common import (
 )
 from anvil.rlgym.plugins.contract import jcs, jcs_sha256
 from anvil.rlgym.projects import export_v3, export_v4
-from anvil.rlgym.v3.archive import require_writable_project
+from anvil.rlgym.v3.archive import (
+    lock_project_export,
+    require_exportable_project,
+    require_writable_project,
+)
 
 log = logging.getLogger(__name__)
 POLL_SECONDS = 180
@@ -96,22 +100,12 @@ def gym_project_id(project):
 
 def lock(ctx, project):
     # Use the same lock as the existing manual import, even before the first project row.
-    ctx.c.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-        (f"v3-export:{ctx.ws}:{gym_project_id(project)}",),
-    )
+    lock_project_export(ctx.c, ctx.ws, gym_project_id(project))
 
 
 def queue(ctx, project, digest, raw=None, name=None):
-    lock(ctx, project)
     pid = gym_project_id(project)
-    require_writable_project(ctx.c, ctx.ws, pid)
-    deleted = ctx.c.execute(
-        """SELECT 1 FROM admin.audit_events
-           WHERE workspace_id=%s AND subject=%s AND action='project.deleted'""",
-        (ctx.ws, pid),
-    ).fetchone()
-    require(not deleted, "ARCHIVED_SCHEMA", "This project was permanently deleted")
+    require_exportable_project(ctx.c, ctx.ws, pid)
     prior = export_v3.receipt(ctx.c, ctx.ws, pid, digest)
     row = ctx.c.execute(
         """INSERT INTO projects.v4_export_arrivals(workspace_id,authoring_project_id,export_sha256,export_bytes,project_name)
