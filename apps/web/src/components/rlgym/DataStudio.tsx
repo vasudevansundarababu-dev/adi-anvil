@@ -45,6 +45,7 @@ type RequestEntry = { id: string; summary: string; sent_at: string;
   };
 };
 type SituationCase = { case_id: string; situation?: number; proof_sha256?: string; failures?: Record<string, string>;
+  read_back?: boolean;
   checks?: { fact: string; asked: unknown; read_back: unknown; ok: boolean }[]; rows?: Record<string, number> };
 const shown = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value);
 type Refinement = { model: string; proposal: {
@@ -243,6 +244,7 @@ export function DataStudio({ project }: { project: string }) {
             </p>}
             {!!entry.receipt?.cases?.length && <table>
               <thead><tr><th>Case</th><th>{entry.evidence.library_request ? 'Solvability' : 'Facts as asked and as read back from the bank'}</th>
+                {entry.receipt.cases.some((made) => made.read_back !== undefined) && <th>Case readback</th>}
                 {!entry.evidence.library_request && <th>Rows added</th>}</tr></thead>
               <tbody>{entry.receipt.cases.map((made) => <tr key={made.case_id}>
                 <td>{made.case_id}</td>
@@ -251,6 +253,8 @@ export function DataStudio({ project }: { project: string }) {
                     || 'Waiting for Dataset ready'
                   : (made.checks ?? []).map((check) =>
                   `${check.fact}: ${shown(check.asked)} → ${shown(check.read_back)} ${check.ok ? '✓' : '✗'}`).join(' · ')}</td>
+                {entry.receipt?.cases?.some((row) => row.read_back !== undefined) &&
+                  <td>{made.read_back === undefined ? '' : made.read_back ? '✓ Recorded' : '✗ Missing'}</td>}
                 {!entry.evidence.library_request && <td>{Object.entries(made.rows ?? {}).map(([kind, count]) => `${kind} ${count}`).join(' · ')}</td>}
               </tr>)}</tbody>
             </table>}

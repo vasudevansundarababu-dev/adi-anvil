@@ -1,7 +1,10 @@
 """Run a person's confirmed Data Studio preview and retain the outcome."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import UUID
 
+from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 
 from anvil.rlgym import integrations
@@ -74,6 +77,17 @@ def enqueue(ctx, project, request_id):
 
 
 RETRY_SECONDS = 30  # a job waiting for Studio waits this long, so other jobs go on meanwhile
+STUDIO_IN_PROGRESS = "IDEMPOTENCY_IN_PROGRESS"
+
+
+def _waiting_for_studio(error):
+    return error.code == "REGISTRY_UNAVAILABLE" or (error.details or {}).get("studio_code") in {
+        "PLATFORM_UNAVAILABLE", STUDIO_IN_PROGRESS,
+    }
+
+
+def _bank_append_key(workspace, request_id):
+    return jcs_sha256([str(workspace), request_id, "bank-append"])
 
 
 def _later(progress):
@@ -195,16 +209,84 @@ def _advance(c, job):
             "Idempotency-Key": jcs_sha256([str(job["workspace_id"]), job["request_id"]]),
         })
     except GymError as error:
-        if error.code == "REGISTRY_UNAVAILABLE" or (error.details or {}).get("studio_code") == "PLATFORM_UNAVAILABLE":
+        if _waiting_for_studio(error):
             _record(job, _later({**previous, "stage": "Waiting for Studio to confirm the append"}))
             return
         raise
     _record(job, {"stage": "Cases added", "completed": 4, "total": 4}, {**receipt, "added": added})
 
 
-def _append_snapshot(c, job, evidence):
-    from fastapi.encoders import jsonable_encoder
+def _readback(added, document, kind):
+    recorded = {case["case_id"]: case["case_kind"] for case in document["cases"]}
+    require(all(recorded.get(case_id) == kind for case_id in added["case_ids"]),
+            "HASH_MISMATCH", "The recorded dataset is missing cases of the requested kind")
+    return [{"case_id": case_id, "read_back": True} for case_id in added["case_ids"]]
 
+
+def reconcile_completed_append(ctx, project, request_id, added):
+    """Repair a failed append using Studio's completed receipt and verified snapshot.
+
+    The operator supplies the original completed response. No Studio request is made.
+    """
+    from anvil.rlgym.catalog import bank_snapshot
+
+    c = ctx.c
+    locked = c.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok",
+                       (f"dataset-request:{request_id}",)).fetchone()
+    require(locked["ok"], "CONFLICT", "The request is being processed")
+    row = c.execute(
+        """SELECT i.evidence,j.state,j.progress,r.receipt,r.sha256 FROM catalog.dataset_request_jobs j
+           JOIN catalog.inbox_items i ON i.id=j.request_id AND i.workspace_id=j.workspace_id
+           JOIN catalog.dataset_request_receipts r ON r.request_id=j.request_id AND r.workspace_id=j.workspace_id
+           WHERE j.workspace_id=%s AND j.project_id=%s AND j.request_id=%s FOR UPDATE OF j""",
+        (ctx.ws, project, request_id),
+    ).fetchone()
+    require(row and jcs_sha256(row["receipt"]) == row["sha256"], "HASH_MISMATCH",
+            "The previous request receipt could not be verified")
+    repair = row["progress"].get("reconciliation")
+    if row["state"] == "succeeded" and repair:
+        require(jcs_sha256(repair["receipt"]) == repair["sha256"] and repair["receipt"]["added"] == added,
+                "HASH_MISMATCH", "The reconciliation does not match this Studio receipt")
+        return repair["receipt"]
+    refusal = row["receipt"].get("refused") or {}
+    require(row["state"] == "failed" and refusal.get("request") and not row["receipt"].get("dataset"),
+            "CONFLICT", "The request did not record an unsuccessful append")
+    evidence = row["evidence"]
+    # Check the exact immutable append as well as the already-admitted dataset.
+    bank = {**added, "release_id": evidence["release_id"]}
+    require(added["revision"] == evidence["bank_revision"] + 1 and
+            len(set(added["case_ids"])) == len(added["case_ids"]) == evidence["count"],
+            "HASH_MISMATCH", "Studio's receipt does not match the confirmed request")
+    with TemporaryDirectory(prefix="rlgym-request-") as path:
+        manifest = bank_snapshot.stage_restore(bank, Path(path))
+    require(manifest.get("append") == {"idempotency_key": _bank_append_key(ctx.ws, request_id),
+                                      "case_ids": sorted(added["case_ids"])},
+            "HASH_MISMATCH", "The snapshot does not identify the confirmed append")
+    dataset = c.execute(
+        """SELECT id,version,sha256,document FROM catalog.dataset_versions
+           WHERE workspace_id=%s AND project_id=%s ORDER BY version DESC LIMIT 1""",
+        (ctx.ws, project),
+    ).fetchone()
+    require(dataset and jcs_sha256(dataset["document"]) == dataset["sha256"], "HASH_MISMATCH",
+            "The saved dataset could not be verified")
+    document = dataset["document"]
+    require(document["bank"]["release_id"] == evidence["release_id"]
+            and document["bank"]["revision"] >= added["revision"], "HASH_MISMATCH",
+            "The dataset does not use the completed request's snapshot lineage")
+    cases = _readback(added, document, evidence["case_kind"])
+    receipt = {"added": added, "dataset": jsonable_encoder({k: dataset[k] for k in ("id", "version", "sha256")}),
+               "cases": cases}
+    progress = {"stage": "Cases added and read back", "completed": 3, "total": 3,
+                "reconciliation": {"receipt": receipt, "sha256": jcs_sha256(receipt)}}
+    c.execute("""UPDATE catalog.dataset_request_jobs SET state='succeeded',progress=%s
+                 WHERE workspace_id=%s AND project_id=%s AND request_id=%s""",
+              (Jsonb(progress), ctx.ws, project, request_id))
+    audit(c, ctx.ws, ctx.actor, "dataset.request_reconciled", request_id, reason=refusal["request"],
+          details={"project_id": project, "bank_revision": added["revision"], "case_count": len(cases)})
+    return receipt
+
+
+def _append_snapshot(c, job, evidence):
     from anvil.rlgym.catalog import request_versions
     from anvil.rlgym.suites import dataset_safety
     from anvil.rlgym.zen_grading import service as grading
@@ -239,10 +321,10 @@ def _append_snapshot(c, job, evidence):
                     "snapshot_manifest_sha256": evidence["snapshot_manifest_sha256"],
                     "person": {"id": actor.id, "name": actor.name, "role": actor.profile},
                 },
-                headers={"Idempotency-Key": jcs_sha256([str(ctx.ws), job["request_id"], "bank-append"])}, timeout=180,
+                headers={"Idempotency-Key": _bank_append_key(ctx.ws, job["request_id"])}, timeout=180,
             )
         except GymError as error:
-            if error.code != "REGISTRY_UNAVAILABLE" and (error.details or {}).get("studio_code") != "PLATFORM_UNAVAILABLE":
+            if not _waiting_for_studio(error):
                 raise
             _record(job, _later({"stage": "Waiting for Studio to confirm the append", "completed": 0, "total": 3}))
             return
@@ -256,9 +338,7 @@ def _append_snapshot(c, job, evidence):
                       (ctx.ws, project))
             document = request_versions.dataset_document(ctx, project, evidence, added)
             row = request_versions.save_dataset(ctx, project, document)
-            receipt.update(dataset=jsonable_encoder(row), cases=[
-                {"case_id": case_id, "answers": {}, "failures": {}} for case_id in added["case_ids"]
-            ])
+            receipt.update(dataset=jsonable_encoder(row), cases=_readback(added, document, evidence["case_kind"]))
             _save_outcome(c, job, {"stage": "Dataset saved. Make it ready to create a suite.",
                                   "completed": 3, "total": 3}, receipt)
     except GymError as error:
@@ -267,8 +347,6 @@ def _append_snapshot(c, job, evidence):
 
 
 def _append_snapshot_situation(c, job, evidence):
-    from fastapi.encoders import jsonable_encoder
-
     from anvil.rlgym.catalog import request_versions
 
     actor = Actor(job["actor_id"], "person", job["actor_name"], job["actor_profile"])
@@ -298,10 +376,10 @@ def _append_snapshot_situation(c, job, evidence):
                 f"/v4/publications/{release}/bank-data-requests",
                 {**design, "request_id": evidence["preview_id"], "case_kind": evidence["case_kind"],
                  "person": {"id": actor.id, "name": actor.name, "role": actor.profile}},
-                headers={"Idempotency-Key": jcs_sha256([str(ctx.ws), job["request_id"], "bank-append"])}, timeout=180,
+                headers={"Idempotency-Key": _bank_append_key(ctx.ws, job["request_id"])}, timeout=180,
             )
         except GymError as error:
-            if error.code != "REGISTRY_UNAVAILABLE" and (error.details or {}).get("studio_code") != "PLATFORM_UNAVAILABLE":
+            if not _waiting_for_studio(error):
                 raise
             _record(job, _later({"stage": "Waiting for Studio to confirm the append", "completed": 0, "total": 2}))
             return
@@ -318,7 +396,8 @@ def _append_snapshot_situation(c, job, evidence):
         document = request_versions.situation_dataset_document(ctx, project, evidence, added, source["document"])
         row = request_versions.save_dataset(ctx, project, document)
         _save_outcome(c, job, {"stage": "Dataset saved. Make it ready to create a suite.", "completed": 2, "total": 2},
-                      {"added": added, "dataset": jsonable_encoder(row), "cases": []})
+                      {"added": added, "dataset": jsonable_encoder(row),
+                       "cases": _readback(added, document, evidence["case_kind"])})
 
 
 def tick():

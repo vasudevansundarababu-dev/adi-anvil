@@ -240,14 +240,21 @@ def request_history(ctx, project_id):
     project_scope(ctx, project_id)
     requests = ctx.c.execute(
         """SELECT i.id,i.summary,i.evidence - 'situation_request' - 'snapshot_situation' AS evidence,i.sent_at,j.state,
-                  j.progress - 'append' - 'cases' - '_library_answers' AS progress,
-                  r.receipt - '_library_answers' AS receipt
+                  j.progress - 'append' - 'cases' - '_library_answers' - 'reconciliation' AS progress,
+                  r.receipt - '_library_answers' AS receipt,
+                  j.progress->'reconciliation' AS reconciliation
            FROM catalog.inbox_items i LEFT JOIN catalog.dataset_request_jobs j ON j.request_id=i.id
            LEFT JOIN catalog.dataset_request_receipts r ON r.request_id=i.id
            WHERE i.workspace_id=%s AND i.project_id=%s AND i.kind='more_data'
            ORDER BY i.sent_at DESC""",
         (ctx.ws, project_id),
     ).fetchall()
+    for request in requests:
+        repair = request.pop("reconciliation", None)
+        if repair:
+            require(jcs_sha256(repair["receipt"]) == repair["sha256"], "HASH_MISMATCH",
+                    "The reconciled request receipt failed verification")
+            request["receipt"] = repair["receipt"]
     withdrawals = ctx.c.execute(
         """SELECT subject AS case_id,reason,details,at FROM admin.audit_events
            WHERE workspace_id=%s AND action='dataset.case_withdrawn' AND details->>'project_id'=%s
