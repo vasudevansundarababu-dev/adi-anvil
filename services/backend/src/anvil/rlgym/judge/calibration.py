@@ -25,13 +25,13 @@ REQUIRED = 0.95
 
 def save_labels(c, workspace_id, batch, rows):
     """Store labels read back over the trusted link (append-only; a repeat read adds nothing)."""
-    wanted = {p["id"] for p in batch["request"]["points"]}
+    wanted = sets.point_ids(batch["request"]["points"])
     items = {i["item_id"]: i for i in batch["request"]["items"]}
     saved = 0
     for row in rows:
         labels = row.get("labels") or {}
         require(row.get("item_id") in items, "VALIDATION_FAILED", "A label names an item not in the batch")
-        require(set(labels) == wanted and all(isinstance(v, bool) for v in labels.values()),
+        require(isinstance(labels, dict) and labels.keys() == wanted and all(isinstance(v, bool) for v in labels.values()),
                 "VALIDATION_FAILED", "A label must mark every point met or not met")
         require(row.get("narrative_sha256") == items[row["item_id"]]["narrative_sha256"],
                 "HASH_MISMATCH", "A labelled narrative does not match the one sent")
