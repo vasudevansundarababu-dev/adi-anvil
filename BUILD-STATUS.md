@@ -1,5 +1,14 @@
 # Build status
 
+## Judge calibration in V4 run reports · A-609
+
+The screen and PDF show the same Judge calibration section. It uses the judge
+version and model recorded for the run, the two families' calibration sets and
+exam receipts, and the run's judged parts and SME review records. Reports show
+the meaning-match threshold separately from the exam agreement requirement.
+Missing verdicts and calibration are explained in the report. The grading and
+calibration paths have no changes.
+
 ## Run screen for every project · A-597
 
 The project Run tab starts runs on any saved suite. The RL Admin picks the

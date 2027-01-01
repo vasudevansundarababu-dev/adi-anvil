@@ -40,7 +40,7 @@ type Finding = { text: string; evidence: string; opens: string };
 type View = {
   run: { number: number; grading_version: number; synthetic?: boolean };
   order: string[];
-  setup: Rows; soundness: Rows;
+  setup: Rows; soundness: Rows; judge_calibration?: Rows & { line: string };
   findings: { title: string; state: string; items: Finding[]; label?: string; error?: string;
     left_out?: { text: string; why: string }[] };
   headline: { title: string; covers: string; cards: string[][]; reviewed: { set_aside: number } };
@@ -371,6 +371,7 @@ export function Report({ run }: { run: string }) {
       </div>
       {view.order.filter((key) => !TAB_IDS.includes(key)).map((key) => <Fragment key={key}>
         {key === 'setup' && <Pairs block={view.setup} />}
+        {key === 'judge_calibration' && view.judge_calibration && <Pairs block={view.judge_calibration} />}
         {key === 'soundness' && <Pairs block={view.soundness} />}
         {key === 'findings' && <section>
           <h4>{view.findings.title}</h4>
@@ -425,11 +426,12 @@ export function Report({ run }: { run: string }) {
   }}</Loading>;
 }
 
-function Pairs({ block }: { block: Rows }) {
+function Pairs({ block }: { block: Rows & { line?: string } }) {
   return <section>
     <h4>{block.title}</h4>
-    <table><tbody>{block.rows.map(([name, value]) =>
-      <tr key={name}><th scope="row">{name}</th><td>{value}</td></tr>)}</tbody></table>
+    {block.line && <p>{block.line}</p>}
+    {block.rows.length > 0 && <table><tbody>{block.rows.map(([name, value]) =>
+      <tr key={name}><th scope="row" className="wrap-anywhere">{name}</th><td>{value}</td></tr>)}</tbody></table>}
   </section>;
 }
 

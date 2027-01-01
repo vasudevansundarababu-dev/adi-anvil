@@ -19,6 +19,7 @@ CSS = (
 .chart .name { width: 170px; }
 .chart .track { flex: 1; background: #f4f6f8; }
 .synthetic { background: #fff8e1; border: 1px solid #f0d78c; padding: 4px 6px; margin: 4px 0; }
+.judge-calibration th { overflow-wrap: anywhere; }
 """
 )
 
@@ -75,6 +76,13 @@ def html(view):
         if key in ("setup", "soundness"):
             block = view[key]
             parts.append(f"<section><h2>{e(block['title'])}</h2>{_rows(block['rows'])}</section>")
+        elif key == "judge_calibration":
+            block = view[key]
+            rows = _rows(block["rows"]) if block["rows"] else ""
+            parts.append(
+                f'<section class="judge-calibration"><h2>{e(block["title"])}</h2>'
+                f'<p class="line">{e(block["line"])}</p>{rows}</section>'
+            )
         elif key == "findings":
             block = view["findings"]
             items = "".join(

@@ -357,8 +357,9 @@ def test_req_m6_judge_only_where_mapped_and_by_the_family_rule(monkeypatch):
         assert all(r["scored_by"] is None for r in rows if r["step"] != "Write the summary")
         with fx.ctx_for(project["workspace"]) as ctx:
             view = report.build(ctx.c, ctx.ws, run["id"])
-        label = {"google": "Gemini", "anthropic": "Claude"}[family]
-        assert dict(view["setup"]["rows"])["Judge"].startswith(f"{label} judge")
+        calibration = view["judge_calibration"]
+        assert f"The judge's family is {family}." in calibration["line"]
+        assert dict(calibration["rows"])["Write the summary judge version 1"] == f"mock · mock-judge-{family}-1"
 
 
 @pytest.mark.usefixtures("scratch")
@@ -409,6 +410,7 @@ def test_req_m6_report_order_tabs_findings_and_pdf(monkeypatch, tmp_path):
     view = stored["view"]
     assert view["order"] == [
         "setup",
+        "judge_calibration",
         "soundness",
         "findings",
         "headline",
