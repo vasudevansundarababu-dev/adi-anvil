@@ -381,6 +381,11 @@ def preview_request(ctx, project_id, body):
         ),
         "estimated_seconds": 10 + 5 * count,
     }
+    if body.get("request") is not None:
+        from anvil.rlgym.catalog import data_sets
+
+        require(situation is not None, "VALIDATION_FAILED", "A named data request is made of situations")
+        evidence["request"] = data_sets.check_request_meta(body["request"])
     if situation is not None:
         evidence.update(situation=situation_cases.summary(studio_body),
                         source="authoring" if body.get("source") == "authoring" else "rl_gym")
@@ -467,6 +472,14 @@ def save(ctx, project_id, body):
         "check_share": check,
         "test_share": test,
     }
+    # Data Studio's "Data sets for run" keeps the person's reason and description with the version (1 Jan 2027).
+    for key in ("reason", "description"):
+        if key in body:
+            text = body[key]
+            require(isinstance(text, str) and 0 < len(text.strip()) <= 2000
+                    and not PERSONAL_IDENTIFIER.search(text), "VALIDATION_FAILED",
+                    f"The data set {key} has 1 to 2000 characters and no personal identifiers")
+            document[key] = text.strip()
     ctx.c.execute(
         "SELECT 1 FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR UPDATE",
         (ctx.ws, project_id),

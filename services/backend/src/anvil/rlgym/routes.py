@@ -205,8 +205,39 @@ def routes():
         with scope(request, ws) as ctx:
             ctx.c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"dataset:{ctx.ws}:{pid}",))
             # Where a request came from is the server's to say (zen_grading's send-data-request), never the client's.
-            body = {k: v for k, v in body.items() if k != "source"}
+            body = {k: v for k, v in body.items() if k not in ("source", "request")}
             return ok(idempotent(ctx, request, body, lambda: datasets.preview_request(ctx, pid, body)), request, 201)
+
+    # Data Studio (owner's design, 1 Jan 2027): Data sets for run, and Request data.
+    @r.get(W + "/projects/{pid}/data-sets")
+    def list_data_sets(ws: str, pid: str, request: Request):
+        from anvil.rlgym.catalog import data_sets
+
+        with scope(request, ws) as ctx:
+            return ok(data_sets.list_sets(ctx, pid), request)
+
+    @r.post(W + "/projects/{pid}/data-sets/find")
+    def find_data_set(ws: str, pid: str, request: Request, body: dict = Body(...)):
+        from anvil.rlgym.catalog import data_sets
+
+        with scope(request, ws) as ctx:
+            return ok(idempotent(ctx, request, body, lambda: data_sets.find(ctx, pid, body)), request)
+
+    @r.post(W + "/projects/{pid}/data-sets", status_code=201)
+    def save_data_set(ws: str, pid: str, request: Request, body: dict = Body(...)):
+        from anvil.rlgym.catalog import data_sets
+
+        with scope(request, ws) as ctx:
+            ctx.c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"dataset:{ctx.ws}:{pid}",))
+            return ok(idempotent(ctx, request, body, lambda: data_sets.save(ctx, pid, body)), request, 201)
+
+    @r.post(W + "/projects/{pid}/data-requests/check", status_code=201)
+    def check_data_request(ws: str, pid: str, request: Request, body: dict = Body(...)):
+        from anvil.rlgym.catalog import data_sets
+
+        with scope(request, ws) as ctx:
+            ctx.c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"dataset:{ctx.ws}:{pid}",))
+            return ok(idempotent(ctx, request, body, lambda: data_sets.check_request(ctx, pid, body)), request, 201)
 
     @r.get(W + "/projects/{pid}/data-studio/cases/{case_id}")
     def data_studio_case(ws: str, pid: str, case_id: str, request: Request, case_kind: str, revision: int):

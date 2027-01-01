@@ -1,370 +1,420 @@
 'use client';
 
-import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useEffect, useState } from 'react';
+import { LongTextBox, TextBox } from '../../../vendor/screen-parts/src/controls/text';
 import { Button } from '../../../vendor/screen-parts/src/ui';
 import { Message } from '../../../vendor/screen-parts/src/widgets/message';
-import { send, wsBase } from './api';
+import { Progress, type ProgressState } from '../../../vendor/screen-parts/src/widgets/progress';
+import { RecordView } from '../../../vendor/screen-parts/src/widgets/showing';
+import { StatusPill } from '../../../vendor/screen-parts/src/widgets/status-pill';
+import { Table } from '../../../vendor/screen-parts/src/widgets/table';
+import { send, when, wsBase } from './api';
 import { Loading, useData, useGym } from './ui';
 
-type BankCase = {
-  case_id: string;
-  case_kind: string;
-  subject_party_id: string | null;
-  opened_on: string;
-  trigger: string;
-  status: string;
-  withdrawn: boolean;
-};
+/** Data Studio (owner's design, 1 Jan 2027): two tabs, Data sets for run and Request data. */
+export const DATA_VIEWS = [
+  { key: 'sets', label: 'Data sets for run' },
+  { key: 'request', label: 'Request data' },
+] as const;
 
-type Dataset = {
-  id: string;
-  version: number;
-  actor_name: string;
-  saved_at: string;
-  suite_versions: number[];
-  saved_suite_ids?: string[];
-  document: { case_set_name: string; cases: { case_id: string }[]; bank: { revision: number } };
-};
-
-type CaseCheck = {
-  proof_sha256?: string;
-};
-type RequestEntry = { id: string; summary: string; sent_at: string;
+type Scalar = string | number | boolean;
+type FactValue = Scalar | Scalar[] | { from: string; to: string } | null | undefined;
+type BankCase = { case_id: string; case_kind: string; withdrawn: boolean };
+type RequestMeta = { name: string; reason: string; scenario?: string; group: string; part: number; parts: number;
+  remaining: unknown[] };
+type RequestEntry = {
+  id: string; summary: string; sent_at: string;
   state?: 'queued' | 'running' | 'succeeded' | 'failed';
-  progress?: { stage: string; total: number; completed: number };
+  progress?: { stage: string; total?: number; completed?: number; next_part_refused?: string };
   receipt?: { added?: { case_ids: string[] }; refused?: Record<string, string | Record<string, string>>;
-    dataset?: { version: number }; suite?: { version: number };
-    cases?: SituationCase[] };
-  evidence: {
-    description?: string; requested_by?: string; requested_role?: string; records?: Record<string, number> | null;
-    preview_id?: string; estimated_seconds?: number; rule?: string; expected?: unknown;
-    library_request?: boolean;
-    situation?: { model: string; catalog_sha256: string;
-      situations: { facts: { fact: string; value: unknown }[]; cases: number }[] };
-  };
+    dataset?: { version: number };
+    cases?: { case_id: string; checks?: { fact: string; asked: unknown; read_back: unknown; ok: boolean }[] }[] };
+  evidence: { description?: string; requested_by?: string; requested_by_id?: string; case_kind?: string;
+    count?: number; estimated_seconds?: number; request?: RequestMeta };
 };
-type SituationCase = { case_id: string; situation?: number; proof_sha256?: string; failures?: Record<string, string>;
-  read_back?: boolean;
-  checks?: { fact: string; asked: unknown; read_back: unknown; ok: boolean }[]; rows?: Record<string, number> };
-const shown = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value);
-type Refinement = { model: string; proposal: {
-  case_kind: string; count: number; rule: string; expected: Record<string, unknown>;
-  required_records: string[]; required_tools: string[];
-} };
 type StudioView = {
-  bank: { snapshot_manifest_sha256?: string; revision: number; cases: BankCase[]; case_kinds: string[] };
+  bank: { revision: number; cases: BankCase[]; case_kinds: string[] };
   proven_cases: string[];
-  versions: Dataset[];
-  history: { limit: number; requests: RequestEntry[]; withdrawals: {
-    case_id: string; reason: string; at: string; details: { actor_name: string };
-  }[] };
+  history: { requests: RequestEntry[] };
 };
-const tabs = ['Coverage and sample', 'Ask for data', 'Case browser', 'Dataset versions', 'Request record'] as const;
+type Coverage = { rule: string; passing: number; failing_or_missing: number };
+type DataSet = {
+  id: string; version: number; name: string; reason: string | null; applications: number;
+  usable_for_run: boolean; why_not: string | null; saved_by: string; saved_at: string;
+  deciding_rule_coverage: Coverage[]; cases: { case_id: string; case_kind: string; split?: string }[];
+};
+type Fact = { fact: string; label: string; value: FactValue; quote?: string };
+type Found = {
+  valid: boolean; missing: string[]; note: string | null; case_ids: string[];
+  asked: { case_kinds: string[]; count: number | null; facts: Fact[]; outside: { quote: string; why: string }[];
+    model?: { model?: string; route?: string } };
+  bank: { applications: number; candidates: number; matching: number; proven_solvable: number };
+  cases: { case_id: string; case_kind: string; facts: Record<string, FactValue> }[];
+  deciding_rule_coverage: Coverage[];
+};
+type Checked = {
+  id: string; applications: number; model?: { model?: string; route?: string };
+  situations: { case_kind: string; cases: number; facts: Fact[] }[];
+};
 
-function CaseRecords({ path }: { path: string }) {
-  const records = useData<{ records: Record<string, Record<string, unknown>[]>; check: CaseCheck | null }>(path);
-  return <Loading data={records.data} error={records.error}>
-    {() => <>
-      {records.data?.check?.proof_sha256
-        ? <p>Solvability proof <code>{records.data.check.proof_sha256}</code></p>
-        : <p>Make the dataset ready to check this case.</p>}
-      {Object.entries(records.data?.records ?? {}).map(([kind, rows]) =>
-      <details key={kind}><summary>{kind} ({rows.length})</summary>
-        <pre>{JSON.stringify(rows, null, 2)}</pre></details>)}
-    </>}
-  </Loading>;
+const text = (value: unknown): string => value === null || value === undefined ? '—'
+  : Array.isArray(value) ? value.map(text).join(', ') : value === true ? 'yes' : value === false ? 'no'
+    : typeof value === 'object' ? `from ${(value as { from: string }).from} to ${(value as { to: string }).to}`
+      : String(value).replace(/_/g, ' ');
+const problem = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
+const modelLine = (model?: { model?: string; route?: string }) =>
+  `Read by ${model?.model ?? 'the in-app model'}${model?.route === 'mock' ? ' (a local mock, not a real model)' : ''}.`;
+
+export function DataStudio({ project, view }: { project: string; view: string }) {
+  const { ws } = useGym();
+  const current = DATA_VIEWS.some((item) => item.key === view) ? view : 'sets';
+  const base = `${wsBase(ws)}/projects/${encodeURIComponent(project)}`;
+  const page = `/gym/projects/${encodeURIComponent(project)}/data`;
+  const studio = useData<StudioView>(`${base}/data-studio`);
+  const running = studio.data?.history.requests.some((item) => item.state === 'queued' || item.state === 'running');
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(studio.reload, 2000);
+    return () => clearInterval(timer);
+  }, [running, studio.reload]);
+  return <section aria-label="Data Studio">
+    <h3>Data Studio</h3>
+    <nav className="tabs" aria-label="Data Studio views">
+      {DATA_VIEWS.map((item) => <Link key={item.key} href={`${page}/${item.key}`}
+        aria-current={item.key === current ? 'page' : undefined}>{item.label}</Link>)}
+    </nav>
+    <Loading data={studio.data} error={studio.error}>{() => {
+      const data = studio.data!;
+      return <div className="grid gap-4" style={{ gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 2fr)' }}>
+        <InTheBank data={data} />
+        <div className="flex min-w-0 flex-col gap-4">
+          {current === 'sets'
+            ? <DataSetsForRun base={base} requestPage={`${page}/request`} />
+            : <RequestData base={base} data={data} reload={studio.reload} />}
+        </div>
+      </div>;
+    }}</Loading>
+  </section>;
 }
 
-export function DataStudio({ project }: { project: string }) {
-  const { ws, me, refreshTodo } = useGym();
-  const base = `${wsBase(ws)}/projects/${encodeURIComponent(project)}`;
-  const { data, error, reload } = useData<StudioView>(`${base}/data-studio`);
-  const [tab, setTab] = useState<(typeof tabs)[number]>(tabs[0]);
-  const [selected, setSelected] = useState<BankCase | null>(null);
-  const [reason, setReason] = useState('');
+/** Left: what is in the bank. */
+function InTheBank({ data }: { data: StudioView }) {
+  const cases = data.bank.cases;
+  const active = cases.filter((row) => !row.withdrawn);
+  const proven = new Set(data.proven_cases);
+  return <section aria-label="What is in the bank" className="flex min-w-0 flex-col gap-3">
+    <RecordView title="What is in the bank" sections={[{ heading: `Bank revision ${data.bank.revision}`, items: [
+      { label: 'Applications', value: active.length },
+      { label: 'Proven solvable', value: `${active.filter((row) => proven.has(row.case_id)).length} of ${active.length}` },
+      { label: 'Case kinds', value: data.bank.case_kinds.length },
+      { label: 'Withdrawn', value: cases.length - active.length },
+    ] }]} />
+    <Table title="Applications per case kind" emptyText="The bank has no applications for this project yet."
+      rows={data.bank.case_kinds.map((kind) => ({ id: kind, values: {
+        kind, count: active.filter((row) => row.case_kind === kind).length,
+        proven: active.filter((row) => row.case_kind === kind && proven.has(row.case_id)).length,
+      } }))}
+      columns={[{ id: 'kind', label: 'Case kind' }, { id: 'count', label: 'Applications', number: true },
+        { id: 'proven', label: 'Proven solvable', number: true }]}
+      note="More breakdowns (for example US citizens) come later." />
+  </section>;
+}
+
+/** The collapsible sample-records viewer: five records, then more on "Show more". */
+function Sample({ title, rows, columns }: { title: string;
+  rows: { id: string; values: Record<string, string | number> }[]; columns: { id: string; label: string }[] }) {
+  const [shown, setShown] = useState(5);
+  return <div className="flex flex-col gap-2">
+    <Table title={title} emptyText="No records." rows={rows.slice(0, shown)} columns={columns} />
+    {rows.length > shown && <div className="actions">
+      <Button onClick={() => setShown(shown + 10)}>Show more ({rows.length - shown} more)</Button></div>}
+  </div>;
+}
+
+function CoverageInfo({ rows }: { rows: Coverage[] }) {
+  if (!rows.length) return null;
+  return <Table title="Deciding-rule coverage (information only)" emptyText="No deciding rules."
+    rows={rows.map((row) => ({ id: row.rule, values: { rule: row.rule, passing: row.passing,
+      failing: row.failing_or_missing } }))}
+    columns={[{ id: 'rule', label: 'Rule', searchable: true }, { id: 'passing', label: 'Passing cases', number: true },
+      { id: 'failing', label: 'Failing or missing cases', number: true }]}
+    note="Not every case runs every rule, so a rule with no passing or failing case does not stop a run." />;
+}
+
+/** Tab 1: the data sets made for this project, and New data set (Find in the bank, then Save). */
+function DataSetsForRun({ base, requestPage }: { base: string; requestPage: string }) {
+  const { me } = useGym();
+  const sets = useData<{ data_sets: DataSet[] }>(`${base}/data-sets`);
+  const [open, setOpen] = useState<string | null>(null);
+  const [making, setMaking] = useState(false);
+  const canFind = me.profile === 'admin' || me.profile === 'rl_engineer';
+  return <>
+    <Loading data={sets.data} error={sets.error}>{() => {
+      const rows = sets.data!.data_sets;
+      const chosen = rows.find((row) => row.id === open);
+      return <>
+        <Table title="Data sets for this project" emptyText="No data sets yet. Make one with New data set."
+          mainAction={canFind ? { label: making ? 'Close' : 'New data set', onAction: () => setMaking(!making) } : undefined}
+          rows={rows.map((row) => ({ id: row.id, values: {
+            version: row.version, name: row.name, reason: row.reason ?? '—', applications: row.applications,
+            usable: row.usable_for_run ? 'Yes' : 'No',
+          } }))}
+          columns={[{ id: 'version', label: 'Version', number: true }, { id: 'name', label: 'Name', searchable: true },
+            { id: 'reason', label: 'Reason' }, { id: 'applications', label: 'Applications', number: true },
+            { id: 'usable', label: 'Usable for run' }]}
+          draw={(row, column) => {
+            if (column.id !== 'usable') return undefined;
+            const set = rows.find((item) => item.id === row.id);
+            return set?.usable_for_run ? <StatusPill look="good">Yes</StatusPill>
+              : <StatusPill look="attention">No</StatusPill>;
+          }}
+          rowActions={[{ label: 'Show or hide sample', onAction: (row) => setOpen(open === row.id ? null : row.id) }]} />
+        {chosen && <section aria-label={`Sample of ${chosen.name}`} className="flex flex-col gap-2">
+          <h5>{chosen.name} · version {chosen.version} · sample records</h5>
+          <p>Saved by {chosen.saved_by} · {when(chosen.saved_at)}{chosen.usable_for_run ? '' : ` · Not usable for run: ${chosen.why_not}`}</p>
+          <Sample title={`Records of ${chosen.name}`}
+            rows={chosen.cases.map((item) => ({ id: item.case_id, values: {
+              case_id: item.case_id, kind: item.case_kind, split: item.split ?? '—' } }))}
+            columns={[{ id: 'case_id', label: 'Application' }, { id: 'kind', label: 'Case kind' },
+              { id: 'split', label: 'Split' }]} />
+          <CoverageInfo rows={chosen.deciding_rule_coverage} />
+        </section>}
+      </>;
+    }}</Loading>
+    {making && canFind && <NewDataSet base={base} requestPage={requestPage}
+      onSaved={() => { setMaking(false); sets.reload(); }} />}
+  </>;
+}
+
+function NewDataSet({ base, requestPage, onSaved }: { base: string; requestPage: string; onSaved: () => void }) {
+  const { me } = useGym();
   const [name, setName] = useState('');
-  const [size, setSize] = useState(10);
-  const [seed, setSeed] = useState(20261121);
-  const [check, setCheck] = useState(15);
-  const [test, setTest] = useState(15);
-  const [firstProperty, setFirstProperty] = useState('application_type');
-  const [secondProperty, setSecondProperty] = useState('');
-  const [chosen, setChosen] = useState<string[]>([]);
-  const [issue, setIssue] = useState('');
+  const [reason, setReason] = useState('');
+  const [description, setDescription] = useState('');
+  const [found, setFound] = useState<Found | null>(null);
+  const [progress, setProgress] = useState<ProgressState>({ state: 'idle' });
   const [pending, setPending] = useState(false);
-  const [requestKind, setRequestKind] = useState('');
-  const [requestCount, setRequestCount] = useState(1);
-  const [requestText, setRequestText] = useState('');
-  const [design, setDesign] = useState('');
-  const [inspection, setInspection] = useState<string | null>(null);
-  const [caseVersion, setCaseVersion] = useState('');
-  const [suggestion, setSuggestion] = useState<Refinement | null>(null);
-  const [useSuggestion, setUseSuggestion] = useState(false);
-  const making = data?.history.requests.some((item) => item.state === 'queued' || item.state === 'running');
+  const words = { name, reason, description };
+  const filled = name.trim() && reason.trim() && description.trim();
+  const edit = (set: (value: string) => void) => (value: string) => { set(value); setFound(null); };
+
+  async function find() {
+    setPending(true); setFound(null);
+    setProgress({ state: 'running', words: 'Reading the description and running the dataset-ready test in the bank' });
+    try {
+      const result = await send<Found>('POST', `${base}/data-sets/find`, words);
+      setFound(result);
+      setProgress({ state: 'done', produced: result.valid
+        ? `${result.cases.length} applications found; every one proven solvable.` : 'The bank cannot give this data set yet.' });
+    } catch (error) {
+      setProgress({ state: 'failed', why: problem(error, 'Find in the bank did not finish.') });
+    } finally { setPending(false); }
+  }
+
+  async function save() {
+    if (!found) return;
+    setPending(true);
+    setProgress({ state: 'running', words: 'Saving the data set and running the dataset-ready test again' });
+    try {
+      await send('POST', `${base}/data-sets`, { ...words, case_ids: found.case_ids });
+      setProgress({ state: 'done', produced: 'The data set is saved and usable for a run.' });
+      onSaved();
+    } catch (error) {
+      setProgress({ state: 'failed', why: problem(error, 'The data set was not saved.') });
+    } finally { setPending(false); }
+  }
+
+  const shownFacts = found?.asked.facts ?? [];
+  return <section aria-label="New data set" className="card flex flex-col gap-3">
+    <h4>New data set</h4>
+    <TextBox id="data-set-name" label="Data set name" value={name} onChange={edit(setName)} limit={80} required />
+    <LongTextBox id="data-set-reason" label="Reason for data set" value={reason} onChange={edit(setReason)} limit={2000}
+      required />
+    <LongTextBox id="data-set-description" label="Describe the data set" value={description}
+      onChange={edit(setDescription)} limit={2000} required
+      help="In your own words. The in-app model reads which case kinds, how many applications and which facts you mean; only facts in this project's case model are used."
+      example="20 custodial applications, all made online." />
+    <div className="actions"><Button look="main" disabled={pending || !filled} onClick={() => void find()}>
+      Find in the bank</Button></div>
+    <Progress progress={progress} />
+    {found && <>
+      <p>{modelLine(found.asked.model)} Case kinds: {found.asked.case_kinds.length ? found.asked.case_kinds.join(', ') : 'all'} ·
+        applications: {found.asked.count ?? 'every matching one'}
+        {shownFacts.length ? ` · facts: ${shownFacts.map((fact) => `${fact.label.replace(/[.]$/, '')} = ${text(fact.value)}`).join('; ')}` : ''}.</p>
+      <p>The bank has {found.bank.applications} applications; {found.bank.matching} match; {found.bank.proven_solvable} of
+        those are proven solvable.</p>
+      {found.note && <Message kind="information" title={found.note} />}
+      {found.valid
+        ? <Message kind="information" title={`Valid: ${found.cases.length} applications, right answers worked out and every one proven solvable. It can be used for a run once saved.`} />
+        : <Message kind="warning" title="The bank cannot give this data set yet">
+          <ul>{found.missing.map((line) => <li key={line}>{line}</li>)}</ul>
+          <Link href={`${requestPage}?scenario=${encodeURIComponent(description)}`}>Request data</Link>
+        </Message>}
+      {!!found.cases.length && <Sample title="Applications found"
+        rows={found.cases.map((item) => ({ id: item.case_id, values: { case_id: item.case_id, kind: item.case_kind,
+          ...Object.fromEntries(shownFacts.map((fact) => [fact.fact, text(item.facts[fact.fact])])) } }))}
+        columns={[{ id: 'case_id', label: 'Application' }, { id: 'kind', label: 'Case kind' },
+          ...shownFacts.map((fact) => ({ id: fact.fact, label: fact.label.replace(/[.]$/, '') }))]} />}
+      <CoverageInfo rows={found.deciding_rule_coverage} />
+      {me.profile === 'admin'
+        ? <div className="actions"><Button look="main" disabled={pending || !found.valid} onClick={() => void save()}>
+          Save data set</Button></div>
+        : <p>An RL Admin saves the data set.</p>}
+    </>}
+  </section>;
+}
+
+/** Tab 2: the project's data requests (with the progress of one running), and New data request. */
+function RequestData({ base, data, reload }: { base: string; data: StudioView; reload: () => void }) {
+  const { me } = useGym();
+  const [open, setOpen] = useState<string | null>(null);
+  const [making, setMaking] = useState(false);
+  const [issue, setIssue] = useState('');
+  const [scenario, setScenario] = useState('');
   useEffect(() => {
-    if (!making) return;
-    const timer = setInterval(reload, 1000);
-    return () => clearInterval(timer);
-  }, [making, reload]);
-
-  function inspect(row: BankCase | null, revision: number) {
-    setSelected(row);
-    setReason('');
-    setInspection(row && (!row.withdrawn || revision !== data?.bank.revision)
-      ? `${base}/data-studio/cases/${encodeURIComponent(row.case_id)}?${new URLSearchParams({
-        case_kind: row.case_kind, revision: String(revision),
-      })}` : null);
+    const asked = new URLSearchParams(window.location.search).get('scenario');
+    if (asked) { setScenario(asked); setMaking(true); }
+  }, []);
+  const groups = new Map<string, RequestEntry[]>();
+  for (const entry of [...data.history.requests].reverse()) {
+    const key = entry.evidence.request?.group ?? entry.id;
+    groups.set(key, [...(groups.get(key) ?? []), entry]);
   }
+  const requests = [...groups.entries()].reverse().map(([key, parts]) => {
+    const meta = parts[0].evidence.request;
+    const refused = parts.find((part) => part.state === 'failed') ?? null;
+    const nextRefused = parts.map((part) => part.progress?.next_part_refused).find(Boolean);
+    const waiting = parts.find((part) => !part.state);
+    const state = refused || nextRefused ? 'Refused'
+      : parts.some((part) => part.state === 'queued' || part.state === 'running') ? 'Being made'
+        : waiting ? 'Checked, not sent'
+          : meta && parts.length < meta.parts ? 'Being made' : 'Added to the bank';
+    return { key, parts, meta, state, waiting, refused, nextRefused };
+  });
+  const active = data.history.requests.filter((item) => item.state === 'queued' || item.state === 'running');
+  const chosen = requests.find((item) => item.key === open);
 
-  async function act(path: string, body: Record<string, unknown>) {
-    setPending(true);
+  async function sendRequest(id: string) {
     setIssue('');
     try {
-      await send('POST', base + path, body);
-      setReason('');
-      setSelected(null);
-      setInspection(null);
+      await send('POST', `${base}/data-studio/requests/${encodeURIComponent(id)}/make`, {});
       reload();
-      refreshTodo();
-      if (path === '/dataset-versions') setTab('Dataset versions');
-      if (path === '/data-studio/requests') setTab('Request record');
-    } catch (problem) {
-      setIssue(problem instanceof Error ? problem.message : 'The action could not be completed.');
-    } finally {
-      setPending(false);
-    }
+    } catch (error) { setIssue(problem(error, 'The request was not sent.')); }
   }
 
-  async function refine() {
-    setPending(true);
-    setIssue('');
-    setUseSuggestion(false);
+  const canAsk = me.profile === 'admin' || me.profile === 'rl_engineer';
+  return <>
+    {active.map((item) => <Progress key={item.id} progress={{ state: 'running',
+      words: `${item.evidence.request?.name ?? item.summary}${item.evidence.request
+        ? ` (part ${item.evidence.request.part} of ${item.evidence.request.parts})` : ''}: ${item.progress?.stage ?? 'Waiting for Studio'}` }} />)}
+    {issue && <Message kind="error" title={issue} />}
+    <Table title="Data requests for this project" emptyText="No data requests yet."
+      mainAction={canAsk ? { label: making ? 'Close' : 'New data request', onAction: () => setMaking(!making) } : undefined}
+      rows={requests.map((item) => ({ id: item.key, values: {
+        name: item.meta?.name ?? item.parts[0].summary, reason: item.meta?.reason ?? item.parts[0].evidence.description ?? '—',
+        applications: item.parts.reduce((sum, part) => sum + (part.evidence.count ?? 0), 0),
+        parts: item.meta ? `${item.parts.length} of ${item.meta.parts}` : '1 of 1',
+        state: item.state, by: `${item.parts[0].evidence.requested_by ?? '—'} · ${when(item.parts[0].sent_at)}`,
+      } }))}
+      columns={[{ id: 'name', label: 'Request', searchable: true }, { id: 'reason', label: 'Reason' },
+        { id: 'applications', label: 'Applications', number: true }, { id: 'parts', label: 'Situations' },
+        { id: 'state', label: 'State' }, { id: 'by', label: 'Asked by' }]}
+      draw={(row, column) => column.id === 'state' ? <StatusPill look={row.values.state === 'Added to the bank' ? 'good'
+        : row.values.state === 'Refused' ? 'problem' : 'proposed'}>{String(row.values.state)}</StatusPill> : undefined}
+      rowActions={[
+        { label: 'Show or hide sample', onAction: (row) => setOpen(open === row.id ? null : row.id) },
+        ...(canAsk ? [{ label: 'Send', onAction: (row: { id: string }) => {
+          const item = requests.find((request) => request.key === row.id);
+          if (item?.waiting && item.waiting.evidence.requested_by_id === me.id) void sendRequest(item.waiting.id);
+          else setIssue('Only a checked request you asked for yourself, not yet sent, can be sent.');
+        } }] : []),
+      ]} />
+    {chosen && <RequestSample request={chosen} />}
+    {making && canAsk && <NewDataRequest base={base} initial={scenario}
+      onChecked={() => reload()} onSent={() => { setMaking(false); reload(); }} />}
+  </>;
+}
+
+function RequestSample({ request }: { request: { meta?: RequestMeta; parts: RequestEntry[]; refused: RequestEntry | null;
+  nextRefused?: string } }) {
+  const facts = [...new Set(request.parts.flatMap((part) => (part.receipt?.cases ?? [])
+    .flatMap((made) => (made.checks ?? []).map((check) => check.fact))))];
+  const rows = request.parts.flatMap((part) => (part.receipt?.cases ?? []).map((made) => ({ id: made.case_id, values: {
+    case_id: made.case_id, kind: part.evidence.case_kind ?? '—',
+    ...Object.fromEntries((made.checks ?? []).map((check) => [check.fact,
+      `${text(check.read_back)}${check.ok ? '' : ` (asked ${text(check.asked)})`}`])),
+  } })));
+  const refusals = request.parts.flatMap((part) => Object.entries(part.receipt?.refused ?? {}).map(([key, reason]) =>
+    `${key}: ${typeof reason === 'string' ? reason : Object.values(reason).join('; ')}`));
+  return <section aria-label="Sample of the request" className="flex flex-col gap-2">
+    <h5>{request.meta?.name ?? request.parts[0].summary} · sample records</h5>
+    {request.meta?.scenario && <p>Scenario: {request.meta.scenario}</p>}
+    {!!refusals.length && <Message kind="error" title="Refused"><ul>{refusals.map((line) => <li key={line}>{line}</li>)}</ul></Message>}
+    {request.nextRefused && <Message kind="error" title={`The next situation was not sent: ${request.nextRefused}`} />}
+    <Sample title="Applications made" rows={rows}
+      columns={[{ id: 'case_id', label: 'Application' }, { id: 'kind', label: 'Case kind' },
+        ...facts.map((fact) => ({ id: fact, label: fact.replace(/_/g, ' ') }))]} />
+  </section>;
+}
+
+function NewDataRequest({ base, initial, onChecked, onSent }: { base: string; initial: string; onChecked: () => void;
+  onSent: () => void }) {
+  const [name, setName] = useState('');
+  const [reason, setReason] = useState('');
+  const [scenario, setScenario] = useState(initial);
+  const [checked, setChecked] = useState<Checked | null>(null);
+  const [progress, setProgress] = useState<ProgressState>({ state: 'idle' });
+  const [pending, setPending] = useState(false);
+  useEffect(() => { if (initial) setScenario(initial); }, [initial]);
+  const edit = (set: (value: string) => void) => (value: string) => { set(value); setChecked(null); };
+
+  async function check() {
+    setPending(true); setChecked(null);
+    setProgress({ state: 'running', words: 'Reading the scenario and checking it against the case model' });
     try {
-      setSuggestion(await send<Refinement>('POST', base + '/data-studio/refine', { description: requestText }));
-    } catch (problem) {
-      setIssue(problem instanceof Error ? problem.message : 'The request could not be refined.');
-    } finally {
-      setPending(false);
-    }
+      const result = await send<Checked>('POST', `${base}/data-requests/check`, { name, reason, description: scenario });
+      setChecked(result);
+      setProgress({ state: 'done', produced: `The request is fine: ${result.applications} applications. Nothing is made until you send it.` });
+      onChecked();
+    } catch (error) {
+      setProgress({ state: 'failed', why: problem(error, 'The request could not be checked.') });
+    } finally { setPending(false); }
   }
 
-  return (
-    <section aria-label="Data Studio">
-      <h3>Data Studio</h3>
-      <nav className="row" aria-label="Data Studio views">
-        {tabs.map((value) => <Button key={value} onClick={() => { setTab(value); setIssue(''); }}
-          look={tab === value ? 'main' : undefined} aria-pressed={tab === value}>{value}</Button>)}
-      </nav>
-      {issue && <Message kind="error" title={issue} />}
-      <Loading data={data} error={error}>{() => {
-        if (!data) return null;
-        const view = data;
-        const cases = view.bank.cases;
-        const active = cases.filter((row) => !row.withdrawn);
-        const kinds = view.bank.case_kinds;
-        const snapshotBank = Boolean(view.bank.snapshot_manifest_sha256);
-        if (tab === 'Ask for data') return <form className="card" onSubmit={(event) => {
-          event.preventDefault();
-          let caseDesign: unknown;
-          if (snapshotBank) {
-            try {
-              caseDesign = JSON.parse(design);
-            } catch {
-              setIssue('Enter the case design as valid JSON.');
-              return;
-            }
-          }
-          void act('/data-studio/requests', {
-            case_kind: requestKind, count: requestCount, description: requestText,
-            ...(useSuggestion && suggestion ? {
-              ...suggestion.proposal, case_kind: requestKind, count: requestCount, refinement: suggestion.model,
-            } : {}),
-            ...(snapshotBank ? { case_design: caseDesign } : {}),
-          });
-        }}>
-          <label>Case kind <select required value={requestKind} onChange={(event) => setRequestKind(event.target.value)}>
-            <option value="">Choose a case kind</option>
-            {kinds.map((kind) => <option key={kind} value={kind}>{kind}</option>)}
-          </select></label>
-          <label>Number of cases <input type="number" required min={1} max={view.history.limit} value={requestCount}
-            onChange={(event) => setRequestCount(event.target.valueAsNumber)} /></label>
-          <label>What synthetic cases are missing? <textarea required maxLength={2000} value={requestText}
-            onChange={(event) => {
-              setRequestText(event.target.value);
-              setSuggestion(null);
-              setUseSuggestion(false);
-            }} /></label>
-          {snapshotBank && <label>Case design (JSON) <textarea required value={design}
-            onChange={(event) => setDesign(event.target.value)} /></label>}
-          <Button type="button" onClick={() => void refine()} disabled={pending || !requestText.trim()}>Refine with AI</Button>
-          {suggestion && <section>
-            <p>{suggestion.proposal.count} cases · {suggestion.proposal.case_kind} · {suggestion.proposal.rule}</p>
-            <p>Requested outcome {JSON.stringify(suggestion.proposal.expected)}</p>
-            <p>Records {suggestion.proposal.required_records.join(', ')} · Tools {suggestion.proposal.required_tools.join(', ')}</p>
-            <label><input type="checkbox" checked={useSuggestion} onChange={(event) => {
-              setUseSuggestion(event.target.checked);
-              if (event.target.checked) {
-                setRequestKind(suggestion.proposal.case_kind);
-                setRequestCount(suggestion.proposal.count);
-              }
-            }} /> Use this proposal</label>
-          </section>}
-          <Button type="submit" look="main" disabled={pending}>Preview request</Button>
-        </form>;
-        if (tab === 'Request record') return <section>
-          {view.history.requests.map((entry) => <article className="card" key={entry.id}>
-            <h4>{entry.summary}</h4><p>{entry.evidence.description}</p>
-            <small>{entry.evidence.requested_by} {entry.evidence.requested_role &&
-              (entry.evidence.requested_role === 'admin' ? '· RL Admin' : '· RL Engineer')} · {new Date(entry.sent_at).toLocaleString()}</small>
-            {entry.evidence.records && <ul>{Object.entries(entry.evidence.records).map(([kind, count]) =>
-              <li key={kind}>{kind} · {count}</li>)}</ul>}
-            {entry.evidence.situation && <section>
-              <p>Studio makes these cases on {entry.evidence.situation.model} from the situation's facts.</p>
-              <ul>{entry.evidence.situation.situations.map((item, index) => <li key={index}>
-                {item.cases} {item.cases === 1 ? 'case' : 'cases'}: {item.facts.map((fact) =>
-                  `${fact.fact} = ${shown(fact.value)}`).join(' · ')}
-              </li>)}</ul>
-            </section>}
-            {entry.evidence.estimated_seconds && <p>Estimated time about {entry.evidence.estimated_seconds} seconds</p>}
-            {entry.evidence.rule && <p>{entry.evidence.rule} · {JSON.stringify(entry.evidence.expected)}</p>}
-            {!entry.state && entry.evidence.estimated_seconds &&
-              <Button disabled={pending} onClick={() => void act(
-                `/data-studio/requests/${encodeURIComponent(entry.id)}/make`, {},
-              )}>Make the cases</Button>}
-            {entry.state === 'queued' && <p>Waiting to make the cases</p>}
-            {entry.progress && <div><p>{entry.progress.stage}</p>
-              <progress aria-label="Case generation progress" max={entry.progress.total} value={entry.progress.completed} />
-            </div>}
-            {entry.receipt?.added && <p>Added {entry.receipt.added.case_ids.join(', ')}</p>}
-            {entry.receipt?.suite && <p>Dataset version {entry.receipt.dataset?.version} · Suite version {entry.receipt.suite.version}</p>}
-            {entry.receipt?.dataset && !entry.receipt.suite && <p>
-              Dataset version {entry.receipt.dataset.version} · <Link
-                href={`/gym/projects/${encodeURIComponent(project)}/library?step=dataset`}>Make dataset ready</Link>
-            </p>}
-            {!!entry.receipt?.cases?.length && <table>
-              <thead><tr><th>Case</th><th>{entry.evidence.library_request ? 'Solvability' : 'Facts as asked and as read back from the bank'}</th>
-                {entry.receipt.cases.some((made) => made.read_back !== undefined) && <th>Case readback</th>}
-                {!entry.evidence.library_request && <th>Rows added</th>}</tr></thead>
-              <tbody>{entry.receipt.cases.map((made) => <tr key={made.case_id}>
-                <td>{made.case_id}</td>
-                <td>{entry.evidence.library_request
-                  ? made.proof_sha256 ? 'Proven solvable' : Object.values(made.failures ?? {}).join(' · ')
-                    || 'Waiting for Dataset ready'
-                  : (made.checks ?? []).map((check) =>
-                  `${check.fact}: ${shown(check.asked)} → ${shown(check.read_back)} ${check.ok ? '✓' : '✗'}`).join(' · ')}</td>
-                {entry.receipt?.cases?.some((row) => row.read_back !== undefined) &&
-                  <td>{made.read_back === undefined ? '' : made.read_back ? '✓ Recorded' : '✗ Missing'}</td>}
-                {!entry.evidence.library_request && <td>{Object.entries(made.rows ?? {}).map(([kind, count]) => `${kind} ${count}`).join(' · ')}</td>}
-              </tr>)}</tbody>
-            </table>}
-            {Object.entries(entry.receipt?.refused ?? {}).map(([caseId, reason]) =>
-              <p key={caseId}>{caseId} · {typeof reason === 'string' ? reason : Object.entries(reason)
-                .map(([rule, detail]) => `${rule} · ${detail}`).join(' · ')}</p>)}
-          </article>)}
-          {view.history.withdrawals.map((entry) => <article className="card" key={`${entry.case_id}:${entry.at}`}>
-            <h4>Withdrew {entry.case_id}</h4><p>{entry.reason}</p>
-            <small>{entry.details.actor_name} · {new Date(entry.at).toLocaleString()}</small>
-          </article>)}
-          {!view.history.requests.length && !view.history.withdrawals.length && <p>No requests or withdrawals.</p>}
-        </section>;
-        if (tab === 'Dataset versions') return <table>
-          <thead><tr><th>Version</th><th>Case set</th><th>Case count</th><th>New cases</th><th>Bank revision</th><th>Saved by</th><th>Suite versions</th></tr></thead>
-          <tbody>{view.versions.map((version, index) => {
-            const prior = new Set(view.versions[index + 1]?.document.cases.map((row) => row.case_id));
-            return <tr key={version.id}><td>{version.version}</td><td>{version.document.case_set_name}</td>
-              <td>{version.document.cases.length}</td>
-              <td>{version.document.cases.filter((row) => !prior.has(row.case_id)).length}</td>
-              <td>{version.document.bank.revision}</td><td>{version.actor_name}</td>
-              <td>{version.suite_versions.length ? version.suite_versions.join(', ') : '—'}</td></tr>;
-          })}</tbody>
-        </table>;
-        if (tab === 'Case browser') {
-          const version = view.versions.find((entry) => entry.id === caseVersion);
-          const revision = version?.document.bank.revision ?? view.bank.revision;
-          const historicalIds = new Set(version?.document.cases.map((entry) => entry.case_id));
-          const catalog = version ? cases.filter((entry) => historicalIds.has(entry.case_id)) : cases;
-          return <>
-          {view.versions.length > 0 && <label>Bank snapshot <select value={caseVersion} onChange={(event) => {
-            setCaseVersion(event.target.value);
-            inspect(null, view.bank.revision);
-          }}>
-            <option value="">Current bank</option>
-            {view.versions.map((entry) => <option key={entry.id} value={entry.id}>
-              Dataset {entry.version} · {entry.document.case_set_name}
-            </option>)}
-          </select></label>}
-          <label>Case <select value={selected?.case_id ?? ''} onChange={(event) => {
-            inspect(catalog.find((row) => row.case_id === event.target.value) ?? null, revision);
-          }}>
-            <option value="">Choose a case</option>
-            {catalog.map((row) => <option key={row.case_id} value={row.case_id}>
-              {row.case_id} · {row.case_kind}{row.withdrawn ? ' · Withdrawn' : ''}
-            </option>)}
-          </select></label>
-          {selected && <div className="card">
-            <dl>
-              <dt>Subject customer</dt><dd>{selected.subject_party_id ?? 'Missing'}</dd>
-              <dt>Opened</dt><dd>{selected.opened_on}</dd>
-              <dt>Trigger</dt><dd>{selected.trigger}</dd>
-              <dt>Status</dt><dd>{selected.withdrawn ? 'Withdrawn' : selected.status}</dd>
-            </dl>
-            {inspection && <CaseRecords key={inspection} path={inspection} />}
-            {me.profile === 'admin' && !version && !selected.withdrawn && <form onSubmit={(event) => {
-              event.preventDefault();
-              void act(`/data-studio/cases/${encodeURIComponent(selected.case_id)}/withdraw`,
-                { case_kind: selected.case_kind, reason: reason.trim() });
-            }}>
-              <label>Withdrawal reason <textarea required maxLength={2000} value={reason}
-                onChange={(event) => setReason(event.target.value)} /></label>
-              <Button type="submit" disabled={pending || !reason.trim()}>Withdraw case</Button>
-            </form>}
-          </div>}
-          </>;
-        }
-        return <>
-          <table>
-            <thead><tr><th>Case kind</th><th>In the bank</th><th>Proven solvable</th><th>Withdrawn</th></tr></thead>
-            <tbody>{kinds.map((kind) => <tr key={kind}><td>{kind}</td>
-              <td>{cases.filter((row) => row.case_kind === kind).length}</td>
-              <td>{active.filter((row) => row.case_kind === kind && view.proven_cases.includes(row.case_id)).length}</td>
-              <td>{cases.filter((row) => row.case_kind === kind && row.withdrawn).length}</td>
-            </tr>)}</tbody>
-          </table>
-          <form className="card" onSubmit={(event) => {
-            event.preventDefault();
-            void act('/dataset-versions', { case_ids: chosen.length ? chosen : null, sample_size: size, case_set_name: name,
-              sampling_seed: seed, check_share: check, test_share: test,
-              stratify_by: [firstProperty, secondProperty].filter(Boolean) });
-          }}>
-            <label>Case set name <input autoComplete="off" required maxLength={80} value={name}
-              onChange={(event) => setName(event.target.value)} /></label>
-            <label>Sample size <input type="number" required min={10} max={active.length} value={size}
-              onChange={(event) => setSize(event.target.valueAsNumber)} /></label>
-            <label>Sampling seed <input type="number" required value={seed}
-              onChange={(event) => setSeed(event.target.valueAsNumber)} /></label>
-            {[{ label: 'Split by', value: firstProperty, set: setFirstProperty, other: secondProperty },
-              { label: 'Second property', value: secondProperty, set: setSecondProperty, other: firstProperty }].map((field, index) =>
-              <label key={field.label}>{field.label} <select value={field.value} onChange={(event) => field.set(event.target.value)}>
-                {index === 1 && <option value="">None</option>}
-                {[['application_type', 'Case kind'], ['completeness', 'Completeness'], ['product', 'Product'],
-                  ['edge_case', 'Edge case'], ['edge_family', 'Edge-case family']].map(([value, label]) =>
-                    <option key={value} value={value} disabled={value === field.other}>{label}</option>)}
-              </select></label>)}
-            <label>Check share (%) <input type="number" required min={1} max={98} value={check}
-              onChange={(event) => setCheck(event.target.valueAsNumber)} /></label>
-            <label>Locked test share (%) <input type="number" required min={1} max={98} value={test}
-              onChange={(event) => setTest(event.target.valueAsNumber)} /></label>
-            <label>Own cases (optional) <select multiple value={chosen} onChange={(event) =>
-              setChosen(Array.from(event.target.selectedOptions, (option) => option.value))}>
-              {active.map((row) => <option key={row.case_id} value={row.case_id}>{row.case_id}</option>)}
-            </select></label>
-            {me.profile === 'admin' && <Button look="main" type="submit"
-              disabled={pending || active.length < 10}>Save dataset version</Button>}
-          </form>
-          <Link href={`/gym/projects/${encodeURIComponent(project)}/run`}>View suites</Link>
-        </>;
-      }}</Loading>
-    </section>
-  );
+  async function sendIt() {
+    if (!checked) return;
+    setPending(true);
+    try {
+      await send('POST', `${base}/data-studio/requests/${encodeURIComponent(checked.id)}/make`, {});
+      setProgress({ state: 'done', produced: 'Sent. Studio\'s generator is making the applications; they are added to the bank.' });
+      onSent();
+    } catch (error) {
+      setProgress({ state: 'failed', why: problem(error, 'The request was not sent.') });
+    } finally { setPending(false); }
+  }
+
+  return <section aria-label="New data request" className="card flex flex-col gap-3">
+    <h4>New data request</h4>
+    <TextBox id="request-name" label="Request name" value={name} onChange={edit(setName)} limit={80} required />
+    <LongTextBox id="request-reason" label="Reason" value={reason} onChange={edit(setReason)} limit={2000} required />
+    <LongTextBox id="request-scenario" label="Describe the scenario" value={scenario} onChange={edit(setScenario)}
+      limit={2000} required
+      help="In your own words. The in-app model works out the kinds of application, how many, and the facts they must have. You never give the right answer; the rules work it out."
+      example="Ten teen joint applications where the adult has no proof of parenthood." />
+    <div className="actions"><Button look="main" disabled={pending || !name.trim() || !reason.trim() || !scenario.trim()}
+      onClick={() => void check()}>Check request</Button></div>
+    <Progress progress={progress} />
+    {checked && <>
+      <p>{modelLine(checked.model)} {checked.applications} applications in {checked.situations.length}
+        {checked.situations.length === 1 ? ' situation' : ' situations'}.</p>
+      <Table title="What will be made" emptyText="No situations."
+        rows={checked.situations.map((item, index) => ({ id: String(index), values: { kind: item.case_kind,
+          cases: item.cases, facts: item.facts.map((fact) => `${fact.label.replace(/[.]$/, '')} = ${text(fact.value)}`).join('; ') } }))}
+        columns={[{ id: 'kind', label: 'Case kind' }, { id: 'cases', label: 'Applications', number: true },
+          { id: 'facts', label: 'Facts' }]}
+        note="Studio's generator gives no preview before it makes the applications. New data is only added to the bank." />
+      <div className="actions"><Button look="main" disabled={pending} onClick={() => void sendIt()}>Send</Button></div>
+    </>}
+  </section>;
 }
