@@ -20,10 +20,25 @@ from anvil.rlgym.live import approvals, final_reader, pacing
 from anvil.rlgym.live.gateway import Ambiguous, ProviderReadTimeout, parse_json
 from anvil.rlgym.v3.plan_gate import MALFORMED_PLAN, SUBMIT_PLAN, validator
 
-_HEAD = (
-    "You are the agent under evaluation. Work only through the operations listed below. Reply with exactly one JSON "
-    'object per turn and nothing else: {"tool": "<operation id>", "args": {...}} to call an operation, or '
-)
+_CALL = '{"tool": "<operation id>", "args": {...}}'
+# A run whose calls say which step they are for (the presentation's `call_fields`, e.g. a V4 suite run: "step" and
+# "for"): the shape shows them beside "tool", where they are read, and never inside "args".
+_CALL_WITH_STEP = '{"tool": "<operation id>", "step": "<step name>", "args": {...}}'
+_STEP_NOTE = ' ("step", and "for" where the task asks for it, sit beside "tool", never inside "args")'
+
+
+def _call_shape(call_fields=()):
+    return _CALL_WITH_STEP + _STEP_NOTE if "step" in (call_fields or ()) else _CALL
+
+
+def _head(call_fields=()):
+    return (
+        "You are the agent under evaluation. Work only through the operations listed below. Reply with exactly one "
+        f"JSON object per turn and nothing else: {_call_shape(call_fields)} to call an operation, or "
+    )
+
+
+_HEAD = _head()
 # D-055 (owner-approved): a check operation's observation is the records it covers, not a pass/fail verdict.
 _TAIL = " Observations come back as JSON. Checks return the records they cover, not a verdict; decide from those records."
 # Templates without an output schema (e.g. KYC v8): the final's fields are the task's own; unchanged.
@@ -39,16 +54,18 @@ def output_field_names(output_schema):
     return required + [f for f in props if f not in required]
 
 
-def protocol(output_schema=None):
+def protocol(output_schema=None, call_fields=()):
     """The protocol line the agent is given. Harness defect H (owner, 28 Nov 2026): with an output schema (KYC
     Judgment C4) the final answer's fields are named from it, never "decision" or any field it doesn't have; the
     template's "Output fields" part of the task describes each."""
     names = output_field_names(output_schema)
     if not names:
-        return PROTOCOL
+        return PROTOCOL if not call_fields else (
+            _head(call_fields) + '{"final": {...}} when you are done (include "decision" and your findings).' + _TAIL
+        )
     fields = ", ".join(f'"{n}"' for n in names)
     return (
-        _HEAD
+        _head(call_fields)
         + '{"final": {...}} when you are done, with the fields listed under "Output fields" in the task: '
         + fields
         + "."
@@ -421,6 +438,16 @@ _HOW = (
 )
 
 
+def _how(call_fields=()):
+    """How a readable reply looks, with the step shown where the run's calls carry it."""
+    if "step" not in (call_fields or ()):
+        return _HOW
+    return (
+        'To call an operation, send {"tool": "<operation>", "step": "<step name>", "args": {...}}' + _STEP_NOTE + ". "
+        'To finish, send {"final": {...}} with the output fields.'
+    )
+
+
 def _objects(raw):
     """Every top-level JSON object in a reply, in order, and whether anything but whitespace lies outside them."""
     decoder, found, pos, outside = json.JSONDecoder(), [], 0, False
@@ -451,7 +478,7 @@ def _keys(obj):
     )
 
 
-def format_nudge(text, operations=None, unknown_tool=None):
+def format_nudge(text, operations=None, unknown_tool=None, call_fields=()):
     """D-194 C (owner, 29 Nov 2026: "Ok implement C on telling what is missing"): the one retry after an unreadable
     reply says exactly what is wrong with the reply's FORMAT, and how a readable reply looks. Never anything about its
     content: what it decided, or whether its answer is right. The same messages for every model:
@@ -460,15 +487,16 @@ def format_nudge(text, operations=None, unknown_tool=None):
     - several JSON objects, or text around the object;
     - not an object (an array, a string, a number, true/false, null), or empty;
     - an unknown operation id (`unknown_tool`): that it is unknown, with the operations offered."""
+    how = _how(call_fields)
     if unknown_tool is not None:
         offered = ", ".join(f'"{o}"' for o in (operations or [])[:40])
         return (
             f'The operation "{unknown_tool}" is unknown. The operations you can call are: {offered}. '
-            + _HOW
+            + how
         )
     raw = (text or "").strip()
     if not raw:
-        return "Your reply was empty. " + _HOW
+        return "Your reply was empty. " + how
     try:
         value = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -476,18 +504,18 @@ def format_nudge(text, operations=None, unknown_tool=None):
         if len(objs) > 1:
             return (
                 f"Your reply has {len(objs)} JSON objects{' and text around them' if outside else ''}. "
-                "Reply with exactly one JSON object. " + _HOW
+                "Reply with exactly one JSON object. " + how
             )
         if objs:
             return (
                 f'Your reply has text around its JSON object, and the object has no "final" or "tool" key '
                 f"(its top-level keys: {_keys(objs[0])}). Reply with exactly one JSON object. "
-                + _HOW
+                + how
             )
         line = raw.count("\n", 0, exc.pos) + 1
         return (
             f"Your reply is not valid JSON: {exc.msg} at character {exc.pos} (line {line}). "
-            "Reply with exactly one JSON object. " + _HOW
+            "Reply with exactly one JSON object. " + how
         )
     if not isinstance(value, dict):
         kind = {list: "a JSON array", str: "a JSON string", bool: "JSON true or false"}.get(
@@ -495,9 +523,9 @@ def format_nudge(text, operations=None, unknown_tool=None):
         )
         if value is None:
             kind = "JSON null"
-        return f"Your reply is {kind}, not an object. Reply with exactly one JSON object. " + _HOW
+        return f"Your reply is {kind}, not an object. Reply with exactly one JSON object. " + how
     return (
-        f'Your reply has no "final" or "tool" key. Its top-level keys are: {_keys(value)}. ' + _HOW
+        f'Your reply has no "final" or "tool" key. Its top-level keys are: {_keys(value)}. ' + how
     )
 
 
@@ -583,6 +611,8 @@ def live_agent(
         for o in operations
     ]
     shown_ops = presentation.public_operations(ops) if presentation else ops.copy()
+    # Fields a call carries beside "tool" and "args" (a V4 suite run's "step"/"for"); none for other runs.
+    call_fields = tuple(getattr(presentation, "call_fields", ()) or ())
     plan_instruction = ""
     if plan_gate is not None:
         harness_plan = {"operation_id": SUBMIT_PLAN, "input_schema": validator().schema}
@@ -612,7 +642,7 @@ def live_agent(
     messages = [
         {
             "role": "system",
-            "content": protocol(output_schema)
+            "content": protocol(output_schema, call_fields)
             + plan_instruction
             + " "
             + limits.budget_line(max_tool_calls)
@@ -845,12 +875,12 @@ def live_agent(
             # D-194 C: what is wrong with the reply's format, never its content.
             if scored_terminal:
                 if unknown:
-                    correction = format_nudge(out.text, shown_names, unknown_tool=unknown)
+                    correction = format_nudge(out.text, shown_names, unknown_tool=unknown, call_fields=call_fields)
                 elif malformed_claim:
-                    correction = "Use the declared output fields inside the final object. " + _HOW
+                    correction = "Use the declared output fields inside the final object. " + _how(call_fields)
                 else:
                     correction = (
-                        "Send exactly one JSON object, with no surrounding text or tags. " + _HOW
+                        "Send exactly one JSON object, with no surrounding text or tags. " + _how(call_fields)
                     )
                 nudge = (
                     "Your reply was not a single valid JSON tool call or final answer. "
@@ -866,7 +896,7 @@ def live_agent(
                         notices_shown=notices,
                     )
             else:
-                nudge = format_nudge(out.text, shown_names, unknown_tool=unknown)
+                nudge = format_nudge(out.text, shown_names, unknown_tool=unknown, call_fields=call_fields)
                 messages.append({"role": "user", "content": nudge})
             if turn is not None:
                 turn["nudge"] = nudge
