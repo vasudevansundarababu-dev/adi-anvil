@@ -11,6 +11,7 @@ import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import UTC
 from decimal import Decimal, InvalidOperation
 
 from psycopg.types.json import Jsonb
@@ -248,8 +249,10 @@ def start(ctx, project, body, extra=None):
     if readiness.is_derived(pins):
         from anvil.rlgym.judge.families import choose_judge
 
-        versions = (seen_judge.get("library_versions") or {}) if live_run else readiness.judge_versions(
-            ctx.c, ctx.ws, pins)
+        if live_run:
+            versions = seen_judge["library_versions"]
+        else:
+            versions, _ = readiness.judge_selection(ctx.c, ctx.ws, pins)
         judge = {"used": bool(versions), "library_versions": versions}
         if versions:
             family, selected = choose_judge(agent.family, configured)
@@ -1280,8 +1283,10 @@ def _approval_limits(c, ws, approval):
 
     left = Decimal(str(approval["total_cap_usd"])) - (
         approvals.spent(c, ws, approval["id"]) + approvals.held(c, ws, approval["id"]))
+    expires_at = approval.get("expires_at")
     return {"approval_id": approval["id"], "per_run_cap_usd": _money(approval["per_run_cap_usd"]),
-            "remaining_usd": _money(max(left, Decimal(0))), "expires_at": approval.get("expires_at")}
+            "remaining_usd": _money(max(left, Decimal(0))),
+            "expires_at": expires_at.astimezone(UTC).isoformat() if expires_at is not None else None}
 
 
 def _suite_labels(c, ws, suite_version_id):
