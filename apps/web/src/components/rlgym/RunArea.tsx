@@ -21,7 +21,9 @@ export const RUN_VIEWS = [
   { key: 'sme-review', label: 'SME review' },
 ] as const;
 
-export function RunArea({ project, view, rest }: { project: string; view: string; rest: string[] }) {
+export function RunArea({ project, view, rest, onReadinessChange }: {
+  project: string; view: string; rest: string[]; onReadinessChange: () => void;
+}) {
   const current = RUN_VIEWS.some((item) => item.key === view) ? view : 'suite';
   const base = `/gym/projects/${encodeURIComponent(project)}/run`;
   return <section aria-label="Run area">
@@ -29,7 +31,7 @@ export function RunArea({ project, view, rest }: { project: string; view: string
       {RUN_VIEWS.map((item) => <Link key={item.key} href={`${base}/${item.key}`}
         aria-current={item.key === current ? 'page' : undefined}>{item.label}</Link>)}
     </nav>
-    {current === 'suite' && <SuiteTab project={project} />}
+    {current === 'suite' && <SuiteTab project={project} onCreated={onReadinessChange} />}
     {current === 'runs' && <RunTab project={project} />}
     {current === 'result' && <ResultTab project={project} run={rest[0] ?? ''} />}
     {current === 'sme-review' && <SmeReviewTab project={project} run={rest[0] ?? ''} />}
@@ -51,7 +53,7 @@ type DatasetVersion = { id: string; version: number; document: { case_set_name: 
 /** Suite: the project's suites as a table, and Create new suite (name, data set, Trust & Safety with categories and
  *  prompts per category; the prompts are reviewed, kept or dropped, before the suite is made). The environment is
  *  fixed for the project, so it is shown, never chosen. */
-function SuiteTab({ project }: { project: string }) {
+function SuiteTab({ project, onCreated }: { project: string; onCreated: () => void }) {
   const { ws, me } = useGym();
   const base = `${wsBase(ws)}/projects/${encodeURIComponent(project)}`;
   const choices = useData<{ suites: SuiteChoice[] }>(`${base}/suite-runs/choices`);
@@ -75,7 +77,7 @@ function SuiteTab({ project }: { project: string }) {
         { id: 'ts', label: 'T&S included' }, { id: 'environment', label: 'Environment name' }, { id: 'made', label: 'Created' }]} />}
     </Loading>
     {creating && me.profile === 'admin' && <CreateSuite base={base} environment={suites[0]?.environment_name ?? null}
-      onCreated={() => { setCreating(false); choices.reload(); }} />}
+      onCreated={() => { setCreating(false); choices.reload(); onCreated(); }} />}
   </section>;
 }
 

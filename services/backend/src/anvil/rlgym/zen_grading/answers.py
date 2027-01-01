@@ -444,6 +444,7 @@ def load(c, workspace, project, receipt_id, case_id):
 
 def run_checks(ctx, project, body, *, run_zen=None):
     """The manual dataset check retains its normal response and saves answers in its transaction."""
+    from anvil.rlgym.projects import service as projects
     from anvil.rlgym.zen_grading import service
 
     batch = None
@@ -452,7 +453,7 @@ def run_checks(ctx, project, body, *, run_zen=None):
         nonlocal batch
         # Keep the Setup/export binding stable until its answer receipt has been saved.
         check_ctx.c.execute(
-            "SELECT 1 FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR SHARE",
+            "SELECT 1 FROM projects.projects WHERE workspace_id=%s AND project_id=%s FOR NO KEY UPDATE",
             (check_ctx.ws, check_project),
         )
         loaded = service._dataset_cases(check_ctx, check_project, dataset)
@@ -461,4 +462,5 @@ def run_checks(ctx, project, body, *, run_zen=None):
 
     receipt = service.act(ctx, project, "checks", body, load_cases=load_cases, run_zen=run_zen)
     save(ctx, project, receipt["id"], batch)
+    projects.refresh_state(ctx.c, ctx.ws, project)
     return receipt

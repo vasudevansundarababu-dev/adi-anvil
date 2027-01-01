@@ -44,7 +44,9 @@ type ViewProps = { s: Status; admin: boolean; busy: boolean; act: (action: strin
 type Calibration = { work: { step: string; status: string; gap?: string }[];
   dataset?: { version: number; count: number } };
 
-export function LibraryGrading({ project, view }: { project: string; view: 'rules' | 'data' | 'calibration' }) {
+export function LibraryGrading({ project, view, onReadinessChange }: {
+  project: string; view: 'rules' | 'data' | 'calibration'; onReadinessChange?: () => void;
+}) {
   const { ws, me } = useGym();
   const path = `${wsBase(ws)}/projects/${encodeURIComponent(project)}/zen-grading`;
   const admin = me.profile === 'admin';
@@ -59,6 +61,7 @@ export function LibraryGrading({ project, view }: { project: string; view: 'rule
     try {
       const result = await send('POST', `${path}/${action}`, body);
       status.reload();
+      if (action === 'checks') onReadinessChange?.();
       return result;
     } catch (error) {
       setFailure(error as GymApiError);

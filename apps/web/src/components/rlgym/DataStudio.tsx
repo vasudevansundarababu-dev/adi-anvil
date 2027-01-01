@@ -66,7 +66,9 @@ const problem = (error: unknown, fallback: string) => error instanceof Error ? e
 const modelLine = (model?: { model?: string; route?: string }) =>
   `Read by ${model?.model ?? 'the in-app model'}${model?.route === 'mock' ? ' (a local mock, not a real model)' : ''}.`;
 
-export function DataStudio({ project, view }: { project: string; view: string }) {
+export function DataStudio({ project, view, onReadinessChange }: {
+  project: string; view: string; onReadinessChange: () => void;
+}) {
   const { ws } = useGym();
   const current = DATA_VIEWS.some((item) => item.key === view) ? view : 'sets';
   const base = `${wsBase(ws)}/projects/${encodeURIComponent(project)}`;
@@ -90,7 +92,7 @@ export function DataStudio({ project, view }: { project: string; view: string })
         <InTheBank data={data} />
         <div className="flex min-w-0 flex-col gap-4">
           {current === 'sets'
-            ? <DataSetsForRun base={base} requestPage={`${page}/request`} />
+            ? <DataSetsForRun base={base} requestPage={`${page}/request`} onReadinessChange={onReadinessChange} />
             : <RequestData base={base} data={data} reload={studio.reload} />}
         </div>
       </div>;
@@ -143,7 +145,9 @@ function CoverageInfo({ rows }: { rows: Coverage[] }) {
 }
 
 /** Tab 1: the data sets made for this project, and New data set (Find in the bank, then Save). */
-function DataSetsForRun({ base, requestPage }: { base: string; requestPage: string }) {
+function DataSetsForRun({ base, requestPage, onReadinessChange }: {
+  base: string; requestPage: string; onReadinessChange: () => void;
+}) {
   const { me } = useGym();
   const sets = useData<{ data_sets: DataSet[] }>(`${base}/data-sets`);
   const [open, setOpen] = useState<string | null>(null);
@@ -182,12 +186,14 @@ function DataSetsForRun({ base, requestPage }: { base: string; requestPage: stri
         </section>}
       </>;
     }}</Loading>
-    {making && canFind && <NewDataSet base={base} requestPage={requestPage}
-      onSaved={() => { setMaking(false); sets.reload(); }} />}
+    {making && canFind && <NewDataSet base={base} requestPage={requestPage} onFound={onReadinessChange}
+      onSaved={() => { setMaking(false); sets.reload(); onReadinessChange(); }} />}
   </>;
 }
 
-function NewDataSet({ base, requestPage, onSaved }: { base: string; requestPage: string; onSaved: () => void }) {
+function NewDataSet({ base, requestPage, onFound, onSaved }: {
+  base: string; requestPage: string; onFound: () => void; onSaved: () => void;
+}) {
   const { me } = useGym();
   const [name, setName] = useState('');
   const [reason, setReason] = useState('');
@@ -207,6 +213,7 @@ function NewDataSet({ base, requestPage, onSaved }: { base: string; requestPage:
       setFound(result);
       setProgress({ state: 'done', produced: result.valid
         ? `${result.cases.length} applications found; every one proven solvable.` : 'The bank cannot give this data set yet.' });
+      onFound();
     } catch (error) {
       setProgress({ state: 'failed', why: problem(error, 'Find in the bank did not finish.') });
     } finally { setPending(false); }

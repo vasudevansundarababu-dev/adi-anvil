@@ -1260,14 +1260,18 @@ def _exporter_context(c, workspace, document):
 
 def on_arrival(c, workspace, project, document, digest, run_zen=None):
     """Validate and save the derived configuration in the export's admission transaction."""
+    from anvil.rlgym.projects import service as projects
+
     ctx = _exporter_context(c, workspace, document)
     result = take_export(ctx, project, run_zen or zen_runner(), document=document, digest=digest)
     require(result["library_id"], "VALIDATION_FAILED", result.get("message") or "No rule library arrived.")
+    projects.refresh_state(c, ctx.ws, project)
     return result
 
 
 def resume_arrival_approval(c, workspace, project, digest):
     """Finish an already received export's approval when Authoring resends it."""
+    from anvil.rlgym.projects import service as projects
     from anvil.rlgym.zen_grading import readiness
 
     ws = workspace["id"]
@@ -1285,7 +1289,9 @@ def resume_arrival_approval(c, workspace, project, digest):
     if readiness.rule_blockers(c, ws, project, state, approving=True):
         return None
     ctx = _exporter_context(c, workspace, arrived["document"])
-    return _approve(ctx, project, "plan", {"plan_id": str(plan["id"])})
+    approval = _approve(ctx, project, "plan", {"plan_id": str(plan["id"])})
+    projects.refresh_state(c, ws, project)
+    return approval
 
 
 def export_summary(c, ws, project):
