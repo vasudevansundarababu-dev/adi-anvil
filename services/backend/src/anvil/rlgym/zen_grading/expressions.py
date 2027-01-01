@@ -22,7 +22,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 
 from anvil.rlgym.common import GymError
-from anvil.rlgym.plugins import runner
+from anvil.rlgym.plugins import offline_session, runner
 
 RUNNER = """
 import json
@@ -70,7 +70,7 @@ def zen_expressions(invoke=None, batch=200, *, manifest=None):
     from anvil.rlgym.catalog import rule_studio_zen
 
     manifest = manifest if manifest is not None else rule_studio_zen.engine()
-    command = runner.docker_args({**manifest, "entrypoint": ["python", "-c", RUNNER]})
+    manifest = {**manifest, "entrypoint": ["python", "-c", RUNNER]}
     budget = remaining = None
 
     def available(deadline):
@@ -85,9 +85,9 @@ def zen_expressions(invoke=None, batch=200, *, manifest=None):
         timeout = available(deadline)
         try:
             if invoke is None:
-                code, stdout, _ = runner._docker(command, payload, timeout, timeout_grace=0)
+                code, stdout, _ = offline_session.run(manifest, payload, timeout, timeout_grace=0)
             else:
-                code, stdout, _ = invoke(command, payload, timeout)
+                code, stdout, _ = invoke(runner.docker_args(manifest), payload, timeout)
         except subprocess.TimeoutExpired as error:
             available(deadline)
             raise GymError("CONTENT_BLOCKED", "The offline ZEN expression batch timed out.") from error
