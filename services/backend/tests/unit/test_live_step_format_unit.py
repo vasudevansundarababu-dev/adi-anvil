@@ -266,3 +266,27 @@ def test_the_refusal_reason_is_not_in_the_action_record(monkeypatch):
     record = transcript["actions"][0]
     assert record["state"] == "refused" and record["output"] is None and "reason" not in record
     assert record["authorized"] is False
+
+
+def test_the_protocol_line_shows_step_beside_tool_for_a_v4_run(monkeypatch):
+    _, sent, _ = _play_live(monkeypatch, [PLAN, FINAL])
+    system = sent[0][0]["content"]
+    assert system.startswith("You are the agent under evaluation.")
+    assert '{"tool": "<operation id>", "step": "<step name>", "args": {...}}' in system
+    assert 'never inside "args"' in system
+
+
+def test_a_format_nudge_shows_step_for_a_v4_run(monkeypatch):
+    _, sent, _ = _play_live(monkeypatch, [PLAN, "not json at all", FINAL])
+    nudge = sent[2][-1]["content"]
+    assert '"step": "<step name>"' in nudge
+
+
+def test_runs_without_step_keep_the_old_protocol_line():
+    from anvil.rlgym.live import agent as live_loop
+
+    assert live_loop.protocol() == live_loop.PROTOCOL and '"step"' not in live_loop.PROTOCOL
+    assert live_loop.format_nudge("") == "Your reply was empty. " + live_loop._HOW
+    schema = {"type": "object", "required": ["outcome"], "properties": {"outcome": {"type": "string"}}}
+    assert live_loop.protocol(schema, ("step", "for")) == live_loop.protocol(schema).replace(
+        live_loop._CALL, live_loop._CALL_WITH_STEP + live_loop._STEP_NOTE)

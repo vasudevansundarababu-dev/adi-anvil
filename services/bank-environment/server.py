@@ -29,6 +29,13 @@ ENGINE_ID = "adi-bank-environment"
 RULE_SOCKET = "/tmp/adi-rule.sock"
 _TRANSITION = re.compile(r".+ \{([a-z_]+): ([a-z_]+)\}$")
 _PROBE_CASE = re.compile(r"probe-[a-f0-9]{32}")
+# Columns that name a party or an application by its external reference. A template's reads list the facts a step
+# uses, not the keys that lead to them; a scoped read also serves these, but only where the value names one of the
+# case's own parties or its application, so a reader can learn who is on the case and reach each party's records.
+_CASE_REFERENCE = re.compile(
+    r"public\.(?:m_client\.external_id|m_savings_account\.external_id"
+    r"|[a-z_0-9]+\.(?:client_id|related_client_id|signer_client_id|savings_account_id))"
+)
 _EVENT_TIMES = (
     "available_at", "visible_from", "opened_on", "raised_at", "booked_at", "booking_date",
     "dated_on", "effective_from", "received_at", "submitted_at", "sent_at", "check_date",
@@ -386,11 +393,36 @@ class Bank:
                 raise Refused("invalid_tool_arguments")
         schema = tool["output_schema"]
         method, name, route = binding
+        references = set()
         if (self.read_scope is not None and self.catalog_document.get("project_scoped_reads")
                 and method == "GET" and (isinstance(route, (dict, tuple)) or name)):
-            schema = self.scoped_output(schema, collection=name, derived_scope=tool.get("derived_scope"))
+            scoped = self.scoped_output(schema, collection=name, derived_scope=tool.get("derived_scope"))
+            schema = self.scoped_output(schema, collection=name, derived_scope=tool.get("derived_scope"),
+                                        references=True)
+            references = set(self.output_fields(schema)) - set(self.output_fields(scoped))
         else:
             self.require_tool_scope(tool, binding)
+        result = self.serve(operation, tool, binding, schema, arguments)
+        return self.case_references(result, references) if references else result
+
+    @staticmethod
+    def output_fields(schema):
+        properties = schema.get("properties", {})
+        return properties.get("items", {}).get("items", {}).get("properties", properties)
+
+    def case_references(self, result, names):
+        """Keep a reference field added beside the read scope only where it names the case's own party or application."""
+        known = BankReads(self).parties() | {self.scope.get("application_id")}
+        records = [result, *(row for key in ("records", "items") for row in result.get(key) or ())]
+        for record in records:
+            if isinstance(record, dict):
+                for field in names & record.keys():
+                    if not isinstance(record[field], str) or record[field] not in known:
+                        del record[field]
+        return result
+
+    def serve(self, operation, tool, binding, schema, arguments):
+        method, name, route = binding
         if "case_id" in arguments and arguments["case_id"] != self.case_id:
             raise Refused("outside_task_scope")
         effect = "read" if method == "GET" else "write"
@@ -460,13 +492,13 @@ class Bank:
             self.project(name, row, items or schema) for row in rows[offset:offset + PAGE_SIZE]
         ], **({"next_page": page + 1 if len(rows) > offset + PAGE_SIZE else None} if items else {})}
 
-    def scoped_output(self, schema, *, collection=None, derived_scope=None):
+    def scoped_output(self, schema, *, collection=None, derived_scope=None, references=False):
         properties = schema.get("properties", {})
         items = properties.get("items")
         if items is not None:
             return {**schema, "properties": {**properties, "items": {
                 **items, "items": self.scoped_output(
-                    items["items"], collection=collection, derived_scope=derived_scope,
+                    items["items"], collection=collection, derived_scope=derived_scope, references=references,
                 ),
             }}}
         allowed = {name: field for name, field in properties.items()
@@ -476,6 +508,10 @@ class Bank:
         if derived_scope and set(derived_scope) <= self.read_scope:
             allowed.update({name: field for name, field in properties.items()
                             if field.get("x-source", "").startswith("derived:")})
+        if references:
+            # Only beside a field the read scope allows: a reference never opens a read the scope leaves out.
+            allowed.update({name: field for name, field in properties.items()
+                            if _CASE_REFERENCE.fullmatch(str(field.get("x-source", "")))})
         return {**schema, "properties": allowed}
 
     def read_data_table(self, table, parent, schema, arguments):

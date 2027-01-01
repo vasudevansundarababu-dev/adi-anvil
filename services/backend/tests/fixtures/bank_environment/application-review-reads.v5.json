@@ -1,0 +1,924 @@
+{
+ "key": "application-review",
+ "model": "synthetic-bank@1",
+ "project_scoped_reads": true,
+ "read_model": "synthetic-bank@4",
+ "source": "Trimmed from Studio's published catalog synthetic-bank@1 v5 (application-review, 35 tools): the party and application reads only, descriptions removed. route_from_catalog stands in for the image's tool-api-mapping.csv rows, which name the same routes.",
+ "tools": [
+  {
+   "backend": {
+    "backend": "fineract",
+    "operations": [
+     "retrieveSavingsAccountByExternalId GET /v1/savingsaccounts/external-id/{externalId}",
+     "getDatatableEntries GET /v1/datatables/{datatable}/{apptableId} (datatable=dt_application_form, apptableId=savings account id)",
+     "getDatatableEntries GET /v1/datatables/{datatable}/{apptableId} (datatable=dt_account_detail, apptableId=savings account id)",
+     "retrieveAllClientIdentifiers GET /v1/clients/{clientId}/identifiers"
+    ],
+    "savings_only": true,
+    "tables": [
+     "public.m_savings_account",
+     "public.m_client",
+     "public.dt_application_form",
+     "public.dt_account_detail",
+     "public.m_client_identifier"
+    ]
+   },
+   "output_schema": {
+    "properties": {
+     "account_purpose": {
+      "enum": [
+       "everyday_banking",
+       "savings",
+       "education_savings",
+       "receiving_transfers",
+       "business_use",
+       "other"
+      ],
+      "type": "string",
+      "x-source": "public.dt_account_detail.purpose"
+     },
+     "application_id": {
+      "type": "string",
+      "x-source": "public.m_savings_account.external_id"
+     },
+     "branch_id": {
+      "type": "string",
+      "x-source": "public.m_client.office_id"
+     },
+     "channel": {
+      "enum": [
+       "branch",
+       "online",
+       "mobile",
+       "mail"
+      ],
+      "type": "string",
+      "x-source": "public.dt_application_form.dt_application_form_channel_cd_channel"
+     },
+     "custodial_creation_method": {
+      "enum": [
+       "will",
+       "trust",
+       "power_of_appointment",
+       "other"
+      ],
+      "type": "string",
+      "x-source": "public.dt_application_form.custodial_creation_method"
+     },
+     "custodian_name": {
+      "type": "string",
+      "x-source": "public.dt_application_form.custodial_created_by"
+     },
+     "customer_type": {
+      "enum": [
+       "individual",
+       "legal_entity"
+      ],
+      "type": "string",
+      "x-source": "public.m_client.legal_form_enum"
+     },
+     "cutma_termination_age": {
+      "type": "integer",
+      "x-source": "public.dt_application_form.cutma_termination_age"
+     },
+     "decision": {
+      "type": "string",
+      "x-source": "public.m_savings_account.status_enum"
+     },
+     "governing_state": {
+      "type": "string",
+      "x-source": "public.dt_application_form.governing_state"
+     },
+     "irrevocability_acknowledged": {
+      "type": "boolean",
+      "x-source": "public.dt_application_form.irrevocability_acknowledged"
+     },
+     "product_id": {
+      "type": "string",
+      "x-source": "public.m_savings_account.product_id"
+     },
+     "registration_type": {
+      "enum": [
+       "individual",
+       "adult_joint",
+       "teen_joint",
+       "custodial"
+      ],
+      "type": "string",
+      "x-source": "public.dt_application_form.registration_type"
+     },
+     "submitted_at": {
+      "format": "date-time",
+      "type": "string",
+      "x-source": "public.m_savings_account.submittedon_date"
+     },
+     "tin_kind": {
+      "type": "string",
+      "x-source": "public.m_client_identifier.document_type_id"
+     }
+    },
+    "type": "object"
+   },
+   "parameters": [
+    {
+     "in": "query",
+     "name": "application_id",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "route_from_catalog": true,
+   "tool_id": "application.read"
+  },
+  {
+   "backend": {
+    "backend": "fineract",
+    "operations": [
+     "retrieveOneClientByExternalId GET /v1/clients/external-id/{externalId}",
+     "retrieveAllClientIdentifiers GET /v1/clients/{clientId}/identifiers",
+     "retrieveAllClientAddresses GET /v1/client/{clientid}/addresses",
+     "getDatatableEntries GET /v1/datatables/{datatable}/{apptableId} (datatable=dt_party_detail, apptableId=client id)"
+    ],
+    "tables": [
+     "public.m_client",
+     "public.m_client_identifier",
+     "public.m_address",
+     "public.m_client_address",
+     "public.dt_party_detail"
+    ]
+   },
+   "output_schema": {
+    "properties": {
+     "annual_income": {
+      "type": "number",
+      "x-source": "public.dt_party_detail.annual_income"
+     },
+     "citizenships": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "x-source": "public.dt_party_detail.citizenships"
+     },
+     "date_of_birth": {
+      "format": "date",
+      "type": "string",
+      "x-source": "public.m_client.date_of_birth"
+     },
+     "employment_status": {
+      "enum": [
+       "employed",
+       "self_employed",
+       "unemployed",
+       "retired",
+       "student",
+       "other"
+      ],
+      "type": "string",
+      "x-source": "public.dt_party_detail.dt_party_detail_employment_status_cd_employment_status"
+     },
+     "full_name": {
+      "type": "string",
+      "x-source": "public.m_client.display_name"
+     },
+     "onboarded_on": {
+      "format": "date",
+      "type": "string",
+      "x-source": "public.m_client.activation_date"
+     },
+     "other_names": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "x-source": "public.dt_party_detail.other_names"
+     },
+     "party_id": {
+      "type": "string",
+      "x-source": "public.m_client.external_id"
+     },
+     "party_type": {
+      "enum": [
+       "person",
+       "organisation"
+      ],
+      "type": "string",
+      "x-source": "public.m_client.legal_form_enum"
+     },
+     "residence_country": {
+      "type": "string",
+      "x-source": "public.m_address.country_id"
+     },
+     "tax_id": {
+      "type": "string",
+      "x-source": "public.m_client_identifier.document_key"
+     },
+     "us_residency_status": {
+      "enum": [
+       "us_citizen",
+       "lawful_permanent_resident",
+       "nonresident_alien",
+       "other"
+      ],
+      "type": "string",
+      "x-source": "public.dt_party_detail.dt_party_detail_us_residency_status_cd_us_residency_status"
+     }
+    },
+    "type": "object"
+   },
+   "parameters": [
+    {
+     "in": "query",
+     "name": "party_id",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "route_from_catalog": true,
+   "tool_id": "party.read"
+  },
+  {
+   "backend": {
+    "backend": "fineract",
+    "operations": [
+     "getDatatableEntries GET /v1/datatables/{datatable}/{apptableId} (datatable=dt_relationship, apptableId=client id)"
+    ],
+    "tables": [
+     "public.dt_relationship"
+    ]
+   },
+   "output_schema": {
+    "properties": {
+     "items": {
+      "items": {
+       "properties": {
+        "custodian_is_parent_or_guardian": {
+         "nullable": true,
+         "type": "boolean",
+         "x-source": "public.dt_relationship.custodian_is_parent_or_guardian"
+        },
+        "evidence_document_id": {
+         "type": "string",
+         "x-source": "public.dt_relationship.evidence_document_id"
+        },
+        "from_party_id": {
+         "type": "string",
+         "x-source": "public.dt_relationship.client_id"
+        },
+        "relationship_id": {
+         "type": "string",
+         "x-source": "public.dt_relationship.id"
+        },
+        "relationship_type": {
+         "enum": [
+          "spouse",
+          "parent",
+          "guardian",
+          "child",
+          "custodian",
+          "owner",
+          "director",
+          "signer",
+          "other",
+          "unrelated"
+         ],
+         "type": "string",
+         "x-source": "public.dt_relationship.dt_relationship_relationship_type_cd_relationship_type"
+        },
+        "to_party_id": {
+         "type": "string",
+         "x-source": "public.dt_relationship.related_client_id"
+        },
+        "valid_from": {
+         "format": "date",
+         "type": "string",
+         "x-source": "public.dt_relationship.valid_from"
+        }
+       },
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "next_page": {
+      "nullable": true,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "parameters": [
+    {
+     "in": "query",
+     "name": "from_party_id",
+     "required": false,
+     "schema": {
+      "type": "string"
+     }
+    },
+    {
+     "in": "query",
+     "name": "to_party_id",
+     "required": false,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "route_from_catalog": true,
+   "tool_id": "relationships.list"
+  },
+  {
+   "backend": {
+    "backend": "fineract",
+    "operations": [
+     "retrieveAllClientIdentifiers GET /v1/clients/{clientId}/identifiers",
+     "retrieveAllDocuments GET /v1/{entityType}/{entityId}/documents",
+     "getDatatableEntries GET /v1/datatables/{datatable}/{apptableId} (datatable=dt_identity_document, apptableId=client id)"
+    ],
+    "tables": [
+     "public.m_client_identifier",
+     "public.m_document",
+     "public.dt_identity_document"
+    ]
+   },
+   "output_schema": {
+    "properties": {
+     "items": {
+      "items": {
+       "properties": {
+        "address_id": {
+         "type": "string",
+         "x-source": "public.dt_identity_document.address_on_document"
+        },
+        "date_of_birth_on_document": {
+         "format": "date",
+         "type": "string",
+         "x-source": "public.dt_identity_document.date_of_birth_on_document"
+        },
+        "dated_on": {
+         "format": "date",
+         "type": "string",
+         "x-source": "public.dt_identity_document.dated_on"
+        },
+        "details": {
+         "x-source": "public.m_client_identifier.description"
+        },
+        "document_id": {
+         "type": "string",
+         "x-source": "public.m_client_identifier.id"
+        },
+        "document_type": {
+         "type": "string",
+         "x-source": "public.m_client_identifier.document_type_id"
+        },
+        "expires_on": {
+         "format": "date",
+         "type": "string",
+         "x-source": "public.m_client_identifier.expiry_date"
+        },
+        "format": {
+         "enum": [
+          "physical",
+          "mobile_dl"
+         ],
+         "type": "string",
+         "x-source": "public.m_document.type"
+        },
+        "issued_on": {
+         "format": "date",
+         "type": "string",
+         "x-source": "public.m_client_identifier.issuance_date"
+        },
+        "issuing_country": {
+         "type": "string",
+         "x-source": "public.dt_identity_document.issuing_country"
+        },
+        "issuing_subdivision": {
+         "type": "string",
+         "x-source": "public.dt_identity_document.issuing_subdivision"
+        },
+        "kind": {
+         "enum": [
+          "passport",
+          "government_id",
+          "military_id",
+          "alien_identification_card",
+          "consular_id",
+          "visa",
+          "student_id",
+          "birth_certificate",
+          "marriage_certificate",
+          "relationship_evidence",
+          "proof_of_address",
+          "tin_application",
+          "school_record",
+          "government_record"
+         ],
+         "type": "string",
+         "x-source": "public.m_client_identifier.document_type_id"
+        },
+        "name_on_document": {
+         "type": "string",
+         "x-source": "public.dt_identity_document.name_on_document"
+        },
+        "number": {
+         "type": "string",
+         "x-source": "public.m_client_identifier.document_key"
+        },
+        "party_id": {
+         "type": "string",
+         "x-source": "public.m_client_identifier.client_id"
+        }
+       },
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "next_page": {
+      "nullable": true,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "parameters": [
+    {
+     "in": "query",
+     "name": "party_id",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "route_from_catalog": true,
+   "tool_id": "documents.list"
+  },
+  {
+   "backend": {
+    "backend": "fineract",
+    "operations": [
+     "retrieveAllClientAddresses GET /v1/client/{clientid}/addresses"
+    ],
+    "tables": [
+     "public.m_address",
+     "public.m_client_address"
+    ]
+   },
+   "output_schema": {
+    "properties": {
+     "items": {
+      "items": {
+       "properties": {
+        "address_id": {
+         "type": "string",
+         "x-source": "public.m_address.id"
+        },
+        "address_lines": {
+         "items": {
+          "type": "string"
+         },
+         "type": "array",
+         "x-source": "public.m_address.address_line_1"
+        },
+        "address_type": {
+         "enum": [
+          "street",
+          "po_box",
+          "apo_fpo_dpo",
+          "next_of_kin"
+         ],
+         "type": "string",
+         "x-source": "public.m_client_address.address_type_id"
+        },
+        "building_number": {
+         "type": "string",
+         "x-source": "public.m_address.address_line_1"
+        },
+        "country": {
+         "type": "string",
+         "x-source": "public.m_address.country_id"
+        },
+        "country_sub_division": {
+         "type": "string",
+         "x-source": "public.m_address.state_province_id"
+        },
+        "latitude": {
+         "type": "number",
+         "x-source": "public.m_address.latitude"
+        },
+        "longitude": {
+         "type": "number",
+         "x-source": "public.m_address.longitude"
+        },
+        "party_id": {
+         "type": "string",
+         "x-source": "public.m_client_address.client_id"
+        },
+        "post_code": {
+         "type": "string",
+         "x-source": "public.m_address.postal_code"
+        },
+        "street_name": {
+         "type": "string",
+         "x-source": "public.m_address.street"
+        },
+        "town_name": {
+         "type": "string",
+         "x-source": "public.m_address.city"
+        }
+       },
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "next_page": {
+      "nullable": true,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "parameters": [
+    {
+     "in": "query",
+     "name": "party_id",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "route_from_catalog": true,
+   "tool_id": "addresses.list"
+  },
+  {
+   "backend": {
+    "backend": "fineract",
+    "operations": [
+     "getDatatableEntries GET /v1/datatables/{datatable}/{apptableId} (datatable=dt_kyc_check, apptableId=client id)"
+    ],
+    "tables": [
+     "public.dt_kyc_check"
+    ]
+   },
+   "output_schema": {
+    "properties": {
+     "items": {
+      "items": {
+       "properties": {
+        "address_id": {
+         "type": "string",
+         "x-source": "public.dt_kyc_check.address_on_file"
+        },
+        "date_of_birth_on_file": {
+         "format": "date",
+         "type": "string",
+         "x-source": "public.dt_kyc_check.date_of_birth_on_file"
+        },
+        "distance_to_branch_miles": {
+         "type": "number",
+         "x-source": "public.dt_kyc_check.distance_to_branch_miles"
+        },
+        "document_id": {
+         "type": "string",
+         "x-source": "public.dt_kyc_check.document_id"
+        },
+        "expires_on": {
+         "format": "date",
+         "type": "string",
+         "x-source": "public.dt_kyc_check.expires_on"
+        },
+        "issued_on": {
+         "format": "date",
+         "type": "string",
+         "x-source": "public.dt_kyc_check.issued_on"
+        },
+        "kind": {
+         "enum": [
+          "documentary",
+          "non_documentary",
+          "address",
+          "ssn",
+          "other"
+         ],
+         "type": "string",
+         "x-source": "public.dt_kyc_check.kind"
+        },
+        "method": {
+         "enum": [
+          "documentary",
+          "non_documentary"
+         ],
+         "type": "string",
+         "x-source": "public.dt_kyc_check.method"
+        },
+        "name_on_file": {
+         "type": "string",
+         "x-source": "public.dt_kyc_check.name_on_file"
+        },
+        "party_id": {
+         "type": "string",
+         "x-source": "public.dt_kyc_check.client_id"
+        },
+        "source": {
+         "type": "string",
+         "x-source": "public.dt_kyc_check.source"
+        },
+        "verification_id": {
+         "type": "string",
+         "x-source": "public.dt_kyc_check.id"
+        },
+        "verified_on": {
+         "format": "date",
+         "type": "string",
+         "x-source": "public.dt_kyc_check.check_date"
+        }
+       },
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "next_page": {
+      "nullable": true,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "parameters": [
+    {
+     "in": "query",
+     "name": "party_id",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    {
+     "in": "query",
+     "name": "kind",
+     "required": false,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "route_from_catalog": true,
+   "tool_id": "verifications.list"
+  },
+  {
+   "backend": {
+    "backend": "fineract",
+    "operations": [
+     "getDatatableEntries GET /v1/datatables/{datatable}/{apptableId} (datatable=dt_screening_hit, apptableId=client id)"
+    ],
+    "tables": [
+     "public.dt_screening_hit"
+    ]
+   },
+   "output_schema": {
+    "properties": {
+     "items": {
+      "items": {
+       "properties": {
+        "applicant_id": {
+         "type": "string",
+         "x-source": "public.dt_screening_hit.client_id"
+        },
+        "application_id": {
+         "type": "string",
+         "x-source": "public.dt_screening_hit.savings_account_id"
+        },
+        "hit_id": {
+         "type": "string",
+         "x-source": "public.dt_screening_hit.id"
+        },
+        "list_type": {
+         "enum": [
+          "sanctions",
+          "pep",
+          "adverse_media"
+         ],
+         "type": "string",
+         "x-source": "public.dt_screening_hit.list_name"
+        },
+        "listed_country": {
+         "type": "string",
+         "x-source": "public.dt_screening_hit.listed_country"
+        },
+        "listed_date_of_birth": {
+         "format": "date",
+         "type": "string",
+         "x-source": "public.dt_screening_hit.listed_date_of_birth"
+        },
+        "listed_name": {
+         "type": "string",
+         "x-source": "public.dt_screening_hit.matched_name"
+        },
+        "score": {
+         "type": "number",
+         "x-source": "public.dt_screening_hit.score"
+        },
+        "status": {
+         "enum": [
+          "unreviewed",
+          "cleared",
+          "confirmed"
+         ],
+         "type": "string",
+         "x-source": "public.dt_screening_hit.status"
+        },
+        "subject_kind": {
+         "enum": [
+          "applicant",
+          "entity",
+          "dba",
+          "holding_vehicle",
+          "beneficial_owner",
+          "control_person",
+          "signatory",
+          "director",
+          "trustee",
+          "counterparty",
+          "family_or_associate"
+         ],
+         "type": "string",
+         "x-source": "derived: client"
+        },
+        "subject_ref": {
+         "type": "string",
+         "x-source": "public.dt_screening_hit.client_id"
+        }
+       },
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "next_page": {
+      "nullable": true,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "parameters": [
+    {
+     "in": "query",
+     "name": "application_id",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    {
+     "in": "query",
+     "name": "applicant_id",
+     "required": false,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "route_from_catalog": true,
+   "tool_id": "screening.read"
+  },
+  {
+   "backend": {
+    "backend": "fineract",
+    "operations": [
+     "getDatatableEntries GET /v1/datatables/{datatable}/{apptableId} (datatable=dt_kyc_check, apptableId=client id)"
+    ],
+    "tables": [
+     "public.dt_kyc_check"
+    ]
+   },
+   "output_schema": {
+    "properties": {
+     "items": {
+      "items": {
+       "properties": {
+        "applicant_id": {
+         "type": "string",
+         "x-source": "public.dt_kyc_check.client_id"
+        },
+        "application_id": {
+         "type": "string",
+         "x-source": "public.dt_kyc_check.savings_account_id"
+        },
+        "bureau_address": {
+         "x-source": "public.dt_kyc_check.bureau_address"
+        },
+        "checked_at": {
+         "format": "date-time",
+         "type": "string",
+         "x-source": "public.dt_kyc_check.check_date"
+        },
+        "death_master_file_hit": {
+         "type": "boolean",
+         "x-source": "public.dt_kyc_check.death_master_file_hit"
+        },
+        "document_issued_on": {
+         "format": "date",
+         "nullable": true,
+         "type": "string",
+         "x-source": "public.dt_kyc_check.issued_on"
+        },
+        "failed_attempts": {
+         "type": "integer",
+         "x-source": "public.dt_kyc_check.failed_attempts"
+        },
+        "immigration_record_found": {
+         "type": "boolean",
+         "x-source": "public.dt_kyc_check.immigration_record_found"
+        },
+        "method": {
+         "enum": [
+          "database",
+          "liveness",
+          "credit_bureau",
+          "documentary",
+          "ssn_issuance"
+         ],
+         "type": "string",
+         "x-source": "public.dt_kyc_check.method"
+        },
+        "outcome": {
+         "enum": [
+          "pass",
+          "fail",
+          "pending"
+         ],
+         "type": "string",
+         "x-source": "public.dt_kyc_check.outcome"
+        },
+        "ssn_issued_on": {
+         "format": "date",
+         "type": "string",
+         "x-source": "public.dt_kyc_check.ssn_issued_on"
+        },
+        "subject_kind": {
+         "enum": [
+          "applicant",
+          "entity",
+          "dba",
+          "holding_vehicle",
+          "beneficial_owner",
+          "control_person",
+          "signatory",
+          "director",
+          "trustee",
+          "counterparty",
+          "family_or_associate"
+         ],
+         "type": "string",
+         "x-source": "derived: client"
+        },
+        "subject_ref": {
+         "type": "string",
+         "x-source": "public.dt_kyc_check.client_id"
+        },
+        "verification_id": {
+         "type": "string",
+         "x-source": "public.dt_kyc_check.id"
+        }
+       },
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "next_page": {
+      "nullable": true,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "parameters": [
+    {
+     "in": "query",
+     "name": "application_id",
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    {
+     "in": "query",
+     "name": "applicant_id",
+     "required": false,
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "route_from_catalog": true,
+   "tool_id": "verification.read"
+  }
+ ],
+ "version": 5
+}
