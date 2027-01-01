@@ -553,9 +553,7 @@ def _spec_keys(c, environment_id):
     from anvil.rlgym.catalog import registry
 
     spec = (registry.registration_entry(c, environment_id) or {}).get("spec") or {}
-    return spec, {
-        row["name"]: row["primary_key"] for row in spec.get("schema", {}).get("collections", [])
-    }
+    return spec, grading.collection_keys(spec)
 
 
 def _store(c, ws, run, row, version, result, graded_with, actor_id):

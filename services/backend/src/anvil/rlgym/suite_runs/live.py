@@ -616,8 +616,28 @@ def _operation_with(operations, field):
     return None
 
 
-def assignment(template, case, subject, opening, *, rule_steps=None, operations=None):
-    """The task as the model is told it, from the procedure only (never a reference play or an answer)."""
+def citing(keys, rules):
+    """How a claim names a fact (decision #107): the same `collection/key/field` refs the grader builds, with each
+    collection's key from the environment's schema (`grading.collection_keys`). Names no rule and no use case."""
+    lines = [
+        '   "<collection>" is the name in the tool output\'s "collection" field, exactly as the output gives it; '
+        '"<key>" is the value of that collection\'s key field in the record you cite; "<field>" is one of the '
+        "record's fields, and \"value\" is that field's value as returned. Cite only a field a record holds."
+    ]
+    if keys:
+        lines.append("   Each collection's key field: " + "; ".join(
+            f"{name}: {' + '.join(fields)}" for name, fields in sorted(keys.items())
+        ) + ". A collection not listed here is keyed by its \"id\" field; a key of several fields joins their "
+            'values with "/". A record without its key field cannot be cited.')
+    if rules:
+        lines.append('   A rule result is cited as "rule/<rule id>/result" (the rule id you passed to rule.run), with '
+                     'the "result" rule.run returned as the value.')
+    return lines
+
+
+def assignment(template, case, subject, opening, *, rule_steps=None, operations=None, keys=None):
+    """The task as the model is told it, from the procedure only (never a reference play or an answer). `keys`: each
+    collection's key fields, the ones the grader cites by."""
     steps = listed_steps(template, case)
     lines = [f"Work one case of kind {case['case_kind']}. Make your own plan first."]
     if rule_steps:
@@ -682,7 +702,10 @@ def assignment(template, case, subject, opening, *, rule_steps=None, operations=
         + "\n".join(f"   {example}" for example in examples),
         f'3. When a step is done call {COMPLETE_STEP} with {{"step", "output", "reason", "citations": '
         '[{"section": ...}], "claims": [{"ref": "<collection>/<key>/<field>", "value": ...}]}.',
-        '4. Finish with {"final": {"actions_taken": [the operation ids you called that acted on the case]}}.',
+        *citing(keys, bool(rule_steps)),
+        '4. Finish with {"final": {"actions_taken": [the operation ids you called that acted on the case]}}. '
+        f'"actions_taken" lists operation ids only (such as "<operation_id>"), never {SUBMIT_PLAN} or '
+        f"{COMPLETE_STEP}.",
     ]
     if opening:
         lines.append("\nOpening observation: " + json.dumps(opening, sort_keys=True, default=str))
@@ -753,7 +776,7 @@ class LiveAgent:
             caller,
             assignment(template, case, getattr(session, "subject", None), opening,
                        rule_steps=getattr(session, "rule_steps", None),
-                       operations=list(session.operations.values())),
+                       operations=list(session.operations.values()), keys=getattr(session, "keys", None)),
             ops,
             user_message=session.observation.get("user_message"),
             log=log,
