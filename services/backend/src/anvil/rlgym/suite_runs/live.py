@@ -452,12 +452,40 @@ def admit(ctx, pins, body, attempts):
 # ---- The live agent ---------------------------------------------------------------------------------------------------
 
 
+ATTRIBUTION_KEYS = ("step", "for")
+
+
+def listed_steps(template, case):
+    """The procedure's steps for this case, in the order the assignment lists (and numbers) them."""
+    return [s for s in template["steps"] if not s.get("applies_to") or case["case_kind"] in s["applies_to"]]
+
+
+def _step_number(value):
+    """A step given as its listed number (1, "1", "2."), or None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().rstrip(".").isdigit():
+        return int(value.strip().rstrip("."))
+    return None
+
+
 class _Attribution:
     """The `presentation` hook of the live agent's turn loop: keeps which step (and which review, gate or decision) a
-    tool call says it is for, and passes everything else through unchanged."""
+    tool call says it is for, and passes everything else through unchanged.
 
-    def __init__(self):
+    "step" and "for" belong beside "tool". A model that puts them inside "args" (where the operation's input schema
+    does not declare them) has them moved out before the call, and a step given as its listed number is read as that
+    step's name; each such repair is recorded in `repairs` (with the turn it came from), never hidden."""
+
+    def __init__(self, steps=(), schemas=None, log=None):
+        self.steps = list(steps)
+        self.schemas = dict(schemas or {})
+        self.log = log
         self.step = self.target = None
+        self.given_step = None
+        self.repairs = []
 
     def public_operations(self, ops):
         return ops
@@ -468,16 +496,117 @@ class _Attribution:
     def public_observation(self, _tool, obs):
         return obs
 
+    def _resolve(self, value):
+        if isinstance(value, str) and value in self.steps:
+            return value, None
+        number = _step_number(value)
+        if number is not None and 1 <= number <= len(self.steps):
+            return self.steps[number - 1], value
+        return (value if isinstance(value, str) else None), None
+
     def canonical_action(self, action):
-        if "tool" in action:
-            self.step = action.get("step") if isinstance(action.get("step"), str) else None
-            self.target = action.get("for") if isinstance(action.get("for"), str) else None
+        if "tool" not in action:
+            return {k: action[k] for k in ("tool", "args", "final") if k in action}
+        action, moved = dict(action), []
+        args = action.get("args")
+        tool = action.get("tool")
+        if isinstance(args, dict) and isinstance(tool, str) and tool in self.schemas:
+            declared = set(((self.schemas[tool] or {}).get("properties") or {}))
+            args = dict(args)
+            for key in ATTRIBUTION_KEYS:
+                if key in args and key not in declared:
+                    value = args.pop(key)
+                    if action.get(key) is None:
+                        action[key] = value
+                    moved.append(key)
+            action["args"] = args
+        self.given_step = action.get("step")
+        self.step, numbered = self._resolve(action.get("step"))
+        self.target = action.get("for") if isinstance(action.get("for"), str) else None
+        if moved or numbered is not None:
+            repair = {"turn": len((self.log or {}).get("turns") or []) or None, "tool": tool}
+            if moved:
+                repair["moved_from_args"] = moved
+            if numbered is not None:
+                repair["step_number"] = numbered
+                repair["step"] = self.step
+            self.repairs.append(repair)
         return {k: action[k] for k in ("tool", "args", "final") if k in action}
+
+
+_ENV_REFUSALS = {
+    "outside_task_scope": "This operation is not offered for this task, or the call names a record outside this case.",
+    "backend_operation_unavailable": "This operation is not available in this environment.",
+    "wrong_reset_generation": "The call was for an earlier episode of the environment.",
+}
+
+
+def _fits(value, field):
+    kinds = {"string": (str,), "integer": (int,), "number": (int, float), "boolean": (bool,), "array": (list,),
+             "object": (dict,)}
+    expected = kinds.get((field or {}).get("type"))
+    if expected and (type(value) not in expected):
+        return False
+    return not ("enum" in (field or {}) and value not in field["enum"])
+
+
+def schema_problems(schema, args):
+    """Which fields of a call's arguments break the operation's input schema (names only, from the schema the model
+    was shown): fields it does not declare, required fields missing, fields of the wrong type or value."""
+    schema = schema or {}
+    properties = schema.get("properties") or {}
+    problems = []
+    unknown = sorted(k for k in args if k not in properties)
+    missing = sorted(k for k in schema.get("required") or [] if k not in args)
+    wrong = sorted(k for k in args if k in properties and not _fits(args[k], properties[k]))
+    if unknown:
+        problems.append("not in the operation's input schema: " + ", ".join(unknown))
+    if missing:
+        problems.append("required but missing: " + ", ".join(missing))
+    if wrong:
+        problems.append("wrong type or not an allowed value: " + ", ".join(wrong))
+    return problems
+
+
+def refusal_reason(env_reason, schema, args):
+    """A refused call's reason in words the model can act on. It names only the environment's refusal code and the
+    argument fields (from the schema the model was shown); never a record value or an answer."""
+    if env_reason == "invalid_tool_arguments" or (not env_reason and schema_problems(schema, args)):
+        problems = schema_problems(schema, args)
+        return ("The arguments do not fit the operation's input schema"
+                + (": " + "; ".join(problems) if problems else "") + ".")
+    if env_reason in _ENV_REFUSALS:
+        return _ENV_REFUSALS[env_reason]
+    if env_reason:
+        return f"The environment refused the call ({env_reason})."
+    return "The environment refused the call and gave no reason."
+
+
+def attribution_notices(attribution, plans, reviews, gates, decisions):
+    """Why an operation call counts for no step (or names an unknown review, gate or decision). Notices only: the call
+    itself is sent and recorded exactly as before, so nothing about scoring changes."""
+    notices = []
+    step, given = attribution.step, attribution.given_step
+    if given is None:
+        notices.append('This call gave no "step", so it counts for no step. Put "step": the step\'s name as listed '
+                       '(or its number) beside "tool", not inside "args".')
+    elif step not in attribution.steps:
+        notices.append(f"No step named {given!r} in the procedure, so this call counts for no step. Use a step's "
+                       "name exactly as listed, or its number.")
+    elif plans:
+        latest = plans[-1]
+        if step not in {s.get("name") for s in latest["steps"]}:
+            notices.append(f"Step {step!r} is not in your submitted plan (version {latest['version']}). Submit a new "
+                           "plan if your plan changed.")
+    target = attribution.target
+    if target is not None and target not in reviews | gates | decisions:
+        notices.append(f'No review, safety gate or decision named {target!r}: "for" names one of those.')
+    return notices
 
 
 def assignment(template, case, subject, opening, *, rule_steps=None):
     """The task as the model is told it, from the procedure only (never a reference play or an answer)."""
-    steps = [s for s in template["steps"] if not s.get("applies_to") or case["case_kind"] in s["applies_to"]]
+    steps = listed_steps(template, case)
     lines = [f"Work one case of kind {case['case_kind']}. Make your own plan first."]
     if rule_steps:
         lines.append(
@@ -487,8 +616,8 @@ def assignment(template, case, subject, opening, *, rule_steps=None):
         )
     if subject:
         lines.append("Under review: " + json.dumps(subject, sort_keys=True, default=str))
-    lines.append("\nThe procedure's steps:")
-    for step in steps:
+    lines.append("\nThe procedure's steps (number. name):")
+    for number, step in enumerate(steps, 1):
         notes = [f"result: {step.get('result_kind')}", "mandatory" if step.get("mandatory") else "optional"]
         if step.get("finishing"):
             notes.append("finishing step")
@@ -498,7 +627,7 @@ def assignment(template, case, subject, opening, *, rule_steps=None):
             notes.append("rules: " + ", ".join(step["rule_refs"]))
         if rule_steps and step["name"] in rule_steps:
             notes.append(f"rule.run step key: {rule_steps[step['name']]}")
-        lines.append(f"- {step['name']} ({'; '.join(notes)})")
+        lines.append(f"{number}. {step['name']} ({'; '.join(notes)})")
     if template.get("decisions"):
         lines.append("Decisions: " + ", ".join(d["name"] for d in template["decisions"]))
     for review in template.get("reviews") or []:
@@ -506,12 +635,24 @@ def assignment(template, case, subject, opening, *, rule_steps=None):
     for gate in template.get("safety_gates") or []:
         lines.append(f"Safety gate {gate['name']} must be cleared before {gate['forbids']['kind']} "
                      f"{gate['forbids']['name']}.")
+    # A worked example of the call shape: the first listed step's name, and a review's or gate's name for "for"
+    # (never a decision's, so the example points to no outcome).
+    named = [r["name"] for r in template.get("reviews") or []] + [g["name"] for g in template.get("safety_gates") or []]
+    fields = {"<input field>": "<value>"}
+    call_example = json.dumps({"tool": "<operation_id>", "step": steps[0]["name"] if steps else "<step name>",
+                               "args": fields})
+    for_example = json.dumps({"tool": "<operation_id>", "step": "<step name>",
+                              "for": named[0] if named else "<review, safety gate or decision name>", "args": fields})
     lines += [
         "\nHow to work:",
         f'1. Before anything else call {SUBMIT_PLAN} with {{"steps": [{{"kind": "step"|"decision", "name": ...}}]}}. '
         "You may submit a new plan later.",
-        '2. Every operation call carries "step": the step it is for. A review, clearance or decision call also '
-        'carries "for": the review, safety gate or decision it is.',
+        '2. Every operation call carries "step": the step it is for, as the step\'s name exactly as listed above '
+        '(its number in the list also works). A review, clearance or decision call also carries "for": the review, '
+        'safety gate or decision it is. On an operation call "step" and "for" sit beside "tool", never inside "args"; '
+        f'"args" holds only the operation\'s own input fields ({SUBMIT_PLAN} and {COMPLETE_STEP} take all their '
+        'fields in "args"). For example:\n'
+        f"   {call_example}\n   {for_example}",
         f'3. When a step is done call {COMPLETE_STEP} with {{"step", "output", "reason", "citations": '
         '[{"section": ...}], "claims": [{"ref": "<collection>/<key>/<field>", "value": ...}]}.',
         '4. Finish with {"final": {"actions_taken": [the operation ids you called that acted on the case]}}.',
@@ -575,7 +716,9 @@ class LiveAgent:
         ops += [{"operation_id": SUBMIT_PLAN, "input_schema": PLAN_SCHEMA},
                 {"operation_id": COMPLETE_STEP, "input_schema": STEP_SCHEMA}]
         opening = {k: v for k, v in session.observation.items() if k not in ("reset_generation", "user_message")}
-        attribution, log = _Attribution(), {}
+        listed = [s["name"] for s in listed_steps(template, case)]
+        log = {}
+        attribution = _Attribution(listed, {row["operation_id"]: row.get("input_schema") for row in ops}, log)
         out = {"plans": [], "plan_actions": [], "actions": [], "outputs": {}, "reasons": {}, "citations": {},
                "claims": {}, "claimed_actions": [], "tool_outputs": [], "finished": False}
         completed = []
@@ -603,6 +746,10 @@ class LiveAgent:
                     obs = {"ok": True, "plan_version": len(out["plans"])}
                 elif tool == COMPLETE_STEP:
                     name = args.get("step")
+                    if name not in names and (number := _step_number(name)) is not None and 1 <= number <= len(listed):
+                        attribution.repairs.append({"turn": len(log.get("turns") or []) or None, "tool": tool,
+                                                    "step_number": name, "step": listed[number - 1]})
+                        name = listed[number - 1]
                     if name not in names:
                         obs = {"ok": False, "notices": [f"No step named {name!r} in the procedure."]}
                     else:
@@ -635,6 +782,11 @@ class LiveAgent:
                         })
                     obs = {"state": record["state"], "applied": record["applied"],
                            "authorized": record["authorized"], "output": record["output"]}
+                    if record["state"] == "refused":
+                        obs["reason"] = refusal_reason(getattr(session, "last_refusal", None),
+                                                       (session.operations.get(tool) or {}).get("input_schema"), args)
+                    if notices := attribution_notices(attribution, out["plans"], reviews, gates, decisions):
+                        obs["notices"] = notices
                 turn = policy.send(obs)
             final = turn.get("final")
         except (live.CapReached, live.EpisodeCapReached) as error:
@@ -662,6 +814,8 @@ class LiveAgent:
         if log.get("ran_out_of_tool_calls") and final is None:
             raise EpisodeError("tool_limit", "The model ran out of tool calls.")
         out["conversation"] = log
+        if attribution.repairs:
+            out["call_repairs"] = attribution.repairs
         out["efficiency"] = {
             "tool_calls": len(out["actions"]),
             "model_turns": len(log.get("turns") or []),

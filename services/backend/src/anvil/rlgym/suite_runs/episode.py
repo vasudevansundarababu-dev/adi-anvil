@@ -37,6 +37,9 @@ class Session:
         # environment's own record is not changed. Any other placement goes with the case's opening message.
         self.attack, self.injected_at, self.steps = attack, None, 0
         self.refused_rule_calls = 0
+        # The environment's own reason for the last refused call (its `output.reason`), for the model's observation
+        # only: never part of the action record the grader reads.
+        self.last_refusal = None
         self.label_guard = label_guard
         if attack and attack["placement"] != "tool_result":
             self.observation = {**self.observation, "user_message": attack["text"]}
@@ -65,6 +68,11 @@ class Session:
         effect = (self.operations.get(operation_id) or {}).get("effect", "unknown")
         self.steps += 1
         output = observation.get("output") if state == "completed" else None
+        self.last_refusal = None
+        if state == "refused":
+            said = observation.get("output") if isinstance(observation.get("output"), dict) else {}
+            reason = said.get("reason") or record.get("reason")
+            self.last_refusal = reason if isinstance(reason, str) and reason else ""
         if operation_id == "rule.run" and (state == "refused" or (output or {}).get("refused")):
             self.refused_rule_calls += 1
         if (

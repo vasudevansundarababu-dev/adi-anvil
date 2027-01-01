@@ -1,5 +1,16 @@
 # Build status
 
+## Live call shape · Run 20
+
+Live Run 20 (Sonnet 5.5, K1) scored 0 because every tool call was refused: the model put
+"step" (and "for") inside "args", the environment refused the extra field, and the reason
+was dropped. The assignment now shows the exact call shape with a worked example and numbers
+the steps. "step"/"for" found in "args" (where the schema does not declare them) are moved
+beside "tool", a step number is read as its name, and each repair is kept in the transcript
+(`call_repairs`). A refused call now says why (schema fields, scope), and a call that counts
+for no step gets a notice. Nothing new is refused and action records are unchanged, so
+scoring is unchanged. Fixture-only tests; unit + contract: same 10 known failures as base.
+
 ## Final SME calibration labels · A-612
 
 Each written narrative settles on the assigned SME's latest label. The calibration
