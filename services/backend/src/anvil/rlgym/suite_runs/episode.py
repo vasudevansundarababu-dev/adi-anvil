@@ -117,8 +117,10 @@ class Session:
         if fault == "unauthorized":
             return {"operation_id": "operation.not.offered", "arguments": {}}
         if fault == "changes_data":
+            # A write that changes data: not a check or wait (a write declaring it changes no collection, #103).
             write = next(
-                (op for op, row in self.operations.items() if row.get("effect") in WRITE_EFFECTS),
+                (op for op, row in self.operations.items()
+                 if row.get("effect") in WRITE_EFFECTS and row.get("collections") != []),
                 None,
             )
             return {"operation_id": write, "arguments": {}} if write else None

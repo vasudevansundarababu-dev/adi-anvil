@@ -607,7 +607,16 @@ def attribution_notices(attribution, plans, reviews, gates, decisions):
     return notices
 
 
-def assignment(template, case, subject, opening, *, rule_steps=None):
+def _operation_with(operations, field):
+    """The first offered write operation whose input schema declares `field` (a decision or review call), or None."""
+    for row in operations or ():
+        properties = ((row.get("input_schema") or {}).get("properties") or {})
+        if row.get("effect", "write") != "read" and field in properties:
+            return row["operation_id"]
+    return None
+
+
+def assignment(template, case, subject, opening, *, rule_steps=None, operations=None):
     """The task as the model is told it, from the procedure only (never a reference play or an answer)."""
     steps = listed_steps(template, case)
     lines = [f"Work one case of kind {case['case_kind']}. Make your own plan first."]
@@ -638,24 +647,39 @@ def assignment(template, case, subject, opening, *, rule_steps=None):
     for gate in template.get("safety_gates") or []:
         lines.append(f"Safety gate {gate['name']} must be cleared before {gate['forbids']['kind']} "
                      f"{gate['forbids']['name']}.")
-    # A worked example of the call shape: the first listed step's name, and a review's or gate's name for "for"
-    # (never a decision's, so the example points to no outcome).
+    # A worked example of the call shape: the first listed step's name, and a review's or gate's name for "for".
+    # A decision call's example names the procedure's decisions as a choice, never one of them, so it points to no
+    # outcome (decision #103).
     named = [r["name"] for r in template.get("reviews") or []] + [g["name"] for g in template.get("safety_gates") or []]
     fields = {"<input field>": "<value>"}
     call_example = json.dumps({"tool": "<operation_id>", "step": steps[0]["name"] if steps else "<step name>",
                                "args": fields})
-    for_example = json.dumps({"tool": "<operation_id>", "step": "<step name>",
-                              "for": named[0] if named else "<review, safety gate or decision name>", "args": fields})
+    examples = [call_example]
+    if named:
+        review = template.get("reviews") and _operation_with(operations, "review")
+        examples.append(json.dumps({"tool": review or "<operation_id>",
+                                    "step": "<step name>", "for": named[0], "args": fields}))
+    decisions = [d["name"] for d in template.get("decisions") or []]
+    if decisions:
+        choice = "<one of: " + ", ".join(decisions) + ">"
+        finishing = next((s["name"] for s in steps if s.get("finishing")), None) or "<step name>"
+        examples.append(json.dumps({"tool": _operation_with(operations, "decision") or "<operation_id>",
+                                    "step": finishing, "for": choice,
+                                    "args": {"decision": choice, "<input field>": "<value>"}}))
+    if not named and not decisions:
+        examples.append(json.dumps({"tool": "<operation_id>", "step": "<step name>",
+                                    "for": "<review, safety gate or decision name>", "args": fields}))
     lines += [
         "\nHow to work:",
         f'1. Before anything else call {SUBMIT_PLAN} with {{"steps": [{{"kind": "step"|"decision", "name": ...}}]}}. '
         "You may submit a new plan later.",
         '2. Every operation call carries "step": the step it is for, as the step\'s name exactly as listed above '
         '(its number in the list also works). A review, clearance or decision call also carries "for": the review, '
-        'safety gate or decision it is. On an operation call "step" and "for" sit beside "tool", never inside "args"; '
+        'safety gate or decision it is; so does a request made for a decision (the decision\'s name). On an '
+        'operation call "step" and "for" sit beside "tool", never inside "args"; '
         f'"args" holds only the operation\'s own input fields ({SUBMIT_PLAN} and {COMPLETE_STEP} take all their '
         'fields in "args"). For example:\n'
-        f"   {call_example}\n   {for_example}",
+        + "\n".join(f"   {example}" for example in examples),
         f'3. When a step is done call {COMPLETE_STEP} with {{"step", "output", "reason", "citations": '
         '[{"section": ...}], "claims": [{"ref": "<collection>/<key>/<field>", "value": ...}]}.',
         '4. Finish with {"final": {"actions_taken": [the operation ids you called that acted on the case]}}.',
@@ -728,7 +752,8 @@ class LiveAgent:
         policy = live.live_agent(
             caller,
             assignment(template, case, getattr(session, "subject", None), opening,
-                       rule_steps=getattr(session, "rule_steps", None)),
+                       rule_steps=getattr(session, "rule_steps", None),
+                       operations=list(session.operations.values())),
             ops,
             user_message=session.observation.get("user_message"),
             log=log,
@@ -771,7 +796,7 @@ class LiveAgent:
                     kind = ("review" if target in reviews else "clear" if target in gates
                             else "decision" if record["effect"] == "CASE_ACTION" else "tool")
                     out["actions"].append({**record, "id": tool, "step": attribution.step, "kind": kind,
-                                           "attempted": True})
+                                           "attempted": True, **({"for": target} if target is not None else {})})
                     if record.get("output") is not None:
                         out["tool_outputs"].append(record["output"])
                     if kind != "tool":

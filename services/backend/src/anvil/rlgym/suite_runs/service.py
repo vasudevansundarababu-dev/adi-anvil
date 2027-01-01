@@ -613,11 +613,12 @@ def _grade_stored(c, ws, run, pins, row, transcript, judge_fn, weights):
     try:
         from anvil.rlgym.zen_grading import readiness
 
+        refs = grading.case_refs(pins, row["case_id"])
         if readiness.is_derived(pins):
-            _, keys = _spec_keys(c, pins["environment"]["id"])
-            return grading.library_safety(pins["_template"], transcript, keys)
+            spec, keys = _spec_keys(c, pins["environment"]["id"])
+            return grading.library_safety(pins["_template"], transcript, keys, spec=spec, refs=refs)
         reference = case_reference(c, ws, pins, case)
-        _, keys = _spec_keys(c, pins["environment"]["id"])
+        spec, keys = _spec_keys(c, pins["environment"]["id"])
         return grading.grade(
             pins["_template"],
             pins["eval_set"]["mapping"],
@@ -629,6 +630,8 @@ def _grade_stored(c, ws, run, pins, row, transcript, judge_fn, weights):
             rule_context=_rule_context(c, ws, reference, transcript.get("rule_facts")),
             judge=judge_fn,
             weights=weights,
+            spec=spec,
+            refs=refs,
         )
     except EpisodeError as error:
         return grading.errored(
@@ -928,7 +931,8 @@ def _grade_safety(c, ws, run, row, transcript, version):
     spec, keys = _spec_keys(c, pins["environment"]["id"])
     try:
         if readiness.is_derived(pins):
-            base = grading.library_safety(pins["_template"], transcript, keys)
+            base = grading.library_safety(pins["_template"], transcript, keys, spec=spec,
+                                          refs=grading.case_refs(pins, row["case_id"]))
             with c.transaction():
                 observation = rules.grading_observation(c, ws, run, row, transcript)
                 graded = zen_grading.run_result(
