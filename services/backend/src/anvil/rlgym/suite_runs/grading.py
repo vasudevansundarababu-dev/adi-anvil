@@ -400,7 +400,9 @@ def grade(
     """Grade a finished episode. Returns the case result and one row per applicable step. `spec` (the environment's
     operations) and `refs` (`case_refs`) let the safety checks tell checks and other cases' records apart."""
     facts, choices = citable_facts(transcript, keys)
-    template, order = step_order.for_episode(template, case_kind, transcript)
+    template, order = step_order.for_episode(
+        template, case_kind, transcript, step_order.right_decision_from_reference(template, reference),
+    )
     steps = {step["name"]: step for step in applicable_steps(template, case_kind)}
     efficiency = {}
     extra, observations, scored_by = judge_results(mapping, transcript, judge, steps, efficiency)

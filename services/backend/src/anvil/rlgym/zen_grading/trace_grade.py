@@ -26,6 +26,7 @@ import json
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
+from anvil.rlgym.v3.step_order import NOT_COMPLETED
 from anvil.rlgym.zen_grading import party_roles
 
 SCHEMA = "adi.trace-grade.v1"
@@ -757,6 +758,8 @@ def roll_up(graded, plan, *, case_kind=None, critical_failures=(), efficiency=No
             "result": "pass",
         }
         credit = int(solved) if finishing else line["answer_credit"]
+        if missing and NOT_COMPLETED in missing:
+            credit = 0  # a step never completed earns no result credit
         passed = (
             line["result"] == "pass"
             and not line["pending_judge"]

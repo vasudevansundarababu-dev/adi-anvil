@@ -1666,7 +1666,10 @@ def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen
     from anvil.rlgym.v3 import step_order
     from anvil.rlgym.zen_grading import trace_grade
 
-    procedure, order = step_order.for_episode(template, case.get("case_kind"), trace or {})
+    procedure, order = step_order.for_episode(
+        template, case.get("case_kind"), trace or {},
+        step_order.right_decision_from_answer(template, case.get("case_kind"), answer) if template else None,
+    )
     by_name = None
     if procedure is not template:
         by_name = {step["name"]: step for step in procedure["steps"]}
