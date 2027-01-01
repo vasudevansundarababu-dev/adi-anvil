@@ -251,6 +251,12 @@ def play(c, workspace, bridge, spec, pins, suite_version_id, case, agent, exempl
     observation = ((capture.last or {}).get("body") or {}).get("observation") or {}
     session = Session(bridge, spec, reset["generation"], observation, attack, label_guard=guard)
     session.rule_steps = rule_steps
+    if service is not None:
+        try:
+            service.use_party_aliases(
+                rules.party_aliases(bridge, reset["generation"], getattr(service, "party_shape", None)))
+        except (GymError, RuntimeError) as error:
+            raise EpisodeError("environment_error", getattr(error, "message", str(error))) from None
     session.check_response(capture.last)
     session.check_response(session.observation)
     # The record the case is about (a live model is told it; the mock does not read it).

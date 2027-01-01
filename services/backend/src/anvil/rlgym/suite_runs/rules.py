@@ -106,6 +106,66 @@ def tables_for(plan, lib, intake):
     return nodes, {key: jcs_sha256(compiler.jdm([node])) for key, node in nodes.items()}
 
 
+def engine_filled(fmap, intake):
+    """Inputs the rule service fills itself and refuses from the agent (RuleService below): facts derived from
+    earlier rule calls and episode evidence. `party_role` is filled from the call's party."""
+    return set(facts.rule_status_entries(fmap)) | {
+        name for name, fact in intake.catalog.items() if fact.get("availability") == "episode_evidence"
+    }
+
+
+def bindings(plan, lib, intake, fmap):
+    """Decision #106: per pinned rule key, the steps the project's confirmed Setup bound it to (the compiled plan's
+    steps, as the grader and rule.run read them) and its pinned table's input fields. Only names, keys and types:
+    no expected input, result or per-case applicability."""
+    nodes, _ = tables_for(plan, lib, intake)
+    filled = engine_filled(fmap, intake)
+    out = {}
+    for step in plan.get("steps", []):
+        for key in dict.fromkeys(step.get("rules", [])):
+            if key in nodes:
+                entry = out.setdefault(key, {"steps": [], "inputs": None})
+                entry["steps"].append({"name": str(step.get("name") or step["key"]), "key": str(step["key"])})
+    for key, entry in out.items():
+        entry["inputs"] = [
+            {"name": item["field"], "type": str((intake.catalog.get(item["field"]) or {}).get("type") or "any"),
+             "filled_by_engine": item["field"] in filled or item["field"] == "party_role"}
+            for item in nodes[key]["content"]["inputs"]
+        ]
+    return out
+
+
+def policy_bindings(c, ws, project, suite_version, dataset_id):
+    _, plan, fmap, lib, intake = pinned_rules(c, ws, project, suite_version, dataset_id)
+    return bindings(plan["plan"], lib, intake, fmap)
+
+
+CASE_PARTIES = "/case-parties"
+
+
+def party_aliases(bridge, generation, shape):
+    """Decision #106: {id the agent sees: the case answer's id} for this case's own parties, from the environment's
+    private harness route (never an agent operation). {} when the map names no party block or the image has no such
+    route (an older image), so the episode runs as before."""
+    if not shape:
+        return {}
+    reply = bridge.call("POST", CASE_PARTIES, {"generation": generation})
+    status = reply.get("status") if isinstance(reply, dict) else None
+    if status == 404:
+        return {}
+    body = reply.get("body")
+    require(status == 200 and isinstance(body, dict), "CONTENT_BLOCKED",
+            "The environment could not list the case's party ids")
+    collection = shape["collection"].removeprefix("public.")
+    rows = next((rows for name, rows in (body.get("collections") or {}).items()
+                 if name.removeprefix("public.") == collection), None)
+    if not isinstance(rows, list):
+        return {}
+    return {row["external_id"]: str(row[shape["key"]]) for row in rows
+            if isinstance(row, dict) and isinstance(row.get("external_id"), str)
+            and row.get(shape["key"]) is not None}
+
+
 def for_episode(c, ws, pins, episode_id):
     _, plan, fmap, lib, intake = pinned_rules(
         c,
@@ -129,7 +189,9 @@ def for_episode(c, ws, pins, episode_id):
             for name, fact in intake.catalog.items()
             if fact.get("availability") == "episode_evidence"
         },
+        input_types={name: fact.get("type") for name, fact in intake.catalog.items()},
     )
+    service.party_shape = facts.party_shape(fmap)
     return service, {
         step.get("name") or str(step["key"]): str(step["key"]) for step in plan["plan"]["steps"]
     }

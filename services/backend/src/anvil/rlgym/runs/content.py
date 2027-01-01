@@ -64,6 +64,9 @@ ENVELOPE_PARTS = ("environment_spec", "case", "library_revision")
 LIBRARY_TOOLS = {"policy.read": "env.library_policies", "sop.read": "env.library_sops"}
 POLICY_FIELDS = ("rule_id", "title", "issuer", "kind", "jurisdiction")
 POLICY_VERSION_FIELDS = ("version", "text", "text_sha256", "supersedes")
+# Decision #106 (catalog v6): a version row may also carry whether rule.run has it pinned, and for a pinned version the
+# steps the project's Setup bound it to and its input fields. Served only where the pinned spec declares them.
+POLICY_BINDING_FIELDS = ("pinned", "steps", "inputs")
 SOP_FIELDS = ("sop_id", "version", "title", "text", "text_sha256", "effective_from", "jurisdiction")
 # Match the simulated bank clock's maximum elapsed wait.
 MAX_CLOCK_WAIT = timedelta(days=7)
@@ -888,7 +891,13 @@ def load_dataset_episode(c, workspace, manifest, case_id, template=None, *, bind
     if fields:
         project = pin["suite"]["project"]
         approved = case_scope.approved_export(c, workspace, project["id"], project["export_sha256"])
-        library = dataset_library(approved, fields)
+        rule_bindings = None
+        if set(POLICY_BINDING_FIELDS) & fields.get(LIBRARY_TOOLS["policy.read"], set()):
+            from anvil.rlgym.suite_runs import rules
+
+            rule_bindings = rules.policy_bindings(c, workspace, project["id"], manifest["suite"]["id"],
+                                                  manifest["dataset"]["id"])
+        library = dataset_library(approved, fields, rule_bindings)
     payload = datasets.records(bank["release_id"], case["case_kind"], case_id, revision)
     return dataset_reset(
         env, spec, payload, case_id, pin["version"], revision, template, read_scope=scope,
@@ -915,7 +924,20 @@ def _library_values(row, fields, allowed):
     return {key: row[key] for key in fields if key in allowed and type(row.get(key)) in (str, int)}
 
 
-def dataset_library(approved, fields):
+def _binding_values(rule_id, version, allowed, rule_bindings):
+    """Decision #106: whether rule.run has this version pinned and, when it has, the version's Setup steps and input
+    fields (rules.bindings). Only the fields the spec declares, and nothing without bindings."""
+    if rule_bindings is None:
+        return {}
+    binding = rule_bindings.get(f"{rule_id}@{version}")
+    values = {"pinned": binding is not None}
+    if binding is not None:
+        values["steps"] = [dict(step) for step in binding["steps"]]
+        values["inputs"] = [dict(item) for item in binding["inputs"]]
+    return {key: value for key, value in values.items() if key in allowed}
+
+
+def dataset_library(approved, fields, rule_bindings=None):
     """Verify the source library, then hash the projection the environment is allowed to serve."""
     from anvil.rlgym.common import require
 
@@ -940,6 +962,7 @@ def dataset_library(approved, fields):
                 if version.get("access_scope") == "restricted":
                     continue
                 row = _library_values(version, POLICY_VERSION_FIELDS, allowed)
+                row.update(_binding_values(rule.get("rule_id"), version.get("version"), allowed, rule_bindings))
                 effective = _library_values(
                     version.get("effective") or {}, ("from", "mode"),
                     {key.removeprefix("effective_") for key in allowed if key.startswith("effective_")},
