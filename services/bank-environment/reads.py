@@ -16,6 +16,12 @@ class Refused(ValueError):
     pass
 
 
+class BusinessCheckRetry(Exception):
+    def __init__(self, status):
+        self.status = status
+        self.code = "business_check_busy" if status == 429 else "business_check_unavailable"
+
+
 READERS = {
     "addresses.list": "addresses",
     "alert.read": "alerts",
@@ -78,17 +84,17 @@ def normalized(row):
     return result
 
 
-def page_output(collection, rows, schema, arguments):
+def page_output(collection, rows, schema, arguments, *, paginate=True):
     page = arguments.get("page", 1)
     if type(page) is not int or page < 1:
         raise Refused("invalid_page")
     offset = (page - 1) * PAGE_SIZE
-    selected = rows[offset:offset + PAGE_SIZE]
+    selected = rows[offset:offset + PAGE_SIZE] if paginate else rows
     # The OpenEnv evidence logger also consumes the records envelope.
     result = {"collection": collection, "records": selected}
     if "items" in schema.get("properties", {}):
         result["items"] = selected
-        result["next_page"] = page + 1 if len(rows) > offset + PAGE_SIZE else None
+        result["next_page"] = page + 1 if paginate and len(rows) > offset + PAGE_SIZE else None
     elif selected:
         result.update(selected[0])
     return result
@@ -264,7 +270,7 @@ class BankReads:
     def latest(self, rows):
         return max(rows, key=self.bank.event_time, default={})
 
-    def project(self, op, schema, arguments, rows):
+    def project(self, op, schema, arguments, rows, *, paginate=True):
         items = schema.get("properties", {}).get("items", {}).get("items")
         properties = (items or schema).get("properties", {})
         result = []
@@ -288,7 +294,7 @@ class BankReads:
                              if key not in {"attachment", "projection"}), default=self.bank.clock)
                 result.append((event, record))
         result.sort(key=lambda item: item[0], reverse=True)
-        return page_output(op.split(".")[0], [record for _, record in result], schema, arguments)
+        return page_output(op.split(".")[0], [record for _, record in result], schema, arguments, paginate=paginate)
 
     @staticmethod
     def value(value, field):
@@ -892,6 +898,25 @@ class BankReads:
                     "public.m_client_identifier": {"document_key": bool(ids & other_ids)},
                 })
         return result
+
+    def business_check(self, tool, arguments):
+        if not self.api:
+            raise Refused("isolated_bank_required")
+        party = arguments["party_id"]
+        source = "dt_kyc_check"
+        try:
+            client = self.client(party)
+            if (client.get("legalForm") or {}).get("id") != 2:
+                raise Refused("legal_entity_required")
+            rows = [{f"public.{source}": row} for row in self.data_table(source, client["id"])
+                    if row.get("source") == "business bureau"]
+        except HTTPError as error:
+            raise BusinessCheckRetry(429 if error.code == 429 else 503) from None
+        except (URLError, TimeoutError):
+            raise BusinessCheckRetry(503) from None
+        operation_id = uuid4().hex
+        self.bank.checks[operation_id] = self.project(tool["tool_id"], tool["result_schema"], {}, rows, paginate=False)
+        return {"operation_id": operation_id, "status": "pending"}
 
     def respond(self, route, arguments):
         if "GET /operations/" in route:

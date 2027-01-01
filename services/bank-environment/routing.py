@@ -8,6 +8,8 @@ _LOCAL_ROUTE = re.compile(
 )
 _CLOCK_ROUTES = {"environment GET /clock/now", "environment POST /clock/wait"}
 RULE_RUN = "rule.run"
+BUSINESS_CHECK_PATH = "/checks/business"
+BUSINESS_CHECK = f"responder POST {BUSINESS_CHECK_PATH} {{party_id}} -> 202 {{operation_id}}"
 _DATA_TABLE = re.compile(
     r"getDatatableEntries GET /v1/datatables/\{datatable\}/\{apptableId\}"
     r" \(datatable=(dt_[a-z_0-9]+), apptableId=(client|savings account) id\)"
@@ -32,6 +34,7 @@ _SPECIAL_ROUTES = {
     "responder POST /checks/screening {party_id} -> 202 {operation_id}": ("POST", None),
     "responder POST /checks/identity {party_id} -> 202 {operation_id}": ("POST", None),
     "responder POST /checks/registry {owned_party_id} -> 202 {operation_id}": ("POST", None),
+    BUSINESS_CHECK: ("POST", None),
     "responder GET /operations/{id}": ("GET", None),
 }
 
