@@ -12,7 +12,7 @@ project's fact map, not code. The expression sees:
   calendar  the project's business-day calendar from Setup: time_zone, holidays, business_days (dates as epoch
             seconds, so `len(filter(calendar.business_days, # > date(a) and # <= date(b)))` counts business days)
 
-A successful null result leaves a fact unknown. A failed evaluation stops the check.
+A null result leaves a fact unknown. An expression error leaves that fact unknown and records the error.
 """
 
 import json
@@ -115,11 +115,11 @@ def zen_expressions(invoke=None, batch=200, *, manifest=None):
                     if not isinstance(reply, dict) or not isinstance(reply.get("values"), dict) \
                             or not isinstance(reply.get("errors"), dict):
                         raise GymError("CONTENT_BLOCKED", "The offline ZEN expression evaluator returned an invalid result.")
-                    if reply["errors"]:
-                        key, reason = next(iter(reply["errors"].items()))
-                        raise GymError("CONTENT_BLOCKED", f"ZEN could not evaluate expression fact {key}: {reason}")
-                    if reply["values"].keys() != expected:
-                        raise GymError("CONTENT_BLOCKED", "The offline ZEN expression evaluator omitted expression facts.")
+                    values, errors = reply["values"], reply["errors"]
+                    if values.keys() & errors.keys() or any(not isinstance(reason, str) for reason in errors.values()):
+                        raise GymError("CONTENT_BLOCKED", "The offline ZEN expression evaluator returned an invalid result.")
+                    if (values.keys() | errors.keys()) != expected:
+                        raise GymError("CONTENT_BLOCKED", "The offline ZEN expression evaluator returned unexpected fact keys.")
                     results.append(reply)
             available(deadline)
             return results

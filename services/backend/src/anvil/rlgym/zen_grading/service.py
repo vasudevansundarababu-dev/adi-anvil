@@ -681,7 +681,7 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
             case_level, parties = split
             item = {"case_id": case["case_id"], "case_kind": case["case_kind"], "facts": case_level,
                     "fact_errors": errors}
-            root = {"facts": item["facts"], "context": {"records": records}}
+            root = {"facts": item["facts"], "context": {"records": records}, "case_fact_errors": errors}
             resolving.append(root)
             if len(parties) > 1:
                 item["parties"] = [party_facts for party_facts, _ in parties]
@@ -695,7 +695,7 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
                 "facts": facts.case_facts(fmap, intake.catalog, records, errors=errors, prepare_script=prepare_script,
                                           case_labels=case_labels),
                 "fact_errors": errors}
-        root = {"facts": item["facts"], "context": {"records": records}}
+        root = {"facts": item["facts"], "context": {"records": records}, "case_fact_errors": errors}
         resolving.append(root)
         if has_producers:
             root.update(case_id=case["case_id"], rule_results=item.setdefault("rule_results", {}))
@@ -718,6 +718,8 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
     facts.resolve(fmap, intake.catalog, resolving, **resolve)
     if statuses is not None and statuses(out):
         facts.resolve(fmap, intake.catalog, resolving, **resolve)
+    for item in resolving:
+        item.get("parent", item)["case_fact_errors"].extend(item.get("expression_errors", ()))
     return out
 
 
@@ -1687,11 +1689,12 @@ def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen
     }
     sealed.update(trace_grade.catalog_run_facts(answer, intake.catalog, needed, evidence))
     evidence.update(sealed)
+    fact_errors = []
     if any(v.get("from") == "expression" for v in episode_entries.values()):
         run_item = {"facts": {**case_values, **evidence},
                     "context": {**env_rows, "trace": trace or {}, "steps": records_by_step or {}}}
-        facts.resolve({**fmap, "facts": episode_entries}, intake.catalog, [run_item],
-                      evaluate=getattr(run_zen, "expressions", None))
+        fact_errors = facts.resolve({**fmap, "facts": episode_entries}, intake.catalog, [run_item],
+                                    evaluate=getattr(run_zen, "expressions", None))
         evidence = {k: v for k, v in run_item["facts"].items() if k in episode_entries}
         evidence.update(sealed)
     mapping = plan.get(action_map.FIELD)
@@ -1728,6 +1731,8 @@ def _grade_from_traces(intake, plan, fmap, case, records_by_step, trace, run_zen
                                  critical_failures=critical_failures, efficiency=efficiency)
     if deferred:
         rolled["rules_not_scored"] = deferred
+    if fact_errors:
+        rolled["fact_errors"] = fact_errors
     rolled["graded_by"] = trace_grade.SCHEMA
     return rolled
 

@@ -1,5 +1,12 @@
 # Build status
 
+## Expression fact errors · A-614
+
+An offline ZEN expression error leaves that fact missing and records its reason on
+the graded case. Independent facts remain available for scoring. Dataset checks
+attach expression diagnostics to the affected case. An invalid evaluator reply
+or a failed batch still blocks evaluation.
+
 ## Live call shape · Run 20
 
 Live Run 20 (Sonnet 5.5, K1) scored 0 because every tool call was refused: the model put

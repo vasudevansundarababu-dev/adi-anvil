@@ -825,6 +825,8 @@ def resolve(fact_map, catalog, items, *, derived=None, evaluate=None, value_rule
     calendar = expressions.calendar_context(fact_map.get("calendar"))
     many = frozenset(f for f, c in catalog.items() if c.get("cardinality") == "many")
     errors = []
+    for item in items:
+        item.pop("expression_errors", None)
     for layer in layers:
         exprs = {f: nodes[f][1] for f in layer if nodes[f][0] == "expression"}
         for f in layer:
@@ -854,7 +856,10 @@ def resolve(fact_map, catalog, items, *, derived=None, evaluate=None, value_rule
                     if value is not None:
                         item["facts"][f] = value
                 for f, message in (reply.get("errors") or {}).items():
-                    errors.append({"fact": f, "error": message})
+                    item["facts"].pop(f, None)
+                    error = {"fact": f, "error": message}
+                    item.setdefault("expression_errors", []).append(error)
+                    errors.append(error)
     return errors
 
 
