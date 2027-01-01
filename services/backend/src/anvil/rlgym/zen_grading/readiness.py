@@ -116,27 +116,31 @@ def is_derived(pins):
     return (pins.get("eval_set") or {}).get("source") == SOURCE
 
 
-def judge_versions(c, ws, pins, *, family=None, model=None):
-    """Freeze only judge versions that passed both SME calibration tracks."""
+def judge_selection(c, ws, pins, *, family=None, model=None):
+    """Return calibrated judge pins and the steps still missing calibration."""
     project = pins["project"]["id"]
     fmap = zen._by_id(c, ws, "zen_fact_maps", pins["library_check"]["fact_map_id"])
     plan = zen._by_id(c, ws, "zen_plans", pins["library_check"]["plan_id"])
     lib = zen._by_id(c, ws, "zen_libraries", plan["library_id"])
     gaps = zen.known_gap_rules(zen._intake(lib), fmap["fact_map"])
-    versions = {}
+    versions, uncalibrated = {}, []
     for item in pins["eval_set"]["mapping"]:
         points = [point for point in item["judge_points"] if point["rule"] not in gaps]
         if not points:
             continue
-        version = zen.calibrated_version(
-            c, ws, project, item["step"], points, both_required=True, family=family, model=model
-        )
+        version = None
+        if family is None or model:
+            version = zen.calibrated_version(
+                c, ws, project, item["step"], points, both_required=True, family=family, model=model
+            )
         if version:
             versions[item["step_key"]] = {
                 "id": str(version["id"]),
                 "sha256": version["sha256"].strip(),
             }
-    return versions
+        else:
+            uncalibrated.append(item["step"])
+    return versions, uncalibrated
 
 
 def dataset_part(c, ws, project, data, state, arrival):

@@ -318,13 +318,13 @@ def preview(ctx, pins, model, attempts):
     from anvil.rlgym.zen_grading import readiness
 
     derived = readiness.is_derived(pins)
-    library_versions = {}
+    configured = providers.configured_judges().get(judge_family) or {}
+    uncalibrated = []
     if derived:
-        configured = providers.configured_judges().get(judge_family) or {}
-        if configured.get("model"):
-            library_versions = readiness.judge_versions(
-                ctx.c, ctx.ws, pins, family=judge_family, model=configured["model"])
-        texts = case_episodes * len(library_versions)
+        library_versions, uncalibrated = readiness.judge_selection(
+            ctx.c, ctx.ws, pins, family=judge_family, model=configured.get("model")
+        )
+        texts = case_episodes * (len(library_versions) + len(uncalibrated))
         judged = bool(texts)
     else:
         texts, judged = _judged_texts(ctx.c, ctx.ws, pins, case_episodes)
@@ -333,31 +333,31 @@ def preview(ctx, pins, model, attempts):
         judge["library_versions"] = library_versions
     judge_usd = Decimal(0)
     if judged:
-        configured = providers.configured_judges().get(judge_family) or {}
         judge.update(provider=configured.get("provider"), model=configured.get("model"))
         if not (configured.get("model") and configured.get("key_set")):
             blockers.append(
                 f"Judge: the {LABEL[judge_family]} judge's model or key is not set (the owner's judge settings)"
             )
-        found = approvals.find(ctx.c, ctx.ws, configured.get("provider"), configured.get("model"), "judge")
-        if not found:
-            blockers.append(
-                f"Judge approval: no active live approval for {configured.get('provider')} "
-                f"{configured.get('model')} (judge)"
-            )
-        else:
-            judge["approval_id"] = found["id"]
-            judge_usd = approvals.max_cost(found, JUDGE_PROMPT_TOKENS, providers.MAX_OUT) * texts * RUNS
-            try:
-                approvals.require_for(ctx.c, ctx.ws, found["provider"], found["model_id"], "judge",
-                                      estimate_usd=judge_usd)
-            except GymError as error:
-                blockers.append(f"Judge approval: {error.message}")
-        uncalibrated = [] if derived else _calibrated_as(
-            ctx.c, ctx.ws, pins["project"]["id"], judge_family, configured)
+        if judge["provider"] and judge["model"]:
+            found = approvals.find(ctx.c, ctx.ws, judge["provider"], judge["model"], "judge")
+            if not found:
+                blockers.append(
+                    f"Judge approval: no active live approval for {judge['provider']} {judge['model']} (judge)"
+                )
+            else:
+                judge["approval_id"] = found["id"]
+                judge_usd = approvals.max_cost(found, JUDGE_PROMPT_TOKENS, providers.MAX_OUT) * texts * RUNS
+                try:
+                    approvals.require_for(ctx.c, ctx.ws, found["provider"], found["model_id"], "judge",
+                                          estimate_usd=judge_usd)
+                except GymError as error:
+                    blockers.append(f"Judge approval: {error.message}")
+        if not derived:
+            uncalibrated = _calibrated_as(ctx.c, ctx.ws, pins["project"]["id"], judge_family, configured)
         if uncalibrated:
+            model_name = configured.get("model") or "model not set"
             blockers.append(
-                f"Judge calibration: the {LABEL[judge_family]} judge ({configured.get('model')}) has not passed the "
+                f"Judge calibration: the {LABEL[judge_family]} judge ({model_name}) has not passed the "
                 "SME's calibration as this model for " + ", ".join(uncalibrated)
             )
     summary = {
