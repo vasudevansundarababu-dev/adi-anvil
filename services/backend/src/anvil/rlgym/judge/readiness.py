@@ -11,6 +11,7 @@ from anvil.rlgym import integrations
 from anvil.rlgym.common import GymError, require, system_scope
 from anvil.rlgym.judge import calibration as cal
 from anvil.rlgym.judge import calibration_set as sets
+from anvil.rlgym.judge import link
 from anvil.rlgym.judge.families import JUDGE_FAMILIES, LABEL
 from anvil.rlgym.judge.providers import configured_judges, writer_for
 from anvil.rlgym.plugins.contract import jcs_sha256
@@ -217,6 +218,7 @@ def _document(project, step, needs, entries, item):
     if item.get("judge_points"):
         require(len(points) <= 40 and len({point["id"] for point in points}) == len(points),
                 "CONFLICT", "Calibration needs at most 40 distinct points per step.")
+    sets.point_ids(points)
     document = sets.judge_document(project, step["name"], points, configured_judges())
     if item.get("judge_points"):
         document.update(name=f"Rule judgments: {step['name']}", rule_only=rule_only)
@@ -335,6 +337,7 @@ def prepare(job, work, compiled, entries, *, cases=None, make_writers=writers, c
                         made = make_writers(job["export_id"], slug["slug"] if slug else None)
                         for set_row in sets.make_sets(c, job["workspace_id"], version, source, made):
                             sets.queue_labelling(c, job["workspace_id"], version, set_row, project, tasks)
+                    link.requeue_refused(c, job["workspace_id"], version["id"])
                 if judgment:
                     state = cal.calibration_state(c, job["workspace_id"], version)
                     calibrated = _calibrated_points(document, state)

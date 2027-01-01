@@ -15,15 +15,16 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
-from anvil.rlgym.common import GymError
+from anvil.rlgym.catalog import setup_clause
+from anvil.rlgym.common import GymError, require
 from anvil.rlgym.judge.families import JUDGE_FAMILIES, LABEL, writer_family_for
 from anvil.rlgym.judge.prompt import prompt_record
 from anvil.rlgym.judge.providers import configured_judges
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.catalog import setup_clause
 
 TARGET = 40
 SETTINGS = {"temperature": 0, "runs": 3, "agreement_required": 0.95, "spot_check_share": 0.2}
+POINT_ID = re.compile(r"[A-Za-z0-9_.@-]{1,100}")
 
 
 def settings():
@@ -215,11 +216,19 @@ def tuning_items(set_row):
 
 # ---- Batches for the SME (sent to Authoring) -----------------------------------------------------------------------
 
+def point_ids(points):
+    ids = [point["id"] for point in points]
+    require(all(isinstance(id_, str) and POINT_ID.fullmatch(id_) for id_ in ids),
+            "VALIDATION_FAILED", "Calibration point IDs must be 1 to 100 letters, digits, underscores, dots, @ or hyphens.")
+    return set(ids)
+
+
 def batch_request(set_row, version, kind, authoring_project_id, task_ids, items, exclude_labellers=(), batch_id=None):
     """What Authoring receives: narratives and points only; no designed labels, splits or answers. The source note is
     stored there and shown to the SME only after they submit an item."""
     batch_id = batch_id or str(uuid4())
     document = version["document"]
+    point_ids(document["points"])
     titles = {"label": "Label narratives", "cross_check": "Second opinion on narratives", "spot_check": "Spot-check the judge"}
     return {
         "batch_id": batch_id,

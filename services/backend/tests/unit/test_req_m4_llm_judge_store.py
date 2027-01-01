@@ -105,6 +105,10 @@ class FakeAuthoring:
 
 @pytest.fixture(scope="module")
 def project(scratch):
+    return scratch_project()
+
+
+def scratch_project():
     ws = uuid4()
     pid = "prj_m4scratch"
     document = {"project_id": "authoring-project-1", "tasks": [{"task_id": "task-b"}, {"task_id": "task-a"}]}
@@ -127,17 +131,75 @@ def project(scratch):
     return {"ws": ws, "pid": pid}
 
 
-def make_ready(project, step=STEP, entries=ENTRIES):
+def make_ready(project, step=STEP, entries=ENTRIES, judge_points=None):
     job = {"workspace_id": project["ws"], "project_id": project["pid"], "export_id": "e" * 64,
            "actor_name": "Fixture RL Admin"}
     work = [{"evaluator_id": 13, "step": step["name"], "field": "result_kind", "status": "Blocked",
              "gap": "Calibrate the wording judge."}]
+    if judge_points:
+        work[0].update(judge_points=judge_points, includes_wording=False)
     compiled = {"template": {"steps": [step], "setup_needs": [NEED]}}
     from unittest.mock import patch
 
     with patch.object(readiness, "configured_judges", return_value=JUDGES):
         readiness.prepare(job, work, compiled, entries, cases=CASES, make_writers=WRITERS)
     return work[0]
+
+
+def test_prepare_resends_two_refused_batches_with_same_ids_and_hashes(scratch, monkeypatch):
+    project = scratch_project()
+    monkeypatch.setattr(link, "all_workspaces", lambda _: [{"id": project["ws"]}])
+    monkeypatch.setenv("RLGYM_FORGE_URL", "http://127.0.0.1:8212")
+    monkeypatch.setenv("RLGYM_AUTHORING_ANVIL_KEY", "fixture")
+    point_id = "R-Decision_Rule.Citation@2"
+    step = {**STEP, "name": "Check the rule citation"}
+    points = [{"id": point_id, "text": "The narrative cites its decision rule."}]
+    original = make_ready(project, step, judge_points=points)
+
+    accepted = False
+    posts = {}
+
+    def authoring(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"labels": []})
+        batch_id = request.headers["idempotency-key"]
+        body = json.loads(request.content)
+        assert body["points"] == points
+        assert body["batch_id"] == batch_id
+        digest = request.headers["x-adi-content-sha256"]
+        assert digest == jcs_sha256(body)
+        posts.setdefault(batch_id, []).append((digest, request.content))
+        if not accepted:
+            return httpx.Response(400, json={"error": "VALIDATION_FAILED"})
+        return httpx.Response(201, json={"batch_id": batch_id, "assigned_to": "Fixture SME"})
+
+    def batches():
+        with system_scope(project["ws"]) as c:
+            return c.execute(
+                """SELECT b.* FROM catalog.judge_batches b JOIN catalog.judge_sets s ON s.id=b.set_id
+                   WHERE b.workspace_id=%s AND s.judge_version_id=%s ORDER BY b.id""",
+                (project["ws"], original["judge_version_id"]),
+            ).fetchall()
+
+    transport = httpx.MockTransport(authoring)
+    link.tick(transport)
+    refused = batches()
+    assert len(refused) == 2 and all(b["state"] == "refused" for b in refused)
+    link.tick(transport)
+    assert all(len(attempts) == 1 for attempts in posts.values())
+
+    accepted = True
+    for _ in range(2):
+        assert make_ready(project, step, judge_points=points)["judge_version_id"] == original["judge_version_id"]
+    link.tick(transport)
+    make_ready(project, step, judge_points=points)
+    link.tick(transport)
+    delivered = batches()
+    assert len(delivered) == 2 and all(b["state"] == "delivered" for b in delivered)
+    for old, new in zip(refused, delivered, strict=True):
+        assert (old["id"], old["request"], old["request_sha256"]) == (new["id"], new["request"], new["request_sha256"])
+        attempts = posts[str(old["id"])]
+        assert len(attempts) == 2 and attempts[0] == attempts[1]
 
 
 def deliver_and_read(project, fake):

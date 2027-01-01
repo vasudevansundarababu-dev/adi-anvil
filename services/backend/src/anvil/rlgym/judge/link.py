@@ -1,7 +1,7 @@
 """The trusted link to Authoring for calibration batches: the RL Gym pushes, and reads labels back.
 
 It uses the existing RL Gym -> Authoring export link (RLGYM_FORGE_URL with RLGYM_AUTHORING_ANVIL_KEY); no new key.
-A batch that cannot be delivered stays pending with the error recorded and is tried again on the next tick.
+Transient failures stay pending. Prepare judge calibration can requeue refused batches without changing their identity.
 """
 
 import json
@@ -33,7 +33,7 @@ def _client(transport=None):
 
 
 def push(c, batch, transport=None):
-    """Deliver one batch. Authoring answers with who it was assigned to; a 4xx refusal is final and recorded."""
+    """Deliver one batch. Authoring reports who it was assigned to or why it refused the request."""
     body = json.dumps(batch["request"], sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     headers = {
         "Authorization": f"Bearer {_key()}",
@@ -72,6 +72,17 @@ def read_labels(c, workspace_id, batch, transport=None):
     return cal.save_labels(c, workspace_id, batch, r.json()["labels"])
 
 
+def requeue_refused(c, workspace_id, version_id):
+    """Give the refused batches a new delivery attempt budget, using the stored requests and batch IDs."""
+    c.execute(
+        """UPDATE catalog.judge_batches b SET state='pending',attempts=0,last_error=NULL
+           FROM catalog.judge_sets s
+           WHERE b.workspace_id=%s AND s.workspace_id=b.workspace_id AND s.id=b.set_id
+             AND s.judge_version_id=%s AND b.state='refused'""",
+        (workspace_id, version_id),
+    )
+
+
 def tick(transport=None):
     """Deliver pending batches and read labels of delivered ones, in every workspace."""
     with system_scope() as c:
@@ -83,7 +94,7 @@ def tick(transport=None):
                    JOIN catalog.judge_versions v ON v.id=s.judge_version_id AND v.workspace_id=b.workspace_id
                    JOIN projects.projects p ON p.workspace_id=v.workspace_id AND p.project_id=v.project_id
                    WHERE b.workspace_id=%s AND b.state='pending' AND b.attempts < 20 AND p.state<>'archived'
-                   ORDER BY b.created_at LIMIT 20""",
+                   ORDER BY b.created_at,b.id LIMIT 20 FOR UPDATE OF b SKIP LOCKED""",
                 (workspace["id"],),
             ).fetchall():
                 push(c, batch, transport)
