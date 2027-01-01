@@ -43,10 +43,7 @@ class CaseBatch(list):
 
 def _parties(case, fmap):
     shape = facts.party_shape(fmap)
-    collection = shape["collection"] if shape else fmap.get("party_collection")
-    records = case["records"].get(collection) or []
-    if isinstance(records, dict):
-        records = [records]
+    records = facts.party_rows(case["records"], shape, fmap.get("party_collection"))
     key = shape["key"] if shape else "party_id"
     return [
         {
@@ -54,7 +51,6 @@ def _parties(case, fmap):
             "role": row.get("role") or row.get("party_role"),
         }
         for row in records
-        if isinstance(row, dict)
     ]
 
 

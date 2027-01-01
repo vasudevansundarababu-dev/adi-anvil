@@ -16,7 +16,7 @@ import pytest
 
 from anvil.rlgym.common import Actor, Ctx, GymError
 from anvil.rlgym.plugins.contract import jcs_sha256
-from anvil.rlgym.zen_grading import fact_expr, facts, service
+from anvil.rlgym.zen_grading import answers, fact_expr, facts, service
 
 HERE = Path(__file__).resolve().parents[1] / "fixtures" / "studio-fact-maps"
 CATALOG = {item["id"]: item for item in json.loads((HERE / "fact-catalog.json").read_text())["facts"]}
@@ -67,6 +67,24 @@ def test_k1_party_facts_need_the_party_block():
     assert {p["problem"][:16] for p in facts.check_map(without, CATALOG)} == {"A party fact nee"}
     broken = {**K1, "party": {"collection": "applicant"}}
     assert any(p["fact"] == "party" for p in facts.check_map(broken, CATALOG))
+
+
+def test_party_where_filters_facts_and_keeps_answer_identities_aligned():
+    fmap = {
+        "party": {"collection": "parties", "key": "id", "where": {"kind": "person"}, "links": {"checks": "party_id"}},
+        "facts": {"date_of_birth": {"from": "field", "path": "checks.date_of_birth", "party": True}},
+    }
+    records = {
+        "parties": [{"id": "entity", "kind": "business"}, {"id": "owner", "kind": "person"}],
+        "checks": [
+            {"party_id": "entity", "date_of_birth": "2000-01-01"},
+            {"party_id": "owner", "date_of_birth": "1980-02-03"},
+        ],
+    }
+    case, parties = facts.by_party(fmap, CATALOG, records)
+    assert case["date_of_birth"] == "1980-02-03"
+    assert [view["parties"][0]["id"] for _, view in parties] == ["owner"]
+    assert answers._answer_parties({"records": records}, fmap, {"facts": case}) == [{"id": "owner", "role": None}]
 
 
 def test_a_bad_tree_or_setup_block_is_refused_and_the_old_forms_still_work(monkeypatch):

@@ -699,11 +699,7 @@ def _case_inputs(intake, fmap, cases, evaluate=None, statuses=None, *, run_zen=N
         resolving.append(root)
         if has_producers:
             root.update(case_id=case["case_id"], rule_results=item.setdefault("rule_results", {}))
-        parties = (records.get(collection) or []) if collection else []
-        parties = [
-            row for row in ([parties] if isinstance(parties, dict) else parties)
-            if isinstance(row, dict)
-        ]
+        parties = facts.party_rows(records, party_shape, collection)
         if len(parties) > 1:
             item["parties"] = []
             for person in parties:
