@@ -217,6 +217,7 @@ def evaluate_v4_case(
     weights=None,
     rule_context=None,
     extra=None,
+    step_order=None,
 ):
     """Run pinned checks using separate case reference and sealed observation inputs.
 
@@ -270,6 +271,8 @@ def evaluate_v4_case(
         if row["gap"] or pin not in library:
             raise ValueError(f"Unresolved evaluator {pin[0]} for {step}")
         if identifier == 8:
+            if step_order is not None:
+                continue
             evaluated = evaluate(8, {"plan_receipt": plan})
         elif identifier == 11:
             evaluated = solved
@@ -296,10 +299,16 @@ def evaluate_v4_case(
             outcomes[step].extend(line for line in evaluations if line["passed"] is not None)
     results = {}
     for step, evaluations in outcomes.items():
+        order = step_order.get(step) if step_order is not None else None
+        if order is not None and not evaluations:
+            evaluations.append(result(True, None, None, "No other checks apply.", {}))
         if not evaluations:
             raise ValueError(f"No check ran for {step}")
         parts = {}
         for part in steps[step]["parts"]:
+            if part == "order" and order is not None:
+                parts[part] = int(not order)
+                continue
             earned = [check["parts"][part] for check in evaluations if part in check["parts"]]
             if not earned:
                 raise ValueError(f"Missing {part} result for {step}")
@@ -316,6 +325,15 @@ def evaluate_v4_case(
         results[step]["answer_credit"] = min(
             check.get("answer_credit", int(check["passed"])) for check in evaluations
         )
+        if order:
+            results[step]["passed"] = False
+            message = "Order requirements unmet: " + ", ".join(order) + "."
+            results[step]["reason"] = (
+                message if all(check["passed"] for check in evaluations)
+                else results[step]["reason"] + " " + message
+            )
+    if step_order is not None:
+        plan["adherence"]["order_ok"] = not any(step_order.values())
     return {
         **grade_v4_case(
             template["steps"],

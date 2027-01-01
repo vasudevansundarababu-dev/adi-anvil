@@ -1,5 +1,12 @@
 # Build status
 
+## Compiled procedure order · A-617
+
+Procedures with conditional steps grade each step's order from the released
+prerequisites, case-kind routing, safety gates and human reviews. A matching
+final decision makes the named steps optional. An order failure is recorded
+on the affected step and keeps its separate answer credit.
+
 ## Expression fact errors · A-614
 
 An offline ZEN expression error leaves that fact missing and records its reason on

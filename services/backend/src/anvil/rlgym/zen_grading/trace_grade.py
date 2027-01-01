@@ -726,7 +726,8 @@ def grade(
 # --- into the existing roll-up (grade_v4_case) -------------------------------------------------------------------
 
 
-def roll_up(graded, plan, *, case_kind=None, critical_failures=(), efficiency=None):
+def roll_up(graded, plan, *, case_kind=None, critical_failures=(), efficiency=None,
+            procedure=None, order=None):
     """The per-step results into grade_v4_case, so outcome, process and skills tally (principle 19).
 
     plan: the eval plan ({"steps": [{"key", "name"?, "outcome"?}]}). The finishing step is the plan's outcome step;
@@ -742,9 +743,11 @@ def roll_up(graded, plan, *, case_kind=None, critical_failures=(), efficiency=No
     solved = bool(graded["finished"] and outcome_result and outcome_result["result"] == "pass" and actions_ok)
     for p in plan["steps"]:
         key = str(p["key"])
+        name = p.get("name") or key
         finishing = bool(p.get("outcome"))
+        missing = (order or {}).get(name)
         line = by_step.get(key)
-        if line is None and not finishing:
+        if line is None and not finishing and missing is None:
             continue
         line = line or {
             "parts": {},
@@ -759,21 +762,26 @@ def roll_up(graded, plan, *, case_kind=None, critical_failures=(), efficiency=No
             and not line["pending_judge"]
             and (not finishing or solved)
         )
+        parts, reason = dict(line["parts"]), line["reason"]
+        if missing is not None:
+            parts["order"] = int(not missing)
+        if missing:
+            reason += " Order requirements unmet: " + ", ".join(missing) + "."
         steps.append(
             {
                 "name": key,
                 "finishing": finishing,
-                "mandatory": True,
+                "mandatory": True if procedure is None else procedure[name]["mandatory"],
                 "result_kind": "decision" if finishing else "rule_outcome",
-                "parts": list(line["parts"]),
+                "parts": list(parts),
             }
         )
         results[key] = {
-            "passed": passed,
-            "parts": dict(line["parts"]),
+            "passed": passed and not missing,
+            "parts": parts,
             "answer_credit": credit,
-            "reason": line["reason"],
-            "name": p.get("name") or key,
+            "reason": reason,
+            "name": name,
             "pending_judge": line["pending_judge"],
             "trace_grade": line,
         }

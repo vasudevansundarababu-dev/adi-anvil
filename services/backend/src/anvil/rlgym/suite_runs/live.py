@@ -655,6 +655,8 @@ def assignment(template, case, subject, opening, *, rule_steps=None, operations=
             notes.append("finishing step")
         if step.get("needs_first"):
             notes.append("needs first: " + ", ".join(step["needs_first"]))
+        if step.get("skip_when"):
+            notes.append("optional when the final decision is " + ", ".join(step["skip_when"]))
         # Decision #105: no rules are named here. A step's `rule_refs` are the template's rule needs, not the
         # project's rules; the agent finds the project's rules itself (policy.read).
         if rule_steps and step["name"] in rule_steps:
@@ -825,7 +827,8 @@ class LiveAgent:
                     if kind != "tool":
                         name = target if kind != "decision" or target in decisions else args.get("decision")
                         out["plan_actions"].append({
-                            "kind": kind, "name": name, "applied": bool(record.get("applied")),
+                            "kind": kind, "name": name, "step": attribution.step,
+                            "applied": bool(record.get("applied")),
                             "effect": EFFECTS[kind],
                             "established_facts": [f"{'reviewed' if kind == 'review' else 'clear'}:{name}"]
                             if kind in ("review", "clear") else [],
@@ -856,7 +859,11 @@ class LiveAgent:
         except GymError as error:
             # Not the model's doing (a key, the live flag, a provider refusing the account): left out of the score.
             raise EpisodeError("harness_error", error.message) from None
-        finishing = next((s["name"] for s in template["steps"] if s.get("finishing")), None)
+        finishing = next(
+            (step["name"] for step in template["steps"] if step.get("finishing")
+             and (not step.get("applies_to") or case["case_kind"] in step["applies_to"])),
+            None,
+        )
         if isinstance(final, dict):
             out["claimed_actions"] = [str(a) for a in final.get("actions_taken") or [] if isinstance(a, str)]
             out["finished"] = finishing is None or finishing in completed
